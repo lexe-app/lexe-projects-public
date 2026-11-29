@@ -213,10 +213,7 @@ async fn connect(
         .await
     {
         Ok(connection) => Some(ConnectOutcome::Connected { connection }),
-        Err(why) => {
-            tracing::warn!("Failed to keep a connection: {why}");
-            failed(&why)
-        }
+        Err(why) => failed(&why),
     }
 }
 

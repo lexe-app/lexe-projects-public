@@ -734,6 +734,36 @@ async fn a_work_account_connects_by_its_sign_in_name() {
     running.stop().await;
 }
 
+/// An address names one connection, so another account at the address of
+/// one the home has, as a personal account made with a work address may
+/// be, connects nothing until that one is disconnected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_account_at_one_address_connects_nothing() {
+    let (mut world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Give(dan()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+    let work = connected(client.connect(&[Grant::Mail]).await);
+
+    let id = "00000000-0000-0000-1c5e-0d0f6a3e9b27";
+    let personal = MicrosoftAccount::personal(id, "Dan@Contoso.example");
+    microsoft.consent(MicrosoftConsent::Give(personal));
+    let why = "Dan@Contoso.example is already connected through Microsoft. \
+               Disconnect it first to connect this account"
+        .to_owned();
+    let refused = client.connect(&[Grant::Mail]).await;
+    assert_eq!(refused, ConnectOutcome::Failed { why });
+    let (_, vault) = world.vault();
+    assert_eq!(entries(&vault).len(), 1);
+
+    let re = world.disconnect(work);
+    world.answered(re).await;
+    let personal = connected(client.connect(&[Grant::Mail]).await);
+    assert_ne!(personal, work);
+    running.stop().await;
+}
+
 /// Each refresh rolls the refresh token, and the vault keeps the new one.
 /// Once the user takes access away at Microsoft, a refresh is refused and
 /// the connection is broken.

@@ -107,7 +107,8 @@ pub trait ConnectionSource: Send + Sync {
 
     /// The connection for `grant`: the one at `account`, an address, or else
     /// the only working one that grants it. A broken connection grants
-    /// nothing until it is connected again.
+    /// nothing until it is connected again. An address at which several
+    /// grant it names none.
     fn resolve(
         &self,
         grant: Grant,
@@ -134,9 +135,19 @@ pub trait ConnectionSource: Send + Sync {
         };
 
         let found = match account {
-            Some(account) => granting.iter().find(|connection| {
-                connection.address.eq_ignore_ascii_case(account.trim())
-            }),
+            Some(account) => {
+                let account = account.trim();
+                let mut named = granting.iter().filter(|connection| {
+                    connection.address.eq_ignore_ascii_case(account)
+                });
+                let found = named.next();
+                if named.next().is_some() {
+                    return Err(ResolveError::SharedAddress {
+                        address: account.to_owned(),
+                    });
+                }
+                found
+            }
             None => match working[..] {
                 [] => None,
                 [only] => Some(only),
@@ -179,6 +190,12 @@ pub enum ResolveError {
     /// Several grant it, and no account was named.
     #[error("Several connections grant this; name one of {addresses:?}")]
     Ambiguous { addresses: Vec<String> },
+    /// Several grant it at the address named, so it names none.
+    #[error(
+        "Several connections at {address} grant this, so it names none: ask \
+         the user to disconnect the one they don't mean"
+    )]
+    SharedAddress { address: String },
     /// The one at the account named, or the only one, is broken.
     #[error("The connection to {address} is broken; offer to connect it again")]
     Broken { address: String },
@@ -765,16 +782,23 @@ impl Connections {
     /// Keeps the connection that `redeemed`, at `provider`, makes with
     /// `grants`, those its token grants: as the connection this home already
     /// has to the account, unless disconnected, which keeps its id, or as a
-    /// new one. Writes the vault, then the record.
+    /// new one. Writes the vault, then the record. An address names one
+    /// connection, so another account at the address of one the home has is
+    /// refused.
     async fn add(
         &self,
         provider: ConnectionProvider,
         grants: Vec<Grant>,
         redeemed: Redeemed,
     ) -> Result<ConnectionId, String> {
+        let failed = |why: String| {
+            tracing::warn!("Failed to keep a connection: {why}");
+            why
+        };
         let mut held = self.vault.lock().await;
         let VaultState::Open { vault, .. } = &*held else {
-            return Err("This home's connections are unavailable".to_owned());
+            let why = "This home's connections are unavailable";
+            return Err(failed(why.to_owned()));
         };
         let subject = &redeemed.subject;
         let same = |e: &&OAuthEntry| helpers::is_account(e, provider, subject);
@@ -786,6 +810,24 @@ impl Connections {
                 live.then_some(connection.id)
             })
         });
+
+        let address = redeemed.address.trim();
+        let other = self.connections().into_iter().find(|connection| {
+            Some(connection.id) != existing
+                && connection.address.trim().eq_ignore_ascii_case(address)
+        });
+        if let Some(other) = other {
+            let at = match other.provider {
+                ConnectionProvider::Google => "Google",
+                ConnectionProvider::Microsoft => "Microsoft",
+                ConnectionProvider::Unknown => "another provider",
+            };
+            return Err(format!(
+                "{address} is already connected through {at}. Disconnect it \
+                 first to connect this account"
+            ));
+        }
+
         let id = existing
             .unwrap_or_else(|| ConnectionId::from_rng(&mut SysRng::new()));
 
@@ -814,7 +856,7 @@ impl Connections {
         };
         self.write(&mut held, keep)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| failed(e.to_string()))?;
         self.tokens.lock().unwrap().insert(id, redeemed.access);
 
         let connection = Connection {
@@ -829,10 +871,9 @@ impl Connections {
             connection,
             re: None,
         };
-        self.log
-            .append(vec![body])
-            .await
-            .map_err(|e| format!("Saving the connection failed: {e}"))?;
+        self.log.append(vec![body]).await.map_err(|e| {
+            failed(format!("Saving the connection failed: {e}"))
+        })?;
         Ok(id)
     }
 
@@ -1342,6 +1383,32 @@ mod test {
         assert_eq!(
             connections.resolve(Grant::Mail, Some("eve@example.com")),
             Err(ResolveError::NoSuchAccount { addresses }),
+        );
+    }
+
+    /// An address at which several connections grant the grant names none
+    /// of them.
+    #[test]
+    fn a_shared_address_names_no_connection() {
+        let connections = FakeConnections::new("http://127.0.0.1:1");
+        let both = [Grant::Mail, Grant::Calendar];
+        let google = connection("ada@example.com", &both);
+        connections.add(google.clone(), Ok("google".to_owned()));
+        let microsoft = Connection {
+            provider: ConnectionProvider::Microsoft,
+            ..connection("Ada@Example.com", &[Grant::Mail])
+        };
+        connections.add(microsoft, Ok("microsoft".to_owned()));
+
+        assert_eq!(
+            connections.resolve(Grant::Mail, Some("ada@example.com ")),
+            Err(ResolveError::SharedAddress {
+                address: "ada@example.com".to_owned(),
+            }),
+        );
+        assert_eq!(
+            connections.resolve(Grant::Calendar, Some("ada@example.com")),
+            Ok(google),
         );
     }
 
