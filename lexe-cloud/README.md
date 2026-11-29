@@ -580,15 +580,15 @@ tenant's container (the host drops traffic between tenants' veths), not
 the internet (the host forwards nothing to a container but replies). The
 host's own daemons, root's, still can.
 
-The home's model calls leave through `tinfoil-proxy` on the host, at
-`http://127.0.0.1:7445/v1`, which the image gives `lexebot` as
-`LEXE_BOT_PROVIDER_URL` (`nix/modules/lexebot.nix`). It verifies the
-provider's enclave and seals each request to it. A proxy in the container
-would be the agent's to rewrite. It runs as a dynamic user, sandboxed as
-tenant services are, reaches the internet and none of the host's
-neighbours, and keeps no key: `lexebot` sends the home's with each request.
-Nor does it pick a request's prompt-cache namespace: a request's own
-`user_cache_secret`, which each of `lexebot`'s carries, passes through
+The home's model calls leave through `tinfoil-proxy` on the host, the
+provider proxy, at `http://127.0.0.1:7445/v1`, which the image gives
+`lexebot` as `LEXE_BOT_PROVIDER_URL` (`nix/modules/lexebot.nix`). It
+verifies the provider's enclave and seals each request to it. A proxy in the
+container would be the agent's to rewrite. It runs as a dynamic user,
+sandboxed as tenant services are, reaches the internet and none of the
+host's neighbours, and keeps no key: `lexebot` sends the home's with each
+request. Nor does it pick a request's prompt-cache namespace: a request's
+own `user_cache_secret`, which each of `lexebot`'s carries, passes through
 untouched (tinfoil-proxy's `user_cache_secret.go`, whose tests run in its
 package's build); one without gets the proxy's, a random one it keeps in
 memory, having no home to persist it in. The proxy verifies the enclave
@@ -597,12 +597,23 @@ listens, or after 30 s. The `lexe-bot` service's instances start after it,
 so a home's first turn after boot finds it, and none waits longer on a slow
 proxy.
 
+The home's web searches leave through a second `tinfoil-proxy`, the search
+proxy, at `http://127.0.0.1:7446/mcp`, which the image gives `lexebot` as
+`LEXE_BOT_SEARCH_URL`. It is pinned to Tinfoil's web search enclave
+(`--host websearch.tinfoil.sh --repo tinfoilsh/confidential-websearch`), the
+only one it verifies, even when it reconnects, so a query passes only
+through something attested. It is sandboxed and reaches what the provider
+proxy does, and keeps no key either. No home waits for it, so a slow search
+enclave never holds up a home's start: a search made before it listens says
+it isn't ready yet.
+
 What listens on a host (`ss -ltn`), and what reaches it:
 
 - hostd's API, `0.0.0.0:7443`: the internet, and so a `lexe-bot`
   instance at `127.0.0.1`, which gains nothing by it: hostd never reads a
   peer's address, and answers only what it authenticates.
-- The proxy, `127.0.0.1:7445`: the `lexe-bot` service's instances.
+- The provider proxy, `127.0.0.1:7445`: the `lexe-bot` service's instances.
+- The search proxy, `127.0.0.1:7446`: the `lexe-bot` service's instances.
 - resolved's stubs: the host's, at `127.0.0.53` and `127.0.0.54`, and each
   tenant's, at its slot's gateway, port 53. No tenant service reaches
   them, and a container only its own gateway's (see "Tenants").
@@ -615,15 +626,15 @@ would listen on every address, is off. The debug image adds sshd, on port
 
 `checks.x86_64-linux.lexebot` checks the image's units as built, and runs
 `nix/tests/lexebot-network.nix`: on a VM of the image's modules, with
-listeners in place of hostd and the proxy and network namespaces behind
+listeners in place of hostd and the proxies and network namespaces behind
 `ve-<slot>` veths in place of containers, what listens on the host is the
-list above; a `lexe-bot` instance reaches its own tenant's port 3300, the
-proxy and hostd's port, and not another tenant's nor a DNS stub; another
-tenant service reaches its tenant but neither the proxy nor hostd's port;
-and neither another tenant's namespace, nor one beyond a link that isn't a
-tenant's, reaches a tenant's port 3300, nor does a tenant reach the
-host's. The proxy's listener starts 3 s late, as the real proxy does, and
-a `lexe-bot` instance started with it reaches it on its first try.
+list above; a `lexe-bot` instance reaches its own tenant's port 3300, both
+proxies and hostd's port, and not another tenant's nor a DNS stub; another
+tenant service reaches its tenant but neither proxy nor hostd's port; and
+neither another tenant's namespace, nor one beyond a link that isn't a
+tenant's, reaches a tenant's port 3300, nor does a tenant reach the host's.
+The provider proxy's listener starts 3 s late, as the real one does, and a
+`lexe-bot` instance started with it reaches it on its first try.
 
 Every tenant still has the lexe.bot profile, `nix/modules/lexe-bot.nix`, its
 own proxies and Claude Code inside the container, which `flake.nix` imports

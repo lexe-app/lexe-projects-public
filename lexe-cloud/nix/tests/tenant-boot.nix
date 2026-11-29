@@ -113,7 +113,7 @@ in
     { config, ... }:
     {
       imports = hostModules;
-      # hostd needs a vTPM, and the proxy the provider.
+      # hostd needs a vTPM, and the proxies their enclaves.
       systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart =
         lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
       # Brings slot `%i`'s home in, sandboxed and with the tools hostd has.
@@ -139,6 +139,8 @@ in
             };
         };
       systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart =
+        lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
+      systemd.services.lexe-bot-search-proxy.serviceConfig.ExecStart =
         lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
       environment.systemPackages = [ pkgs.cryptsetup ];
       # As `image.nix`: containers bind these in, from a host with no Nix.

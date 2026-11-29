@@ -4,9 +4,9 @@
 # the host's rules apply to it as to a container; a third namespace,
 # `outside`, is the internet. Each serves port 3300, as `lexebot computer`
 # does. The `lexe-bot` service's unit runs a probe in place of `lexebot run`,
-# and hostd's and the proxy's units a listener on their own addresses, as
-# hostd needs a vTPM and the proxy the provider: the units' confinement is
-# unchanged. An empty slot's tenant address is refused at once, and to a
+# and hostd's and the proxies' units a listener on their own addresses, as
+# hostd needs a vTPM and the proxies their enclaves: the units' confinement
+# is unchanged. An empty slot's tenant address is refused at once, and to a
 # tenant, as a running slot's.
 { hostModules }:
 { lib, pkgs, ... }:
@@ -66,6 +66,9 @@ in
     lexe-cloud.tenantServices.sample.command = "${probe}";
     systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart = lib.mkForce (listener "0.0.0.0" 7443);
     systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart = lib.mkForce "${slowProxy}";
+    systemd.services.lexe-bot-search-proxy.serviceConfig.ExecStart = lib.mkForce (
+      listener "127.0.0.1" 7446
+    );
     environment.systemPackages = [ pkgs.python3 ];
   };
 
@@ -76,6 +79,7 @@ in
     tools = 3300
     hostd = ("127.0.0.1", 7443)
     proxy = ("127.0.0.1", 7445)
+    search = ("127.0.0.1", 7446)
     stub = ("127.0.0.53", 53)
     connect = "${connect}"
     tenants = {"slot1": "10.231.2", "slot2": "10.231.3"}
@@ -137,8 +141,10 @@ in
 
     host.wait_for_unit("lexe-cloud-hostd.service")
     host.wait_for_unit("lexe-bot-provider-proxy.service")
+    host.wait_for_unit("lexe-bot-search-proxy.service")
     host.wait_for_unit("systemd-resolved.service")
-    host.wait_until_succeeds(f"bash -c 'exec 3<>/dev/tcp/{hostd[0]}/{hostd[1]}'")
+    for address, port in [hostd, search]:
+        host.wait_until_succeeds(f"bash -c 'exec 3<>/dev/tcp/{address}/{port}'")
 
     with subtest("the proxy counts as started once it listens"):
         host.succeed(f"bash -c 'exec 3<>/dev/tcp/{proxy[0]}/{proxy[1]}'")
@@ -158,11 +164,11 @@ in
     lexe_bot = probe(
         "lexe-bot",
         "slot1",
-        [(own, tools), (other, tools), proxy, hostd, stub, gateway],
+        [(own, tools), (other, tools), proxy, search, hostd, stub, gateway],
     )
-    sample = probe("sample", "slot1", [(own, tools), proxy, hostd])
+    sample = probe("sample", "slot1", [(own, tools), proxy, search, hostd])
 
-    with subtest("what listens on the host is hostd, the proxy and DNS"):
+    with subtest("what listens on the host is hostd, the proxies and DNS"):
         # The host's network namespace; tenants' are their own. Who
         # reaches each is below.
         sockets = host.succeed("ss -Hltn | awk '{print $4}'").split()
@@ -170,7 +176,12 @@ in
         listening = {re.sub(r"%\w+:", ":", s) for s in sockets}
         dns = {f"10.231.{n}.1:53" for n in range(2, 6)}
         dns |= {"127.0.0.53:53", "127.0.0.54:53"}
-        assert listening == {"0.0.0.0:7443", "127.0.0.1:7445", *dns}, listening
+        assert listening == {
+            "0.0.0.0:7443",
+            "127.0.0.1:7445",
+            "127.0.0.1:7446",
+            *dns,
+        }, listening
 
     with subtest("a tenant's lexe-bot service reaches its own tool server"):
         assert lexe_bot[f"{own}:{tools}"] == "yes", lexe_bot
@@ -184,8 +195,9 @@ in
     with subtest("nor the internet"):
         assert not reaches("outside", own, tools)
 
-    with subtest("the lexe-bot service reaches the proxy, and hostd's API"):
+    with subtest("the lexe-bot service reaches the proxies, and hostd's API"):
         assert lexe_bot["127.0.0.1:7445"] == "yes", lexe_bot
+        assert lexe_bot["127.0.0.1:7446"] == "yes", lexe_bot
         assert lexe_bot["127.0.0.1:7443"] == "yes", lexe_bot
 
     with subtest("and no DNS listener, at the loopback or a gateway"):
@@ -194,11 +206,13 @@ in
 
     with subtest("another tenant service reaches no loopback listener"):
         assert sample["127.0.0.1:7445"] == "no", sample
+        assert sample["127.0.0.1:7446"] == "no", sample
         assert sample["127.0.0.1:7443"] == "no", sample
         assert sample[f"{own}:{tools}"] == "yes", sample
 
     with subtest("nor does a tenant's container, which reaches no host port"):
         assert not reaches("slot1", gateway[0], 7445)
+        assert not reaches("slot1", gateway[0], 7446)
         assert not reaches("slot1", gateway[0], 7443)
         assert not reaches("slot1", "127.0.0.1", 7445)
 

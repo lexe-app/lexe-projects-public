@@ -203,7 +203,7 @@
         # lexe.bot's home (`nix/modules/lexebot.nix`): the image's units as
         # built, and on a VM (`nix/tests/lexebot-network.nix`) what listens
         # on a host and who reaches it and a tenant's tool server, and that a
-        # home starts once the proxy listens.
+        # home starts once the provider proxy listens.
         lexebot =
           let
             units = image.nixos.config.environment.etc."systemd/system".source;
@@ -222,6 +222,10 @@
               sed -n "s/^$2=//p" "$1" | tr ' ' '\n' | grep -qxF "$3" ||
                 { echo "Not in $1's $2=: $3"; exit 1; }
             }
+            unlisted() {
+              ! sed -n "s/^$2=//p" "$1" | tr ' ' '\n' | grep -qxF "$3" ||
+                { echo "In $1's $2=: $3"; exit 1; }
+            }
             service=${units}/lexe-cloud-service-lexe-bot@.service
             grep -qE '^ExecStart=/nix/store/[a-z0-9]+-lexebot-[^/]+/bin/lexebot run$' "$service"
             has "$service" IPAddressAllow=127.0.0.1/32
@@ -229,6 +233,10 @@
             has "$service" IPAddressDeny=10.0.0.0/8
             lists "$service" Wants lexe-bot-provider-proxy.service
             lists "$service" After lexe-bot-provider-proxy.service
+            # It reaches the search proxy, and never waits for it.
+            has "$service" 'Environment="LEXE_BOT_SEARCH_URL=http://127.0.0.1:7446/mcp"'
+            unlisted "$service" Wants lexe-bot-search-proxy.service
+            unlisted "$service" After lexe-bot-search-proxy.service
             grep -qF -- '--service lexe-bot' ${units}/lexe-cloud-hostd.service
 
             proxy=${units}/lexe-bot-provider-proxy.service
@@ -241,6 +249,17 @@
             listening=$(sed -n 's/^ExecStartPost=//p' "$proxy")
             grep -qF /dev/tcp/127.0.0.1/7445 "$listening"
             grep -qE '/bin/timeout 30 ' "$listening"
+
+            search=${units}/lexe-bot-search-proxy.service
+            grep -qF -- '--bind 127.0.0.1 --port 7446 --host websearch.tinfoil.sh --repo tinfoilsh/confidential-websearch' "$search"
+            # It doesn't wait for its port, and is otherwise the provider
+            # proxy's unit: the same sandbox and egress.
+            if grep -q '^ExecStartPost=' "$search"; then
+              echo "$search waits for its port"
+              exit 1
+            fi
+            diff <(grep -vE '^(Description|ExecStart|ExecStartPost)=' "$proxy") \
+              <(grep -vE '^(Description|ExecStart)=' "$search")
 
             computer=${tenantUnits}/lexebot-computer.service
             has "$computer" User=agent
