@@ -5,9 +5,17 @@
 use std::{
     collections::HashMap,
     fs, future,
-    os::unix::fs::{PermissionsExt, symlink},
+    io::Read,
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        io::AsRawFd,
+        net::UnixStream,
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
+    process, ptr,
     sync::{Arc, Mutex},
+    thread,
     time::Duration,
 };
 
@@ -289,6 +297,25 @@ impl Fixture {
             layout.link.with_file_name(".lexebot.update"),
         ] {
             assert!(fs::symlink_metadata(&leftover).is_err(), "{leftover:?}");
+        }
+    }
+
+    /// Holds the lock that one update at a time takes, as another update
+    /// would, until it is dropped. A child forked elsewhere in the process
+    /// while an update here held the lock keeps it held until the child
+    /// execs, so this waits that out, up to [`PATIENCE`].
+    async fn another_update(&self) -> fs::File {
+        let path = self.update.layout.releases.join(".update.lock");
+        let lock = fs::File::create(&path).unwrap();
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return lock,
+                Err(fs::TryLockError::WouldBlock)
+                    if tokio::time::Instant::now() < deadline =>
+                    tokio::time::sleep(Duration::from_millis(1)).await,
+                Err(e) => panic!("Failed to lock {path:?}: {e:?}"),
+            }
         }
     }
 }
@@ -747,8 +774,7 @@ async fn a_switch_moves_the_link() {
 
     fixture.publish_good(&newer);
     fixture.update.stage().await.unwrap();
-    let lock = fs::File::create(layout.releases.join(".update.lock")).unwrap();
-    lock.try_lock().unwrap();
+    let lock = fixture.another_update().await;
     for error in [
         fixture.update.stage().await.unwrap_err(),
         fixture.update.switch(&newer).unwrap_err(),
@@ -762,6 +788,52 @@ async fn a_switch_moves_the_link() {
     assert_eq!(fixture.linked(), layout.binary(&newer.name()));
     assert_eq!(fs::read(&layout.link).unwrap(), binary(&newer));
     fixture.assert_clean();
+}
+
+/// A switch just after another update ends goes ahead, though a child
+/// forked while that update held the lock holds it a moment longer.
+#[tokio::test]
+async fn a_switch_waits_out_a_forked_childs_lock() {
+    let fixture = Fixture::new().await;
+    let newer = release("0.1.0", 0xcc, 200);
+    fixture.publish_good(&newer);
+    fixture.update.stage().await.unwrap();
+
+    let lock = fixture.another_update().await;
+    let child = fork_holding();
+    drop(lock);
+    fixture.update.switch(&newer).unwrap();
+    let layout = &fixture.update.layout;
+    assert_eq!(fixture.linked(), layout.binary(&newer.name()));
+    child.join().unwrap();
+}
+
+/// Forks a child that waits 20 ms before it execs, and so holds what this
+/// process has open until then, as a tool's command does for a moment.
+/// Returns once the child is forked, with the thread that waits for it.
+fn fork_holding() -> thread::JoinHandle<()> {
+    let (mut forked, tell) = UnixStream::pair().unwrap();
+    let spawner = thread::spawn(move || {
+        let tell_fd = tell.as_raw_fd();
+        let held = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 20_000_000,
+        };
+        let mut command = process::Command::new("true");
+        // SAFETY: Between fork and exec, the closure makes only calls that
+        // are async-signal-safe, and allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                libc::write(tell_fd, [0u8].as_ptr().cast(), 1);
+                libc::nanosleep(&held, ptr::null_mut());
+                Ok(())
+            });
+        }
+        command.status().unwrap();
+        drop(tell);
+    });
+    forked.read_exact(&mut [0]).unwrap();
+    spawner
 }
 
 // --- A machine home's update of itself --- //
@@ -843,10 +915,13 @@ async fn a_failed_switch_is_refused() {
     let running = start_home(&world, Some(fixture.update.clone())).await;
     let hub = &running.home.hub;
     hub.set_update(Some(newer.clone()));
+    // The home's own checks for a release, which run all along, fail from
+    // here on, so that they stage nothing: not the release again once its
+    // directory is gone, nor its name for the clients.
+    fixture.server.serve("/releases/latest.json", Vec::new(), 0);
 
     let layout = &fixture.update.layout;
-    let lock = fs::File::create(layout.releases.join(".update.lock")).unwrap();
-    lock.try_lock().unwrap();
+    let lock = fixture.another_update().await;
     let why = "Failed to switch to lexebot 0.1.0-cccccccccccc: Another update \
                of lexebot runs";
     assert_eq!(ask_update(&running).as_deref(), Some(why));

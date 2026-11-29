@@ -20,7 +20,8 @@ use std::{
     os::unix::fs::symlink,
     path::{Component, Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail, ensure};
@@ -117,6 +118,10 @@ impl Layout {
     const NEW_LINK: &str = ".lexebot.update";
     /// What one update at a time locks, in [`Self::releases`].
     const LOCK: &str = ".update.lock";
+    /// How long [`Self::lock`] waits for the lock. A child that `lexebot`
+    /// forked while it held the lock, as a tool's command, keeps the lock
+    /// held until the child execs, a moment after `lexebot` releases it.
+    const LOCK_GRACE: Duration = Duration::from_millis(200);
     /// The origin last installed from, by the installer or by an update from
     /// a home, in [`Self::releases`].
     const ORIGIN: &str = "origin";
@@ -225,9 +230,20 @@ impl Layout {
         }
     }
 
-    /// [`Self::try_lock`], failing if another update holds the lock.
+    /// [`Self::try_lock`], failing if another update holds the lock still
+    /// after [`Self::LOCK_GRACE`].
     fn lock(&self) -> anyhow::Result<fs::File> {
-        self.try_lock()?.context("Another update of lexebot runs")
+        let deadline = Instant::now() + Self::LOCK_GRACE;
+        loop {
+            if let Some(lock) = self.try_lock()? {
+                return Ok(lock);
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Another update of lexebot runs"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Removes what an update leaves until it is done, as one that stopped
