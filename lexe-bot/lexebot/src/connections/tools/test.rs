@@ -29,7 +29,7 @@ use crate::test_utils::{
     connections::FakeConnections,
     google::{FakeGoogle, GoogleAccount, WriteFailure},
     mail::{FakeAttachment, FakeMail, INVOICE_CSV, INVOICE_PDF},
-    microsoft::{FakeMicrosoft, MicrosoftAccount},
+    microsoft::{FakeMicrosoft, MicrosoftAccount, outlook::OutlookAttachment},
 };
 
 const MAIL: &[&str] = &[
@@ -219,6 +219,47 @@ impl World {
         }
     }
 
+    /// The name and bytes of each file of each mail Ada sent, or saved as a
+    /// draft if `drafts`.
+    fn files(&self, drafts: bool) -> Vec<Vec<(String, Vec<u8>)>> {
+        match &self.fake {
+            Fake::Google(google) => {
+                let mails = match drafts {
+                    true => google.drafts(&ada()),
+                    false => google.sent(&ada()),
+                };
+                mails
+                    .iter()
+                    .map(|mail| {
+                        let parsed = mail.parsed();
+                        let files = parsed.attachments().into_iter();
+                        files
+                            .map(|file| {
+                                (file.filename().unwrap(), file.body.clone())
+                            })
+                            .collect()
+                    })
+                    .collect()
+            }
+            Fake::Microsoft(microsoft) => {
+                let ada = microsoft_account(&ada());
+                let mails = match drafts {
+                    true => microsoft.drafts(&ada),
+                    false => microsoft.sent(&ada),
+                };
+                let file = |(_, file): &(_, OutlookAttachment)| match file {
+                    OutlookAttachment::File { file, .. } =>
+                        (file.name.clone(), file.data.clone()),
+                    other => panic!("Not a file: {other:?}"),
+                };
+                mails
+                    .iter()
+                    .map(|mail| mail.attachments.iter().map(file).collect())
+                    .collect()
+            }
+        }
+    }
+
     /// Puts `event`, as Google has one, in Ada's main calendar, as the
     /// provider has one: its id.
     fn add_event(&self, event: Value) -> String {
@@ -392,10 +433,11 @@ fn asked(text: &str) -> Vec<Node> {
     }]
 }
 
-/// Runs a turn of `harness` from `path` in `mode` into `sink`, with
-/// `approval` given.
+/// Runs a turn of `harness` on `computer` from `path` in `mode` into
+/// `sink`, with `approval` given.
 async fn turn(
     harness: &AgentHarness,
+    computer: &MemoryComputer,
     path: Vec<Node>,
     mode: Mode,
     mut sink: RecordingSink,
@@ -408,12 +450,11 @@ async fn turn(
         mode,
         unattended: false,
     };
-    let computer = MemoryComputer::new(ComputerState::Ready);
     let (mut ctl, handle) = TurnControl::new();
     if let Some(approval) = approval {
         assert!(handle.approve(approval));
     }
-    let end = harness.run(turn, &computer, &mut sink, &mut ctl).await;
+    let end = harness.run(turn, computer, &mut sink, &mut ctl).await;
     (end.unwrap(), sink)
 }
 
@@ -426,27 +467,53 @@ fn payloads(sink: &RecordingSink) -> Vec<Payload> {
 /// Runs a call of `name` with `input` through the harness in `auto`,
 /// approved with a signature: the payloads the approved turn finished.
 async fn approved(world: &World, name: &str, input: Value) -> Vec<Payload> {
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let (path, sink, call) = ask(world, &computer, name, input).await;
+    approve(world, &computer, path, &sink, call).await
+}
+
+/// Plans a call of `name` with `input` through the harness in `auto`, on
+/// `computer`, until it asks for a signed approval: the chat's path after
+/// the turn, the turn's sink, and the call's node.
+async fn ask(
+    world: &World,
+    computer: &MemoryComputer,
+    name: &str,
+    input: Value,
+) -> (Vec<Node>, RecordingSink, NodeId) {
     let input = input.to_string();
     let calls = [("c1", name, input.as_str())];
-    let replies = vec![Reply::calls("", &calls), Reply::text("Done")];
-    let (harness, _endpoint) = world.harness(replies).await;
+    let (harness, _endpoint) =
+        world.harness(vec![Reply::calls("", &calls)]).await;
     let asked = asked("Go");
     let sink = RecordingSink::default();
     let (end, sink) =
-        turn(&harness, asked.clone(), Mode::Auto, sink, None).await;
+        turn(&harness, computer, asked.clone(), Mode::Auto, sink, None).await;
     let call = sink.finished()[1].0;
     assert_eq!(end, TurnEnd::Approval { call });
+    (sink.path(&asked), sink, call)
+}
 
+/// Approves `call`, asked by the turn into `sink` that left `path`, with a
+/// signature, through a new harness as after a restart: the payloads the
+/// approved turn finished.
+async fn approve(
+    world: &World,
+    computer: &MemoryComputer,
+    path: Vec<Node>,
+    sink: &RecordingSink,
+    call: NodeId,
+) -> Vec<Payload> {
+    let (harness, _endpoint) = world.harness(vec![Reply::text("Done")]).await;
     let approval = Approval {
         node: NodeId::from_array([0xf2; 16]),
         call,
         allow: true,
         sig: Some(ed25519::Signature::new([5; 64])),
     };
-    let path = sink.path(&asked);
-    let after = RecordingSink::after(&sink);
+    let after = RecordingSink::after(sink);
     let (end, after) =
-        turn(&harness, path, Mode::Auto, after, Some(approval)).await;
+        turn(&harness, computer, path, Mode::Auto, after, Some(approval)).await;
     assert_eq!(end, TurnEnd::Done);
     payloads(&after)
 }
@@ -1235,6 +1302,180 @@ async fn header_injection_is_refused() {
         }
         assert!(world.calls().is_empty());
     }
+}
+
+/// A draft and a send attach files by path, under their names: a small
+/// one, and one past what Graph takes in one request, which goes by an
+/// upload session. Each answer names the files, with their sizes.
+#[tokio::test]
+async fn a_mail_attaches_files_by_path() {
+    let large = vec![0xa5; 7 << 19];
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let pdf = Path::new("notes/invoice-42.pdf");
+        computer.write(pdf, INVOICE_PDF).await.unwrap();
+        computer
+            .write(Path::new("scan.tiff"), &large)
+            .await
+            .unwrap();
+        let input = json!({
+            "to": "bob@example.com",
+            "subject": "Scans",
+            "text": "Attached.",
+            "attachments": ["notes/invoice-42.pdf", "~/scan.tiff"],
+        });
+        let attached = json!([
+            { "name": "invoice-42.pdf", "size": INVOICE_PDF.len() },
+            { "name": "scan.tiff", "size": large.len() },
+        ]);
+
+        let draft = world.run_on(&computer, "draft_mail", input.clone()).await;
+        assert_eq!(draft.unwrap()["attached"], attached);
+        let (path, sink, call) =
+            ask(&world, &computer, "send_mail", input).await;
+        let sent = approve(&world, &computer, path, &sink, call).await;
+        let (answer, is_error) = result(&sent);
+        assert!(!is_error, "{answer}");
+        let answer = serde_json::from_str::<Value>(&answer).unwrap();
+        assert_eq!(answer["attached"], attached);
+
+        let files = vec![
+            ("invoice-42.pdf".to_owned(), INVOICE_PDF.to_vec()),
+            ("scan.tiff".to_owned(), large.clone()),
+        ];
+        assert_eq!(world.files(true), world.files(false));
+        assert_eq!(world.files(false), [files]);
+    }
+}
+
+/// A file that can't be attached fails the call before anyone is asked:
+/// one that is missing, a directory, more files than a mail takes, or
+/// more bytes together.
+#[tokio::test]
+async fn a_file_that_cant_be_attached_is_never_asked() {
+    let world = World::ada().await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    computer.create_dir(Path::new("notes")).await.unwrap();
+    let half = vec![0; (10 << 20) + 1];
+    computer.write(Path::new("a.bin"), &half).await.unwrap();
+    computer.write(Path::new("b.bin"), &half).await.unwrap();
+    let cases = [
+        (
+            json!(["gone.pdf"]),
+            "gone.pdf can't be attached: nothing is there",
+        ),
+        (
+            json!(["~/notes"]),
+            "~/notes can't be attached: it is a directory",
+        ),
+        (
+            json!(vec!["a.bin"; 11]),
+            "A mail attaches at most 10 files, not 11",
+        ),
+        (
+            json!(["a.bin", "b.bin"]),
+            "The files are 20971522 bytes together, more than the 20971520 \
+             (20 MiB) that a mail attaches",
+        ),
+    ];
+    for (attachments, why) in cases {
+        let input = json!({
+            "to": "bob@example.com",
+            "subject": "Hi",
+            "text": "Hi",
+            "attachments": attachments,
+        });
+        let input = input.to_string();
+        let calls = [("c1", "send_mail", input.as_str())];
+        let replies = vec![Reply::calls("", &calls), Reply::text("Done")];
+        let (harness, _endpoint) = world.harness(replies).await;
+        let sink = RecordingSink::default();
+        let asked = asked("Go");
+        let (end, sink) =
+            turn(&harness, &computer, asked, Mode::Auto, sink, None).await;
+        assert_eq!(end, TurnEnd::Done);
+        assert_eq!(result(&payloads(&sink)), (why.to_owned(), true));
+    }
+    assert!(world.google().sent(&ada()).is_empty());
+}
+
+/// An approval binds the files as they were when it was asked, through a
+/// restart: a mail whose file changed since is refused, sending nothing,
+/// and one whose files are unchanged is sent.
+#[tokio::test]
+async fn an_approval_binds_the_files_as_asked() {
+    let world = World::ada().await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let notes = Path::new("notes.txt");
+    computer.write(notes, b"Draft one").await.unwrap();
+    let input = json!({
+        "to": "bob@example.com",
+        "subject": "Notes",
+        "text": "Attached.",
+        "attachments": ["notes.txt"],
+    });
+
+    let (path, sink, call) =
+        ask(&world, &computer, "send_mail", input.clone()).await;
+    computer.write(notes, b"Draft two").await.unwrap();
+    let refused = approve(&world, &computer, path, &sink, call).await;
+    let why = "notes.txt changed after the approval was asked. Ask again.";
+    assert_eq!(result(&refused), (why.to_owned(), true));
+    assert!(effects(&refused).is_empty());
+    assert!(world.google().sent(&ada()).is_empty());
+
+    let (path, sink, call) = ask(&world, &computer, "send_mail", input).await;
+    let sent = approve(&world, &computer, path, &sink, call).await;
+    assert!(!result(&sent).1);
+    let files = vec![("notes.txt".to_owned(), b"Draft two".to_vec())];
+    assert_eq!(world.files(false), [files]);
+}
+
+/// An approval asked before an update, by a harness that bound nothing,
+/// covers a mail without files, which is sent, but no file: a mail with
+/// one is refused, and nothing is sent.
+#[tokio::test]
+async fn an_approval_asked_before_binding_covers_no_files() {
+    let world = World::ada().await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    computer
+        .write(Path::new("notes.txt"), b"Notes")
+        .await
+        .unwrap();
+    let mail =
+        json!({ "to": "bob@example.com", "subject": "Hi", "text": "Hi" });
+    let mut with_file = mail.clone();
+    with_file["attachments"] = json!(["notes.txt"]);
+    // Strips the bound from `call`'s node in `path`, as an older harness
+    // left the node, and says whether there was one.
+    let unbound = |mut path: Vec<Node>, call: NodeId| {
+        let node = path.iter_mut().find(|node| node.id == call).unwrap();
+        let mut took = false;
+        if let Some(entry) = &node.harness {
+            let mut entry = serde_json::from_str::<Value>(entry).unwrap();
+            took = entry.as_object_mut().unwrap().remove("bound").is_some();
+            node.harness = Some(entry.to_string());
+        }
+        (path, took)
+    };
+
+    let (path, sink, call) = ask(&world, &computer, "send_mail", mail).await;
+    let (path, took) = unbound(path, call);
+    assert!(!took);
+    let sent = approve(&world, &computer, path, &sink, call).await;
+    assert!(!result(&sent).1);
+    assert_eq!(world.google().sent(&ada()).len(), 1);
+
+    let (path, sink, call) =
+        ask(&world, &computer, "send_mail", with_file).await;
+    let (path, took) = unbound(path, call);
+    assert!(took);
+    let refused = approve(&world, &computer, path, &sink, call).await;
+    let why = "The approval was asked before lexebot bound approvals to \
+               files, so it doesn't cover them. Ask again.";
+    assert_eq!(result(&refused), (why.to_owned(), true));
+    assert_eq!(world.google().sent(&ada()).len(), 1);
 }
 
 // --- Calendar --- //
