@@ -226,8 +226,8 @@ async fn shows_a_refused_start_over_as_the_home_is() {
 async fn drops_a_start_over_whose_wake_failed() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
-    let full = ErrorResponse::new(BotErrorKind::AtCapacity, "unavailable");
-    platform.servers().refuse_provision = Some((503, full));
+    let unreachable = ErrorResponse::new(BotErrorKind::Connect, "unreachable");
+    platform.servers().refuse_provision = Some((503, unreachable));
     client.dispatch(Intent::StartOver {
         home: cloud.to_string(),
     });

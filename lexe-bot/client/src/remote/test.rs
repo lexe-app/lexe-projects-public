@@ -225,6 +225,8 @@ struct Servers {
     old_attest: bool,
     /// When the desktop was read, in unix milliseconds by the test's clock.
     desktop_reads: Vec<u64>,
+    /// When the cloud home's wakes were asked for, likewise.
+    wake_times: Vec<u64>,
     /// No host runs the desktop: it reads asleep until a wake places it.
     asleep: bool,
     /// How many more reads find the desktop going to sleep on its host, as
@@ -356,6 +358,9 @@ struct Servers {
     /// and how many more to fail, as lexe.cloud failing would.
     pending_makes: u32,
     fail_makes: u32,
+    /// What the next wakes of the cloud home fail with, the first first, as
+    /// lexe.bot answers when lexe.cloud fails or refuses them.
+    fail_wakes: Vec<(u16, ErrorResponse)>,
     /// Loses the answer to the next sign-up, which goes through.
     lose_signup_answer: bool,
     /// The links mailed, oldest first.
@@ -1764,6 +1769,9 @@ impl Servers {
 
     fn wake(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
         bot_account(bearer)?;
+        if !self.fail_wakes.is_empty() {
+            return Err(self.fail_wakes.remove(0));
+        }
         if self.has_no_computer() {
             self.computerless_wakes += 1;
             return Err(refused(409, BotErrorKind::NoComputer, "No computer"));
@@ -3053,6 +3061,9 @@ impl Platform for TestPlatform {
             servers.urls.push(request.url.clone());
             if url.ends_with("/api/v1/desktop") {
                 servers.desktop_reads.push(now_ms);
+            }
+            if url.ends_with("/wake") {
+                servers.wake_times.push(now_ms);
             }
             servers.bodies.extend(request.body.clone());
             let client = request
@@ -9692,7 +9703,8 @@ async fn wakes_and_provisions_the_cloud_home() {
 
 /// A wake that the host refuses for want of a free slot says so, and stays
 /// so while the server lists the home asleep, until a wake; one refused
-/// with any other 503 says only what is true of all of them.
+/// with another 503 that isn't tried again says only what is true of all
+/// of them.
 #[tokio::test]
 async fn shows_why_a_wake_failed() {
     let (client, platform) = client();
@@ -9729,8 +9741,8 @@ async fn shows_why_a_wake_failed() {
     assert!(asleep.await.is_err());
     assert!(no_room(&watch));
 
-    let full = ErrorResponse::new(BotErrorKind::AtCapacity, "unavailable");
-    platform.servers().refuse_provision = Some((503, full));
+    let unreachable = ErrorResponse::new(BotErrorKind::Connect, "unreachable");
+    platform.servers().refuse_provision = Some((503, unreachable));
     client.dispatch(wake());
     watch
         .until("can't start", failed("The cloud home cannot start now"))
@@ -13209,6 +13221,163 @@ async fn a_wake_asked_during_one_that_fails_runs_after_it() {
     servers_hold(&platform, "the next wake", |s| s.wakes == wakes + 2).await;
     platform.servers().refuse_provision = None;
     provisioned(&platform, 1).await;
+}
+
+/// lexe.bot's answer to a wake that lexe.cloud failed, which may pass.
+fn cloud_failed() -> (u16, ErrorResponse) {
+    let msg = "lexe.cloud: General server error";
+    refused(503, BotErrorKind::Connect, msg)
+}
+
+/// A wake that lexe.cloud fails twice is tried again until it is taken: the
+/// home that a send waits on comes up, and never shows the wake failed.
+#[tokio::test]
+async fn a_wake_that_fails_for_a_while_is_tried_again() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    let wakes = platform.servers().wakes;
+    platform.servers().fail_wakes = vec![cloud_failed(); 2];
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    provisioned(&platform, 1).await;
+    lexebot_up(&platform, &client, home);
+    let shown = shown_until(&mut watch, home, |state| *state == ONLINE).await;
+    assert!(!shown.iter().any(failed), "{shown:?}");
+    let servers = platform.servers();
+    assert!(servers.fail_wakes.is_empty());
+    assert_eq!(servers.wakes, wakes + 1);
+}
+
+/// A wake that lexe.cloud keeps failing shows that it failed, with why,
+/// only once its tries are spent: one, and one after each of its waits.
+#[tokio::test]
+async fn a_wake_that_keeps_failing_shows_it_after_its_tries() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    let fails = 100;
+    platform.servers().fail_wakes = vec![cloud_failed(); fails];
+
+    let began = platform.now_ms();
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let shown = shown_until(&mut watch, home, failed).await;
+    let waited = Duration::from_millis(platform.now_ms() - began);
+    // Each wait is at least half its schedule's.
+    let waits = Ctx::WAKE_RETRIES;
+    let least = waits.iter().sum::<Duration>() / 2;
+    assert!(waited >= least, "{waited:?}: {shown:?}");
+    let tries = fails - platform.servers().fail_wakes.len();
+    assert_eq!(tries, waits.len() + 1);
+    let Some(HomeState::Failed { error }) = shown.last() else {
+        unreachable!("Shown until failed");
+    };
+    assert!(error.message.contains("unreachable"), "{error:?}");
+}
+
+/// A wake whose tries are slow to fail starts none later than
+/// [`Ctx::WAKE_RETRY_FOR`] after its first, but tries once more then after
+/// a failure just before it.
+#[tokio::test]
+async fn a_wake_slow_to_fail_tries_last_by_its_bound() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    platform.servers().fail_wakes = vec![cloud_failed(); 100];
+
+    // Four tries fail at once, and the fifth just before the bound, which
+    // one of the longest waits follows.
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let tried = async || platform.servers().wake_times.len() >= 4;
+    poll_until("four tries", tried).await;
+    let began = {
+        let mut servers = platform.servers();
+        assert_eq!(servers.wake_times.len(), 4);
+        servers.hold_wakes = true;
+        servers.wake_times[0]
+    };
+    let bound = began + Ctx::WAKE_RETRY_FOR.as_millis() as u64;
+    let hold = (bound - 50).saturating_sub(platform.now_ms());
+    tokio::time::sleep(Duration::from_millis(hold)).await;
+    platform.servers().hold_wakes = false;
+
+    shown_until(&mut watch, home, failed).await;
+    let times = platform.servers().wake_times.clone();
+    assert_eq!(times.len(), 6, "{times:?}");
+    // Allows for the real time that the test takes.
+    assert!(times[5] < bound + 50, "Bound {bound}: {times:?}");
+}
+
+/// A wake that a host refuses as busy, `AtCapacity`, is tried again until
+/// it is taken: the home that a send waits on comes up, and never shows
+/// the wake failed.
+#[tokio::test]
+async fn a_wake_a_busy_host_refuses_is_tried_again() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    let busy = ErrorResponse {
+        code: HostdErrorKind::AtCapacity.code(),
+        msg: "Busy; retry later".to_owned(),
+        data: None,
+    };
+    platform.servers().refuse_provision = Some((503, busy));
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    let refused = async || {
+        let servers = platform.servers();
+        servers
+            .urls
+            .iter()
+            .any(|url| url.ends_with("/provision/key"))
+    };
+    poll_until("a refused provision", refused).await;
+    platform.servers().refuse_provision = None;
+    provisioned(&platform, 1).await;
+    lexebot_up(&platform, &client, home);
+    let shown = shown_until(&mut watch, home, |state| *state == ONLINE).await;
+    assert!(!shown.iter().any(failed), "{shown:?}");
+}
+
+/// A wake that lexe.cloud refuses for the account shows that at once, and
+/// isn't tried again.
+#[tokio::test]
+async fn a_refused_wake_shows_it_at_once() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    let wakes = platform.servers().wakes;
+    let frozen = "lexe.cloud: This account is frozen";
+    platform.servers().fail_wakes =
+        vec![refused(502, BotErrorKind::Cloud, frozen)];
+
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let shown = shown_until(&mut watch, home, failed).await;
+    let Some(HomeState::Failed { error }) = shown.last() else {
+        unreachable!("Shown until failed");
+    };
+    assert_eq!(error.message, frozen);
+    // Long enough for every try a wake that may pass gets.
+    tokio::time::sleep(Ctx::WAKE_RETRIES.iter().sum()).await;
+    let servers = platform.servers();
+    assert!(servers.fail_wakes.is_empty());
+    assert_eq!(servers.wakes, wakes);
 }
 
 /// Focus on a cloud home that this client's wake left starting wakes it no

@@ -57,7 +57,7 @@ use crate::{
         Ctx, TaskError, Token, fresh,
         http::{ApiError, Server},
     },
-    view::{ErrorKind, ErrorView, HomeState, WakeStep},
+    view::{ErrorKind, ErrorView, HomeState, SyncState, WakeStep},
 };
 
 /// The relay's answer to `POST /relay/{instance}/attest`: lexe.cloud's
@@ -176,11 +176,48 @@ impl Ctx {
         true => Duration::from_secs(3),
         false => Duration::from_secs(5 * 60),
     };
+    /// How long a wake that failed for a reason that may pass waits before
+    /// each next try, before jitter: about two minutes in all.
+    pub(super) const WAKE_RETRIES: [Duration; 7] = match cfg!(test) {
+        true => [
+            Duration::from_millis(20),
+            Duration::from_millis(40),
+            Duration::from_millis(80),
+            Duration::from_millis(150),
+            Duration::from_millis(300),
+            Duration::from_millis(300),
+            Duration::from_millis(300),
+        ],
+        false => [
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            Duration::from_secs(8),
+            Duration::from_secs(15),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        ],
+    };
+    /// How long after its first try a wake may start its last, which bounds
+    /// a wake whose tries are slow to fail: a wait that would end later
+    /// ends then.
+    pub(super) const WAKE_RETRY_FOR: Duration = match cfg!(test) {
+        true => Duration::from_secs(2),
+        false => Duration::from_secs(2 * 60),
+    };
+    /// How often a wake waiting to try again looks for what ends the wait.
+    const WAKE_RETRY_POLL: Duration = match cfg!(test) {
+        true => Duration::from_millis(10),
+        false => Duration::from_secs(1),
+    };
 
     /// Wakes cloud home `home`, and provisions its host, reporting each
     /// step in the home's state. A home with no computer is made one first
     /// if `make`, as for the user's use, and else left as it is; so is a
     /// home whose session is open.
+    ///
+    /// A wake that fails for a reason that may pass is tried again, as
+    /// [`Self::wake_retrying`] says, and shows its steps until the last try.
     ///
     /// A wake asked for while another runs joins it: unless that one woke
     /// the home, one more runs after it, which makes a computer if any that
@@ -196,7 +233,7 @@ impl Ctx {
         }
         loop {
             self.lock().failed_starts.remove(&home);
-            let woken = self.wake_cloud(home, make).await;
+            let woken = self.wake_retrying(home, &mut make).await;
             let asked = self.lock().waking.remove(&home).flatten();
             let done = matches!(woken, Ok(Woken::Up) | Err(TaskError::Stopped));
             // A wake that got the home up is reported once its session's
@@ -262,6 +299,76 @@ impl Ctx {
                 waking.insert(None);
                 true
             }
+        }
+    }
+
+    /// Wakes `home` as [`Self::wake_cloud`] does, trying again after each
+    /// wait of [`Self::WAKE_RETRIES`], jittered, while it fails for a reason
+    /// that may pass, up to [`Self::WAKE_RETRY_FOR`] after the first try.
+    /// lexe.bot takes only four wake reports a minute, so only the last try
+    /// is reported, by [`Self::wake`].
+    async fn wake_retrying(
+        &self,
+        home: HomeId,
+        make: &mut bool,
+    ) -> Result<Woken, TaskError> {
+        let retry_for = Self::WAKE_RETRY_FOR.as_millis() as u64;
+        let until = self.platform.now_ms() + retry_for;
+        for wait in Self::WAKE_RETRIES {
+            let e = match self.wake_cloud(home, *make).await {
+                Err(e) if e.may_pass() => e,
+                woken => return woken,
+            };
+            let left = until.saturating_sub(self.platform.now_ms());
+            if left == 0 {
+                return Err(e);
+            }
+            let wait = Self::jittered(wait).min(Duration::from_millis(left));
+            tracing::warn!(
+                "Waking home {home} failed, trying again in {wait:?}: {e}"
+            );
+            if self.wait_to_wake(home, wait, make).await? {
+                return Ok(Woken::Up);
+            }
+        }
+        self.wake_cloud(home, *make).await
+    }
+
+    /// Waits `wait` before the next try of a wake of `home`: `true` if the
+    /// home is up meanwhile, as another device woke it. A wake asked for
+    /// meanwhile, which joins this one, ends the wait, and the next try
+    /// makes a computer if that one would. Once the sync is offline, the
+    /// wait fails as lexe.bot's absence does, which [`Self::rejoined`]
+    /// heals.
+    async fn wait_to_wake(
+        &self,
+        home: HomeId,
+        wait: Duration,
+        make: &mut bool,
+    ) -> Result<bool, TaskError> {
+        let until = self.platform.now_ms() + wait.as_millis() as u64;
+        loop {
+            if self.is_online(home) {
+                return Ok(true);
+            }
+            let offline = self.read_account(|a| {
+                matches!(a.state.sync, SyncState::Offline { .. })
+            })?;
+            if offline {
+                return Err(self.bot.unreachable("The sync is offline").into());
+            }
+            let asked =
+                self.lock().waking.get_mut(&home).and_then(Option::take);
+            if let Some(asked) = asked {
+                *make |= asked;
+                return Ok(false);
+            }
+            let left = until.saturating_sub(self.platform.now_ms());
+            if left == 0 {
+                return Ok(false);
+            }
+            let poll = Duration::from_millis(left).min(Self::WAKE_RETRY_POLL);
+            self.platform.sleep(poll).await;
         }
     }
 

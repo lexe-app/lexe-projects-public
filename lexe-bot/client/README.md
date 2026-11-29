@@ -598,10 +598,17 @@ A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
 its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,
 with why, until another wake or its session opens.
+A wake that fails for a reason that may pass (lexe.bot or lexe.cloud failed,
+lexe.cloud was out of reach, or a host was busy, with 503 `AtCapacity`) is
+tried again after about 2, 4, 8, 15, 30, 30 and 30 s, jittered, but no later
+than 2 minutes after its first try, and shows `waking` all the while: only its
+last failure shows `failed`. A refusal, such as for want of credit or of a
+host with room, shows at once. The tries stop once the home is up, and a wake
+asked for meanwhile tries at once.
 Not reaching lexe.bot fails no home, as `sync` says it: a session that can't
 leaves its home as it was while it tries again, as `connecting` once an open
-session closed, and a wake that can't leaves the home `asleep`, as it was
-before.
+session closed, and a wake that can't, or whose tries find the sync offline,
+leaves the home `asleep`, as it was before.
 A session that lexe.bot refuses, or that breaks, shows the home `unreachable`
 with why, and is tried again with a backoff. The home shows it through each
 try, with the latest failure's words, until the session opens or finds it

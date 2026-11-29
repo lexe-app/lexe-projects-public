@@ -39,6 +39,7 @@ use lexe_bot_core::{
     keys::{KdfParams, SealedSeed},
     log::{HomeKind, model::Model},
 };
+use lexe_cloud_core::hostd_api::HostdErrorKind;
 use lexe_crypto::{
     ed25519,
     rng::{RngExt, SysRng},
@@ -1297,6 +1298,41 @@ impl TaskError {
                 server: Server::Bot
             })
         )
+    }
+
+    /// Whether a wake that failed with this may succeed if tried again:
+    /// lexe.bot or lexe.cloud failed, lexe.cloud was out of reach, or a host
+    /// was busy, rather than refused it. lexe.bot passes lexe.cloud's
+    /// refusals on as 502 `Cloud`, so these may not pass, and nor may
+    /// lexe.bot's absence, which the sync heals.
+    fn may_pass(&self) -> bool {
+        let Self::Api(e) = self else {
+            return false;
+        };
+        match e {
+            ApiError::Network { server } => *server == Server::Cloud,
+            ApiError::Refused {
+                server: Server::Bot,
+                status: Some(status),
+                code,
+                ..
+            } => *status >= 500 && *code != BotErrorKind::Cloud.code(),
+            // lexe.cloud's 503 `AtCapacity` says too many requests wait,
+            // and another 503 may say that no host has room.
+            ApiError::Refused {
+                server: Server::Cloud,
+                status: Some(503),
+                code,
+                ..
+            } => *code == HostdErrorKind::AtCapacity.code(),
+            ApiError::Refused {
+                server: Server::Cloud,
+                status: Some(status),
+                ..
+            } => *status >= 500,
+            ApiError::Refused { status: None, .. }
+            | ApiError::Malformed { .. } => false,
+        }
     }
 
     /// `e`, from a request that sent an address typed in a field of kind
