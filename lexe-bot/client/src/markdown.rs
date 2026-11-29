@@ -14,9 +14,10 @@
 //! - Raw HTML is text, and an HTML block is a code block.
 //! - A link keeps its URL only for `http`, `https` and `mailto`, and not for an
 //!   `http` or `https` URL with userinfo or a `\` before its path, which opens
-//!   a host other than the one it reads as. Any other becomes its text. A bare
-//!   URL is a link only for `http` and `https`, and a footnote's reference
-//!   links only to its note's link.
+//!   a host other than the one it reads as, or with a tab or line break, which
+//!   a browser drops. Any other becomes its text. A bare URL is a link only for
+//!   `http` and `https`, and a footnote's reference links only to its note's
+//!   link.
 //! - An image becomes a link to it, labelled with its alt text, so that no
 //!   message makes a UI load anything; and no link is inside another, so an
 //!   image inside a link is only its alt text.
@@ -933,10 +934,13 @@ fn safe_url(url: String) -> Option<String> {
     // Browsers skip any `/` and `\` after the scheme, then take what comes
     // before an `@` as userinfo and a `\` as the path's start. Either makes
     // the host opened other than the one shown, as
-    // `https://bank.example@evil.example` opens `evil.example`.
+    // `https://bank.example@evil.example` opens `evil.example`. They first
+    // drop every tab and line break, but this check reads the text as
+    // written, so a URL with one is refused.
     let authority = rest.trim_start_matches(['/', '\\']);
     let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
-    let misleads = authority[..end].contains(['@', '\\']);
+    let misleads = authority[..end].contains(['@', '\\'])
+        || url.contains(['\t', '\n', '\r']);
     ((is("http") || is("https")) && !misleads).then_some(url)
 }
 
@@ -1798,8 +1802,8 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
     }
 
     /// An `@` after the host, an empty host, a space or a control character
-    /// opens no host but the one shown, if any, so each stays a link. A bare
-    /// URL ends at a space.
+    /// other than a tab or line break opens no host but the one shown, if any,
+    /// so each stays a link. A bare URL ends at a space.
     #[test]
     fn a_link_that_reads_as_its_host_stays() {
         let reply = "[a](https://evil.example?@bank.example) \
@@ -1825,6 +1829,50 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             bare("https://evil.example"),
             text(" .bank.example "),
             bare("https://evil.example\u{1}.bank.example"),
+        ])];
+        assert_eq!(parse(reply), expected);
+    }
+
+    /// Browsers drop every tab and line break from a URL, so an `http` or
+    /// `https` one with any is no link, written in `<>` or as an entity,
+    /// before its host or in it. An ordinary URL, a `mailto` and one with an
+    /// amount's `$`, which is DEL while `safe_url` reads it, still link.
+    #[test]
+    fn a_link_with_a_tab_or_line_break_is_text() {
+        // `~` marks the tab or line break: before the slashes a browser
+        // skips, among them, or in the host.
+        let urls = [
+            "https:~//bank.example@evil.example/",
+            "https:/~/bank.example@evil.example/",
+            "https://bank.example~.evil.example/",
+        ];
+        let mut replies = Vec::new();
+        for url in urls {
+            for entity in ["&#9;", "&#10;", "&#13;"] {
+                let url = url.replace('~', entity);
+                replies.push(format!("[a](<{url}>)"));
+                replies.push(format!("[a]({url})"));
+            }
+            // CommonMark allows no line break in `<>`, and neither a tab nor
+            // a line break outside it, so only a tab in `<>` is tried raw.
+            replies.push(format!("[a](<{}>)", url.replace('~', "\t")));
+        }
+        let text_only = vec![paragraph(vec![text("a")])];
+        let linked = replies
+            .iter()
+            .map(|reply| (reply, parse(reply)))
+            .filter(|(_, blocks)| *blocks != text_only)
+            .collect::<Vec<_>>();
+        assert!(linked.is_empty(), "{linked:#?}");
+
+        let reply = "[a](https://bank.example/) [b](mailto:help@bank.example) \
+                     [c](https://bank.example/pay?total=$5)";
+        let expected = vec![paragraph(vec![
+            link("https://bank.example/", vec![text("a")]),
+            text(" "),
+            link("mailto:help@bank.example", vec![text("b")]),
+            text(" "),
+            link("https://bank.example/pay?total=$5", vec![text("c")]),
         ])];
         assert_eq!(parse(reply), expected);
     }
