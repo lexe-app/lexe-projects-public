@@ -87,6 +87,9 @@ pub enum Search {
     /// A cloud home's: its host's proxy, at the URL its image names, if it
     /// names one.
     Host(Option<String>),
+    /// A machine home's on Tinfoil: a proxy of its own, pinned to Tinfoil's
+    /// search enclave, beside its models'.
+    Proxy(Proxy),
 }
 
 /// A machine home's `config.json`, as read.
@@ -280,6 +283,9 @@ impl Start {
         let MachineConfig { config, json } = read_machine_config(state_dir)?;
         let provider_url = machine_provider_url(&config)?.to_owned();
         let tinfoil_proxy = Proxy::of(&provider_url);
+        let search = tinfoil_proxy
+            .as_ref()
+            .map(|proxy| Search::Proxy(proxy.search()));
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
         let Kept { secret, home_key } =
@@ -293,7 +299,7 @@ impl Start {
             config,
             provider_url,
             tinfoil_proxy,
-            search: None,
+            search,
             home_key,
             place,
             limits: Limits::default(),
@@ -684,6 +690,7 @@ mod test {
 
         let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
         let proxy = start.tinfoil_proxy.clone().expect("A proxy");
+        assert_eq!(start.search, Some(Search::Proxy(proxy.search())));
         assert_eq!(proxy.path, "/v1");
         assert_eq!(start.again().tinfoil_proxy, Some(proxy));
     }

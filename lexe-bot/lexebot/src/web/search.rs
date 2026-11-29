@@ -5,7 +5,8 @@
 //! model's proxy checks the model's ([`crate::proxy`]) and seals each
 //! request to it. It carries the home's own key, so its account pays for it
 //! as for its models. A cloud home's host runs the proxy, at the URL its
-//! image names in `LEXE_BOT_SEARCH_URL`.
+//! image names in `LEXE_BOT_SEARCH_URL`; a machine home on Tinfoil runs one
+//! of its own, beside its models'.
 //!
 //! The server speaks MCP's Streamable HTTP without sessions: a search is one
 //! JSON-RPC `tools/call` of its `search` tool, answered in one event
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::GUIDELINES;
-use crate::untrusted;
+use crate::{proxy::Proxied, untrusted};
 
 /// Searches the web through Tinfoil's search server, with the home's key.
 pub struct WebSearch {
@@ -39,6 +40,8 @@ pub enum Server {
     /// The search server at this URL, a cloud home's host's proxy
     /// ([`Self::host`]), or none.
     Url(Option<String>),
+    /// A machine home's own proxy, which may not be ready.
+    Proxy(Proxied),
 }
 
 /// The home's provider key as of each search, which a refill may replace.
@@ -136,6 +139,9 @@ impl WebSearch {
         match &self.server {
             Server::Url(Some(url)) => Ok(url.clone()),
             Server::Url(None) => Err(helpers::NO_SERVER.to_owned()),
+            Server::Proxy(proxied) => proxied.url().await.map_err(|why| {
+                format!("Web search isn't available for now: {why}")
+            }),
         }
     }
 

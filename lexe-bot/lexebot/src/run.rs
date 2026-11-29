@@ -48,6 +48,7 @@ use crate::{
     login::{self, Locked},
     mark::Marks,
     pairing::Pairing,
+    proxy::{Proxied, Proxy},
     relay, schedule,
     secrets::Secrets,
     start::{self, MachineFiles, Place, RunLock, Search, Start},
@@ -346,12 +347,16 @@ impl Running {
         let proxy_program = tinfoil_proxy
             .as_ref()
             .and_then(|proxy| proxy.program.clone().ok());
-        let (proxy, proxy_task) = tinfoil_proxy
-            .map(|proxy| {
-                let (proxied, running) = proxy.run();
-                (proxied, Task::spawn(async move { match running.await {} }))
-            })
-            .unzip();
+        let (proxy, proxy_task) = tinfoil_proxy.map(helpers::run_proxy).unzip();
+        // Its searches' proxy too, if any, which no turn waits for.
+        let (search, search_task) = match search {
+            Some(Search::Host(url)) => (Some(Server::host(url)), None),
+            Some(Search::Proxy(proxy)) => {
+                let (proxied, task) = helpers::run_proxy(proxy);
+                (Some(Server::Proxy(proxied)), Some(task))
+            }
+            None => (None, None),
+        };
         let backend = Arc::new(Backend::new(
             &config.backend_url,
             secret.derive_agent_key_pair(),
@@ -531,10 +536,7 @@ impl Running {
             Arc::new(funding),
             slow,
         ));
-        let search = search.map(|search| {
-            let server = match search {
-                Search::Host(url) => Server::host(url),
-            };
+        let search = search.map(|server| {
             let tap = tap.clone();
             WebSearch::new(server, Arc::new(move || tap.key()))
         });
@@ -603,6 +605,7 @@ impl Running {
             Task::spawn(helpers::check_mark(home.clone(), began)),
         ];
         serving.extend(proxy_task);
+        serving.extend(search_task);
         serving.push(Task::spawn(relay::run(home.clone())));
         serving.push(Task::spawn(helpers::watch_computer(home.clone())));
         serving.push(Task::spawn(helpers::watch_log(home.clone())));
@@ -718,6 +721,12 @@ impl Running {
 
 mod helpers {
     use super::*;
+
+    /// Runs `proxy` in a task of its own, until the task is dropped.
+    pub(super) fn run_proxy(proxy: Proxy) -> (Proxied, Task) {
+        let (proxied, running) = proxy.run();
+        (proxied, Task::spawn(async move { match running.await {} }))
+    }
 
     /// Waits for an update, saying `why` on a machine home's socket, until
     /// `update`, if any, switches to a newer release.

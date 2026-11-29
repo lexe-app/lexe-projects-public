@@ -1,6 +1,7 @@
-//! A machine home on Tinfoil sends its turns through `tinfoil-proxy`, here a
-//! script that says it checked the enclave, as the proxy logs it, and gives
-//! the address of a [`Listener`] as the one it listens at.
+//! A machine home on Tinfoil sends its turns, and its searches, through
+//! `tinfoil-proxy`, here a script that says it checked the enclave, as the
+//! proxy logs it, and gives the address of a [`Listener`] as the one it
+//! listens at.
 
 use std::{
     env, fs, io,
@@ -19,7 +20,11 @@ use tokio::{
 };
 
 use super::*;
-use crate::proxy::{Proxy, State};
+use crate::{
+    proxy::{Proxy, Serves, State},
+    start::Search,
+    test_utils::search::FakeSearch,
+};
 
 /// What the fake proxy does once started.
 enum Acts {
@@ -93,6 +98,7 @@ impl FakeProxy {
     fn proxy(program: PathBuf, ready_within: Duration) -> Proxy {
         Proxy {
             program: Ok(program),
+            serves: Serves::Models,
             path: "/v1".to_owned(),
             ready_within,
         }
@@ -149,7 +155,19 @@ impl Listener {
         replies: impl IntoIterator<Item = Reply>,
     ) -> Self {
         let endpoint = ScriptedEndpoint::start(replies).await;
-        let to = endpoint.url().split('/').nth(2).unwrap();
+        let (address, server) = Self::serve(version, endpoint.url()).await;
+        Self {
+            address,
+            version: version.to_owned(),
+            endpoint,
+            server,
+        }
+    }
+
+    /// Serves, at a port of its own, as a proxy of `version` would in front
+    /// of the server at `url`, until the task is aborted.
+    async fn serve(version: &str, url: &str) -> (SocketAddr, JoinHandle<()>) {
+        let to = url.split('/').nth(2).unwrap();
         let to = to.parse::<SocketAddr>().unwrap();
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -162,12 +180,7 @@ impl Listener {
                 tokio::spawn(Self::answer(stream, document.clone(), to));
             }
         });
-        Self {
-            address,
-            version: version.to_owned(),
-            endpoint,
-            server,
-        }
+        (address, server)
     }
 
     /// The state of a proxy that is ready at this listener.
@@ -242,9 +255,20 @@ impl World {
     /// Starts the machine home with the agent crate's harness, its turns
     /// through `proxy` in place of `tinfoil`.
     async fn start_proxied(&self, proxy: Proxy, tinfoil: &Tinfoil) -> Running {
+        self.start_searching(proxy, None, tinfoil).await
+    }
+
+    /// [`Self::start_proxied`], its searches through `search`, if any.
+    async fn start_searching(
+        &self,
+        proxy: Proxy,
+        search: Option<Proxy>,
+        tinfoil: &Tinfoil,
+    ) -> Running {
         let mut start = self.start_config().await;
         start.provider_url = tinfoil.url();
         start.tinfoil_proxy = Some(proxy);
+        start.search = search.map(Search::Proxy);
         let wiring = TapWiring {
             computer: self.computer.clone(),
         };
@@ -500,8 +524,101 @@ async fn a_home_that_stops_kills_its_proxy() {
     gone(pid).await;
 }
 
+/// A search goes through a second proxy, pinned to Tinfoil's search enclave,
+/// with the key the turns go with, and the model reads its results.
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_go_through_a_pinned_proxy() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let search = json!({ "query": "quokka diet" }).to_string();
+    let replies = [
+        Reply::calls("", &[("c1", "web_search", &search)]),
+        Reply::text("Found it"),
+    ];
+    let listener = Listener::start(Proxy::VERSION, replies).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let server = FakeSearch::start().await;
+    let (search_at, search_server) =
+        Listener::serve(Proxy::VERSION, &server.url).await;
+    let search_fake = FakeProxy::new(Acts::Ready(search_at));
+    let tinfoil = Tinfoil::new();
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let search = Proxy {
+        program: Ok(search_fake.program()),
+        ..proxy.search()
+    };
+    let running = world.start_searching(proxy, Some(search), &tinfoil).await;
+
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let asked = world.new_chat(chat, "What do quokkas eat?");
+    world.answered(asked).await;
+    let (args, env) = search_fake.started_with();
+    let args = args.lines().collect::<Vec<_>>();
+    let want = [
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--log-format",
+        "json",
+        "--host",
+        "websearch.tinfoil.sh",
+        "--repo",
+        "tinfoilsh/confidential-websearch",
+    ];
+    assert_eq!(args, want);
+    assert!(!env.lines().any(|line| line.starts_with("HOME=")), "{env}");
+    let searches = server.searches();
+    let [asked] = searches.as_slice() else {
+        panic!("Not one search: {searches:?}");
+    };
+    assert_eq!(asked.query, "quokka diet");
+    assert_eq!(asked.key, "fake-provider-key");
+    assert_eq!(asked.pii_check.as_deref(), Some("false"));
+    assert_eq!(asked.injection_check.as_deref(), Some("true"));
+    let requests = listener.endpoint.requests();
+    let read = requests.last().unwrap().to_string();
+    assert!(read.contains("Result 1 for quokka diet"), "{read}");
+    tinfoil.assert_undialed();
+    running.stop().await;
+    search_server.abort();
+}
+
+/// A search proxy that fails its checks holds up no turn: the model answers,
+/// and a search says why it can't be made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_search_proxy_holds_up_no_turn() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let search = json!({ "query": "quokka diet" }).to_string();
+    let replies = [
+        Reply::calls("", &[("c1", "web_search", &search)]),
+        Reply::text("Couldn't search"),
+    ];
+    let listener = Listener::start(Proxy::VERSION, replies).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let fails = FakeProxy::new(Acts::Fails);
+    let tinfoil = Tinfoil::new();
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let search = Proxy {
+        program: Ok(fails.program()),
+        ..proxy.search()
+    };
+    let running = world.start_searching(proxy, Some(search), &tinfoil).await;
+
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let asked = world.new_chat(chat, "What do quokkas eat?");
+    world.answered(asked).await;
+    let requests = listener.endpoint.requests();
+    let read = requests.last().unwrap().to_string();
+    let said = "Web search isn't available for now: tinfoil-proxy failed \
+                (exit status: 1): failed to create HTTP client";
+    assert!(read.contains(said), "{read}");
+    assert_eq!(settled(&running).await, listener.ready());
+    tinfoil.assert_undialed();
+    running.stop().await;
+}
+
 /// A cloud home, and a machine home on another provider, run no proxy, and
-/// send their turns to the provider.
+/// send their turns to the provider. Only the cloud home searches.
 #[tokio::test(flavor = "multi_thread")]
 async fn other_homes_run_no_proxy() {
     for kind in [HomeKind::Machine, HomeKind::Cloud] {
@@ -532,6 +649,12 @@ async fn other_homes_run_no_proxy() {
         let asked = world.new_chat(chat, "Hello");
         world.answered(asked).await;
         world.path_is(chat, &["user: Hello", "assistant: Hi"]).await;
+        let request = endpoint.requests().remove(0);
+        let tools = request["tools"].as_array().unwrap().iter();
+        let searches = tools
+            .map(|tool| &tool["function"]["name"])
+            .any(|name| name == "web_search");
+        assert_eq!(searches, matches!(kind, HomeKind::Cloud), "{kind:?}");
         running.stop().await;
     }
 }

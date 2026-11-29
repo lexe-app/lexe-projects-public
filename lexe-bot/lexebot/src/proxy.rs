@@ -6,8 +6,9 @@
 //!
 //! A home whose provider is Tinfoil's runs it as a child process, and sends
 //! every turn through it, none until it has checked the enclave and said it
-//! is the version `lexebot` runs. A cloud home's host runs the same program,
-//! of the same version, as a service.
+//! is the version `lexebot` runs. It runs a second one for its searches,
+//! pinned to Tinfoil's search enclave ([`Serves::Search`]). A cloud home's
+//! host runs the same program, of the same version, as two services.
 
 use std::{
     convert::Infallible,
@@ -43,11 +44,21 @@ use crate::{backend::Backoff, tap::Connect};
 pub struct Proxy {
     /// Its program, or why there is none.
     pub program: Result<PathBuf, String>,
-    /// The provider URL's path, such as `/v1`, which requests keep at the
-    /// proxy.
+    pub serves: Serves,
+    /// The server's path, such as `/v1`, which requests keep at the proxy.
     pub path: String,
     /// How long each start has to check the enclave and listen.
     pub ready_within: Duration,
+}
+
+/// Which of Tinfoil's enclaves a proxy checks and passes requests on to.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Serves {
+    /// The model's, which Tinfoil's SDK picks from its routers.
+    Models,
+    /// Tinfoil's search server's, pinned to its host and to the repository
+    /// whose signed release it must run.
+    Search,
 }
 
 /// Where the proxy is in its checks.
@@ -111,9 +122,21 @@ impl Proxy {
         let var = env::var_os(Self::VAR).filter(|var| !var.is_empty());
         Some(Self {
             program: Self::program(var, env::current_exe()),
+            serves: Serves::Models,
             path: url.path().to_owned(),
             ready_within: Self::READY_WITHIN,
         })
+    }
+
+    /// The proxy for the searches of a home whose models this one serves:
+    /// the same program, pinned to Tinfoil's search enclave.
+    pub fn search(&self) -> Self {
+        Self {
+            program: self.program.clone(),
+            serves: Serves::Search,
+            path: "/mcp".to_owned(),
+            ready_within: self.ready_within,
+        }
     }
 
     /// The program: `var`'s path, made absolute, if set, else the one beside
@@ -145,12 +168,14 @@ impl Proxy {
             ready_within: self.ready_within,
         };
         let running = async move {
+            let enclave = self.serves.enclave();
             let mut backoff = Backoff::new();
             loop {
                 match self.once(&state).await {
                     Ok(status) => {
                         tracing::warn!(
-                            "tinfoil-proxy exited ({status}); starting it again"
+                            "tinfoil-proxy for {enclave} exited ({status}); \
+                             starting it again"
                         );
                         state.send_replace(State::Starting);
                         // It got ready, so the backoff starts over.
@@ -164,7 +189,7 @@ impl Proxy {
                         );
                         if !again {
                             tracing::warn!(
-                                "The model's enclave couldn't be checked: {why}"
+                                "tinfoil-proxy couldn't check {enclave}: {why}"
                             );
                         }
                         state.send_replace(State::Failed(why));
@@ -186,7 +211,7 @@ impl Proxy {
         let program = self.program.as_deref().map_err(String::clone)?;
         helpers::ensure_ours(program)?;
         let shown = program.display();
-        let mut child = helpers::command(program)
+        let mut child = helpers::command(program, self.serves)
             .spawn()
             .map_err(|e| format!("{shown} doesn't run: {e}"))?;
         let stderr = child.stderr.take().expect("Piped");
@@ -227,9 +252,10 @@ impl Proxy {
                 return Err(why);
             }
         };
+        let enclave = self.serves.enclave();
         tracing::info!(
-            "tinfoil-proxy {version} checked the model's enclave, and listens \
-             at {address}"
+            "tinfoil-proxy {version} checked {enclave}, and listens at \
+             {address}"
         );
         state.send_replace(State::Ready { address, version });
 
@@ -278,9 +304,44 @@ impl Proxy {
     }
 }
 
+impl Serves {
+    /// The enclave, in a log's words.
+    fn enclave(self) -> &'static str {
+        match self {
+            Self::Models => "the model's enclave",
+            Self::Search => "Tinfoil's search enclave",
+        }
+    }
+
+    /// The flags that pick the enclave, after the proxy's own.
+    fn pin(self) -> &'static [&'static str] {
+        match self {
+            Self::Models => &[],
+            Self::Search => &[
+                "--host",
+                "websearch.tinfoil.sh",
+                "--repo",
+                "tinfoilsh/confidential-websearch",
+            ],
+        }
+    }
+}
+
 impl Proxied {
     pub fn state(&self) -> State {
         self.state.borrow().clone()
+    }
+
+    /// The server's URL at the proxy, once it has checked the enclave,
+    /// waiting for that while it starts. Fails with why it hasn't.
+    pub async fn url(&self) -> Result<String, String> {
+        Ok(self.url_at(self.ready().await?))
+    }
+
+    /// The server's URL at the proxy's `address`.
+    fn url_at(&self, address: SocketAddr) -> String {
+        let path = &self.path;
+        format!("http://{address}{path}")
     }
 
     /// Makes clients that call the provider through the proxy.
@@ -341,12 +402,9 @@ impl Client {
         {
             return client.clone();
         }
-        let path = &self.proxied.path;
         let key = SecretString::new(self.key.clone());
-        let client = Arc::new(OpenAi::new(
-            &format!("http://{address}{path}"),
-            Some(key),
-        ));
+        let url = self.proxied.url_at(address);
+        let client = Arc::new(OpenAi::new(&url, Some(key)));
         *inner = Some((address, client.clone()));
         client
     }
@@ -355,11 +413,11 @@ impl Client {
 mod helpers {
     use super::*;
 
-    /// The proxy's command: on loopback, at a port the system picks, logging
-    /// JSON lines to stderr, with nothing of the user's in its environment.
-    /// It holds no credential, as the key goes in each request. Killed when
-    /// dropped, and on Linux when `lexebot` exits.
-    pub(super) fn command(program: &Path) -> Command {
+    /// The command of a proxy that `serves`: on loopback, at a port the
+    /// system picks, logging JSON lines to stderr, with nothing of the
+    /// user's in its environment. It holds no credential, as the key goes in
+    /// each request. Killed when dropped, and on Linux when `lexebot` exits.
+    pub(super) fn command(program: &Path, serves: Serves) -> Command {
         let mut command = Command::new(program);
         command
             .args([
@@ -370,6 +428,7 @@ mod helpers {
                 "--log-format",
                 "json",
             ])
+            .args(serves.pin())
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -559,12 +618,18 @@ mod test {
         assert_eq!(source.version, Proxy::VERSION);
     }
 
-    /// Tinfoil's URLs run the proxy, keeping their path; others don't.
+    /// Tinfoil's URLs run the proxy, keeping their path, and the search's
+    /// beside it; others don't.
     #[test]
     fn only_tinfoil_runs_the_proxy() {
         let proxy = Proxy::of(Proxy::TINFOIL_URL).unwrap();
+        assert_eq!(proxy.serves, Serves::Models);
         assert_eq!(proxy.path, "/v1");
         assert_eq!(proxy.ready_within, Proxy::READY_WITHIN);
+        let search = proxy.search();
+        assert_eq!(search.program, proxy.program);
+        assert_eq!(search.serves, Serves::Search);
+        assert_eq!(search.path, "/mcp");
         let proxy = Proxy::of("https://inference.tinfoil.sh/v1/").unwrap();
         assert_eq!(proxy.path, "/v1/");
         let others = [
