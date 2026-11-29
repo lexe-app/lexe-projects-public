@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, anyhow, bail};
+use lexe_bot_agent::harness::HarnessError;
 use lexe_bot_core::{
     api::HomeConfig,
     ids::{AccountNumber, ChatId, NodeId},
@@ -664,10 +665,9 @@ pub async fn send(
                 let nodes = conn.path(chat).await?;
                 view.show_new(&nodes);
                 view.end_line();
-                return match outcome {
-                    Outcome::Failed { message } =>
-                        bail!("{}", helpers::shown(&message)),
-                    _ => Ok(()),
+                return match helpers::why_ended(&outcome) {
+                    Some(why) => bail!("{why}"),
+                    None => Ok(()),
                 };
             }
             ToCli::Session(message) => view.take(&mut conn, message).await?,
@@ -715,11 +715,11 @@ pub async fn chat(socket: &Path, chat: Option<ChatId>) -> anyhow::Result<()> {
             }
             line = conn.recv() => match line?.context("lexebot hung up")? {
                 ToCli::Session(message) => view.take(&mut conn, message).await?,
-                ToCli::Local(LocalReply::Answered {
-                    outcome: Outcome::Failed { message }, ..
-                }) => {
-                    view.end_line();
-                    println!("! {}", helpers::shown(&message));
+                ToCli::Local(LocalReply::Answered { outcome, .. }) => {
+                    if let Some(why) = helpers::why_ended(&outcome) {
+                        view.end_line();
+                        println!("! {why}");
+                    }
                 }
                 _ => (),
             },
@@ -935,6 +935,17 @@ mod helpers {
                 );
                 println!("          so each turn fails");
             }
+        }
+    }
+
+    /// Why a turn that ended with `outcome` ended early, for the terminal:
+    /// why it failed, or the agent's words for a turn stopped at its bound.
+    pub(super) fn why_ended(outcome: &Outcome) -> Option<String> {
+        match outcome {
+            Outcome::Failed { message } => Some(shown(message).into_owned()),
+            Outcome::Steps { steps } =>
+                Some(HarnessError::Steps(*steps as usize).to_string()),
+            _ => None,
         }
     }
 

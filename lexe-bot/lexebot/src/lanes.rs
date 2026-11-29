@@ -452,6 +452,11 @@ impl ChatLane {
             Ok(TurnEnd::Done) => Outcome::Done,
             Ok(TurnEnd::Stopped) => Outcome::Stopped,
             Err(HarnessError::NoCredit) => Outcome::NoCredit,
+            Err(error @ HarnessError::Steps(steps)) => {
+                tracing::info!("A turn of chat {chat} ended: {error}");
+                let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+                Outcome::Steps { steps }
+            }
             Err(error) => {
                 tracing::warn!("A turn of chat {chat} failed: {error:?}");
                 let message = error.to_string();
@@ -468,6 +473,8 @@ impl ChatLane {
         let error = match outcome {
             Outcome::Failed { message } => Some(message),
             Outcome::NoCredit => Some(HarnessError::NoCredit.to_string()),
+            Outcome::Steps { steps } =>
+                Some(HarnessError::Steps(steps as usize).to_string()),
             _ => None,
         };
         self.home.hub.set_run(self.chat, RunState::Idle, error);

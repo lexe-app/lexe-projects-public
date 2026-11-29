@@ -1,5 +1,8 @@
 //! Routines: answered, fired, and the alarm left behind.
 
+use std::iter;
+
+use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     ids::{RoutineId, WriterId},
     log::{
@@ -175,6 +178,66 @@ async fn unattended_off() {
         .until("the routine's chat", |model| chat_starting(model, "Now"))
         .await;
     world.path_is(chat, &["user: Now", "assistant: Done"]).await;
+    running.stop().await;
+}
+
+/// A routine's run, which nobody attends, whose model keeps calling tools
+/// ends at the most responses such a turn takes, stopped at its bound, not
+/// failed. The user's message then goes on from its path with a count of its
+/// own, which the run's calls don't use up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_at_its_bound_goes_on_from_a_message() {
+    // The most responses a routine's run takes.
+    const MOST: usize = 100;
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let ls = [("s1", "shell", "{\"command\": \"ls\"}")];
+    // The run's calls, then the message's, past where a count that went on
+    // from the run's would stop them.
+    let calls = iter::repeat_n(Reply::calls("", &ls), 2 * MOST + 1);
+    let replies = calls.chain([Reply::text("Done")]);
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let acks = |world: &World| {
+        test_utils::records(&world.backend, &world.account)
+            .into_iter()
+            .filter_map(|record| match record.body {
+                Body::Ack { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let now = Schedule::At { at: time::now_ms() };
+    let routine = routine(home, now, "Tidy up");
+    let re = world.request(None, Request::Routine(routine));
+    world.answered(re).await;
+    let chat = world
+        .until("the run's chat", |model| chat_starting(model, "Tidy up"))
+        .await;
+    let stopped = Outcome::Steps { steps: MOST as u32 };
+    world
+        .until("the run's end", |_| {
+            (acks(&world) == [stopped.clone()]).then_some(())
+        })
+        .await;
+    let called = ["assistant: ", "call s1", "result s1: ran bash -c ls"];
+    let mut path = vec!["user: Tidy up"];
+    path.extend(called.repeat(MOST));
+    world.path_is(chat, &path).await;
+
+    world.send(chat, "Continue");
+    world
+        .until("the message's answer", |_| {
+            (acks(&world) == [stopped.clone(), Outcome::Done]).then_some(())
+        })
+        .await;
+    path.push("user: Continue");
+    path.extend(called.repeat(MOST + 1));
+    path.push("assistant: Done");
+    world.path_is(chat, &path).await;
+    assert_eq!(endpoint.requests().len(), 2 * MOST + 2);
+    world.assert_clean().await;
     running.stop().await;
 }
 
