@@ -2635,7 +2635,7 @@ impl Ctx {
             self.start_flow(&mut world, home, flow, provider, grants);
         }
         for (_, message) in files {
-            self.answer_files(home, message);
+            self.answer_files(&mut world, home, message);
         }
     }
 
@@ -2675,7 +2675,8 @@ impl Ctx {
             | ToHome::WriteCancel { .. }
             | ToHome::MakeFolder { .. }
             | ToHome::RenameFile { .. }
-            | ToHome::RemoveFile { .. } => self.answer_files(home, message),
+            | ToHome::RemoveFile { .. } =>
+                self.answer_files(&mut world, home, message),
             ToHome::StartOver => self.start_over(&mut world, home),
             ToHome::Update => {
                 let ctx = self.clone();

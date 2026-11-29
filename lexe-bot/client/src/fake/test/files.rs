@@ -1,5 +1,7 @@
 //! The fake homes' files, as a UI sees them.
 
+use std::{sync::mpsc, thread};
+
 use lexe_bot_core::session::MAX_FILE_LEN;
 
 use super::*;
@@ -299,4 +301,46 @@ async fn the_cloud_home_takes_calls() {
     };
     assert_eq!(entries[0].name, "hello.txt");
     assert_eq!(entries[0].size, Some(12));
+}
+
+/// A cancelled upload is gone at once, so a piece after the cancel breaks off.
+#[tokio::test(start_paused = true)]
+async fn cancels_an_upload() {
+    // A scenario whose cloud home is awake.
+    let client = client(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    ui.until("taking calls", |m| files(m, "Cloud").changes_files)
+        .await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let write = |upload, offset, data: &[u8], last| {
+        let (home, path) = (home.clone(), "notes/new.txt".to_owned());
+        client.write_file(
+            home,
+            path,
+            upload,
+            offset,
+            data.to_vec(),
+            last,
+            false,
+        )
+    };
+    let first = write(None, 0, b"Hello, ", false).await.unwrap();
+
+    // The fake answers a cancel on the calling thread, so a cancel that
+    // never returns would hang the test's runtime. Made from a thread of its
+    // own, it fails the test instead.
+    let (cancelled, done) = mpsc::channel();
+    let (canceller, at) = (client.clone(), home.clone());
+    let upload = first.upload.clone();
+    thread::spawn(move || {
+        canceller.cancel_upload(at, upload);
+        let _ = cancelled.send(());
+    });
+    done.recv_timeout(Duration::from_secs(60))
+        .expect("The cancel returns");
+
+    let upload = Some(first.upload);
+    let error = write(upload, 7, b"world", true).await.unwrap_err();
+    assert_eq!(error.message, "This upload broke off. Try again.");
 }

@@ -316,9 +316,14 @@ mod server_log {
 impl Ctx {
     /// Answers `message`, a request of this device's session with `home` for
     /// its files, a moment later. A cancelled upload is gone at once.
-    pub(super) fn answer_files(&self, home: HomeId, message: ToHome) {
+    pub(super) fn answer_files(
+        &self,
+        world: &mut World,
+        home: HomeId,
+        message: ToHome,
+    ) {
         if let ToHome::WriteCancel { upload } = message {
-            self.lock().home(home).files.uploads.remove(&upload);
+            world.home(home).files.uploads.remove(&upload);
             return;
         }
         let ctx = self.clone();
