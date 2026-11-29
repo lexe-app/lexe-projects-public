@@ -235,8 +235,9 @@ those of the real client.
   command and its output, and a call to write a file that waits for approval.
   The turn goes on once the call is answered, or once a message moves past
   it: the call then ends not approved, and the message gets a short reply.
-- A message with "quick" in it gets a short reply, "long" a long one, and
-  "fail" a turn that fails.
+- A message with "quick" in it gets a short reply, "long" a long one, "fail"
+  a turn that fails, and "loop" a turn that runs a command over and over
+  until it stops at its bound.
 - `stop` stops a turn, including one waiting for an approval.
 - A message with "remember" in it gets a call to `remember`, which keeps the
   message as a new line of its home's memory, unless the settings turn memory
@@ -704,7 +705,9 @@ replacing the one connected. Only the server's word connects a wallet:
 A block is a `user` message, a `pending_send`, an `assistant` reply, the
 `reasoning` before it, a `tool_call` with its status and output, an `approval`,
 an `offer`, a `summary`, an `effect`, or a `turn_end` that stopped, failed,
-or ran out of credit (`no_credit`).
+ran out of credit (`no_credit`), or stopped at the most model responses a
+turn takes (`steps`, with the count), which the user's next message, such
+as "Continue", goes on from.
 An `offer` is an `offer_connection` call, shown as a card in place of the
 call and its approval: its `call`, the `home` whose `connect` it shows,
 the `grant` offered, and its `state`: `waiting`, `connected` with the

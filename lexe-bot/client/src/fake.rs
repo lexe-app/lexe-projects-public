@@ -25,11 +25,12 @@
 //! - The agent answers a message with reasoning, a markdown reply, a shell
 //!   command and its output, and a call to write a file that waits for
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
-//!   one, and "fail" a turn that fails. One with "footnote" in it gets a reply
-//!   that cites its sources in footnotes, and one with "sources" a reply with a
-//!   link and a closing list of sources. A turn waiting for an approval goes on
-//!   once it is answered, or once a message moves past the call, which then
-//!   ends not approved. `stop` stops a turn, waiting or not.
+//!   one, "fail" a turn that fails, and "loop" a turn that runs a command over
+//!   and over until it stops at its bound. One with "footnote" in it gets a
+//!   reply that cites its sources in footnotes, and one with "sources" a reply
+//!   with a link and a closing list of sources. A turn waiting for an approval
+//!   goes on once it is answered, or once a message moves past the call, which
+//!   then ends not approved. `stop` stops a turn, waiting or not.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
@@ -3228,6 +3229,8 @@ impl Ctx {
             self.say(home, chat, script::MOVED_ON_REPLY).await
         } else if words.contains("fail") {
             self.fail(home, chat).await
+        } else if words.contains("loop") {
+            self.keep_going(home, chat).await
         } else if words.contains("quick") {
             self.say(home, chat, script::QUICK_REPLY).await
         } else if words.contains("long") {
@@ -3291,6 +3294,28 @@ impl Ctx {
             message: message.to_owned(),
         };
         Ok(Some(outcome))
+    }
+
+    /// Runs a command again and again, as a model that loops does, then ends
+    /// the turn as stopped at its bound.
+    async fn keep_going(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        self.assistant(home, chat, None, script::FIRST_REPLY)
+            .await?;
+        let input = script::shell("ls -la ~/notes");
+        for _ in 0..3 {
+            let call =
+                self.tool_call(home, chat, "shell", &input, None).await?;
+            self.run(home, chat, RunState::Tool);
+            self.tool_result(home, chat, &call, script::LISTING, false)
+                .await?;
+            self.run(home, chat, RunState::Thinking);
+        }
+        let steps = script::MOST_STEPS;
+        Ok(Some(Outcome::Steps { steps }))
     }
 
     /// Offers to connect the user's `kind`, which waits for the user, unless
@@ -5001,6 +5026,10 @@ mod script {
 
     pub(super) const FIRST_REPLY: &str =
         "Let me look at what's in `~/notes` first.";
+
+    /// The most responses of the model a turn takes, at which a home stops
+    /// it.
+    pub(super) const MOST_STEPS: u32 = 200;
 
     pub(super) const LISTING: &str = "\
 total 24
@@ -8708,6 +8737,48 @@ mod test {
         })
         .await;
         assert_eq!(cloud(&ui.mirror).memory.text, "Likes coffee");
+    }
+
+    /// A message with "loop" in it gets a turn that stops at its bound,
+    /// which ends the chat, and a message after it gets a turn of its own.
+    #[tokio::test(start_paused = true)]
+    async fn stops_a_looping_turn_at_its_bound() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let send = |chat: Option<String>, text: &str| Intent::Send {
+            chat,
+            text: text.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        };
+
+        client.dispatch(send(None, "Loop over my notes"));
+        let steps = script::MOST_STEPS;
+        let stopped = BlockContent::TurnEnd {
+            outcome: TurnOutcome::Steps { steps },
+        };
+        ui.until("stopped at its bound", |m| {
+            m.blocks.last().map(|block| &block.content) == Some(&stopped)
+        })
+        .await;
+
+        let chat = ui.mirror.chat.as_ref().map(|chat| chat.id.clone());
+        client.dispatch(send(chat, "Continue"));
+        ui.until("gone on", |m| {
+            let mut after =
+                m.blocks.iter().skip_while(|b| b.content != stopped).skip(1);
+            after.any(|b| {
+                matches!(
+                    b.content,
+                    BlockContent::Assistant {
+                        streaming: false,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
     }
 
     /// Settings show at once; a routine shows as asked for until its home

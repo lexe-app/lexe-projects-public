@@ -713,7 +713,8 @@ impl AccountState {
                 let message = self.no_credit().message;
                 TurnOutcome::NoCredit { message }
             }
-            Outcome::Done | Outcome::Steps { .. } | Outcome::Unknown => return,
+            Outcome::Steps { steps } => TurnOutcome::Steps { steps: *steps },
+            Outcome::Done | Outcome::Unknown => return,
         };
         let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
         match (request.is_turn(), chat, head) {
@@ -727,7 +728,7 @@ impl AccountState {
                     TurnOutcome::Failed { message } =>
                         ErrorView::new(ErrorKind::Other, message),
                     TurnOutcome::NoCredit { .. } => self.no_credit(),
-                    TurnOutcome::Stopped =>
+                    TurnOutcome::Stopped | TurnOutcome::Steps { .. } =>
                         ErrorView::new(ErrorKind::Other, "Stopped"),
                 };
                 self.once.push(Update::Error { error });

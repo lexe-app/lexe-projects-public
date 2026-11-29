@@ -1472,7 +1472,7 @@ export type ToolStatus = "writing" | "waiting" | "denied" | "running" | "done" |
 /**
  * How a turn ended early, tagged by its `kind`.
  */
-export type TurnOutcome = { "kind": "stopped" } | { "kind": "failed", message: string, } | { "kind": "no_credit", message: string, };
+export type TurnOutcome = { "kind": "stopped" } | { "kind": "failed", message: string, } | { "kind": "no_credit", message: string, } | { "kind": "steps", steps: number, };
 
 /**
  * A change to a view model, tagged by its `kind`.

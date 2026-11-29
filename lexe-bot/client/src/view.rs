@@ -1122,6 +1122,10 @@ pub enum TurnOutcome {
     Failed { message: String },
     /// It ended for want of credit.
     NoCredit { message: String },
+    /// It stopped before its next model call, as the model had responded
+    /// `steps` times since the user's last message, the most a turn takes.
+    /// The next message goes on from it.
+    Steps { steps: u32 },
 }
 
 // --- Homes --- //
