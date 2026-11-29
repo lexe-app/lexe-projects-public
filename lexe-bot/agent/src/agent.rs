@@ -78,11 +78,12 @@ pub struct ModelConfig {
 }
 
 impl AgentHarness {
-    /// What the system prompt starts with, after Pi's.
+    /// What the system prompt starts with, after Pi's. A home may have no
+    /// search, so the tools name it.
     const PREAMBLE: &str = "You are lexe.bot, an assistant with a computer \
     of your own. You work with the user's mail and calendar once they \
-    connect them, search the web and read its pages, keep and work on files \
-    on your computer, run programs there, and run routines on a schedule.";
+    connect them, read web pages, keep and work on files on your computer, \
+    run programs there, and run routines on a schedule.";
     /// The most responses of the model a turn takes since the user's last
     /// message. It keeps a model that loops, or one that a page, a mail or a
     /// file talks into looping, from spending the account's allowance in one

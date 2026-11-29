@@ -50,11 +50,14 @@ use crate::{
     pairing::Pairing,
     relay, schedule,
     secrets::Secrets,
-    start::{self, MachineFiles, Place, RunLock, Start},
+    start::{self, MachineFiles, Place, RunLock, Search, Start},
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
-    web,
+    web::{
+        self,
+        search::{Server, WebSearch},
+    },
 };
 
 /// A running home and its tasks, which end when it is dropped.
@@ -325,6 +328,7 @@ impl Running {
             config,
             provider_url,
             tinfoil_proxy,
+            search,
             home_key,
             place,
             limits,
@@ -527,12 +531,19 @@ impl Running {
             Arc::new(funding),
             slow,
         ));
+        let search = search.map(|search| {
+            let server = match search {
+                Search::Host(url) => Server::host(url),
+            };
+            let tap = tap.clone();
+            WebSearch::new(server, Arc::new(move || tap.key()))
+        });
         let source = connections.clone() as Arc<dyn ConnectionSource>;
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
-            .chain(web::tools(backend.clone()))
+            .chain(web::tools(search))
             .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } => {

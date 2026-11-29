@@ -5,8 +5,8 @@
 //! - A lexe.cloud tenant service (a *cloud home*): hostd puts the secret and
 //!   the config in `$CREDENTIALS_DIRECTORY`, and the address of the tenant's
 //!   container, where the tool server runs, in `LEXE_CLOUD_TENANT_ADDR`. Its
-//!   host's image names its provider in `LEXE_BOT_PROVIDER_URL`. Its key
-//!   derives from `A`.
+//!   host's image names its provider in `LEXE_BOT_PROVIDER_URL`, and its search
+//!   server, if any, in `LEXE_BOT_SEARCH_URL`. Its key derives from `A`.
 //! - The user's own machine (a *machine home*): the state directory that
 //!   `lexebot login` made, which holds the config, which names its provider,
 //!   and keeps the paired devices' keys, the log's replica and the local
@@ -65,6 +65,8 @@ pub struct Start {
     /// A machine home's `tinfoil-proxy`, if its provider is Tinfoil's, which
     /// every turn then goes through in place of `provider_url`.
     pub tinfoil_proxy: Option<Proxy>,
+    /// Where its searches go, if it has search.
+    pub search: Option<Search>,
     /// Signs the home's records.
     pub home_key: HomeKey,
     pub place: Place,
@@ -77,6 +79,14 @@ pub struct Start {
     /// A machine home's `lexebot`, if it is a release as lexe.bot's
     /// installer lays one out, which updates itself.
     pub update: Option<Arc<Update>>,
+}
+
+/// Where a home's searches go.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Search {
+    /// A cloud home's: its host's proxy, at the URL its image names, if it
+    /// names one.
+    Host(Option<String>),
 }
 
 /// A machine home's `config.json`, as read.
@@ -183,10 +193,19 @@ impl Start {
                     .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
                 let provider_url = env::var("LEXE_BOT_PROVIDER_URL")
                     .context("A tenant service needs LEXE_BOT_PROVIDER_URL")?;
+                let search_url = env::var("LEXE_BOT_SEARCH_URL")
+                    .ok()
+                    .filter(|url| !url.is_empty());
                 let port = env::var("LEXE_BOT_TOOL_SERVER_PORT").ok();
                 let port = helpers::tool_server_port(port.as_deref())?;
                 let credentials = Path::new(&credentials);
-                Self::cloud(credentials, &tenant_addr, port, provider_url)?
+                Self::cloud(
+                    credentials,
+                    &tenant_addr,
+                    port,
+                    provider_url,
+                    search_url,
+                )?
             }
             None => {
                 let state_dir = match state_dir {
@@ -215,13 +234,14 @@ impl Start {
 
     /// A tenant service's start: `secret` and `config` in `credentials`, its
     /// container at `tenant_addr`, with the tool server on `tool_port`, and
-    /// the provider its host's image names, at `provider_url`, whatever its
-    /// config names.
+    /// the provider and the search server its host's image names, at
+    /// `provider_url` and `search_url`, whatever its config names.
     pub fn cloud(
         credentials: &Path,
         tenant_addr: &str,
         tool_port: u16,
         provider_url: String,
+        search_url: Option<String>,
     ) -> anyhow::Result<Self> {
         let secret =
             vault::read_hex::<AgentSecret>(&credentials.join("secret"))?;
@@ -236,6 +256,8 @@ impl Start {
             config,
             provider_url,
             tinfoil_proxy: None,
+            // A cloud home's provider is Tinfoil's, behind its host's proxy.
+            search: Some(Search::Host(search_url)),
             home_key,
             place,
             limits: Limits::default(),
@@ -271,6 +293,7 @@ impl Start {
             config,
             provider_url,
             tinfoil_proxy,
+            search: None,
             home_key,
             place,
             limits: Limits::default(),
@@ -290,6 +313,7 @@ impl Start {
             config: self.config.clone(),
             provider_url: self.provider_url.clone(),
             tinfoil_proxy: self.tinfoil_proxy.clone(),
+            search: self.search.clone(),
             home_key: HomeKey::new(home_key),
             place: self.place.clone(),
             limits: self.limits,
@@ -533,6 +557,7 @@ mod test {
 
     /// What a lexe.cloud host's image names as the provider.
     const PROXY: &str = "http://127.0.0.1:7445/v1";
+    const SEARCH: &str = "http://127.0.0.1:7446/mcp";
 
     fn config() -> HomeConfig {
         HomeConfig {
@@ -566,7 +591,8 @@ mod test {
         write(dir.path(), "config", &config_json, 0o400);
 
         let cloud = |dir: &Path, addr: &str, port: u16| {
-            Start::cloud(dir, addr, port, PROXY.to_owned())
+            let search = Some(SEARCH.to_owned());
+            Start::cloud(dir, addr, port, PROXY.to_owned(), search)
         };
 
         // Its provider is the image's, though its config names another.
@@ -574,6 +600,8 @@ mod test {
         assert_eq!(start.config, config());
         assert_eq!(start.provider_url, PROXY);
         assert_eq!(start.tinfoil_proxy, None);
+        let search = Search::Host(Some(SEARCH.to_owned()));
+        assert_eq!(start.search, Some(search));
         assert_eq!(start.secret.expose_secret(), &[0xab; 32]);
         let derived = start.secret.derive_home_key(&config().home);
         assert_eq!(start.home_key.public_key(), derived.public_key());

@@ -185,6 +185,11 @@ impl Tap {
         &self.models
     }
 
+    /// The key the provider is called with, which a refill may replace.
+    pub fn key(&self) -> String {
+        self.client.lock().unwrap().key.clone()
+    }
+
     /// Takes the tokens counted since the last call.
     pub fn take_usage(&self) -> BTreeMap<ModelId, Usage> {
         std::mem::take(&mut self.usage.lock().unwrap())

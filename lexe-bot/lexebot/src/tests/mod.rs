@@ -130,8 +130,8 @@ impl World {
             HomeKind::Machine => self.machine_start().await,
             _ => {
                 let provider_url = self.account.provider_url.clone();
-                let port = TOOL_SERVER_PORT;
-                Start::cloud(self.dir.path(), "127.0.0.1", port, provider_url)
+                let (dir, port) = (self.dir.path(), TOOL_SERVER_PORT);
+                Start::cloud(dir, "127.0.0.1", port, provider_url, None)
                     .unwrap()
             }
         }

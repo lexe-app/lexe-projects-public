@@ -1,9 +1,8 @@
-//! The agent's web tools: `web_search` asks the backend, which asks its
-//! search provider and charges the search to the account's credit, and
-//! `read_page` fetches a page with curl on the computer and reads it as
-//! text. Both only read, so neither asks for approval, and both are declared
-//! whether or not search is set up or paid for, so that the home's prompt
-//! doesn't change with them. What the web says reaches the model only framed
+//! The agent's web tools: `web_search` asks Tinfoil's search server
+//! ([`search`]), and `read_page` fetches a page with curl on the computer
+//! and reads it as text. Both only read, so neither asks for approval. A
+//! home whose models aren't Tinfoil's has no search, so its prompt doesn't
+//! promise one. What the web says reaches the model only framed
 //! ([`untrusted`]).
 
 use std::{sync::Arc, time::Duration};
@@ -13,131 +12,36 @@ use lexe_bot_agent::{
     computer::{ComputerError, Exec, ExecEvent, ExecStream, ExitStatus},
     tools::{Tool, ToolContext, ToolError, truncate},
 };
-use lexe_bot_core::{
-    api::{BotErrorKind, SearchRequest, SearchResult},
-    log::{Gate, Mode},
-};
+use lexe_bot_core::log::{Gate, Mode};
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::{
-    backend::{Backend, BackendError},
-    html, untrusted,
-};
+use crate::{html, untrusted};
 
+pub mod search;
 #[cfg(test)]
 mod test;
 
-/// The web tools of a home that reaches `backend`.
-pub fn tools(backend: Arc<Backend>) -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(WebSearch(backend)), Arc::new(ReadPage)]
+/// The web tools, `web_search` among them if given `search`.
+pub fn tools(search: Option<search::WebSearch>) -> Vec<Arc<dyn Tool>> {
+    let search = search.map(|search| Arc::new(search) as Arc<dyn Tool>);
+    let read_page = Arc::new(ReadPage) as Arc<dyn Tool>;
+    search.into_iter().chain([read_page]).collect()
 }
 
 /// How the model uses the tools, which both give, so that the prompt holds
 /// it once.
 const GUIDELINES: &[&str] = &[untrusted::GUIDELINE];
 
-/// Searches the web through the backend, for the account's credit.
-struct WebSearch(Arc<Backend>);
-
 /// Reads a web page, which curl fetches on the computer, as text.
 pub(crate) struct ReadPage;
-
-#[derive(Deserialize)]
-struct SearchInput {
-    query: String,
-    /// A number, which models may send as a float.
-    count: Option<f64>,
-}
 
 #[derive(Deserialize)]
 struct ReadInput {
     url: String,
     /// A line number, which models may send as a float.
     from: Option<f64>,
-}
-
-impl WebSearch {
-    async fn search(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<SearchInput>(input)?;
-        let max = SearchRequest::MAX_COUNT;
-        let count = match input.count {
-            None => None,
-            Some(count)
-                if count.fract() == 0.0
-                    && (1.0..=f64::from(max)).contains(&count) =>
-                Some(count as u8),
-            Some(_) =>
-                return Err(format!(
-                    "`count` is a whole number from 1 to {max}"
-                )),
-        };
-        let request = SearchRequest {
-            query: input.query,
-            count,
-        };
-        let response = self
-            .0
-            .search(&request)
-            .await
-            .map_err(helpers::search_failed)?;
-        let results = response.results.iter().map(helpers::result);
-        Ok(json!({ "results": results.collect::<Vec<_>>() }).to_string())
-    }
-}
-
-#[async_trait]
-impl Tool for WebSearch {
-    fn name(&self) -> &str {
-        "web_search"
-    }
-
-    fn description(&self) -> &str {
-        "Search the web. Each result has a page's title, address and \
-         description, and may have more snippets of it and its age. Each \
-         search costs the user credit, so search when the answer needs the \
-         web, and read a result's page with read_page."
-    }
-
-    fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "What to search for, as typed into a \
-                                    search engine.",
-                },
-                "count": {
-                    "type": "integer",
-                    "description": "How many results, from 1 to 20. 8 if \
-                                    omitted.",
-                },
-            },
-            "required": ["query"],
-        })
-    }
-
-    fn snippet(&self) -> Option<&str> {
-        Some("Search the web")
-    }
-
-    fn guidelines(&self) -> &[&str] {
-        GUIDELINES
-    }
-
-    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
-        None
-    }
-
-    async fn run(
-        &self,
-        input: Value,
-        _: &mut ToolContext<'_>,
-    ) -> Result<String, ToolError> {
-        self.search(input).await.map_err(ToolError::Failed)
-    }
 }
 
 impl ReadPage {
@@ -527,49 +431,6 @@ mod helpers {
     ) -> Result<T, String> {
         serde_json::from_value(input)
             .map_err(|e| format!("Invalid arguments: {e}"))
-    }
-
-    /// Why a search failed, in words the model can pass on.
-    pub(super) fn search_failed(error: BackendError) -> String {
-        match (error.kind(), error) {
-            (Some(BotErrorKind::NoCredit), _) =>
-                "The account has no credit left to pay for web searches. \
-                 The user can add credit in the lexe.bot app."
-                    .to_owned(),
-            (Some(BotErrorKind::RateLimited), _) =>
-                "Too many web searches this minute: wait a minute before \
-                 searching again."
-                    .to_owned(),
-            // Whether search is set up, the query's bounds, and the
-            // provider's trouble, as the backend says them.
-            (
-                Some(BotErrorKind::Rejection | BotErrorKind::Connect),
-                BackendError::Api { msg, .. },
-            ) => msg,
-            (_, error) => format!("Web search failed: {error}"),
-        }
-    }
-
-    /// A search's `result`, framed.
-    pub(super) fn result(result: &SearchResult) -> Value {
-        let mut framed = json!({
-            "title": untrusted::short(&result.title),
-            "url": untrusted::short(&result.url),
-        });
-        if !result.description.is_empty() {
-            framed["description"] = untrusted::short(&result.description);
-        }
-        if !result.snippets.is_empty() {
-            framed["snippets"] = result
-                .snippets
-                .iter()
-                .map(|s| untrusted::short(s))
-                .collect();
-        }
-        if let Some(age) = &result.age {
-            framed["age"] = untrusted::short(age);
-        }
-        framed
     }
 
     /// Adds to `read` the lines of `text` from line `from` on, framed, as
