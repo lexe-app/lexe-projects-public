@@ -1,14 +1,17 @@
 //! The fake's Gmail: an in-memory mailbox for each account, which a search,
 //! a read, an attachment's fetch, a draft and a send reach as `lexebot`
 //! calls them, after the reference pages that `connections::google::gmail`
-//! lists.
+//! lists. A draft or a send takes its message as `raw`, or uploaded.
 
-use axum::extract::{Path, RawQuery};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, RawQuery},
+};
+use base64::engine::general_purpose::URL_SAFE;
 use jiff::fmt::rfc2822;
 
 use super::*;
-use crate::test_utils::mail::FakeMail;
+use crate::test_utils::{mail::FakeMail, mime::Parsed};
 
 /// The scopes that let a call read mail, and those that let it write.
 const READ: &[&str] = &["gmail.readonly", "gmail.modify"];
@@ -220,26 +223,27 @@ impl FakeMail {
 }
 
 impl Written {
-    /// Its header `name`, unfolded, if it has one.
-    pub fn header(&self, name: &str) -> Option<String> {
-        let (head, _) = self.message.split_once("\r\n\r\n")?;
-        let head = head.replace("\r\n ", " ");
-        head.split("\r\n").find_map(|line| {
-            let (header, value) = line.split_once(": ")?;
-            header.eq_ignore_ascii_case(name).then(|| value.to_owned())
-        })
+    /// Its message, read.
+    pub fn parsed(&self) -> Parsed {
+        Parsed::new(&self.message)
     }
 
-    /// Its text, from base64.
+    /// Its header `name`, unfolded, if it has one.
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.parsed().header(name).map(str::to_owned)
+    }
+
+    /// Its text.
     pub fn text(&self) -> String {
-        let (_, body) = self.message.split_once("\r\n\r\n").unwrap();
-        let body = STANDARD.decode(body.replace("\r\n", "")).unwrap();
-        String::from_utf8(body).unwrap()
+        self.parsed().text()
     }
 }
 
 pub(super) fn routes() -> Router<Arc<Fake>> {
     let users = "/google/gmail/v1/users/{user}";
+    let uploads = "/google/upload/gmail/v1/users/{user}";
+    // Gmail's uploads take 35 MB.
+    let upload_limit = DefaultBodyLimit::max(35 << 20);
     Router::new()
         .route(&format!("{users}/messages"), get(list))
         .route(&format!("{users}/messages/{{id}}"), get(message))
@@ -249,6 +253,14 @@ pub(super) fn routes() -> Router<Arc<Fake>> {
         )
         .route(&format!("{users}/messages/send"), post(send))
         .route(&format!("{users}/drafts"), post(draft))
+        .route(
+            &format!("{uploads}/messages/send"),
+            post(upload_send).layer(upload_limit),
+        )
+        .route(
+            &format!("{uploads}/drafts"),
+            post(upload_draft).layer(upload_limit),
+        )
 }
 
 /// The mailbox of the account that `headers` bear a token for, with one of
@@ -371,9 +383,31 @@ async fn send(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let call = "POST messages/send".to_owned();
-    let written = mailbox(&fake, &headers, call, SEND, |mailbox| {
-        let written = unpack(&body)?;
+    sent(&fake, &headers, "POST messages/send", unpack(&body))
+}
+
+/// `users.messages.send` by upload: `{ threadId? }`, then the message.
+async fn upload_send(
+    State(fake): State<Arc<Fake>>,
+    Path(_user): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let query = query.as_deref();
+    let written = uploaded(query, &headers, &body, |m| m);
+    sent(&fake, &headers, "POST upload/messages/send", written)
+}
+
+/// Gmail's answer to `call`, a send of `written`, if it was read.
+fn sent(
+    fake: &Fake,
+    headers: &HeaderMap,
+    call: &str,
+    written: Option<Written>,
+) -> Response {
+    let written = mailbox(fake, headers, call.to_owned(), SEND, |mailbox| {
+        let written = written?;
         mailbox.sent.push(written.clone());
         Some(written)
     });
@@ -397,9 +431,32 @@ async fn draft(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let call = "POST drafts".to_owned();
-    let written = mailbox(&fake, &headers, call, COMPOSE, |mailbox| {
-        let written = unpack(&body["message"])?;
+    drafted(&fake, &headers, "POST drafts", unpack(&body["message"]))
+}
+
+/// `users.drafts.create` by upload: `{ message: { threadId? } }`, then the
+/// message.
+async fn upload_draft(
+    State(fake): State<Arc<Fake>>,
+    Path(_user): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let query = query.as_deref();
+    let written = uploaded(query, &headers, &body, |m| &m["message"]);
+    drafted(&fake, &headers, "POST upload/drafts", written)
+}
+
+/// Gmail's answer to `call`, a draft of `written`, if it was read.
+fn drafted(
+    fake: &Fake,
+    headers: &HeaderMap,
+    call: &str,
+    written: Option<Written>,
+) -> Response {
+    let written = mailbox(fake, headers, call.to_owned(), COMPOSE, |mailbox| {
+        let written = written?;
         mailbox.drafts.push(written.clone());
         Some(written)
     });
@@ -426,6 +483,43 @@ fn not_found() -> Response {
 /// Gmail's answer to a message it can't read.
 fn invalid_raw() -> Response {
     api_error(StatusCode::BAD_REQUEST, "invalidArgument", "Invalid raw")
+}
+
+/// The mail an upload holds, `body` with `query` and `headers`, if it is a
+/// `multipart/related` of a JSON metadata, whose Message `message` picks
+/// out, then the message; and its Message has no `raw`.
+fn uploaded(
+    query: Option<&str>,
+    headers: &HeaderMap,
+    body: &[u8],
+    message: impl Fn(&Value) -> &Value,
+) -> Option<Written> {
+    let multipart = ("uploadType".to_owned(), "multipart".to_owned());
+    if !pairs(query).contains(&multipart) {
+        return None;
+    }
+    let media_type = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+    let head = format!("Content-Type: {media_type}\r\n\r\n");
+    let body = std::str::from_utf8(body).ok()?;
+    let upload = Parsed::new(&format!("{head}{body}"));
+    let [metadata, mail] = upload.parts.as_slice() else {
+        return None;
+    };
+    if upload.media_type() != "multipart/related"
+        || metadata.media_type() != "application/json"
+        || mail.media_type() != "message/rfc822"
+    {
+        return None;
+    }
+    let metadata = serde_json::from_slice::<Value>(&metadata.body).ok()?;
+    let message = message(&metadata);
+    if !message.is_object() || message.get("raw").is_some() {
+        return None;
+    }
+    Some(Written {
+        thread: message["threadId"].as_str().map(str::to_owned),
+        message: String::from_utf8(mail.body.clone()).ok()?,
+    })
 }
 
 /// The mail `message`, a Message to write, holds.

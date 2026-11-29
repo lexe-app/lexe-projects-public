@@ -14,6 +14,14 @@
 //!   <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get>
 //! - `POST /gmail/v1/users/me/drafts`: <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create>
 //! - `POST /gmail/v1/users/me/messages/send`: <https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send>
+//! - `POST /upload/gmail/v1/users/me/drafts` and
+//!   `/upload/gmail/v1/users/me/messages/send`, with `uploadType=multipart`,
+//!   a mail with files: <https://developers.google.com/workspace/gmail/api/guides/uploads>
+//!
+//! A mail with files goes by upload, whose message may be up to 35 MB
+//! (`maxSize` in Gmail's discovery document,
+//! <https://gmail.googleapis.com/$discovery/rest?version=v1>), as a
+//! `raw`'s limit is nowhere said.
 //!
 //! A search's `q` is the search box's
 //! (<https://support.google.com/mail/answer/7190>), its times in seconds
@@ -21,7 +29,7 @@
 //! reply joins its thread as
 //! <https://developers.google.com/workspace/gmail/api/guides/threads> says.
 
-use std::sync::Arc;
+use std::{iter, sync::Arc};
 
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -29,7 +37,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use jiff::{Timestamp, fmt::rfc2822, tz::Offset};
 use lexe_bot_core::log::{Connection, Grant};
 use reqwest::Method;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::api::GoogleApis;
@@ -121,6 +129,10 @@ impl Gmail {
     const SUMMARY: &[&str] = &["Date", "From", "To", "Subject"];
     /// The headers a reply takes from the mail it answers.
     const THREAD: &[&str] = &["Message-ID", "References", "In-Reply-To"];
+    /// What divides an upload's metadata from its message: not the
+    /// message's own boundary, nor one it starts with, and the message has
+    /// no other line starting with `--`.
+    const UPLOAD: &str = "=_upload";
 
     /// `connection`'s Gmail.
     pub fn new(
@@ -146,9 +158,42 @@ impl Gmail {
         self.api.get(&path, &query.collect::<Vec<_>>()).await
     }
 
-    /// `mail` as Gmail takes it: the message, in base64url, and the thread
-    /// it joins, if a reply.
-    async fn raw(&self, mail: &Outgoing) -> Result<Value, ApiError> {
+    /// Writes `mail` to `rest`, under the account's Gmail, as a Message in
+    /// the body that `wrap` makes of one: the message, in base64url, as its
+    /// `raw`; or with files, uploaded after the body.
+    async fn write<T: DeserializeOwned>(
+        &self,
+        rest: &[&str],
+        mail: &Outgoing,
+        wrap: fn(Value) -> Value,
+    ) -> Result<Wrote<T>, ApiError> {
+        let (message, thread) = self.message_of(mail).await?;
+        let mut metadata = json!({});
+        if let Some(thread) = thread {
+            metadata["threadId"] = json!(thread);
+        }
+        let path = helpers::path(rest);
+        if mail.attachments().is_empty() {
+            metadata["raw"] = json!(URL_SAFE_NO_PAD.encode(message));
+            let body = wrap(metadata);
+            return self.api.write(Method::POST, &path, &[], &body).await;
+        }
+        let path = iter::once("upload").chain(path).collect::<Vec<_>>();
+        let query = [("uploadType", "multipart")];
+        let body = helpers::upload(&wrap(metadata), &message);
+        let boundary = Self::UPLOAD;
+        let media_type = format!("multipart/related; boundary=\"{boundary}\"");
+        let body = (media_type.as_str(), body.as_bytes());
+        self.api
+            .write_bytes(Method::POST, &path, &query, body)
+            .await
+    }
+
+    /// `mail`'s message, and the thread it joins, if a reply.
+    async fn message_of(
+        &self,
+        mail: &Outgoing,
+    ) -> Result<(String, Option<String>), ApiError> {
         let (replied, thread) = match mail.reply_to() {
             None => (None, None),
             Some(id) => {
@@ -174,11 +219,7 @@ impl Gmail {
             replied.as_ref(),
             Timestamp::now(),
         );
-        let mut raw = json!({ "raw": URL_SAFE_NO_PAD.encode(message) });
-        if let Some(thread) = thread {
-            raw["threadId"] = json!(thread);
-        }
-        Ok(raw)
+        Ok((message, thread))
     }
 }
 
@@ -272,22 +313,32 @@ impl Mailbox for Gmail {
     }
 
     async fn draft(&self, mail: &Outgoing) -> Result<Wrote<String>, ApiError> {
-        let body = json!({ "message": self.raw(mail).await? });
-        let path = helpers::path(&["drafts"]);
-        let draft = self.api.write::<Id>(Method::POST, &path, &[], &body);
-        Ok(draft.await?.map(|draft| draft.id))
+        let wrap = |message| json!({ "message": message });
+        let draft = self.write::<Id>(&["drafts"], mail, wrap).await?;
+        Ok(draft.map(|draft| draft.id))
     }
 
     async fn send(&self, mail: &Outgoing) -> Result<Wrote<String>, ApiError> {
-        let body = self.raw(mail).await?;
-        let path = helpers::path(&["messages", "send"]);
-        let sent = self.api.write::<Id>(Method::POST, &path, &[], &body);
-        Ok(sent.await?.map(|sent| sent.id))
+        let sent = self.write::<Id>(&["messages", "send"], mail, |m| m).await?;
+        Ok(sent.map(|sent| sent.id))
     }
 }
 
 mod helpers {
     use super::*;
+
+    /// The body of an upload of `message` with `metadata`: a
+    /// `multipart/related` of the two, as Gmail's multipart upload takes
+    /// them.
+    pub(super) fn upload(metadata: &Value, message: &str) -> String {
+        let boundary = Gmail::UPLOAD;
+        format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\
+             \r\n\r\n{metadata}\r\n--{boundary}\r\n\
+             Content-Type: message/rfc822\r\n\r\n{message}\r\n\
+             --{boundary}--\r\n"
+        )
+    }
 
     /// `rest`, under the account's Gmail.
     pub(super) fn path<'a>(rest: &[&'a str]) -> Vec<&'a str> {
@@ -455,17 +506,29 @@ mod test {
     use lexe_byte_array::ByteArray;
 
     use super::*;
-    use crate::test_utils::{
-        connections::FakeConnections,
-        google::{FakeGoogle, GoogleAccount},
-        mail::{FakeMail, INVOICE_CSV, INVOICE_PDF},
+    use crate::{
+        connections::mail::NewAttachment,
+        test_utils::{
+            connections::FakeConnections,
+            google::{FakeGoogle, GoogleAccount},
+            mail::{FakeMail, INVOICE_CSV, INVOICE_PDF},
+        },
     };
 
     /// Ada's Gmail, at a fake Google whose mailbox holds `mails`.
     async fn ada(mails: Vec<FakeMail>) -> (FakeGoogle, Gmail) {
+        let readonly = "https://www.googleapis.com/auth/gmail.readonly";
+        ada_granting(&[readonly], mails).await
+    }
+
+    /// As [`ada`], the connection granting `scopes`.
+    async fn ada_granting(
+        scopes: &[&str],
+        mails: Vec<FakeMail>,
+    ) -> (FakeGoogle, Gmail) {
         let google = FakeGoogle::start().await;
         let ada = GoogleAccount::new("100", "ada@example.com");
-        google.grant(&ada, &["https://www.googleapis.com/auth/gmail.readonly"]);
+        google.grant(&ada, scopes);
         for mail in mails {
             google.add_mail(&ada, mail);
         }
@@ -517,6 +580,66 @@ mod test {
         let unknown = gmail.attachment("nope", 1, max).await;
         let nothing = ApiError::Refused("Google has nothing by that id".into());
         assert_eq!(unknown, Err(AttachmentError::Api(nothing)));
+    }
+
+    /// A mail with files goes by upload, a draft and a send alike, with its
+    /// files in its message, and a reply's joins its thread; a mail without
+    /// files goes as `raw`.
+    #[tokio::test]
+    async fn a_mail_with_files_is_uploaded() {
+        let modify = "https://www.googleapis.com/auth/gmail.modify";
+        let plans = FakeMail::new("m1", "Bob <bob@example.com>", "Plans", "?");
+        let (google, gmail) = ada_granting(&[modify], vec![plans]).await;
+        let files = [
+            ("invoice-42.pdf", INVOICE_PDF.to_vec()),
+            ("scan.bin", vec![0xa5; 7 << 19]),
+        ];
+        let attachments = files
+            .iter()
+            .map(|(name, data)| NewAttachment::new(name, data.clone()));
+        let to = ["bob@example.com".to_owned()];
+        let (subject, text) = ("Re: Plans".to_owned(), "Attached.".to_owned());
+        let reply =
+            Outgoing::new(&to, &[], &[], subject, text, Some("m1".into()))
+                .unwrap()
+                .with_attachments(attachments.collect());
+        let drafted = gmail.draft(&reply).await.unwrap();
+        assert!(matches!(drafted, Wrote::Done(_)), "{drafted:?}");
+        let sent = gmail.send(&reply).await.unwrap();
+        assert!(matches!(sent, Wrote::Done(_)), "{sent:?}");
+
+        let ada = GoogleAccount::new("100", "ada@example.com");
+        let written = [google.drafts(&ada), google.sent(&ada)].concat();
+        assert_eq!(written.len(), 2);
+        for written in written {
+            assert_eq!(written.thread.as_deref(), Some("m1"));
+            let parsed = written.parsed();
+            assert_eq!(parsed.text(), "Attached.");
+            let attached = parsed
+                .attachments()
+                .into_iter()
+                .map(|part| (part.filename().unwrap(), part.body.clone()));
+            let files = files
+                .iter()
+                .map(|(name, data)| (name.to_string(), data.clone()));
+            assert_eq!(attached.collect::<Vec<_>>(), files.collect::<Vec<_>>());
+        }
+        let (subject, text) = ("Hi".to_owned(), "Hi".to_owned());
+        let plain = Outgoing::new(&to, &[], &[], subject, text, None).unwrap();
+        gmail.send(&plain).await.unwrap();
+        let writes = google
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("POST"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            writes,
+            [
+                "POST upload/drafts",
+                "POST upload/messages/send",
+                "POST messages/send",
+            ]
+        );
     }
 
     #[test]
