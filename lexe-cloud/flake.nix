@@ -135,6 +135,41 @@
         env = "staging";
         debug = true;
       };
+      # `check-manifest <image> <manifest> <debug>`: the manifest is complete,
+      # of that debug flag (true or false), and names the UKI on the ESP of
+      # the image (`system.build.image`). The image check runs it, and so
+      # does a release (`lexe-cloud/ops/release.sh`), of its own.
+      checkManifest = pkgs.writeShellApplication {
+        name = "check-manifest";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.jq
+          pkgs.mtools
+        ];
+        text = ''
+          export MTOOLS_SKIP_CHECK=1
+          check() {
+            local image=$1 manifest=$2 debug=$3 esp
+            esp=$(jq '.[] | select(.type == "esp") | .offset' "$image"/repart-output.json)
+            mcopy -i "$(echo "$image"/*.raw)@@$esp" ::EFI/BOOT/BOOTX64.EFI uki.efi
+            jq -e --arg id "$(sha256sum < uki.efi | cut -d ' ' -f 1)" --argjson debug "$debug" '
+              .image_id == $id
+              and .debug == $debug
+              and (.version | length > 0)
+              and (.revision | length > 0)
+              and (.release_date | length > 0)
+              and (.release_url | type == "string")
+              and ([.azure_cvm | .pcr4, .pcr9, .pcr11] | all(test("^[0-9a-f]{64}$")))
+            ' "$manifest"
+            rm uki.efi
+          }
+          # For uki.efi, wherever this runs.
+          tmp=$(mktemp -d)
+          trap 'rm -r "$tmp"' EXIT
+          cd "$tmp"
+          check "$@"
+        '';
+      };
       suffix = env: lib.optionalString (env != "staging") "-${env}";
     in
     {
@@ -159,6 +194,7 @@
       packages.${system} =
         import ./nix/pkgs { inherit pkgs; }
         // {
+          check-manifest = checkManifest;
           image-azure-debug = image-debug.azure;
           image-efi-debug = image-debug.efi;
           manifest-debug = image-debug.manifest;
@@ -351,34 +387,18 @@
             touch $out
           '';
         # Both images build, and each manifest is complete and names the UKI
-        # on its image's ESP.
+        # on its image's ESP (`check-manifest`).
         image =
           pkgs.runCommand "lexe-cloud-image-check"
             {
               nativeBuildInputs = [
+                checkManifest
                 pkgs.jq
-                pkgs.mtools
               ];
             }
             ''
-              export MTOOLS_SKIP_CHECK=1
-              check() {
-                local image=$1 manifest=$2 debug=$3 esp
-                esp=$(jq '.[] | select(.type == "esp") | .offset' "$image"/repart-output.json)
-                mcopy -i "$(echo "$image"/*.raw)@@$esp" ::EFI/BOOT/BOOTX64.EFI uki.efi
-                jq -e --arg id "$(sha256sum < uki.efi | cut -d ' ' -f 1)" --argjson debug "$debug" '
-                  .image_id == $id
-                  and .debug == $debug
-                  and (.version | length > 0)
-                  and (.revision | length > 0)
-                  and (.release_date | length > 0)
-                  and (.release_url | type == "string")
-                  and ([.azure_cvm | .pcr4, .pcr9, .pcr11] | all(test("^[0-9a-f]{64}$")))
-                ' "$manifest"
-                rm uki.efi
-              }
-              check ${image.nixos.config.system.build.image} ${image.manifest} false
-              check ${image-debug.nixos.config.system.build.image} ${image-debug.manifest} true
+              check-manifest ${image.nixos.config.system.build.image} ${image.manifest} false
+              check-manifest ${image-debug.nixos.config.system.build.image} ${image-debug.manifest} true
               test -s ${image.azure}/*.vhd -a -s ${image-debug.azure}/*.vhd
 
               # A debug image differs in PCR 4, not only in its flag.
