@@ -65,6 +65,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   provider proxy, on a VM (see "lexe.bot's home").
   `nix/tests/tenant-boot.nix`: a tenant's container started and stopped
   as hostd does, on a VM (see "Provisioning").
+  `nix/tests/tenant-egress.nix`: what a tenant reaches through its host,
+  on VMs, by the probes of `nix/tests/egress-probes.sh` (see "Tenants").
 
 ## Build
 
@@ -430,7 +432,10 @@ after a burst of 4 seconds' worth (200, enough for a page load): the host
 drops the rest, which bounds how fast a tenant scans from our addresses.
 Only new connections through the host count, not its desktop's streams to
 hostd nor the packets of connections already open.
-`lexe-cloud/proto/egress-test.sh` probes all of it on a host.
+`nix/tests/egress-probes.sh` probes all of it on a host. The
+`tenant-egress` check runs it on VMs, against a machine that stands in
+for the internet and the cloud's metadata service and wire server, and
+names the probes it skips; an operator runs it on a host in the cloud.
 
 The `lexe-cloud` CLI (`client/`) provisions tenants without a browser.
 Every host command first fetches `/attest` with a fresh nonce over TLS

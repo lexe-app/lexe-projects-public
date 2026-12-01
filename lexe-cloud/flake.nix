@@ -306,6 +306,11 @@
         tenant-boot = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-boot.nix { hostModules = hostModules "staging"; }
         );
+        # What a tenant reaches through its host, as `egress-probes.sh`
+        # probes it, on VMs (`nix/tests/tenant-egress.nix`).
+        tenant-egress = pkgs.testers.runNixOSTest (
+          import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
+        );
         # The measured image's key service holds at most 4,096 deposits, for
         # 30 days each, and releases by its environment's log: each
         # environment's policy names that log, takes no debug image and no
