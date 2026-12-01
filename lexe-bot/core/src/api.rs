@@ -1693,6 +1693,9 @@ pub struct AccountDetail {
     /// and the agent key, which its homes share.
     pub auth_keys: Vec<AuthKeyRow>,
     pub payments: Vec<PaymentRow>,
+    /// The refunds and disputes of its payments.
+    #[serde(default)]
+    pub reversals: Vec<ReversalRow>,
     /// Its ledger but usage, which `days` sums.
     pub entries: Vec<LedgerRow>,
     /// Usage by UTC day, over the days asked.
@@ -1868,6 +1871,72 @@ impl ReversalKind {
     }
 }
 
+/// `GET /v1/admin/reversals?month=YYYY-MM&open=true`: the refunds and
+/// disputes of card payments kept from Stripe, oldest first.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReversalsQuery {
+    /// Only those Stripe made in this UTC month, `YYYY-MM`.
+    pub month: Option<String>,
+    /// Only the open ones, as [`ReversalRow::is_open`] says.
+    #[serde(default)]
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReversalsResponse {
+    pub reversals: Vec<ReversalRow>,
+}
+
+/// A refund or dispute of a card charge at Stripe, as Stripe last had it,
+/// as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReversalRow {
+    pub id: i64,
+    pub kind: ReversalKind,
+    /// Stripe's id for it, `re_...` or `du_...`.
+    pub stripe_id: String,
+    /// The charge it reverses, `ch_...` or `py_...`.
+    pub charge: Option<String>,
+    /// The payment its charge paid, and its account: `None` for a charge
+    /// that paid none here.
+    pub payment_id: Option<i64>,
+    pub account: Option<AccountNumber>,
+    /// What it reverses, in the smallest unit of `currency`.
+    pub cents: i64,
+    pub currency: String,
+    /// Stripe's: as `succeeded` or `failed` for a refund, `needs_response`,
+    /// `won` or `lost` for a chargeback, and `warning_...` for an inquiry.
+    pub status: String,
+    pub reason: Option<String>,
+    /// When Stripe made it, and when its row last changed.
+    pub created_at: u64,
+    pub updated_at: u64,
+    /// Once Lexe debited what its payment bought: when, the note the user
+    /// sees, and the ledger entry.
+    pub handled_at: Option<u64>,
+    pub note: Option<String>,
+    pub entry_id: Option<i64>,
+}
+
+impl ReversalRow {
+    /// Whether it took money back, or will: a refund or chargeback that
+    /// wasn't undone, but not an inquiry.
+    pub fn took_back(&self) -> bool {
+        let status = &self.status;
+        !self.kind.is_inquiry(status) && !self.kind.is_undone(status)
+    }
+
+    /// Whether it may still need Lexe: one of a payment here that took
+    /// money back and isn't debited yet, or a dispute not yet closed.
+    pub fn is_open(&self) -> bool {
+        let undebited = self.payment_id.is_some() && self.handled_at.is_none();
+        let closed =
+            matches!(self.status.as_str(), "warning_closed" | "won" | "lost");
+        (undebited && self.took_back())
+            || (self.kind == ReversalKind::Dispute && !closed)
+    }
+}
+
 /// A ledger entry, as an admin sees it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LedgerRow {
@@ -1881,6 +1950,9 @@ pub struct LedgerRow {
     pub note: Option<String>,
     /// The payment it records, written as it was marked paid.
     pub payment_id: Option<i64>,
+    /// The reversal it debits, for a debit by hand of what a refunded or
+    /// disputed payment bought.
+    pub reversal_id: Option<i64>,
     pub created_at: u64,
 }
 
@@ -4734,6 +4806,23 @@ mod test {
                     to: NOW + 2_592_000,
                 })),
             }],
+            reversals: vec![ReversalRow {
+                id: 3,
+                kind: ReversalKind::Dispute,
+                stripe_id: "du_1".to_owned(),
+                charge: Some("ch_1".to_owned()),
+                payment_id: Some(1),
+                account: Some(account()),
+                cents: 2_500,
+                currency: "usd".to_owned(),
+                status: "warning_needs_response".to_owned(),
+                reason: Some("fraudulent".to_owned()),
+                created_at: NOW - 600,
+                updated_at: NOW - 300,
+                handled_at: None,
+                note: None,
+                entry_id: None,
+            }],
             entries: vec![LedgerRow {
                 id: 2,
                 kind: CreditKind::Adjustment,
@@ -4741,6 +4830,7 @@ mod test {
                 bought_micro: 0,
                 note: Some("Goodwill".to_owned()),
                 payment_id: None,
+                reversal_id: None,
                 created_at: NOW - 60,
             }],
             days: vec![LedgerDayRow {
@@ -4847,6 +4937,23 @@ mod test {
                         },
                     },
                 }],
+                "reversals": [{
+                    "id": 3,
+                    "kind": "dispute",
+                    "stripe_id": "du_1",
+                    "charge": "ch_1",
+                    "payment_id": 1,
+                    "account": 1_234_567_894,
+                    "cents": 2_500,
+                    "currency": "usd",
+                    "status": "warning_needs_response",
+                    "reason": "fraudulent",
+                    "created_at": NOW - 600,
+                    "updated_at": NOW - 300,
+                    "handled_at": null,
+                    "note": null,
+                    "entry_id": null,
+                }],
                 "entries": [{
                     "id": 2,
                     "kind": "adjustment",
@@ -4854,6 +4961,7 @@ mod test {
                     "bought_micro": 0,
                     "note": "Goodwill",
                     "payment_id": null,
+                    "reversal_id": null,
                     "created_at": NOW - 60,
                 }],
                 "days": [{
