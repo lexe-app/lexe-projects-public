@@ -258,6 +258,10 @@ pub struct Desktop {
     pub state: DesktopState,
     /// Where it runs, while it wakes, is awake or goes to sleep.
     pub placement: Option<Placement>,
+    /// Why its last wake failed, while it is asleep after one that did.
+    /// Absent otherwise, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_failure: Option<WakeFailure>,
     /// When the fleet puts it to sleep, in unix seconds, to move it to a
     /// newer release, whatever keeps it awake: while it wakes or is awake on
     /// an older one, if the fleet sets a deadline for that. Absent otherwise.
@@ -312,6 +316,20 @@ pub enum DesktopState {
     Awake,
     /// Its host is stopping it and detaching its data disk.
     Sleeping,
+}
+
+/// Why a desktop's last wake ended without a host: it says so while asleep,
+/// until its next wake begins.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeFailure {
+    /// No host was free, and the cloud had no room for another.
+    NoCapacity,
+    /// The host started for it didn't come up, or didn't take its disk.
+    HostFailed,
+    /// A reason this client doesn't know, from a newer server.
+    #[serde(other)]
+    Other,
 }
 
 /// The host and tenant a desktop runs as.
@@ -685,6 +703,9 @@ pub struct SponsoredDesktop {
     /// [`Desktop::placement`]. `None` from an older server too.
     #[serde(default)]
     pub placement: Option<Placement>,
+    /// As in [`Desktop::wake_failure`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_failure: Option<WakeFailure>,
     /// When it entered `state`, in unix seconds, while it is on a host.
     pub since: Option<u64>,
     /// As in [`Desktop::sleeps_at`].
@@ -1162,6 +1183,20 @@ mod test {
         let desktop = serde_json::from_value::<SponsoredDesktop>(json).unwrap();
         assert_eq!(desktop.state, DesktopState::Awake);
         assert_eq!((desktop.data_disk_id, desktop.placement), (None, None));
+        assert_eq!(desktop.wake_failure, None);
+    }
+
+    /// A wake failure goes by its snake_case name, and one a newer server
+    /// adds reads as `Other`.
+    #[test]
+    fn wake_failures_read_forward() {
+        let name = serde_json::to_value(WakeFailure::NoCapacity).unwrap();
+        assert_eq!(name, "no_capacity");
+        let parse = |name: &str| {
+            serde_json::from_value::<WakeFailure>(name.into()).unwrap()
+        };
+        assert_eq!(parse("host_failed"), WakeFailure::HostFailed);
+        assert_eq!(parse("no_power"), WakeFailure::Other);
     }
 
     #[test]

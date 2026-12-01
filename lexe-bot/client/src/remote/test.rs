@@ -1969,6 +1969,7 @@ impl Servers {
             tier: Tier::Shared,
             state,
             placement,
+            wake_failure: None,
             sleeps_at: None,
             idle_timeout_secs: None,
             created_at: 0,
