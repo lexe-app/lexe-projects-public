@@ -745,6 +745,13 @@ impl FakeBackend {
         self.state.read_hold.send_replace(reads);
     }
 
+    /// Waits until at most `left` of the reads [`Self::hold_reads`] holds
+    /// for are still to come.
+    pub async fn wait_reads_left(&self, left: usize) {
+        let mut hold = self.state.read_hold.subscribe();
+        let _ = hold.wait_for(|hold| hold.is_none_or(|n| n <= left)).await;
+    }
+
     /// The alarm the home last left, in unix seconds: `Some(None)` if it
     /// cleared it, and `None` if it left none.
     pub fn alarm(&self, home: &HomeId) -> Option<Option<u64>> {
@@ -1217,6 +1224,10 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     if socket.send(Message::Text(epoch.into())).await.is_err() {
         return;
     }
+    // Counted as a call only once it takes the stall count, so that a stall
+    // after the call stalls it.
+    let mut stalls = fake.stalls.subscribe();
+    let stalled_at = *stalls.borrow();
     if fake.call(Route::Live) {
         let long = " ".repeat(Backend::MAX_ENTRY + 1);
         let _ = socket.send(Message::Text(long.into())).await;
@@ -1227,8 +1238,6 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
-    let mut stalls = fake.stalls.subscribe();
-    let stalled_at = *stalls.borrow();
     let mut outdated = fake.outdated.subscribe();
     loop {
         if let Some(error) = fake.closes(Route::Live, &start.token) {

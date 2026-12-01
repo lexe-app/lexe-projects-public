@@ -12,7 +12,7 @@ use lexe_bot_core::{
 use serde_json::Map;
 
 use super::*;
-use crate::{schedule, time};
+use crate::{schedule, test_utils::backend::Route, time};
 
 pub(super) fn routine(
     home: HomeId,
@@ -268,14 +268,15 @@ async fn a_routine_written_as_the_home_stops() {
     let home = world.home;
     let (running, _) = world.start(Vec::new()).await;
     world
-        .until("no alarm", |_| {
-            (world.backend.alarm(&home) == Some(None)).then_some(())
+        .until("no alarm, and the live log", |_| {
+            let live = world.backend.calls(Route::Live) > 0;
+            (live && world.backend.alarm(&home) == Some(None)).then_some(())
         })
         .await;
 
-    // The home reads nothing more of the log on its own. Its live socket
-    // stalls, and the read it reconnects with waits for a second, which only
-    // a stop that reads the log makes.
+    // The home reads nothing more of the log on its own. Its live socket,
+    // open by now, stalls, and the read it reconnects with waits for a
+    // second, which only a stop that reads the log makes.
     world.backend.hold_reads(2);
     world.backend.stall_live();
 
@@ -292,6 +293,10 @@ async fn a_routine_written_as_the_home_stops() {
         .until("the routine", |model| model.routine(&later.id).map(|_| ()))
         .await;
 
+    // A stop waits for its read only so long. So the home stops once the
+    // reconnect's read waits, which makes the stop's read the second, and
+    // both go on at once.
+    world.backend.wait_reads_left(1).await;
     running.stop().await;
     assert_eq!(world.backend.alarm(&home), Some(Some(at / 1000)));
 }
