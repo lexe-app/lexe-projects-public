@@ -20,7 +20,8 @@ use tokio::{
 
 /// An endpoint that answers each request with its script's next reply, and
 /// keeps each request's body and bearer key. As vLLM's do, it refuses a
-/// request with a call whose arguments aren't JSON. Stops when dropped.
+/// request with a call whose arguments aren't JSON. A request it sets aside
+/// ([`Self::set_aside`]) is answered and kept apart. Stops when dropped.
 pub struct ScriptedEndpoint {
     url: String,
     shared: Arc<Shared>,
@@ -29,6 +30,7 @@ pub struct ScriptedEndpoint {
 
 struct Shared {
     replies: Mutex<VecDeque<Reply>>,
+    aside: Mutex<Option<Aside>>,
     requests: Mutex<Vec<Value>>,
     /// Each request's bearer key, if it had one.
     keys: Mutex<Vec<Option<String>>>,
@@ -36,6 +38,13 @@ struct Shared {
     hangups: AtomicUsize,
     /// A permit for each held response that may go on.
     released: Semaphore,
+}
+
+/// The requests set aside from the script, and their own replies.
+struct Aside {
+    picks: fn(&Value) -> bool,
+    replies: VecDeque<Reply>,
+    requests: Vec<Value>,
 }
 
 /// What the endpoint answers a request with.
@@ -205,6 +214,7 @@ impl ScriptedEndpoint {
         let port = listener.local_addr().unwrap().port();
         let shared = Arc::new(Shared {
             replies: Mutex::new(replies.into_iter().collect()),
+            aside: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
             keys: Mutex::new(Vec::new()),
             hangups: AtomicUsize::new(0),
@@ -252,6 +262,35 @@ impl ScriptedEndpoint {
         self.shared.replies.lock().unwrap().extend(replies);
     }
 
+    /// Sets aside the requests `picks` matches, as a home's side requests
+    /// that a test's script doesn't answer: each is kept from
+    /// [`Self::requests`] and [`Self::keys`], in [`Self::asides`], and is
+    /// answered with the next reply [`Self::push_aside`] adds, or once none
+    /// is left with an empty response that reports no usage.
+    pub fn set_aside(&self, picks: fn(&Value) -> bool) {
+        let aside = Aside {
+            picks,
+            replies: VecDeque::new(),
+            requests: Vec::new(),
+        };
+        *self.shared.aside.lock().unwrap() = Some(aside);
+    }
+
+    /// Adds `replies` for the requests set aside.
+    pub fn push_aside(&self, replies: impl IntoIterator<Item = Reply>) {
+        let mut aside = self.shared.aside.lock().unwrap();
+        let aside = aside.as_mut().expect("Nothing is set aside");
+        aside.replies.extend(replies);
+    }
+
+    /// The bodies of the requests set aside so far, in order.
+    pub fn asides(&self) -> Vec<Value> {
+        let aside = self.shared.aside.lock().unwrap();
+        aside
+            .as_ref()
+            .map_or_else(Vec::new, |aside| aside.requests.clone())
+    }
+
     /// Lets the next held response, or the next to come, go on.
     pub fn release(&self) {
         self.shared.released.add_permits(1);
@@ -276,17 +315,9 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
     let Some((body, key)) = read_request(&mut stream).await else {
         return;
     };
-    let refusal = bad_arguments(&body);
-    shared.requests.lock().unwrap().push(body);
-    shared.keys.lock().unwrap().push(key);
-    let reply = match refusal {
-        Some(refusal) => Reply::Status(400, refusal),
-        None => shared
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(Reply::Status(500, "No reply left".into())),
+    let reply = match shared.set_aside(&body) {
+        Some(reply) => reply,
+        None => shared.scripted(body, key),
     };
 
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
@@ -330,6 +361,36 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
             let _ = stream.write_all(head.as_bytes()).await;
             let _ = stream.write_all(body.as_bytes()).await;
         }
+    }
+}
+
+impl Shared {
+    /// Keeps `body` and `key`, and returns the script's reply to `body`.
+    fn scripted(&self, body: Value, key: Option<String>) -> Reply {
+        let refusal = bad_arguments(&body);
+        self.requests.lock().unwrap().push(body);
+        self.keys.lock().unwrap().push(key);
+        match refusal {
+            Some(refusal) => Reply::Status(400, refusal),
+            None => self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Reply::Status(500, "No reply left".into())),
+        }
+    }
+
+    /// Keeps `body` apart if it is set aside, and returns its reply.
+    fn set_aside(&self, body: &Value) -> Option<Reply> {
+        let mut aside = self.aside.lock().unwrap();
+        let aside = aside.as_mut().filter(|aside| (aside.picks)(body))?;
+        aside.requests.push(body.clone());
+        let reply = aside.replies.pop_front().unwrap_or_else(|| {
+            let role = delta(json!({ "role": "assistant" }));
+            Reply::Stream(vec![role, finish("stop")])
+        });
+        Some(reply)
     }
 }
 
@@ -488,6 +549,27 @@ mod test {
         keyless.stream(request("Hi")).await.unwrap();
         let keys = endpoint.keys();
         assert_eq!(keys, [Some("sk-MixedCase".to_owned()), None]);
+    }
+
+    /// A request set aside is answered from its own replies, then with
+    /// nothing, and is kept apart from the script's.
+    #[tokio::test]
+    async fn a_request_set_aside_is_kept_apart() {
+        let endpoint = ScriptedEndpoint::start([Reply::text("Script")]).await;
+        endpoint.set_aside(|body| body["messages"][0]["content"] == "Aside");
+        endpoint.push_aside([Reply::text("Kept")]);
+        let provider = OpenAi::new(endpoint.url(), None);
+        let ask = async |text| {
+            let stream = provider.stream(request(text)).await.unwrap();
+            stream.response().await.unwrap()
+        };
+        assert_eq!(ask("Aside").await.text, "Kept");
+        let nothing = ask("Aside").await;
+        assert_eq!((nothing.text.as_str(), nothing.usage), ("", None));
+        assert_eq!(ask("Hi").await.text, "Script");
+        assert_eq!(endpoint.asides().len(), 2);
+        assert_eq!(endpoint.requests().len(), 1);
+        assert_eq!(endpoint.keys(), [None]);
     }
 
     /// Dropping a stream hangs up on a response that hasn't ended.
