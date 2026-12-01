@@ -195,8 +195,9 @@ async fn a_start_squares_the_vault_with_the_log() {
 }
 
 /// A vault that doesn't open is never written: the home connects nothing,
-/// and says why, but answers a disconnect, unrevoked. Once none of its
-/// connections is left, it starts a new vault over the old.
+/// and a flow there fails at once, saying why, but it answers a disconnect,
+/// unrevoked. Once none of its connections is left, it starts a new vault
+/// over the old.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_vault_waits_for_no_connection_left() {
     let (mut world, google) = world().await;
@@ -212,8 +213,10 @@ async fn an_unreadable_vault_waits_for_no_connection_left() {
     let why = "This home's connections don't open".to_owned();
     let unavailable = ConnectionsState::Unavailable { why: why.clone() };
     client.connections(unavailable).await;
+    let began = Instant::now();
     let flow = client.begin(&[Grant::Mail]);
     assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
+    assert!(began.elapsed() < Connections::START_WAIT);
 
     let re = world.disconnect(ada.connection);
     world.answered(re).await;
@@ -458,7 +461,8 @@ async fn a_replaced_refresh_token_outlives_a_failed_save() {
     running.stop().await;
 }
 
-/// A machine home keeps no vault yet, so it connects nothing.
+/// A machine home keeps no vault yet, so it connects nothing, and a flow
+/// there fails at once, saying why.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_home_connects_nothing() {
     let world = World::new(HomeKind::Machine).await;
@@ -469,7 +473,14 @@ async fn a_machine_home_connects_nothing() {
     let unavailable = ConnectionsState::Unavailable {
         why: why.to_owned(),
     };
-    Client::new(&running).connections(unavailable).await;
+    let mut client = Client::new(&running);
+    client.connections(unavailable).await;
+
+    let began = Instant::now();
+    let flow = client.begin(&[Grant::Mail]);
+    let why = why.to_owned();
+    assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
+    assert!(began.elapsed() < Connections::START_WAIT);
     running.stop().await;
 }
 
@@ -1160,6 +1171,64 @@ async fn a_home_stop_ends_a_wait_for_the_start() {
     assert!(google.sent(&ada()).is_empty());
 }
 
+/// Starts `world`'s home with its vault's reads held, and returns once the
+/// check has started its connections, whose start waits on its read.
+async fn reading(world: &World) -> Running {
+    world.backend.hold_vault_reads(true);
+    let (running, _) = world.start(Vec::new()).await;
+    world
+        .until("the start's read", |_| {
+            (world.backend.vault_reads() == 2).then_some(())
+        })
+        .await;
+    running
+}
+
+/// A flow begun during the start, as by the press that woke the home,
+/// waits for it, then opens and connects.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_during_the_start_opens_once_it_ends() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let running = reading(&world).await;
+    let mut client = Client::new(&running);
+
+    let flow = client.begin(&[Grant::Mail]);
+    let connections = &running.home.connections;
+    let waits = world
+        .until("the flow's wait", |_| connections.waited_on().then_some(()));
+    tokio::select! {
+        () = waits => (),
+        outcome = client.ended(flow) =>
+            panic!("The flow didn't wait: {outcome:?}"),
+    }
+    assert_eq!(world.backend.open_flows(), 0);
+
+    world.backend.hold_vault_reads(false);
+    let url = client.opened(flow).await;
+    browse(&url).await;
+    connected(client.ended(flow).await);
+    running.stop().await;
+}
+
+/// A flow that the start outlasts by [`Connections::START_WAIT`] fails,
+/// saying that connections are starting, and opens nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_the_start_outlasts_is_told_so() {
+    let (world, _google) = world().await;
+    let running = reading(&world).await;
+    let mut client = Client::new(&running);
+
+    let began = Instant::now();
+    let flow = client.begin(&[Grant::Mail]);
+    let why = "Connections are starting".to_owned();
+    assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
+    assert!(began.elapsed() >= Connections::START_WAIT);
+    assert_eq!(world.backend.open_flows(), 0);
+    world.backend.hold_vault_reads(false);
+    running.stop().await;
+}
+
 // --- Offers --- //
 
 /// The path of a chat whose model offers a connection for mail.
@@ -1677,14 +1746,17 @@ impl<'a> Client<'a> {
     /// Starts a flow for `grants`, and waits for its URL.
     async fn open(&mut self, grants: &[Grant]) -> (ConnectFlowId, String) {
         let flow = self.begin(grants);
-        let url = self
-            .until("the flow's URL", |message| match message {
-                ToClient::ConnectOpen { flow: f, url, .. } if f == flow =>
-                    Some(url.display().to_owned()),
-                _ => None,
-            })
-            .await;
-        (flow, url)
+        (flow, self.opened(flow).await)
+    }
+
+    /// Waits for flow `flow`'s URL.
+    async fn opened(&mut self, flow: ConnectFlowId) -> String {
+        self.until("the flow's URL", |message| match message {
+            ToClient::ConnectOpen { flow: f, url, .. } if f == flow =>
+                Some(url.display().to_owned()),
+            _ => None,
+        })
+        .await
     }
 
     async fn ended(&mut self, flow: ConnectFlowId) -> ConnectOutcome {

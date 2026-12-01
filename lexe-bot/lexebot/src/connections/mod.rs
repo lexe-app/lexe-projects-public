@@ -517,9 +517,10 @@ impl Connections {
     } else {
         Duration::from_secs(120)
     };
-    /// How long a tool waits for [`Self::start`] to end, once the log is
-    /// checked, before it is told that connections are starting. It covers
-    /// the start's read of the vault, the only call most starts make.
+    /// How long a tool or a connect flow waits for [`Self::start`] to end,
+    /// once the log is checked, before it is told that connections are
+    /// starting. It covers the start's read of the vault, the only call
+    /// most starts make.
     pub(crate) const START_WAIT: Duration = if cfg!(test) {
         Duration::from_secs(2)
     } else {
@@ -595,7 +596,7 @@ impl Connections {
         let _ = started.wait_for(|started| *started).await;
     }
 
-    /// Whether a tool waits for the start.
+    /// Whether a tool or a flow waits for the start.
     #[cfg(test)]
     pub(crate) fn waited_on(&self) -> bool {
         self.started.receiver_count() > 0

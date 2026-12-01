@@ -17,6 +17,7 @@ use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 
+use super::ConnectionSource;
 use crate::{
     backend::{BackendError, Unreachable},
     home::Home,
@@ -118,6 +119,11 @@ async fn connect(
     });
     if grants.is_empty() || grants.contains(&Grant::Unknown) {
         return failed("Choose mail, calendar, or both");
+    }
+    // A flow begun before the connections started, as by the press that
+    // woke the home, waits for the start as a tool does.
+    if !*connections.started.borrow() {
+        connections.ready().await;
     }
     if let Some(why) = connections.closed() {
         return failed(&why);
