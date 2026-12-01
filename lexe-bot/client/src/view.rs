@@ -697,6 +697,13 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
+    /// A wake failed, as lexe.cloud gave up on the new host it booted for
+    /// the cloud home.
+    pub(crate) fn host_never_started() -> Self {
+        let message = "The cloud home's new host failed to start. Try again.";
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// The account can spend nothing, for `why` if known, so its homes
     /// neither start nor answer.
     pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {

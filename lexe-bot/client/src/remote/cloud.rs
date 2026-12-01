@@ -50,7 +50,7 @@ use serde::Deserialize;
 use x509_cert::Certificate;
 
 use crate::{
-    account::{ReadyWake, RefusedWake},
+    account::{Credits, ReadyWake, RefusedWake},
     config::Environment,
     platform::BoxFuture,
     remote::{
@@ -105,8 +105,12 @@ enum Woken {
 enum Placed {
     /// The host is ready to be provisioned.
     Ready(PlacedDesktop),
-    /// The desktop went to sleep, or was deleted, after it was woken.
+    /// The desktop was deleted after it was woken, or went to sleep before
+    /// the wake knew its host boots.
     Slept,
+    /// The desktop went to sleep while its host booted, as lexe.cloud gave
+    /// up on the host or held the desktop for want of credit.
+    Unbooted,
     /// The wake found the desktop going to sleep, which woke nothing, and
     /// it is asleep now.
     Unwoken,
@@ -156,8 +160,9 @@ impl Ctx {
     /// How often the desktop is read until its host is ready: every
     /// [`Self::PLACEMENT_POLL_EARLY`] in the first [`Self::PLACEMENT_EARLY`]
     /// after the wake was asked for, when a host that is up readies it, and
-    /// every [`Self::PLACEMENT_POLL`] after, while one boots, which the
-    /// home shows as [`WakeStep::Booting`].
+    /// every [`Self::PLACEMENT_POLL`] after, or from the start of a wake
+    /// whose answer says its host boots, which the home shows as
+    /// [`WakeStep::Booting`].
     const PLACEMENT_EARLY: Duration = Duration::from_secs(10);
     const PLACEMENT_POLL_EARLY: Duration = Duration::from_millis(500);
     const PLACEMENT_POLL: Duration = Duration::from_secs(2);
@@ -523,17 +528,24 @@ impl Ctx {
         // A host ready by the wake's answer needs no read of the desktop.
         let placing =
             matches!(state, Some(DesktopState::Waking | DesktopState::Awake));
+        let mut booting = Self::boots(&woken);
         let ready = woken.placed.filter(|p| placing && p.placement.host_ready);
         let placed = match ready {
             Some(placed) => placed,
             None => loop {
-                match self.placed(woke_at, until, woke, &step).await? {
+                if booting {
+                    step(WakeStep::Booting);
+                }
+                let placed = self.placed(woke_at, until, woke, booting, &step);
+                match placed.await? {
                     Placed::Ready(placed) => break placed,
                     Placed::Slept => return Ok(Woken::Slept),
+                    Placed::Unbooted => return self.unbooted().await,
                     Placed::Unwoken => {
-                        (_, woke_at) = wake().await?;
+                        let (rewoken, at) = wake().await?;
                         self.expect_start(home);
-                        woke = true;
+                        (woke_at, woke) = (at, true);
+                        booting = Self::boots(&rewoken);
                     }
                 }
             },
@@ -593,6 +605,35 @@ impl Ctx {
         Ok(Woken::Up)
     }
 
+    /// Whether `woken`, a wake's answer, says the desktop waits for a host
+    /// that boots. lexe.cloud's `host_ready` says whether the host is up,
+    /// whatever the desktop's disk, so a host not ready boots.
+    fn boots(woken: &WakeResponse) -> bool {
+        let placing = matches!(
+            woken.status.desktop,
+            Some(DesktopState::Waking | DesktopState::Awake)
+        );
+        let unready = woken
+            .placed
+            .as_ref()
+            .is_some_and(|p| !p.placement.host_ready);
+        placing && unready
+    }
+
+    /// Ends a wake whose desktop went to sleep while its host booted. A read
+    /// of the credit tells whether lexe.cloud held the account for want of
+    /// credit, which leaves the home asleep. Otherwise lexe.cloud gave up on
+    /// the host, so the wake failed.
+    async fn unbooted(&self) -> Result<Woken, TaskError> {
+        let found = self.read_bot_account().await;
+        let held =
+            found.is_ok_and(|found| Credits::from(&found).why_out().is_some());
+        match held {
+            true => Ok(Woken::Slept),
+            false => Err(TaskError::Other(ErrorView::host_never_started())),
+        }
+    }
+
     /// Shows `step` of a wake of `home` that began at `began`, in unix
     /// milliseconds, unless its session is open, which says more.
     fn wake_step(&self, home: HomeId, step: WakeStep, began: u64) {
@@ -637,9 +678,10 @@ impl Ctx {
     /// Waits until the desktop's host is ready to be provisioned, for a
     /// wake asked for at `woke_at`, until `until`, in unix milliseconds. A
     /// state this version doesn't know, as a later lexe.cloud may add, is
-    /// not ready. A host not ready by [`Self::PLACEMENT_EARLY`] after the
-    /// wake is one that boots, so `step` shows [`WakeStep::Booting`] from
-    /// the read that finds it so.
+    /// not ready. `booting` is whether the wake's answer said its host
+    /// boots. A host not ready by [`Self::PLACEMENT_EARLY`] after the wake
+    /// is one that boots too, so `step` shows [`WakeStep::Booting`] from the
+    /// read that finds it so.
     ///
     /// `woke` is whether the wake woke the desktop, and a read that finds
     /// it waking or awake shows it was woken since. Once it was, no host
@@ -650,10 +692,10 @@ impl Ctx {
         woke_at: u64,
         until: u64,
         mut woke: bool,
+        mut booting: bool,
         step: impl Fn(WakeStep),
     ) -> Result<Placed, TaskError> {
         let early_until = woke_at + Self::PLACEMENT_EARLY.as_millis() as u64;
-        let mut booting = false;
         let unknown = loop {
             self.check_current()?;
             let Some(desktop) = self.read_desktop().await? else {
@@ -665,7 +707,11 @@ impl Ctx {
                     return Err(TaskError::other(
                         "No host can run the cloud home yet",
                     )),
-                _ if desktop.asleep() && woke => return Ok(Placed::Slept),
+                _ if desktop.asleep() && woke =>
+                    return Ok(match booting {
+                        true => Placed::Unbooted,
+                        false => Placed::Slept,
+                    }),
                 DesktopState::Asleep => return Ok(Placed::Unwoken),
                 DesktopState::Waking | DesktopState::Awake => {
                     let ready = desktop.placement.filter(|p| p.host_ready);
@@ -687,9 +733,9 @@ impl Ctx {
             if now >= until {
                 break desktop.state == DesktopState::Unknown;
             }
-            let poll = match now < early_until {
-                true => Self::PLACEMENT_POLL_EARLY,
-                false => Self::PLACEMENT_POLL,
+            let poll = match booting || now >= early_until {
+                true => Self::PLACEMENT_POLL,
+                false => Self::PLACEMENT_POLL_EARLY,
             };
             self.platform.sleep(poll).await;
         };

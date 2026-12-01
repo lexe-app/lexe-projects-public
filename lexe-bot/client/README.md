@@ -333,7 +333,7 @@ takes by name, through the same reducers and views as the real client:
 | `email_taken` | as `code_sign_up`, where the address signs in to another account by the time its code is entered: `signed_out` with an error of kind `email`. A new email set in Settings is taken too: `email_change` `refused` |
 | `sync_offline` | signed in, with `sync` `offline`: what the user writes stays pending |
 | `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
-| `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails |
+| `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails: it waits for a new host, at step `booting`, which never starts |
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
 | `delete_payment_pending` | signed in, where `delete_account` is `refused`, as a payment is under way |
 | `deleted_elsewhere` | signed in, until the account is deleted elsewhere 3 s after it starts: `signed_out` with an error of kind `account_deleted`, "This account was deleted." |
@@ -595,10 +595,15 @@ On the web, a page that opens storage while a tab of an older build holds it
 open shows `failed`, saying so, until that tab lets go, then starts by
 itself; a page whose storage a newer build's tab opens stops, `failed`,
 asking for a reload.
-A cloud home whose host isn't ready 10 s after its wake was asked for
-waits for lexe.cloud to boot one: from the read that finds it so until the
-host is ready, it shows `waking` at step `booting`, which counts as the
-first step, `placing`.
+A cloud home whose host isn't ready by its wake's answer, or, if the
+answer says nothing of the host, 10 s after the wake was asked for, waits
+for lexe.cloud to boot one: from that answer or read until the host is
+ready, it shows `waking` at step `booting`, which counts as the first step,
+`placing`.
+A computer that goes to sleep while its host boots fails the wake, as
+lexe.cloud gave up on the host: "The cloud home's new host failed to start.
+Try again.", unless the credit, read then, says the account can spend
+nothing. Any other sleep or deletion during a wake leaves the home `asleep`.
 A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
 its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,

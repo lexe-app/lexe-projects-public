@@ -214,8 +214,9 @@ struct Servers {
     check_ends: u32,
     /// The desktop's polls left before its host is ready.
     placing: u32,
-    /// How many polls a wake's host takes to be ready: 2, unless set. A
-    /// host the first poll would find ready is ready by the wake's answer.
+    /// How many reads of the desktop a wake's host takes to be ready, 1
+    /// unless set. A host that takes 1 is up, so ready by the wake's answer,
+    /// and one that takes more boots, as the answer says.
     place_after: Option<u32>,
     /// The wake answers no placement, as a backend before it did.
     old_wake: bool,
@@ -1839,7 +1840,7 @@ impl Servers {
         let (state, host_ready) = match self.sleeping_reads {
             0 => {
                 self.asleep = false;
-                self.placing = self.place_after.unwrap_or(2);
+                self.placing = self.place_after.unwrap_or(1);
                 (DesktopState::Waking, self.placing <= 1)
             }
             _ => (DesktopState::Sleeping, true),
@@ -11960,8 +11961,9 @@ async fn shows_a_tenant_that_failed() {
 }
 
 /// A desktop that a later lexe.cloud reports in a state this version
-/// doesn't know is read all the same, and taken as not ready, though its
-/// host is: the wake goes on once it is in a state this version knows.
+/// doesn't know, to a wake whose answer says nothing of its host, is read
+/// all the same, and taken as not ready, though its host is: the wake goes
+/// on once it is in a state this version knows.
 #[tokio::test]
 async fn waits_out_a_later_lexe_clouds_desktop_state() {
     let (client, platform) = client();
@@ -11970,7 +11972,11 @@ async fn waits_out_a_later_lexe_clouds_desktop_state() {
     let home = *platform.servers().homes.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
 
-    platform.servers().later_desktop = true;
+    {
+        let mut servers = platform.servers();
+        servers.later_desktop = true;
+        servers.old_wake = true;
+    }
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -12509,18 +12515,22 @@ async fn a_failed_make_fails_its_wake() {
     assert_eq!(platform.servers().makes, 1);
 }
 
-/// A wake reads the desktop every 500 ms in its first 10 s, and every 2 s
-/// after; one that lexe.bot answers only after 10 s reads it every 2 s from
-/// the start.
+/// A wake whose answer says nothing of its host, as an older backend's,
+/// reads the desktop every 500 ms in its first 10 s, and every 2 s after;
+/// one that lexe.bot answers only after 10 s, or whose answer says its host
+/// boots, reads it every 2 s from the start.
 #[tokio::test]
 async fn reads_the_desktop_often_only_early_in_a_wake() {
-    for (answered_after, early_polls) in [(300, 20), (11_000, 0)] {
+    for (answered_after, old_wake, early_polls) in
+        [(300, true, 20), (11_000, true, 0), (300, false, 0)]
+    {
         let (client, platform, _watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
         tokio::time::pause();
         {
             let mut servers = platform.servers();
             servers.place_after = Some(24);
+            servers.old_wake = old_wake;
             servers.hold_wakes = true;
         }
         client.dispatch(Intent::Wake {
@@ -12541,7 +12551,8 @@ async fn reads_the_desktop_often_only_early_in_a_wake() {
         let gaps = gaps.map(|gap| (gap + 50) / 100 * 100);
         let mut polls = vec![500; early_polls];
         polls.resize(23, 2000);
-        assert_eq!(gaps.collect::<Vec<_>>(), polls, "{answered_after}");
+        let case = format!("{answered_after}, {old_wake}");
+        assert_eq!(gaps.collect::<Vec<_>>(), polls, "{case}");
     }
 }
 
@@ -12909,6 +12920,7 @@ async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let wakes = platform.servers().wakes;
+    readied_by_reads(&platform);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -12926,10 +12938,10 @@ async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
     assert!(platform.servers().provisioned.is_empty());
 }
 
-/// A wake whose computer goes to sleep before its host is ready ends at the
-/// next read of the desktop, whether it reads asleep or going to sleep: the
-/// home shows asleep, never failed, and nothing more is asked. The next
-/// wake then runs as its own.
+/// A wake whose computer goes to sleep before its host is ready, and before
+/// the wake knows the host boots, ends at the next read of the desktop,
+/// whether it reads asleep or going to sleep: the home shows asleep, never
+/// failed, and nothing more is asked. The next wake then runs as its own.
 #[tokio::test]
 async fn a_sleep_during_a_wake_ends_it() {
     for sleeping_reads in [0, 1] {
@@ -12937,7 +12949,11 @@ async fn a_sleep_during_a_wake_ends_it() {
         let home = *platform.servers().homes.keys().next().unwrap();
         tokio::time::pause();
         let wakes = platform.servers().wakes;
-        platform.servers().place_after = Some(u32::MAX);
+        {
+            let mut servers = platform.servers();
+            servers.place_after = Some(u32::MAX);
+            servers.old_wake = true;
+        }
         client.dispatch(Intent::Wake {
             home: home.to_string(),
         });
@@ -12979,7 +12995,11 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
         }
         tokio::time::pause();
         let wakes = platform.servers().wakes;
-        platform.servers().place_after = Some(u32::MAX);
+        {
+            let mut servers = platform.servers();
+            servers.place_after = Some(u32::MAX);
+            servers.old_wake = true;
+        }
         client.dispatch(Intent::Wake {
             home: home.to_string(),
         });
@@ -13010,9 +13030,10 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
     }
 }
 
-/// A hold of an account out of credit during a wake sleeps its computer:
-/// the home shows asleep, not failed, and the account out of credit. A wake
-/// then fails for want of credit, as one of a home asleep all along does.
+/// A hold of an account out of credit during a wake sleeps its computer,
+/// though its host boots: the home shows asleep, not failed, and the
+/// account out of credit. A wake then fails for want of credit, as one of a
+/// home asleep all along does.
 #[tokio::test]
 async fn a_hold_during_a_wake_shows_the_home_asleep() {
     let (client, platform, mut watch) = signed_up().await;
@@ -13074,62 +13095,79 @@ async fn a_wake_whose_host_never_readies_times_out() {
     assert_eq!(shown[shown.len() - 2..], [booting, timed_out]);
 }
 
-/// A wake whose host isn't ready 10 s after the wake was asked for waits
-/// for one to boot, and shows so from the first read past then until the
-/// host is ready, then the steps that follow.
+/// A wake whose host boots shows so until the host is ready, then the
+/// steps that follow: from the wake's answer, if it says the host isn't
+/// ready; else, as an older backend's answer says nothing of the host, from
+/// the first read 10 s or more after the wake was asked for that finds it
+/// not ready.
 #[tokio::test]
 async fn a_wake_whose_host_boots_says_so_until_it_is_ready() {
-    let (client, platform, mut watch) = signed_up().await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
-    // Read every 500 ms for 10 s, then every 2 s: ready 28 s in.
-    platform.servers().place_after = Some(30);
-    client.dispatch(Intent::Wake {
-        home: home.to_string(),
-    });
-
-    let booting = HomeState::Waking {
-        step: WakeStep::Booting,
-    };
-    let reads_by_then = std::cell::OnceCell::new();
-    let shown = shown_until(&mut watch, home, |state| {
-        if *state == booting {
-            reads_by_then
-                .get_or_init(|| platform.servers().desktop_reads.clone());
+    for old_wake in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        tokio::time::pause();
+        {
+            let mut servers = platform.servers();
+            servers.place_after = Some(30);
+            servers.old_wake = old_wake;
         }
-        *state == STARTING
-    })
-    .await;
-    tokio::time::resume();
-    let steps = [
-        WakeStep::Placing,
-        WakeStep::Booting,
-        WakeStep::Verifying,
-        WakeStep::Provisioning,
-        WakeStep::Starting,
-    ];
-    assert_eq!(wake_steps(&shown), steps, "{shown:?}");
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
 
-    let past = platform.servers().wake_times[0] + 10_000;
-    let reads = reads_by_then.into_inner().unwrap();
-    let &[.., before, read] = reads.as_slice() else {
-        panic!("{reads:?}");
-    };
-    assert!(before < past && past <= read, "{past}: {reads:?}");
+        let booting = HomeState::Waking {
+            step: WakeStep::Booting,
+        };
+        let reads_by_then = std::cell::OnceCell::new();
+        let shown = shown_until(&mut watch, home, |state| {
+            if *state == booting {
+                reads_by_then
+                    .get_or_init(|| platform.servers().desktop_reads.clone());
+            }
+            *state == STARTING
+        })
+        .await;
+        tokio::time::resume();
+        let steps = [
+            WakeStep::Placing,
+            WakeStep::Booting,
+            WakeStep::Verifying,
+            WakeStep::Provisioning,
+            WakeStep::Starting,
+        ];
+        assert_eq!(wake_steps(&shown), steps, "{old_wake}: {shown:?}");
+
+        // Shown at the answer, before a second read, or else at the first
+        // read 10 s past the ask.
+        let reads = reads_by_then.into_inner().unwrap();
+        if !old_wake {
+            assert!(reads.len() <= 1, "{reads:?}");
+            continue;
+        }
+        let past = platform.servers().wake_times[0] + 10_000;
+        let &[.., before, read] = reads.as_slice() else {
+            panic!("{reads:?}");
+        };
+        assert!(before < past && past <= read, "{past}: {reads:?}");
+    }
 }
 
 /// A wake whose host is ready within 10 s of the wake's ask never shows
-/// that it waits for a host to boot: ready by the wake's answer, which
-/// came 11 s after the ask, or at a read 7 s after it.
+/// that it waits for a host to boot: ready by the wake's answer, which came
+/// 3 s or 11 s after the ask, or, as an older backend's answer says nothing
+/// of the host, at a read 7 s after the ask.
 #[tokio::test]
 async fn a_wake_whose_host_is_ready_early_never_boots() {
-    for (place_after, answer_after) in [(1, 11), (15, 0)] {
+    for (place_after, answer_after, old_wake) in
+        [(1, 3, false), (1, 11, false), (15, 0, true)]
+    {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
         tokio::time::pause();
         {
             let mut servers = platform.servers();
             servers.place_after = Some(place_after);
+            servers.old_wake = old_wake;
             servers.hold_wakes = true;
         }
         client.dispatch(Intent::Wake {
@@ -13148,7 +13186,8 @@ async fn a_wake_whose_host_is_ready_early_never_boots() {
 /// A wake tried again at its first step counts its 10 s from the try that
 /// was taken: one whose host is ready 9.5 s after that try never shows
 /// that it waits for a host to boot, though its first try took 1.9 s to
-/// fail, so the host was ready over 10 s after it.
+/// fail, so the host was ready over 10 s after it. The answer, as an older
+/// backend's, says nothing of the host.
 #[tokio::test]
 async fn a_wake_tried_again_counts_from_the_try_taken() {
     let (client, platform, mut watch) = signed_up().await;
@@ -13158,6 +13197,7 @@ async fn a_wake_tried_again_counts_from_the_try_taken() {
         let mut servers = platform.servers();
         servers.fail_wakes = vec![cloud_failed()];
         servers.place_after = Some(20);
+        servers.old_wake = true;
         servers.hold_wakes = true;
     }
     client.dispatch(Intent::Wake {
@@ -13177,6 +13217,7 @@ async fn a_wake_tried_again_counts_from_the_try_taken() {
 /// A wake that makes the cloud home a computer counts its 10 s from the
 /// wake's ask, after the make: one whose host is ready 7 s after the ask
 /// never shows that it waits for a host to boot, though the make took 12 s.
+/// The answer, as an older backend's, says nothing of the host.
 #[tokio::test]
 async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
     let (client, platform, mut watch) = signed_up().await;
@@ -13193,6 +13234,7 @@ async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
     {
         let mut servers = platform.servers();
         servers.place_after = Some(15);
+        servers.old_wake = true;
         servers.hold_makes = true;
     }
     client.dispatch(Intent::Wake {
@@ -13205,6 +13247,57 @@ async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
     tokio::time::resume();
     assert_eq!(wake_steps(&shown), UNBOOTED, "{shown:?}");
     assert_eq!(platform.servers().makes, 1);
+}
+
+/// A wake whose computer goes to sleep while its new host boots fails, in
+/// words, as lexe.cloud gave up on the host, whether its answer said the
+/// host boots or reads past 10 s found the host not ready. A message sent
+/// meanwhile waits on, as after any failed wake, until the user's next
+/// wake.
+#[tokio::test]
+async fn a_sleep_while_the_host_boots_fails_the_wake() {
+    for old_wake in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        tokio::time::pause();
+        {
+            let mut servers = platform.servers();
+            servers.place_after = Some(u32::MAX);
+            servers.old_wake = old_wake;
+        }
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        });
+        let booting = HomeState::Waking {
+            step: WakeStep::Booting,
+        };
+        watch.until("booting", state_is(home, booting)).await;
+
+        sleep_in_the_wake(&platform, 0).await;
+        let unbooted = HomeState::Failed {
+            error: ErrorView::host_never_started(),
+        };
+        watch
+            .until("failed", state_is(home, unbooted.clone()))
+            .await;
+        let wakes = platform.servers().wakes;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let waits = |w: &Watch| {
+            let pending = w.chats.first().is_some_and(|c| c.pending);
+            pending && state_is(home, unbooted.clone())(w)
+        };
+        watch.until("waiting", waits).await;
+        assert_eq!(platform.servers().wakes, wakes, "{old_wake}");
+
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        provisioned(&platform, 1).await;
+        tokio::time::resume();
+    }
 }
 
 /// A wake fetches the host's attestation and its provision key while it
@@ -13341,8 +13434,9 @@ async fn a_wake_that_finds_its_computer_going_to_sleep_asks_again() {
     assert_eq!(servers.provisioned.len(), 1);
 }
 
-/// A cloud home whose computer goes to sleep while it starts, before its
-/// session opens, shows asleep, not failed to start.
+/// A cloud home whose host was ready by its wake's answer, and whose
+/// computer goes to sleep while it starts, before its session opens, shows
+/// asleep, not failed to start.
 #[tokio::test]
 async fn a_home_that_sleeps_while_it_starts_shows_asleep() {
     let (client, platform, mut watch) = signed_up().await;
@@ -13379,6 +13473,14 @@ async fn sleep_in_the_wake(
     servers.asleep = sleeping_reads == 0;
     servers.sleeping_reads = sleeping_reads;
     servers.desktop_reads.len()
+}
+
+/// Has each wake's host ready at its second read of the desktop, with an
+/// answer that says nothing of the host, as an older backend's.
+fn readied_by_reads(platform: &TestPlatform) {
+    let mut servers = platform.servers();
+    servers.place_after = Some(2);
+    servers.old_wake = true;
 }
 
 /// Whether `home` shows a step of a wake.
@@ -13454,6 +13556,8 @@ async fn a_wake_asked_during_one_that_fails_runs_after_it() {
         data: None,
     };
     platform.servers().refuse_provision = Some((503, no_slot));
+    // The first wake's reads keep it running for the next to join.
+    readied_by_reads(&platform);
 
     client.dispatch(wake());
     servers_hold(&platform, "the first wake", |s| s.wakes == wakes + 1).await;
@@ -13844,6 +13948,7 @@ async fn asleep_under_focus(
     chat: Option<ChatId>,
 ) {
     let wakes = platform.servers().wakes;
+    readied_by_reads(platform);
     let id = chat.map(|chat| chat.to_string());
     client.dispatch(Intent::Focus { chat: id.clone() });
     servers_hold(platform, "the focus's wake", |s| s.wakes > wakes).await;

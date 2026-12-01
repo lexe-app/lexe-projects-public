@@ -206,7 +206,8 @@ pub enum Scenario {
     /// Signed in, with the server's log refused for good: what the user
     /// writes stays pending.
     SyncRefused,
-    /// Signed in, with the cloud home's start failed, as each wake's does.
+    /// Signed in, with the cloud home's start failed, as each wake's does:
+    /// it waits for a new host, which never starts.
     CloudStartFailed,
     /// Signed in, where the server fails to delete a machine home.
     DeleteFails,
@@ -1861,7 +1862,7 @@ impl Ctx {
                 let clouds = clouds.filter(|home| home.kind == HomeKind::Cloud);
                 for cloud in clouds {
                     let failed = HomeState::Failed {
-                        error: Self::start_failed(),
+                        error: ErrorView::host_never_started(),
                     };
                     state.home_states.insert(cloud.id, failed);
                 }
@@ -2021,12 +2022,6 @@ impl Ctx {
     fn too_many_codes() -> ErrorView {
         let message = "Too many codes were sent. Try again in an hour.";
         ErrorView::new(ErrorKind::RateLimited, message)
-    }
-
-    /// Why a cloud home's start failed, in [`Scenario::CloudStartFailed`].
-    fn start_failed() -> ErrorView {
-        let message = "The cloud home's host took too long to start";
-        ErrorView::new(ErrorKind::Other, message)
     }
 
     /// Why lexe.bot refuses the cloud home's session, in
@@ -2595,20 +2590,25 @@ impl Ctx {
             }
         }
         // As the real client shows it: starting until `lexebot` is up and its
-        // session opens.
-        let steps = [
-            (WakeStep::Placing, 1200),
-            (WakeStep::Verifying, 700),
-            (WakeStep::Provisioning, 600),
-            (WakeStep::Starting, 2000),
-        ];
-        for (step, millis) in steps {
+        // session opens, or, in [`Scenario::CloudStartFailed`], waiting for a
+        // new host that never starts.
+        let failing = self.scenario == Scenario::CloudStartFailed;
+        let steps = match failing {
+            true => &[(WakeStep::Placing, 300), (WakeStep::Booting, 4000)][..],
+            false => &[
+                (WakeStep::Placing, 1200),
+                (WakeStep::Verifying, 700),
+                (WakeStep::Provisioning, 600),
+                (WakeStep::Starting, 2000),
+            ][..],
+        };
+        for &(step, millis) in steps {
             self.set_home_state(home, HomeState::Waking { step });
             self.platform.sleep(Duration::from_millis(millis)).await;
         }
-        if self.scenario == Scenario::CloudStartFailed {
+        if failing {
             self.lock().home(home).waking = false;
-            let error = Self::start_failed();
+            let error = ErrorView::host_never_started();
             return self.set_home_state(home, HomeState::Failed { error });
         }
         {
@@ -7261,8 +7261,8 @@ mod test {
         }
     }
 
-    /// The cloud home shows that its start failed, and each wake goes
-    /// through its steps to fail the same way.
+    /// The cloud home shows that its start failed, and each wake waits for
+    /// a new host to fail the same way.
     #[tokio::test(start_paused = true)]
     async fn fails_to_start_the_cloud_home() {
         let client = client(Scenario::CloudStartFailed);
@@ -7281,8 +7281,11 @@ mod test {
 
         let (home, _) = cloud(&ui.mirror).unwrap();
         client.dispatch(Intent::Wake { home });
-        ui.until("waking", |m| {
-            matches!(cloud(m), Some((_, HomeState::Waking { .. })))
+        ui.until("booting", |m| {
+            let booting = HomeState::Waking {
+                step: WakeStep::Booting,
+            };
+            cloud(m).is_some_and(|(_, state)| state == booting)
         })
         .await;
         ui.until("failed again", failed).await;
