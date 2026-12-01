@@ -780,6 +780,11 @@ pub struct Site {
     /// invited. True from an older server, where any key may.
     #[serde(default = "default_true")]
     pub signup_open: bool,
+    /// Whether the server takes an email address for an account's
+    /// receipts, which it mails a code to verify. True from an older
+    /// server, which always does.
+    #[serde(default = "default_true")]
+    pub takes_email: bool,
 }
 
 /// For `serde(default = "default_true")`.
