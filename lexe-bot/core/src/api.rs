@@ -25,6 +25,10 @@
 //! - `POST /v1/reset`, signed: [`SignedRequest`] of [`ResetRequest`] →
 //!   [`ResetResponse`].
 //! - `POST /v1/reset/renewal`: [`LinkRequest`] → [`Renewal`].
+//! - `GET /v1/signup/policy`: → [`SignupPolicy`].
+//! - `POST /v1/waitlist/join`: [`WaitlistJoinRequest`] → [`Empty`].
+//! - `POST /v1/waitlist/confirm`: [`LinkRequest`] → [`Empty`].
+//! - `POST /v1/waitlist/leave`: [`LinkRequest`] → [`Empty`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
@@ -92,6 +96,11 @@
 //! - `GET /v1/admin/invites`, account (an admin's): → [`InvitesResponse`].
 //! - `POST /v1/admin/invites/{id}/revoke`, account (an admin's): → nothing
 //!   (204).
+//! - `GET /v1/admin/waitlist`, account (an admin's): → [`WaitlistResponse`].
+//! - `POST /v1/admin/waitlist/invite`, account (an admin's):
+//!   [`WaitlistInviteRequest`] → [`WaitlistInviteResponse`].
+//! - `POST /v1/admin/waitlist/remove`, account (an admin's):
+//!   [`WaitlistRemoveRequest`] → nothing (204).
 //! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
 //! - `GET /v1/admin/status`, account (an admin's): → [`StatusResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
@@ -489,9 +498,11 @@ pub struct ResetStartRequest {
 }
 
 /// A mailed link's token, for `POST /v1/reset/look` and the route of its
-/// [`LinkPurpose`]. A link is `{origin}/reset#<token>` or
-/// `{origin}/renewal#<token>`: its page reads the token from the fragment
-/// and clears it from the address bar at once, and never logs it.
+/// [`LinkPurpose`], or for the waiting list's routes. A link is
+/// `{origin}/reset#<token>`, `{origin}/renewal#<token>`,
+/// `{origin}/waitlist/confirm#<token>` or `{origin}/waitlist/leave#<token>`:
+/// its page reads the token from the fragment and clears it from the
+/// address bar at once, and never logs it.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LinkRequest {
     pub token: String,
@@ -556,6 +567,29 @@ pub struct Renewal {
     pub renews: bool,
     /// [`PlanStatus::paid_until`], if the account has had a plan.
     pub paid_until: Option<u64>,
+}
+
+// --- Waiting list --- //
+
+/// `GET /v1/signup/policy`, signed out: whether a sign-up needs an invite,
+/// for the sign-up screen to say so before anything is typed.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignupPolicy {
+    /// Where true, a sign-up without a valid invite is refused with
+    /// `InviteRequired`, and the waiting list is open.
+    pub invite_required: bool,
+}
+
+/// `POST /v1/waitlist/join`, signed out: mails `email` a link that confirms
+/// its place on the waiting list, and one that takes it off. Only a
+/// confirmed address is on the list; a join whose link lapses, after an
+/// hour, is forgotten. The answer is the same whether the address is new,
+/// joined, confirmed or an account's, so that it tells no one which: an
+/// account's address is mailed a notice instead, and a confirmed one
+/// nothing. 409 `SignupOpen` where a sign-up needs no invite.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistJoinRequest {
+    pub email: String,
 }
 
 // --- Credits --- //
@@ -2283,6 +2317,84 @@ pub struct InvitedAccount {
     pub created_at: u64,
 }
 
+/// `GET /v1/admin/waitlist`: the addresses on the waiting list, longest
+/// waiting first. A join not yet confirmed isn't on it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistResponse {
+    pub entries: Vec<WaitlistEntry>,
+}
+
+/// An address on the waiting list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistEntry {
+    /// Normalized, as an account's.
+    pub email: String,
+    /// When the link that confirmed it was mailed, in unix seconds.
+    pub joined_at: u64,
+    /// When that link was opened, in unix seconds.
+    pub confirmed_at: u64,
+    pub invite: Option<WaitlistInvite>,
+}
+
+/// The invite mailed to an address on the waiting list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistInvite {
+    /// Unix seconds.
+    pub invited_at: u64,
+    /// As [`InviteRow::id`].
+    pub id: String,
+    /// The account its sign-up made, if one did.
+    pub account: Option<InvitedAccount>,
+}
+
+/// `POST /v1/admin/waitlist/invite`: mails each address on the waiting list
+/// an invite that one sign-up may use, whose owner is the address.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitlistInviteRequest {
+    /// These addresses. One already invited is mailed nothing, unless
+    /// `again`, which revokes its invite and mails another.
+    Emails { emails: Vec<String>, again: bool },
+    /// The `n` addresses not yet invited that have waited longest.
+    Next { n: u32 },
+}
+
+/// What inviting each address did, in the order asked.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistInviteResponse {
+    pub invited: Vec<WaitlistInvited>,
+}
+
+/// An address asked, and what inviting it did.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistInvited {
+    pub email: String,
+    pub outcome: WaitlistOutcome,
+}
+
+/// What inviting an address did.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitlistOutcome {
+    /// A new invite is mailed to it.
+    Mailed,
+    /// It has an invite, and `again` wasn't asked.
+    InvitedAlready,
+    /// It isn't on the list: it never joined, left, or isn't confirmed.
+    NotWaiting,
+    /// The mail failed, so the new invite is revoked and the address is
+    /// uninvited, for another ask to retry.
+    MailFailed { why: String },
+}
+
+/// `POST /v1/admin/waitlist/remove`: takes `email` off the waiting list, or
+/// forgets its join, at once. 404 `NotFound` if it joined neither. An invite
+/// it was mailed still works.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitlistRemoveRequest {
+    pub email: String,
+}
+
 // --- Connections --- //
 
 /// The OAuth clients a home connects the user's mail and calendar with, as
@@ -2593,6 +2705,8 @@ pub enum BotErrorKind {
     /// Nothing can renew the plan: it isn't active, or neither a card nor a
     /// connected wallet can pay for it. A checkout pays, or saves a card.
     NothingToResume = 126,
+    /// A sign-up needs no invite, so there is no waiting list: sign up.
+    SignupOpen = 127,
 }
 
 /// An empty body: `{}`.
@@ -2615,7 +2729,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -2654,6 +2768,7 @@ impl BotErrorKind {
         Self::AccountReset,
         Self::LinkGone,
         Self::NothingToResume,
+        Self::SignupOpen,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -4729,6 +4844,7 @@ mod test {
         assert_eq!(BotErrorKind::AccountReset.code(), 124);
         assert_eq!(BotErrorKind::LinkGone.code(), 125);
         assert_eq!(BotErrorKind::NothingToResume.code(), 126);
+        assert_eq!(BotErrorKind::SignupOpen.code(), 127);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
