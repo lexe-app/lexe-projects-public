@@ -2716,6 +2716,10 @@ pub enum BotErrorKind {
     NothingToResume = 126,
     /// A sign-up needs no invite, so there is no waiting list: sign up.
     SignupOpen = 127,
+    /// No host has room for the cloud home, and lexe.cloud holds new hosts
+    /// back, as it lately had no room for one: wake it again in a few
+    /// minutes.
+    NoHostCapacity = 128,
 }
 
 /// An empty body: `{}`.
@@ -2738,7 +2742,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 39] = [
+    const ALL: [Self; 40] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -2778,6 +2782,7 @@ impl BotErrorKind {
         Self::LinkGone,
         Self::NothingToResume,
         Self::SignupOpen,
+        Self::NoHostCapacity,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -4911,6 +4916,7 @@ mod test {
         assert_eq!(BotErrorKind::LinkGone.code(), 125);
         assert_eq!(BotErrorKind::NothingToResume.code(), 126);
         assert_eq!(BotErrorKind::SignupOpen.code(), 127);
+        assert_eq!(BotErrorKind::NoHostCapacity.code(), 128);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
