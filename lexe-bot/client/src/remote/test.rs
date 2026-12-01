@@ -12132,6 +12132,8 @@ async fn a_second_devices_wake_leaves_the_start_alone() {
     let number = *platform.servers().accounts.keys().next().unwrap();
     let (other, mut other_watch, other_platform) =
         sign_in_elsewhere_with(&platform, number, config()).await;
+    // A wake of a home the device hasn't read in the log yet is refused.
+    other_watch.until("the cloud home", shows(home)).await;
     let wake = || Intent::Wake {
         home: home.to_string(),
     };
