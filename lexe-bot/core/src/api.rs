@@ -2100,11 +2100,22 @@ pub enum StatusLevel {
     Fail,
 }
 
-/// `GET /v1/admin/books` and `GET /v1/admin/books/check`: a UTC month.
+/// `GET /v1/admin/books`: a UTC month.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BooksQuery {
     /// `YYYY-MM`.
     pub month: String,
+}
+
+/// `GET /v1/admin/books/check?month=YYYY-MM&unread=true`: a UTC month.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksCheckQuery {
+    /// `YYYY-MM`.
+    pub month: String,
+    /// Name each partner that can't be read in [`BooksCheck::unread`],
+    /// rather than failing with a 503 that names one.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// `GET /v1/admin/books`: a UTC month's money, as the backend keeps it, a
@@ -2288,19 +2299,59 @@ pub struct Takings {
 pub struct BooksCheck {
     /// `YYYY-MM`.
     pub month: String,
-    /// `None` for a side the backend doesn't take payments by.
+    /// `None` for a side the backend doesn't take payments by, or whose
+    /// partner [`Self::unread`] names.
     pub stripe: Option<StripeCheck>,
     pub node: Option<Matching>,
+    /// The partners that couldn't be read.
+    #[serde(default)]
+    pub unread: Vec<UnreadPartner>,
 }
 
 impl BooksCheck {
-    /// Whether every payment of either side has its partner, of the same
-    /// amount, and the backend keeps each refund and dispute Stripe made in
-    /// the month as Stripe has it.
+    /// Whether every partner was read, and nothing read is a mismatch.
     pub fn matches(&self) -> bool {
-        let kept = self.stripe.as_ref().is_none_or(|s| s.unkept.is_empty());
+        self.unread.is_empty() && !self.mismatched()
+    }
+
+    /// Whether a side read has a payment without its partner, or of
+    /// another amount, or Stripe has a refund or dispute of the month that
+    /// the backend doesn't keep as Stripe has it.
+    pub fn mismatched(&self) -> bool {
+        let unkept = self.stripe.as_ref().is_some_and(|s| !s.unkept.is_empty());
         let stripe = self.stripe.as_ref().map(|stripe| &stripe.matching);
-        kept && stripe.into_iter().chain(&self.node).all(Matching::matches)
+        unkept || !stripe.into_iter().chain(&self.node).all(Matching::matches)
+    }
+}
+
+/// A partner the check couldn't read, and why.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UnreadPartner {
+    pub partner: BooksPartner,
+    /// The error's words.
+    pub error: String,
+}
+
+/// A partner whose payments the books are checked against.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BooksPartner {
+    Stripe,
+    /// Our Lightning node.
+    Node,
+    /// A partner this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl BooksPartner {
+    /// Its name at the start of a sentence.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stripe => "Stripe",
+            Self::Node => "Our node",
+            Self::Unknown => "A partner",
+        }
     }
 }
 
