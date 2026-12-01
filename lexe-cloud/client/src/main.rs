@@ -44,10 +44,16 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Write a fresh root secret to a new file, hex.
+    /// Write a fresh root secret to a new file, hex, and print its
+    /// account's public key.
     Keygen {
         #[arg(short, long)]
         output: PathBuf,
+    },
+    /// Print the account's public key for a root secret file. No network.
+    Pubkey {
+        /// The root secret, hex, as `keygen` writes it.
+        root_secret_file: PathBuf,
     },
     /// Start a tenant on a host with the user's host secret, derived from
     /// their root secret.
@@ -197,6 +203,7 @@ struct SleepArgs {
 async fn main() -> ExitCode {
     let result = match Args::parse().command {
         Command::Keygen { output } => keygen(&output),
+        Command::Pubkey { root_secret_file } => pubkey(&root_secret_file),
         Command::Provision(args) => provision(args).await,
         Command::Status(args) => status(args).await,
         Command::Sleep(args) => sleep(args).await,
@@ -228,7 +235,21 @@ fn keygen(output: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("Failed to create {}", output.display()))?;
     let hex = hex::encode(root_secret.expose_secret());
     writeln!(file, "{hex}")
-        .with_context(|| format!("Failed to write {}", output.display()))
+        .with_context(|| format!("Failed to write {}", output.display()))?;
+    print_user_pk(&root_secret);
+    Ok(())
+}
+
+fn pubkey(root_secret_file: &Path) -> anyhow::Result<()> {
+    print_user_pk(&read_root_secret(root_secret_file)?);
+    Ok(())
+}
+
+/// Prints the public key that names the root secret's account, hex, on
+/// stdout. Never the secret.
+fn print_user_pk(root_secret: &RootSecret) {
+    let user_pk = root_secret.derive_user_pk();
+    println!("{user_pk}");
 }
 
 async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
