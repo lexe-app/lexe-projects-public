@@ -60,6 +60,30 @@ async fn attachments_are_placed_where_the_model_reads() {
     running.stop().await;
 }
 
+/// A new chat of files alone is titled by its first file's name, as a
+/// device titles it while the log lacks the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_of_files_alone_is_titled_by_its_first() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![say("Read both")]]).await;
+    let first = helpers::attach(&world, " report.pdf ", b"first");
+    let second = helpers::attach(&world, "notes.txt", b"second");
+    let chat = chat_id();
+    let new = world.request(
+        None,
+        Request::NewChat {
+            chat,
+            text: " \n".to_owned(),
+            attachments: vec![first, second],
+            model: None,
+        },
+    );
+    world.answered(new).await;
+    let title = world.model().chat(&chat).unwrap().title.clone();
+    assert_eq!(title, "report.pdf");
+    running.stop().await;
+}
+
 /// A message sent while a turn runs has its attachment put on the computer
 /// as the turn takes it.
 #[tokio::test(flavor = "multi_thread")]
