@@ -67,8 +67,10 @@ pub enum Message {
     System {
         text: String,
     },
+    /// The user's message: its text, then the images it shows the model.
     User {
         text: String,
+        images: Vec<Image>,
     },
     /// What the model said. Its reasoning is never sent back.
     Assistant {
@@ -80,6 +82,23 @@ pub enum Message {
         call: String,
         text: String,
     },
+}
+
+/// An image a message shows the model, as sent. Its bytes are not for logs.
+#[derive(Clone, PartialEq)]
+pub struct Image {
+    /// `image/jpeg`, `image/png`, `image/gif` or `image/webp`.
+    pub media_type: &'static str,
+    pub data: Arc<[u8]>,
+}
+
+impl fmt::Debug for Image {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Image")
+            .field("media_type", &self.media_type)
+            .field("len", &self.data.len())
+            .finish()
+    }
 }
 
 /// A tool call the model made.

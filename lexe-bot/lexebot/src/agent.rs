@@ -79,13 +79,18 @@ pub enum Site {
 }
 
 /// A harness, and what `lexebot` asks of one besides turns.
+#[async_trait]
 pub trait Agent: Harness {
     /// What a new chat starts from.
     fn prompt(&self) -> Prompt;
 
-    /// The request `turn`'s next step makes, which a prefill sends ahead of
-    /// it, if the harness can tell.
-    fn request(&self, turn: &Turn) -> Option<Request>;
+    /// The request `turn`'s next step on `computer` makes, which a prefill
+    /// sends ahead of it, if the harness can tell.
+    async fn request(
+        &self,
+        turn: &Turn,
+        computer: &dyn Computer,
+    ) -> Option<Request>;
 }
 
 /// The parts `lexebot run` uses.
@@ -129,7 +134,7 @@ impl Wiring for RealWiring {
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
     ) -> Arc<dyn Agent> {
-        let models = models(tap.models());
+        let models = models(tap.models(), tap.sees_images());
         let tools = tools.into_iter().chain(tools::builtin());
         let tools = match site {
             Site::Machine(walls) => machine_tools(&self.home, walls, tools),
@@ -177,19 +182,25 @@ pub fn machine_tools(
     tools.into_iter().map(guarded).collect()
 }
 
+#[async_trait]
 impl Agent for AgentHarness {
     fn prompt(&self) -> Prompt {
         AgentHarness::prompt(self, &[])
     }
 
-    fn request(&self, turn: &Turn) -> Option<Request> {
-        AgentHarness::request(self, turn).ok()
+    async fn request(
+        &self,
+        turn: &Turn,
+        computer: &dyn Computer,
+    ) -> Option<Request> {
+        AgentHarness::request(self, turn, computer).await.ok()
     }
 }
 
 /// How the harness uses each model the provider serves: one `lexebot` knows
-/// by its window, and any other as if its window were 32k tokens.
-pub fn models(served: &[ModelId]) -> Models {
+/// by its window, and any other as if its window were 32k tokens. Those of
+/// `seeing` see images.
+pub fn models(served: &[ModelId], seeing: &[ModelId]) -> Models {
     /// Tinfoil's chat models, whose windows are 128k tokens or more.
     const KNOWN: [&str; 6] = [
         "deepseek-v4-1-flash",
@@ -199,18 +210,32 @@ pub fn models(served: &[ModelId]) -> Models {
         "kimi-k3-1-pro",
         "llama3-3-70b",
     ];
-    let known = ModelConfig {
-        max_tokens: 16_384,
-        compact_at: Some(96_000),
-    };
     let other = ModelConfig {
         max_tokens: 4_096,
         compact_at: Some(24_000),
+        sees_images: false,
+    };
+    let known = ModelConfig {
+        max_tokens: 16_384,
+        compact_at: Some(96_000),
+        ..other
     };
     let by_id = served
         .iter()
-        .filter(|model| KNOWN.contains(&model.0.as_str()))
-        .map(|model| (model.clone(), known))
+        .map(|model| {
+            let config = match KNOWN.contains(&model.0.as_str()) {
+                true => known,
+                false => other,
+            };
+            let sees_images = seeing.contains(model);
+            (
+                model.clone(),
+                ModelConfig {
+                    sees_images,
+                    ..config
+                },
+            )
+        })
         .collect();
     Models { by_id, other }
 }
@@ -819,7 +844,7 @@ mod test {
             let replies = [Reply::calls("", &[("c1", "shell", &input)])];
             let endpoint = ScriptedEndpoint::start(replies).await;
             let provider = Arc::new(OpenAi::new(endpoint.url(), None));
-            let harness = AgentHarness::new(provider, tools, models(&[]));
+            let harness = AgentHarness::new(provider, tools, models(&[], &[]));
 
             let user = Payload::User {
                 text: "List my files".to_owned(),

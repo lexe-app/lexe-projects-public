@@ -91,10 +91,9 @@ async fn a_chat_keeps_the_memory_it_started_with() {
 
     // The prefill of the chat's next turn sends its first copy too.
     let home = &running.home;
-    let prefill = home.log.read(|model| {
-        let turn = home.turn(model, &chat, None);
-        home.harness.request(&turn).unwrap()
-    });
+    let turn = home.log.read(|model| home.turn(model, &chat, None));
+    let prefill = home.harness.request(&turn, &*home.computer).await;
+    let prefill = prefill.unwrap();
     let pinned = Message::System { text: tea.clone() };
     assert_eq!(prefill.messages[0], pinned);
 

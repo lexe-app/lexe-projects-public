@@ -11,8 +11,9 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use lexe_bot_core::{
-    ids::{ChatId, HomeId, WriterId},
+    ids::{BlobHash, ChatId, HomeId, WriterId},
     keys::AgentSecret,
     log::{Body, Record, RecordRef, Usage},
     seal,
@@ -27,14 +28,17 @@ use super::*;
 use crate::{
     computer::ExitStatus,
     harness::{Approval, Ask, SinkError, Steer, TurnHandle},
-    provider::{ResponseStream, openai::OpenAi},
+    provider::{Image, ResponseStream, openai::OpenAi},
     test_utils::{
         ExecOutput, Inbox, MemoryComputer, RecordingSink, SinkEvent,
         endpoint::{Reply, ScriptedEndpoint},
     },
+    uploads,
 };
 
 const MODEL: &str = "glm-5-3";
+/// A model that sees images.
+const SEEING: &str = "kimi-k3-1-pro";
 /// The tokens a response may take.
 const MAX_TOKENS: u32 = 4096;
 
@@ -51,14 +55,21 @@ fn harness_with(
     AgentHarness::new(provider, tools, models(compact_at))
 }
 
-/// Every model with [`MAX_TOKENS`], compacted at `compact_at`.
+/// Every model with [`MAX_TOKENS`], compacted at `compact_at`: [`SEEING`]
+/// sees images, and no other does.
 fn models(compact_at: Option<u64>) -> Models {
+    let other = ModelConfig {
+        max_tokens: MAX_TOKENS,
+        compact_at,
+        sees_images: false,
+    };
+    let seeing = ModelConfig {
+        sees_images: true,
+        ..other
+    };
     Models {
-        by_id: BTreeMap::new(),
-        other: ModelConfig {
-            max_tokens: MAX_TOKENS,
-            compact_at,
-        },
+        by_id: BTreeMap::from([(ModelId::from(SEEING), seeing)]),
+        other,
     }
 }
 
@@ -69,6 +80,39 @@ fn user(text: &str) -> Payload {
         author: WriterId::from_array([0xd0; 16]),
         from: None,
     }
+}
+
+/// A user node's payload of `text` that attaches `attachments`.
+fn attaching(text: &str, attachments: &[BlobRef]) -> Payload {
+    let mut payload = user(text);
+    if let Payload::User {
+        attachments: all, ..
+    } = &mut payload
+    {
+        all.extend_from_slice(attachments);
+    }
+    payload
+}
+
+/// A PNG of 4 by 2 pixels, put on `computer` as an attachment, `cat.png`;
+/// and its line, but for its end.
+async fn cat(computer: &MemoryComputer) -> (BlobRef, Vec<u8>, String) {
+    let mut png = Vec::new();
+    let image = image::RgbImage::from_pixel(4, 2, image::Rgb([200, 100, 50]));
+    let encoder = image::codecs::png::PngEncoder::new(&mut png);
+    image.write_with_encoder(encoder).unwrap();
+    let blob = BlobRef {
+        hash: BlobHash::from_array([0x0a; 32]),
+        name: Some("cat.png".to_owned()),
+        media_type: "image/png".to_owned(),
+        size: u64::try_from(png.len()).unwrap(),
+        rest: Map::new(),
+    };
+    let path = uploads::path(&blob);
+    computer.write(Path::new(&path), &png).await.unwrap();
+    let size = png.len();
+    let line = format!("[Attached: {path} (image/png, {size} bytes)");
+    (blob, png, line)
 }
 
 /// `path` with a user node of `text`, under id `byte…byte`, after it.
@@ -1181,6 +1225,94 @@ async fn the_path_is_compacted_when_due() {
     ));
 }
 
+/// A model that sees images is shown a message's after its text, as a
+/// prefill's request is; one that doesn't reads why on the image's line.
+#[tokio::test]
+async fn a_model_that_sees_images_is_shown_them() {
+    let replies = [Reply::text("A cat"), Reply::text("I can't see it")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let (cat, png, line) = cat(&computer).await;
+    let path = appended(&[], 0xa0, attaching("What is this?", &[cat]));
+
+    let mut seeing = turn(&harness, path.clone(), Mode::Ask);
+    seeing.model = ModelId::from(SEEING);
+    let prefill = harness.request(&seeing, &computer).await.unwrap();
+    let sink = RecordingSink::default();
+    let (end, _, _) = run(&harness, seeing, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let text = format!("What is this?\n\n{line}]");
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+    let content = json!([
+        { "type": "text", "text": text },
+        { "type": "image_url", "image_url": { "url": url } },
+    ]);
+    let message = json!({ "role": "user", "content": content });
+    assert_eq!(messages(&endpoint, 0), [message]);
+    let image = Image {
+        media_type: "image/png",
+        data: png.into(),
+    };
+    let message = Message::User {
+        text,
+        images: vec![image],
+    };
+    assert_eq!(prefill.messages[1..], [message]);
+    let system = &endpoint.requests()[0]["messages"][0]["content"];
+    assert!(system.as_str().unwrap().contains(AgentHarness::IMAGE_RULE));
+
+    let blind = turn(&harness, path, Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, _, _) = run(&harness, blind, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let why = "not shown to you: this model can't see images";
+    let text = format!("What is this?\n\n{line}; {why}]");
+    let message = json!({ "role": "user", "content": text });
+    assert_eq!(messages(&endpoint, 1), [message]);
+}
+
+/// An image attached on the turn that compacts the path is shown to the
+/// summary's writer, and stays shown to the model that answers, with the
+/// message the summary quotes.
+#[tokio::test]
+async fn an_image_that_compacts_the_path_stays_shown() {
+    let replies = [
+        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("We said hi"),
+        Reply::text("A cat"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, Vec::new(), Some(1000));
+    let computer = computer();
+    let (cat, png, line) = cat(&computer).await;
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+    let asked = asked("Hi");
+    let mut first = turn(&harness, asked.clone(), Mode::Ask);
+    first.model = ModelId::from(SEEING);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let path =
+        appended(&sink.path(&asked), 0xb0, attaching("And this?", &[cat]));
+    let mut second = turn(&harness, path, Mode::Ask);
+    second.model = ModelId::from(SEEING);
+    let sink = RecordingSink::after(&sink);
+    let (end, sink, _) = run(&harness, second, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert!(matches!(payloads(&sink)[0], Payload::Summary { .. }));
+    let summarize = &endpoint.requests()[1]["messages"][1]["content"];
+    assert_eq!(summarize[1]["image_url"]["url"], url);
+
+    let after = messages(&endpoint, 2);
+    assert_eq!(after.len(), 1);
+    let content = &after[0]["content"];
+    let summary = content[0]["text"].as_str().unwrap();
+    assert!(summary.ends_with(&format!("And this?\n\n{line}]\n</summary>")));
+    assert_eq!(content[1]["image_url"]["url"], url);
+}
+
 #[test]
 fn the_prompt_lists_the_tools_and_their_rules() {
     let provider = Arc::new(OpenAi::new("http://127.0.0.1:1/v1", None));
@@ -1208,7 +1340,9 @@ fn the_prompt_lists_the_tools_and_their_rules() {
 
     // The request for a prefill is the next one a turn would make.
     let turn = turn(&harness, asked("Hi"), Mode::Ask);
-    let request = harness.request(&turn).unwrap();
+    let computer = computer();
+    let request = harness.request(&turn, &computer);
+    let request = futures_executor::block_on(request).unwrap();
     assert_eq!(
         request.messages,
         [
@@ -1217,11 +1351,40 @@ fn the_prompt_lists_the_tools_and_their_rules() {
             },
             Message::User {
                 text: "Hi".to_owned(),
+                images: Vec::new(),
             },
         ]
     );
     assert_eq!(request.tools, prompt.tools);
     assert_eq!(request.cache_key, Some(turn.path[0].id.to_string()));
+}
+
+/// A chat pinned with the rule from before the model saw images is sent
+/// today's in its place; any other prompt goes as it was pinned.
+#[test]
+fn a_chat_pinned_before_images_gets_the_new_rule() {
+    // The rule's end, as chats were pinned with it.
+    let old = "Read each with tesseract. You can't see images, but tesseract \
+               can read English text in one. When asked to look at an image, \
+               say plainly that you can't see it, and offer to read its text";
+    let system = |system: String| {
+        let prompt = Prompt {
+            system,
+            tools: Vec::new(),
+        };
+        let model = ModelId::from(MODEL);
+        let none = Shown::default();
+        let request =
+            helpers::request(&[], &prompt, &model, None, MAX_TOKENS, &none);
+        request.messages[0].clone()
+    };
+    let now = AgentHarness::IMAGE_RULE;
+    let text = format!("<rules>\n- Read each with tesseract. {now}\n</rules>");
+    let pinned = system(format!("<rules>\n- {old}\n</rules>"));
+    assert_eq!(pinned, Message::System { text });
+    let other = "<rules>\n- Be brief\n</rules>".to_owned();
+    let text = other.clone();
+    assert_eq!(system(other), Message::System { text });
 }
 
 /// A tool whose calls wait for a signed approval if `signed`, and can't

@@ -610,13 +610,18 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
         }
     }
 
+    #[async_trait]
     impl Agent for Ends {
         fn prompt(&self) -> Prompt {
             self.0.prompt()
         }
 
-        fn request(&self, turn: &Turn) -> Option<ProviderRequest> {
-            self.0.request(turn)
+        async fn request(
+            &self,
+            turn: &Turn,
+            computer: &dyn Computer,
+        ) -> Option<ProviderRequest> {
+            self.0.request(turn, computer).await
         }
     }
 
@@ -690,6 +695,7 @@ async fn a_stopped_turn_finishes_its_closing_nodes() {
         }
     }
 
+    #[async_trait]
     impl Agent for Closes {
         fn prompt(&self) -> Prompt {
             Prompt {
@@ -698,7 +704,11 @@ async fn a_stopped_turn_finishes_its_closing_nodes() {
             }
         }
 
-        fn request(&self, _: &Turn) -> Option<ProviderRequest> {
+        async fn request(
+            &self,
+            _: &Turn,
+            _: &dyn Computer,
+        ) -> Option<ProviderRequest> {
             None
         }
     }

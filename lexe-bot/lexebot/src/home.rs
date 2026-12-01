@@ -260,13 +260,18 @@ impl Home {
         if self.log.halted().is_some() || !self.log.is_checked() {
             return;
         }
-        let request = self.log.read(|model| {
+        let turn = self.log.read(|model| {
             model.chat(&chat)?;
-            self.harness.request(&self.turn(model, &chat, None))
+            Some(self.turn(model, &chat, None))
         });
-        let Some(request) = request else { return };
-        let tap = self.tap.clone();
-        tokio::spawn(async move { tap.prefill(chat, request).await });
+        let Some(turn) = turn else { return };
+        let home = self.clone();
+        tokio::spawn(async move {
+            let request = home.harness.request(&turn, &*home.computer).await;
+            if let Some(request) = request {
+                home.tap.prefill(chat, request).await;
+            }
+        });
     }
 
     /// Tells the backend that a cloud home is busy at `now`, so that its

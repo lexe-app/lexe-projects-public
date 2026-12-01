@@ -3,7 +3,13 @@
 
 use lexe_bot_core::log::Payload;
 
-use crate::agent::history::{self, Item};
+use crate::{
+    agent::{
+        history::{self, Item},
+        images::Shown,
+    },
+    provider::Message,
+};
 
 /// The system prompt of a request for a summary.
 pub(super) const SYSTEM: &str = "You are a context summarization assistant. \
@@ -51,14 +57,15 @@ messages.";
 /// The most of a result the summarizer reads.
 const MAX_RESULT_CHARS: usize = 2000;
 
-/// The request for a summary of `items`: the conversation since the last
-/// summary, written out as text so that the model reads it and doesn't
-/// continue it, and that summary, which the new one takes in.
-pub(super) fn request(items: &[Item]) -> String {
-    let conversation = conversation(history::since_summary(items));
+/// The message that asks for a summary of `items`: the conversation since
+/// the last summary, written out as text so that the model reads it and
+/// doesn't continue it, and that summary, which the new one takes in. It
+/// shows the images `shown` shows, after the text.
+pub(super) fn request(items: &[Item], shown: &Shown) -> Message {
+    let conversation = conversation(history::since_summary(items), shown);
     let mut prompt =
         format!("<conversation>\n{conversation}\n</conversation>\n\n");
-    match history::summary(items) {
+    match history::summary(items, shown) {
         Some(previous) => {
             prompt.push_str(&format!(
                 "<previous-summary>\n{previous}\n\
@@ -67,11 +74,18 @@ pub(super) fn request(items: &[Item]) -> String {
         }
         None => prompt.push_str(SUMMARY),
     }
-    prompt
+    let images = history::attachments(items)
+        .flat_map(|(node, _)| shown.images(node))
+        .collect();
+    Message::User {
+        text: prompt,
+        images,
+    }
 }
 
-/// `items` as labelled text. Reasoning is left out, as in Pi.
-fn conversation(items: &[Item]) -> String {
+/// `items` as labelled text, with the lines of the images `shown` doesn't
+/// show. Reasoning is left out, as in Pi.
+fn conversation(items: &[Item], shown: &Shown) -> String {
     let mut parts = Vec::new();
     for item in items {
         match &item.payload {
@@ -79,7 +93,7 @@ fn conversation(items: &[Item]) -> String {
                 text, attachments, ..
             } => parts.push(format!(
                 "[User]: {}",
-                history::user_text(text, attachments)
+                history::user_text(item.id, text, attachments, shown)
             )),
             Payload::Assistant { text, .. } => {
                 if !text.is_empty() {
@@ -186,7 +200,14 @@ mod test {
                 None,
             ),
         ];
-        let request = request(&items);
+        let Message::User {
+            text: request,
+            images,
+        } = request(&items, &Shown::default())
+        else {
+            panic!("Not a user message");
+        };
+        assert!(images.is_empty());
         let expected = format!(
             "<conversation>\n[User]: Read a\n\n[Assistant]: Sure\n\n\
              [Assistant tool calls]: read({{\"path\":\"a\"}})\n\n\

@@ -403,6 +403,7 @@ mod test {
             model: ModelId::from("glm-5-3"),
             messages: vec![Message::User {
                 text: text.to_owned(),
+                images: Vec::new(),
             }],
             tools: Vec::new(),
             max_tokens: None,

@@ -432,7 +432,7 @@ impl Wiring for EndpointWiring {
     ) -> Arc<dyn Agent> {
         let provider = Arc::new(OpenAi::new(&self.url, None));
         let tools = tools.into_iter().chain(tools::builtin()).collect();
-        let models = agent::models(&[]);
+        let models = agent::models(&[], &[]);
         Arc::new(AgentHarness::new(provider, tools, models))
     }
 
@@ -465,7 +465,7 @@ impl Wiring for TapWiring {
         _: &Site,
     ) -> Arc<dyn Agent> {
         let tools = tools.into_iter().chain(tools::builtin()).collect();
-        let models = agent::models(tap.models());
+        let models = agent::models(tap.models(), tap.sees_images());
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
@@ -485,6 +485,7 @@ fn no_walls() -> Walls {
 
 /// The scripted harness, with a fixed prompt, and the request a turn would
 /// make: its model and its root as the cache key.
+#[async_trait]
 impl Agent for ScriptedHarness {
     fn prompt(&self) -> Prompt {
         Prompt {
@@ -493,7 +494,11 @@ impl Agent for ScriptedHarness {
         }
     }
 
-    fn request(&self, turn: &Turn) -> Option<provider::Request> {
+    async fn request(
+        &self,
+        turn: &Turn,
+        _: &dyn Computer,
+    ) -> Option<provider::Request> {
         Some(provider::Request {
             model: turn.model.clone(),
             messages: Vec::new(),

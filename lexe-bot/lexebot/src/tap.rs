@@ -49,6 +49,8 @@ pub struct Tap {
     cache: CacheSecret,
     models: Vec<ModelId>,
     default_model: ModelId,
+    /// Those of `models` that see images.
+    sees_images: Vec<ModelId>,
     /// Each model's tokens since the last report.
     usage: Arc<Mutex<BTreeMap<ModelId, Usage>>>,
     /// When each chat was last prefilled.
@@ -164,6 +166,7 @@ impl Tap {
             cache,
             models: provider.models.clone(),
             default_model: provider.default_model.clone(),
+            sees_images: provider.sees_images.clone(),
             usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
             secrets,
@@ -183,6 +186,11 @@ impl Tap {
     /// The models the provider serves, which a chat may choose.
     pub fn models(&self) -> &[ModelId] {
         &self.models
+    }
+
+    /// Those of [`Self::models`] that see images.
+    pub fn sees_images(&self) -> &[ModelId] {
+        &self.sees_images
     }
 
     /// The key the provider is called with, which a refill may replace.
@@ -1042,6 +1050,7 @@ mod test {
             model: ModelId::from(model),
             messages: vec![Message::User {
                 text: format!("A is {SECRET}"),
+                images: Vec::new(),
             }],
             tools: Vec::new(),
             max_tokens: None,
@@ -1108,6 +1117,7 @@ mod test {
         // None carried the secret.
         let scrubbed = [Message::User {
             text: "A is [secret]".to_owned(),
+            images: Vec::new(),
         }];
         assert!(sent.iter().all(|r| r.messages == scrubbed));
 

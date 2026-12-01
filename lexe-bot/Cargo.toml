@@ -42,6 +42,14 @@ jiff = { version = "0.2", default-features = false, features = [
     "std",
     "tzdb-bundle-always",
 ] }
+# The images a message shows the model: their sizes, and those to scale,
+# decoded and made JPEGs. Only the formats the model takes.
+image = { version = "0.25", default-features = false, features = [
+    "gif",
+    "jpeg",
+    "png",
+    "webp",
+] }
 js-sys = "0.3"
 lexe-byte-array = "0.1.27"
 lexe-cloud-core = { path = "../lexe-cloud/core" }

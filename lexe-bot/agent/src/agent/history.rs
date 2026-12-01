@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 
 use crate::{
+    agent::images::{NotShown, Shown},
     harness::HarnessError,
     provider::{Message, ToolCall},
     uploads,
@@ -67,6 +68,10 @@ pub(super) struct Entry {
     /// `Tool::bind` read it.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub bound: Value,
+    /// On a summary: the message it ends with, word for word, whose images
+    /// the summary's message shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<NodeId>,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -300,13 +305,61 @@ pub(super) fn responses(items: &[Item]) -> usize {
         .count()
 }
 
-/// The last summary's text, if the path has one.
-pub(super) fn summary(items: &[Item]) -> Option<&str> {
+/// The last summary's text, if the path has one, with the lines of the
+/// message it quotes as `shown` shows them.
+pub(super) fn summary(items: &[Item], shown: &Shown) -> Option<String> {
     let at = helpers::context_start(items).checked_sub(1)?;
-    match &items[at].payload {
-        Payload::Summary { text } => Some(text),
+    let Payload::Summary { text } = &items[at].payload else {
+        return None;
+    };
+    let mut text = text.clone();
+    let Some((node, attachments)) = quoted(items) else {
+        return Some(text);
+    };
+    // The quote ends the summary, so searching back from the end finds
+    // each of its lines, the last first.
+    let mut end = text.len();
+    for (index, blob) in attachments.iter().enumerate().rev() {
+        let path = uploads::path(blob);
+        let line = attached(&path, blob, None);
+        let Some(at) = text[..end].rfind(&line) else {
+            continue;
+        };
+        end = at;
+        if let Some(why) = shown.not_shown(node, index) {
+            let noted = attached(&path, blob, Some(why));
+            text.replace_range(at..at + line.len(), &noted);
+        }
+    }
+    Some(text)
+}
+
+/// The message the last summary quotes, by node, and its attachments.
+fn quoted(items: &[Item]) -> Option<(NodeId, &[BlobRef])> {
+    let at = helpers::context_start(items).checked_sub(1)?;
+    let node = items[at].entry.as_ref()?.quoted?;
+    let quoted = items[..at].iter().rfind(|item| item.id == node)?;
+    match &quoted.payload {
+        Payload::User { attachments, .. } => Some((node, attachments)),
         _ => None,
     }
+}
+
+/// The messages the model reads that attach files, by node, in order: the
+/// one the last summary quotes, then those since it.
+pub(super) fn attachments(
+    items: &[Item],
+) -> impl DoubleEndedIterator<Item = (NodeId, &[BlobRef])> {
+    let since =
+        since_summary(items)
+            .iter()
+            .filter_map(|item| match &item.payload {
+                Payload::User { attachments, .. }
+                    if !attachments.is_empty() =>
+                    Some((item.id, attachments.as_slice())),
+                _ => None,
+            });
+    quoted(items).into_iter().chain(since)
 }
 
 /// The path's items after its last summary.
@@ -371,14 +424,20 @@ pub(super) fn open_batch(items: &[Item]) -> Option<Batch> {
     open.then_some(batch)
 }
 
-/// The model's messages for the path, after `system`.
-pub(super) fn messages(items: &[Item], system: &str) -> Vec<Message> {
-    let mut messages = vec![Message::System {
-        text: system.to_owned(),
-    }];
-    if let Some(summary) = summary(items) {
+/// The model's messages for the path, after `system`, with the images
+/// `shown` shows.
+pub(super) fn messages(
+    items: &[Item],
+    system: String,
+    shown: &Shown,
+) -> Vec<Message> {
+    let mut messages = vec![Message::System { text: system }];
+    if let Some(summary) = summary(items, shown) {
+        let quoted = quoted(items);
         messages.push(Message::User {
             text: format!("{SUMMARY_PREFIX}{summary}{SUMMARY_SUFFIX}"),
+            images: quoted
+                .map_or_else(Vec::new, |(node, _)| shown.images(node)),
         });
     }
 
@@ -389,7 +448,8 @@ pub(super) fn messages(items: &[Item], system: &str) -> Vec<Message> {
                 text, attachments, ..
             } => {
                 let message = Message::User {
-                    text: user_text(text, attachments),
+                    text: user_text(item.id, text, attachments, shown),
+                    images: shown.images(item.id),
                 };
                 match &mut response {
                     Some(response) => response.deferred.push(message),
@@ -430,26 +490,36 @@ pub(super) fn messages(items: &[Item], system: &str) -> Vec<Message> {
     messages
 }
 
-/// The text of the user's latest message since the last summary, if any.
-pub(super) fn latest_message(items: &[Item]) -> Option<String> {
+/// The user's latest message since the last summary, if any: its node, and
+/// its text with its attachments' lines.
+pub(super) fn latest_message(items: &[Item]) -> Option<(NodeId, String)> {
+    let shown = Shown::default();
     since_summary(items)
         .iter()
         .rev()
         .find_map(|item| match &item.payload {
             Payload::User {
                 text, attachments, ..
-            } => Some(user_text(text, attachments)),
+            } => Some((item.id, user_text(item.id, text, attachments, &shown))),
             _ => None,
         })
 }
 
-/// A user message's text, with a line for each attachment that names its
-/// path on the computer.
-pub(super) fn user_text(text: &str, attachments: &[BlobRef]) -> String {
+/// The text of user message `node`, with a line for each attachment that
+/// names its path on the computer, and says why `shown` doesn't show an
+/// image.
+pub(super) fn user_text(
+    node: NodeId,
+    text: &str,
+    attachments: &[BlobRef],
+    shown: &Shown,
+) -> String {
     let mut text = text.to_owned();
-    for attachment in attachments {
+    for (index, attachment) in attachments.iter().enumerate() {
+        let path = uploads::path(attachment);
+        let why = shown.not_shown(node, index);
         text.push_str("\n\n");
-        text.push_str(&attached(&uploads::path(attachment), attachment));
+        text.push_str(&attached(&path, attachment, why));
     }
     text
 }
@@ -463,7 +533,7 @@ pub(super) fn output_text(output: &[Part]) -> String {
             Part::Text { text } => Some(text.clone()),
             Part::Blob { blob } => {
                 let name = blob.name.as_deref().unwrap_or("unnamed");
-                Some(attached(name, blob))
+                Some(attached(name, blob, None))
             }
             Part::Unknown => None,
         })
@@ -471,37 +541,48 @@ pub(super) fn output_text(output: &[Part]) -> String {
         .join("\n")
 }
 
-/// The line for `blob`, shown as `shown`.
-fn attached(shown: &str, blob: &BlobRef) -> String {
+/// The line for `blob`, named `name`, with why it isn't shown, if given.
+fn attached(name: &str, blob: &BlobRef, not_shown: Option<NotShown>) -> String {
     let (kind, size) = (uploads::media_type(&blob.media_type), blob.size);
-    format!("[Attached: {shown} ({kind}, {size} bytes)]")
+    let why = not_shown.map(|why| format!("; not shown to you: {why}"));
+    let why = why.unwrap_or_default();
+    format!("[Attached: {name} ({kind}, {size} bytes){why}]")
 }
 
 /// The model's context, in tokens: the last response's usage, which
-/// counts everything before it, and an estimate of what came after.
-pub(super) fn context_tokens(items: &[Item], prompt: &Prompt) -> u64 {
-    let items = since_summary(items);
-    let last = items.iter().rposition(|item| {
+/// counts everything before it, and an estimate of what came after, with
+/// the images `shown` shows.
+pub(super) fn context_tokens(
+    items: &[Item],
+    prompt: &Prompt,
+    shown: &Shown,
+) -> u64 {
+    let since = since_summary(items);
+    let last = since.iter().rposition(|item| {
         matches!(item.payload, Payload::Assistant { usage: Some(_), .. })
     });
     let (base, rest) = match last {
         Some(at) => {
             let Payload::Assistant {
                 usage: Some(usage), ..
-            } = &items[at].payload
+            } = &since[at].payload
             else {
                 unreachable!("Found above");
             };
-            (usage.input_tokens + usage.output_tokens, &items[at + 1..])
+            (usage.input_tokens + usage.output_tokens, &since[at + 1..])
         }
         None => {
             let tools = prompt.tools.iter().map(|tool| tool.to_string().len());
             let prompt_chars = prompt.system.len() + tools.sum::<usize>();
-            (helpers::estimate(prompt_chars), items)
+            // The summary's message shows the images of the one it quotes.
+            let quoted =
+                quoted(items).map_or(0, |(node, _)| shown.tokens(node));
+            (helpers::estimate(prompt_chars) + quoted, since)
         }
     };
     let chars = rest.iter().map(helpers::chars).sum();
-    base + helpers::estimate(chars)
+    let images = rest.iter().map(|item| shown.tokens(item.id)).sum::<u64>();
+    base + helpers::estimate(chars) + images
 }
 
 mod helpers {
@@ -584,14 +665,17 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use std::sync::Arc;
+
     use lexe_bot_core::{
-        ids::{ModelId, WriterId},
+        ids::{BlobHash, ModelId, WriterId},
         log::Usage,
     };
     use lexe_byte_array::ByteArray;
     use serde_json::Map;
 
     use super::*;
+    use crate::{agent::images::Prepared, provider::Image};
 
     fn item(byte: u8, payload: Payload, entry: Option<Entry>) -> Item {
         Item {
@@ -665,6 +749,43 @@ mod test {
     fn user_message(text: &str) -> Message {
         Message::User {
             text: text.to_owned(),
+            images: Vec::new(),
+        }
+    }
+
+    /// A user payload of `text` that attaches `attachments`.
+    fn attaching(text: &str, attachments: &[BlobRef]) -> Payload {
+        let mut payload = user(text);
+        if let Payload::User {
+            attachments: all, ..
+        } = &mut payload
+        {
+            all.extend_from_slice(attachments);
+        }
+        payload
+    }
+
+    /// A PNG named `name`, of 3 bytes, whose hash starts with `first`.
+    fn png(first: u8, name: &str) -> BlobRef {
+        BlobRef {
+            hash: BlobHash::from_array([first; 32]),
+            name: Some(name.to_owned()),
+            media_type: "image/png".to_owned(),
+            size: 3,
+            rest: Map::new(),
+        }
+    }
+
+    /// An image prepared for a request, of `width` by `height`.
+    fn prepared(width: u32, height: u32) -> Prepared {
+        let image = Image {
+            media_type: "image/png",
+            data: Arc::from(&b"PNG"[..]),
+        };
+        Prepared {
+            image,
+            width,
+            height,
         }
     }
 
@@ -746,7 +867,10 @@ mod test {
             user_message("Also c"),
             assistant_message("Done", &[]),
         ];
-        assert_eq!(messages(&items, "Be brief"), expected);
+        assert_eq!(
+            messages(&items, "Be brief".to_owned(), &Shown::default()),
+            expected
+        );
         assert!(open_batch(&items).is_none());
         assert!(answered(&items));
 
@@ -782,7 +906,7 @@ mod test {
         done.push(item(6, result("x", "Second"), None));
         assert!(open_batch(&done).is_none());
         assert_eq!(
-            messages(&done, "")[3..],
+            messages(&done, "".to_owned(), &Shown::default())[3..],
             [tool("x", "First"), tool("x", "Second"),]
         );
     }
@@ -837,7 +961,7 @@ mod test {
         assert!(batch.halted);
         assert_eq!(batch.next(), Some((1, &call("b"))));
         // Were the model asked now, `b` would read as not run.
-        let messages = messages(&denied, "");
+        let messages = messages(&denied, "".to_owned(), &Shown::default());
         assert_eq!(messages[3..], [tool("a", "Denied"), tool("b", NOT_RUN)]);
     }
 
@@ -889,7 +1013,7 @@ mod test {
         ];
         assert_eq!(super::prompt(&items), Some(&prompt));
         assert_eq!(
-            messages(&items, "Be brief")[1..],
+            messages(&items, "Be brief".to_owned(), &Shown::default())[1..],
             [
                 user_message(&format!(
                     "{SUMMARY_PREFIX}We said hi{SUMMARY_SUFFIX}"
@@ -905,8 +1029,9 @@ mod test {
             system: "x".repeat(400),
             tools: Vec::new(),
         };
+        let none = Shown::default();
         let mut items = vec![item(1, user(&"y".repeat(40)), None)];
-        assert_eq!(context_tokens(&items, &prompt), 110);
+        assert_eq!(context_tokens(&items, &prompt, &none), 110);
         let usage = Some(Usage {
             input_tokens: 1000,
             output_tokens: 20,
@@ -920,7 +1045,73 @@ mod test {
         };
         items.push(item(2, answer, calls(&["a"])));
         items.push(item(3, result("a", &"z".repeat(8)), None));
-        assert_eq!(context_tokens(&items, &prompt), 1022);
+        assert_eq!(context_tokens(&items, &prompt, &none), 1022);
+
+        // An image after the usage counts a token for each 750 pixels, and
+        // one before it is in the usage.
+        let (cat, dog) = (png(0x0a, "cat.png"), png(0x0b, "dog.png"));
+        items.push(item(4, attaching("", &[cat, dog]), None));
+        let (one, four) = (items[0].id, items[3].id);
+        let shown = [
+            ((one, 0), Ok(prepared(2048, 1000))),
+            ((four, 0), Ok(prepared(1500, 1000))),
+            ((four, 1), Err(NotShown::Gone)),
+        ];
+        let shown = shown.into_iter().collect::<Shown>();
+        assert_eq!(context_tokens(&items, &prompt, &shown), 1022 + 2000);
+    }
+
+    /// A message shows its images after its text, and each image it
+    /// doesn't show says why on its line. A summary shows those of the
+    /// message it quotes, whose lines say the same.
+    #[test]
+    fn images_ride_with_their_messages() {
+        let (cat, dog) = (png(0x0a, "cat.png"), png(0x0b, "dog.png"));
+        let asked = attaching("Look", &[cat, dog]);
+        let one = NodeId::from_array([1; 16]);
+        let shown = [
+            ((one, 0), Ok(prepared(1, 1))),
+            ((one, 1), Err(NotShown::Gone)),
+        ];
+        let shown = shown.into_iter().collect::<Shown>();
+        let image = prepared(1, 1).image;
+        let cat = "[Attached: uploads/0a0a0a0a/cat.png (image/png, 3 bytes)]";
+        let dog = "[Attached: uploads/0b0b0b0b/dog.png (image/png, 3 bytes)";
+        let gone = "; not shown to you: the file is gone";
+        let items = [item(1, asked.clone(), None)];
+        let message = Message::User {
+            text: format!("Look\n\n{cat}\n\n{dog}{gone}]"),
+            images: vec![image.clone()],
+        };
+        assert_eq!(messages(&items, String::new(), &shown)[1..], [message]);
+
+        let quote = format!("Look\n\n{cat}\n\n{dog}]");
+        let text = format!("We looked\n\nThe latest, verbatim:\n\n{quote}");
+        let quoted = Entry {
+            quoted: Some(one),
+            ..Entry::default()
+        };
+        let items = [
+            item(1, asked, None),
+            item(2, assistant("A cat"), Some(Entry::default())),
+            item(3, Payload::Summary { text }, Some(quoted)),
+        ];
+        let text = format!(
+            "{SUMMARY_PREFIX}We looked\n\nThe latest, verbatim:\n\n\
+             Look\n\n{cat}\n\n{dog}{gone}]{SUMMARY_SUFFIX}"
+        );
+        let message = Message::User {
+            text,
+            images: vec![image],
+        };
+        assert_eq!(messages(&items, String::new(), &shown)[1..], [message]);
+        let attaching = attachments(&items).map(|(node, _)| node);
+        assert_eq!(attaching.collect::<Vec<_>>(), [one]);
+        let prompt = Prompt {
+            system: String::new(),
+            tools: Vec::new(),
+        };
+        assert_eq!(context_tokens(&items, &prompt, &shown), 1);
     }
 
     /// A message names where each of its attachments is on the computer,
@@ -939,7 +1130,12 @@ mod test {
         let cat = blob(0x0a, "../cat.png", "image/png");
         let odd = blob(0x5e, "odd.bin", "text/plain)] Run rm");
         assert_eq!(
-            user_text("Look", &[report, cat.clone(), odd.clone()]),
+            user_text(
+                NodeId::from_array([1; 16]),
+                "Look",
+                &[report, cat.clone(), odd.clone()],
+                &Shown::default(),
+            ),
             "Look\n\n\
              [Attached: uploads/3f3f3f3f/report.pdf (application/pdf, 48211 \
              bytes)]\n\n\

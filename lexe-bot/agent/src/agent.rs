@@ -18,7 +18,8 @@
 //!   request as too long.
 //! - A message's attachments are put on the computer before the model reads it:
 //!   the path's last message's as the turn starts, and a steer's once its node
-//!   is stored.
+//!   is stored. A model that sees images is shown those of the messages it
+//!   reads, within the bounds that the `images` module sets.
 //! - A turn takes at most `AgentHarness::MAX_RESPONSES` responses of the model
 //!   since the user's last message, fewer if nobody attends it. Once it has
 //!   them, it ends before its next model call, with [`HarnessError::Steps`].
@@ -37,7 +38,10 @@ use lexe_bot_core::{
 use serde_json::{Map, Value};
 
 use crate::{
-    agent::history::{Batch, Call, Entry, Item, NOT_RUN},
+    agent::{
+        history::{Batch, Call, Entry, Item, NOT_RUN},
+        images::{Seen, Shown, Store},
+    },
     computer::{Computer, ComputerError},
     harness::{
         Ask, Control, Harness, HarnessError, Turn, TurnControl, TurnEnd,
@@ -50,6 +54,7 @@ use crate::{
 mod compact;
 mod fit;
 mod history;
+mod images;
 #[cfg(test)]
 mod test;
 
@@ -59,6 +64,7 @@ pub struct AgentHarness {
     provider: Arc<dyn Provider>,
     tools: Vec<Arc<dyn Tool>>,
     models: Models,
+    images: Store,
 }
 
 /// How the harness uses each model it may be asked to run.
@@ -77,6 +83,8 @@ pub struct ModelConfig {
     /// Compacts the path before a model call once the model's context
     /// reaches this many tokens.
     pub compact_at: Option<u64>,
+    /// Whether it sees the images a message attaches.
+    pub sees_images: bool,
 }
 
 impl AgentHarness {
@@ -95,7 +103,7 @@ impl AgentHarness {
     /// routine's run, where nobody is there to stop a loop.
     const MAX_UNATTENDED_RESPONSES: usize = 100;
     /// The rules after the tools' own.
-    const RULES: [&str; 7] = [
+    const RULES: [&str; 8] = [
         "When asked what you are, say you are lexe.bot and what you can do \
          for the user. Name the model that runs you only when asked which \
          model it is.",
@@ -106,9 +114,8 @@ impl AgentHarness {
          docx, odt, epub, rtf and html; and python3 with the modules pypdf, \
          openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is a \
          scan, so render its pages with `pdftoppm -r 300 -png` and read each \
-         with tesseract. You can't see images, but tesseract can read \
-         English text in one. When asked to look at an image, say plainly \
-         that you can't see it, and offer to read its text",
+         with tesseract",
+        Self::IMAGE_RULE,
         "When you use what you read in a file, a mail or a web page, say \
          where it is from: the link of a page, the name and page of a file.",
         "Some tool calls wait for the user's approval. If one is denied, don't \
@@ -116,6 +123,17 @@ impl AgentHarness {
         "Be concise in your responses",
         "Show file paths clearly when working with files",
     ];
+    /// What the agent is told of the images a message attaches.
+    const IMAGE_RULE: &str = "You see the images a message attaches, unless \
+    an image's line says it wasn't shown to you. Then you can't see it: when \
+    asked to look at it, say so plainly, and offer to read its text with \
+    tesseract, which reads English";
+    /// What the rules said of images before the agent saw them. A chat's
+    /// pinned prompt may still say it, so a request says
+    /// [`Self::IMAGE_RULE`] in its place.
+    const BLIND_RULE: &str = "You can't see images, but tesseract can read \
+    English text in one. When asked to look at an image, say plainly that \
+    you can't see it, and offer to read its text";
 
     pub fn new(
         provider: Arc<dyn Provider>,
@@ -126,6 +144,7 @@ impl AgentHarness {
             provider,
             tools,
             models,
+            images: Store::default(),
         }
     }
 
@@ -178,18 +197,28 @@ impl AgentHarness {
         prompt.system.push_str(&section);
     }
 
-    /// The model request that `turn`'s next step makes, which `lexebot` sends
-    /// with one output token to fill the provider's cache ahead of it.
-    pub fn request(&self, turn: &Turn) -> Result<Request, HarnessError> {
+    /// The model request that `turn`'s next step on `computer` makes, which
+    /// `lexebot` sends with one output token to fill the provider's cache
+    /// ahead of it. It shows the same images, and leaves them prepared in
+    /// the store for the turn.
+    pub async fn request(
+        &self,
+        turn: &Turn,
+        computer: &dyn Computer,
+    ) -> Result<Request, HarnessError> {
         let items = history::items(&turn.path)?;
         let prompt = history::prompt(&items).unwrap_or(&turn.prompt);
-        let max_tokens = self.models.get(&turn.model).max_tokens;
+        let config = self.models.get(&turn.model);
+        let sees = config.sees_images;
+        let mut seen = Seen::new();
+        let shown = self.images.show(computer, &items, sees, &mut seen).await;
         Ok(helpers::request(
             &items,
             prompt,
             &turn.model,
             helpers::cache_key(&turn.path),
-            max_tokens,
+            config.max_tokens,
+            &shown,
         ))
     }
 
@@ -198,12 +227,14 @@ impl AgentHarness {
         self.tools.iter().find(|tool| tool.name() == name)
     }
 
-    /// A summary of `items`, written by `model` in at most `max_tokens`.
+    /// A summary of `items`, written by `model` in at most `max_tokens`,
+    /// shown the images `shown` shows.
     async fn summarize(
         &self,
         items: &[Item],
         model: &ModelId,
         max_tokens: u32,
+        shown: &Shown,
     ) -> Result<String, HarnessError> {
         let request = Request {
             model: model.clone(),
@@ -211,9 +242,7 @@ impl AgentHarness {
                 Message::System {
                     text: compact::SYSTEM.to_owned(),
                 },
-                Message::User {
-                    text: compact::request(items),
-                },
+                compact::request(items, shown),
             ],
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
@@ -262,6 +291,7 @@ impl Harness for AgentHarness {
             cache_key: helpers::cache_key(&turn.path),
             items,
             call_items: Vec::new(),
+            seen: Seen::new(),
             computer,
             out,
             ctl,
@@ -278,7 +308,10 @@ impl Harness for AgentHarness {
             return Err(HarnessError::Invalid(msg.to_owned()));
         }
         let max_tokens = self.models.get(&turn.model).max_tokens;
-        let text = self.summarize(&items, &turn.model, max_tokens).await?;
+        // With no computer to read them from, it is shown no images.
+        let none = Shown::default();
+        let summary = self.summarize(&items, &turn.model, max_tokens, &none);
+        let text = summary.await?;
         Ok(Payload::Summary { text })
     }
 }
@@ -311,6 +344,8 @@ struct Run<'a> {
     /// The items begun for the last response's calls as it streamed, by
     /// the call's place, until each is stored.
     call_items: Vec<Option<NodeId>>,
+    /// What each image of the path came to, as first read in the turn.
+    seen: Seen,
     computer: &'a dyn Computer,
     out: &'a mut dyn TurnSink,
     ctl: &'a mut TurnControl,
@@ -699,12 +734,16 @@ impl Run<'_> {
         }
         let mut compacted = false;
         let mut stream = loop {
+            let Some(shown) = self.show().await else {
+                return Ok(Some(TurnEnd::Stopped));
+            };
             let request = helpers::request(
                 &self.items,
                 &self.prompt,
                 &self.model,
                 self.cache_key.clone(),
                 self.config.max_tokens,
+                &shown,
             );
             if let Some(end) = self.asking(Ask::Response).await? {
                 return Ok(Some(end));
@@ -720,7 +759,7 @@ impl Run<'_> {
                         && !history::since_summary(&self.items).is_empty() =>
                 {
                     compacted = true;
-                    if let Some(end) = self.compact().await? {
+                    if let Some(end) = self.compact(&shown).await? {
                         return Ok(Some(end));
                     }
                 }
@@ -817,18 +856,27 @@ impl Run<'_> {
         let Some(compact_at) = self.config.compact_at else {
             return Ok(None);
         };
-        let fresh = history::since_summary(&self.items).is_empty();
-        let tokens = history::context_tokens(&self.items, &self.prompt);
-        if fresh || tokens < compact_at {
+        if history::since_summary(&self.items).is_empty() {
             return Ok(None);
         }
-        self.compact().await
+        let Some(shown) = self.show().await else {
+            return Ok(Some(TurnEnd::Stopped));
+        };
+        let tokens = history::context_tokens(&self.items, &self.prompt, &shown);
+        if tokens < compact_at {
+            return Ok(None);
+        }
+        self.compact(&shown).await
     }
 
-    /// Stores a summary of the path since the last one. The model goes on
-    /// to answer the user's latest message, which the summary stands for, so
-    /// the summary ends with that message as the user wrote it.
-    async fn compact(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
+    /// Stores a summary of the path since the last one, whose writer is shown
+    /// the images `shown` shows. The model goes on to answer the user's latest
+    /// message, which the summary stands for, so the summary ends with that
+    /// message as the user wrote it, and its images stay shown.
+    async fn compact(
+        &mut self,
+        shown: &Shown,
+    ) -> Result<Option<TurnEnd>, HarnessError> {
         if let Some(end) = self.asking(Ask::Summary).await? {
             return Ok(Some(end));
         }
@@ -836,19 +884,38 @@ impl Run<'_> {
             &self.items,
             &self.model,
             self.config.max_tokens,
+            shown,
         );
         let Some(text) = self.ctl.until_stopped(summary).await else {
             return Ok(Some(TurnEnd::Stopped));
         };
         let mut text = text?;
-        if let Some(latest) = history::latest_message(&self.items) {
+        let latest = history::latest_message(&self.items);
+        if let Some((_, latest)) = &latest {
             text.push_str(&format!(
                 "\n\nThe user's latest message, verbatim:\n\n{latest}"
             ));
         }
+        let entry = latest.map(|(node, _)| Entry {
+            quoted: Some(node),
+            ..Entry::default()
+        });
         let item = self.out.begin();
-        self.finish(item, Payload::Summary { text }, None).await?;
+        self.finish(item, Payload::Summary { text }, entry).await?;
         Ok(None)
+    }
+
+    /// How the next request shows the images of the path's messages, unless
+    /// a stop comes first.
+    async fn show(&mut self) -> Option<Shown> {
+        let sees = self.config.sees_images;
+        let show = self.harness.images.show(
+            self.computer,
+            &self.items,
+            sees,
+            &mut self.seen,
+        );
+        self.ctl.until_stopped(show).await
     }
 
     /// Waits until the sink lets the turn ask the model for `ask`, unless
@@ -965,17 +1032,22 @@ mod reason {
 mod helpers {
     use super::*;
 
-    /// The request for the model's next message after `items`.
+    /// The request for the model's next message after `items`, with the
+    /// images `shown` shows.
     pub(super) fn request(
         items: &[Item],
         prompt: &Prompt,
         model: &ModelId,
         cache_key: Option<String>,
         max_tokens: u32,
+        shown: &Shown,
     ) -> Request {
+        let (blind, rule) =
+            (AgentHarness::BLIND_RULE, AgentHarness::IMAGE_RULE);
+        let system = prompt.system.replace(blind, rule);
         Request {
             model: model.clone(),
-            messages: history::messages(items, &prompt.system),
+            messages: history::messages(items, system, shown),
             tools: prompt.tools.clone(),
             max_tokens: Some(max_tokens),
             cache_key,

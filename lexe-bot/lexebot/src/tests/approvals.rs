@@ -100,6 +100,7 @@ impl Harness for Pays {
     }
 }
 
+#[async_trait]
 impl Agent for Pays {
     fn prompt(&self) -> Prompt {
         Prompt {
@@ -108,7 +109,11 @@ impl Agent for Pays {
         }
     }
 
-    fn request(&self, _: &Turn) -> Option<ProviderRequest> {
+    async fn request(
+        &self,
+        _: &Turn,
+        _: &dyn Computer,
+    ) -> Option<ProviderRequest> {
         None
     }
 }

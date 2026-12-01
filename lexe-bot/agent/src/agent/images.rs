@@ -1,0 +1,791 @@
+//! The images the model is shown: those the messages it reads attach, each
+//! read from its file on the computer, checked, and fitted to the bounds.
+//!
+//! - Only JPEG, PNG, GIF and WebP are shown, and only when both a file's label
+//!   and its bytes say one of them. It is sent under the type its bytes show.
+//! - An image over 2,048 pixels on its longest edge, over 2.0 MP or over 1 MiB
+//!   is scaled to fit and made a JPEG, its alpha laid over white. An image
+//!   whose header says it is over 32 MP isn't decoded.
+//! - A message shows at most 8, and a request at most 16, of at most 8 MiB in
+//!   all. Once an image doesn't fit, no older one is shown, so the newest are
+//!   kept.
+//! - Sizes are of an image's bytes. A request sends them in base64, a third
+//!   larger, so 8 MiB of images is about 10.7 MiB in a request.
+//! - An image that isn't shown keeps its line, which says why in a few words,
+//!   so a turn never fails for an image.
+//! - Decoding and scaling run off the async threads. The file is only read.
+
+use std::{
+    collections::{BTreeMap, VecDeque, btree_map},
+    fmt,
+    io::Cursor,
+    path::Path,
+    sync::Mutex,
+};
+
+use image::{
+    DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+    codecs::jpeg::JpegEncoder,
+};
+use lexe_bot_core::{
+    ids::{BlobHash, NodeId},
+    log::BlobRef,
+};
+
+use crate::{
+    agent::history::{self, Item},
+    computer::{Computer, ComputerError},
+    provider::Image,
+    uploads,
+};
+
+/// The most pixels on an image's longest edge, as sent.
+const MAX_EDGE: u32 = 2048;
+/// The most pixels of an image as sent. Kimi reads about 770 pixels a token
+/// with no cap, so this keeps an image under about 2,700 tokens.
+const MAX_AREA: u64 = 2_000_000;
+/// The most bytes of an image as sent, before base64.
+const MAX_SENT: usize = 1 << 20;
+/// The largest file read.
+const MAX_FILE: u64 = 20 << 20;
+/// The most pixels decoded.
+const MAX_DECODE: u64 = 32_000_000;
+/// The most images a message shows.
+const PER_MESSAGE: usize = 8;
+/// The most images a request carries.
+const PER_REQUEST: usize = 16;
+/// The most bytes of the images a request carries, before base64, which
+/// makes them about 10.7 MiB.
+const REQUEST_BYTES: usize = 8 << 20;
+/// The qualities a scaled image's JPEG is tried at, until one fits.
+const QUALITIES: [u8; 3] = [85, 70, 50];
+/// Pixels a token, for the context's estimate. It is a little under Kimi's
+/// rate, so the estimate errs high.
+const PIXELS_PER_TOKEN: u64 = 750;
+/// The labels of an image that may be shown. `image/jpg` is a common
+/// misspelling of JPEG's.
+const SHOWN_TYPES: [&str; 5] = [
+    "image/gif",
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+];
+
+/// An image of a message: the message's node, and the image's place among
+/// its attachments.
+type Key = (NodeId, usize);
+
+/// What each image of the path came to during a turn, before the bounds, so
+/// that the turn reads each file once.
+pub(super) type Seen = BTreeMap<Key, Result<Prepared, NotShown>>;
+
+/// How a request shows each image the messages it carries attach. An
+/// attachment that isn't labelled an image has no entry.
+#[derive(Debug, Default)]
+pub(super) struct Shown(BTreeMap<Key, Result<Prepared, NotShown>>);
+
+/// An image as a request sends it, and its size in pixels.
+#[derive(Clone, Debug)]
+pub(super) struct Prepared {
+    pub image: Image,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Why an image isn't shown, as its line says.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(super) enum NotShown {
+    /// The model doesn't see images.
+    Blind,
+    /// Its label is of an image of another format.
+    Format,
+    Gone,
+    /// Its size isn't the attachment's.
+    Changed,
+    Unreadable,
+    /// Over [`MAX_FILE`].
+    TooBig,
+    /// Its bytes aren't an image of a format that is shown.
+    NotImage,
+    /// Over [`MAX_DECODE`] pixels.
+    TooManyPixels,
+    Damaged,
+    /// Its JPEG is over [`MAX_SENT`] at every quality.
+    TooDetailed,
+    /// Its message shows [`PER_MESSAGE`] before it.
+    PerMessage,
+    /// A newer image didn't fit the request's bounds.
+    Older,
+}
+
+/// The images prepared for requests, by the blob each came from, kept in
+/// memory so that a chat's next turns don't read and decode them again. It
+/// holds no more than a request carries, and drops the least recently used
+/// first.
+#[derive(Default)]
+pub(super) struct Store(Mutex<VecDeque<(BlobHash, Prepared)>>);
+
+/// What a request has carried of images, newest first.
+#[derive(Default)]
+struct Budget {
+    count: usize,
+    bytes: usize,
+    /// It is at its count, or an image didn't fit, so no older one is
+    /// shown.
+    full: bool,
+}
+
+impl Shown {
+    /// Why the `index`th attachment of message `node` isn't shown, if it is
+    /// an image that isn't.
+    pub(super) fn not_shown(
+        &self,
+        node: NodeId,
+        index: usize,
+    ) -> Option<NotShown> {
+        self.0.get(&(node, index))?.as_ref().err().copied()
+    }
+
+    /// The images message `node` shows, in order.
+    pub(super) fn images(&self, node: NodeId) -> Vec<Image> {
+        self.shown(node)
+            .map(|prepared| prepared.image.clone())
+            .collect()
+    }
+
+    /// The tokens of the images message `node` shows, estimated.
+    pub(super) fn tokens(&self, node: NodeId) -> u64 {
+        self.shown(node).map(Prepared::tokens).sum()
+    }
+
+    fn shown(&self, node: NodeId) -> impl Iterator<Item = &Prepared> {
+        let images = self.0.range((node, 0)..=(node, usize::MAX));
+        images.filter_map(|(_, outcome)| outcome.as_ref().ok())
+    }
+}
+
+#[cfg(test)]
+impl FromIterator<(Key, Result<Prepared, NotShown>)> for Shown {
+    fn from_iter<I>(outcomes: I) -> Self
+    where
+        I: IntoIterator<Item = (Key, Result<Prepared, NotShown>)>,
+    {
+        Self(outcomes.into_iter().collect())
+    }
+}
+
+impl Prepared {
+    /// The tokens it takes, estimated from its size as sent.
+    fn tokens(&self) -> u64 {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        pixels.div_ceil(PIXELS_PER_TOKEN)
+    }
+}
+
+impl NotShown {
+    /// Why an image whose file couldn't be read isn't shown.
+    fn unread(e: ComputerError) -> Self {
+        match e {
+            ComputerError::NotFound(_) => Self::Gone,
+            _ => Self::Unreadable,
+        }
+    }
+}
+
+impl fmt::Display for NotShown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Blind => "this model can't see images",
+            Self::Format => "only JPEG, PNG, GIF and WebP images are shown",
+            Self::Gone => "the file is gone",
+            Self::Changed => "the file has changed since it was attached",
+            Self::Unreadable => "the file couldn't be read",
+            Self::TooBig => "the file is over 20 MiB",
+            Self::NotImage => "its bytes aren't a JPEG, PNG, GIF or WebP image",
+            Self::TooManyPixels => "it is over 32 megapixels",
+            Self::Damaged => "it couldn't be decoded",
+            Self::TooDetailed => "it is over 1 MiB even made smaller",
+            Self::PerMessage => "a message shows at most 8 images",
+            Self::Older => "only the chat's newest images are shown",
+        })
+    }
+}
+
+impl Store {
+    /// How a request shows the images of the messages in `items`, to a model
+    /// that `sees` images or not. Each comes from `seen`, else the store or
+    /// its file on `computer`, and goes in `seen`.
+    pub(super) async fn show(
+        &self,
+        computer: &dyn Computer,
+        items: &[Item],
+        sees: bool,
+        seen: &mut Seen,
+    ) -> Shown {
+        let mut shown = BTreeMap::new();
+        let mut budget = Budget::default();
+        for (node, attachments) in history::attachments(items).rev() {
+            let mut in_message = 0;
+            let images = attachments.iter().enumerate();
+            let images = images.filter(|(_, blob)| helpers::is_image(blob));
+            for (index, blob) in images {
+                let key = (node, index);
+                let outcome = if !sees {
+                    Err(NotShown::Blind)
+                } else if in_message == PER_MESSAGE {
+                    Err(NotShown::PerMessage)
+                } else if budget.full {
+                    Err(NotShown::Older)
+                } else {
+                    if let btree_map::Entry::Vacant(entry) = seen.entry(key) {
+                        entry.insert(self.prepare(computer, blob).await);
+                    }
+                    let prepared = seen[&key].clone();
+                    prepared.and_then(|prepared| budget.take(prepared))
+                };
+                in_message += usize::from(outcome.is_ok());
+                shown.insert(key, outcome);
+            }
+        }
+        Shown(shown)
+    }
+
+    /// `blob`'s image as a request sends it, from its file on `computer`, or
+    /// why it isn't shown.
+    async fn prepare(
+        &self,
+        computer: &dyn Computer,
+        blob: &BlobRef,
+    ) -> Result<Prepared, NotShown> {
+        let label = &blob.media_type;
+        if !SHOWN_TYPES
+            .iter()
+            .any(|shown| label.eq_ignore_ascii_case(shown))
+        {
+            return Err(NotShown::Format);
+        }
+        let path = uploads::path(blob);
+        let path = Path::new(&path);
+        // The file's size, without its bytes.
+        let probe = computer.read(path, Some(0..0)).await;
+        let size = probe.map_err(NotShown::unread)?.size;
+        if size != blob.size {
+            return Err(NotShown::Changed);
+        }
+        if size > MAX_FILE {
+            return Err(NotShown::TooBig);
+        }
+        if let Some(prepared) = self.get(&blob.hash) {
+            return Ok(prepared);
+        }
+
+        // The file may have grown since, so read at most a byte past the cap.
+        let read = computer.read(path, Some(0..MAX_FILE + 1)).await;
+        let read = read.map_err(NotShown::unread)?;
+        if read.data.len() as u64 > MAX_FILE {
+            return Err(NotShown::TooBig);
+        }
+        if read.size != blob.size {
+            return Err(NotShown::Changed);
+        }
+        let prepare =
+            tokio::task::spawn_blocking(move || helpers::prepare(read.data));
+        let prepared = prepare.await.unwrap_or(Err(NotShown::Damaged))?;
+        self.put(blob.hash, prepared.clone());
+        Ok(prepared)
+    }
+
+    /// The image prepared from blob `hash`, if kept, which is now the most
+    /// recently used.
+    fn get(&self, hash: &BlobHash) -> Option<Prepared> {
+        let mut kept = self.0.lock().unwrap();
+        let at = kept.iter().position(|(kept, _)| kept == hash)?;
+        let entry = kept.remove(at)?;
+        let prepared = entry.1.clone();
+        kept.push_back(entry);
+        Some(prepared)
+    }
+
+    /// Keeps `prepared`, from blob `hash`, dropping the least recently used
+    /// until the store is within a request's bounds.
+    fn put(&self, hash: BlobHash, prepared: Prepared) {
+        let mut kept = self.0.lock().unwrap();
+        kept.retain(|(kept, _)| *kept != hash);
+        kept.push_back((hash, prepared));
+        let bytes = |kept: &VecDeque<(BlobHash, Prepared)>| {
+            kept.iter()
+                .map(|(_, kept)| kept.image.data.len())
+                .sum::<usize>()
+        };
+        while kept.len() > PER_REQUEST || bytes(&kept) > REQUEST_BYTES {
+            kept.pop_front();
+        }
+    }
+}
+
+impl Budget {
+    /// Takes `prepared` if it fits in what is left. Once one doesn't, none
+    /// does.
+    fn take(&mut self, prepared: Prepared) -> Result<Prepared, NotShown> {
+        let bytes = self.bytes + prepared.image.data.len();
+        if self.full || bytes > REQUEST_BYTES {
+            self.full = true;
+            return Err(NotShown::Older);
+        }
+        (self.count, self.bytes) = (self.count + 1, bytes);
+        self.full = self.count == PER_REQUEST;
+        Ok(prepared)
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// Whether `blob` is labelled an image, of any format.
+    pub(super) fn is_image(blob: &BlobRef) -> bool {
+        let kind = blob.media_type.get(..6);
+        kind.is_some_and(|kind| kind.eq_ignore_ascii_case("image/"))
+    }
+
+    /// `data`, a file's bytes, as a request sends it: as it is if it is
+    /// within the bounds, else scaled to fit them and made a JPEG.
+    pub(super) fn prepare(data: Vec<u8>) -> Result<Prepared, NotShown> {
+        let format = match image::guess_format(&data) {
+            Ok(
+                format @ (ImageFormat::Gif
+                | ImageFormat::Jpeg
+                | ImageFormat::Png
+                | ImageFormat::WebP),
+            ) => format,
+            _ => return Err(NotShown::NotImage),
+        };
+        let reader =
+            || ImageReader::with_format(Cursor::new(&data[..]), format);
+
+        // The size its header gives, before anything is decoded.
+        let mut header = reader();
+        header.no_limits();
+        let dimensions = header.into_dimensions();
+        let (width, height) = dimensions.map_err(|_| NotShown::Damaged)?;
+        if u64::from(width) * u64::from(height) > MAX_DECODE {
+            return Err(NotShown::TooManyPixels);
+        }
+        // Decoded even when sent as it is, so that a damaged file isn't sent.
+        let mut decoder = reader();
+        decoder.limits(limits());
+        let decoded = decoder.decode().map_err(|_| NotShown::Damaged)?;
+
+        let (fit_width, fit_height) = fit(width, height);
+        if (fit_width, fit_height) == (width, height) && data.len() <= MAX_SENT
+        {
+            let media_type = format.to_mime_type();
+            let image = Image {
+                media_type,
+                data: data.into(),
+            };
+            return Ok(Prepared {
+                image,
+                width,
+                height,
+            });
+        }
+        let rgb = flatten(decoded.thumbnail_exact(fit_width, fit_height));
+        for quality in QUALITIES {
+            let mut jpeg = Vec::new();
+            JpegEncoder::new_with_quality(&mut jpeg, quality)
+                .encode_image(&rgb)
+                .map_err(|_| NotShown::Damaged)?;
+            if jpeg.len() <= MAX_SENT {
+                let image = Image {
+                    media_type: "image/jpeg",
+                    data: jpeg.into(),
+                };
+                return Ok(Prepared {
+                    image,
+                    width: fit_width,
+                    height: fit_height,
+                });
+            }
+        }
+        Err(NotShown::TooDetailed)
+    }
+
+    /// What a decode may allocate: eight bytes, 16-bit RGBA, for each pixel
+    /// it may decode.
+    fn limits() -> Limits {
+        let mut limits = Limits::default();
+        limits.max_alloc = Some(MAX_DECODE * 8);
+        limits
+    }
+
+    /// The size `width` by `height` scales to within the bounds of edge and
+    /// area, keeping its shape.
+    pub(super) fn fit(width: u32, height: u32) -> (u32, u32) {
+        let (w, h) = (f64::from(width), f64::from(height));
+        let by_edge = f64::from(MAX_EDGE) / w.max(h);
+        let by_area = (MAX_AREA as f64 / (w * h)).sqrt();
+        let scale = by_edge.min(by_area).min(1.0);
+        let scaled = |side: f64| ((side * scale).floor() as u32).max(1);
+        (scaled(w), scaled(h))
+    }
+
+    /// `image` without its alpha, laid over white.
+    fn flatten(image: DynamicImage) -> RgbImage {
+        if !image.color().has_alpha() {
+            return image.into_rgb8();
+        }
+        let rgba = image.into_rgba8();
+        RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let [r, g, b, a] = rgba.get_pixel(x, y).0;
+            let (alpha, clear) = (u16::from(a), u16::from(255 - a));
+            // The two weights sum to 255, so this is at most 255.
+            let over =
+                |c: u8| ((u16::from(c) * alpha + 255 * clear) / 255) as u8;
+            Rgb([over(r), over(g), over(b)])
+        })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::{ops::Range, sync::Arc};
+
+    use image::{Rgba, RgbaImage, codecs::png::PngEncoder};
+    use lexe_bot_core::{ids::WriterId, log::Payload, session::ComputerState};
+    use lexe_byte_array::ByteArray;
+    use serde_json::Map;
+
+    use super::*;
+    use crate::test_utils::MemoryComputer;
+
+    /// A PNG of `width` by `height`: of noise if `noisy`, else of one color.
+    fn png(width: u32, height: u32, noisy: bool) -> Vec<u8> {
+        // xorshift32, whose noise doesn't compress.
+        let mut state = 0x9e37_79b9_u32;
+        let image = RgbImage::from_fn(width, height, |_, _| {
+            if !noisy {
+                return Rgb([200, 100, 50]);
+            }
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let [r, g, b, _] = state.to_le_bytes();
+            Rgb([r, g, b])
+        });
+        encode(image.into())
+    }
+
+    fn encode(image: DynamicImage) -> Vec<u8> {
+        let mut png = Vec::new();
+        image.write_with_encoder(PngEncoder::new(&mut png)).unwrap();
+        png
+    }
+
+    /// A PNG whose header says it is `width` by `height`, and whose pixels
+    /// no decoder can read.
+    fn canvas(width: u32, height: u32) -> Vec<u8> {
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let len = u32::try_from(data.len()).unwrap().to_be_bytes();
+            let crc = crc32(&[kind, data].concat()).to_be_bytes();
+            [&len[..], kind, data, &crc].concat()
+        };
+        let (width, height) = (width.to_be_bytes(), height.to_be_bytes());
+        // 8-bit grey, not interlaced.
+        let header = [&width[..], &height, &[8, 0, 0, 0, 0]].concat();
+        [
+            &b"\x89PNG\r\n\x1a\n"[..],
+            &chunk(b"IHDR", &header),
+            &chunk(b"IDAT", b"Not deflated"),
+            &chunk(b"IEND", &[]),
+        ]
+        .concat()
+    }
+
+    /// PNG's CRC-32.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                let mask = 0u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn hash(first: u8) -> BlobHash {
+        BlobHash::from_array([first; 32])
+    }
+
+    /// Puts `data` on `computer` as an attachment named `name`, labelled
+    /// `media_type`, whose hash starts with `first`.
+    async fn attach(
+        computer: &MemoryComputer,
+        first: u8,
+        name: &str,
+        media_type: &str,
+        data: &[u8],
+    ) -> BlobRef {
+        let blob = BlobRef {
+            hash: hash(first),
+            name: Some(name.to_owned()),
+            media_type: media_type.to_owned(),
+            size: u64::try_from(data.len()).unwrap(),
+            rest: Map::new(),
+        };
+        let path = uploads::path(&blob);
+        computer.write(Path::new(&path), data).await.unwrap();
+        blob
+    }
+
+    /// A message of node `byte…byte` that attaches `attachments`.
+    fn message(byte: u8, attachments: Vec<BlobRef>) -> Item {
+        let payload = Payload::User {
+            text: "Look".to_owned(),
+            attachments,
+            author: WriterId::from_array([1; 16]),
+            from: None,
+        };
+        Item {
+            id: NodeId::from_array([byte; 16]),
+            payload,
+            entry: None,
+        }
+    }
+
+    /// Why each image of `item` isn't shown, or `None` if it is.
+    fn outcomes(shown: &Shown, item: &Item) -> Vec<Option<NotShown>> {
+        let node = item.id;
+        let images = shown.0.range((node, 0)..=(node, usize::MAX));
+        images
+            .map(|(_, outcome)| outcome.as_ref().err().copied())
+            .collect()
+    }
+
+    /// Each file that can't be shown says why in words, and one labelled
+    /// an image of another format is sent as the format its bytes show.
+    #[tokio::test]
+    async fn files_that_cant_be_shown_say_why() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let store = Store::default();
+        let small = png(4, 2, false);
+
+        let labelled = attach(&computer, 1, "a.jpg", "image/jpeg", &small);
+        let prepared = store.prepare(&computer, &labelled.await).await.unwrap();
+        assert_eq!(prepared.image.media_type, "image/png");
+        assert_eq!(&*prepared.image.data, &small[..]);
+        assert_eq!((prepared.width, prepared.height), (4, 2));
+
+        let gone = BlobRef {
+            hash: hash(3),
+            ..attach(&computer, 2, "a.png", "image/png", &small).await
+        };
+        let changed = attach(&computer, 4, "a.png", "image/png", &small);
+        let mut changed = changed.await;
+        changed.size += 1;
+        let big = vec![0; usize::try_from(MAX_FILE).unwrap() + 1];
+        let damaged = [&b"\x89PNG\r\n\x1a\n"[..], b"Not a header"].concat();
+        let cases = [
+            (
+                attach(&computer, 5, "a.heic", "image/heic", &small).await,
+                "only JPEG, PNG, GIF and WebP images are shown",
+            ),
+            (gone, "the file is gone"),
+            (changed, "the file has changed since it was attached"),
+            (
+                attach(&computer, 6, "a.png", "image/png", &big).await,
+                "the file is over 20 MiB",
+            ),
+            (
+                attach(&computer, 7, "a.png", "image/png", b"Not a picture")
+                    .await,
+                "its bytes aren't a JPEG, PNG, GIF or WebP image",
+            ),
+            (
+                attach(&computer, 8, "a.png", "image/png", &damaged).await,
+                "it couldn't be decoded",
+            ),
+        ];
+        for (blob, words) in cases {
+            let why = store.prepare(&computer, &blob).await.unwrap_err();
+            assert_eq!(why.to_string(), words);
+        }
+    }
+
+    /// A file that grows past the cap after its size is checked is read
+    /// only to a byte past the cap, and isn't shown.
+    #[tokio::test]
+    async fn a_file_that_grows_is_read_only_to_the_cap() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let small = png(4, 2, false);
+        let blob = attach(&computer, 1, "a.png", "image/png", &small).await;
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let asked = ranges.clone();
+        let grown = usize::try_from(MAX_FILE).unwrap() + 2;
+        computer.on_read(move |range, data| {
+            let mut asked = asked.lock().unwrap();
+            // It grows once its size has been read.
+            if !asked.is_empty() {
+                data.resize(grown, 0);
+            }
+            asked.push(range.cloned());
+        });
+
+        let store = Store::default();
+        let why = store.prepare(&computer, &blob).await.unwrap_err();
+        assert_eq!(why.to_string(), "the file is over 20 MiB");
+        let ranges = ranges.lock().unwrap().clone();
+        let capped = |range: &Option<Range<u64>>| {
+            range
+                .as_ref()
+                .is_some_and(|range| range.end <= MAX_FILE + 1)
+        };
+        assert_eq!(ranges.len(), 2);
+        assert!(ranges.iter().all(capped));
+    }
+
+    /// An image whose header gives more than 32 MP isn't decoded: the same
+    /// pixels under a smaller header are, and fail.
+    #[test]
+    fn a_huge_canvas_is_refused_before_it_is_decoded() {
+        let huge = helpers::prepare(canvas(8000, 5000)).unwrap_err();
+        assert_eq!(huge, NotShown::TooManyPixels);
+        let within = helpers::prepare(canvas(4000, 4000)).unwrap_err();
+        assert_eq!(within, NotShown::Damaged);
+    }
+
+    /// An image within the bounds is sent as it is; one over them is scaled
+    /// to fit, keeping its shape, and made a JPEG, its alpha laid over
+    /// white.
+    #[test]
+    fn images_are_fitted_to_the_bounds() {
+        assert_eq!(helpers::fit(1024, 768), (1024, 768));
+        assert_eq!(helpers::fit(2100, 300), (2048, 292));
+        assert_eq!(helpers::fit(1500, 1500), (1414, 1414));
+        assert_eq!(helpers::fit(4096, 3072), (1632, 1224));
+
+        let small = png(1024, 768, false);
+        let prepared = helpers::prepare(small.clone()).unwrap();
+        assert_eq!(prepared.image.media_type, "image/png");
+        assert_eq!(&*prepared.image.data, &small[..]);
+
+        // Over an edge, and clear.
+        let clear = RgbaImage::from_pixel(2100, 300, Rgba([0, 0, 0, 0]));
+        let prepared = helpers::prepare(encode(clear.into())).unwrap();
+        assert_eq!(prepared.image.media_type, "image/jpeg");
+        assert_eq!((prepared.width, prepared.height), (2048, 292));
+        let sent = image::load_from_memory(&prepared.image.data).unwrap();
+        let sent = sent.into_rgb8();
+        assert_eq!(sent.dimensions(), (2048, 292));
+        assert!(sent.pixels().all(|pixel| pixel.0.iter().all(|c| *c > 250)));
+
+        // Within the edges, but over 1 MiB.
+        let noise = png(700, 700, true);
+        assert!(noise.len() > MAX_SENT);
+        let prepared = helpers::prepare(noise).unwrap();
+        assert_eq!(prepared.image.media_type, "image/jpeg");
+        assert_eq!((prepared.width, prepared.height), (700, 700));
+        assert!(prepared.image.data.len() <= MAX_SENT);
+        assert_eq!(prepared.tokens(), 654);
+    }
+
+    /// A request shows the newest images: at most 8 of a message, and 16
+    /// or 8 MiB in all, after which no older one is shown. A model that
+    /// doesn't see images reads no file.
+    #[tokio::test]
+    async fn the_newest_images_are_kept() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let small = png(4, 2, false);
+        let mut items = Vec::new();
+        let mut first = 0;
+        // Messages of 2, 10 and 8 images, the oldest first.
+        for (byte, count) in [(1, 2), (2, 10), (3, 8)] {
+            let mut attachments = Vec::new();
+            for _ in 0..count {
+                first += 1;
+                let blob =
+                    attach(&computer, first, "a.png", "image/png", &small);
+                attachments.push(blob.await);
+            }
+            items.push(message(byte, attachments));
+        }
+        let store = Store::default();
+        let mut seen = Seen::new();
+        let shown = store.show(&computer, &items, true, &mut seen).await;
+        let older = Some(NotShown::Older);
+        assert_eq!(outcomes(&shown, &items[0]), [older; 2]);
+        let mut second = vec![None; 8];
+        second.extend([Some(NotShown::PerMessage); 2]);
+        assert_eq!(outcomes(&shown, &items[1]), second);
+        assert_eq!(outcomes(&shown, &items[2]), [None; 8]);
+        assert_eq!(seen.len(), 16);
+
+        // A turn keeps what it saw, though the file is gone since.
+        let newest = &items[2];
+        let Payload::User { attachments, .. } = &newest.payload else {
+            unreachable!("A message");
+        };
+        let path = uploads::path(&attachments[0]);
+        computer.remove(Path::new(&path), false).await.unwrap();
+        let again = store.show(&computer, &items, true, &mut seen).await;
+        assert_eq!(outcomes(&again, newest), [None; 8]);
+        let fresh = store.show(&computer, &items, true, &mut Seen::new()).await;
+        let mut now = vec![Some(NotShown::Gone)];
+        now.extend([None; 7]);
+        assert_eq!(outcomes(&fresh, newest), now);
+
+        let mut unseen = Seen::new();
+        let blind = store.show(&computer, &items, false, &mut unseen).await;
+        assert_eq!(outcomes(&blind, newest), [Some(NotShown::Blind); 8]);
+        assert!(unseen.is_empty());
+
+        // By bytes: as many as fit in 8 MiB.
+        let noise = png(512, 512, true);
+        let fit = REQUEST_BYTES / noise.len();
+        let mut items = Vec::new();
+        for (byte, count) in [(4, 3), (5, 8)] {
+            let mut attachments = Vec::new();
+            for _ in 0..count {
+                first += 1;
+                let blob =
+                    attach(&computer, first, "n.png", "image/png", &noise);
+                attachments.push(blob.await);
+            }
+            items.push(message(byte, attachments));
+        }
+        let shown = store.show(&computer, &items, true, &mut Seen::new()).await;
+        let all = items.iter().flat_map(|item| outcomes(&shown, item));
+        let all = all.collect::<Vec<_>>();
+        assert_eq!(all.iter().filter(|why| why.is_none()).count(), fit);
+        assert_eq!(all[fit - 8], older);
+    }
+
+    /// The store holds no more than a request carries, and drops the least
+    /// recently used first.
+    #[test]
+    fn the_store_keeps_what_a_request_carries() {
+        let store = Store::default();
+        let prepared = |len| Prepared {
+            image: Image {
+                media_type: "image/png",
+                data: vec![0; len].into(),
+            },
+            width: 1,
+            height: 1,
+        };
+        for first in 0..=16 {
+            store.put(hash(first), prepared(1));
+        }
+        assert!(store.get(&hash(0)).is_none());
+        assert!(store.get(&hash(1)).is_some());
+
+        for first in 20..29 {
+            store.put(hash(first), prepared(MAX_SENT));
+        }
+        let kept = store.0.lock().unwrap();
+        let kept = kept.iter().map(|(hash, _)| *hash).collect::<Vec<_>>();
+        assert_eq!(kept, (21..29).map(hash).collect::<Vec<_>>());
+    }
+}

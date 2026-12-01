@@ -534,6 +534,7 @@ struct Memory {
     refuse_execs: Option<ComputerError>,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
+    on_read: Option<ReadHandler>,
     disk: Option<Disk>,
     /// When its disk was measured, in order.
     measured: Vec<Instant>,
@@ -542,6 +543,7 @@ struct Memory {
 }
 
 type ExecHandler = Box<dyn Fn(&Exec) -> ExecOutput + Send>;
+type ReadHandler = Box<dyn FnMut(Option<&Range<u64>>, &mut Vec<u8>) + Send>;
 
 /// What a [`MemoryComputer`]'s command prints and how it exits.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -563,6 +565,7 @@ impl MemoryComputer {
             refuse_execs: None,
             execs: Vec::new(),
             handler: None,
+            on_read: None,
             disk: None,
             measured: Vec::new(),
             waiters: Vec::new(),
@@ -587,6 +590,15 @@ impl MemoryComputer {
         handler: impl Fn(&Exec) -> ExecOutput + Send + 'static,
     ) {
         self.0.lock().unwrap().handler = Some(Box::new(handler));
+    }
+
+    /// Calls `handler` before each read with the range asked and the file,
+    /// which it may change, as a program still writing the file does.
+    pub fn on_read(
+        &self,
+        handler: impl FnMut(Option<&Range<u64>>, &mut Vec<u8>) + Send + 'static,
+    ) {
+        self.0.lock().unwrap().on_read = Some(Box::new(handler));
     }
 
     /// The commands run, in order.
@@ -685,11 +697,15 @@ impl Computer for MemoryComputer {
         range: Option<Range<u64>>,
     ) -> Result<FileRead, ComputerError> {
         self.ready().await?;
-        let memory = self.0.lock().unwrap();
+        let mut memory = self.0.lock().unwrap();
+        let memory = &mut *memory;
         let data = memory
             .files
-            .get(path)
+            .get_mut(path)
             .ok_or_else(|| ComputerError::NotFound(path.to_owned()))?;
+        if let Some(on_read) = &mut memory.on_read {
+            on_read(range.as_ref(), data);
+        }
         let (len, size) = (data.len(), data.len() as u64);
         let Some(range) = range else {
             let data = data.clone();

@@ -101,7 +101,7 @@ impl Secrets {
         for message in &mut request.messages {
             match message {
                 Message::System { text }
-                | Message::User { text }
+                | Message::User { text, .. }
                 | Message::Tool { text, .. } => self.scrub_in(text),
                 Message::Assistant { text, calls } => {
                     self.scrub_in(text);

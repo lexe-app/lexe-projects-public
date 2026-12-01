@@ -12,6 +12,8 @@
 //! - A call's id and name come with its first piece, or with all of it at once,
 //!   and the stop reason may come with its last piece.
 //! - Chunks carry fields of the endpoint's own, such as Tinfoil's padding.
+//! - A user message's images go after its text, as `image_url` parts that hold
+//!   data URLs, which Tinfoil's models that see images take.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -23,6 +25,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use lexe_bot_core::{ids::ModelId, log::Usage};
@@ -32,8 +35,8 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::provider::{
-    CacheSecret, Event, FirstByte, Message, Provider, ProviderError, Request,
-    Response, ResponseStream, Stop, ToolCall,
+    CacheSecret, Event, FirstByte, Image, Message, Provider, ProviderError,
+    Request, Response, ResponseStream, Stop, ToolCall,
 };
 
 /// A chat completions endpoint.
@@ -136,8 +139,18 @@ impl OpenAi {
         match message {
             Message::System { text } =>
                 json!({ "role": "system", "content": text }),
-            Message::User { text } =>
+            Message::User { text, images } if images.is_empty() =>
                 json!({ "role": "user", "content": text }),
+            Message::User { text, images } => {
+                let text = json!({ "type": "text", "text": text });
+                let images = images.iter().map(|image| {
+                    let url = Self::data_url(image);
+                    json!({ "type": "image_url", "image_url": { "url": url } })
+                });
+                let content =
+                    iter::once(text).chain(images).collect::<Vec<_>>();
+                json!({ "role": "user", "content": content })
+            }
             Message::Assistant { text, calls } if calls.is_empty() =>
                 json!({ "role": "assistant", "content": text }),
             Message::Assistant { text, calls } => {
@@ -166,6 +179,13 @@ impl OpenAi {
                 "content": text,
             }),
         }
+    }
+
+    /// `image` as a data URL.
+    fn data_url(image: &Image) -> String {
+        let (media_type, data) =
+            (image.media_type, STANDARD.encode(&image.data));
+        format!("data:{media_type};base64,{data}")
     }
 
     /// What a response of `status` with `body` refuses. vLLM, which serves
@@ -220,16 +240,39 @@ impl OpenAi {
         message.or_else(|| error.as_str())
     }
 
-    /// `message`, trimmed and cut at [`Self::MAX_ERROR_LEN`] characters.
+    /// `message`, trimmed and cut at [`Self::MAX_ERROR_LEN`] characters. An
+    /// endpoint may echo a request's image, so each data URL in it is cut to
+    /// `data:…`, keeping the image out of errors and logs.
     fn shorten(message: &str) -> String {
-        let message = message.trim();
+        let message = Self::without_data_urls(message.trim());
         match message.char_indices().nth(Self::MAX_ERROR_LEN) {
             Some((end, _)) => {
                 let kept = &message[..end];
                 format!("{kept}…")
             }
-            None => message.to_owned(),
+            None => message,
         }
+    }
+
+    /// `text` with what follows each `data:` cut to `…`, up to the first
+    /// character a data URL can't hold.
+    fn without_data_urls(text: &str) -> String {
+        const SCHEME: &str = "data:";
+        let in_url =
+            |c: char| c.is_ascii_alphanumeric() || "+/=;,.-_%".contains(c);
+        let mut kept = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find(SCHEME) {
+            let (before, url) = rest.split_at(at + SCHEME.len());
+            let end = url.find(|c| !in_url(c)).unwrap_or(url.len());
+            kept.push_str(before);
+            if end > 0 {
+                kept.push('…');
+            }
+            rest = &url[end..];
+        }
+        kept.push_str(rest);
+        kept
     }
 
     /// Why a request couldn't be sent: no connection was made, or the one
@@ -692,6 +735,8 @@ impl From<WireUsage> for Usage {
 
 #[cfg(test)]
 mod test {
+    use std::sync::Arc;
+
     use futures_util::stream::{self, BoxStream};
 
     use super::*;
@@ -782,6 +827,7 @@ mod test {
             model: ModelId::from("glm-5-3"),
             messages: vec![Message::User {
                 text: "Hi".to_owned(),
+                images: Vec::new(),
             }],
             tools: Vec::new(),
             max_tokens: None,
@@ -1016,6 +1062,7 @@ mod test {
                 },
                 Message::User {
                     text: "Hi".to_owned(),
+                    images: Vec::new(),
                 },
                 Message::Assistant {
                     text: String::new(),
@@ -1028,6 +1075,13 @@ mod test {
                 Message::Assistant {
                     text: "Done".to_owned(),
                     calls: Vec::new(),
+                },
+                Message::User {
+                    text: "And this?".to_owned(),
+                    images: vec![Image {
+                        media_type: "image/png",
+                        data: Arc::from(&b"PNG"[..]),
+                    }],
                 },
             ],
             tools: vec![json!({ "type": "function" })],
@@ -1061,6 +1115,18 @@ mod test {
                         "content": "Buy oat milk.",
                     },
                     { "role": "assistant", "content": "Done" },
+                    {
+                        "role": "user",
+                        "content": [
+                            { "type": "text", "text": "And this?" },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": "data:image/png;base64,UE5H",
+                                },
+                            },
+                        ],
+                    },
                 ],
                 "stream": true,
                 "stream_options": { "include_usage": true },
@@ -1083,6 +1149,22 @@ mod test {
         assert_eq!(
             OpenAi::error_message(&long).chars().count(),
             OpenAi::MAX_ERROR_LEN + 1
+        );
+
+        // An echoed image is cut out, here and mid-stream.
+        let echo = format!(
+            "Bad image_url 'data:image/png;base64,{}' in metadata: x",
+            "iVBORw0KGgo+/=".repeat(1000),
+        );
+        let body = json!({ "error": { "message": echo } }).to_string();
+        let expected = "Bad image_url 'data:…' in metadata: x";
+        assert_eq!(OpenAi::error_message(&body), expected);
+        assert_eq!(OpenAi::error_message(&echo), expected);
+        let mut parser = Parser::new(ModelId::from("m"));
+        let error = format!("data: {body}\n\n");
+        assert_eq!(
+            parser.push(error.as_bytes()),
+            Err(ProviderError::Failed(Some(expected.to_owned()))),
         );
     }
 
