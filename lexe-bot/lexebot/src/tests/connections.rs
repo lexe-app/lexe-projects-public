@@ -1229,6 +1229,53 @@ async fn a_flow_the_start_outlasts_is_told_so() {
     running.stop().await;
 }
 
+/// A flow begun during the start whose device's session drops and opens
+/// again, as when a phone changes networks, opens for the device's new
+/// session, which sent it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_flow_follows_its_device() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let running = reading(&world).await;
+    let gone = Client::new(&running);
+    let flow = gone.begin(&[Grant::Mail]);
+    let connections = &running.home.connections;
+    world
+        .until("the flow's wait", |_| connections.waited_on().then_some(()))
+        .await;
+    gone.leave();
+
+    let mut client = Client::new(&running);
+    client.start(flow, &[Grant::Mail]);
+    world.backend.hold_vault_reads(false);
+    let url = client.opened(flow).await;
+    browse(&url).await;
+    connected(client.ended(flow).await);
+    running.stop().await;
+}
+
+/// A flow whose URL went to a session that dropped, as before its device
+/// showed it, gives the device's next session, which sends the flow again,
+/// the same URL, without opening another, and connects once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_flow_sent_again_gives_its_url_again() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut gone = Client::ready(&running).await;
+    let (flow, url) = gone.open(&[Grant::Mail]).await;
+    gone.leave();
+
+    let mut client = Client::ready(&running).await;
+    client.start(flow, &[Grant::Mail]);
+    assert_eq!(client.opened(flow).await, url);
+    assert_eq!(world.backend.open_flows(), 1);
+    browse(&url).await;
+    connected(client.ended(flow).await);
+    assert_eq!(entries(&world.vault().1).len(), 1);
+    running.stop().await;
+}
+
 // --- Offers --- //
 
 /// The path of a chat whose model offers a connection for mail.
@@ -1734,13 +1781,24 @@ impl<'a> Client<'a> {
     /// Starts a flow for `grants` at its provider.
     fn begin(&self, grants: &[Grant]) -> ConnectFlowId {
         let flow = ConnectFlowId::from_rng(&mut SysRng::new());
+        self.start(flow, grants);
+        flow
+    }
+
+    /// Sends flow `flow` for `grants`, as a device does when it begins the
+    /// flow, and again each time its session opens until the flow opens.
+    fn start(&self, flow: ConnectFlowId, grants: &[Grant]) {
         let connect = ToHome::Connect {
             flow,
             provider: self.provider,
             grants: grants.to_vec(),
         };
         self.running.home.take(self.id, connect);
-        flow
+    }
+
+    /// Leaves the session, as a device whose session drops.
+    fn leave(self) {
+        self.running.home.hub.disconnect(self.id);
     }
 
     /// Starts a flow for `grants`, and waits for its URL.

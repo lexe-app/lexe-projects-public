@@ -54,7 +54,7 @@ use lexe_bot_core::{
 };
 use lexe_crypto::rng::SysRng;
 use secrecy::{ExposeSecret, Secret};
-use tokio::{sync::watch, task::AbortHandle};
+use tokio::sync::watch;
 
 use self::{google::Google, microsoft::Microsoft};
 use crate::{
@@ -355,8 +355,8 @@ pub struct Connections {
     tokens: Mutex<BTreeMap<ConnectionId, Access>>,
     /// Each connection's refresh, one at a time.
     refreshes: Mutex<BTreeMap<ConnectionId, Arc<tokio::sync::Mutex<()>>>>,
-    /// The open flows, to cancel.
-    flows: Mutex<BTreeMap<ConnectFlowId, AbortHandle>>,
+    /// The open flows, which a client cancels or sends again.
+    flows: Mutex<BTreeMap<ConnectFlowId, flow::OpenFlow>>,
     /// Whether [`Self::learn_tokens`] has ended.
     learned: watch::Sender<bool>,
     /// Whether [`Self::start`] has ended.
@@ -739,8 +739,8 @@ impl Connections {
 
     /// Cancels flow `flow`, if it is open.
     pub(crate) fn cancel(&self, flow: &ConnectFlowId) {
-        if let Some(task) = self.flows.lock().unwrap().remove(flow) {
-            task.abort();
+        if let Some(open) = self.flows.lock().unwrap().remove(flow) {
+            open.task.abort();
         }
     }
 

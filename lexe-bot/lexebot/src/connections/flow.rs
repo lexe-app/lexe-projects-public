@@ -16,6 +16,7 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_hex::hex;
 use lexe_sha256::sha256;
+use tokio::task::AbortHandle;
 
 use super::ConnectionSource;
 use crate::{
@@ -35,8 +36,21 @@ const POLL: Duration = if cfg!(test) {
     Duration::from_secs(2)
 };
 
+/// An open flow.
+pub(super) struct OpenFlow {
+    /// Its task, which a cancel aborts.
+    pub(super) task: AbortHandle,
+    /// The client it answers: the latest to send it.
+    client: ClientId,
+    /// The message that gave the client its URL, once out, which a client
+    /// that sends the flow again gets too.
+    opened: Option<ToClient>,
+}
+
 /// Starts flow `flow` for client `client`: connecting `grants` at
-/// `provider`, unless it is open already or the home halted.
+/// `provider`, unless the home halted. A device sends a flow again when its
+/// session opens, so a flow already open becomes `client`'s, and `client`
+/// gets its URL if it is out.
 pub(crate) fn begin(
     home: &Arc<Home>,
     client: ClientId,
@@ -49,7 +63,11 @@ pub(crate) fn begin(
         return;
     }
     let mut flows = home.connections.flows.lock().unwrap();
-    if flows.contains_key(&flow) {
+    if let Some(open) = flows.get_mut(&flow) {
+        open.client = client;
+        if let Some(opened) = &open.opened {
+            home.hub.send_to(client, opened.clone());
+        }
         return;
     }
     if flows.len() >= MAX_FLOWS {
@@ -60,8 +78,13 @@ pub(crate) fn begin(
         home.hub.connect_ended(flow, outcome);
         return;
     }
-    let task = tokio::spawn(run(home.clone(), client, flow, provider, grants));
-    flows.insert(flow, task.abort_handle());
+    let task = tokio::spawn(run(home.clone(), flow, provider, grants));
+    let open = OpenFlow {
+        task: task.abort_handle(),
+        client,
+        opened: None,
+    };
+    flows.insert(flow, open);
 }
 
 /// Runs flow `flow` to its end, which every client hears of, unless the
@@ -69,7 +92,6 @@ pub(crate) fn begin(
 /// halts, the flow ends there, failed.
 async fn run(
     home: Arc<Home>,
-    client: ClientId,
     flow: ConnectFlowId,
     provider: ConnectionProvider,
     grants: Vec<Grant>,
@@ -83,7 +105,7 @@ async fn run(
             // A token redeemed and not yet kept is dropped, so the user
             // connects again once the home starts over.
             () = home.log.halts() => halted(&home),
-            outcome = connect(&home, client, flow, provider, grants) => outcome,
+            outcome = connect(&home, flow, provider, grants) => outcome,
         }
     };
     home.connections.flows.lock().unwrap().remove(&flow);
@@ -92,12 +114,11 @@ async fn run(
     }
 }
 
-/// Connects `grants` at `provider` for client `client`, as flow `flow`:
-/// steps 2 to 4 of the SPEC's. `None` if the client left before it got the
-/// URL, whose flow then expires.
+/// Connects `grants` at `provider` as flow `flow`: steps 2 to 4 of the
+/// SPEC's. `None` if the flow's client left before it got the URL, whose
+/// flow then expires.
 async fn connect(
     home: &Home,
-    client: ClientId,
     flow: ConnectFlowId,
     provider: ConnectionProvider,
     grants: Vec<Grant>,
@@ -156,7 +177,7 @@ async fn connect(
         url: ConnectUrl::new(url),
         expires_at,
     };
-    if !home.hub.send_to(client, open) {
+    if !send_url(home, flow, open) {
         return None;
     }
 
@@ -221,6 +242,19 @@ async fn connect(
         Ok(connection) => Some(ConnectOutcome::Connected { connection }),
         Err(why) => failed(&why),
     }
+}
+
+/// Sends open flow `flow`'s client `message`, which has the flow's URL, and
+/// keeps it for a client that sends the flow again. Returns whether the
+/// client was there to take it.
+fn send_url(home: &Home, flow: ConnectFlowId, message: ToClient) -> bool {
+    let mut flows = home.connections.flows.lock().unwrap();
+    let Some(open) = flows.get_mut(&flow) else {
+        return false;
+    };
+    let sent = home.hub.send_to(open.client, message.clone());
+    open.opened = Some(message);
+    sent
 }
 
 /// How a flow ends on a halted home; `None` on one that hasn't halted.
