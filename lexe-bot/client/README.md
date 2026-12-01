@@ -440,6 +440,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `rename`, `set_model` | chat, title or model | `chats`, `chat`; wakes the chat's cloud home as `focus` does |
 | `delete` | chat | `chats` |
 | `approve` | chat, call, allow | the `approval` block: asked, answering, answered; wakes the chat's cloud home as `focus` does, which takes the answer once up |
+| `search` | query | `search`: the chats the list shows that hold every word of it, found on this device, by its first 256 characters and of those 16 words; a query with no words ends the search and forgets it |
 | `focus`, `typing`, `tap` | chat, or null | hints: `focus` wakes the cloud home, and `typing`, at each keystroke that changes the composer's text, and `tap`, at each click or tap in the composer, wake it again if it is known to be asleep; the first `typing` after each `focus`, `send` or such a wake warms the model's cache |
 | `select_home` | home | `homes`: where a new chat goes |
 | `wake` | home | `homes`: the cloud home's wake steps |
@@ -706,6 +707,7 @@ replacing the one connected. Only the server's word connects a wallet:
 | `models` | the models a user may choose: id, name, and which is the default |
 | `settings` | the default model, the approval mode (`ask` or `auto`), `send`: whether the agent sends mail and invites people without asking (`mode`, `ask` for a value this version doesn't know) and the words a UI shows for it (`label`, `detail` for its `mode`, and `confirm`'s `title`, `body` and `action`), whether homes may work unattended, and where the cloud home's key is kept for that (below), and whether the homes keep a memory (`memory`); null until unlocked |
 | `routines` | every routine: its home, schedule, prompt, chat, enabled, `auto`, pending, last run, `waiting` while its run waits for the user to answer an approval: the `chat` it waits in, and `since` when; for a routine that runs once and never ran though its time passed, `missed`: `runs_when_on` while unattended wakes are off, as no home runs a routine then, or `wont_run` while it is off, each with its time `at`; and `waits_for_device` while its home's alarm finds no copy of the cloud home's key, or the cloud home never opened or has no computer, which only a device's wake makes it |
+| `search` | `off` until a `search` asks for one; `searching` with the `query` and the `hits` so far, then `hits` with them and `more`, where it stopped at 50 with more to find. A hit is a chat the list shows, as it shows it now: `chat`, its `title`, and, where its text matched, an `excerpt`: up to 120 characters of the message around its first match, plain text, as spans, each `mark`ed or not |
 | `composer` | an event: text and files to put in a chat's composer, after a rewind |
 | `unsent` | an event: the text and files of a send the client refused, for the composer it came from, which takes them only while empty |
 | `password_changed` | an event: how a `change_password` ended, with an error or null |
@@ -758,6 +760,30 @@ clears the device.
 Its `withheld` counts records that the server held back, as the gaps in
 their writers' counts show, and `forged` those in the log that their writers
 didn't sign; the views show neither.
+
+## Search
+
+A search runs on the device, over what it holds, and nothing of it leaves
+the device: no request carries the query or a hit, no log line at any level
+names them, and the core forgets them once the query has no words.
+It finds the chats the list shows, by title, and by the text of the user's
+messages and the agent's answers on the branch each chat shows: not tool
+calls or their results, reasoning, summaries, or files.
+A query is searched by its first 256 characters, and of those its first 16
+words; the rest is ignored, so a document pasted in costs no more than a
+sentence.
+A chat matches when its title holds every word of the query, or its title
+and one message do, with one word at least in the message.
+A word matches anywhere, in any order, so `book` finds `booked`, folding
+case and accents: each letter is lowercased and decomposed, without its
+combining diacritics (U+0300 to U+036F), so `cafe` finds `Café`.
+`ß`, `ø` and `æ` stay themselves, and there is no stemming.
+Title hits come first, then text hits, each newest first.
+The text is searched in slices of 10 ms, so that a page's input and
+rendering run between them, and a new query ends the last; it keeps no
+index, folding each message afresh.
+What the device holds is the log as read so far: a new device that is
+still catching up finds only that, and a message's files are never read.
 
 ## Markdown
 
