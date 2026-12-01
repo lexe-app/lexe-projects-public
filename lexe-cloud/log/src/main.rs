@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     str::FromStr,
@@ -13,7 +13,9 @@ use std::{
 
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand};
-use lexe_cloud_core::{measure::Sha256Digest, release::ImageRelease};
+use lexe_cloud_core::{
+    log::LogPolicy, measure::Sha256Digest, release::ImageRelease,
+};
 use lexe_cloud_log::{
     dir::LogDir,
     unix_now,
@@ -21,7 +23,7 @@ use lexe_cloud_log::{
 };
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_hex::hex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
@@ -35,7 +37,9 @@ struct Args {
 enum Command {
     /// Write a new Ed25519 secret key to a file and print its public key.
     Keygen {
-        /// Where to write the key: 64 hex characters. Must not exist.
+        /// Where to write the key: 64 hex characters. Must not exist. `-`
+        /// writes it to stdout, which must not be a terminal, for a pipe
+        /// into `age`, and prints the public key to stderr.
         file: PathBuf,
     },
     /// Create an empty log.
@@ -44,7 +48,7 @@ enum Command {
         /// The log key's secret key file.
         #[arg(long)]
         log_key: PathBuf,
-        /// The log's name, e.g. `lexe.cloud/releases`.
+        /// The log's name, e.g. `app.lexe.cloud/releases`.
         #[arg(long)]
         origin: String,
     },
@@ -72,6 +76,13 @@ enum Command {
     },
     /// Print every revocation's proof (a JSON list).
     Revocations { dir: PathBuf },
+    /// Check that the log is the one a client's `policy.json` trusts: its
+    /// name, its checkpoint signed by the policy's log key, and its tiles.
+    Check {
+        dir: PathBuf,
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Ask witnesses to cosign the checkpoint (c2sp.org/tlog-witness).
     CosignWith {
         dir: PathBuf,
@@ -108,6 +119,10 @@ struct Keys {
     /// The release key's secret key file.
     #[arg(long)]
     release_key: PathBuf,
+    /// A client's `policy.json`: refuse to sign unless the log and both
+    /// keys are the ones it trusts.
+    #[arg(long)]
+    policy: Option<PathBuf>,
 }
 
 /// The flake's `manifest` output: an [`ImageRelease`] and the version its
@@ -136,13 +151,9 @@ async fn main() -> anyhow::Result<()> {
             manifest,
             keys,
         } => {
-            let json = fs::read_to_string(&manifest).with_context(|| {
-                format!("Failed to read {}", manifest.display())
-            })?;
-            let Manifest { version, image } = serde_json::from_str(&json)
-                .with_context(|| format!("Malformed {}", manifest.display()))?;
-            let (log_key, release_key) = keys.read()?;
+            let Manifest { version, image } = read_json(&manifest)?;
             let mut log = LogDir::open(&dir)?;
+            let (log_key, release_key) = keys.read(&log)?;
             let now = unix_now();
             let index = log.append_release(
                 version,
@@ -160,8 +171,8 @@ async fn main() -> anyhow::Result<()> {
             reason,
             keys,
         } => {
-            let (log_key, release_key) = keys.read()?;
             let mut log = LogDir::open(&dir)?;
+            let (log_key, release_key) = keys.read(&log)?;
             let now = unix_now();
             let index =
                 log.revoke(image_id, reason, now, &release_key, &log_key)?;
@@ -182,6 +193,8 @@ async fn main() -> anyhow::Result<()> {
             let proofs = revocations.map(|i| log.prove(i)).collect::<Vec<_>>();
             print_json(&proofs)
         }
+        Command::Check { dir, policy } =>
+            check_log(&LogDir::open(&dir)?, &read_json(&policy)?),
         Command::CosignWith { dir, witnesses } =>
             cosign_with(&dir, &witnesses).await,
         Command::Witness {
@@ -213,6 +226,21 @@ fn keygen(file: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let key = ed25519::KeyPair::from_rng(&mut SysRng::new());
+
+    // For a pipe, the secret alone goes to stdout.
+    if file == Path::new("-") {
+        let mut stdout = io::stdout();
+        ensure!(
+            !stdout.is_terminal(),
+            "Refusing to print a secret key to a terminal"
+        );
+        writeln!(stdout, "{}", hex::encode(key.secret_key()))
+            .and_then(|()| stdout.flush())
+            .context("Failed to write the key")?;
+        eprintln!("{}", key.public_key());
+        return Ok(());
+    }
+
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -248,10 +276,47 @@ async fn cosign_with(dir: &Path, witnesses: &[String]) -> anyhow::Result<()> {
 }
 
 impl Keys {
-    /// The log key and the release key.
-    fn read(&self) -> anyhow::Result<(ed25519::KeyPair, ed25519::KeyPair)> {
-        Ok((read_key(&self.log_key)?, read_key(&self.release_key)?))
+    /// The log key and the release key, which must be the policy's, if one
+    /// is given, as `log` must be.
+    fn read(
+        &self,
+        log: &LogDir,
+    ) -> anyhow::Result<(ed25519::KeyPair, ed25519::KeyPair)> {
+        let log_key = read_key(&self.log_key)?;
+        let release_key = read_key(&self.release_key)?;
+        if let Some(policy) = &self.policy {
+            let policy = read_json::<LogPolicy>(policy)?;
+            check_log(log, &policy)?;
+            ensure!(
+                *log_key.public_key() == policy.log_key,
+                "The log key is not the policy's"
+            );
+            ensure!(
+                *release_key.public_key() == policy.release_key,
+                "The release key is not the policy's"
+            );
+        }
+        Ok((log_key, release_key))
     }
+}
+
+/// Checks that `log` is the one `policy` trusts: its name, its checkpoint
+/// signed by the policy's log key, and its tiles.
+fn check_log(log: &LogDir, policy: &LogPolicy) -> anyhow::Result<()> {
+    let origin = &log.checkpoint().origin;
+    let name = &policy.log_name;
+    ensure!(
+        origin == name,
+        "The log is {origin}, not the policy's {name}"
+    );
+    log.check(&policy.log_key)
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
+    let json = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    serde_json::from_str(&json)
+        .with_context(|| format!("Malformed {}", path.display()))
 }
 
 fn read_key(path: &Path) -> anyhow::Result<ed25519::KeyPair> {

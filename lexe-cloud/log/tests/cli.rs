@@ -1,8 +1,10 @@
 //! A round trip through the `lexe-cloud-log` binary: keys, a log and a fake
 //! witness, the fixture manifest appended and cosigned, and its bundle, which
-//! the verifier accepts until the image is revoked.
+//! the verifier accepts until the image is revoked. And a key piped out, and
+//! a log checked and signed against a client's policy.
 
 use std::{
+    fs,
     io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Stdio},
@@ -21,6 +23,13 @@ fn run(args: &[&str]) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{args:?} failed: {stderr}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Runs the binary, which must fail, and returns its stderr.
+fn fails(args: &[&str]) -> String {
+    let output = Command::new(BIN).args(args).output().unwrap();
+    assert!(!output.status.success(), "{args:?} succeeded");
+    String::from_utf8(output.stderr).unwrap()
 }
 
 /// Kills the witness when the test ends, however it ends.
@@ -99,4 +108,85 @@ fn publish_and_verify_a_release() {
         verify_release(&proof, &policy, &revocations),
         Err(LogError::Revoked("test".to_owned())),
     );
+}
+
+#[test]
+fn sign_by_a_policy_with_a_piped_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+
+    // `keygen -` writes the secret alone to stdout, for a pipe, and the
+    // public key to stderr.
+    let output = Command::new(BIN).args(["keygen", "-"]).output().unwrap();
+    assert!(output.status.success());
+    let secret = String::from_utf8(output.stdout).unwrap();
+    let secret = secret.strip_suffix('\n').unwrap();
+    assert_eq!(secret.len(), 64);
+    assert!(secret.bytes().all(|b| b.is_ascii_hexdigit()));
+    let log_public_key = String::from_utf8(output.stderr).unwrap();
+    let log_key = path("log.key");
+    fs::write(&log_key, secret).unwrap();
+    let release_key = path("release.key");
+    let release_public_key = run(&["keygen", &release_key]);
+    let other_public_key = run(&["keygen", &path("other.key")]);
+
+    let dir = path("log");
+    run(&["init", &dir, "--log-key", &log_key, "--origin", ORIGIN]);
+    let policy = path("policy.json");
+    let set_policy = |log_name: &str, log_key: &str, release_key: &str| {
+        let policy_json = LogPolicy {
+            allow_debug: false,
+            floor: None,
+            log_key: log_key.trim().parse().unwrap(),
+            log_name: log_name.to_owned(),
+            release_key: release_key.trim().parse().unwrap(),
+            witness_keys: Vec::new(),
+            witness_threshold: 0,
+        };
+        let policy_json = serde_json::to_string(&policy_json).unwrap();
+        fs::write(&policy, policy_json).unwrap();
+    };
+
+    // The log is the policy's by its name and its log key, which is the
+    // piped secret's.
+    set_policy(ORIGIN, &log_public_key, &release_public_key);
+    run(&["check", &dir, "--policy", &policy]);
+    set_policy(
+        "other.example/releases",
+        &log_public_key,
+        &release_public_key,
+    );
+    let stderr = fails(&["check", &dir, "--policy", &policy]);
+    assert!(stderr.contains("not the policy's"), "{stderr}");
+    set_policy(ORIGIN, &other_public_key, &release_public_key);
+    let stderr = fails(&["check", &dir, "--policy", &policy]);
+    assert!(stderr.contains("not signed by this log key"), "{stderr}");
+
+    // It signs only with both of the policy's keys, and appends nothing
+    // otherwise.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../attest/tests/fixtures/azure-3-manifest.json");
+    let manifest = manifest.to_str().unwrap();
+    let append = |log_key: &str, release_key: &str| {
+        let output = Command::new(BIN)
+            .args(["append", &dir, manifest, "--policy", &policy])
+            .args(["--log-key", log_key, "--release-key", release_key])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        output.status.success().then_some(()).ok_or(stderr)
+    };
+    set_policy(ORIGIN, &log_public_key, &other_public_key);
+    let stderr = append(&log_key, &release_key).unwrap_err();
+    assert!(
+        stderr.contains("release key is not the policy's"),
+        "{stderr}"
+    );
+    set_policy(ORIGIN, &log_public_key, &release_public_key);
+    let stderr = append(&release_key, &log_key).unwrap_err();
+    assert!(stderr.contains("log key is not the policy's"), "{stderr}");
+    let stderr = fails(&["bundle", &dir, "0.1.0"]);
+    assert!(stderr.contains("not logged"), "{stderr}");
+    append(&log_key, &release_key).unwrap();
+    run(&["bundle", &dir, "0.1.0"]);
 }

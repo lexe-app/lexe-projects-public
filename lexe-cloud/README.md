@@ -1144,6 +1144,7 @@ verifies them and `lexe-cloud-log` publishes them.
 ```sh
 lexe-cloud-log keygen log.key    # prints the public key; likewise release.key
 lexe-cloud-log init site --log-key log.key --origin app.lexe.cloud/releases
+lexe-cloud-log check site --policy policy.json
 lexe-cloud-log append site result --log-key log.key --release-key release.key
 lexe-cloud-log cosign-with site <witness URL>...    # c2sp.org/tlog-witness
 lexe-cloud-log bundle site 0.1.0 > proof.json
@@ -1153,7 +1154,12 @@ lexe-cloud-log revocations site > revocations.json
 ```
 
 `result` is the flake's `manifest`, built with `lexe-cloud.release.version`
-set to a version the log has not seen. The client's `policy.json`:
+set to a version the log has not seen. `check` checks that a log is the
+one a client's `policy.json` trusts: its name, its checkpoint's signature
+by the policy's log key, and its tiles; `append` and `revoke` check the
+same, and that their keys are the policy's, given `--policy`. `keygen -`
+writes the secret key to stdout, for a pipe into `age`, refusing a
+terminal, and the public key to stderr. The client's `policy.json`:
 
 ```json
 {
