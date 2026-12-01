@@ -1391,6 +1391,10 @@ pub struct Provider {
     pub models: Vec<ModelId>,
     /// The model a chat uses unless it or the settings name another.
     pub default_model: ModelId,
+    /// Those of `models` that see the images a message attaches.
+    // compat: Servers before images send none, so every model reads text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sees_images: Vec<ModelId>,
 }
 
 /// `GET /v1/models`: the models a user may choose, from the provider that
@@ -1412,6 +1416,11 @@ pub struct ModelInfo {
     // compat: Servers before list prices send none.
     #[serde(default)]
     pub list_price: Option<ModelPrice>,
+    /// Whether it sees the images a message attaches, as its provider lists
+    /// it. One that doesn't is given each image's file alone.
+    // compat: Servers before images send none.
+    #[serde(default)]
+    pub sees_images: bool,
 }
 
 /// A model's list price at its provider, in USD micro-dollars per million
@@ -2945,6 +2954,7 @@ impl fmt::Debug for Provider {
         f.debug_struct("Provider")
             .field("models", &self.models)
             .field("default_model", &self.default_model)
+            .field("sees_images", &self.sees_images)
             .finish_non_exhaustive()
     }
 }
@@ -3434,6 +3444,7 @@ mod test {
                 output_micro: 5_750_000,
                 cached_input_micro: Some(450_000),
             }),
+            sees_images: false,
         };
         let priced = serde_json::to_value(&priced).unwrap();
         let before = serde_json::from_value::<Before>(priced).unwrap();
@@ -3443,6 +3454,58 @@ mod test {
         let older = json!({ "id": "glm-5.3", "name": "GLM 5.3" });
         let older = serde_json::from_value::<ModelInfo>(older).unwrap();
         assert_eq!(older.list_price, None);
+    }
+
+    /// Software from before images reads which models see them, and
+    /// software now reads that from software before as none: a client's
+    /// models, and a home's provider.
+    #[test]
+    fn seen_images_meet_older_software() {
+        /// [`ModelInfo`] as clients before images read it.
+        #[derive(Deserialize)]
+        struct ModelBefore {
+            id: ModelId,
+            list_price: Option<ModelPrice>,
+        }
+        /// [`Provider`] as homes before images read it.
+        #[derive(Deserialize)]
+        struct ProviderBefore {
+            models: Vec<ModelId>,
+            default_model: ModelId,
+        }
+
+        let model = ModelInfo {
+            id: ModelId::from("kimi-k3-1-pro"),
+            name: "Kimi K3.1 Pro".to_owned(),
+            list_price: None,
+            sees_images: true,
+        };
+        let json = serde_json::to_value(&model).unwrap();
+        let before = serde_json::from_value::<ModelBefore>(json).unwrap();
+        assert_eq!((before.id, before.list_price), (model.id, None));
+        let older = json!({ "id": "glm-5-3", "name": "GLM 5.3" });
+        let older = serde_json::from_value::<ModelInfo>(older).unwrap();
+        assert!(!older.sees_images);
+
+        let kimi = ModelId::from("kimi-k3-1-pro");
+        let provider = Provider {
+            key: "sk-secret".to_owned(),
+            models: vec![ModelId::from("glm-5-3"), kimi.clone()],
+            default_model: kimi.clone(),
+            sees_images: vec![kimi.clone()],
+        };
+        let json = serde_json::to_value(&provider).unwrap();
+        assert_eq!(json["sees_images"], json!(["kimi-k3-1-pro"]));
+        let before = serde_json::from_value::<ProviderBefore>(json).unwrap();
+        assert_eq!(before.models, provider.models);
+        assert_eq!(before.default_model, kimi);
+        let older = json!({
+            "key": "sk-secret",
+            "models": ["glm-5-3"],
+            "default_model": "glm-5-3",
+        });
+        let older = serde_json::from_value::<Provider>(older).unwrap();
+        assert!(older.sees_images.is_empty());
     }
 
     /// A client from before wallets read alone reads one's standing as
@@ -3738,6 +3801,7 @@ mod test {
             key: "sk-secret".to_owned(),
             models: vec![ModelId::from("glm-5.3")],
             default_model: ModelId::from("glm-5.3"),
+            sees_images: Vec::new(),
         };
         assert!(!format!("{provider:?}").contains("sk-secret"));
         // A machine home's config, without `connect_url` or a version, is as
@@ -3836,6 +3900,7 @@ mod test {
                         output_micro: 5_750_000,
                         cached_input_micro: None,
                     }),
+                    sees_images: false,
                 }],
                 default: ModelId::from("glm-5.3"),
             },
@@ -3848,6 +3913,7 @@ mod test {
                         "output_micro": 5_750_000,
                         "cached_input_micro": null,
                     },
+                    "sees_images": false,
                 }],
                 "default": "glm-5.3",
             }),

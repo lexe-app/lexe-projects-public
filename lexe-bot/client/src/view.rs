@@ -282,6 +282,9 @@ pub struct ModelView {
     /// parts input to one part output at list prices. `None` if it has no
     /// price, or fewer than two models have one, or the cheapest is free.
     pub relative_cost: Option<f64>,
+    /// It sees the images a message attaches. One that doesn't is given each
+    /// image's file alone, which a composer says.
+    pub sees_images: bool,
 }
 
 impl ModelView {
@@ -308,6 +311,7 @@ impl ModelView {
             relative_cost: turn
                 .zip(cheapest)
                 .map(|(turn, cheapest)| turn as f64 / cheapest as f64),
+            sees_images: model.sees_images,
         });
         views.collect()
     }
@@ -2246,6 +2250,7 @@ mod test {
                 output_micro,
                 cached_input_micro: Some(1),
             }),
+            sees_images: false,
         }
     }
 
@@ -2288,7 +2293,7 @@ mod test {
     }
 
     /// A server from before list prices gives models a client shows
-    /// without a cost.
+    /// without a cost, and one from before images models that see none.
     #[test]
     fn an_older_servers_models_have_no_cost() {
         let older = json!({
@@ -2300,12 +2305,16 @@ mod test {
         });
         let older = serde_json::from_value::<ModelsResponse>(older).unwrap();
         let views = ModelView::list(older);
-        let views = views
-            .iter()
-            .map(|view| (view.id.as_str(), view.default, view.relative_cost));
+        let views = views.iter().map(|view| {
+            let id = view.id.as_str();
+            (id, view.default, view.relative_cost, view.sees_images)
+        });
         assert_eq!(
             views.collect::<Vec<_>>(),
-            [("glm-5.3", false, None), ("kimi-k3", true, None)]
+            [
+                ("glm-5.3", false, None, false),
+                ("kimi-k3", true, None, false)
+            ]
         );
     }
 

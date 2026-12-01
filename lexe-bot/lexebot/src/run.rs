@@ -1307,6 +1307,7 @@ mod test {
                 key: "key".to_owned(),
                 models: vec![model.clone()],
                 default_model: model,
+                sees_images: Vec::new(),
             },
             alarm: None,
             connect: ConnectClients::default(),

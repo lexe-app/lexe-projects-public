@@ -674,6 +674,7 @@ mod test {
             key: key.to_owned(),
             models: vec![ModelId::from("glm-5-3")],
             default_model: ModelId::from("glm-5-3"),
+            sees_images: Vec::new(),
         }
     }
 
@@ -1057,6 +1058,7 @@ mod test {
             key: "key".to_owned(),
             models: vec![ModelId::from("glm-5-3"), ModelId::from("kimi-k3")],
             default_model: ModelId::from("glm-5-3"),
+            sees_images: Vec::new(),
         };
         let secret = AgentSecret::new(Secret::new([1; 32]));
         let cache = secret.derive_cache_secret();
@@ -1126,6 +1128,7 @@ mod test {
             key: "key".to_owned(),
             models: vec![ModelId::from("glm-5-3")],
             default_model: ModelId::from("glm-5-3"),
+            sees_images: Vec::new(),
         };
         let namespace = |agent: [u8; 32]| {
             let cache =

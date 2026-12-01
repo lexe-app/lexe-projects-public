@@ -1038,7 +1038,12 @@ default: boolean,
  * parts input to one part output at list prices. `None` if it has no
  * price, or fewer than two models have one, or the cheapest is free.
  */
-relative_cost: number | null, };
+relative_cost: number | null, 
+/**
+ * It sees the images a message attaches. One that doesn't is given each
+ * image's file alone, which a composer says.
+ */
+sees_images: boolean, };
 
 /**
  * When a cloud home with no computer gets a new one.

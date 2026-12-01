@@ -371,6 +371,7 @@ pub fn real_provider() -> Option<(String, api::Provider)> {
         key,
         models: vec![model.clone()],
         default_model: model,
+        sees_images: Vec::new(),
     };
     Some((url, provider))
 }

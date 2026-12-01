@@ -5273,8 +5273,9 @@ I'll email this to the team.";
         }
     }
 
-    /// The models the fake offers: the default, which is the cheapest, one
-    /// that costs 3.5 times as much, and one without a price.
+    /// The models the fake offers: the default, which is the cheapest and
+    /// sees images, one that costs 3.5 times as much, and one without a
+    /// price.
     pub(super) fn models() -> Vec<ModelView> {
         let model = |id: &str, name: &str, price: Option<(u64, u64)>| {
             let list_price =
@@ -5287,6 +5288,7 @@ I'll email this to the team.";
                 id: ModelId::from(id),
                 name: name.to_owned(),
                 list_price,
+                sees_images: id == MODEL,
             }
         };
         ModelView::list(ModelsResponse {

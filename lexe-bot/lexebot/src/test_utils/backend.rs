@@ -299,6 +299,7 @@ impl FakeBackend {
             key: "fake-provider-key".to_owned(),
             models: vec![ModelId::from("glm-5.3"), ModelId::from("kimi-k3")],
             default_model: ModelId::from("glm-5.3"),
+            sees_images: Vec::new(),
         };
         let state = Arc::new(Fake {
             inner: Mutex::new(Inner::default()),

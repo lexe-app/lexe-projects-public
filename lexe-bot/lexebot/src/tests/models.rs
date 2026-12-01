@@ -32,6 +32,7 @@ fn provider(default: &str, models: &[&str]) -> Provider {
         key: "fake-provider-key".to_owned(),
         models: models.iter().copied().map(ModelId::from).collect(),
         default_model: ModelId::from(default),
+        sees_images: Vec::new(),
     }
 }
 
