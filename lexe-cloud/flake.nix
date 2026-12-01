@@ -30,9 +30,25 @@
         };
       };
 
-      # The host on an unspecified disk: Azure boot and networking, the
-      # tenant host and its daemon, and the test host's tenants.
-      hostModules = [
+      # Each environment's release log: its name, and the client policy that
+      # its images' key service trusts hosts by. An image trusts one log, so
+      # each environment has its own build of a release. One whose policy is
+      # not committed yet has no outputs.
+      logs = lib.filterAttrs (_: log: builtins.pathExists log.policy) {
+        staging = {
+          name = "staging.lexe.cloud/releases";
+          policy = ./nix/hosts/staging-log-policy.json;
+        };
+        prod = {
+          name = "app.lexe.cloud/releases";
+          policy = ./nix/hosts/prod-log-policy.json;
+        };
+      };
+
+      # The host on an unspecified disk, its key service trusting `env`'s
+      # log: Azure boot and networking, the tenant host and its daemon, and
+      # the test host's tenants.
+      hostModules = env: [
         self.nixosModules.azure
         self.nixosModules.lexebot
         self.nixosModules.host
@@ -41,6 +57,7 @@
         pinRegistry
         {
           nixpkgs.pkgs = pkgs;
+          lexe-cloud.keyService.logPolicy = lib.importJSON logs.${env}.policy;
           lexe-cloud.tenantModule.imports = [
             self.nixosModules.tenant
             self.nixosModules.lexe-bot
@@ -52,21 +69,24 @@
       # The test host `agentvm-nixos-cvm`, switched in place on Lexe's base
       # image. It has no user data, so its control token is a file.
       lexe-cloud-host = lib.nixosSystem {
-        modules = hostModules ++ [
+        modules = hostModules "staging" ++ [
           self.nixosModules.base-disk
           self.nixosModules.debug-access
           { lexe-cloud.hostd.controlTokenFile = "/var/lib/lexe-cloud/control-token"; }
         ];
       };
 
-      # The measured image and what is built from it. The debug variant adds
-      # operator SSH and is otherwise the same system.
+      # `env`'s measured image and what is built from it. The debug variant
+      # adds operator SSH and is otherwise the same system.
       mkImage =
-        debug:
+        {
+          env,
+          debug ? false,
+        }:
         let
           nixos = lib.nixosSystem {
             modules =
-              hostModules ++ [ self.nixosModules.image ] ++ lib.optional debug self.nixosModules.debug-access;
+              hostModules env ++ [ self.nixosModules.image ] ++ lib.optional debug self.nixosModules.debug-access;
           };
           inherit (nixos.config.system) build;
           # The commit's date; a `path:` build has none.
@@ -105,8 +125,17 @@
                   }' ${build.measurements} > $out
               '';
         };
-      image = mkImage false;
-      image-debug = mkImage true;
+      # Staging's outputs keep the plain names that scripts and the runbook
+      # use; another environment's take its name as a suffix, as the debug
+      # image's take `-debug`. Debug images are staging's alone: no log
+      # trusts them, and they are for tests.
+      images = lib.mapAttrs (env: _: mkImage { inherit env; }) logs;
+      image = images.staging;
+      image-debug = mkImage {
+        env = "staging";
+        debug = true;
+      };
+      suffix = env: lib.optionalString (env != "staging") "-${env}";
     in
     {
       nixosModules = {
@@ -123,18 +152,22 @@
 
       nixosConfigurations = {
         inherit lexe-cloud-host;
-        lexe-cloud-image = image.nixos;
         lexe-cloud-image-debug = image-debug.nixos;
-      };
+      }
+      // lib.mapAttrs' (env: image: lib.nameValuePair "lexe-cloud-image${suffix env}" image.nixos) images;
 
-      packages.${system} = import ./nix/pkgs { inherit pkgs; } // {
-        image-azure = image.azure;
-        image-efi = image.efi;
-        manifest = image.manifest;
-        image-azure-debug = image-debug.azure;
-        image-efi-debug = image-debug.efi;
-        manifest-debug = image-debug.manifest;
-      };
+      packages.${system} =
+        import ./nix/pkgs { inherit pkgs; }
+        // {
+          image-azure-debug = image-debug.azure;
+          image-efi-debug = image-debug.efi;
+          manifest-debug = image-debug.manifest;
+        }
+        // lib.concatMapAttrs (env: image: {
+          "image-azure${suffix env}" = image.azure;
+          "image-efi${suffix env}" = image.efi;
+          "manifest${suffix env}" = image.manifest;
+        }) images;
 
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
@@ -145,7 +178,7 @@
         tenant-service =
           let
             host = lib.nixosSystem {
-              modules = hostModules ++ [
+              modules = hostModules "staging" ++ [
                 self.nixosModules.base-disk
                 { lexe-cloud.tenantServices.sample.command = "${pkgs.coreutils}/bin/sleep infinity"; }
               ];
@@ -157,7 +190,7 @@
             );
             # A service whose instances' user names would be too long.
             tooLong = lib.nixosSystem {
-              modules = hostModules ++ [
+              modules = hostModules "staging" ++ [
                 self.nixosModules.base-disk
                 { lexe-cloud.tenantServices.${lib.strings.replicate 21 "a"}.command = "true"; }
               ];
@@ -210,7 +243,7 @@
             tenant = image.nixos.config.containers.slot1.config;
             tenantUnits = tenant.environment.etc."systemd/system".source;
             running = pkgs.testers.runNixOSTest (
-              import ./nix/tests/lexebot-network.nix { inherit hostModules; }
+              import ./nix/tests/lexebot-network.nix { hostModules = hostModules "staging"; }
             );
           in
           pkgs.runCommand "lexe-cloud-lexebot-check" { } ''
@@ -271,26 +304,45 @@
         # A tenant's container boots in a slot as hostd starts it, on a VM
         # (`nix/tests/tenant-boot.nix`).
         tenant-boot = pkgs.testers.runNixOSTest (
-          import ./nix/tests/tenant-boot.nix { inherit hostModules; }
+          import ./nix/tests/tenant-boot.nix { hostModules = hostModules "staging"; }
         );
-        # The measured image's key service releases by staging's log, and
-        # holds at most 4,096 deposits, for 30 days each.
+        # The measured image's key service holds at most 4,096 deposits, for
+        # 30 days each, and releases by its environment's log: each
+        # environment's policy names that log, takes no debug image and no
+        # floor, and has what a client needs, and its image bakes it in.
         key-service =
           let
-            etc = image.nixos.config.environment.etc;
-            units = etc."systemd/system".source;
-            policy = etc."lexe-cloud/key-service.json".source;
+            units = image.nixos.config.environment.etc."systemd/system".source;
+            checkLog = env: log: ''
+              check ${
+                lib.escapeShellArgs [
+                  log.name
+                  "${log.policy}"
+                  images.${env}.nixos.config.environment.etc."lexe-cloud/key-service.json".source
+                ]
+              }
+            '';
           in
           pkgs.runCommand "lexe-cloud-key-service-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
             hostd=${units}/lexe-cloud-hostd.service
             grep -qF -- '--key-service /etc/lexe-cloud/key-service.json' "$hostd"
             grep -qF -- '--max-deposits 4096' "$hostd"
             grep -qF -- '--deposit-days 30' "$hostd"
-            jq -e '.kind == "log"
-              and .log_name == "staging.lexe.cloud/releases"
-              and .allow_debug == false' ${policy}
-            jq -e --slurpfile staged ${./nix/hosts/staging-log-policy.json} \
-              'del(.kind) == $staged[0]' ${policy}
+
+            # A log's name, its policy file, and the policy its image bakes in.
+            check() {
+              local name=$1 policy=$2 baked=$3
+              jq -e --arg name "$name" '.log_name == $name
+                and .allow_debug == false
+                and .floor == null
+                and ([.log_key, .release_key] | all(test("^[0-9a-f]{64}$")))
+                and (.witness_keys | type == "array")
+                and (.witness_threshold | type == "number")
+                and .witness_threshold <= (.witness_keys | length)' "$policy"
+              jq -e --slurpfile policy "$policy" \
+                '.kind == "log" and del(.kind) == $policy[0]' "$baked"
+            }
+            ${lib.concatStrings (lib.mapAttrsToList checkLog logs)}
             touch $out
           '';
         # Both images build, and each manifest is complete and names the UKI

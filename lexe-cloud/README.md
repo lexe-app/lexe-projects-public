@@ -53,7 +53,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
 - `nix/modules/debug-access.nix`: sshd on 22022 and the `deploy` user. Debug
   hosts only.
 - `nix/hosts/lexe-cloud-host.nix`: the host and its tenant slots, and
-  `staging-log-policy.json`, the log its key service trusts.
+  `<env>-log-policy.json`, each environment's log, which its image's key
+  service trusts (see "The key service").
 - `nix/pkgs/`: `tinfoil-proxy`, `maple-proxy`, `claude-code` (vendored from
   Max's dotfiles), the `lexe-cloud-tenant` CLI, `lexe-cloud-hostd`,
   `lexe-cloud-measure`, which predicts a UKI's Azure PCRs, and `lexebot`, from
@@ -90,8 +91,9 @@ persistent writable filesystem.
 | `image-azure` | `lexe-cloud.vhd`: a fixed VHD for a Gen2 CVM, Secure Boot off, vTPM on |
 | `image-efi` | `lexe-cloud.efi`: the UKI alone, for direct TD boot |
 | `manifest` | the `ImageRelease` (`core/src/release.rs`): `image_id` is the UKI's SHA-256, `azure_cvm` its predicted PCRs, `revision` the git commit (`dirty` unless built from a clean checkout); and `version`, the release the image claims (`lexe-cloud.release.version`) |
-| `*-debug` | the same for the debug image, which adds `debug-access.nix` and nothing else |
-| `checks.x86_64-linux.image` | builds both, checks each manifest against the UKI on its ESP |
+| `*-prod` | the same for prod's image, which trusts prod's log; the outputs above are staging's (see "The key service") |
+| `*-debug` | the same for staging's debug image, which adds `debug-access.nix` and nothing else |
+| `checks.x86_64-linux.image` | builds staging's and the debug image, checks each manifest against the UKI on its ESP |
 
 Build on an x86_64-linux machine such as `lexe-dev-hetzner` (the Mac
 cannot); unprivileged user namespaces are not needed:
@@ -786,14 +788,18 @@ The log the key service trusts hosts by is in the image:
 `lexe-cloud.keyService.logPolicy`, a client's `policy.json`
 (`nix/modules/hostd.nix`, which writes it to
 `/etc/lexe-cloud/key-service.json` for `--key-service`). So the control
-plane can't change it, and an image trusts one log: each environment's log
-needs its own build of a release. `nix/hosts/lexe-cloud-host.nix` names
-staging's, the only one so far. The policy's floor is ignored: the key
-service keeps its own, which starts at its host's release and rises with
-every release proof it accepts, so it never releases to a host on an older
-release, or proven at a smaller checkpoint, than one it accepted. Under
-`--platform none`, `{"kind": "fake"}` trusts fake evidence, as the web
-client's dev builds do; a real platform refuses it at start.
+plane can't change it, and an image trusts one log. The flake builds one
+image per environment, each from its `nix/hosts/<env>-log-policy.json`
+(staging's log is `staging.lexe.cloud/releases`, prod's
+`app.lexe.cloud/releases`): a release is one version, built and logged
+once in each. Prod's outputs exist once its file does, and
+`checks.key-service` checks every file there. The policy's floor is
+ignored: the key service keeps its own, which starts at its host's release
+and rises with every release proof it accepts, so it never releases to a
+host on an older release, or proven at a smaller checkpoint, than one it
+accepted. Under `--platform none`, `{"kind": "fake"}` trusts fake
+evidence, as the web client's dev builds do; a real platform refuses it at
+start.
 
 A deposit:
 
@@ -1137,7 +1143,7 @@ verifies them and `lexe-cloud-log` publishes them.
 
 ```sh
 lexe-cloud-log keygen log.key    # prints the public key; likewise release.key
-lexe-cloud-log init site --log-key log.key --origin lexe.cloud/releases
+lexe-cloud-log init site --log-key log.key --origin app.lexe.cloud/releases
 lexe-cloud-log append site result --log-key log.key --release-key release.key
 lexe-cloud-log cosign-with site <witness URL>...    # c2sp.org/tlog-witness
 lexe-cloud-log bundle site 0.1.0 > proof.json
@@ -1151,7 +1157,7 @@ set to a version the log has not seen. The client's `policy.json`:
 
 ```json
 {
-  "log_name": "lexe.cloud/releases",
+  "log_name": "app.lexe.cloud/releases",
   "log_key": "<hex>",
   "release_key": "<hex>",
   "witness_keys": [{ "name": "witness.example/w1", "key": "<hex>" }],
@@ -1161,9 +1167,9 @@ set to a version the log has not seen. The client's `policy.json`:
 ```
 
 `lexe-cloud-log witness --listen 127.0.0.1:0 --key witness.key --name
-witness.example/w1 --origin lexe.cloud/releases --log-public-key <hex>` is a
-fake witness for tests: it cosigns any checkpoint consistent with the last one
-it cosigned, and keeps that state in memory.
+witness.example/w1 --origin app.lexe.cloud/releases --log-public-key
+<hex>` is a fake witness for tests: it cosigns any checkpoint consistent
+with the last one it cosigned, and keeps that state in memory.
 
 [tlog-tiles]: https://c2sp.org/tlog-tiles
 [checkpoint]: https://c2sp.org/tlog-checkpoint

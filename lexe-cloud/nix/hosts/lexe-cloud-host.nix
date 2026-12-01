@@ -1,16 +1,12 @@
 # The lexe.cloud host and its tenant slots: the system a host switched in
-# place runs, and the one the measured image is built from.
-{ config, lib, ... }:
+# place runs, and the one the measured image is built from. The log its key
+# service trusts is its environment's, which the flake sets.
+{ config, ... }:
 {
   networking.hostName = "lexe-cloud-host";
 
   lexe-cloud = {
     release.version = "0.0.33";
-
-    # The key service releases deposits only to hosts on releases in
-    # staging's log, the only one so far. An image trusts one log, so prod's
-    # will need its own build of each release.
-    keyService.logPolicy = lib.importJSON ./staging-log-policy.json;
 
     # Azure's wire server, also its recursive resolver, which tenants reach
     # only through the host's.
