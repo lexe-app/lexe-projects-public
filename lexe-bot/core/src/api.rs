@@ -1856,6 +1856,16 @@ impl ReversalKind {
     pub fn is_inquiry(self, status: &str) -> bool {
         self == Self::Dispute && status.starts_with("warning_")
     }
+
+    /// Whether one of this kind with Stripe's `status` left the money where
+    /// it was: a refund that failed or was canceled, or a dispute won.
+    pub fn is_undone(self, status: &str) -> bool {
+        match self {
+            Self::Refund => matches!(status, "failed" | "canceled"),
+            Self::Dispute => status == "won",
+            Self::Unknown => false,
+        }
+    }
 }
 
 /// A ledger entry, as an admin sees it.
@@ -1927,7 +1937,8 @@ pub enum LapseMailKind {
 }
 
 /// `POST /v1/admin/accounts/{account}/adjust`: credits or debits the
-/// account by hand.
+/// account by hand. `POST /v1/admin/accounts/{account}/reversals/{id}/debit`
+/// takes one too, to debit it for what a reversal's payment bought.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AdjustRequest {
     /// USD micro-dollars: positive to credit, negative to debit; not zero,
