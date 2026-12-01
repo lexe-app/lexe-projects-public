@@ -1866,11 +1866,12 @@ impl ReversalKind {
     }
 
     /// Whether one of this kind with Stripe's `status` left the money where
-    /// it was: a refund that failed or was canceled, or a dispute won.
+    /// it was, or gave it back: a refund that failed or was canceled, a
+    /// dispute won, or one prevented from becoming a chargeback.
     pub fn is_undone(self, status: &str) -> bool {
         match self {
             Self::Refund => matches!(status, "failed" | "canceled"),
-            Self::Dispute => status == "won",
+            Self::Dispute => matches!(status, "won" | "prevented"),
             Self::Unknown => false,
         }
     }
@@ -1910,7 +1911,8 @@ pub struct ReversalRow {
     pub cents: i64,
     pub currency: String,
     /// Stripe's: as `succeeded` or `failed` for a refund, `needs_response`,
-    /// `won` or `lost` for a chargeback, and `warning_...` for an inquiry.
+    /// `won` or `lost` for a chargeback, `warning_...` for an inquiry, and
+    /// `prevented` for a dispute that never became a chargeback.
     pub status: String,
     pub reason: Option<String>,
     /// When Stripe made it, and when its row last changed.
@@ -1935,8 +1937,10 @@ impl ReversalRow {
     /// money back and isn't debited yet, or a dispute not yet closed.
     pub fn is_open(&self) -> bool {
         let undebited = self.payment_id.is_some() && self.handled_at.is_none();
-        let closed =
-            matches!(self.status.as_str(), "warning_closed" | "won" | "lost");
+        let closed = matches!(
+            self.status.as_str(),
+            "warning_closed" | "won" | "lost" | "prevented"
+        );
         (undebited && self.took_back())
             || (self.kind == ReversalKind::Dispute && !closed)
     }
