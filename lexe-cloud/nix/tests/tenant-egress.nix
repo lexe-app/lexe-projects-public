@@ -160,6 +160,11 @@ in
           ];
           bind-dynamic = true;
           no-resolv = true;
+          # Answers as a resolver does for a name it has no record of, or
+          # none of the type asked (NXDOMAIN, or no data), rather than
+          # refusing: the host's resolver turns a refusal into SERVFAIL,
+          # which a tenant's retries until a probe's lookup times out.
+          local = "/#/";
           host-record = [
             "lexe.app,${outside.web}"
             "smtp.gmail.com,${outside.mail}"

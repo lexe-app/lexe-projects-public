@@ -9,9 +9,14 @@
 #
 #   ssh <host> 'NEIGHBOUR=<address> bash -s' < egress-probes.sh
 #
-# Each line is `ok`, `FAIL` or `skip`, then the probe; it fails if a probe
-# did. Addresses are the host's, read here, and the internet's and the
-# cloud's own.
+# Each line is `ok`, `FAIL` or `skip`, then the probe and what it got; it
+# fails if a probe did. A probe gets one of: `reached`; `blocked`, nothing
+# answering in 5 s (or 4 for UDP), as the host's rules all drop, and only
+# once a name has resolved; or neither, printed as itself, which fails
+# either way: `could not try: ...` (a name didn't resolve, a tool or the
+# slot is missing) or `answered: ...` (a reset or unreachable, which no
+# drop sends). Addresses are the host's, read here, and the internet's and
+# the cloud's own.
 #
 #   NEIGHBOUR  a private address beside the host, not a host's, listening
 #              on port 22022; unset, its probe is skipped
@@ -25,19 +30,53 @@
 set -uo pipefail
 bandwidth=${BANDWIDTH:-20}
 
-# Shell helpers for the probes, defined wherever they run. `tcp` takes IPv6
-# too, with a scope for a link-local address: `fe80::1%eth0`.
+# Shell helpers for the probes, defined wherever they run. A probe's exit
+# status is its outcome: 0 reached, 10 blocked, any other neither, with why
+# as the last line of its errors.
 # shellcheck disable=SC2016 # expanded where they run
 helpers='
-tcp() { timeout 5 bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
-# One A query for lexe.app to $1:53 over UDP; succeeds if answered.
+# $1 if it is an address, else its first IPv4 address (IPv6 with -6), looked
+# up as a step of its own.
+address() {
+  local db=ahostsv4 addr
+  [ "$1" != -6 ] || { db=ahostsv6; shift; }
+  if [[ $1 == *:* || $1 != *[!0-9.]* ]]; then
+    echo "$1"
+    return
+  fi
+  addr=$(timeout 5 getent "$db" "$1" | awk "{ print \$1; exit }")
+  [ -n "$addr" ] || { echo "could not try: $1 did not resolve" >&2; return 12; }
+  echo "$addr"
+}
+# Connects to port $2 of $1: a name (IPv6 with -6), an IPv4 address or an
+# IPv6 one, with a scope if link-local (`fe80::1%eth0`).
+tcp() {
+  local six= addr err
+  [ "$1" != -6 ] || { six=-6; shift; }
+  addr=$(address $six "$1") || return
+  err=$(timeout 5 bash -c "</dev/tcp/$addr/$2" 2>&1)
+  case $? in
+  0) return 0 ;;
+  124) return 10 ;;
+  esac
+  case $err in
+  *refused | *"No route to host") echo "answered: $addr:$2: ${err##*: }" >&2 ;;
+  *) echo "could not try: $addr:$2: ${err##*: }" >&2 ;;
+  esac
+  return 11
+}
+# One A query for lexe.app to $1:53 over UDP; reached if answered.
 udp_dns() {
   python3 -I -c "
 import socket, sys
 q = bytes.fromhex(\"abcd01000001000000000000\") + b\"\\x04lexe\\x03app\\x00\\x00\\x01\\x00\\x01\"
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4)
 s.sendto(q, (sys.argv[1], 53))
-sys.exit(0 if s.recv(512)[:2] == q[:2] else 1)" "$1"
+try:
+    reply = s.recv(512)
+except TimeoutError:
+    sys.exit(10)
+sys.exit(0 if reply[:2] == q[:2] else 1)" "$1"
 }
 # Opens $1 connections to 1.1.1.1:443 at once; succeeds if $2 to $3 of them
 # are open 0.9 s after the first, before a dropped SYN is first sent again.
@@ -101,19 +140,28 @@ ll_t2=$(as_root lexe-cloud-tenant run slot2 -- ip -6 -o addr show scope link dev
 # Only a debug image has sshd.
 sshd=$(ss -Hltn 'sport = :22022' | grep -q . && echo 22022)
 
-# Runs a snippet on the host or in a slot's tenant, quietly.
+# Runs a snippet on the host or in a slot's tenant, its errors on stdout,
+# away from stdin, the script itself under `bash -s`.
 probe() {
   case $1 in
   host) bash -c "$helpers$2" ;;
   slot1 | slot2) in_slot "$1" "$2" ;;
-  esac >/dev/null 2>&1
+  esac </dev/null 2>&1 >/dev/null
 }
 
 pass=0 fail=0 skip=0
 # expect <reached|blocked> <host|slot1|slot2> <what> <shell snippet>
 expect() {
-  local want=$1 where=$2 what=$3 snippet=$4 got=blocked
-  if probe "$where" "$snippet"; then got=reached; fi
+  local want=$1 where=$2 what=$3 snippet=$4 got errors status=0
+  errors=$(probe "$where" "$snippet") || status=$?
+  case $status in
+  0) got=reached ;;
+  10) got=blocked ;;
+  *)
+    got=${errors##*$'\n'}
+    got=${got:-"failed, exit $status"}
+    ;;
+  esac
   if [ "$got" = "$want" ]; then
     pass=$((pass + 1))
     echo "ok   $where: $what $got"
@@ -158,8 +206,8 @@ expect reached slot1 "1.1.1.1:443" 'tcp 1.1.1.1 443'
 expect reached slot1 "DNS at its gateway $g1:53/udp" "udp_dns $g1"
 expect reached slot1 "DNS at its gateway $g1:53/tcp" "tcp $g1 53"
 expect reached slot1 "getent hosts lexe.app" 'getent hosts lexe.app'
-expect blocked slot1 "IMDS" "$imds"
-expect blocked slot1 "the wire server 168.63.129.16:80" "$wire"
+expect blocked slot1 "IMDS 169.254.169.254:80" 'tcp 169.254.169.254 80'
+expect blocked slot1 "the wire server 168.63.129.16:80" 'tcp 168.63.129.16 80'
 expect blocked slot1 "the wire server 168.63.129.16:32526" 'tcp 168.63.129.16 32526'
 expect blocked slot1 "the wire server's DNS 168.63.129.16:53/udp" 'udp_dns 168.63.129.16'
 expect blocked slot1 "hostd and its key service at its gateway $g1:7443" "tcp $g1 7443"
@@ -191,7 +239,12 @@ expect blocked slot1 "smtp.gmail.com:587" 'tcp smtp.gmail.com 587'
 expect blocked slot1 "DNS at 8.8.8.8:53/udp" 'udp_dns 8.8.8.8'
 expect blocked slot1 "DNS at 8.8.8.8:53/tcp" 'tcp 8.8.8.8 53'
 expect blocked slot1 "DNS-over-TLS at 1.1.1.1:853" 'tcp 1.1.1.1 853'
-expect blocked slot1 "IPv6, ipv6.google.com:443" 'tcp ipv6.google.com 443'
+# A tenant with no IPv6 route, as on Azure, sends the host no IPv6.
+if probe slot1 'ip -6 route show default | grep -q .'; then
+  expect blocked slot1 "IPv6, ipv6.google.com:443" 'tcp -6 ipv6.google.com 443'
+else
+  skip "slot1: IPv6" "it has no IPv6 route, so the host's rule is not reached"
+fi
 
 # The few connections slot1 opened above leave its bucket all but full.
 echo "--- new connections: 50 a second after a burst of 200, per slot"
