@@ -51,6 +51,7 @@ pub(super) fn logs() -> Vec<Log> {
         counts_and_unknowns(),
         signatures_and_epochs(),
         memory(),
+        titles(),
     ]
 }
 
@@ -1813,6 +1814,73 @@ fn memory() -> Log {
         Body::Settings(off),
         "Memory is turned off, which leaves the memories as they are.",
     );
+    log
+}
+
+fn titles() -> Log {
+    let mut log = Log::new(
+        "titles",
+        "A chat the home titles after its first turn, with a chat record \
+         that answers nothing, while a message waits.",
+        0x08,
+    );
+    let cloud = log.cloud(cloud_home());
+    let a = chat_id(0x11);
+    let [u1, a1, u2, a2] = std::array::from_fn(|i| node_id(0x41 + i as u8));
+    let text = "When do I plant tomatoes?\nI live in Ohio.";
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(a, text)),
+        "A new chat on the cloud home: a turn.",
+    );
+    let first = "When do I plant tomatoes?";
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), first, Some("glm-5.3"), None),
+        "The home creates the chat, titled by its message's first line.",
+    );
+    let body = log.node(u1, a, None, user(text, vec![], d1(), Some(asked)));
+    log.write(cloud_home(), body, "The user's message, from the request.");
+    let body = log.node(a1, a, Some(u1), assistant("In May."));
+    log.write(cloud_home(), body, "The model's answer.");
+    log.write(cloud_home(), ack(asked, Outcome::Done), "The turn ends.");
+    let set_model = Request::SetModel {
+        model: ModelId::from("kimi-k3"),
+    };
+    let set = log.write(
+        d1(),
+        request(cloud_home(), Some(a), set_model),
+        "The user moves the chat to another model.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), first, Some("kimi-k3"), Some(set)),
+        "Done.",
+    );
+    let sent = log.write(
+        d1(),
+        request(cloud_home(), Some(a), send("And peppers?")),
+        "A second message: a turn.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), "Planting tomatoes", Some("kimi-k3"), None),
+        "The title the model wrote, with the chat's model: a chat record \
+         that answers nothing, so the message still waits.",
+    );
+    let body = log.node(
+        u2,
+        a,
+        Some(a1),
+        user("And peppers?", vec![], d1(), Some(sent)),
+    );
+    log.write(cloud_home(), body, "The second message, from the request.");
+    let body = log.node(a2, a, Some(u2), assistant("In June."));
+    log.write(cloud_home(), body, "The model's answer.");
+    log.write(cloud_home(), ack(sent, Outcome::Done), "The turn ends.");
     log
 }
 

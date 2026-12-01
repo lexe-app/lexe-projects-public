@@ -1,0 +1,122 @@
+{
+  "epoch": 0,
+  "seq": 13,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "c950ac20d02f960cbc0f28d40f704af3e88d5800f00af9039794dbcba079d93a",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "11111111111111111111111111111111",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Planting tomatoes",
+      "model": "kimi-k3",
+      "head": "44444444444444444444444444444444",
+      "nodes": [
+        {
+          "id": "41414141414141414141414141414141",
+          "chat": "11111111111111111111111111111111",
+          "parent": null,
+          "at": 1800000240000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "When do I plant tomatoes?\nI live in Ohio.",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 1
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "42424242424242424242424242424242",
+          "chat": "11111111111111111111111111111111",
+          "parent": "41414141414141414141414141414141",
+          "at": 1800000300000,
+          "re": null,
+          "payload": {
+            "kind": "assistant",
+            "text": "In May.",
+            "reasoning": "The user asked.",
+            "model": "glm-5.3",
+            "usage": {
+              "input_tokens": 1000,
+              "output_tokens": 100,
+              "cached_tokens": 500
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "43434343434343434343434343434343",
+          "chat": "11111111111111111111111111111111",
+          "parent": "42424242424242424242424242424242",
+          "at": 1800000660000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "And peppers?",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 3
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "44444444444444444444444444444444",
+          "chat": "11111111111111111111111111111111",
+          "parent": "43434343434343434343434343434343",
+          "at": 1800000720000,
+          "re": null,
+          "payload": {
+            "kind": "assistant",
+            "text": "In June.",
+            "reasoning": "The user asked.",
+            "model": "glm-5.3",
+            "usage": {
+              "input_tokens": 1000,
+              "output_tokens": 100,
+              "cached_tokens": 500
+            }
+          },
+          "harness": null
+        }
+      ]
+    }
+  ],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 9
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 4
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

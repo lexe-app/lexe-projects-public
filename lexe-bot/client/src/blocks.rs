@@ -1015,6 +1015,33 @@ mod test {
         assert_eq!(log.state.model.rejected(), []);
     }
 
+    /// A title its home writes after a chat's first turn, a `chat` record
+    /// that answers nothing, changes only the chat's title: a turn that
+    /// waits still waits, and the open chat shows the same blocks.
+    #[test]
+    fn a_homes_title_changes_only_the_title() {
+        let mut log = started();
+        let record = log.send("More");
+        log.append(record);
+        let summary = |log: &Log| log.state.chat_summaries().pop().unwrap();
+        let (before, blocks) = (summary(&log), log.blocks());
+        assert_eq!(before.run, RunView::Queued);
+
+        let title = Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: "Greetings".to_owned(),
+            model: None,
+            re: None,
+        };
+        log.write(home().into(), title);
+        let after = summary(&log);
+        assert_eq!(after.title, "Greetings");
+        assert_eq!((after.run, after.pending), (before.run, before.pending));
+        assert_eq!(log.blocks(), blocks);
+        assert_eq!(log.state.model.rejected(), []);
+    }
+
     /// This device's records leave the outbox only in the order it wrote
     /// them, each as it sealed it. One out of order refuses the log and
     /// keeps the outbox; a rejected one says what was refused; a copy of

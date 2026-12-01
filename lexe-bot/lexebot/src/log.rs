@@ -118,6 +118,20 @@ struct Queued {
     taken: oneshot::Receiver<Written>,
 }
 
+impl Batch {
+    /// A batch of `bodies`, and the wait on it for its appender.
+    fn awaited(bodies: Vec<Body>) -> (Self, Queued) {
+        let awaited = Arc::new(Awaited::default());
+        let (sent, taken) = oneshot::channel();
+        let batch = Self {
+            bodies,
+            awaited: Arc::downgrade(&awaited),
+            sent: Some(sent),
+        };
+        (batch, Queued { awaited, taken })
+    }
+}
+
 /// An append, on its way.
 pub type Append =
     Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
@@ -492,6 +506,32 @@ impl HomeLog {
         }
     }
 
+    /// Appends the bodies `f` makes of the model, as [`Self::append`] does.
+    /// The model can't change between `f`'s read and their handing to the
+    /// writer, so what the home writes in answer to a record that shows
+    /// after the read follows them. `f` must not block.
+    pub async fn append_if(
+        &self,
+        f: impl FnOnce(&Model) -> Vec<Body>,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        let permit = self
+            .writes
+            .reserve()
+            .await
+            .map_err(|_| AppendError::Stopped)?;
+        let queued = {
+            let seen = self.seen.read().unwrap();
+            let bodies = f(&seen.model);
+            if bodies.is_empty() {
+                return Ok(Vec::new());
+            }
+            let (batch, queued) = Batch::awaited(bodies);
+            permit.send(batch);
+            queued
+        };
+        self.taken(queued).await
+    }
+
     /// Hands `bodies` to the writer as [`Self::append`] does, and returns
     /// its wait for the model to take them, to await later.
     pub async fn queue(
@@ -517,18 +557,12 @@ impl HomeLog {
         if bodies.is_empty() {
             return Ok(None);
         }
-        let awaited = Arc::new(Awaited::default());
-        let (sent, taken) = oneshot::channel();
-        let batch = Batch {
-            bodies,
-            awaited: Arc::downgrade(&awaited),
-            sent: Some(sent),
-        };
+        let (batch, queued) = Batch::awaited(bodies);
         self.writes
             .send(batch)
             .await
             .map_err(|_| AppendError::Stopped)?;
-        Ok(Some(Queued { awaited, taken }))
+        Ok(Some(queued))
     }
 
     /// The names of a batch's records, once the model took them.

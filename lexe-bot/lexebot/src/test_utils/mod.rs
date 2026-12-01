@@ -49,6 +49,7 @@ use crate::{
     sandbox::{Sandbox, Walls},
     start::MachineFiles,
     tap::{Connect, Tap},
+    title,
 };
 
 /// The account of a test: its keys, all from a fixed seed.
@@ -376,8 +377,15 @@ pub fn real_provider() -> Option<(String, api::Provider)> {
     Some((url, provider))
 }
 
+/// Whether `body`, a chat completions request's, asks for a chat's title,
+/// which a test's script leaves aside
+/// ([`ScriptedEndpoint::set_aside`](lexe_bot_agent::test_utils::endpoint::ScriptedEndpoint::set_aside)).
+pub fn is_title(body: &Value) -> bool {
+    body["messages"][0]["content"] == title::INSTRUCTION
+}
+
 /// Gives a home a harness and a computer of the test's, and a provider that
-/// answers anything with fixed usage.
+/// answers anything with fixed usage, but a title request with none.
 pub struct TestWiring {
     pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
@@ -511,7 +519,8 @@ impl Agent for ScriptedHarness {
     }
 }
 
-/// Answers every request with the same usage.
+/// Answers every request with nothing, and with the same usage unless it
+/// asks for a title.
 struct FixedProvider;
 
 #[async_trait]
@@ -525,12 +534,17 @@ impl Provider for FixedProvider {
             output_tokens: 1,
             cached_tokens: 0,
         };
+        let titles = matches!(
+            request.messages.first(),
+            Some(provider::Message::System { text })
+                if text == title::INSTRUCTION
+        );
         let response = Response {
             model: request.model,
             text: String::new(),
             reasoning: None,
             calls: Vec::new(),
-            usage: Some(usage),
+            usage: (!titles).then_some(usage),
             stop: Stop::End,
         };
         let events = [Ok(Event::Done(response))];

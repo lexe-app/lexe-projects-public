@@ -149,12 +149,13 @@ struct Listener {
 
 impl Listener {
     /// Starts a listener that says it is `version`, in front of an endpoint
-    /// that answers with `replies`.
+    /// that answers with `replies`, and sets title requests aside.
     async fn start(
         version: &str,
         replies: impl IntoIterator<Item = Reply>,
     ) -> Self {
         let endpoint = ScriptedEndpoint::start(replies).await;
+        endpoint.set_aside(test_utils::is_title);
         let (address, server) = Self::serve(version, endpoint.url()).await;
         Self {
             address,
@@ -624,6 +625,7 @@ async fn other_homes_run_no_proxy() {
     for kind in [HomeKind::Machine, HomeKind::Cloud] {
         let mut world = World::new(kind).await;
         let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
+        endpoint.set_aside(test_utils::is_title);
         world.account.provider_url = endpoint.url().to_owned();
         match kind {
             HomeKind::Machine => world.account.write_state_dir(

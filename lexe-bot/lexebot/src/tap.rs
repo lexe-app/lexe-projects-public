@@ -16,7 +16,8 @@ use std::{
 use async_trait::async_trait;
 use futures_util::{future::BoxFuture, stream};
 use lexe_bot_agent::provider::{
-    self, Event, FirstByte, Provider, ProviderError, Request, ResponseStream,
+    self, Event, FirstByte, Provider, ProviderError, Request, Response,
+    ResponseStream,
 };
 use lexe_bot_core::{
     api::{self, RequestEnd, SlowRequest, StartTimings},
@@ -240,13 +241,18 @@ impl Tap {
         };
         // A prefill doesn't wait out a cap: a refill comes, or the turn's
         // own request waits for it.
-        let response = match self.send(request, false).await {
-            Ok(stream) => stream.response().await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = response {
+        if let Err(error) = self.ask(request).await {
             tracing::debug!("Prefill failed: {error:?}");
         }
+    }
+
+    /// Sends `request`, as aside from a turn, and reads its whole response.
+    /// A refusal at the key's cap fails at once.
+    pub async fn ask(
+        &self,
+        request: Request,
+    ) -> Result<Response, ProviderError> {
+        self.send(request, false).await?.response().await
     }
 
     /// The provider's cache namespace for the account, Tinfoil's

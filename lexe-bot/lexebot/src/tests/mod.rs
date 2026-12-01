@@ -28,6 +28,7 @@ mod sandbox;
 mod secrets;
 mod sessions;
 mod timings;
+mod titles;
 mod unreliable;
 mod update;
 mod versions;
@@ -186,7 +187,9 @@ impl World {
 
     /// Starts the cloud home with the agent crate's own harness, whose
     /// model is `endpoint` through the home's tap, as `lexebot run`'s is.
+    /// The endpoint sets title requests aside.
     async fn start_tapped(&mut self, endpoint: &ScriptedEndpoint) -> Running {
+        endpoint.set_aside(test_utils::is_title);
         self.account.provider_url = endpoint.url().to_owned();
         let wiring = TapWiring {
             computer: self.computer.clone(),

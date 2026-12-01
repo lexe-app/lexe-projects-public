@@ -1,0 +1,320 @@
+//! A new chat's title. The home titles a chat by its first message's first
+//! line as it creates it, then once the chat's first turn has run to its
+//! end, has the chat's model write a better title, unless the person
+//! renamed the chat first.
+
+use std::{sync::Arc, time::Duration};
+
+use lexe_bot_agent::provider::{self, Message, Stop};
+use lexe_bot_core::{
+    ids::{ChatId, HomeId},
+    log::{
+        BlobRef, Body, Payload, Request,
+        model::{Chat, Model, PendingRequest},
+    },
+};
+use serde_json::Map;
+
+use crate::{home::Home, plan::Rules};
+
+/// What the model is told to write.
+pub const INSTRUCTION: &str = "Write a title for this conversation. Answer \
+                               with the title alone: at most six words, in \
+                               the language the person wrote in, with no \
+                               quotation marks and no full stop at the end.";
+
+/// The most characters of a title.
+const MAX_CHARS: usize = 60;
+/// The most characters the model reads of the person's first message.
+const MAX_WROTE: usize = 2_000;
+/// The most characters the model reads of the answer.
+const MAX_ANSWER: usize = 1_000;
+/// The most tokens the model may write. A request can't ask every model
+/// not to reason, and a model's reasoning counts, so this leaves it room.
+const MAX_TOKENS: u32 = 2_048;
+/// How long the home waits for the model's title, and for the log to take
+/// it.
+const BOUND: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(20)
+};
+
+/// A new chat's title as the home creates it: its first message's first
+/// line, or for a message of files alone its first file's name, shortened.
+pub fn first(text: &str, attachments: &[BlobRef]) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    let file = attachments.first().and_then(|blob| blob.name.as_deref());
+    let line = match line.is_empty() {
+        true => file.unwrap_or_default().trim(),
+        false => line,
+    };
+    match line.is_empty() {
+        true => "New chat".to_owned(),
+        false => cut(line, MAX_CHARS),
+    }
+}
+
+/// Has the chat's model retitle `chat` in the background, if `opener`,
+/// whose turn has just run to its end, created it. A home that stops or
+/// halts first loses the title, and the first stays.
+pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
+    let Request::NewChat {
+        text, attachments, ..
+    } = &opener.request
+    else {
+        return;
+    };
+    let first = first(text, attachments);
+    let request =
+        home.log
+            .read(|model| match due(model, home.id(), chat, &first) {
+                Due::Now(found) | Due::Later(found) => Some(request(
+                    model,
+                    &Rules::of(home),
+                    found,
+                    text,
+                    attachments,
+                )),
+                Due::Never => None,
+            });
+    let Some(request) = request else { return };
+    let home = home.clone();
+    tokio::spawn(async move {
+        let titling = write_model_title(&home, chat, &first, request);
+        tokio::select! {
+            () = home.stopped() => (),
+            () = home.log.halts() => (),
+            titled = tokio::time::timeout(BOUND, titling) => if titled.is_err() {
+                tracing::debug!("No title for chat {chat}: timed out");
+            },
+        }
+    });
+}
+
+/// Whether the home may title a chat now, as the log is.
+enum Due<'a> {
+    /// The chat keeps its first title, and no change of it waits.
+    Now(&'a Chat),
+    /// A model change of it waits, whose answer may be on its way with the
+    /// first title.
+    Later(&'a Chat),
+    /// The chat is gone or renamed, or a rename of it waits.
+    Never,
+}
+
+/// Whether the home may title `chat`, whose first title was `first`, now.
+/// A rename to `first` itself can't be told from none.
+fn due<'a>(
+    model: &'a Model,
+    home: HomeId,
+    chat: ChatId,
+    first: &str,
+) -> Due<'a> {
+    let Some(found) = model.chat(&chat).filter(|found| found.title == first)
+    else {
+        return Due::Never;
+    };
+    let mut due = Due::Now(found);
+    let changes = model
+        .pending(&home)
+        .filter(|pending| pending.chat == Some(chat));
+    for pending in changes {
+        match pending.request {
+            Request::Rename { .. } => return Due::Never,
+            Request::SetModel { .. } => due = Due::Later(found),
+            _ => (),
+        }
+    }
+    due
+}
+
+/// The request for `chat`'s title: the person's first message, `text`
+/// with `attachments`, and the answer that the chat's path shows.
+fn request(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: &Chat,
+    text: &str,
+    attachments: &[BlobRef],
+) -> provider::Request {
+    let answer = model
+        .path(&chat.id)
+        .into_iter()
+        .filter_map(|node| match &node.payload {
+            Payload::Assistant { text, .. } => Some(text.trim()),
+            _ => None,
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let names = attachments
+        .iter()
+        .filter_map(|blob| blob.name.as_deref())
+        .collect::<Vec<_>>();
+
+    let mut parts = Vec::new();
+    let text = text.trim();
+    if !text.is_empty() {
+        let wrote = cut(text, MAX_WROTE);
+        parts.push(format!("The person wrote:\n{wrote}"));
+    }
+    if !names.is_empty() {
+        let names = names.join("\n");
+        parts.push(format!("The person attached:\n{names}"));
+    }
+    let began = cut(&answer, MAX_ANSWER);
+    parts.push(format!("The answer began:\n{began}"));
+    provider::Request {
+        model: rules.turn_model(model, chat.model.as_ref()),
+        messages: vec![
+            Message::System {
+                text: INSTRUCTION.to_owned(),
+            },
+            Message::User {
+                text: parts.join("\n\n"),
+                images: Vec::new(),
+            },
+        ],
+        tools: Vec::new(),
+        max_tokens: Some(MAX_TOKENS),
+        cache_key: None,
+        cache_secret: None,
+        params: Map::new(),
+    }
+}
+
+/// Sends `request`, and writes the title it gets as `chat`'s while the
+/// chat keeps its first title, `first`, and no rename of it waits. Waits
+/// out a model change.
+async fn write_model_title(
+    home: &Home,
+    chat: ChatId,
+    first: &str,
+    request: provider::Request,
+) {
+    let response = match home.tap.ask(request).await {
+        Ok(response) => response,
+        Err(error) =>
+            return tracing::debug!("No title for chat {chat}: {error:?}"),
+    };
+    // A title cut off at the token bound may end mid-word.
+    let title = match response.stop {
+        Stop::Length => None,
+        _ => cleaned(&response.text),
+    };
+    let Some(title) = title.filter(|title| title != first) else {
+        return tracing::debug!("No title for chat {chat}: none given");
+    };
+
+    let mut applied = home.log.subscribe();
+    loop {
+        let mut wait = false;
+        let written = home.log.append_if(|model| {
+            match due(model, home.id(), chat, first) {
+                Due::Now(found) => vec![Body::Chat {
+                    chat,
+                    home: found.home,
+                    title: title.clone(),
+                    model: found.model.clone(),
+                    re: None,
+                }],
+                Due::Later(_) => {
+                    wait = true;
+                    Vec::new()
+                }
+                Due::Never => Vec::new(),
+            }
+        });
+        if let Err(error) = written.await {
+            return tracing::debug!("No title for chat {chat}: {error}");
+        }
+        if !wait || applied.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The title the model's `answer` gives: its first line that isn't blank,
+/// without control characters, bidirectional embeddings, overrides or
+/// isolates, quotes, markdown, a leading "Title:" or a full stop at its
+/// end, shortened. `None` if nothing is left.
+fn cleaned(answer: &str) -> Option<String> {
+    const DROPPED: &[char] = &['"', '“', '”', '„', '«', '»', '`', '*'];
+    // These can make a title read backwards; the joiners and the plain
+    // marks, which scripts and emoji need, stay.
+    let reorders = |c: &char| {
+        ('\u{202A}'..='\u{202E}').contains(c)
+            || ('\u{2066}'..='\u{2069}').contains(c)
+    };
+    let line = answer.lines().find(|line| !line.trim().is_empty())?;
+    let line = line
+        .chars()
+        .filter(|c| !c.is_control() && !reorders(c) && !DROPPED.contains(c))
+        .collect::<String>();
+    let line = line.trim_start_matches('#').trim();
+    let line = match line.get(..6) {
+        Some(label) if label.eq_ignore_ascii_case("title:") => line[6..].trim(),
+        _ => line,
+    };
+    let line = line.trim_matches(['\'', '‘', '’']);
+    let line = line.strip_suffix(['.', '。']).unwrap_or(line).trim();
+    (!line.is_empty()).then(|| cut(line, MAX_CHARS))
+}
+
+/// `text` cut at `max` characters, with an ellipsis if it was longer.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => [&text[..at], "…"].concat(),
+        None => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn first_titles() {
+        assert_eq!(first("Hi there\nmore", &[]), "Hi there");
+        assert_eq!(first("  \n", &[]), "New chat");
+        let long = "a".repeat(70);
+        assert_eq!(first(&long, &[]), format!("{}…", "a".repeat(60)));
+    }
+
+    /// The model's answer is cleaned to a title, or to none.
+    #[test]
+    fn answers_are_cleaned() {
+        let long = "word ".repeat(40);
+        let cut = format!("{}…", &long[..60]);
+        let cases = [
+            ("Garden plans", Some("Garden plans")),
+            ("\"Garden plans\"", Some("Garden plans")),
+            ("“Garden plans”", Some("Garden plans")),
+            ("'Garden plans'", Some("Garden plans")),
+            ("Title: Garden plans", Some("Garden plans")),
+            ("**Title:** Garden plans.", Some("Garden plans")),
+            ("# Garden plans", Some("Garden plans")),
+            ("`Garden` *plans*", Some("Garden plans")),
+            ("\n  \nGarden plans\nA second line", Some("Garden plans")),
+            ("Garden\u{7}plans\u{1b}", Some("Gardenplans")),
+            (
+                "\u{202E}Garden\u{202C} \u{2066}👩\u{200D}🌾\u{2069}\u{200F}",
+                Some("Garden 👩\u{200D}🌾\u{200F}"),
+            ),
+            ("Max's garden", Some("Max's garden")),
+            ("Plans for 2027.", Some("Plans for 2027")),
+            ("庭の計画。", Some("庭の計画")),
+            (long.as_str(), Some(cut.as_str())),
+            ("", None),
+            (" \n\t\n ", None),
+            ("Title:", None),
+            ("\"\"", None),
+            ("\u{202E}\u{2066}\u{2069}\u{202C}", None),
+        ];
+        for (answer, title) in cases {
+            let title = title.map(str::to_owned);
+            assert_eq!(cleaned(answer), title, "{answer:?}");
+        }
+    }
+}

@@ -324,7 +324,7 @@ async fn a_message_of_too_many_files_at_a_gate_is_refused() {
     running.stop().await;
 }
 
-mod helpers {
+pub(super) mod helpers {
     use super::*;
 
     /// An attachment of `data` named `name`, which the backend lacks.
@@ -333,7 +333,7 @@ mod helpers {
     }
 
     /// An attachment of `data` named `name`, uploaded as a device does.
-    pub(super) fn attach(world: &World, name: &str, data: &[u8]) -> BlobRef {
+    pub(crate) fn attach(world: &World, name: &str, data: &[u8]) -> BlobRef {
         let (attachment, sealed) = sealed(world, name, data);
         world.backend.put_blob(attachment.hash, sealed);
         attachment

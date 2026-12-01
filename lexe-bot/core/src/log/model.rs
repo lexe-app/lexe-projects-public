@@ -1834,6 +1834,42 @@ mod test {
         assert_eq!(log.model.skips(), []);
     }
 
+    /// A home's `chat` record that answers nothing, as the title it writes
+    /// after a chat's first turn, changes the chat's title and model, and
+    /// leaves the chat's requests waiting.
+    #[test]
+    fn a_chat_record_that_answers_nothing_retitles() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let new = log.request(new_chat(c));
+        log.ok(home(), chat_body(c, "user 1", None));
+        log.ok(home(), user(1, c, None, Some(new)));
+        log.ok(home(), assistant(2, c, 1));
+        log.ok(home(), ack(new));
+        let rename = Request::Rename {
+            title: "Cats".to_owned(),
+        };
+        let rename = log.request(about(c, rename));
+
+        let kimi = Some(ModelId::from("kimi-k3"));
+        let title = Body::Chat {
+            chat: c,
+            home: home(),
+            title: "Greetings".to_owned(),
+            model: kimi.clone(),
+            re: None,
+        };
+        log.ok(home(), title);
+        let info = log.model.chat(&c).unwrap();
+        assert_eq!((info.title.as_str(), &info.model), ("Greetings", &kimi));
+        assert_eq!(pending(&log.model, home()), [rename]);
+
+        log.ok(home(), chat_body(c, "Cats", Some(rename)));
+        assert_eq!(log.model.chat(&c).unwrap().title, "Cats");
+        assert_eq!(pending(&log.model, home()), []);
+        assert_eq!(log.model.stray_answers(), []);
+    }
+
     /// A turn that stops at a gated call waits, still running, until an
     /// approval node answers the `approve` request; a home restarting at
     /// any point of it finds the same open turn, and whether its user node

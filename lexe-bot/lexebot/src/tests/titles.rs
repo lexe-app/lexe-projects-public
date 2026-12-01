@@ -1,0 +1,373 @@
+//! A new chat's title, which the chat's model writes once the chat's first
+//! turn has run to its end, unless the person renamed the chat first.
+
+use std::path::Path;
+
+use async_trait::async_trait;
+use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
+
+use super::{attachments::helpers, *};
+use crate::{
+    agent::{RealWiring, Site, Wiring},
+    sandbox::Walls,
+    tap::{Connect, Tap},
+    title::INSTRUCTION,
+};
+
+/// The answer to each test's first message.
+const ANSWER: &str = "Plant them in May, once the frost has passed.";
+
+/// A first turn's title is the model's, cleaned, in a `chat` record of the
+/// home's that answers nothing. The model reads the instruction, then the
+/// person's message and the answer, each under its label.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_answer_gets_the_models_title() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::text("\"Planting tomatoes.\"")];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    world.new_chat(chat, "When do I plant tomatoes?\nI live in Ohio.");
+    titled(&world, chat, "Planting tomatoes").await;
+    world.assert_clean().await;
+
+    let asides = endpoint.asides();
+    assert_eq!(asides.len(), 1);
+    let messages = &asides[0]["messages"];
+    assert_eq!(messages[0]["content"], INSTRUCTION);
+    let read = format!(
+        "The person wrote:\nWhen do I plant tomatoes?\nI live in Ohio.\n\n\
+         The answer began:\n{ANSWER}"
+    );
+    assert_eq!(messages[1]["content"], read);
+    assert_eq!(asides[0]["model"], "glm-5.3");
+    assert_eq!(asides[0]["max_tokens"], 2_048);
+    assert_eq!(asides[0].get("tools"), None);
+
+    let glm = Some(ModelId::from("glm-5.3"));
+    let chats = chat_records(&world);
+    assert_eq!(
+        chats,
+        [
+            ("When do I plant tomatoes?".to_owned(), glm.clone(), None),
+            ("Planting tomatoes".to_owned(), glm, None),
+        ]
+    );
+    running.stop().await;
+}
+
+/// A first turn that is stopped, waits at a call for the person, or fails
+/// gets no title; one that runs to its end does. The model reads the names
+/// of a message's files, and the person's text cut short.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_turn_cut_short_gets_no_title() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![say("Partly"), Step::Wait],
+        vec![gated("c1", "rm -r build")],
+        vec![Step::NoCredit],
+        answer(),
+    ];
+    let titles = [Reply::text("Reading the report")];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+
+    let stopped = chat_id();
+    let new = world.new_chat(stopped, "Stop me");
+    world
+        .path_is(stopped, &["user: Stop me", "assistant: Partly"])
+        .await;
+    running.home.stop(stopped);
+    world.answered(new).await;
+
+    let waiting = chat_id();
+    world.new_chat(waiting, "Clean up");
+    world
+        .path_is(waiting, &["user: Clean up", "call c1 (gated)"])
+        .await;
+
+    let failed = chat_id();
+    let new = world.new_chat(failed, "Fail");
+    world.answered(new).await;
+
+    let done = chat_id();
+    let file = helpers::attach(&world, "report.pdf", b"report");
+    let long = "a".repeat(2_100);
+    world.request(
+        None,
+        Request::NewChat {
+            chat: done,
+            text: long.clone(),
+            attachments: vec![file],
+            model: None,
+        },
+    );
+    titled(&world, done, "Reading the report").await;
+
+    let asides = endpoint.asides();
+    assert_eq!(asides.len(), 1);
+    let read = format!(
+        "The person wrote:\n{}…\n\nThe person attached:\nreport.pdf\n\n\
+         The answer began:\n{ANSWER}",
+        &long[..2_000],
+    );
+    assert_eq!(asides[0]["messages"][1]["content"], read);
+    let model = world.model();
+    assert_eq!(model.chat(&stopped).unwrap().title, "Stop me");
+    assert_eq!(model.chat(&waiting).unwrap().title, "Clean up");
+    assert_eq!(model.chat(&failed).unwrap().title, "Fail");
+    running.stop().await;
+}
+
+/// A chat's second turn gets no title, though its first did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_turn_gets_no_title() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![answer(), vec![say("Water them daily")], answer()];
+    let titles = [Reply::text("Tomatoes"), Reply::text("Peppers")];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+    let chat = chat_id();
+    world.new_chat(chat, "When do I plant tomatoes?");
+    titled(&world, chat, "Tomatoes").await;
+    let second = world.send(chat, "And then?");
+    world.answered(second).await;
+
+    let later = chat_id();
+    world.new_chat(later, "When do I plant peppers?");
+    titled(&world, later, "Peppers").await;
+    assert_eq!(endpoint.asides().len(), 2);
+    assert_eq!(world.model().chat(&chat).unwrap().title, "Tomatoes");
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A chat renamed before its first turn ends keeps the person's title, and
+/// the model isn't asked for one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_before_the_call_wins() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let partly = vec![say("Partly"), Step::Wait, say(ANSWER)];
+    let titles = [Reply::text("Peppers")];
+    let (running, endpoint) =
+        start(&mut world, vec![partly, answer()], titles).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "Tomatoes?");
+    world
+        .path_is(chat, &["user: Tomatoes?", "assistant: Partly"])
+        .await;
+    rename(&mut world, chat, "Mine").await;
+    world.send(chat, "Go on");
+    world.answered(new).await;
+
+    let later = chat_id();
+    world.new_chat(later, "When do I plant peppers?");
+    titled(&world, later, "Peppers").await;
+    assert_eq!(endpoint.asides().len(), 1);
+    assert_eq!(world.model().chat(&chat).unwrap().title, "Mine");
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A chat renamed while the model writes its title keeps the person's
+/// title: the model's is dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_during_the_call_wins() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::held("Planting", " tomatoes"), Reply::text("Peppers")];
+    let scripts = vec![answer(), answer()];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+    let chat = chat_id();
+    world.new_chat(chat, "When do I plant tomatoes?");
+    asked(&world, &endpoint, 1).await;
+    rename(&mut world, chat, "Mine").await;
+    endpoint.release();
+
+    let later = chat_id();
+    world.new_chat(later, "When do I plant peppers?");
+    titled(&world, later, "Peppers").await;
+    assert_eq!(world.model().chat(&chat).unwrap().title, "Mine");
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A chat's model changed while the model writes its title keeps the new
+/// model, and takes the title.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_change_during_the_call_is_kept() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::held("Planting", " tomatoes")];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    world.new_chat(chat, "When do I plant tomatoes?");
+    asked(&world, &endpoint, 1).await;
+    let kimi = ModelId::from("kimi-k3");
+    let set = world.request(
+        Some(chat),
+        Request::SetModel {
+            model: kimi.clone(),
+        },
+    );
+    world.answered(set).await;
+    endpoint.release();
+
+    titled(&world, chat, "Planting tomatoes").await;
+    assert_eq!(world.model().chat(&chat).unwrap().model, Some(kimi));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A call that fails, an empty answer and a call that outlasts its bound
+/// each leave the first title, and nothing is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_that_doesnt_come_leaves_the_first() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let refused = r#"{"error":{"message":"Bad request"}}"#;
+    let titles = [
+        Reply::Status(400, refused.to_owned()),
+        Reply::text(""),
+        Reply::silent(),
+        Reply::text("Peppers"),
+    ];
+    let scripts = vec![answer(), answer(), answer(), answer()];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+    let mut chats = Vec::new();
+    for (n, text) in ["Refused", "Empty", "Slow"].into_iter().enumerate() {
+        let chat = chat_id();
+        world.new_chat(chat, text);
+        asked(&world, &endpoint, n + 1).await;
+        chats.push((chat, text));
+    }
+    endpoint.hangups(1).await;
+
+    let later = chat_id();
+    world.new_chat(later, "When do I plant peppers?");
+    titled(&world, later, "Peppers").await;
+    let model = world.model();
+    for (chat, text) in chats {
+        assert_eq!(model.chat(&chat).unwrap().title, text);
+    }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// The title's call is counted under the chat's model, as its turns are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_titles_usage_counts_under_the_chats_model() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::text("Tomatoes").with_usage(7, 3)];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    let kimi = ModelId::from("kimi-k3");
+    world.request(
+        None,
+        Request::NewChat {
+            chat,
+            text: "When do I plant tomatoes?".to_owned(),
+            attachments: Vec::new(),
+            model: Some(kimi.clone()),
+        },
+    );
+    titled(&world, chat, "Tomatoes").await;
+    assert_eq!(endpoint.asides()[0]["model"], "kimi-k3");
+    running.stop().await;
+
+    let usage = world.backend.usage();
+    let models = usage
+        .iter()
+        .flat_map(|report| &report.models)
+        .map(|(model, usage)| {
+            (model.clone(), usage.input_tokens, usage.output_tokens)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(models, [(kimi, 7, 3)]);
+}
+
+/// [`TestWiring`], whose tap calls the provider its start names, which
+/// answers what the home asks of the model aside from turns.
+struct Tapped(TestWiring);
+
+#[async_trait]
+impl Wiring for Tapped {
+    fn connect(&self, url: &str) -> Connect {
+        RealWiring::default().connect(url)
+    }
+
+    async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls {
+        self.0.walls(state_dir, proxy).await
+    }
+
+    fn harness(
+        &self,
+        tap: Arc<Tap>,
+        tools: Vec<Arc<dyn Tool>>,
+        site: &Site,
+    ) -> Arc<dyn Agent> {
+        self.0.harness(tap, tools, site)
+    }
+
+    fn computer(&self, site: &Site) -> Arc<dyn Computer> {
+        self.0.computer(site)
+    }
+}
+
+/// Starts the cloud home, whose turns play `scripts`, and whose tap calls
+/// an endpoint that answers its title requests with `titles`.
+async fn start(
+    world: &mut World,
+    scripts: Vec<Vec<Step>>,
+    titles: impl IntoIterator<Item = Reply>,
+) -> (Running, ScriptedEndpoint) {
+    let endpoint = ScriptedEndpoint::start([]).await;
+    endpoint.set_aside(test_utils::is_title);
+    endpoint.push_aside(titles);
+    world.account.provider_url = endpoint.url().to_owned();
+    let harness = Arc::new(ScriptedHarness::new(scripts));
+    let wiring = Tapped(world.wiring(harness));
+    let start = world.start_config().await;
+    (Running::start(start, &wiring).await.unwrap(), endpoint)
+}
+
+/// A turn that answers the first message.
+fn answer() -> Vec<Step> {
+    vec![say(ANSWER)]
+}
+
+/// Renames `chat` to `title`, as a person does, and waits for the answer.
+async fn rename(world: &mut World, chat: ChatId, title: &str) {
+    let title = title.to_owned();
+    let rename = world.request(Some(chat), Request::Rename { title });
+    world.answered(rename).await;
+}
+
+/// Waits until the model has been asked for `n` titles.
+async fn asked(world: &World, endpoint: &ScriptedEndpoint, n: usize) {
+    world
+        .until(&format!("{n} title requests"), |_| {
+            (endpoint.asides().len() == n).then_some(())
+        })
+        .await;
+}
+
+/// Waits until `chat`'s title is `title`.
+async fn titled(world: &World, chat: ChatId, title: &str) {
+    world
+        .until(&format!("the title {title:?}"), |model| {
+            (model.chat(&chat)?.title == title).then_some(())
+        })
+        .await;
+}
+
+/// The log's `chat` records: each one's title, model and the request it
+/// answers.
+fn chat_records(
+    world: &World,
+) -> Vec<(String, Option<ModelId>, Option<RecordRef>)> {
+    let records = test_utils::records(&world.backend, &world.account);
+    records
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Chat {
+                title, model, re, ..
+            } => Some((title, model, re)),
+            _ => None,
+        })
+        .collect()
+}

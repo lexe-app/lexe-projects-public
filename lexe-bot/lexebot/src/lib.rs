@@ -56,6 +56,7 @@ pub mod test_utils;
 mod tests;
 mod time;
 mod timings;
+mod title;
 mod untrusted;
 mod update;
 mod uploads;

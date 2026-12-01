@@ -40,7 +40,7 @@ use crate::{
     secrets::Streamed,
     time,
     timings::Step,
-    uploads,
+    title, uploads,
 };
 
 /// A lane: a chat's, or `None` for the requests about no chat.
@@ -463,7 +463,12 @@ impl ChatLane {
                 Outcome::Failed { message }
             }
         };
-        self.end_turn(outcome).await
+        let done = outcome == Outcome::Done;
+        self.end_turn(outcome).await?;
+        if done {
+            title::retitle(&home, chat, &opener);
+        }
+        Ok(())
     }
 
     /// Ends the chat's open turn with `outcome`, answering every request

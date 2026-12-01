@@ -29,14 +29,14 @@ use lexe_bot_agent::harness::{Approval, Steer, Turn};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        self, BlobRef, Body, Gate, MAX_ATTACHMENTS, Node, Outcome, Payload,
-        Prompt, RecordRef, Request,
+        self, Body, Gate, MAX_ATTACHMENTS, Node, Outcome, Payload, Prompt,
+        RecordRef, Request,
         model::{Model, PendingRequest},
     },
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
-use crate::{agent_memory, home::Home, log::HeadMove, tap::Tap, time};
+use crate::{agent_memory, home::Home, log::HeadMove, tap::Tap, time, title};
 
 /// What a chat's lane may need besides the model.
 pub struct Rules<'a> {
@@ -558,7 +558,7 @@ fn prepare(
                 bodies.push(Body::Chat {
                     chat,
                     home: rules.home,
-                    title: helpers::title(text, attachments),
+                    title: title::first(text, attachments),
                     model: Some(chosen),
                     re: None,
                 });
@@ -866,25 +866,6 @@ mod helpers {
     pub(super) fn refuse(pending: &PendingRequest, why: &str) -> Plan {
         Plan::Answer(Answers::refused([pending.re], why))
     }
-
-    /// A new chat's title: its first message's first line, or for a message
-    /// of files alone its first file's name, shortened.
-    pub(super) fn title(text: &str, attachments: &[BlobRef]) -> String {
-        const MAX_CHARS: usize = 60;
-        let line = text.lines().next().unwrap_or_default().trim();
-        let file = attachments.first().and_then(|blob| blob.name.as_deref());
-        let line = match line.is_empty() {
-            true => file.unwrap_or_default().trim(),
-            false => line,
-        };
-        if line.is_empty() {
-            return "New chat".to_owned();
-        }
-        match line.char_indices().nth(MAX_CHARS) {
-            Some((at, _)) => [&line[..at], "…"].concat(),
-            None => line.to_owned(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -939,14 +920,5 @@ mod test {
         assert_eq!(check(&call(Some(Gate::Approval)), true, None, pk), Ok(()));
         check(&call(Some(Gate::Unknown)), true, None, pk).unwrap_err();
         check(&call(None), true, None, pk).unwrap_err();
-    }
-
-    #[test]
-    fn titles() {
-        assert_eq!(helpers::title("Hi there\nmore", &[]), "Hi there");
-        assert_eq!(helpers::title("  \n", &[]), "New chat");
-        let long = "a".repeat(70);
-        let cut = format!("{}…", "a".repeat(60));
-        assert_eq!(helpers::title(&long, &[]), cut);
     }
 }
