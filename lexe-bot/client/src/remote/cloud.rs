@@ -30,7 +30,7 @@ use lexe_cloud_attest::ReleasePolicy;
 use lexe_cloud_core::{
     api::{
         AttestRequest, AuthRequest, AuthResponse, Placement, SignedPayload,
-        SignedRequest,
+        SignedRequest, WakeFailure,
     },
     attest::{AttestationDoc, Nonce},
     hostd_api::{
@@ -83,6 +83,10 @@ pub(super) struct Desktop {
     pub data_disk_id: DataDiskId,
     pub state: DesktopState,
     pub placement: Option<Placement>,
+    /// Why its last wake failed, while it is asleep after one that did. An
+    /// older lexe.cloud sends none.
+    #[serde(default)]
+    pub wake_failure: Option<WakeFailure>,
 }
 
 impl Desktop {
@@ -108,8 +112,12 @@ enum Placed {
     /// The desktop was deleted after it was woken, or went to sleep before
     /// the wake knew its host boots.
     Slept,
-    /// The desktop went to sleep while its host booted, as lexe.cloud gave
-    /// up on the host or held the desktop for want of credit.
+    /// The desktop went to sleep, as lexe.cloud gave up on the wake for the
+    /// reason it says.
+    GaveUp(WakeFailure),
+    /// The desktop went to sleep while its host booted, with no reason said,
+    /// as lexe.cloud gave up on the host or held the desktop for want of
+    /// credit.
     Unbooted,
     /// The wake found the desktop going to sleep, which woke nothing, and
     /// it is asleep now.
@@ -416,19 +424,20 @@ impl Ctx {
             Err(e) => {
                 self.lock().starting.remove(&home);
                 // lexe.cloud's relay passes on the host's own error, whose
-                // code says when no slot is free; lexe.cloud and lexe.bot
-                // answer any other 503 alike, whether full or unreachable.
+                // code says when no slot is free, and lexe.bot's own kind
+                // says when lexe.cloud has no host free; each answers any
+                // other 503 alike, whether full or unreachable.
                 let no_slot = HostdErrorKind::NoFreeSlot.code();
                 let error = match &e {
                     TaskError::Api(ApiError::Refused {
                         server: Server::Cloud,
                         code,
                         ..
-                    }) if *code == no_slot => ErrorView::new(
-                        ErrorKind::Other,
-                        "No host has room for the cloud home now. Try \
-                             again in a few minutes.",
-                    ),
+                    }) if *code == no_slot => ErrorView::no_host_room(),
+                    TaskError::Api(e)
+                        if e.bot_kind()
+                            == Some(BotErrorKind::NoHostCapacity) =>
+                        ErrorView::no_host_room(),
                     TaskError::Api(e)
                         if e.bot_kind()
                             == Some(BotErrorKind::SignupPending) =>
@@ -540,6 +549,8 @@ impl Ctx {
                 match placed.await? {
                     Placed::Ready(placed) => break placed,
                     Placed::Slept => return Ok(Woken::Slept),
+                    Placed::GaveUp(failure) =>
+                        return Err(Self::gave_up(failure)),
                     Placed::Unbooted => return self.unbooted().await,
                     Placed::Unwoken => {
                         let (rewoken, at) = wake().await?;
@@ -620,6 +631,17 @@ impl Ctx {
         placing && unready
     }
 
+    /// The failure of a wake that lexe.cloud gave up on for `failure`. A
+    /// reason this version doesn't know reads as the host's.
+    fn gave_up(failure: WakeFailure) -> TaskError {
+        let error = match failure {
+            WakeFailure::NoCapacity => ErrorView::no_host_room(),
+            WakeFailure::HostFailed | WakeFailure::Other =>
+                ErrorView::host_never_started(),
+        };
+        TaskError::Other(error)
+    }
+
     /// Ends a wake whose desktop went to sleep while its host booted. A read
     /// of the credit tells whether lexe.cloud held the account for want of
     /// credit, which leaves the home asleep. Otherwise lexe.cloud gave up on
@@ -686,7 +708,11 @@ impl Ctx {
     /// `woke` is whether the wake woke the desktop, and a read that finds
     /// it waking or awake shows it was woken since. Once it was, no host
     /// follows a read that finds it asleep, going to sleep or deleted, so
-    /// that read ends the wait.
+    /// that read ends the wait. A desktop asleep then says why lexe.cloud
+    /// gave up on the wake, if it did. lexe.cloud clears that reason as a
+    /// wake places the desktop, so a reason read once it was woken is never
+    /// an earlier wake's. A wake that found it going to sleep placed nothing,
+    /// so its reads ignore a reason, and wake it again once it is asleep.
     async fn placed(
         &self,
         woke_at: u64,
@@ -708,9 +734,10 @@ impl Ctx {
                         "No host can run the cloud home yet",
                     )),
                 _ if desktop.asleep() && woke =>
-                    return Ok(match booting {
-                        true => Placed::Unbooted,
-                        false => Placed::Slept,
+                    return Ok(match (desktop.wake_failure, booting) {
+                        (Some(failure), _) => Placed::GaveUp(failure),
+                        (None, true) => Placed::Unbooted,
+                        (None, false) => Placed::Slept,
                     }),
                 DesktopState::Asleep => return Ok(Placed::Unwoken),
                 DesktopState::Waking | DesktopState::Awake => {

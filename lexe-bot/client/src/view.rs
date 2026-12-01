@@ -708,6 +708,14 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
+    /// A wake failed, as no host has room for the cloud home, which waiting
+    /// helps.
+    pub(crate) fn no_host_room() -> Self {
+        let message = "No host has room for the cloud home now. Try again in a few \
+             minutes.";
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// The account can spend nothing, for `why` if known, so its homes
     /// neither start nor answer.
     pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {

@@ -601,10 +601,17 @@ answer says nothing of the host, 10 s after the wake was asked for, waits
 for lexe.cloud to boot one: from that answer or read until the host is
 ready, it shows `waking` at step `booting`, which counts as the first step,
 `placing`.
-A computer that goes to sleep while its host boots fails the wake, as
-lexe.cloud gave up on the host: "The cloud home's new host failed to start.
-Try again.", unless the credit, read then, says the account can spend
-nothing. Any other sleep or deletion during a wake leaves the home `asleep`.
+A computer asleep again after its wake woke it, with lexe.cloud's reason
+for giving up on the wake, `wake_failure`, fails the wake in its words:
+"No host has room for the cloud home now. Try again in a few minutes." for
+`no_capacity`, and "The cloud home's new host failed to start. Try again."
+for `host_failed` or a reason this version doesn't know. lexe.cloud clears
+the reason as a wake places the computer, so a wake that found it going to
+sleep, which placed nothing, ignores one. With no reason, as from an older
+lexe.cloud, a computer that goes to sleep while its host boots fails the wake
+alike, as lexe.cloud gave up on the host, unless the credit, read then, says
+the account can spend nothing. Any other sleep or deletion during a wake
+leaves the home `asleep`.
 A cloud home this client woke stays `waking` at step `starting` until its
 session opens, for up to a minute after the wake or the provisioning, while
 its `lexebot` starts; past that, it shows `failed`, as does a wake that failed,
@@ -613,9 +620,10 @@ A wake that fails for a reason that may pass (lexe.bot or lexe.cloud failed,
 lexe.cloud was out of reach, or a host was busy, with 503 `AtCapacity`) is
 tried again after about 2, 4, 8, 15, 30, 30 and 30 s, jittered, but no later
 than 2 minutes after its first try, and shows `waking` all the while: only its
-last failure shows `failed`. A refusal, such as for want of credit or of a
-host with room, shows at once. The tries stop once the home is up, and a wake
-asked for meanwhile tries at once.
+last failure shows `failed`. A refusal, such as for want of credit, or of a
+host with room (lexe.bot's 503 `NoHostCapacity`, in the words above, or the
+relay's `NoFreeSlot`), shows at once. The tries stop once the home is up, and
+a wake asked for meanwhile tries at once.
 Not reaching lexe.bot fails no home, as `sync` says it: a session that can't
 leaves its home as it was while it tries again, as `connecting` once an open
 session closed, and a wake that can't, or whose tries find the sync offline,

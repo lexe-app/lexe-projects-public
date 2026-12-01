@@ -1336,8 +1336,9 @@ impl TaskError {
     /// Whether a wake that failed with this may succeed if tried again:
     /// lexe.bot or lexe.cloud failed, lexe.cloud was out of reach, or a host
     /// was busy, rather than refused it. lexe.bot passes lexe.cloud's
-    /// refusals on as 502 `Cloud`, so these may not pass, and nor may
-    /// lexe.bot's absence, which the sync heals.
+    /// refusals on as 502 `Cloud`, and its refusal while no host has room,
+    /// which lasts minutes, as 503 `NoHostCapacity`, so these may not pass,
+    /// and nor may lexe.bot's absence, which the sync heals.
     fn may_pass(&self) -> bool {
         let Self::Api(e) = self else {
             return false;
@@ -1349,7 +1350,13 @@ impl TaskError {
                 status: Some(status),
                 code,
                 ..
-            } => *status >= 500 && *code != BotErrorKind::Cloud.code(),
+            } => {
+                let refusal = matches!(
+                    BotErrorKind::from_code(*code),
+                    Some(BotErrorKind::Cloud | BotErrorKind::NoHostCapacity)
+                );
+                *status >= 500 && !refusal
+            }
             // lexe.cloud's 503 `AtCapacity` says too many requests wait,
             // and another 503 may say that no host has room.
             ApiError::Refused {

@@ -69,7 +69,7 @@ use lexe_cloud_core::{
     api::{
         AttestRequest, AuthResponse as CloudAuthResponse, Desktop,
         DesktopState, Placement, SignedPayload as CloudPayload,
-        SignedRequest as CloudSignedRequest, Tier,
+        SignedRequest as CloudSignedRequest, Tier, WakeFailure,
     },
     hostd_api::{
         HostdErrorKind, ProvisionRequest, StartSteps, TenantState, TenantStatus,
@@ -235,6 +235,9 @@ struct Servers {
     /// lexe.cloud's sleep does, before it is asleep. A wake meanwhile
     /// places nothing.
     sleeping_reads: u32,
+    /// Why the desktop's last wake failed, which it says while asleep, until
+    /// a wake places it, as lexe.cloud does.
+    wake_failure: Option<WakeFailure>,
     /// Holds wakes of the cloud home until cleared, as a server slow to
     /// answer would.
     hold_wakes: bool,
@@ -1840,6 +1843,7 @@ impl Servers {
         let (state, host_ready) = match self.sleeping_reads {
             0 => {
                 self.asleep = false;
+                self.wake_failure = None;
                 self.placing = self.place_after.unwrap_or(1);
                 (DesktopState::Waking, self.placing <= 1)
             }
@@ -1963,13 +1967,15 @@ impl Servers {
                 _ => (DesktopState::Waking, Some(placement(false))),
             }
         };
+        let wake_failure =
+            self.wake_failure.filter(|_| state == DesktopState::Asleep);
         let mut desktop = json!(Desktop {
             instance_id: host.instance,
             data_disk_id: host.data_disk,
             tier: Tier::Shared,
             state,
             placement,
-            wake_failure: None,
+            wake_failure,
             sleeps_at: None,
             idle_timeout_secs: None,
             created_at: 0,
@@ -13301,6 +13307,118 @@ async fn a_sleep_while_the_host_boots_fails_the_wake() {
         provisioned(&platform, 1).await;
         tokio::time::resume();
     }
+}
+
+/// A wake whose computer lexe.cloud puts back to sleep, giving up on the
+/// wake, fails in the words for its reason, whether or not the wake knew its
+/// host boots, and whatever the credit, which the reason makes unneeded: no
+/// host has room, or else the new host failed to start. A message sent
+/// meanwhile waits on, as after any failed wake.
+#[tokio::test]
+async fn a_wake_lexe_cloud_gave_up_fails_for_its_reason() {
+    let cases = [
+        (WakeFailure::NoCapacity, ErrorView::no_host_room()),
+        (WakeFailure::HostFailed, ErrorView::host_never_started()),
+        (WakeFailure::Other, ErrorView::host_never_started()),
+    ];
+    for (failure, error) in cases {
+        for old_wake in [false, true] {
+            let (client, platform, mut watch) = signed_up().await;
+            let home = *platform.servers().homes.keys().next().unwrap();
+            tokio::time::pause();
+            {
+                let mut servers = platform.servers();
+                servers.place_after = Some(u32::MAX);
+                servers.old_wake = old_wake;
+            }
+            client.dispatch(Intent::Send {
+                chat: None,
+                text: "Hi".to_owned(),
+                model: None,
+                attachments: Vec::new(),
+            });
+            watch.until("waking", waking(home)).await;
+
+            sleep_in_the_wake(&platform, 0).await;
+            {
+                let mut servers = platform.servers();
+                servers.wake_failure = Some(failure);
+                servers.spendable_micro = Some(0);
+            }
+            let failed = HomeState::Failed {
+                error: error.clone(),
+            };
+            let waits = |w: &Watch| {
+                let pending = w.chats.first().is_some_and(|c| c.pending);
+                pending && state_is(home, failed.clone())(w)
+            };
+            watch
+                .until(&format!("{failure:?}, {old_wake}"), waits)
+                .await;
+            tokio::time::resume();
+        }
+    }
+}
+
+/// A reason left by an earlier wake fails no new one. A wake that finds the
+/// computer going to sleep places nothing, so a read may then find it asleep
+/// with the last wake's reason: the wake asks once more, which places it,
+/// and the home starts.
+#[tokio::test]
+async fn an_earlier_wakes_reason_fails_no_new_wake() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let wakes = platform.servers().wakes;
+    {
+        let mut servers = platform.servers();
+        servers.sleeping_reads = 1;
+        servers.wake_failure = Some(WakeFailure::NoCapacity);
+    }
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    lexebot_up(&platform, &client, home);
+    let shown = shown_until(&mut watch, home, |state| *state == ONLINE).await;
+    assert!(!shown.iter().any(failed), "{shown:?}");
+    assert_eq!(platform.servers().wakes, wakes + 2);
+}
+
+/// A wake that lexe.bot refuses as no host has room fails at once, in
+/// words, and isn't tried again, as only waiting minutes helps. A message
+/// sent meanwhile waits on, as after any failed wake.
+#[tokio::test]
+async fn a_wake_with_no_host_free_fails_at_once() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    tokio::time::pause();
+    let wakes = platform.servers().wakes;
+    let words = "lexe.cloud: No host is free right now. Wake it again in a \
+                 few minutes.";
+    platform.servers().fail_wakes =
+        vec![refused(503, BotErrorKind::NoHostCapacity, words)];
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    let no_room = HomeState::Failed {
+        error: ErrorView::no_host_room(),
+    };
+    let waits = |w: &Watch| {
+        let pending = w.chats.first().is_some_and(|c| c.pending);
+        pending && state_is(home, no_room.clone())(w)
+    };
+    watch.until("failed", waits).await;
+    // Long enough for every try a wake that may pass gets.
+    tokio::time::sleep(Ctx::WAKE_RETRIES.iter().sum()).await;
+    let servers = platform.servers();
+    assert!(servers.fail_wakes.is_empty());
+    assert_eq!(servers.wakes, wakes);
+    drop(servers);
+    tokio::time::resume();
 }
 
 /// A wake fetches the host's attestation and its provision key while it
