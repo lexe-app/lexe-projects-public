@@ -1351,6 +1351,7 @@ impl Servers {
             offer: OFFER.clone(),
             homes: homes.collect(),
             wallet: self.wallet.clone(),
+            connect: vec![WireProvider::Google, WireProvider::Microsoft],
         }))
     }
 

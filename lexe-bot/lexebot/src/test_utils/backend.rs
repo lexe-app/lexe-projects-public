@@ -1401,6 +1401,7 @@ async fn account(
         },
         homes: Vec::new(),
         wallet: None,
+        connect: Vec::new(),
     })
     .into_response()
 }

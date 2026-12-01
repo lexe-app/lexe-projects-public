@@ -137,7 +137,7 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::{
     ids::{AccountNumber, HomeId, ModelId},
     keys::{AuthSecret, KdfParams, SealedSeed},
-    log::{HomeKind, Usage},
+    log::{ConnectionProvider, HomeKind, Usage},
     version::Software,
 };
 
@@ -416,6 +416,11 @@ pub struct Account {
     pub homes: Vec<HomeStatus>,
     /// Its connected wallet, if any.
     pub wallet: Option<WalletStatus>,
+    /// The providers the backend connects the user's mail and calendar at,
+    /// by name: those [`HomeStartResponse::connect`] gives clients for.
+    /// Empty from an older server.
+    #[serde(default)]
+    pub connect: Vec<ConnectionProvider>,
 }
 
 // --- Mailed codes --- //
@@ -3541,6 +3546,7 @@ mod test {
             "offer": offer_json(),
             "homes": [home_json.clone()],
             "wallet": null,
+            "connect": ["google", "microsoft"],
         });
         assert_round_trips(
             &Account {
@@ -3553,14 +3559,21 @@ mod test {
                 offer: offer(),
                 homes: vec![home.clone()],
                 wallet: None,
+                connect: vec![
+                    ConnectionProvider::Google,
+                    ConnectionProvider::Microsoft,
+                ],
             },
             account_json.clone(),
         );
-        // An older server's account, without `email_refused`.
+        // An older server's account, without `email_refused` or `connect`.
         let mut older = account_json;
-        older.as_object_mut().unwrap().remove("email_refused");
+        for field in ["email_refused", "connect"] {
+            older.as_object_mut().unwrap().remove(field);
+        }
         let older = serde_json::from_value::<Account>(older).unwrap();
         assert!(!older.email_refused);
+        assert_eq!(older.connect, []);
         assert_round_trips(
             &HomesResponse { homes: vec![home] },
             json!({ "homes": [home_json] }),
