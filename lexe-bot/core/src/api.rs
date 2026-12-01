@@ -2118,6 +2118,10 @@ pub struct Books {
     /// Each account's usage on each UTC day of the month, by day, then
     /// account.
     pub usage: Vec<BooksUsage>,
+    /// What refunds and disputes of card payments here moved on our Stripe
+    /// balance in the month, in the order Stripe moved it.
+    #[serde(default)]
+    pub reversals: Vec<BooksReversal>,
     pub summary: BooksSummary,
 }
 
@@ -2139,6 +2143,32 @@ pub struct BooksCredit {
     pub account: AccountNumber,
     #[serde(flatten)]
     pub entry: LedgerRow,
+}
+
+/// A move of a refund or dispute of a card payment here on our Stripe
+/// balance: a balance transaction of the month.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BooksReversal {
+    /// Stripe's id for the balance transaction, `txn_...`.
+    pub txn: String,
+    /// When Stripe made it.
+    pub at: u64,
+    /// The reversal, as [`ReversalRow`] has it now.
+    pub reversal_id: i64,
+    pub kind: ReversalKind,
+    pub stripe_id: String,
+    pub status: String,
+    /// The payment its charge paid, of this month or an earlier one, its
+    /// account, and when it was paid.
+    pub payment_id: i64,
+    pub account: AccountNumber,
+    pub paid_at: u64,
+    /// What it moved the balance by, in USD cents: negative as money went
+    /// back, positive as it came back, from a failed refund or a dispute
+    /// won.
+    pub cents: i64,
+    /// Stripe's fee on it, in USD cents, as a dispute's.
+    pub fee_cents: i64,
 }
 
 /// An account's usage on a UTC day.
@@ -2190,10 +2220,26 @@ pub struct BooksSummary {
     pub top_up_bought_micro: i64,
     /// Adjustments' credits, and their debits below zero, in USD
     /// micro-dollars, and what the debits took off bought credit, below
-    /// zero.
+    /// zero. Debits for a reversal are not among them.
     pub adjustment_credit_micro: i64,
     pub adjustment_debit_micro: i64,
     pub adjustment_bought_micro: i64,
+    /// Debits by hand of what refunded or disputed payments bought, in USD
+    /// micro-dollars, below zero, and what they took off bought credit,
+    /// below zero.
+    #[serde(default)]
+    pub reversal_debit_micro: i64,
+    #[serde(default)]
+    pub reversal_bought_micro: i64,
+    /// What the month's [`Books::reversals`] moved on our Stripe balance,
+    /// in USD cents, negative as money went back, and Stripe's fees on
+    /// them. Takings net of them are the gross less both. Stripe also keeps
+    /// its fee on a refunded charge, but as the charge's, which its own
+    /// month's fees count.
+    #[serde(default)]
+    pub reversed_cents: i64,
+    #[serde(default)]
+    pub reversal_fee_cents: i64,
     pub usage: Charged,
     /// The credit at the month's start, and once it has ended, at its end.
     pub credit_at_start: CreditAt,
@@ -2244,10 +2290,12 @@ pub struct BooksCheck {
 
 impl BooksCheck {
     /// Whether every payment of either side has its partner, of the same
-    /// amount.
+    /// amount, and the backend keeps each refund and dispute Stripe made in
+    /// the month as Stripe has it.
     pub fn matches(&self) -> bool {
+        let kept = self.stripe.as_ref().is_none_or(|s| s.unkept.is_empty());
         let stripe = self.stripe.as_ref().map(|stripe| &stripe.matching);
-        stripe.into_iter().chain(&self.node).all(Matching::matches)
+        kept && stripe.into_iter().chain(&self.node).all(Matching::matches)
     }
 }
 
@@ -2265,6 +2313,10 @@ pub struct StripeCheck {
     /// The month's refunds and disputes of lexe.bot's charges.
     pub refunds: Vec<StripeReversal>,
     pub disputes: Vec<StripeReversal>,
+    /// The month's refunds and disputes, of any product's charge, that
+    /// the backend doesn't keep as Stripe has them.
+    #[serde(default)]
+    pub unkept: Vec<UnkeptReversal>,
     /// What the month has of another product's.
     pub not_ours: NotOurs,
 }
@@ -2360,6 +2412,20 @@ pub struct StripeReversal {
     pub created_at: u64,
     /// `None` if no payment here is its charge's.
     pub payment: Option<OurPayment>,
+}
+
+/// A refund or dispute at Stripe that the backend lacks, or keeps with
+/// another amount or status, as it may until its next sweep.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct UnkeptReversal {
+    /// `re_...` or `du_...`
+    pub id: String,
+    /// As Stripe has them.
+    pub amount_cents: i64,
+    pub status: Option<String>,
+    /// As the backend keeps them, if it does.
+    pub kept_cents: Option<i64>,
+    pub kept_status: Option<String>,
 }
 
 /// `POST /v1/admin/invites`: a new invite, which signups may use until it
