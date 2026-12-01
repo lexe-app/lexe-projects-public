@@ -21,10 +21,10 @@ use lexe_bot_core::{
         WriterId,
     },
     log::{
-        BlobRef, Body, Deposit, Home, HomeKind as LogHomeKind, Lossless,
-        MAX_ATTACHMENTS, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Payload,
-        Record, RecordRef, Request, Routine, Schedule, SendMode as LogSendMode,
-        Settings, SignedRecord,
+        BlobRef, Body, ConnectionProvider as LogProvider, Deposit, Home,
+        HomeKind as LogHomeKind, Lossless, MAX_ATTACHMENTS, MAX_MEMORY_LEN,
+        Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
+        Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
         model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
     },
     session::{
@@ -235,6 +235,9 @@ pub(crate) struct AccountState {
     connects: u64,
     /// What each home can connect, as its session last said.
     pub connectable: BTreeMap<HomeId, ConnectionsState>,
+    /// What the backend connects, as the account's last read said, which a
+    /// cloud home whose session isn't open can connect.
+    pub cloud_connectable: Option<Vec<LogProvider>>,
     /// The flow this device runs on each home that connects the user's mail
     /// or calendar, until dismissed.
     pub connect_flows: BTreeMap<HomeId, ConnectFlow>,
@@ -511,6 +514,7 @@ impl AccountState {
             connecting: None,
             connects: 0,
             connectable: BTreeMap::new(),
+            cloud_connectable: None,
             connect_flows: BTreeMap::new(),
             last_disconnected: BTreeMap::new(),
             files: Files::default(),
@@ -3191,6 +3195,7 @@ mod test {
     use lexe_crypto::ed25519;
 
     use super::*;
+    use crate::view::{ConnectableView, ConnectionProvider, Grant};
 
     /// Focus wakes a cloud home before the credit is read. While a read or
     /// the kept credit says the account may spend nothing, it has the
@@ -3255,6 +3260,73 @@ mod test {
         assert!(state.read_credit(credits(1_000)).wake.is_empty());
         assert!(state.read_credit(credits(1_000)).wake.is_empty());
         assert_eq!(state.refused_wake, Some(RefusedWake::At(1_000)));
+    }
+
+    /// A cloud home whose session isn't open, as while it sleeps, can
+    /// connect what the account's read says the backend does, and isn't
+    /// asked for another; one whose session is open, or a machine home, can
+    /// connect nothing until it says. What a home says wins, until its
+    /// session ends.
+    #[test]
+    fn a_cloud_home_can_connect_what_the_backend_does() {
+        let (mut state, cloud, machine) = with_homes();
+        let can =
+            |state: &AccountState, home| state.home_connect_view(home).can;
+        let ready = |providers: &[ConnectionProvider]| {
+            let providers = providers.to_vec();
+            Some(ConnectableView::Ready { providers })
+        };
+        let both = [ConnectionProvider::Google, ConnectionProvider::Microsoft];
+        let google = [ConnectionProvider::Google];
+        assert_eq!(can(&state, cloud), None);
+
+        state.cloud_connectable = Some(vec![LogProvider::Google]);
+        assert_eq!(can(&state, cloud), ready(&google));
+        assert_eq!(can(&state, machine), None);
+        let asked = state.connect_home(
+            cloud,
+            ConnectionProvider::Microsoft,
+            vec![Grant::Mail],
+        );
+        let refused = asked.err().map(|error| error.message);
+        let refused = refused.as_deref();
+        assert_eq!(refused, Some("This home can't connect that provider"));
+
+        state.cloud_connectable =
+            Some(vec![LogProvider::Google, LogProvider::Microsoft]);
+        assert_eq!(can(&state, cloud), ready(&both));
+        let online = HomeState::Online {
+            computer: ComputerView::Ready,
+        };
+        state.set_home_state(cloud, online);
+        assert_eq!(can(&state, cloud), None);
+        let starting = ConnectionsState::Unavailable {
+            why: "Connections are starting".to_owned(),
+        };
+        let said = [
+            (cloud, starting),
+            (
+                machine,
+                ConnectionsState::Ready {
+                    providers: vec![LogProvider::Google],
+                },
+            ),
+        ];
+        for (home, state_said) in said {
+            let message = ToClient::Connections { state: state_said };
+            state.on_message(home, message, 0);
+        }
+        let unavailable = ConnectableView::Unavailable {
+            why: "Connections are starting".to_owned(),
+        };
+        assert_eq!(can(&state, cloud), Some(unavailable));
+        assert_eq!(can(&state, machine), ready(&google));
+
+        state.session_ended(cloud);
+        state.session_ended(machine);
+        state.set_home_state(cloud, HomeState::Asleep);
+        assert_eq!(can(&state, cloud), ready(&both));
+        assert_eq!(can(&state, machine), None);
     }
 
     /// A plan says how its last month was paid for, by wallet and invoice

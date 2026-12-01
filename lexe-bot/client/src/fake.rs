@@ -4732,6 +4732,10 @@ impl World {
             .filter_map(|home| Some((home.id, home.deleted.clone()?)));
         state.deleted_desktops = deleted.collect();
         state.credits = Some(self.credits());
+        state.cloud_connectable = Some(vec![
+            ConnectionProvider::Google,
+            ConnectionProvider::Microsoft,
+        ]);
         state.models = script::models();
         state.sync = SyncState::Live;
         Account {

@@ -22,7 +22,7 @@ impl Ctx {
     pub(super) const CREDIT: &str = "credit";
 
     /// Reads the account from the server, and shows its credit and email,
-    /// which the device keeps too.
+    /// which the device keeps too, and what a cloud home can connect.
     pub(super) async fn read_bot_account(
         &self,
     ) -> Result<BotAccount, TaskError> {
@@ -35,6 +35,7 @@ impl Ctx {
             account.email = found.email.clone();
             account.email_refused =
                 found.email.is_some() && found.email_refused;
+            account.state.cloud_connectable = Some(found.connect.clone());
             account.state.read_credit(Credits::from(&found))
         });
         self.credit_read(read.unwrap_or_default());

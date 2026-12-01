@@ -14143,9 +14143,10 @@ async fn connect_messages(
 }
 
 /// A flow is this device's own: a home's messages about another change
-/// nothing. One asked for while its home is out of reach starts once the
-/// home's session opens; it opens with a link that no `Debug` shows, and
-/// ends as the home says. Dismissed while it runs, it is cancelled.
+/// nothing. One asked for while its home is out of reach, which can connect
+/// what the account says until it says, starts once the home's session
+/// opens; it opens with a link that no `Debug` shows, and ends as the home
+/// says. Dismissed while it runs, it is cancelled.
 #[tokio::test]
 async fn connects_a_home_by_its_own_flow() {
     let (client, platform, mut watch) = signed_up().await;
@@ -14159,7 +14160,16 @@ async fn connects_a_home_by_its_own_flow() {
         let flow = home_connect(w, cloud)?.flow.as_ref()?;
         Some(flow.state.clone())
     };
+    let can = |w: &Watch| home_connect(w, cloud).and_then(|c| c.can.clone());
+    let connectable = |providers: &[ConnectionProvider]| {
+        let providers = providers.to_vec();
+        Some(ConnectableView::Ready { providers })
+    };
 
+    let both = [ConnectionProvider::Google, ConnectionProvider::Microsoft];
+    watch
+        .until("the account's", |w| can(w) == connectable(&both))
+        .await;
     client.dispatch(connect());
     let starting = Some(ConnectState::Starting);
     watch.until("starting", |w| flow(w) == starting).await;
@@ -14212,9 +14222,7 @@ async fn connects_a_home_by_its_own_flow() {
         unreachable!("Open");
     };
     assert_eq!((link.expose(), expires_at), (url, 2));
-    let can = home_connect(&watch, cloud).and_then(|c| c.can.clone());
-    let providers = vec![ConnectionProvider::Google];
-    assert_eq!(can, Some(ConnectableView::Ready { providers }));
+    assert_eq!(can(&watch), connectable(&[ConnectionProvider::Google]));
     let shown = format!("{:?}", watch.homes);
     assert!(!shown.contains(url), "{shown}");
 

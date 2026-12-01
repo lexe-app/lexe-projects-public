@@ -1,10 +1,11 @@
 //! The user's mail and calendar, connected to its homes: each home's
-//! connections, as the log says; what it can connect, as its session says;
-//! and the flow this device runs on it.
+//! connections, as the log says; what it can connect, as its session says,
+//! or the account for a cloud home whose session isn't open; and the flow
+//! this device runs on it.
 
 use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectionId, HomeId},
-    log::{self, Connection, Request},
+    log::{self, Connection, HomeKind, Request},
     session::{ConnectOutcome, ConnectionsState, ToHome},
 };
 use lexe_crypto::rng::SysRng;
@@ -16,7 +17,7 @@ use crate::{
     view::{
         ConnectFlowView, ConnectState, ConnectableView, ConnectionProvider,
         ConnectionState, ConnectionView, ErrorKind, ErrorView, Grant,
-        HomeConnectView,
+        HomeConnectView, HomeState,
     },
 };
 
@@ -57,11 +58,9 @@ impl AccountState {
         if grants.is_empty() {
             return Err(other("Choose what to connect"));
         }
-        match self.connectable.get(&home) {
-            Some(ConnectionsState::Unavailable { why }) =>
-                return Err(other(why.as_str())),
-            Some(ConnectionsState::Ready { providers })
-                if !providers.contains(&provider) =>
+        match self.can_connect(home) {
+            Some(Err(why)) => return Err(other(why)),
+            Some(Ok(providers)) if !providers.contains(&provider) =>
                 return Err(other("This home can't connect that provider")),
             _ => (),
         }
@@ -220,20 +219,46 @@ impl AccountState {
         }
     }
 
+    /// What `home` can connect, or `Err` with why it can't, as its session
+    /// last said. A cloud home whose session isn't open, as while it sleeps,
+    /// can connect what the account says the backend does. None while
+    /// unknown, as in the moment between a session's open and its home's
+    /// first word.
+    fn can_connect(
+        &self,
+        home: HomeId,
+    ) -> Option<Result<&[log::ConnectionProvider], &str>> {
+        match self.connectable.get(&home) {
+            Some(ConnectionsState::Ready { providers }) => Some(Ok(providers)),
+            Some(ConnectionsState::Unavailable { why }) => Some(Err(why)),
+            Some(ConnectionsState::Unknown) => None,
+            None => {
+                let found = self.home(&home);
+                let cloud =
+                    found.is_some_and(|h| *h.home_kind == HomeKind::Cloud);
+                let open = matches!(
+                    self.home_states.get(&home),
+                    Some(HomeState::Online { .. })
+                );
+                let backend = self.cloud_connectable.as_deref();
+                backend.filter(|_| cloud && !open).map(Ok)
+            }
+        }
+    }
+
     /// What `home` can connect, and the flow this device runs on it.
     pub fn home_connect_view(&self, home: HomeId) -> HomeConnectView {
-        let can = self.connectable.get(&home).and_then(|state| match state {
-            ConnectionsState::Ready { providers } =>
-                Some(ConnectableView::Ready {
-                    providers: providers
-                        .iter()
-                        .map(|provider| helpers::provider_view(*provider))
-                        .filter(|p| *p != ConnectionProvider::Unknown)
-                        .collect(),
-                }),
-            ConnectionsState::Unavailable { why } =>
-                Some(ConnectableView::Unavailable { why: why.clone() }),
-            ConnectionsState::Unknown => None,
+        let can = self.can_connect(home).map(|can| match can {
+            Ok(providers) => ConnectableView::Ready {
+                providers: providers
+                    .iter()
+                    .map(|provider| helpers::provider_view(*provider))
+                    .filter(|p| *p != ConnectionProvider::Unknown)
+                    .collect(),
+            },
+            Err(why) => ConnectableView::Unavailable {
+                why: why.to_owned(),
+            },
         });
         let flow = self.connect_flows.get(&home).map(|flow| ConnectFlowView {
             provider: helpers::provider_view(flow.provider),
