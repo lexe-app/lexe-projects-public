@@ -35,8 +35,9 @@ use lexe_bot_core::{
         Renewal, RenewalRequest, ResetResponse, ResetStartRequest,
         SealedRecord, SetEmailRequest, SetPasswordRequest, SignedPayload,
         SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
-        TopUpRequest, WakeResponse, WakeTimings, WalletKind as WireWalletKind,
-        WalletStanding as WireStanding, WalletStatus,
+        TopUpRequest, WaitlistJoinRequest, WakeResponse, WakeTimings,
+        WalletKind as WireWalletKind, WalletStanding as WireStanding,
+        WalletStatus,
     },
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
@@ -132,8 +133,8 @@ use crate::{
         NextComputer, NotKeptReason, NwcWallet, PairingState, PayMethod,
         PaymentState, PlanAction, PlanRenewal, PortalView, RenewalView,
         RenewsBy, RunView, ScheduleView, SendMode, SessionStep, SessionTask,
-        SessionView, SyncState, TurnOutcome, WaitingView, WakeStep, WalletKind,
-        WalletStanding, WalletView, WhyOut,
+        SessionView, SignupPolicy, SyncState, TurnOutcome, WaitingView,
+        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -367,6 +368,10 @@ struct Servers {
     lose_signup_answer: bool,
     /// The links mailed, oldest first.
     links: Vec<FakeLink>,
+    /// The waiting list's joins, oldest first, and whether each is
+    /// confirmed. Each address's links' tokens are `confirm:<address>` and
+    /// `leave:<address>`.
+    waitlist: Vec<(String, bool)>,
     /// Loses the answer to the next reset, which goes through.
     lose_reset_answer: bool,
     /// What the relay proves of the host's release, and Intel's collateral
@@ -562,6 +567,12 @@ impl Servers {
             (Method::Post, "/v1/reset/look") => self.look_at_link(&body, now),
             (Method::Post, "/v1/reset/renewal") => self.stop_renewal(&body),
             (Method::Post, "/v1/reset") => self.reset(&body, now),
+            (Method::Get, "/v1/signup/policy") =>
+                Ok(json!({ "invite_required": self.invite.is_some() })),
+            (Method::Post, "/v1/waitlist/join") => self.join_waitlist(&body),
+            (Method::Post, "/v1/waitlist/confirm") =>
+                self.confirm_waitlist(&body),
+            (Method::Post, "/v1/waitlist/leave") => self.leave_waitlist(&body),
             (Method::Post, "/v1/account/email/code") =>
                 self.email_code(bearer, &body),
             (Method::Put, "/v1/account/email") => self.set_email(bearer, &body),
@@ -952,6 +963,44 @@ impl Servers {
         }))
     }
 
+    /// Joins the address, as lexe.bot does where a sign-up needs an invite:
+    /// once, whatever the address. `SignupOpen` elsewhere.
+    fn join_waitlist(&mut self, body: &[u8]) -> Answer {
+        if self.invite.is_none() {
+            let kind = BotErrorKind::SignupOpen;
+            return Err(refused(409, kind, "Sign-up is open"));
+        }
+        let email = normalized(&parse::<WaitlistJoinRequest>(body)?.email)?;
+        if !self.waitlist.iter().any(|(joined, _)| *joined == email) {
+            self.waitlist.push((email, false));
+        }
+        Ok(json!({}))
+    }
+
+    fn confirm_waitlist(&mut self, body: &[u8]) -> Answer {
+        let token = parse::<LinkRequest>(body)?.token;
+        let email = token.strip_prefix("confirm:");
+        let joined = self
+            .waitlist
+            .iter_mut()
+            .find(|(joined, _)| Some(joined.as_str()) == email)
+            .ok_or_else(link_gone)?;
+        joined.1 = true;
+        Ok(json!({}))
+    }
+
+    fn leave_waitlist(&mut self, body: &[u8]) -> Answer {
+        let token = parse::<LinkRequest>(body)?.token;
+        let email = token.strip_prefix("leave:");
+        let joins = self.waitlist.len();
+        self.waitlist
+            .retain(|(joined, _)| Some(joined.as_str()) != email);
+        match self.waitlist.len() < joins {
+            true => Ok(json!({})),
+            false => Err(link_gone()),
+        }
+    }
+
     /// The link of `token`, for `purpose` if set, unless it was used; else
     /// `LinkGone`.
     fn live_link(
@@ -964,10 +1013,7 @@ impl Servers {
                 && !link.used
                 && purpose.is_none_or(|purpose| link.purpose == purpose)
         });
-        live.ok_or_else(|| {
-            let msg = "This link has expired or was already used.";
-            refused(404, BotErrorKind::LinkGone, msg)
-        })
+        live.ok_or_else(link_gone)
     }
 
     /// The plan's renewal, as a link's page shows it.
@@ -2327,6 +2373,12 @@ fn normalized(email: &str) -> Result<String, (u16, ErrorResponse)> {
 
 fn refused(status: u16, kind: BotErrorKind, msg: &str) -> (u16, ErrorResponse) {
     (status, ErrorResponse::new(kind, msg))
+}
+
+/// The refusal of a mailed link that is unknown, expired or used.
+fn link_gone() -> (u16, ErrorResponse) {
+    let msg = "This link has expired or was already used.";
+    refused(404, BotErrorKind::LinkGone, msg)
 }
 
 /// The refusal while `payment` is in flight, which names it.
@@ -4042,6 +4094,34 @@ async fn forgets_an_account_reset_elsewhere() {
         let _ = socket.try_send(reset_close(AT));
     }
     watch.until("closed relay", reset()).await;
+}
+
+/// The waiting list's calls: the policy says whether signing up needs an
+/// invite, and where it does, a join is answered and its links confirm and
+/// take off the address, a dead one failing `link_gone`. Where it doesn't,
+/// a join fails `signup_open`.
+#[tokio::test]
+async fn joins_the_waiting_list() {
+    let (client, platform) = client();
+    let kind = |e: ErrorView| e.kind;
+    let join = |email: &str| client.join_waitlist(email.to_owned());
+    assert_eq!(client.signup_policy().await, Ok(SignupPolicy::Open));
+    let open = Err(ErrorKind::SignupOpen);
+    assert_eq!(join(EMAIL).await.map_err(kind), open);
+
+    platform.servers().invite = Some("Let me in".to_owned());
+    assert_eq!(client.signup_policy().await, Ok(SignupPolicy::InviteOnly));
+    assert_eq!(join("nobody").await.map_err(kind), Err(ErrorKind::Email));
+    join(EMAIL).await.unwrap();
+    let confirm = |token: String| client.confirm_waitlist(Secret::new(token));
+    let leave = |token: String| client.leave_waitlist(Secret::new(token));
+    let gone = Err(ErrorKind::LinkGone);
+    assert_eq!(confirm("confirm:x".to_owned()).await.map_err(kind), gone);
+    confirm(format!("confirm:{EMAIL}")).await.unwrap();
+    assert_eq!(platform.servers().waitlist, [(EMAIL.to_owned(), true)]);
+    leave(format!("leave:{EMAIL}")).await.unwrap();
+    assert!(platform.servers().waitlist.is_empty());
+    assert_eq!(leave(format!("leave:{EMAIL}")).await.map_err(kind), gone);
 }
 
 /// lexe.bot mails links for an address only if an account has it, and a

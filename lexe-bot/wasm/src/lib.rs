@@ -195,6 +195,53 @@ impl Client {
         promise(async move { client.stop_renewal(Secret::new(token)).await })
     }
 
+    // --- The waiting list --- //
+    // Each returns a promise that rejects with an `ErrorView`.
+
+    /// Whether signing up needs an invite. See `Client::signup_policy`.
+    #[wasm_bindgen(
+        js_name = signupPolicy,
+        unchecked_return_type = "Promise<SignupPolicy>"
+    )]
+    pub fn signup_policy(&self) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.signup_policy().await })
+    }
+
+    /// Asks lexe.bot to mail `email` a link that confirms its place on the
+    /// waiting list. See `Client::join_waitlist`.
+    #[wasm_bindgen(
+        js_name = joinWaitlist,
+        unchecked_return_type = "Promise<void>"
+    )]
+    pub fn join_waitlist(&self, email: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.join_waitlist(email).await })
+    }
+
+    /// Puts the address of the mailed link `token` on the waiting list. See
+    /// `Client::confirm_waitlist`.
+    #[wasm_bindgen(
+        js_name = confirmWaitlist,
+        unchecked_return_type = "Promise<void>"
+    )]
+    pub fn confirm_waitlist(&self, token: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        let token = Secret::new(token);
+        promise(async move { client.confirm_waitlist(token).await })
+    }
+
+    /// Takes the address of the mailed link `token` off the waiting list.
+    /// See `Client::leave_waitlist`.
+    #[wasm_bindgen(
+        js_name = leaveWaitlist,
+        unchecked_return_type = "Promise<void>"
+    )]
+    pub fn leave_waitlist(&self, token: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.leave_waitlist(Secret::new(token)).await })
+    }
+
     // --- A home's files --- //
     // Each but `cancelUpload` returns a promise that rejects with an
     // `ErrorView`. Offsets and lengths are whole numbers of bytes.
@@ -475,6 +522,7 @@ mod test {
         declarations.visit::<lexe_bot_client::fake::Scenario>();
         declarations.visit::<lexe_bot_client::qr::QrCode>();
         declarations.visit::<lexe_bot_client::view::LinkView>();
+        declarations.visit::<lexe_bot_client::view::SignupPolicy>();
         declarations.visit::<FileRangeView>();
         declarations.visit::<lexe_bot_client::files::FileWrittenView>();
         let header = "// The types of lexe-bot-client's API, as JSON. \

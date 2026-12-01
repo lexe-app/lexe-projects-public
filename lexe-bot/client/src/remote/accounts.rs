@@ -13,7 +13,7 @@ use lexe_bot_core::{
         LoginStartResponse, MailedCode, PutHomeRequest, RemoveEmailRequest,
         Renewal, ResetRequest, ResetResponse, ResetStartRequest,
         SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupRequest, SignupResponse,
+        SignupCodeRequest, SignupRequest, SignupResponse, WaitlistJoinRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -46,7 +46,7 @@ use crate::{
     },
     view::{
         AccountDeletion, CodeTask, EmailChange, ErrorKind, ErrorView, LinkView,
-        RenewalView, SessionStep, SessionTask,
+        RenewalView, SessionStep, SessionTask, SignupPolicy,
     },
 };
 
@@ -1200,6 +1200,46 @@ impl Ctx {
             self.bot
                 .post::<_, Renewal>("/reset/renewal", &request, None);
         renewal.await.map(RenewalView::of).map_err(|e| e.view())
+    }
+
+    // --- The waiting list --- //
+
+    /// Whether signing up needs an invite, as lexe.bot says.
+    pub(super) async fn signup_policy(
+        &self,
+    ) -> Result<SignupPolicy, ErrorView> {
+        let policy = self.bot.get("/signup/policy", None);
+        policy.await.map(SignupPolicy::of).map_err(|e| e.view())
+    }
+
+    /// Asks lexe.bot to mail `email` a link that confirms its place on the
+    /// waiting list.
+    pub(super) async fn join_waitlist(
+        &self,
+        email: String,
+    ) -> Result<(), ErrorView> {
+        let email = check_email(&email, ErrorKind::Email)?;
+        let request = WaitlistJoinRequest { email };
+        let joined =
+            self.bot.post::<_, Empty>("/waitlist/join", &request, None);
+        match joined.await {
+            Ok(Empty {}) => Ok(()),
+            Err(e) => Err(TaskError::in_field(e, ErrorKind::Email).view()),
+        }
+    }
+
+    /// Follows the waiting list's mailed link `token` to `path`: confirms
+    /// its address's place, or takes it off.
+    pub(super) async fn follow_waitlist_link(
+        &self,
+        path: &str,
+        token: &Secret,
+    ) -> Result<(), ErrorView> {
+        let request = LinkRequest {
+            token: token.expose().to_owned(),
+        };
+        let followed = self.bot.post::<_, Empty>(path, &request, None);
+        followed.await.map(|Empty {}| ()).map_err(|e| e.view())
     }
 
     /// Resets the account of the mailed link `token` under `password`, as a

@@ -356,6 +356,32 @@ impl Backend for Remote {
                 let ask = async move { asker.stop_renewal(&token).await };
                 return ctx.answer(answer, Box::pin(ask));
             }
+            Effect::AskSignupPolicy { answer } => {
+                let asker = ctx.clone();
+                let ask = async move { asker.signup_policy().await };
+                return ctx.answer(answer, Box::pin(ask));
+            }
+            Effect::JoinWaitlist { email, answer } => {
+                let asker = ctx.clone();
+                let ask = async move { asker.join_waitlist(email).await };
+                return ctx.answer(answer, Box::pin(ask));
+            }
+            Effect::ConfirmWaitlist { token, answer } => {
+                let asker = ctx.clone();
+                let ask = async move {
+                    asker
+                        .follow_waitlist_link("/waitlist/confirm", &token)
+                        .await
+                };
+                return ctx.answer(answer, Box::pin(ask));
+            }
+            Effect::LeaveWaitlist { token, answer } => {
+                let asker = ctx.clone();
+                let ask = async move {
+                    asker.follow_waitlist_link("/waitlist/leave", &token).await
+                };
+                return ctx.answer(answer, Box::pin(ask));
+            }
             effect => effect,
         };
 
@@ -367,7 +393,11 @@ impl Backend for Remote {
             | Effect::Reset { .. }
             | Effect::AskReset { .. }
             | Effect::LookAtLink { .. }
-            | Effect::StopRenewal { .. } => unreachable!("Run above"),
+            | Effect::StopRenewal { .. }
+            | Effect::AskSignupPolicy { .. }
+            | Effect::JoinWaitlist { .. }
+            | Effect::ConfirmWaitlist { .. }
+            | Effect::LeaveWaitlist { .. } => unreachable!("Run above"),
             Effect::Attach { file, answer } => {
                 let uploads = ctx.lock().uploads.clone();
                 match uploads {

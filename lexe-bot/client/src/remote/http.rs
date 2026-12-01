@@ -423,6 +423,7 @@ impl ApiError {
             (_, Some(BotErrorKind::LinkGone)) => ErrorKind::LinkGone,
             (_, Some(BotErrorKind::NothingToResume)) =>
                 ErrorKind::NothingToResume,
+            (_, Some(BotErrorKind::SignupOpen)) => ErrorKind::SignupOpen,
             _ => ErrorKind::Other,
         };
         ErrorView::new(kind, self.to_string())

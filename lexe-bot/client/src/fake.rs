@@ -53,6 +53,11 @@
 //!   through when asked again. [`RENEWAL_LINK`] stops a plan that renews, and
 //!   [`NO_RENEWAL_LINK`] finds that nothing renews. Every other token is a dead
 //!   link. A used link is dead too, until the client starts again.
+//! - Signing up needs an invite only in [`Scenario::InviteRequired`], where the
+//!   waiting list is open: a join mails nothing, and the mailed links' tokens
+//!   are fixed. [`WAITLIST_CONFIRM_LINK`] confirms the address, as often as it
+//!   is followed, and [`WAITLIST_LEAVE_LINK`] takes it off the list, once until
+//!   the client starts again. Every other token is a dead link.
 //! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
@@ -120,7 +125,8 @@ use crate::{
         self, AccountDeletion, AttachmentView, CodeTask, ComputerView,
         ConnectState, DeletionState, EmailChange, ErrorKind, ErrorView,
         HomeState, LinkPurpose, LinkView, PairingState, PortalView,
-        RenewalView, SessionStep, SessionTask, SyncState, WakeStep,
+        RenewalView, SessionStep, SessionTask, SignupPolicy, SyncState,
+        WakeStep,
     },
 };
 
@@ -154,6 +160,8 @@ pub const RESET_FAILS_LINK: &str = "reset-fails";
 pub const RESET_LOST_LINK: &str = "reset-lost";
 pub const RENEWAL_LINK: &str = "renewal";
 pub const NO_RENEWAL_LINK: &str = "no-renewal";
+pub const WAITLIST_CONFIRM_LINK: &str = "confirm";
+pub const WAITLIST_LEAVE_LINK: &str = "leave";
 
 /// The pretend key host of lexe.cloud's key service that the fake offers,
 /// by its certificate key.
@@ -170,7 +178,8 @@ pub enum Scenario {
     SignedOut,
     SignedIn,
     /// Signed out, where a sign-up needs an invite: one without fails with
-    /// an `invite` error, while one with any invite goes on.
+    /// an `invite` error, while one with any invite goes on. The waiting
+    /// list is open.
     InviteRequired,
     /// Signed out, with a sign-up begun on this device that may have gone
     /// through: `sign_up` with any password but [`WRONG_PASSWORD`] finishes
@@ -897,6 +906,18 @@ impl Backend for FakeBackend {
             Effect::StopRenewal { token, answer } => Box::pin(async move {
                 let _ = answer.send(ctx.stop_renewal(&token).await);
             }),
+            Effect::AskSignupPolicy { answer } => Box::pin(async move {
+                let _ = answer.send(Ok(ctx.signup_policy().await));
+            }),
+            Effect::JoinWaitlist { email, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.join_waitlist(&email).await);
+            }),
+            Effect::ConfirmWaitlist { token, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.confirm_waitlist(&token).await);
+            }),
+            Effect::LeaveWaitlist { token, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.leave_waitlist(&token).await);
+            }),
             Effect::Attach { file, answer } => Box::pin(async move {
                 let _ = answer.send(Ok(ctx.attach(file)));
             }),
@@ -1255,6 +1276,47 @@ impl Ctx {
         world.used_links.insert(token.to_owned());
         self.show_new(&mut world);
         Ok(())
+    }
+
+    // --- The waiting list --- //
+
+    async fn signup_policy(&self) -> SignupPolicy {
+        self.platform.sleep(Self::LATENCY).await;
+        match self.scenario {
+            Scenario::InviteRequired => SignupPolicy::InviteOnly,
+            _ => SignupPolicy::Open,
+        }
+    }
+
+    async fn join_waitlist(&self, email: &str) -> Result<(), ErrorView> {
+        helpers::email(email, ErrorKind::Email)?;
+        if self.signup_policy().await == SignupPolicy::Open {
+            let message = "Sign-up is open, so there's no waiting list.";
+            return Err(ErrorView::new(ErrorKind::SignupOpen, message));
+        }
+        Ok(())
+    }
+
+    async fn confirm_waitlist(&self, token: &Secret) -> Result<(), ErrorView> {
+        self.platform.sleep(Self::LATENCY).await;
+        match token.expose() {
+            WAITLIST_CONFIRM_LINK => Ok(()),
+            _ => Err(Self::link_gone()),
+        }
+    }
+
+    async fn leave_waitlist(&self, token: &Secret) -> Result<(), ErrorView> {
+        self.platform.sleep(Self::LATENCY).await;
+        let token = token.expose();
+        let mut world = self.lock();
+        Self::check_unused(&world, token)?;
+        match token {
+            WAITLIST_LEAVE_LINK => {
+                world.used_links.insert(token.to_owned());
+                Ok(())
+            }
+            _ => Err(Self::link_gone()),
+        }
     }
 
     /// lexe.bot's refusal of a link that is unknown, expired or used.
@@ -6263,6 +6325,35 @@ mod test {
             .await
             .unwrap();
         ui.until("the code with an email", new_code).await;
+    }
+
+    /// The waiting list, open only where signing up needs an invite: a
+    /// join, and its links by the fake's fixed tokens, a confirmation as
+    /// often as asked and a leave once.
+    #[tokio::test(start_paused = true)]
+    async fn the_waiting_list_by_fixed_tokens() {
+        let kind = |e: ErrorView| e.kind;
+        let open = client(Scenario::SignedOut);
+        assert_eq!(open.signup_policy().await, Ok(SignupPolicy::Open));
+        let joined = open.join_waitlist("someone@example.com".to_owned());
+        assert_eq!(joined.await.map_err(kind), Err(ErrorKind::SignupOpen));
+
+        let gated = client(Scenario::InviteRequired);
+        let policy = gated.signup_policy().await;
+        assert_eq!(policy, Ok(SignupPolicy::InviteOnly));
+        let join = |email: &str| gated.join_waitlist(email.to_owned());
+        assert_eq!(join("someone@example.com").await, Ok(()));
+        assert_eq!(join("someone").await.map_err(kind), Err(ErrorKind::Email));
+        let confirm = |token: &str| gated.confirm_waitlist(Secret::new(token));
+        let leave = |token: &str| gated.leave_waitlist(Secret::new(token));
+        let gone = Err(ErrorKind::LinkGone);
+        for _ in 0..2 {
+            assert_eq!(confirm(WAITLIST_CONFIRM_LINK).await, Ok(()));
+        }
+        assert_eq!(confirm("dead").await.map_err(kind), gone);
+        assert_eq!(leave(WAITLIST_LEAVE_LINK).await, Ok(()));
+        assert_eq!(leave(WAITLIST_LEAVE_LINK).await.map_err(kind), gone);
+        assert_eq!(leave("dead").await.map_err(kind), gone);
     }
 
     /// The cloud home's connections and the flow this device runs on it.

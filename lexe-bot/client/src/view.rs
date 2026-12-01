@@ -767,6 +767,9 @@ pub enum ErrorKind {
     /// Renewal can't resume, as nothing can pay for the plan: a checkout
     /// pays, or saves a card.
     NothingToResume,
+    /// Signing up needs no invite, so there is no waiting list: the sign-up
+    /// form is the way in.
+    SignupOpen,
     /// A file larger than a message may carry, or more files than it may.
     TooLarge,
     /// The account's files fill its storage, so it keeps no more.
@@ -775,6 +778,21 @@ pub enum ErrorKind {
     Network,
     /// Anything else.
     Other,
+}
+
+// --- The waiting list --- //
+
+/// Whether signing up needs an invite.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SignupPolicy {
+    /// Anyone may sign up.
+    Open,
+    /// Signing up needs an invite code; without one, an address may join
+    /// the waiting list.
+    InviteOnly,
 }
 
 // --- Mailed links --- //
@@ -813,6 +831,15 @@ pub struct RenewalView {
     /// When the months paid for end, in unix seconds, if the account has
     /// had a plan.
     pub paid_until: Option<u64>,
+}
+
+impl SignupPolicy {
+    pub(crate) fn of(policy: api::SignupPolicy) -> Self {
+        match policy.invite_required {
+            true => Self::InviteOnly,
+            false => Self::Open,
+        }
+    }
 }
 
 impl LinkView {

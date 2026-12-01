@@ -49,7 +49,7 @@ use crate::{
         CreditHistoryView, CreditsView, EmailChange, ErrorKind, ErrorView,
         HomeView, LinkView, ModelView, NwcWallet, PayMethod, PaymentState,
         PortalView, RenewalView, RoutineView, ScheduleView, SendMode,
-        SessionStep, SessionTask, SessionView, SettingsView,
+        SessionStep, SessionTask, SessionView, SettingsView, SignupPolicy,
     },
 };
 
@@ -178,6 +178,22 @@ pub(crate) enum Effect {
     StopRenewal {
         token: Secret,
         answer: Answer<RenewalView>,
+    },
+    // The waiting list's, as `Client`'s functions ask: each answers.
+    AskSignupPolicy {
+        answer: Answer<SignupPolicy>,
+    },
+    JoinWaitlist {
+        email: String,
+        answer: Answer<()>,
+    },
+    ConfirmWaitlist {
+        token: Secret,
+        answer: Answer<()>,
+    },
+    LeaveWaitlist {
+        token: Secret,
+        answer: Answer<()>,
     },
     // The unlocked account's files, as `Client::attach` and
     // `Client::download` ask: each answers.
@@ -414,6 +430,42 @@ impl Client {
         token: Secret,
     ) -> Result<RenewalView, ErrorView> {
         self.ask(|answer| Effect::StopRenewal { token, answer })
+            .await
+    }
+
+    // --- The waiting list --- //
+
+    /// Whether signing up needs an invite, for the sign-up screen to say so
+    /// before anything is typed. A screen that can't ask behaves as if it
+    /// doesn't know.
+    pub async fn signup_policy(&self) -> Result<SignupPolicy, ErrorView> {
+        self.ask(|answer| Effect::AskSignupPolicy { answer }).await
+    }
+
+    /// Asks lexe.bot to mail `email` a link that confirms its place on the
+    /// waiting list. The answer is the same whether or not the address is
+    /// on it, or an account's: only a malformed address, a limit, a server
+    /// where signing up is open (kind `signup_open`), or the network fails
+    /// it.
+    pub async fn join_waitlist(&self, email: String) -> Result<(), ErrorView> {
+        self.ask(|answer| Effect::JoinWaitlist { email, answer })
+            .await
+    }
+
+    /// Puts the address of the mailed link `token` on the waiting list. A
+    /// link that is unknown or lapsed fails with kind `link_gone`.
+    pub async fn confirm_waitlist(
+        &self,
+        token: Secret,
+    ) -> Result<(), ErrorView> {
+        self.ask(|answer| Effect::ConfirmWaitlist { token, answer })
+            .await
+    }
+
+    /// Takes the address of the mailed link `token` off the waiting list. A
+    /// link whose address isn't on it fails with kind `link_gone`.
+    pub async fn leave_waitlist(&self, token: Secret) -> Result<(), ErrorView> {
+        self.ask(|answer| Effect::LeaveWaitlist { token, answer })
             .await
     }
 
