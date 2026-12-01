@@ -121,6 +121,7 @@ use crate::{
     keys::Keys,
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
+    search,
     view::{
         self, AccountDeletion, AttachmentView, CodeTask, ComputerView,
         ConnectState, DeletionState, EmailChange, ErrorKind, ErrorView,
@@ -891,6 +892,8 @@ impl Backend for FakeBackend {
             Effect::FilesDeadline { .. } => return,
             Effect::ModelQuiet { chat, count } =>
                 Box::pin(async move { ctx.model_quiet(chat, count).await }),
+            Effect::Search { n } =>
+                Box::pin(search::run(ctx.client.clone(), n)),
             Effect::AskReset { email, answer } => Box::pin(async move {
                 let _ = answer.send(ctx.ask_reset(&email).await);
             }),
@@ -5457,13 +5460,14 @@ mod test {
             HomeView, MemoryAuthor, MissedView, ModelView, NotKeptReason,
             NwcWallet, OfferState, PayMethod, PaymentState, PaymentView,
             PlanAction, PlanRenewal, PlanState, PortalView, RenewsBy,
-            RoutineView, RunView, SandboxView, ScheduleView, SendMode,
-            SendView, SessionView, SettingsView, ToolStatus, TurnOutcome,
-            WaitingView, WalletKind, WalletStanding, WhyOut,
+            RoutineView, RunView, SandboxView, ScheduleView, SearchView,
+            SendMode, SendView, SessionView, SettingsView, ToolStatus,
+            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
 
     mod files;
+    mod searches;
 
     /// What a UI holds: the views, as it applies the updates.
     #[derive(Debug, Default, PartialEq)]
@@ -5478,6 +5482,7 @@ mod test {
         models: Vec<ModelView>,
         settings: Option<SettingsView>,
         routines: Vec<RoutineView>,
+        search: SearchView,
     }
 
     /// A [`Mirror`] fed by a subscription, and what it was told once.
@@ -5530,6 +5535,7 @@ mod test {
                 Update::Models { models } => self.models = models,
                 Update::Settings { settings } => self.settings = settings,
                 Update::Routines { routines } => self.routines = routines,
+                Update::Search { search } => self.search = search,
                 Update::Composer { .. }
                 | Update::Unsent { .. }
                 | Update::PasswordChanged { .. }

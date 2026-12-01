@@ -49,3 +49,4 @@ mod email;
 pub mod fake;
 mod keys;
 mod remote;
+mod search;

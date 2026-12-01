@@ -203,6 +203,13 @@ pub enum Intent {
         call: String,
         allow: bool,
     },
+    /// Searches the chats the list shows for `query`, on this device, as the
+    /// user types it, by its first 256 characters and of those its first 16
+    /// words; one with no words ends the search and forgets it. See
+    /// [`SearchView`](crate::view::SearchView).
+    Search {
+        query: String,
+    },
 
     // --- Hints --- //
     /// The composer gained focus, in `chat` or a new chat's: the home

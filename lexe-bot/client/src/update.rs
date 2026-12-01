@@ -13,8 +13,8 @@ use ts_rs::TS;
 
 use crate::view::{
     AttachmentView, Block, ChatSummary, ChatView, CreditHistoryView,
-    CreditsView, ErrorView, HomeView, ModelView, RoutineView, SessionView,
-    SettingsView,
+    CreditsView, ErrorView, HomeView, ModelView, RoutineView, SearchView,
+    SessionView, SettingsView,
 };
 
 /// A change to a view model, tagged by its `kind`.
@@ -68,6 +68,10 @@ pub enum Update {
     /// Every routine not deleted.
     Routines {
         routines: Vec<RoutineView>,
+    },
+    /// The search of the chats: `off` until a `search` asks for one.
+    Search {
+        search: SearchView,
     },
     /// Sets the composer's text and files, as a rewind does.
     Composer {

@@ -916,6 +916,66 @@ pub struct ChatView {
     pub pending: bool,
 }
 
+/// The search of the chats, tagged by its `kind`. It runs on this device,
+/// over the chats the list shows: by title, and by the text of the user's
+/// messages and the agent's answers on the branch each shows. Hits are the
+/// title hits, then the text hits, each newest first, at most
+/// [`SearchView::MAX_HITS`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SearchView {
+    /// No search: the list shows every chat.
+    #[default]
+    Off,
+    /// Searching for `query`, as it was asked up to its 256th character:
+    /// `hits` are those found so far.
+    Searching { query: String, hits: Vec<SearchHit> },
+    /// Searched for `query`: `more` if it stopped at the most hits with
+    /// more to find.
+    Hits {
+        query: String,
+        hits: Vec<SearchHit>,
+        more: bool,
+    },
+}
+
+impl SearchView {
+    /// The most hits a search finds.
+    pub const MAX_HITS: usize = 50;
+    /// The most characters of a query searched: the rest are ignored.
+    pub const MAX_QUERY_CHARS: usize = 256;
+    /// The most words searched of a query's first
+    /// [`MAX_QUERY_CHARS`](Self::MAX_QUERY_CHARS): the rest are ignored.
+    pub const MAX_WORDS: usize = 16;
+}
+
+/// A chat that a search found: every word of the query is in its title,
+/// or in its title and one of its messages, which `excerpt` shows.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct SearchHit {
+    pub chat: String,
+    pub title: String,
+    /// The message's text around its first match, unless the title holds
+    /// every word: plain text, never markdown, a line or two cut by
+    /// characters, with `…` where it was cut and each run of white space a
+    /// space.
+    pub excerpt: Option<Vec<ExcerptSpan>>,
+}
+
+/// A piece of a [`SearchHit`]'s excerpt.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ExcerptSpan {
+    pub text: String,
+    /// A word of the query.
+    pub mark: bool,
+}
+
 /// What the agent is doing in a chat.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]

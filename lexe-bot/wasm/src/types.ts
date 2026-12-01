@@ -630,6 +630,15 @@ export type ErrorView = { kind: ErrorKind,
 message: string, };
 
 /**
+ * A piece of a [`SearchHit`]'s excerpt.
+ */
+export type ExcerptSpan = { text: string, 
+/**
+ * A word of the query.
+ */
+mark: boolean, };
+
+/**
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
@@ -913,7 +922,7 @@ model: string | null,
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
  * message with files may have no text.
  */
-attachments?: Array<AttachmentView>, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
+attachments?: Array<AttachmentView>, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, };
 
 /**
  * What a mailed link does.
@@ -1307,6 +1316,28 @@ export type SandboxView = { "kind": "in_force" } | { "kind": "off", why: string,
 export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", expr: string, tz: string, } | { "kind": "unknown" };
 
 /**
+ * A chat that a search found: every word of the query is in its title,
+ * or in its title and one of its messages, which `excerpt` shows.
+ */
+export type SearchHit = { chat: string, title: string, 
+/**
+ * The message's text around its first match, unless the title holds
+ * every word: plain text, never markdown, a line or two cut by
+ * characters, with `…` where it was cut and each run of white space a
+ * space.
+ */
+excerpt: Array<ExcerptSpan> | null, };
+
+/**
+ * The search of the chats, tagged by its `kind`. It runs on this device,
+ * over the chats the list shows: by title, and by the text of the user's
+ * messages and the agent's answers on the branch each shows. Hits are the
+ * title hits, then the text hits, each newest first, at most
+ * [`SearchView::MAX_HITS`].
+ */
+export type SearchView = { "kind": "off" } | { "kind": "searching", query: string, hits: Array<SearchHit>, } | { "kind": "hits", query: string, hits: Array<SearchHit>, more: boolean, };
+
+/**
  * A secret of the user's: a password, a recovery code, a code mailed to
  * them, a pairing code, a wallet's connection string, or a link that
  * whoever opens it could use in the user's place. The core exposes it only
@@ -1500,7 +1531,7 @@ keys: Array<string> | null,
 /**
  * The blocks that are new or changed, whole.
  */
-blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "credit_history", history: CreditHistoryView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "composer", 
+blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "credit_history", history: CreditHistoryView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "search", search: SearchView, } | { "kind": "composer", 
 /**
  * The chat whose composer it is.
  */

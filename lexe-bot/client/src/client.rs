@@ -48,8 +48,9 @@ use crate::{
         ChatSummary, ChatView, CodeTask, ConnectBy, ConnectState,
         CreditHistoryView, CreditsView, EmailChange, ErrorKind, ErrorView,
         HomeView, LinkView, ModelView, NwcWallet, PayMethod, PaymentState,
-        PortalView, RenewalView, RoutineView, ScheduleView, SendMode,
-        SessionStep, SessionTask, SessionView, SettingsView, SignupPolicy,
+        PortalView, RenewalView, RoutineView, ScheduleView, SearchView,
+        SendMode, SessionStep, SessionTask, SessionView, SettingsView,
+        SignupPolicy,
     },
 };
 
@@ -160,6 +161,11 @@ pub(crate) enum Effect {
     ModelQuiet {
         chat: ChatId,
         count: u64,
+    },
+    /// Searches the text of search `n` a slice at a time, while it is the
+    /// account's search.
+    Search {
+        n: u64,
     },
     // The reset by email's, as `Client`'s functions ask: each answers.
     AskReset {
@@ -331,6 +337,7 @@ struct Views {
     models: Vec<ModelView>,
     settings: Option<SettingsView>,
     routines: Vec<RoutineView>,
+    search: SearchView,
 }
 
 impl Client {
@@ -981,6 +988,7 @@ impl State {
             };
         };
         let state = &mut account.state;
+        let chats = state.chat_summaries();
         let chat = state.chat_view();
         let blocks = match (state.open, &chat) {
             (Some(open), Some(_)) => state.blocks(open),
@@ -988,7 +996,8 @@ impl State {
         };
         Views {
             session: Some(session),
-            chats: state.chat_summaries(),
+            search: state.search_view(&chats),
+            chats,
             chat,
             blocks,
             homes: state.home_views(),
@@ -1084,6 +1093,8 @@ impl Account {
                 let chat = chat.as_deref().map(|chat| state.known_chat(chat));
                 return Ok(state.open_chat(chat.transpose()?, now));
             }
+            Intent::Search { query } =>
+                return Ok(state.search(query).into_iter().collect()),
             Intent::Send {
                 chat: None,
                 text,
@@ -1768,6 +1779,11 @@ impl Views {
                 routines: next.routines.clone(),
             });
         }
+        if self.search != next.search {
+            updates.push(Update::Search {
+                search: next.search.clone(),
+            });
+        }
         *self = next;
         updates
     }
@@ -1804,6 +1820,9 @@ impl Views {
         });
         updates.push(Update::Routines {
             routines: self.routines.clone(),
+        });
+        updates.push(Update::Search {
+            search: self.search.clone(),
         });
         updates
     }

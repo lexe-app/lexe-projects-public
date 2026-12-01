@@ -47,6 +47,7 @@ use crate::{
     intent::Secret,
     keys::Keys,
     markdown::{MarkdownStream, MdBlock},
+    search::Search,
     update::Update,
     view::{
         AllowanceView, ApprovalMode, AttachmentView, CanView, ChatSummary,
@@ -58,9 +59,9 @@ use crate::{
         MemoryView, MissedView, ModelView, NextComputer, NotKeptReason,
         OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
         PeriodView, PlanAction, PlanRenewal, PlanState, PlanView, PortalView,
-        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SendMode,
-        SendView, SettingsView, SyncState, SyncView, TurnOutcome, WaitingView,
-        WalletKind, WalletStanding, WalletView, WhyOut,
+        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SearchView,
+        SendMode, SendView, SettingsView, SyncState, SyncView, TurnOutcome,
+        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -211,6 +212,10 @@ pub(crate) struct AccountState {
     pub open: Option<ChatId>,
     /// Where a new chat goes, if the user chose.
     pub selected: Option<HomeId>,
+    /// The search of the chats, while one is asked for.
+    search: Option<Search>,
+    /// How many searches began, which names the last.
+    searches: u64,
     /// The account's credit and plan, once this session read them.
     pub credits: Option<Credits>,
     /// The credit as this device kept it from an earlier session, until
@@ -496,6 +501,8 @@ impl AccountState {
             starting_over: BTreeMap::new(),
             open: None,
             selected: None,
+            search: None,
+            searches: 0,
             credits: None,
             kept_credits: None,
             paying: None,
@@ -1574,6 +1581,31 @@ impl AccountState {
         leaf
     }
 
+    /// Searches the listed chats for `query`, by title at once, or ends the
+    /// search for a query with no words: the text search's task, if it has
+    /// one to run.
+    pub fn search(&mut self, query: String) -> Option<Effect> {
+        self.searches += 1;
+        let chats = self.chat_summaries();
+        self.search = Search::new(self.searches, query, &chats);
+        let search = self.search.as_ref()?;
+        search.searching().then_some(Effect::Search { n: search.n })
+    }
+
+    /// Searches the text on for search `n`, if it is still the search,
+    /// until `out_of_time`: whether it goes on.
+    pub fn search_on(
+        &mut self,
+        n: u64,
+        out_of_time: impl FnMut() -> bool,
+    ) -> bool {
+        match &mut self.search {
+            Some(search) if search.n == n =>
+                search.slice(&self.model, out_of_time),
+            _ => false,
+        }
+    }
+
     // --- Views --- //
 
     /// Every chat, newest first: those created, and those requested.
@@ -1666,6 +1698,14 @@ impl AccountState {
             model_quiet,
             pending: self.pending(&id),
         })
+    }
+
+    /// The search, of `chats`, the list as it shows.
+    pub fn search_view(&self, chats: &[ChatSummary]) -> SearchView {
+        match &self.search {
+            Some(search) => search.view(chats),
+            None => SearchView::Off,
+        }
     }
 
     /// How the copy of the log stands.
