@@ -128,9 +128,7 @@ impl Hub {
             halted: None,
             update: None,
             answered: VecDeque::new(),
-            connections: ConnectionsState::Unavailable {
-                why: "Connections are starting".to_owned(),
-            },
+            connections: ConnectionsState::Starting,
             ended: VecDeque::new(),
         };
         Self {
@@ -565,9 +563,7 @@ mod test {
             changes_files: true,
         };
         let connections = ToClient::Connections {
-            state: ConnectionsState::Unavailable {
-                why: "Connections are starting".to_owned(),
-            },
+            state: ConnectionsState::Starting,
         };
         let expected = [
             status(vec![run(RunState::Thinking)]),

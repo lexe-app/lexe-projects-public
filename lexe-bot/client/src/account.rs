@@ -3307,11 +3307,12 @@ mod test {
         };
         state.set_home_state(cloud, online);
         assert_eq!(can(&state, cloud), None);
-        let starting = ConnectionsState::Unavailable {
-            why: "Connections are starting".to_owned(),
+        let why = "This home's connections don't open";
+        let unopened = ConnectionsState::Unavailable {
+            why: why.to_owned(),
         };
         let said = [
-            (cloud, starting),
+            (cloud, unopened),
             (
                 machine,
                 ConnectionsState::Ready {
@@ -3324,7 +3325,7 @@ mod test {
             state.on_message(home, message, 0);
         }
         let unavailable = ConnectableView::Unavailable {
-            why: "Connections are starting".to_owned(),
+            why: why.to_owned(),
         };
         assert_eq!(can(&state, cloud), Some(unavailable));
         assert_eq!(can(&state, machine), ready(&google));
@@ -3334,6 +3335,47 @@ mod test {
         state.set_home_state(cloud, HomeState::Asleep);
         assert_eq!(can(&state, cloud), ready(&both));
         assert_eq!(can(&state, machine), None);
+    }
+
+    /// A cloud home whose connections are starting can connect what the
+    /// account says, as while it slept, and a flow started there goes to
+    /// it at once, to wait for the start; a machine home that says so can
+    /// connect nothing, as one whose state is unknown.
+    #[test]
+    fn a_starting_cloud_home_offers_the_accounts() {
+        let (mut state, cloud, machine) = with_homes();
+        state.cloud_connectable =
+            Some(vec![LogProvider::Google, LogProvider::Microsoft]);
+        for home in [cloud, machine] {
+            let online = HomeState::Online {
+                computer: ComputerView::Ready,
+            };
+            state.set_home_state(home, online);
+            let starting = ToClient::Connections {
+                state: ConnectionsState::Starting,
+            };
+            state.on_message(home, starting, 0);
+        }
+        let can =
+            |state: &AccountState, home| state.home_connect_view(home).can;
+        let both =
+            vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
+        let ready = ConnectableView::Ready { providers: both };
+        assert_eq!(can(&state, cloud), Some(ready));
+        assert_eq!(can(&state, machine), None);
+
+        let microsoft = ConnectionProvider::Microsoft;
+        let effects = state.connect_home(cloud, microsoft, vec![Grant::Mail]);
+        let sent = effects.unwrap().into_iter().any(|effect| {
+            matches!(
+                effect,
+                Effect::Session { home, message: ToHome::Connect { .. } }
+                    if home == cloud
+            )
+        });
+        assert!(sent);
+        let flow = state.home_connect_view(cloud).flow.unwrap();
+        assert_eq!(flow.state, ConnectState::Starting);
     }
 
     /// An active plan is out once the week's allowance left doesn't cover

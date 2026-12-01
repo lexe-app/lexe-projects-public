@@ -382,6 +382,9 @@ pub enum RunState {
 pub enum ConnectionsState {
     /// It connects these, as its backend configured it.
     Ready { providers: Vec<ConnectionProvider> },
+    /// It hasn't read its vault yet, so it can't tell. A flow begun now
+    /// waits for the read.
+    Starting,
     /// Neither connects nor uses a connection, as `why` says.
     Unavailable { why: String },
     /// A state this version doesn't know.
@@ -2684,6 +2687,15 @@ mod test {
                 json!({
                     "kind": "connections",
                     "state": { "state": "ready", "providers": ["google"] },
+                }),
+            ),
+            (
+                ToClient::Connections {
+                    state: ConnectionsState::Starting,
+                },
+                json!({
+                    "kind": "connections",
+                    "state": { "state": "starting" },
                 }),
             ),
             (

@@ -221,27 +221,30 @@ impl AccountState {
 
     /// What `home` can connect, or `Err` with why it can't, as its session
     /// last said. A cloud home whose session isn't open, as while it sleeps,
-    /// can connect what the account says the backend does. None while
-    /// unknown, as in the moment between a session's open and its home's
-    /// first word.
+    /// can connect what the account says the backend does, as can one whose
+    /// connections are starting, which a flow waits for. None while unknown,
+    /// as in the moment between a session's open and its home's first word.
     fn can_connect(
         &self,
         home: HomeId,
     ) -> Option<Result<&[log::ConnectionProvider], &str>> {
+        let from_account = || {
+            let found = self.home(&home);
+            let cloud = found.is_some_and(|h| *h.home_kind == HomeKind::Cloud);
+            let backend = self.cloud_connectable.as_deref();
+            backend.filter(|_| cloud).map(Ok)
+        };
         match self.connectable.get(&home) {
             Some(ConnectionsState::Ready { providers }) => Some(Ok(providers)),
+            Some(ConnectionsState::Starting) => from_account(),
             Some(ConnectionsState::Unavailable { why }) => Some(Err(why)),
             Some(ConnectionsState::Unknown) => None,
             None => {
-                let found = self.home(&home);
-                let cloud =
-                    found.is_some_and(|h| *h.home_kind == HomeKind::Cloud);
                 let open = matches!(
                     self.home_states.get(&home),
                     Some(HomeState::Online { .. })
                 );
-                let backend = self.cloud_connectable.as_deref();
-                backend.filter(|_| cloud && !open).map(Ok)
+                from_account().filter(|_| !open)
             }
         }
     }

@@ -526,7 +526,8 @@ impl Connections {
     } else {
         Backend::TIMEOUT
     };
-    /// Why a connection has no token until [`Self::start`] ends.
+    /// Why a connection has no token, and a flow opens none, until
+    /// [`Self::start`] ends.
     const STARTING: &str = "Connections are starting; try again soon";
     /// How long [`Self::revoke_held`] waits for the provider.
     const REVOKE_WAIT: Duration = Duration::from_secs(10);
@@ -756,6 +757,7 @@ impl Connections {
     fn closed(&self) -> Option<String> {
         match &*self.state.borrow() {
             ConnectionsState::Ready { .. } => None,
+            ConnectionsState::Starting => Some(Self::STARTING.to_owned()),
             ConnectionsState::Unavailable { why } => Some(why.clone()),
             ConnectionsState::Unknown => Some("Connections are unknown".into()),
         }
@@ -1054,19 +1056,16 @@ impl Connections {
         held: &VaultState,
         providers: &[Arc<dyn OAuthProvider>],
     ) -> ConnectionsState {
-        let why = match held {
+        match held {
             VaultState::Open { .. } => {
                 let providers = providers.iter().map(|p| p.provider());
-                return ConnectionsState::Ready {
+                ConnectionsState::Ready {
                     providers: providers.collect(),
-                };
+                }
             }
-            VaultState::Unread => "Connections are starting",
+            VaultState::Unread => ConnectionsState::Starting,
             VaultState::Absent { why } | VaultState::Unreadable { why, .. } =>
-                why,
-        };
-        ConnectionsState::Unavailable {
-            why: why.to_owned(),
+                ConnectionsState::Unavailable { why: why.clone() },
         }
     }
 

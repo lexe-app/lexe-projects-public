@@ -1185,13 +1185,15 @@ async fn reading(world: &World) -> Running {
 }
 
 /// A flow begun during the start, as by the press that woke the home,
-/// waits for it, then opens and connects.
+/// waits for it, then opens and connects. Meanwhile the home says it is
+/// starting.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flow_during_the_start_opens_once_it_ends() {
     let (world, google) = world().await;
     google.consent(give(ada()));
     let running = reading(&world).await;
     let mut client = Client::new(&running);
+    client.connections(ConnectionsState::Starting).await;
 
     let flow = client.begin(&[Grant::Mail]);
     let connections = &running.home.connections;
@@ -1205,6 +1207,7 @@ async fn a_flow_during_the_start_opens_once_it_ends() {
     assert_eq!(world.backend.open_flows(), 0);
 
     world.backend.hold_vault_reads(false);
+    client.connections(ready()).await;
     let url = client.opened(flow).await;
     browse(&url).await;
     connected(client.ended(flow).await);
@@ -1221,7 +1224,7 @@ async fn a_flow_the_start_outlasts_is_told_so() {
 
     let began = Instant::now();
     let flow = client.begin(&[Grant::Mail]);
-    let why = "Connections are starting".to_owned();
+    let why = "Connections are starting; try again soon".to_owned();
     assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
     assert!(began.elapsed() >= Connections::START_WAIT);
     assert_eq!(world.backend.open_flows(), 0);
