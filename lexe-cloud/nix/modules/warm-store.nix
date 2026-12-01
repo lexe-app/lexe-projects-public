@@ -98,10 +98,20 @@ let
         nativeBuildInputs = [ pkgs.jq ];
       }
       ''
+        # find lists a directory in its order on the builder's filesystem,
+        # which differs between builders, so each list sorts what find
+        # finds under each path it starts from. The paths keep the order
+        # this code gives them.
+        findSorted() {
+          local starts=$1 start
+          shift
+          for start in $starts; do find "$start" "$@" | LC_ALL=C sort; done
+        }
+
         mkdir "$out"
-        find $(< ${
+        findSorted "$(< ${
           pkgs.closureInfo { rootPaths = [ tenant.systemd.package ] ++ packages.wrong; }
-        }/store-paths) -type f \( \
+        }/store-paths)" -type f \( \
           -path '*/bin/*' -o -path '*/libexec/*' -o -name '*.so' -o -name '*.so.*' \
           -o -name '*.cache' -o -name '*.compiled' -o -path '*/share/X11/xkb/*' \
           \) > "$out/first"
@@ -122,7 +132,7 @@ let
         ' "$NIX_ATTRS_JSON_FILE" > paths
 
         share='applications|backgrounds|dbus-1|desktop-directories|fontconfig|glib-2.0|gsettings-schemas|gvfs|mime|polkit-1|systemd|themes|thumbnailers|X11|xfce4|xfwm4|xkeyboard-config-2|zoneinfo'
-        find $(< paths) -regextype posix-extended -type f \( \
+        findSorted "$(< paths)" -regextype posix-extended -type f \( \
             -regex '/nix/store/[^/]+(/[^/]+)?' \
             -o -regex '/nix/store/[^/]+/(bin|sbin|libexec|etc|example)/.*' \
             -o \( -regex '/nix/store/[^/]+/lib/.*' \
@@ -136,17 +146,17 @@ let
         printf '%s\n' ${config.system.modulesTree}/lib/modules/*/modules.*.bin >> kinds
         grep -vxFf "$out/first" kinds > "$out/then"
 
-        find $(< paths) -regextype posix-extended -type d \( \
+        findSorted "$(< paths)" -regextype posix-extended -type d \( \
             -regex '/nix/store/[^/]+(/[^/]+)?' \
             -o -regex '/nix/store/[^/]+/lib/[^/]+(/[^/]+)?' \
             -o -regex '/nix/store/[^/]+/(etc|lib/systemd|share/(applications|dbus-1|fontconfig|fonts|gvfs|icons|pixmaps|polkit-1|systemd|thumbnailers|xfce4))(/.*)?' \
           \) > "$out/directories"
 
         dir=${browser}/opt/brave.com/brave
-        find $dir -maxdepth 1 -type f \( -name brave -o -name chrome_crashpad_handler \
+        findSorted $dir -maxdepth 1 -type f \( -name brave -o -name chrome_crashpad_handler \
             -o -name '*.pak' -o -name '*.dat' -o -name '*.bin' \) > "$out/browser"
         echo $dir/locales/en-US.pak >> "$out/browser"
-        find ${toString tenant.fonts.packages} -path '*/share/fonts/*' -type f >> "$out/browser"
+        findSorted "${toString tenant.fonts.packages}" -path '*/share/fonts/*' -type f >> "$out/browser"
 
         mb() { tr '\n' '\0' < "$1" | du -cmL --apparent-size --files0-from=- | tail -1 | cut -f 1; }
         echo "$(wc -l < "$out/browser") files, $(mb "$out/browser") MB" > "$out/browser-summary"
