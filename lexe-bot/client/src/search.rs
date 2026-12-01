@@ -19,7 +19,7 @@
 use std::sync::Weak;
 
 use lexe_bot_core::{
-    ids::ChatId,
+    ids::{ChatId, NodeId},
     log::{Node, Payload, model::Model},
 };
 use unicode_normalization::char::decompose_canonical;
@@ -51,8 +51,9 @@ pub(crate) struct Search {
 
 struct Hit {
     chat: ChatId,
-    /// Where the chat's text matched, unless its title did.
-    excerpt: Option<Vec<ExcerptSpan>>,
+    /// Where the chat's text matched, unless its title did: the message's
+    /// node, and the excerpt.
+    text: Option<(NodeId, Vec<ExcerptSpan>)>,
 }
 
 enum Progress {
@@ -111,10 +112,7 @@ impl Search {
                 let progress = Progress::Done { more: true };
                 return Some(Self::with(n, query, words, hits, progress));
             }
-            hits.push(Hit {
-                chat,
-                excerpt: None,
-            });
+            hits.push(Hit { chat, text: None });
         }
         rest.reverse();
         let progress = Progress::Text {
@@ -173,7 +171,7 @@ impl Search {
                 .filter(|word| !folded.contains(word.as_str()))
                 .collect::<Vec<_>>();
             let path = model.path(&chat);
-            let mut excerpt = None;
+            let mut matched = None;
             while !wanted.is_empty()
                 && let Some(node) = path.get(*message)
             {
@@ -183,7 +181,7 @@ impl Search {
                     fold_into(text, folded);
                     if wanted.iter().all(|word| folded.contains(word.as_str()))
                     {
-                        excerpt = Some(self::excerpt(text, words));
+                        matched = Some((node.id, excerpt(text, words)));
                         break;
                     }
                 }
@@ -195,14 +193,17 @@ impl Search {
             *message = 0;
             // A title that holds every word now, as renamed since, is a
             // title hit.
-            if excerpt.is_none() && !wanted.is_empty() {
+            if matched.is_none() && !wanted.is_empty() {
                 continue;
             }
             if hits.len() == SearchView::MAX_HITS {
                 *progress = Progress::Done { more: true };
                 return false;
             }
-            hits.push(Hit { chat, excerpt });
+            hits.push(Hit {
+                chat,
+                text: matched,
+            });
         }
         *progress = Progress::Done { more: false };
         false
@@ -219,10 +220,16 @@ impl Search {
         let hits = self.hits.iter().filter_map(|hit| {
             let id = hit.chat.to_string();
             let summary = chats.iter().find(|summary| summary.id == id)?;
+            let (message, excerpt) = hit
+                .text
+                .as_ref()
+                .map(|(node, excerpt)| (node.to_string(), excerpt.clone()))
+                .unzip();
             Some(SearchHit {
                 chat: id,
                 title: summary.title.clone(),
-                excerpt: hit.excerpt.clone(),
+                message,
+                excerpt,
             })
         });
         let (query, hits) = (self.query.clone(), hits.collect());
@@ -385,7 +392,9 @@ mod test {
     use serde_json::Map;
 
     use super::*;
-    use crate::{account::AccountState, client::Effect, keys::Keys};
+    use crate::{
+        account::AccountState, client::Effect, keys::Keys, view::BlockContent,
+    };
 
     fn device() -> WriterId {
         WriterId::from_array([0xd0; 16])
@@ -662,6 +671,41 @@ mod test {
             hits(&log.search("  sardines   recipe ")),
             [text_hit("Dinner", "A [recipe] with [sardines]?")]
         );
+    }
+
+    #[test]
+    fn a_text_hit_names_the_block_that_shows_its_message() {
+        let mut log = three_chats();
+        let message = |view: &SearchView| match view {
+            SearchView::Hits { hits, .. } => hits[0].message.clone(),
+            _ => panic!("Done: {view:?}"),
+        };
+        // An answer with reasoning shows as two blocks: the hit's is the
+        // one with its text.
+        let answer = Payload::Assistant {
+            text: "The window seat, as you like.".to_owned(),
+            reasoning: Some("They like the window".to_owned()),
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        };
+        let node = log.node(1, answer).to_string();
+        let key = message(&log.search("window")).unwrap();
+        assert_eq!(key, node);
+        let blocks = log.state.blocks(chat(1));
+        let block = |key: &str| blocks.iter().find(|block| block.key == key);
+        assert!(block(&format!("{node}-reasoning")).is_some());
+        assert!(matches!(
+            block(&key).unwrap().content,
+            BlockContent::Assistant { .. }
+        ));
+        // The user's.
+        let key = message(&log.search("march")).unwrap();
+        assert!(matches!(
+            block(&key).unwrap().content,
+            BlockContent::User { ref text, .. } if text.contains("March")
+        ));
+        // None for a title.
+        assert_eq!(message(&log.search("lisbon")), None);
     }
 
     #[test]

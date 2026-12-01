@@ -1321,6 +1321,12 @@ export type ScheduleView = { "kind": "at", at: number, } | { "kind": "cron", exp
  */
 export type SearchHit = { chat: string, title: string, 
 /**
+ * The key of the block that shows the message, unless the title holds
+ * every word: its node's id. The chat may no longer show it, as after
+ * an edit.
+ */
+message: string | null, 
+/**
  * The message's text around its first match, unless the title holds
  * every word: plain text, never markdown, a line or two cut by
  * characters, with `…` where it was cut and each run of white space a

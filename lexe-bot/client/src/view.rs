@@ -967,6 +967,10 @@ impl SearchView {
 pub struct SearchHit {
     pub chat: String,
     pub title: String,
+    /// The key of the block that shows the message, unless the title holds
+    /// every word: its node's id. The chat may no longer show it, as after
+    /// an edit.
+    pub message: Option<String>,
     /// The message's text around its first match, unless the title holds
     /// every word: plain text, never markdown, a line or two cut by
     /// characters, with `…` where it was cut and each run of white space a
