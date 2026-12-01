@@ -334,6 +334,7 @@ takes by name, through the same reducers and views as the real client:
 | `sync_offline` | signed in, with `sync` `offline`: what the user writes stays pending |
 | `sync_refused` | signed in, with `sync` `refused`: what the user writes stays pending |
 | `cloud_start_failed` | signed in, with the cloud home `failed`, as each wake then fails: it waits for a new host, at step `booting`, which never starts |
+| `cloud_no_host` | signed in, with the cloud home `failed`, as each wake then fails at once: "No host has room for the cloud home now. Try again in a few minutes." |
 | `delete_fails` | signed in, where deleting a machine home ends `failed` |
 | `delete_payment_pending` | signed in, where `delete_account` is `refused`, as a payment is under way |
 | `deleted_elsewhere` | signed in, until the account is deleted elsewhere 3 s after it starts: `signed_out` with an error of kind `account_deleted`, "This account was deleted." |

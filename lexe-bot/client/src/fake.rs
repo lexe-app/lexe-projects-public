@@ -210,6 +210,9 @@ pub enum Scenario {
     /// Signed in, with the cloud home's start failed, as each wake's does:
     /// it waits for a new host, which never starts.
     CloudStartFailed,
+    /// Signed in, with the cloud home's wake failed, as each then fails at
+    /// once: no host has room for it.
+    CloudNoHost,
     /// Signed in, where the server fails to delete a machine home.
     DeleteFails,
     /// Signed in, where deleting the account is refused, as a payment is
@@ -1751,6 +1754,7 @@ impl Ctx {
             | Scenario::SyncOffline
             | Scenario::SyncRefused
             | Scenario::CloudStartFailed
+            | Scenario::CloudNoHost
             | Scenario::DeleteFails
             | Scenario::DeletePaymentPending
             | Scenario::DeletedElsewhere
@@ -1844,6 +1848,15 @@ impl Ctx {
         }
     }
 
+    /// How each wake of the cloud home fails in the scenario, if it does.
+    fn wake_failure(&self) -> Option<ErrorView> {
+        match self.scenario {
+            Scenario::CloudStartFailed => Some(ErrorView::host_never_started()),
+            Scenario::CloudNoHost => Some(ErrorView::no_host_room()),
+            _ => None,
+        }
+    }
+
     /// The account as a client that just read the whole log has it, and
     /// as the scenario has it stand.
     fn scenario_account(&self, world: &World) -> Account {
@@ -1860,12 +1873,13 @@ impl Ctx {
                 let error = ErrorView::new(ErrorKind::Other, error);
                 state.sync = SyncState::Refused { error };
             }
-            Scenario::CloudStartFailed => {
+            Scenario::CloudStartFailed | Scenario::CloudNoHost => {
+                let error = self.wake_failure().expect("The scenario's");
                 let clouds = world.homes.values();
                 let clouds = clouds.filter(|home| home.kind == HomeKind::Cloud);
                 for cloud in clouds {
                     let failed = HomeState::Failed {
-                        error: ErrorView::host_never_started(),
+                        error: error.clone(),
                     };
                     state.home_states.insert(cloud.id, failed);
                 }
@@ -2593,12 +2607,13 @@ impl Ctx {
             }
         }
         // As the real client shows it: starting until `lexebot` is up and its
-        // session opens, or, in [`Scenario::CloudStartFailed`], waiting for a
-        // new host that never starts.
-        let failing = self.scenario == Scenario::CloudStartFailed;
-        let steps = match failing {
-            true => &[(WakeStep::Placing, 300), (WakeStep::Booting, 4000)][..],
-            false => &[
+        // session opens; in [`Scenario::CloudStartFailed`], waiting for a new
+        // host that never starts; or in [`Scenario::CloudNoHost`], refused.
+        let steps = match self.scenario {
+            Scenario::CloudStartFailed =>
+                &[(WakeStep::Placing, 300), (WakeStep::Booting, 4000)][..],
+            Scenario::CloudNoHost => &[(WakeStep::Placing, 300)][..],
+            _ => &[
                 (WakeStep::Placing, 1200),
                 (WakeStep::Verifying, 700),
                 (WakeStep::Provisioning, 600),
@@ -2609,9 +2624,8 @@ impl Ctx {
             self.set_home_state(home, HomeState::Waking { step });
             self.platform.sleep(Duration::from_millis(millis)).await;
         }
-        if failing {
+        if let Some(error) = self.wake_failure() {
             self.lock().home(home).waking = false;
-            let error = ErrorView::host_never_started();
             return self.set_home_state(home, HomeState::Failed { error });
         }
         {
@@ -7055,6 +7069,7 @@ mod test {
             ("sync_offline", Scenario::SyncOffline),
             ("sync_refused", Scenario::SyncRefused),
             ("cloud_start_failed", Scenario::CloudStartFailed),
+            ("cloud_no_host", Scenario::CloudNoHost),
             ("delete_fails", Scenario::DeleteFails),
             ("reset_elsewhere", Scenario::ResetElsewhere),
             ("email_none", Scenario::EmailNone),
@@ -7294,6 +7309,39 @@ mod test {
                 step: WakeStep::Booting,
             };
             cloud(m).is_some_and(|(_, state)| state == booting)
+        })
+        .await;
+        ui.until("failed again", failed).await;
+    }
+
+    /// The cloud home shows that no host has room for it, and each wake
+    /// fails so at once.
+    #[tokio::test(start_paused = true)]
+    async fn finds_no_host_for_the_cloud_home() {
+        let client = client(Scenario::CloudNoHost);
+        let mut ui = Ui::new(&client);
+        let cloud = |m: &Mirror| {
+            let cloud = m
+                .homes
+                .iter()
+                .find(|h| h.kind == crate::view::HomeKind::Cloud);
+            cloud.map(|cloud| (cloud.id.clone(), cloud.state.clone()))
+        };
+        let no_room = HomeState::Failed {
+            error: ErrorView::no_host_room(),
+        };
+        let failed = |m: &Mirror| {
+            cloud(m).is_some_and(|(_, state)| state == no_room.clone())
+        };
+        ui.until("failed", failed).await;
+
+        let (home, _) = cloud(&ui.mirror).unwrap();
+        client.dispatch(Intent::Wake { home });
+        ui.until("placing", |m| {
+            let placing = HomeState::Waking {
+                step: WakeStep::Placing,
+            };
+            cloud(m).is_some_and(|(_, state)| state == placing)
         })
         .await;
         ui.until("failed again", failed).await;
