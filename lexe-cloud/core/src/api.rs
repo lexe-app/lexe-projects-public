@@ -776,6 +776,15 @@ pub struct Site {
     /// the fleet and the money, `staging` runs the real fleet on fake money,
     /// and `prod` is real.
     pub deploy_env: String,
+    /// Whether any key may sign up, rather than only those the server
+    /// invited. True from an older server, where any key may.
+    #[serde(default = "default_true")]
+    pub signup_open: bool,
+}
+
+/// For `serde(default = "default_true")`.
+fn default_true() -> bool {
+    true
 }
 
 // --- Transparency --- //
