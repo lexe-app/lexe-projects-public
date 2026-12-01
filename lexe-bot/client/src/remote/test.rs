@@ -7218,7 +7218,7 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
     });
     servers_hold(&platform, "the user's wake", wakes(1, 0)).await;
     let refused = Some(HomeState::Failed {
-        error: ErrorView::no_credit(Some(WhyOut::NoPlan)),
+        error: ErrorView::no_credit(Some(WhyOut::NoPlan), 0),
     });
     watch
         .until("refused, saying why", |w| state(w) == refused)
@@ -7263,7 +7263,7 @@ async fn a_wake_refused_before_the_credit_read_shows_the_credit() {
     client.dispatch(Intent::Focus { chat: None });
     let shown = shown_until(&mut watch, home, failed).await;
     let refused = |why| HomeState::Failed {
-        error: ErrorView::no_credit(why),
+        error: ErrorView::no_credit(why, -1),
     };
     assert_eq!(shown.last(), Some(&refused(None)));
     assert_eq!(platform.servers().refused_wakes, 1);
@@ -7550,7 +7550,7 @@ async fn shows_a_refused_home_asleep_once_paid() {
         home: cloud.to_string(),
     });
     let refused = Some(HomeState::Failed {
-        error: ErrorView::no_credit(Some(WhyOut::NoPlan)),
+        error: ErrorView::no_credit(Some(WhyOut::NoPlan), 0),
     });
     watch.until("refused", |w| state(w) == refused).await;
 

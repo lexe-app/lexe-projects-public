@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::{files::HomeFilesView, intent::Secret, markdown::MdBlock};
+use crate::{credit, files::HomeFilesView, intent::Secret, markdown::MdBlock};
 
 // --- Session --- //
 
@@ -716,11 +716,11 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
-    /// The account can spend nothing, for `why` if known, so its homes
-    /// neither start nor answer.
-    pub(crate) fn no_credit(why: Option<WhyOut>) -> Self {
+    /// The account, whose credit is `balance_micro`, can spend nothing, for
+    /// `why` if known, so its homes neither start nor answer.
+    pub(crate) fn no_credit(why: Option<WhyOut>, balance_micro: i64) -> Self {
         let why = why.unwrap_or(WhyOut::Unknown);
-        Self::new(ErrorKind::NoCredit, why.message())
+        Self::new(ErrorKind::NoCredit, why.message(balance_micro))
     }
 
     /// The file `name` is larger than a message may carry. The limit is in
@@ -1777,22 +1777,33 @@ pub enum WhyOut {
     /// Its plan is active, but this week's allowance and the credit are
     /// spent.
     UsedUp,
+    /// Its plan is active, but its credit is below zero by what is left of
+    /// this week's allowance, or more.
+    BelowZero,
     /// Its plan is in a state this version doesn't know.
     Unknown,
 }
 
 impl WhyOut {
-    /// What a refusal for want of credit says of it.
-    pub(crate) fn message(self) -> &'static str {
-        match self {
+    /// What a refusal for want of credit says of it, to an account whose
+    /// credit is `balance_micro`.
+    pub(crate) fn message(self, balance_micro: i64) -> String {
+        let message = match self {
             Self::NoPlan | Self::Broken =>
                 "lexe.bot needs its plan to run. Start it to go on.",
             Self::Lapsed => "The plan has lapsed. Pay what it owes to go on.",
             Self::UsedUp =>
                 "This week's allowance is used up. Add credits to go on now, \
                  or wait for it to reset.",
+            Self::BelowZero => {
+                let below = credit::below_zero_words(balance_micro);
+                return format!(
+                    "Your credit is {below} below zero. Add credits to go on."
+                );
+            }
             Self::Unknown => "Out of credit.",
-        }
+        };
+        message.to_owned()
     }
 }
 

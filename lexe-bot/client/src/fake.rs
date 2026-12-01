@@ -2573,7 +2573,8 @@ impl Ctx {
                 world.home(home).waking = false;
                 world.credits()
             };
-            let error = ErrorView::no_credit(credits.why_out());
+            let error =
+                ErrorView::no_credit(credits.why_out(), credits.balance_micro);
             if let Some(client) = self.client.upgrade() {
                 client.update_account(|account| {
                     let state = &mut account.state;
@@ -7389,7 +7390,10 @@ mod test {
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.clone().unwrap();
         assert!(credits.out_of_credit && credits.balance_micro < 0);
-        assert_eq!(credits.why_out, Some(WhyOut::UsedUp));
+        assert_eq!(credits.why_out, Some(WhyOut::BelowZero));
+        let words =
+            "Your credit is 420 credits below zero. Add credits to go on.";
+        assert_eq!(credits.why_out_message.as_deref(), Some(words));
         let home = |m: &Mirror, kind| {
             m.homes.iter().find(|h| h.kind == kind).cloned().unwrap()
         };
@@ -7475,7 +7479,9 @@ mod test {
             let credits = ui.mirror.credits.clone().unwrap();
             assert_eq!(credits.why_out, why_out, "{scenario:?}");
             assert_eq!(credits.out_of_credit, why_out.is_some());
-            let refused = why_out.map(|why| ErrorView::no_credit(Some(why)));
+            let balance_micro = credits.balance_micro;
+            let refused = why_out
+                .map(|why| ErrorView::no_credit(Some(why), balance_micro));
             let message = refused.map(|error| error.message);
             assert_eq!(credits.why_out_message, message, "{scenario:?}");
             assert_eq!(credits.can.plan, plan_action, "{scenario:?}");
@@ -7720,7 +7726,7 @@ mod test {
             model: None,
             attachments: Vec::new(),
         });
-        let words = ErrorView::no_credit(Some(WhyOut::NoPlan)).message;
+        let words = ErrorView::no_credit(Some(WhyOut::NoPlan), 0).message;
         ui.until("out of credit", |m| {
             has(m, |b| {
                 matches!(

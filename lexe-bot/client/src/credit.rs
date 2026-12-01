@@ -19,6 +19,12 @@ pub fn words(micro: i64) -> String {
     helpers::signed(sign, micro.div_euclid(CREDIT_MICRO))
 }
 
+/// How far below zero a balance of `micro` USD micro-dollars is, as
+/// [`words`] reads it without the sign: `15,000 credits` for −15,000.
+pub(crate) fn below_zero_words(micro: i64) -> String {
+    helpers::signed("", micro.div_euclid(CREDIT_MICRO))
+}
+
 /// `micro` USD micro-dollars gained or spent, as a row of the credit
 /// history, as a person reads them: whole credits with their sign, `+` or
 /// `−`, so that a credit and a debit read apart without colour. They are
@@ -102,6 +108,15 @@ mod test {
         for (micro, expected) in cases {
             assert_eq!(words(micro), expected, "{micro}");
         }
+    }
+
+    #[test]
+    fn says_below_zero_as_the_balance_reads() {
+        for micro in [-1, -1_000, -1_001, -15_000_000, i64::MIN] {
+            let below = below_zero_words(micro);
+            assert_eq!(format!("−{below}"), words(micro), "{micro}");
+        }
+        assert_eq!(below_zero_words(-15_000_000), "15,000 credits");
     }
 
     #[test]

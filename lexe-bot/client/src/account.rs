@@ -2061,7 +2061,10 @@ impl AccountState {
     /// What a refusal for want of credit tells the user, as the account
     /// stands now. Each refusal has the credit read again, which says why.
     pub fn no_credit(&self) -> ErrorView {
-        ErrorView::no_credit(self.shown_credits().and_then(Credits::why_out))
+        let credits = self.shown_credits();
+        let why = credits.and_then(Credits::why_out);
+        let balance_micro = credits.map_or(0, |credits| credits.balance_micro);
+        ErrorView::no_credit(why, balance_micro)
     }
 
     /// The account's credit and plan, once read or as kept, with the
@@ -2735,6 +2738,8 @@ impl Credits {
         }
         let why = match self.plan.as_ref().map(|plan| plan.state) {
             None => WhyOut::NoPlan,
+            Some(api::PlanState::Active) if self.balance_micro < 0 =>
+                WhyOut::BelowZero,
             Some(api::PlanState::Active) => WhyOut::UsedUp,
             Some(api::PlanState::Lapsed) => WhyOut::Lapsed,
             Some(api::PlanState::Broken) => WhyOut::Broken,
@@ -2750,13 +2755,15 @@ impl Credits {
 
     fn view(&self) -> CreditsView {
         let why_out = self.why_out();
+        let why_out_message =
+            why_out.map(|why| why.message(self.balance_micro));
         CreditsView {
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
             spendable: credit::words(self.spendable_micro),
             out_of_credit: why_out.is_some(),
             why_out,
-            why_out_message: why_out.map(|why| why.message().to_owned()),
+            why_out_message,
             plan: self
                 .plan
                 .as_ref()
@@ -3327,6 +3334,69 @@ mod test {
         state.set_home_state(cloud, HomeState::Asleep);
         assert_eq!(can(&state, cloud), ready(&both));
         assert_eq!(can(&state, machine), None);
+    }
+
+    /// An active plan is out once the week's allowance left doesn't cover
+    /// the credit's debt. Then below zero is why whenever the credit is,
+    /// whether or not the allowance is spent, and it reads as far below as
+    /// the balance does. Without a plan, or with it lapsed, that is why.
+    #[test]
+    fn says_why_the_account_is_out() {
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        // The credit, by its plan's state, the allowance left and the
+        // balance, in credits; the plan's allowance is 5,000.
+        let account = |state: Option<api::PlanState>, left: i64, balance| {
+            let active = state == Some(api::PlanState::Active);
+            let allowance = api::Allowance {
+                micro: 5_000 * CREDIT,
+                used_micro: (5_000 - left) * CREDIT,
+                resets_at: 1_794_614_400,
+            };
+            let plan = state.map(|state| PlanStatus {
+                name: "lexe.bot".to_owned(),
+                paid_until: 1_794_614_400,
+                renews: true,
+                renews_by: None,
+                state,
+                method: api::PayMethod::Card,
+                card_saved: true,
+                allowance: active.then_some(allowance),
+                comeback: None,
+            });
+            let spendable = if active { left + balance } else { 0 };
+            Credits {
+                balance_micro: balance * CREDIT,
+                spendable_micro: spendable * CREDIT,
+                plan,
+                ..credits(0)
+            }
+        };
+
+        let active = Some(api::PlanState::Active);
+        let lapsed = Some(api::PlanState::Lapsed);
+        let cases = [
+            // (plan, allowance left, balance, why out)
+            (active, 3_000, -15_000, Some(WhyOut::BelowZero)),
+            (active, 0, 0, Some(WhyOut::UsedUp)),
+            (active, -1_234, 0, Some(WhyOut::UsedUp)),
+            (active, 0, -420, Some(WhyOut::BelowZero)),
+            (active, 3_000, -1_000, None),
+            (None, 0, -420, Some(WhyOut::NoPlan)),
+            (lapsed, 0, -420, Some(WhyOut::Lapsed)),
+        ];
+        for (state, left, balance, why_out) in cases {
+            let view = account(state, left, balance).view();
+            assert_eq!(view.why_out, why_out, "{state:?} {left} {balance}");
+        }
+
+        // 15,000 below zero, and after the least top-up, 10,000.
+        for (balance, below) in [(-15_000, "15,000"), (-5_000, "5,000")] {
+            let view = account(active, 3_000, balance).view();
+            let said = format!("Your credit is {below} credits below zero.");
+            let message = format!("{said} Add credits to go on.");
+            assert_eq!(view.why_out_message, Some(message));
+            assert_eq!(view.balance, format!("−{below} credits"));
+        }
     }
 
     /// A plan says how its last month was paid for, by wallet and invoice

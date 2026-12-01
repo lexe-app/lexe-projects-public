@@ -1585,4 +1585,4 @@ expires_at: number | null, standing: WalletStanding, };
 /**
  * Why an account can spend nothing.
  */
-export type WhyOut = "no_plan" | "lapsed" | "broken" | "used_up" | "unknown";
+export type WhyOut = "no_plan" | "lapsed" | "broken" | "used_up" | "below_zero" | "unknown";
