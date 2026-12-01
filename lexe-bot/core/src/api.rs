@@ -1835,6 +1835,29 @@ pub enum Grant {
     Credit(i64),
 }
 
+/// What sent a card payment's money back at Stripe.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReversalKind {
+    /// A refund, which Lexe made.
+    Refund,
+    /// A dispute, which the cardholder's bank opened: a chargeback, or an
+    /// inquiry that may become one.
+    Dispute,
+    /// A kind this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ReversalKind {
+    /// Whether one of this kind with Stripe's `status` is an inquiry: a
+    /// dispute whose bank only asks, which withdraws nothing unless it
+    /// becomes a chargeback.
+    pub fn is_inquiry(self, status: &str) -> bool {
+        self == Self::Dispute && status.starts_with("warning_")
+    }
+}
+
 /// A ledger entry, as an admin sees it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LedgerRow {
