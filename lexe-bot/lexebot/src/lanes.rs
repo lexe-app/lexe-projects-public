@@ -654,8 +654,15 @@ impl TurnSink for ChatSink {
             self.home.clock.reached(Step::FirstToken(chat));
         }
         let secrets = &self.home.secrets;
-        let streamed = self.streams.entry((item, field)).or_default();
-        let text = streamed.push(secrets, text);
+        // A call's name comes whole, so none of it is held back.
+        let text = match field {
+            DeltaField::ToolName => secrets.scrub(text).into_owned(),
+            _ => self
+                .streams
+                .entry((item, field))
+                .or_default()
+                .push(secrets, text),
+        };
         if !text.is_empty() {
             self.home.hub.delta(self.chat, item, field, &text);
         }

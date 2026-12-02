@@ -425,6 +425,60 @@ async fn calls_run_one_at_a_time_once_the_computer_is_ready() {
     );
 }
 
+/// Each call's name streams once, whole, as the call begins, before any of
+/// its input: for a response with one call, and for one with two.
+#[tokio::test]
+async fn a_calls_name_streams_once_before_its_input() {
+    let one = [("c1", "read", &*read("a.txt"))];
+    let two = [
+        ("c2", "shell", &*shell("echo hi")),
+        ("c3", "read", &*read("a.txt")),
+    ];
+    let replies = [
+        Reply::calls("", &one),
+        Reply::calls("Two", &two),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    // Each call's node is the item its name and input streamed on.
+    let calls = sink
+        .finished()
+        .into_iter()
+        .filter_map(|(id, payload)| match payload {
+            Payload::ToolCall { name, input, .. } => Some((id, name, input)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 3);
+    for (item, name, input) in calls {
+        let deltas = sink
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SinkEvent::Delta(on, field, text) if *on == item =>
+                    Some((*field, text.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(deltas[0], (DeltaField::ToolName, name.as_str()));
+        let inputs = deltas[1..]
+            .iter()
+            .map(|(field, text)| {
+                assert_eq!(*field, DeltaField::ToolInput, "{name}");
+                *text
+            })
+            .collect::<String>();
+        assert_eq!(inputs, *input);
+    }
+}
+
 /// A turn rebuilt from the nodes alone after each of its steps, as a
 /// restarted `lexebot` would, goes on as the turn would have: but for a call
 /// that may have started, which is never run again.

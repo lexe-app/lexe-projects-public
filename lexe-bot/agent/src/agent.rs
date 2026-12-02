@@ -796,17 +796,21 @@ impl Run<'_> {
                     reasoning.push_str(&delta);
                 }
                 Event::ToolCall {
-                    index, arguments, ..
+                    index,
+                    name,
+                    arguments,
+                    ..
                 } => {
                     if index == call_items.len() {
                         call_items.push(self.out.begin());
                     }
-                    if let Some(call_item) = call_items.get(index) {
-                        self.out.delta(
-                            *call_item,
-                            DeltaField::ToolInput,
-                            &arguments,
-                        );
+                    if let Some(&call_item) = call_items.get(index) {
+                        if let Some(name) = name {
+                            let field = DeltaField::ToolName;
+                            self.out.delta(call_item, field, &name);
+                        }
+                        let field = DeltaField::ToolInput;
+                        self.out.delta(call_item, field, &arguments);
                     }
                 }
                 Event::Done(response) => break response,

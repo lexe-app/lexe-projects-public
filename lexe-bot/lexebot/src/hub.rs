@@ -579,6 +579,37 @@ mod test {
         assert_eq!(recv_all(&mut rx), expected);
     }
 
+    /// A late watcher of a call being written gets its name, then its input
+    /// so far.
+    #[test]
+    fn a_late_watcher_learns_a_calls_name() {
+        let hub = Hub::new(ComputerState::Ready, None);
+        let chat = ChatId::from_array([1; 16]);
+        let item = NodeId::from_array([2; 16]);
+        hub.set_run(chat, RunState::Thinking, None);
+        hub.begin(chat, item);
+        hub.delta(chat, item, DeltaField::ToolName, "write_file");
+        hub.delta(chat, item, DeltaField::ToolInput, "{\"pa");
+        hub.delta(chat, item, DeltaField::ToolInput, "th\"");
+
+        let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = hub.connect(tx);
+        recv_all(&mut rx);
+        hub.watch(client, Some(chat));
+        let deltas = recv_all(&mut rx)
+            .into_iter()
+            .filter_map(|message| match message {
+                ToClient::Delta { field, text, .. } => Some((field, text)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let expected = [
+            (DeltaField::ToolName, "write_file".to_owned()),
+            (DeltaField::ToolInput, "{\"path\"".to_owned()),
+        ];
+        assert_eq!(deltas, expected);
+    }
+
     /// A status goes out at the disk's first measure, and as the disk
     /// crosses into almost full or out of it; a smaller change rides the
     /// next status.

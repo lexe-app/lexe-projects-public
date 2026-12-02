@@ -943,7 +943,7 @@ impl AccountState {
                     DeltaField::Reasoning => live.reasoning.push(&text),
                     DeltaField::ToolInput => live.tool_input.push_str(&text),
                     DeltaField::ToolOutput => live.tool_output.push(&text),
-                    DeltaField::Unknown => (),
+                    DeltaField::ToolName | DeltaField::Unknown => (),
                 }
                 // An item's first delta adds keys to its chat's blocks.
                 return found.map(|_| (item, field));

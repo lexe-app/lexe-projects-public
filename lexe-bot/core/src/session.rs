@@ -535,6 +535,10 @@ pub enum FileChangedOutcome {
 pub enum DeltaField {
     Text,
     Reasoning,
+    /// A tool call's name, whole, sent once as the call begins, before any
+    /// of its input.
+    // compat: An older client reads it as `Unknown`, and ignores it.
+    ToolName,
     ToolInput,
     ToolOutput,
     /// A part this version doesn't know.
