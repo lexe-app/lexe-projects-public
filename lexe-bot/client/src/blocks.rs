@@ -176,7 +176,8 @@ impl Renderer<'_> {
         input: &str,
         gate: Option<(Gate, Option<GateReason>)>,
     ) {
-        let approval = approval(node, rest);
+        // The log takes an approval only of a gated call.
+        let approval = gate.and_then(|_| approval(node, rest));
         let allowed = approval.map(|(allow, _)| allow);
         let result = result(call, rest);
 
