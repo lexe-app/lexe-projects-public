@@ -330,6 +330,8 @@ pub(crate) struct LiveItem {
     pub chat: ChatId,
     pub text: MarkdownStream,
     pub reasoning: MarkdownStream,
+    /// A call's name, once its home sent it. An older home sends none.
+    pub tool_name: String,
     pub tool_input: String,
     pub tool_output: LiveOutput,
     /// Whether its home said the log has it.
@@ -343,6 +345,13 @@ pub(crate) struct LiveItem {
     /// may stream a turn's reply before it writes the turn's messages, which
     /// the log had by then.
     pub after: u64,
+}
+
+impl LiveItem {
+    /// Whether it is a call being written: it has a name or some input.
+    pub fn is_call(&self) -> bool {
+        !self.tool_name.is_empty() || !self.tool_input.is_empty()
+    }
 }
 
 /// What changed in an [`AccountState`] since the client last sent the views.
@@ -928,6 +937,7 @@ impl AccountState {
                             chat,
                             text: MarkdownStream::new(),
                             reasoning: MarkdownStream::new(),
+                            tool_name: String::new(),
                             tool_input: String::new(),
                             tool_output: LiveOutput::default(),
                             finished: false,
@@ -941,12 +951,16 @@ impl AccountState {
                 match field {
                     DeltaField::Text => live.text.push(&text),
                     DeltaField::Reasoning => live.reasoning.push(&text),
+                    DeltaField::ToolName => live.tool_name.push_str(&text),
                     DeltaField::ToolInput => live.tool_input.push_str(&text),
                     DeltaField::ToolOutput => live.tool_output.push(&text),
-                    DeltaField::ToolName | DeltaField::Unknown => (),
+                    DeltaField::Unknown => (),
                 }
-                // An item's first delta adds keys to its chat's blocks.
-                return found.map(|_| (item, field));
+                // An item's first delta adds keys to its chat's blocks, and a
+                // call's name may add the call's block, so neither renders
+                // alone.
+                let alone = found.is_some() && field != DeltaField::ToolName;
+                return alone.then_some((item, field));
             }
             // Only its node in the log ends an item the home finished.
             ToClient::Item { chat, node } => {

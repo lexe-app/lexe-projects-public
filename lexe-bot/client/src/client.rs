@@ -2081,7 +2081,11 @@ mod test {
     #[derive(Clone, Copy)]
     enum Streamed {
         Reply(NodeId),
-        Call(NodeId),
+        Call {
+            node: NodeId,
+            /// Whether its name was streamed.
+            named: bool,
+        },
         /// The output of call `call`, for its result `node`.
         Output {
             node: NodeId,
@@ -2093,7 +2097,7 @@ mod test {
         fn node(self) -> NodeId {
             match self {
                 Self::Reply(node)
-                | Self::Call(node)
+                | Self::Call { node, .. }
                 | Self::Output { node, .. } => node,
             }
         }
@@ -2208,7 +2212,7 @@ mod test {
                     let node = self.node();
                     self.streamed.push(match rng.gen_boolean() {
                         true => Streamed::Reply(node),
-                        false => Streamed::Call(node),
+                        false => Streamed::Call { node, named: false },
                     });
                 }
                 61..69 => self.finish(rng),
@@ -2265,18 +2269,22 @@ mod test {
             }
         }
 
-        /// A delta to a streamed item.
+        /// A delta to a streamed item: a call's name first, then its input.
         fn delta(&mut self, rng: &mut FastRng) {
             if self.streamed.is_empty() {
                 return;
             }
-            let item =
-                self.streamed[rng.gen_range_usize(0..self.streamed.len())];
+            let i = rng.gen_range_usize(0..self.streamed.len());
+            let item = self.streamed[i];
             let field = match item {
                 Streamed::Reply(_) if rng.gen_boolean() =>
                     DeltaField::Reasoning,
                 Streamed::Reply(_) => DeltaField::Text,
-                Streamed::Call(_) => DeltaField::ToolInput,
+                Streamed::Call { node, named: false } => {
+                    self.streamed[i] = Streamed::Call { node, named: true };
+                    DeltaField::ToolName
+                }
+                Streamed::Call { named: true, .. } => DeltaField::ToolInput,
                 Streamed::Output { .. } => DeltaField::ToolOutput,
             };
             let text = TEXTS[rng.gen_range_usize(0..TEXTS.len())];
@@ -2306,7 +2314,7 @@ mod test {
                     model: ModelId::from("glm-5.3"),
                     usage: None,
                 },
-                Streamed::Call(_) => {
+                Streamed::Call { .. } => {
                     let gated = rng.gen_boolean();
                     if gated {
                         self.gated.push(node);
@@ -2544,10 +2552,11 @@ mod test {
 
     /// Through a seeded mix of changes, each subscriber holds what rendering
     /// the views whole gives after every update, and so do the views sent
-    /// after each delta rendered alone. Most deltas render alone. The mix
-    /// has deltas of each field to two or three items, records, this
-    /// device's intents, deltas for a chat not open or just after the open
-    /// one changed, subscribers that join, and turns' ends.
+    /// after each delta rendered alone. Most deltas render alone, but never
+    /// a call's name. The mix has deltas of each field to two or three
+    /// items, a call's name before its input, records, this device's
+    /// intents, deltas for a chat not open or just after the open one
+    /// changed, subscribers that join, and turns' ends.
     #[test]
     fn a_delta_renders_only_its_item() {
         const STEPS: usize = 400;
@@ -2572,5 +2581,6 @@ mod test {
         ];
         let each = fields.iter().all(|field| alone.contains_key(field));
         assert!(each, "Rendered alone: {alone:?}");
+        assert!(!alone.contains_key(&DeltaField::ToolName));
     }
 }

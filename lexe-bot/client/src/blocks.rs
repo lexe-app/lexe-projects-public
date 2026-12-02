@@ -54,9 +54,9 @@ impl AccountState {
         blocks: &mut [Block],
     ) -> Option<Vec<Block>> {
         let live = self.live.iter().find(|l| l.id == item && l.chat == chat)?;
-        // Its text and a call's input both take the item's key, so an item
-        // with both has two blocks of one key.
-        if !live.text.text().is_empty() && !live.tool_input.is_empty() {
+        // Its text and a call both take the item's key, so an item with both
+        // has two blocks of one key.
+        if !live.text.text().is_empty() && live.is_call() {
             return None;
         }
         if field == DeltaField::ToolOutput {
@@ -466,8 +466,9 @@ impl Renderer<'_> {
     }
 }
 
-/// The block of `field` of live item `live`, if it has any: none for its
-/// output, which shows in a call's block.
+/// The block of `field` of live item `live`, if it has any. A call's block is
+/// its input's, shown from its name on, and its output shows in that block,
+/// so the output has none of its own.
 fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
     let node = live.id.to_string();
     let (key, content) = match field {
@@ -489,11 +490,12 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 branches: None,
             },
         ),
-        DeltaField::ToolInput if !live.tool_input.is_empty() => (
+        DeltaField::ToolInput if live.is_call() => (
             node.clone(),
             BlockContent::ToolCall {
                 node,
-                name: None,
+                name: (!live.tool_name.is_empty())
+                    .then(|| live.tool_name.clone()),
                 input: live.tool_input.clone(),
                 status: ToolStatus::Writing,
                 output: Vec::new(),
@@ -1905,6 +1907,45 @@ pub(crate) mod test {
         };
         assert_eq!(markdown, streamed_markdown);
         assert!(log.state.live.is_empty());
+    }
+
+    /// A call being written shows as a card with its name as soon as its
+    /// home says it, then with its input as it comes. A delta of a field
+    /// this version doesn't know shows nothing, and a call from a home that
+    /// says no name shows with none.
+    #[test]
+    fn a_call_being_written_shows_its_name() {
+        let mut log = started();
+        let shown = log.blocks().len();
+        let writing =
+            |name: Option<&str>, input: &str| BlockContent::ToolCall {
+                node: id(4).to_string(),
+                name: name.map(str::to_owned),
+                input: input.to_owned(),
+                status: ToolStatus::Writing,
+                output: Vec::new(),
+                branches: None,
+            };
+
+        log.delta(id(4), DeltaField::ToolName, "write_file");
+        let blocks = log.blocks();
+        assert_eq!(blocks.len(), shown + 1);
+        assert_eq!(blocks[shown].key, id(4).to_string());
+        assert_eq!(blocks[shown].content, writing(Some("write_file"), ""));
+        log.delta(id(4), DeltaField::ToolInput, "{\"path\":");
+        let call = log.blocks().remove(shown).content;
+        assert_eq!(call, writing(Some("write_file"), "{\"path\":"));
+
+        log.delta(id(5), DeltaField::Unknown, "Later");
+        log.delta(id(4), DeltaField::Unknown, "Later");
+        let call = log.blocks().remove(shown).content;
+        assert_eq!(call, writing(Some("write_file"), "{\"path\":"));
+        assert_eq!(log.blocks().len(), shown + 1);
+
+        let mut log = started();
+        log.delta(id(4), DeltaField::ToolInput, "{}");
+        let call = log.blocks().remove(shown).content;
+        assert_eq!(call, writing(None, "{}"));
     }
 
     /// A home that streams a turn's reply before it writes the turn's
