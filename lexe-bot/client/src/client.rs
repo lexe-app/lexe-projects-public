@@ -1097,6 +1097,9 @@ impl Account {
         if matches!(intent, Intent::Focus { .. } | Intent::Send { .. }) {
             state.arm_typing();
         }
+        if let Intent::Send { text, .. } | Intent::Edit { text, .. } = &intent {
+            AccountState::check_message(text)?;
+        }
         // A rewind's text and files for its composer, unless the rewind is
         // refused.
         let mut composer = None;

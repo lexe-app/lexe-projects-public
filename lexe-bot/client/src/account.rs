@@ -473,6 +473,11 @@ impl AccountState {
     /// How long a thinking run's home may say nothing of its chat, in
     /// milliseconds, before the chat shows `model_quiet`.
     pub const MODEL_QUIET_MS: u64 = 20_000;
+    /// The longest text a person may send, new or as an edit, in UTF-16
+    /// code units: what the UIs' strings count as their length, so that
+    /// the composers, each with a copy of it, tell a paste past it without
+    /// counting. A longer text goes as a file.
+    pub const MAX_MESSAGE_UNITS: usize = 100_000;
     /// The least time between two reads of the credit that focus, an
     /// answer or a routine asks for, in milliseconds. The homes' poll reads
     /// it every 30 s besides.
@@ -1207,6 +1212,20 @@ impl AccountState {
     }
 
     // --- Reading --- //
+
+    /// Refuses `text`, a message a person sends, past
+    /// [`Self::MAX_MESSAGE_UNITS`].
+    pub fn check_message(text: &str) -> Result<(), ErrorView> {
+        // No character takes fewer bytes of UTF-8 than code units of UTF-16.
+        let units = || text.encode_utf16().count();
+        if text.len() > Self::MAX_MESSAGE_UNITS
+            && units() > Self::MAX_MESSAGE_UNITS
+        {
+            let message = "Too long to send: attach it as a file";
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        }
+        Ok(())
+    }
 
     /// Whether user node `node` is this device's: it names, in `from`, a
     /// request of this device's that the log took. Its `author` is the

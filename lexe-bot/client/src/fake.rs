@@ -6087,7 +6087,7 @@ mod test {
     };
 
     use futures_util::StreamExt;
-    use lexe_bot_core::{log::MAX_ATTACHMENTS, seal};
+    use lexe_bot_core::log::MAX_ATTACHMENTS;
     use tokio::{runtime::Handle, time::timeout};
 
     use super::*;
@@ -9366,7 +9366,8 @@ mod test {
     }
 
     /// A send the client refuses says why, and gives its text back for the
-    /// composer it came from: a chat's, or a new chat's.
+    /// composer it came from: a chat's, or a new chat's. A message past the
+    /// cap is refused, counted in UTF-16 code units.
     #[tokio::test(start_paused = true)]
     async fn a_refused_send_gives_its_text_back() {
         let client = client(Scenario::SignedIn);
@@ -9374,10 +9375,14 @@ mod test {
         ui.until("ready", ready).await;
         let chat = ui.mirror.chats[0].id.clone();
         let gone = ChatId::from_array([0xee; 16]).to_string();
-        let long = "x".repeat(seal::MAX_RECORD_LEN);
+        let long = "x".repeat(AccountState::MAX_MESSAGE_UNITS + 1);
+        // Two code units each.
+        let faces = "😀".repeat(AccountState::MAX_MESSAGE_UNITS / 2 + 1);
+        let too_long = "Too long to send: attach it as a file";
         let sends = [
-            (Some(chat), long.clone(), "Too long to send"),
-            (None, long, "Too long to send"),
+            (Some(chat.clone()), long.clone(), too_long),
+            (None, long, too_long),
+            (Some(chat), faces, too_long),
             (Some(gone), "Hi".to_owned(), "No such chat"),
         ];
 
@@ -9393,6 +9398,40 @@ mod test {
             let errors = ui.errors.drain(..).collect::<Vec<_>>();
             assert_eq!(errors, [ErrorView::new(ErrorKind::Other, why)]);
         }
+    }
+
+    /// A message as long as the cap sends, and an edit of it past the cap is
+    /// refused, as a send is.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_at_the_cap_sends() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let text = "😀".repeat(AccountState::MAX_MESSAGE_UNITS / 2);
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: text.clone(),
+            model: None,
+            attachments: Vec::new(),
+        });
+        let node = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::User { node, text: t, .. } if *t == text =>
+                    Some(node.clone()),
+                _ => None,
+            })
+        };
+        ui.until("sent", |m| node(m).is_some()).await;
+        assert_eq!(ui.errors, []);
+
+        let chat = ui.mirror.chat.clone().unwrap().id;
+        let node = node(&ui.mirror).unwrap();
+        let text = format!("{text}!");
+        client.dispatch(Intent::Edit { chat, node, text });
+        ui.drain();
+        let too_long = "Too long to send: attach it as a file";
+        let errors = ui.errors.drain(..).collect::<Vec<_>>();
+        assert_eq!(errors, [ErrorView::new(ErrorKind::Other, too_long)]);
     }
 
     /// The machine home streams once paired, and `stop` ends a turn early.
