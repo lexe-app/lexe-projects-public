@@ -308,8 +308,9 @@ in
             CPUQuota = s.cpu;
             TasksMax = s.tasks;
             # A sleep stops the container, whose own shutdown tenant root
-            # could stretch: the host kills it after this. The desktop's
-            # programs get 5 s of it (tenant.nix).
+            # could stretch: the host kills it after this. That is 5 s for
+            # the desktop's programs (tenant.nix) plus 10 s for the rest of
+            # the shutdown, which takes 3 to 7.5 s on a test VM without KVM.
             TimeoutStopSec = "15s";
           };
         }

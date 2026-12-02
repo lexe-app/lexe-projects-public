@@ -49,10 +49,13 @@ let
   # programs run in the user manager rather than the unit: Brave moves
   # itself into a scope there, and the bus starts services there, such as
   # xfce4-notifyd and xfconfd. Each program gets one SIGTERM, and a SIGCONT
-  # in case it is stopped, then 5 s to exit before SIGKILL; systemd stops
-  # Xvnc after. The user manager, its bus and the sound outlive the unit.
+  # in case it is stopped, then 5 s from the script's start to exit before
+  # SIGKILL; systemd stops Xvnc after. The user manager, its bus and the
+  # sound outlive the unit.
   stopSession = pkgs.writeShellScript "lexe-cloud-desktop-stop" ''
     shopt -s nullglob
+    # 5 s from now, in µs, by bash's own clock, which takes no fork to read.
+    deadline=$((''${EPOCHREALTIME//[!0-9]/} + 5000000))
     read -r cgroup < /proc/self/cgroup
     unit=/sys/fs/cgroup''${cgroup#0::}
     manager=/sys/fs/cgroup/user.slice/user-${toString uid}.slice/user@${toString uid}.service
@@ -76,20 +79,25 @@ let
       done 2>/dev/null
     }
 
+    # A pipe nothing writes to, for `read -t` to wait on between turns: a
+    # forked `sleep` can take longer than its wait in a slow VM.
+    exec {pause}<> <(:)
+
     # Each is asked once, as are those that start meanwhile.
     declare -A asked
-    for _ in {1..50}; do
-      pids=$(programs)
-      [[ -n $pids ]] || exit 0
+    while pids=$(programs); [[ -n $pids ]]; do
+      if ((''${EPOCHREALTIME//[!0-9]/} >= deadline)); then
+        echo "Killing the session's programs still running after 5 s"
+        kill -KILL $pids 2>/dev/null
+        break
+      fi
       for pid in $pids; do
         [[ -v asked[$pid] ]] && continue
         asked[$pid]=1
         kill -TERM "$pid" && kill -CONT "$pid"
       done 2>/dev/null
-      sleep 0.1
+      read -rt 0.1 -u "$pause"
     done
-    echo "Killing the session's programs still running after 5 s"
-    kill -KILL $(programs) 2>/dev/null
     exit 0
   '';
 

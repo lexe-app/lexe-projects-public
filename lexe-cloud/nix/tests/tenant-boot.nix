@@ -9,9 +9,10 @@
 # keeps the agent's files as uid 1000 on disk in another slot too, that a
 # notification shows on its desktop, that Brave, opened in it, quits
 # cleanly at the stop although it runs outside the desktop's unit, and
-# shows its page again when opened at the next boot, and that the stop
-# needs no SIGKILL, and prints how long each step took, the CPU the start
-# used, and the container's boot as its systemd saw it.
+# shows its page again when opened at the next boot, that the stop needs
+# no SIGKILL, and that it kills, 5 s in, the agent's programs that ignore
+# SIGTERM; and prints how long each step took, the CPU the start used, and
+# the container's boot as its systemd saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -87,6 +88,19 @@ let
       "/run/lexe-cloud/homes/$slot" "$tunnel"
     step mount
     touch "$tunnel.ready"
+  '';
+
+  # A program that ignores SIGTERM, and a way to start it as the agent in
+  # the desktop's unit: root moves the shell that starts it there.
+  stubborn = pkgs.writeShellScript "lexe-cloud-stubborn" ''
+    trap "" TERM
+    exec ${pkgs.coreutils}/bin/sleep infinity
+  '';
+  stubbornInDesktop = pkgs.writeShellScript "lexe-cloud-stubborn-in-desktop" ''
+    set -e
+    echo $$ > /sys/fs/cgroup/system.slice/lexe-cloud-desktop.service/cgroup.procs
+    ${lib.getExe' pkgs.util-linux "setpriv"} --reuid=agent --regid=agent --init-groups \
+      ${stubborn} </dev/null >/dev/null 2>&1 &
   '';
 
   # Opens the LUKS2 file `$1` as `$2` with key file `$3`, and mounts it at
@@ -197,6 +211,7 @@ in
                 " --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus --"
             )
             self.home = f"/run/lexe-cloud/homes/{name}"
+            self.root = f"/var/lib/nixos-containers/{name}"
             self.tunnel = f"/run/systemd/nspawn/propagate/{name}/home"
             # Each volume's file, where hostd mounts it, and the further
             # arguments hostd makes and mounts it with: luksFormat's,
@@ -209,7 +224,7 @@ in
                 ),
                 "root": (
                     "/var/lib/lexe-cloud/instances/i.img",
-                    f"/var/lib/nixos-containers/{name}",
+                    self.root,
                     ("--luks2-keyslots-size 256k", "-O ^has_journal", "-o noinit_itable"),
                 ),
             }
@@ -396,14 +411,56 @@ in
             assert not re.search("SIGKILL|still running after|code=dumped", line), line
 
 
+    # Two programs of the agent's that ignore SIGTERM, where the desktop's
+    # stop looks for its programs: one in the desktop's unit and one in a
+    # unit of the agent's user manager.
+    def start_stubborn(slot):
+        host.succeed(
+            f"{slot.run} ${stubbornInDesktop}",
+            f"{slot.desktop} systemd-run --user ${stubborn}",
+        )
+        # Where each runs, once both run `sleep`.
+        host.wait_until_succeeds(f"{slot.run} sh -c 'test $(pgrep -c -u agent -f \"sleep infinity\") = 2'")
+        pids = host.succeed(f"{slot.run} pgrep -u agent -f 'sleep infinity'").split()
+        cgroups = " ".join(f"/proc/{pid}/cgroup" for pid in pids)
+        in_unit, in_manager = sorted(host.succeed(f"{slot.run} cat {cgroups}").split())
+        assert in_unit == "0::/system.slice/lexe-cloud-desktop.service", in_unit
+        assert re.fullmatch(
+            r"0::/user\.slice/.*/user@1000\.service/app\.slice/run-.+\.service", in_manager
+        ), in_manager
+
+
     # Stops it within its unit's TimeoutStopSec, 15 s, and so without
     # killing it, as hostd does as the tenant sleeps, and closes its
-    # volumes.
-    def sleep(n, slot):
+    # volumes. With programs that ignore SIGTERM (`stubborn`), the desktop's
+    # stop kills them 5 to 10 s after it began, as the boot's journal says:
+    # 5 s after its script starts, which can be 2.5 s late on a VM without
+    # KVM.
+    def sleep(n, slot, stubborn=False):
         stopped = timed(f"systemctl stop {slot.unit}")
         print(f"boot {n}: stop {stopped} ms")
         result = host.succeed(f"systemctl show -P Result {slot.unit}").strip()
         assert result == "success", f"{slot.unit} stopped with {result}"
+        if stubborn:
+            journal = host.succeed(
+                f"journalctl -D {slot.root}/var/log/journal --boot=-0 --no-pager -o short-monotonic"
+                " --grep 'lexe.cloud desktop|Killing the session|status=9/KILL'"
+            )
+            print(journal)
+
+            # The time of the first line with `message`, in s since the boot.
+            def at(message):
+                line = next((line for line in journal.splitlines() if message in line), None)
+                assert line, f"Not in the journal: {message}"
+                return float(line[1 : line.index("]")])
+
+            killed = at("Killing the session's programs still running after 5 s") - at(
+                "Stopping lexe.cloud desktop"
+            )
+            print(f"boot {n}: killed {killed:.2f} s into the desktop's stop")
+            assert 5 <= killed < 10, killed
+            # The user manager saw its program killed.
+            assert "status=9/KILL" in journal
         slot.close()
 
 
@@ -425,9 +482,10 @@ in
         brave_restored(slot1)
         sleep(2, slot1)
 
-    with subtest("and in a slot with another uid base"):
+    with subtest("and in a slot with another uid base, with programs that ignore SIGTERM"):
         boot(3, slot2)
         brave_quit(slot2)
-        sleep(3, slot2)
+        start_stubborn(slot2)
+        sleep(3, slot2, stubborn=True)
   '';
 }
