@@ -957,6 +957,8 @@ impl Ctx {
     const PAGE_PREFIX: &str = "fake-";
     /// How often the agent streams a piece.
     const DELTA_INTERVAL: Duration = Duration::from_millis(30);
+    /// How often a command that prints fast fills a read of its output.
+    const READ_INTERVAL: Duration = Duration::from_millis(10);
     /// How long the model of a turn says nothing in [`Scenario::ModelQuiet`]:
     /// long enough that its chat shows `model_quiet`.
     const MODEL_QUIET_FOR: Duration =
@@ -3375,6 +3377,11 @@ impl Ctx {
         chat: ChatId,
         name: &str,
     ) -> Option<Outcome> {
+        // What follows the name is the message's own.
+        let name = name.split_whitespace().next().unwrap_or_default();
+        if let Some(outcome) = self.render_cost_scene(home, chat, name).await {
+            return Some(outcome);
+        }
         let (name, streamed) = match name.strip_suffix(":streamed") {
             Some(name) => (name, true),
             None => (name, false),
@@ -3407,6 +3414,202 @@ impl Ctx {
         };
         self.node(home, chat, id, payload, None);
         Some(Outcome::Done)
+    }
+
+    /// Plays the test scene `name` names, if it names one, then says it
+    /// ended as a text's last paragraph does: a command that prints much,
+    /// a long result, a long chat, many chats, another device's long
+    /// message, or large files.
+    async fn render_cost_scene(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        name: &str,
+    ) -> Option<Outcome> {
+        let played = if let Some(size) = name.strip_prefix("output-") {
+            self.print(home, chat, script::size(size)?).await
+        } else if let Some(size) = name.strip_prefix("result-") {
+            let (size, above) = match size.strip_suffix("-above") {
+                Some(size) => (size, true),
+                None => (size, false),
+            };
+            self.found(home, chat, script::size(size)?, above).await
+        } else if let Some(n) = name.strip_prefix("chats-") {
+            Ok(self.seed_chats(home, n.parse().ok()?))
+        } else if let Some(n) = name.strip_prefix("chat-") {
+            Ok(self.seed_chat(home, chat, n.parse().ok()?))
+        } else if let Some(message) = name.strip_prefix("user-") {
+            let (size, prose) = match message.rsplit_once('-')? {
+                (size, "prose") => (size, true),
+                (size, "line") => (size, false),
+                _ => return None,
+            };
+            let text = script::message(script::size(size)?, prose);
+            Ok(self.seed_message(home, chat, &text))
+        } else if name == "files" {
+            self.lock().home(home).files.render_cost();
+            Ok("2 files of 2 MiB, a folder of 1,000 files".to_owned())
+        } else {
+            return None;
+        };
+        let Ok(units) = played else {
+            return Some(Outcome::Stopped);
+        };
+        let payload = Payload::Assistant {
+            text: format!("End of {name}: {units}."),
+            reasoning: None,
+            model: ModelId::from(script::MODEL),
+            usage: None,
+        };
+        let id = NodeId::from_rng(&mut SysRng::new());
+        self.node(home, chat, id, payload, None);
+        Some(Outcome::Done)
+    }
+
+    /// Runs a command that prints `size` bytes of paths, streamed as the
+    /// shell tool streams a fast command's output: whole lines, at most
+    /// 8 KiB a read, a read every 10 ms. Its result keeps what the tool's
+    /// does, the last lines that fit.
+    async fn print(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        size: usize,
+    ) -> Result<String, Stopped> {
+        let input = script::shell("find / -name '*.js'");
+        let call = self.tool_call(home, chat, "shell", &input, None).await?;
+        self.run(home, chat, RunState::Tool);
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let output = script::paths(size);
+        let reads = script::reads(&output);
+        for read in &reads {
+            self.stream_piece(home, chat, id, DeltaField::ToolOutput, read)?;
+            self.platform.sleep(Self::READ_INTERVAL).await;
+        }
+        let payload = Payload::ToolResult {
+            call,
+            output: vec![Part::Text {
+                text: script::tail(&output),
+            }],
+            is_error: false,
+        };
+        self.node(home, chat, id, payload, None);
+        self.run(home, chat, RunState::Thinking);
+        Ok(format!("{} reads, {} bytes", reads.len(), output.len()))
+    }
+
+    /// Searches mail, finding one line of compact JSON of about `size`
+    /// bytes, written whole as the mail tools write theirs; then, if
+    /// `above`, replies at a length that scrolls the call out of view.
+    async fn found(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        size: usize,
+        above: bool,
+    ) -> Result<String, Stopped> {
+        let input = json!({ "text": "invoice", "limit": 50 }).to_string();
+        let call = self
+            .tool_call(home, chat, "search_mail", &input, None)
+            .await?;
+        let text = script::mails(size);
+        let units = format!("{} bytes in one line", text.len());
+        let payload = Payload::ToolResult {
+            call,
+            output: vec![Part::Text { text }],
+            is_error: false,
+        };
+        self.node(
+            home,
+            chat,
+            NodeId::from_rng(&mut SysRng::new()),
+            payload,
+            None,
+        );
+        if above {
+            let payload = Payload::Assistant {
+                text: script::filler(),
+                reasoning: None,
+                model: ModelId::from(script::MODEL),
+                usage: None,
+            };
+            let id = NodeId::from_rng(&mut SysRng::new());
+            self.node(home, chat, id, payload, None);
+        }
+        Ok(units)
+    }
+
+    /// Writes `n` more messages to `chat`, each a short question and an
+    /// answer of about 1 KB, every tenth with a command and its result
+    /// before the answer.
+    fn seed_chat(&self, home: HomeId, chat: ChatId, n: usize) -> String {
+        let records = self.seed(|world, now| {
+            let other = world.next_id::<WriterId>();
+            let answer = script::answer();
+            let at = now.saturating_sub(n as u64 * 6 * 4_000);
+            let mut seed = Seeder::of_chat(world, home, chat, at);
+            for i in 1..=n {
+                seed.send(other, &format!("Question {i}: what changed?"));
+                if i % 10 == 0 {
+                    let input = script::shell("ls -la ~/notes");
+                    let call = seed.tool_call("shell", &input, None, None);
+                    seed.tool_result(&call, script::LISTING, false);
+                }
+                seed.assistant(None, &answer);
+                seed.ack(Outcome::Done);
+            }
+        });
+        format!("{n} messages, {records} records")
+    }
+
+    /// Writes another device's message `text` to `chat`, and its answer.
+    fn seed_message(&self, home: HomeId, chat: ChatId, text: &str) -> String {
+        let records = self.seed(|world, now| {
+            let other = world.next_id::<WriterId>();
+            let mut seed = Seeder::of_chat(world, home, chat, now);
+            seed.send(other, text);
+            seed.assistant(None, "Your message came.");
+            seed.ack(Outcome::Done);
+        });
+        let len = text.len();
+        format!("{len} bytes from another device, {records} records")
+    }
+
+    /// Writes `n` more chats to `home`, each a question and its answer.
+    fn seed_chats(&self, home: HomeId, n: usize) -> String {
+        let records = self.seed(|world, now| {
+            let other = world.next_id::<WriterId>();
+            let start = now.saturating_sub(n as u64 * 5 * 4_000);
+            for i in 1..=n {
+                let at = start + (i as u64 - 1) * 5 * 4_000;
+                let mut seed = Seeder::new(world, home, at);
+                let text = format!("Question {i}: what changed?");
+                seed.new_chat(other, &text, &format!("Chat {i}"));
+                seed.assistant(None, "Nothing since yesterday.");
+                seed.ack(Outcome::Done);
+            }
+        });
+        format!("{n} chats, {records} records")
+    }
+
+    /// Writes what `seed` writes, given the time, to the log, and has the
+    /// client read it all in one change, as a device does a stretch of the
+    /// log it syncs at once: how many records it wrote.
+    fn seed(&self, seed: impl FnOnce(&mut World, u64)) -> usize {
+        let mut world = self.lock();
+        let from = world.log.len();
+        seed(&mut world, self.platform.now_ms());
+        let records = world.log[from..].to_vec();
+        drop(world);
+        let count = records.len();
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                for (seq, signed) in (from as u64 + 1..).zip(records) {
+                    let _ = account.state.apply(seq, Some(signed), None, true);
+                }
+            });
+        }
+        count
     }
 
     /// Starts on a reply, then fails.
@@ -4927,6 +5130,25 @@ impl<'a> Seeder<'a> {
         }
     }
 
+    /// A seeder that goes on with `chat`, at its head.
+    fn of_chat(
+        world: &'a mut World,
+        home: HomeId,
+        chat: ChatId,
+        at: u64,
+    ) -> Self {
+        let user = world.next_id::<NodeId>();
+        Self {
+            world,
+            home,
+            at,
+            chat,
+            turn: None,
+            user,
+            call: None,
+        }
+    }
+
     fn write(&mut self, writer: WriterId, body: Body) -> RecordRef {
         self.at += 4_000;
         self.world.write(writer, self.at, body)
@@ -5185,12 +5407,133 @@ mod script {
             // As many tables of 2,000 cells as fit, tall and wide.
             "tables-tall" => fill(body, "\n\n", |_| table(99, 20)),
             "tables-wide" => fill(body, "\n\n", |_| table(1, 1_000)),
+            // An answer of about 1 KB, and the reply to a message whose own
+            // text follows its name.
+            "answer-1k" => prose(1_000),
+            "user" => ("Your message came.".to_owned(), 1),
             _ => return None,
         };
         let len = text.len();
         Some(format!(
             "{text}\n\nEnd of {name}: {units} units, {len} bytes."
         ))
+    }
+
+    /// The bytes that a scene's `size` names: `150k` for 150,000, `1m` for
+    /// 1,000,000.
+    pub(super) fn size(size: &str) -> Option<usize> {
+        let (n, unit) = match size.strip_suffix('k') {
+            Some(n) => (n, 1_000),
+            None => (size.strip_suffix('m')?, 1_000_000),
+        };
+        Some(n.parse::<usize>().ok()? * unit)
+    }
+
+    /// A person's message of `size` bytes: prose, or one unbroken line.
+    pub(super) fn message(size: usize, prose: bool) -> String {
+        if !prose {
+            return "a".repeat(size);
+        }
+        let sentence =
+            "The notes say what changed this week and what to do next. ";
+        let paragraph = format!("{}\n\n", sentence.repeat(6).trim_end());
+        let mut text = paragraph.repeat(size / paragraph.len() + 1);
+        text.truncate(size);
+        text
+    }
+
+    /// Paths, as `find` prints them, one a line, `size` bytes of them.
+    pub(super) fn paths(size: usize) -> String {
+        let mut paths = String::with_capacity(size + 100);
+        for i in 0.. {
+            if paths.len() >= size {
+                break;
+            }
+            let package = i % 997;
+            paths.push_str(&format!(
+                "/home/agent/app/node_modules/package-{package:03}/dist/\
+                 module-{i:07}.js\n"
+            ));
+        }
+        paths.truncate(size);
+        paths
+    }
+
+    /// `output` in the reads the shell tool streams it in: whole lines, at
+    /// most 8 KiB a read.
+    pub(super) fn reads(output: &str) -> Vec<&str> {
+        const READ: usize = 8 * 1024;
+        let mut reads = Vec::new();
+        let mut rest = output;
+        while !rest.is_empty() {
+            let end = match rest.len() <= READ {
+                true => rest.len(),
+                false => rest[..READ].rfind('\n').map_or(READ, |at| at + 1),
+            };
+            let (read, after) = rest.split_at(end);
+            reads.push(read);
+            rest = after;
+        }
+        reads
+    }
+
+    /// What the shell tool keeps of `output` for the model: the last 2,000
+    /// lines that fit in 50 KiB, and which they are.
+    pub(super) fn tail(output: &str) -> String {
+        let lines = output.lines().collect::<Vec<_>>();
+        let (mut kept, mut bytes) = (0, 0);
+        for line in lines.iter().rev() {
+            if kept == 2_000 || bytes + line.len() + 1 > 50 * 1024 {
+                break;
+            }
+            kept += 1;
+            bytes += line.len() + 1;
+        }
+        let total = lines.len();
+        let start = total - kept + 1;
+        let tail = lines[total - kept..].join("\n");
+        format!("{tail}\n\n[Showing lines {start}-{total} of {total}.]")
+    }
+
+    /// A mail search's result of about `size` bytes, as compact JSON.
+    pub(super) fn mails(size: usize) -> String {
+        let mut mails = Vec::new();
+        let mut len = 0;
+        for i in 0.. {
+            let mail = json!({
+                "id": format!("m{i:06}"),
+                "thread": format!("t{:06}", i / 3),
+                "date": "2026-11-17T09:14:00Z",
+                "unread": i % 4 == 0,
+                "from": { "untrusted": format!("Sender {i} <s{i}@example.com>") },
+                "to": { "untrusted": "user@example.com" },
+                "subject": { "untrusted": format!("Invoice {i} for November") },
+                "snippet": {
+                    "untrusted": "Please find attached the invoice for the \
+                                  work done in November, payable within \
+                                  thirty days. Thank you for your business."
+                },
+            });
+            len += mail.to_string().len() + 1;
+            if len > size {
+                break;
+            }
+            mails.push(mail);
+        }
+        json!({ "account": "user@example.com", "mails": mails }).to_string()
+    }
+
+    /// A reply long enough to scroll what is before it out of view.
+    pub(super) fn filler() -> String {
+        let paragraphs = (1..=60).map(|i| {
+            format!("Paragraph {i} of a reply that fills the screen.")
+        });
+        paragraphs.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// An answer of about 1 KB.
+    pub(super) fn answer() -> String {
+        prose(1_000).0
     }
 
     /// Units `unit(1)`, `unit(2)`, …, joined by `sep`, as many as fit in
@@ -5767,6 +6110,7 @@ mod test {
     };
 
     mod files;
+    mod render_cost;
     mod searches;
 
     /// What a UI holds: the views, as it applies the updates.

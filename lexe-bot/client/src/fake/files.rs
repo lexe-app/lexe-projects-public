@@ -358,6 +358,33 @@ impl Tree {
         }
     }
 
+    /// The render-cost scenes' files, in `render-cost`: `lines.txt` and
+    /// `one-line.txt`, each as large as a client reads, in lines and in one;
+    /// and `many`, a folder of 1,000 files.
+    pub(super) fn render_cost(&mut self) {
+        let len = MAX_FILE_LEN as usize;
+        let mut lines = String::with_capacity(len + 100);
+        for n in 0.. {
+            if lines.len() >= len {
+                break;
+            }
+            lines.push_str(&server_log::line(n));
+        }
+        lines.truncate(len);
+        const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let line = (0..len).map(|i| CHARS[i % CHARS.len()]).collect();
+        let file = |data: Vec<u8>| Content::File(Cow::Owned(data));
+        let entries = &mut self.entries;
+        entries.insert("render-cost".to_owned(), Content::Folder);
+        entries.insert("render-cost/lines.txt".to_owned(), file(lines.into()));
+        entries.insert("render-cost/one-line.txt".to_owned(), file(line));
+        entries.insert("render-cost/many".to_owned(), Content::Folder);
+        for i in 1..=1_000 {
+            let path = format!("render-cost/many/file-{i:04}.txt");
+            entries.insert(path, file(b"a\n".to_vec()));
+        }
+    }
+
     /// The answer to `message`, a home's: a machine home's refuses.
     fn answer(&mut self, message: ToHome, machine: bool) -> Option<ToClient> {
         let refused =
