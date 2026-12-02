@@ -8741,6 +8741,30 @@ mod test {
         assert_eq!(errors, [ErrorView::too_many_files()]);
     }
 
+    /// Each pretend chat exports, under its title. One the device doesn't
+    /// hold fails, as does any while signed out.
+    #[tokio::test(start_paused = true)]
+    async fn exports_each_chat() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        assert!(!ui.mirror.chats.is_empty());
+        for chat in &ui.mirror.chats {
+            let export = client.export_chat(&chat.id).unwrap();
+            assert_eq!(export.name, format!("{}.md", chat.title));
+            let heading = format!("# {}\n", chat.title);
+            assert!(export.text.starts_with(&heading), "{}", export.text);
+        }
+        let other = ChatId::from_array([0xee; 16]).to_string();
+        let error = client.export_chat(&other).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Other);
+
+        let signed_out = self::client(Scenario::SignedOut);
+        let mut ui = Ui::new(&signed_out);
+        ui.until("session", |m| m.session.is_some()).await;
+        assert_eq!(signed_out.export_chat(&other), Err(ErrorView::locked()));
+    }
+
     /// A send the client refuses says why, and gives its text back for the
     /// composer it came from: a chat's, or a new chat's.
     #[tokio::test(start_paused = true)]

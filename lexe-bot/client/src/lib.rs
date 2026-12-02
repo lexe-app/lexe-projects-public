@@ -45,6 +45,7 @@ mod account;
 mod blocks;
 mod connections;
 mod email;
+mod export;
 #[cfg(feature = "fake")]
 pub mod fake;
 mod keys;

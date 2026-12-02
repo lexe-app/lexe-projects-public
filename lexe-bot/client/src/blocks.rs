@@ -176,27 +176,9 @@ impl Renderer<'_> {
         input: &str,
         gate: Option<(Gate, Option<GateReason>)>,
     ) {
-        let approval = rest.iter().find_map(|later| match &later.payload {
-            Payload::Approval { call, allow, .. } if *call == node.id =>
-                Some((*allow, later)),
-            _ => None,
-        });
+        let approval = approval(node, rest);
         let allowed = approval.map(|(allow, _)| allow);
-        // Its result, before any later call that reuses the provider's id.
-        let result = rest
-            .iter()
-            .take_while(|later| match &later.payload {
-                Payload::ToolCall { call: later, .. } => later != call,
-                _ => true,
-            })
-            .find_map(|later| match &later.payload {
-                Payload::ToolResult {
-                    call: c,
-                    output,
-                    is_error,
-                } if c == call => Some((output, *is_error)),
-                _ => None,
-            });
+        let result = result(call, rest);
 
         if name == connections::helpers::OFFER_CONNECTION
             && let Some(offer) = self.offer(
@@ -472,6 +454,41 @@ impl Renderer<'_> {
     }
 }
 
+/// The approval of tool call `node` in `rest`, the path after it: whether it
+/// allowed the call, and its node.
+pub(crate) fn approval<'a>(
+    node: &Node,
+    rest: &[&'a Node],
+) -> Option<(bool, &'a Node)> {
+    rest.iter().find_map(|later| match &later.payload {
+        Payload::Approval { call, allow, .. } if *call == node.id =>
+            Some((*allow, *later)),
+        _ => None,
+    })
+}
+
+/// The result of the provider's call `call` in `rest`, the path after its
+/// node, before any later call that reuses the id: its output, and whether
+/// it failed.
+pub(crate) fn result<'a>(
+    call: &str,
+    rest: &[&'a Node],
+) -> Option<(&'a [Part], bool)> {
+    rest.iter()
+        .take_while(|later| match &later.payload {
+            Payload::ToolCall { call: later, .. } => later != call,
+            _ => true,
+        })
+        .find_map(|later| match &later.payload {
+            Payload::ToolResult {
+                call: c,
+                output,
+                is_error,
+            } if c == call => Some((output.as_slice(), *is_error)),
+            _ => None,
+        })
+}
+
 fn reasoning_key(node: NodeId) -> String {
     format!("{node}-reasoning")
 }
@@ -508,7 +525,7 @@ fn asks_why(reason: Option<GateReason>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use lexe_bot_core::{
         api::{
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
@@ -533,7 +550,7 @@ mod test {
         view::{self, ErrorKind, ErrorView, RunView, TurnOutcome},
     };
 
-    fn device() -> WriterId {
+    pub(crate) fn device() -> WriterId {
         WriterId::from_array([0xd0; 16])
     }
 
@@ -541,12 +558,12 @@ mod test {
         WriterId::from_array([0xd1; 16])
     }
 
-    fn home() -> HomeId {
+    pub(crate) fn home() -> HomeId {
         HomeId::from_array([0xa1; 16])
     }
 
     /// A request of the home, about `chat`.
-    fn asks(chat: Option<ChatId>, request: Request) -> Body {
+    pub(crate) fn asks(chat: Option<ChatId>, request: Request) -> Body {
         Body::Request {
             home: home(),
             chat,
@@ -575,24 +592,24 @@ mod test {
         ed25519::KeyPair::from_seed(&[0xa2; 32])
     }
 
-    fn chat() -> ChatId {
+    pub(crate) fn chat() -> ChatId {
         ChatId::from_array([0xc1; 16])
     }
 
-    fn id(byte: u8) -> NodeId {
+    pub(crate) fn id(byte: u8) -> NodeId {
         NodeId::from_array([byte; 16])
     }
 
     /// A log as a server keeps it, read by this device's state.
-    struct Log {
-        state: AccountState,
+    pub(crate) struct Log {
+        pub(crate) state: AccountState,
         seq: u64,
         counts: HashMap<WriterId, u64>,
     }
 
     impl Log {
         /// A log with a home, and a chat on it that this device asked for.
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let mut log = Self {
                 state: AccountState::new(
                     device(),
@@ -616,7 +633,11 @@ mod test {
             log
         }
 
-        fn write(&mut self, writer: WriterId, body: Body) -> RecordRef {
+        pub(crate) fn write(
+            &mut self,
+            writer: WriterId,
+            body: Body,
+        ) -> RecordRef {
             let n = self.counts.entry(writer).or_default();
             let record = Record {
                 v: Record::VERSION,
@@ -646,7 +667,7 @@ mod test {
         }
 
         /// Sends a message from this device: shown at once, logged later.
-        fn send(&mut self, text: &str) -> Record {
+        pub(crate) fn send(&mut self, text: &str) -> Record {
             let request = Request::Send {
                 text: text.to_owned(),
                 attachments: Vec::new(),
@@ -663,12 +684,23 @@ mod test {
             payload: Payload,
             re: Option<RecordRef>,
         ) {
+            self.node_at(id, 0, payload, re);
+        }
+
+        /// Writes node `id` on the chat's head, at `at`, as its home.
+        pub(crate) fn node_at(
+            &mut self,
+            id: NodeId,
+            at: u64,
+            payload: Payload,
+            re: Option<RecordRef>,
+        ) {
             let parent = self.state.model.chat(&chat()).and_then(|c| c.head);
             let node = Node {
                 id,
                 chat: chat(),
                 parent,
-                at: 0,
+                at,
                 re,
                 payload,
                 harness: None,
@@ -702,7 +734,12 @@ mod test {
             );
         }
 
-        fn delta(&mut self, item: NodeId, field: DeltaField, text: &str) {
+        pub(crate) fn delta(
+            &mut self,
+            item: NodeId,
+            field: DeltaField,
+            text: &str,
+        ) {
             self.state.on_message(
                 home(),
                 ToClient::Delta {

@@ -45,12 +45,12 @@ use crate::{
     update::Update,
     view::{
         AccountDeletion, AccountView, ApprovalMode, AttachmentView, Block,
-        ChatSummary, ChatView, CodeTask, ConnectBy, ConnectState,
-        CreditHistoryView, CreditsView, EmailChange, ErrorKind, ErrorView,
-        HomeView, LinkView, ModelView, NwcWallet, PayMethod, PaymentState,
-        PortalView, RenewalView, RoutineView, ScheduleView, SearchView,
-        SendMode, SessionStep, SessionTask, SessionView, SettingsView,
-        SignupPolicy,
+        ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
+        ConnectState, CreditHistoryView, CreditsView, EmailChange, ErrorKind,
+        ErrorView, HomeView, LinkView, ModelView, NwcWallet, PayMethod,
+        PaymentState, PortalView, RenewalView, RoutineView, ScheduleView,
+        SearchView, SendMode, SessionStep, SessionTask, SessionView,
+        SettingsView, SignupPolicy,
     },
 };
 
@@ -651,6 +651,18 @@ impl Client {
             .map_err(|_| ErrorView::new(ErrorKind::Other, "No such file"))?;
         self.check_unlocked()?;
         self.ask(|answer| Effect::Download { hash, answer }).await
+    }
+
+    // --- Export --- //
+
+    /// Chat `chat` as a Markdown file, made from what this device holds:
+    /// the chat need not be open, nor its home awake. Fails for a chat the
+    /// device doesn't hold.
+    pub fn export_chat(&self, chat: &str) -> Result<ChatExportView, ErrorView> {
+        self.inner.read(|state| match state.session.account() {
+            Some(account) => account.state.export(chat),
+            None => Err(ErrorView::locked()),
+        })
     }
 
     /// Fails unless an account is unlocked here.

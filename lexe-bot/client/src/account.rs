@@ -25,7 +25,9 @@ use lexe_bot_core::{
         HomeKind as LogHomeKind, Lossless, MAX_ATTACHMENTS, MAX_MEMORY_LEN,
         Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
         Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
-        model::{Accepted, Model, NotApplied, PendingRequest, Rejection, Skip},
+        model::{
+            Accepted, Chat, Model, NotApplied, PendingRequest, Rejection, Skip,
+        },
     },
     session::{
         ComputerState, ConnectionsState, DeltaField, DiskUse, Run, RunState,
@@ -1431,6 +1433,14 @@ impl AccountState {
     /// `chat`, if it exists or is asked for.
     pub fn known_chat(&self, chat: &str) -> Result<ChatId, ErrorView> {
         self.known_chat_home(chat).map(|(id, _)| id)
+    }
+
+    /// `chat`, if the log has it.
+    pub fn held_chat(&self, chat: &str) -> Result<&Chat, ErrorView> {
+        let id = helpers::parse_id::<ChatId>(chat)?;
+        self.model
+            .chat(&id)
+            .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such chat"))
     }
 
     /// `chat`, if it exists or is asked for, and its home.

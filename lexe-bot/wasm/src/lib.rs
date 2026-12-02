@@ -360,6 +360,19 @@ impl Client {
             Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
         })
     }
+
+    // --- Export --- //
+
+    /// Chat `chat` as a Markdown file, made from what this device holds.
+    /// Throws an `ErrorView`. See `Client::export_chat`.
+    #[wasm_bindgen(
+        js_name = exportChat,
+        unchecked_return_type = "ChatExportView"
+    )]
+    pub fn export_chat(&self, chat: &str) -> Result<JsValue, JsValue> {
+        let export = self.0.export_chat(chat).map_err(|e| to_js(&e))?;
+        Ok(to_js(&export))
+    }
 }
 
 /// The largest file a message may carry, in bytes. See
@@ -521,6 +534,7 @@ mod test {
         declarations.visit::<Config>();
         declarations.visit::<lexe_bot_client::fake::Scenario>();
         declarations.visit::<lexe_bot_client::qr::QrCode>();
+        declarations.visit::<lexe_bot_client::view::ChatExportView>();
         declarations.visit::<lexe_bot_client::view::LinkView>();
         declarations.visit::<lexe_bot_client::view::SignupPolicy>();
         declarations.visit::<FileRangeView>();

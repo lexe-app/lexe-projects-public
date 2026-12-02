@@ -137,6 +137,13 @@ The app has `attach`, whose `Attached` holds the `AttachmentView`,
 `download`, `max_attachment_bytes` and `max_attachments`; the calls throw
 a `FailedCallException`.
 
+`exportChat(chat)` gives a chat as a Markdown file, a `ChatExportView` of
+its file's `name` and its `text`, made from what this device holds: it
+needs no network, and the chat need not be open. It throws an `ErrorView`
+for a chat the device doesn't hold, or while no account is unlocked. The
+app's `export_chat` gives a `ChatExport` of the `name` and the text as
+UTF-8 `data`, made off the UI's thread.
+
 `dispatch` throws if its argument isn't an `Intent`.
 `subscribe` calls back from the event loop, never during `dispatch`.
 `just wasm-smoke` builds the module and drives the fake through a chat and

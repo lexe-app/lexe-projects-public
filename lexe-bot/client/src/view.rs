@@ -656,17 +656,8 @@ impl ErrorView {
             "November",
             "December",
         ];
-        // Howard Hinnant's `civil_from_days`, whose years start in March,
-        // so that a leap day ends one, in eras of 400 years from year 0.
-        let days = secs / 86_400 + 719_468;
-        let (era, doe) = (days / 146_097, days % 146_097);
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = doy - (153 * mp + 2) / 5 + 1;
-        let month = (mp + 2) % 12;
-        let year = era * 400 + yoe + u64::from(month < 2);
-        let month = MONTHS[month as usize];
+        let (year, month, day) = utc_date(secs);
+        let month = MONTHS[month as usize - 1];
         format!("{month} {day}, {year}")
     }
 
@@ -754,6 +745,22 @@ impl ErrorView {
     pub(crate) fn locked() -> Self {
         Self::new(ErrorKind::Other, "The account is locked or signed out.")
     }
+}
+
+/// The day `secs`, in unix seconds, falls on in UTC: its year, month from 1,
+/// and day.
+pub(crate) fn utc_date(secs: u64) -> (u64, u64, u64) {
+    // Howard Hinnant's `civil_from_days`, whose years start in March, so
+    // that a leap day ends one, in eras of 400 years from year 0.
+    let days = secs / 86_400 + 719_468;
+    let (era, doe) = (days / 146_097, days % 146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = (mp + 2) % 12 + 1;
+    let year = era * 400 + yoe + u64::from(month < 3);
+    (year, month, day)
 }
 
 /// What an `ErrorView` is about, so a UI can put it by the right field.
@@ -1245,6 +1252,16 @@ pub enum TurnOutcome {
     /// `steps` times since the user's last message, the most a turn takes.
     /// The next message goes on from it.
     Steps { steps: u32 },
+}
+
+/// A chat as a Markdown file, which `export_chat` makes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ChatExportView {
+    /// The file's name: the chat's title made safe on every system, then
+    /// `.md`.
+    pub name: String,
+    pub text: String,
 }
 
 // --- Homes --- //

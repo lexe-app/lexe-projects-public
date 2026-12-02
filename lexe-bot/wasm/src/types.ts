@@ -201,6 +201,16 @@ top_up_by: Array<PayMethod>,
 connect_wallet: boolean, };
 
 /**
+ * A chat as a Markdown file, which `export_chat` makes.
+ */
+export type ChatExportView = { 
+/**
+ * The file's name: the chat's title made safe on every system, then
+ * `.md`.
+ */
+name: string, text: string, };
+
+/**
  * A chat in the list of chats, newest first.
  */
 export type ChatSummary = { id: string, 
