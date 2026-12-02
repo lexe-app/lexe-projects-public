@@ -37,7 +37,7 @@ use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
 
 use crate::{
-    account::{AccountState, Paying, Purchase},
+    account::{AccountState, Changed, Paying, Purchase},
     files::{Call, FileRangeView, FileWrittenView},
     intent::{Intent, Secret},
     keys::Keys,
@@ -248,6 +248,9 @@ pub(crate) struct State {
     pub sign_up_unfinished: bool,
     /// What the user did while the client started, to run once it has.
     held: Vec<Intent>,
+    /// How many emits rendered a delta alone.
+    #[cfg(test)]
+    delta_emits: usize,
 }
 
 /// The account on this device.
@@ -325,6 +328,7 @@ pub(crate) struct Account {
 
 /// What the UI was last sent.
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Views {
     session: Option<SessionView>,
     chats: Vec<ChatSummary>,
@@ -346,14 +350,7 @@ impl Client {
         session: Session,
         backend: Box<dyn Backend>,
     ) -> Self {
-        let mut state = State {
-            session,
-            sent: Views::default(),
-            subscribers: Vec::new(),
-            once: Vec::new(),
-            sign_up_unfinished: false,
-            held: Vec::new(),
-        };
+        let mut state = State::new(session);
         state.emit(platform.now_ms());
         let inner = Arc::new_cyclic(|me| Inner {
             platform,
@@ -382,13 +379,7 @@ impl Client {
     /// Streams the updates from now on, after an update of each view as it
     /// is now.
     pub fn subscribe(&self) -> Updates {
-        let (tx, rx) = mpsc::unbounded();
-        let mut state = self.inner.lock();
-        for update in state.sent.snapshot() {
-            let _ = tx.unbounded_send(update);
-        }
-        state.subscribers.push(tx);
-        Updates(rx)
+        Updates(self.inner.lock().subscribe())
     }
 
     // --- The reset by email --- //
@@ -747,8 +738,35 @@ impl Inner {
 }
 
 impl State {
+    fn new(session: Session) -> Self {
+        Self {
+            session,
+            sent: Views::default(),
+            subscribers: Vec::new(),
+            once: Vec::new(),
+            sign_up_unfinished: false,
+            held: Vec::new(),
+            #[cfg(test)]
+            delta_emits: 0,
+        }
+    }
+
+    /// A new subscriber's updates: one of each view as it is now, then those
+    /// that follow.
+    fn subscribe(&mut self) -> UnboundedReceiver<Update> {
+        let (tx, rx) = mpsc::unbounded();
+        for update in self.sent.snapshot() {
+            let _ = tx.unbounded_send(update);
+        }
+        self.subscribers.push(tx);
+        rx
+    }
+
     /// Applies `intent`, at `now` in unix milliseconds.
     fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
+        if let Some(account) = self.session.account_mut() {
+            account.state.mark_changed(None);
+        }
         match self.session {
             Session::Starting => {
                 self.held.push(intent);
@@ -913,8 +931,13 @@ impl State {
     /// Sends what changed since the views were last sent, as they stand at
     /// `now` in unix milliseconds.
     fn emit(&mut self, now: u64) {
-        let views = self.render(now);
-        let mut updates = self.sent.diff(views);
+        let mut updates = match self.delta_updates(now) {
+            Some(updates) => updates,
+            None => {
+                let views = self.render(now);
+                self.sent.diff(views)
+            }
+        };
         updates.append(&mut self.once);
         if let Some(account) = self.session.account_mut() {
             updates.append(&mut account.state.once);
@@ -927,6 +950,61 @@ impl State {
                 .iter()
                 .all(|update| subscriber.unbounded_send(update.clone()).is_ok())
         });
+    }
+
+    /// The updates since the views were last sent if a delta alone changed
+    /// the state, with its item's blocks rendered alone, or none if the views
+    /// need rendering whole. Only the open chat's blocks show a live item, and
+    /// besides them only the routines change with the time.
+    fn delta_updates(&mut self, now: u64) -> Option<Vec<Update>> {
+        let account = self.session.account_mut()?;
+        let changed =
+            std::mem::replace(&mut account.state.changed, Changed::Unmarked);
+        let Changed::Live { item, field } = changed else {
+            return None;
+        };
+        // An unlocked account's views show once its recovery code is saved.
+        let Session::Ready(account) = &mut self.session else {
+            return None;
+        };
+        let state = &mut account.state;
+        let open = state.open?;
+        let chat = self.sent.chat.as_ref()?;
+        // The blocks sent must be the open chat's.
+        if chat.id != open.to_string() {
+            return None;
+        }
+        let blocks =
+            state.delta_blocks(open, item, field, &mut self.sent.blocks)?;
+
+        let mut updates = Vec::new();
+        if !blocks.is_empty() {
+            updates.push(Update::Blocks {
+                chat: chat.id.clone(),
+                keys: None,
+                blocks,
+            });
+        }
+        let routines = state.routine_views(now);
+        if routines != self.sent.routines {
+            self.sent.routines = routines.clone();
+            updates.push(Update::Routines { routines });
+        }
+        #[cfg(test)]
+        self.check_delta(now);
+        Some(updates)
+    }
+
+    /// Counts an emit that rendered a delta alone, and checks, unless the
+    /// tests measure in release, that the views as sent are those that
+    /// rendering them whole gives.
+    #[cfg(test)]
+    fn check_delta(&mut self, now: u64) {
+        self.delta_emits += 1;
+        if cfg!(debug_assertions) {
+            let views = self.render(now);
+            assert_eq!(self.sent, views, "A delta's views as rendered whole");
+        }
     }
 
     fn render(&mut self, now: u64) -> Views {
@@ -1967,5 +2045,532 @@ mod helpers {
             }
         }
         String::from_utf8_lossy(&decoded).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::{
+        ids::NodeId,
+        log::{Outcome, Part, RecordRef, model::Model},
+        session::{DeltaField, Run, RunState, ToClient},
+    };
+    use lexe_byte_array::ByteArray;
+    use lexe_crypto::rng::{FastRng, RngExt};
+
+    use super::*;
+    use crate::blocks::test::{
+        Log, asks, chat, device, home, id, keys, other_device, started,
+    };
+
+    /// What a delta may carry.
+    const TEXTS: [&str; 10] = [
+        "",
+        "word ",
+        "two words ",
+        "line\n",
+        "\n\n",
+        "- item\n",
+        "```\ncode\n",
+        "**bold**",
+        "語",
+        "😀\n",
+    ];
+
+    /// An item the home streams: the fields of its deltas follow its kind.
+    #[derive(Clone, Copy)]
+    enum Streamed {
+        Reply(NodeId),
+        Call(NodeId),
+        /// The output of call `call`, for its result `node`.
+        Output {
+            node: NodeId,
+            call: NodeId,
+        },
+    }
+
+    impl Streamed {
+        fn node(self) -> NodeId {
+            match self {
+                Self::Reply(node)
+                | Self::Call(node)
+                | Self::Output { node, .. } => node,
+            }
+        }
+    }
+
+    /// A client's state over a [`Log`], whose every change goes through an
+    /// update that emits, and what its subscribers hold.
+    struct Harness {
+        log: Log,
+        state: State,
+        now: u64,
+        /// What each subscriber holds, as it applies its updates.
+        uis: Vec<(Views, UnboundedReceiver<Update>)>,
+        /// What the home streams or is about to.
+        streamed: Vec<Streamed>,
+        /// The gated calls in the log with no approval.
+        gated: Vec<NodeId>,
+        /// Another device's turn requests not yet answered.
+        turns: Vec<RecordRef>,
+        /// Those of [`Self::turns`] that no user node took yet.
+        pending: Vec<RecordRef>,
+        /// The run's last count of quiet.
+        quiet: Option<u64>,
+        /// How many nodes [`Self::node`] made.
+        nodes: u64,
+        /// How many deltas of each field rendered their item alone.
+        alone: HashMap<DeltaField, usize>,
+    }
+
+    impl Harness {
+        /// The chat open, its first message with a second branch, whose
+        /// turn runs, another chat, and a subscriber.
+        fn new() -> Self {
+            let mut log = started();
+            log.write(
+                home().into(),
+                Body::Head {
+                    chat: chat(),
+                    head: None,
+                    re: None,
+                },
+            );
+            let request = Request::Send {
+                text: "Again".to_owned(),
+                attachments: Vec::new(),
+            };
+            let re = log.write(other_device(), asks(Some(chat()), request));
+            let user = Payload::User {
+                text: "Again".to_owned(),
+                attachments: Vec::new(),
+                author: re.writer,
+                from: Some(re),
+            };
+            log.node_at(id(10), 0, user, None);
+            let request = Request::NewChat {
+                chat: other(),
+                text: "Other".to_owned(),
+                attachments: Vec::new(),
+                model: None,
+            };
+            log.write(other_device(), asks(None, request));
+            let body = Body::Chat {
+                chat: other(),
+                home: home(),
+                title: "Other".to_owned(),
+                model: None,
+                re: None,
+            };
+            log.write(home().into(), body);
+
+            let model = Model::new(*keys().account.public_key(), 0);
+            let state = std::mem::replace(
+                &mut log.state,
+                AccountState::new(device(), model),
+            );
+            let account = Account {
+                number: AccountNumber::new(1_234_567_894).expect("10 digits"),
+                email: None,
+                email_refused: false,
+                changing_password: false,
+                deletion: None,
+                email_change: None,
+                keys: Arc::new(keys()),
+                epoch: 0,
+                state,
+            };
+            let mut state = State::new(Session::Ready(Box::new(account)));
+            state.emit(0);
+            let mut harness = Self {
+                log,
+                state,
+                now: 0,
+                uis: Vec::new(),
+                streamed: Vec::new(),
+                gated: Vec::new(),
+                turns: vec![re],
+                pending: Vec::new(),
+                quiet: None,
+                nodes: 0,
+                alone: HashMap::new(),
+            };
+            harness.subscribe();
+            harness.message(run(RunState::Thinking));
+            harness
+        }
+
+        /// One change, at random.
+        fn step(&mut self, rng: &mut FastRng) {
+            match rng.gen_range_usize(0..100) {
+                0..55 => self.delta(rng),
+                55..61 if self.streamed.len() < 3 => {
+                    let node = self.node();
+                    self.streamed.push(match rng.gen_boolean() {
+                        true => Streamed::Reply(node),
+                        false => Streamed::Call(node),
+                    });
+                }
+                61..69 => self.finish(rng),
+                69..72 => self.approve(rng),
+                72..75 => {
+                    let item = id(0xe0);
+                    let field = DeltaField::Text;
+                    self.message(delta(other(), item, field, "Elsewhere"));
+                }
+                // Another chat opens, then this one again, a delta coming at
+                // once each time.
+                75..78 =>
+                    for to in [other(), chat()] {
+                        let chat = Some(to.to_string());
+                        self.dispatch(Intent::OpenChat { chat });
+                        self.delta(rng);
+                    },
+                78..80 => self.dispatch(Intent::Rename {
+                    chat: chat().to_string(),
+                    title: format!("Title {}", self.now),
+                }),
+                80..82 => self.branch(rng),
+                82..85 => self.another_message(rng),
+                85..87 => self.subscribe(),
+                87..89 => {
+                    let state = match rng.gen_boolean() {
+                        true => RunState::Thinking,
+                        false => RunState::Idle,
+                    };
+                    self.message(run(state));
+                }
+                // The run's quiet lasts long enough to show.
+                89..91 =>
+                    if let Some(count) = self.quiet {
+                        let at = self.now + AccountState::MODEL_QUIET_MS;
+                        self.update(|log, _| {
+                            log.state.quiet_left(chat(), count, at)
+                        });
+                    },
+                91..93 =>
+                    self.update(|log, _| log.state.session_opened(home())),
+                93..95 => {
+                    self.now += AccountState::LIVE_GRACE_MS;
+                    self.update(|log, now| log.state.prune_live(now));
+                }
+                95..98 if !self.turns.is_empty() => {
+                    let re = self.turns.remove(0);
+                    self.pending.retain(|pending| *pending != re);
+                    let outcome = Outcome::Done;
+                    let body = Body::Ack { re, outcome };
+                    self.update(|log, _| log.write(home().into(), body));
+                }
+                _ => self.delta(rng),
+            }
+        }
+
+        /// A delta to a streamed item.
+        fn delta(&mut self, rng: &mut FastRng) {
+            if self.streamed.is_empty() {
+                return;
+            }
+            let item =
+                self.streamed[rng.gen_range_usize(0..self.streamed.len())];
+            let field = match item {
+                Streamed::Reply(_) if rng.gen_boolean() =>
+                    DeltaField::Reasoning,
+                Streamed::Reply(_) => DeltaField::Text,
+                Streamed::Call(_) => DeltaField::ToolInput,
+                Streamed::Output { .. } => DeltaField::ToolOutput,
+            };
+            let text = TEXTS[rng.gen_range_usize(0..TEXTS.len())];
+            let rendered = self.state.delta_emits;
+            self.message(delta(chat(), item.node(), field, text));
+            if self.state.delta_emits > rendered {
+                *self.alone.entry(field).or_default() += 1;
+            }
+        }
+
+        /// The home's word that it finished a streamed item, or the item's
+        /// node in the log.
+        fn finish(&mut self, rng: &mut FastRng) {
+            if self.streamed.is_empty() {
+                return;
+            }
+            let i = rng.gen_range_usize(0..self.streamed.len());
+            let node = self.streamed[i].node();
+            if rng.gen_boolean() {
+                let chat = chat();
+                return self.message(ToClient::Item { chat, node });
+            }
+            let payload = match self.streamed.remove(i) {
+                Streamed::Reply(_) => Payload::Assistant {
+                    text: "Done".to_owned(),
+                    reasoning: None,
+                    model: ModelId::from("glm-5.3"),
+                    usage: None,
+                },
+                Streamed::Call(_) => {
+                    let gated = rng.gen_boolean();
+                    if gated {
+                        self.gated.push(node);
+                    } else {
+                        self.run_call(node);
+                    }
+                    Payload::ToolCall {
+                        call: format!("call_{node}"),
+                        name: "shell".to_owned(),
+                        input: "{}".to_owned(),
+                        gate: gated.then_some(Gate::Approval),
+                        reason: None,
+                    }
+                }
+                Streamed::Output { call, .. } => Payload::ToolResult {
+                    call: format!("call_{call}"),
+                    output: vec![Part::Text {
+                        text: "Out".to_owned(),
+                    }],
+                    is_error: false,
+                },
+            };
+            self.update(|log, _| log.node_at(node, 0, payload, None));
+        }
+
+        /// The output of call `call`, about to stream.
+        fn run_call(&mut self, call: NodeId) {
+            let node = self.node();
+            self.streamed.push(Streamed::Output { node, call });
+        }
+
+        /// This device answers the first gated call, or its approval comes.
+        fn approve(&mut self, rng: &mut FastRng) {
+            let Some(&call) = self.gated.first() else {
+                return;
+            };
+            let allow = rng.gen_boolean();
+            if rng.gen_boolean() {
+                return self.dispatch(Intent::Approve {
+                    chat: chat().to_string(),
+                    call: call.to_string(),
+                    allow,
+                });
+            }
+            self.gated.remove(0);
+            let node = self.node();
+            let approval = Payload::Approval {
+                call,
+                allow,
+                sig: None,
+            };
+            self.update(|log, _| log.node_at(node, 0, approval, None));
+            if allow {
+                self.run_call(call);
+            }
+        }
+
+        /// This device asks for the other branch, or the home moves the
+        /// chat's head to one.
+        fn branch(&mut self, rng: &mut FastRng) {
+            let node = if rng.gen_boolean() { id(1) } else { id(10) };
+            if rng.gen_boolean() {
+                let chat = chat().to_string();
+                let node = node.to_string();
+                return self.dispatch(Intent::ShowBranch { chat, node });
+            }
+            let body = Body::Head {
+                chat: chat(),
+                head: Some(node),
+                re: None,
+            };
+            self.update(|log, _| log.write(home().into(), body));
+        }
+
+        /// Another device sends a message, or its message's user node comes.
+        fn another_message(&mut self, rng: &mut FastRng) {
+            if self.pending.is_empty() || rng.gen_boolean() {
+                let request = Request::Send {
+                    text: "More".to_owned(),
+                    attachments: Vec::new(),
+                };
+                let body = asks(Some(chat()), request);
+                let re = self.update(|log, _| log.write(other_device(), body));
+                self.turns.push(re);
+                return self.pending.push(re);
+            }
+            let re = self.pending.remove(0);
+            let node = self.node();
+            let user = Payload::User {
+                text: "More".to_owned(),
+                attachments: Vec::new(),
+                author: re.writer,
+                from: Some(re),
+            };
+            self.update(|log, _| log.node_at(node, 0, user, None));
+        }
+
+        /// Changes the account's state as `change` changes the log's at the
+        /// time it is given, in one update.
+        fn update<R>(&mut self, change: impl FnOnce(&mut Log, u64) -> R) -> R {
+            self.swap();
+            let result = change(&mut self.log, self.now);
+            self.swap();
+            self.emit();
+            result
+        }
+
+        /// Takes `message` from the chat's home.
+        fn message(&mut self, message: ToClient) {
+            let effects = self
+                .update(|log, now| log.state.on_message(home(), message, now));
+            for effect in effects {
+                if let Effect::ModelQuiet { count, .. } = effect {
+                    self.quiet = Some(count);
+                }
+            }
+        }
+
+        fn dispatch(&mut self, intent: Intent) {
+            self.state.dispatch(intent, self.now);
+            self.emit();
+        }
+
+        fn subscribe(&mut self) {
+            let mut held = Views::default();
+            let mut updates = self.state.subscribe();
+            while let Ok(update) = updates.try_recv() {
+                held.apply(update);
+            }
+            self.uis.push((held, updates));
+        }
+
+        /// Emits, then checks that each subscriber holds what rendering the
+        /// views whole gives.
+        fn emit(&mut self) {
+            self.state.emit(self.now);
+            let views = self.state.render(self.now);
+            for (held, updates) in &mut self.uis {
+                while let Ok(update) = updates.try_recv() {
+                    held.apply(update);
+                }
+                assert_eq!(*held, views, "A subscriber's views");
+            }
+            self.now += 250;
+        }
+
+        /// Swaps the account's state for the log's.
+        fn swap(&mut self) {
+            let account = self.state.session.account_mut().expect("Ready");
+            std::mem::swap(&mut account.state, &mut self.log.state);
+        }
+
+        fn node(&mut self) -> NodeId {
+            self.nodes += 1;
+            let mut bytes = [0x5e; 16];
+            bytes[8..].copy_from_slice(&self.nodes.to_be_bytes());
+            NodeId::from_array(bytes)
+        }
+    }
+
+    impl Views {
+        /// Applies `update`, as a UI does.
+        fn apply(&mut self, update: Update) {
+            match update {
+                Update::Session { session } => self.session = Some(session),
+                Update::Chats { chats } => self.chats = chats,
+                Update::Chat { chat } => {
+                    let id = |chat: &Option<ChatView>| {
+                        chat.as_ref().map(|chat| chat.id.clone())
+                    };
+                    if id(&chat) != id(&self.chat) {
+                        self.blocks.clear();
+                    }
+                    self.chat = chat;
+                }
+                Update::Blocks { keys, blocks, .. } => {
+                    let keys = keys.unwrap_or_else(|| {
+                        self.blocks.iter().map(|b| b.key.clone()).collect()
+                    });
+                    let mut by_key = self
+                        .blocks
+                        .drain(..)
+                        .chain(blocks)
+                        .map(|block| (block.key.clone(), block))
+                        .collect::<HashMap<_, _>>();
+                    self.blocks = keys
+                        .iter()
+                        .map(|key| {
+                            by_key.remove(key).expect("Each key's block")
+                        })
+                        .collect();
+                }
+                Update::Homes { homes } => self.homes = homes,
+                Update::Credits { credits } => self.credits = credits,
+                Update::CreditHistory { history } =>
+                    self.credit_history = history,
+                Update::Models { models } => self.models = models,
+                Update::Settings { settings } => self.settings = settings,
+                Update::Routines { routines } => self.routines = routines,
+                Update::Search { search } => self.search = search,
+                Update::Composer { .. }
+                | Update::Unsent { .. }
+                | Update::PasswordChanged { .. }
+                | Update::Error { .. } => (),
+            }
+        }
+    }
+
+    fn other() -> ChatId {
+        ChatId::from_array([0xc2; 16])
+    }
+
+    fn delta(
+        chat: ChatId,
+        item: NodeId,
+        field: DeltaField,
+        text: &str,
+    ) -> ToClient {
+        let text = text.to_owned();
+        ToClient::Delta {
+            chat,
+            item,
+            field,
+            text,
+        }
+    }
+
+    fn run(state: RunState) -> ToClient {
+        ToClient::Run(Run {
+            chat: chat(),
+            state,
+            error: None,
+        })
+    }
+
+    /// Through a seeded mix of changes, each subscriber holds what rendering
+    /// the views whole gives after every update, and so do the views sent
+    /// after each delta rendered alone. Most deltas render alone. The mix
+    /// has deltas of each field to two or three items, records, this
+    /// device's intents, deltas for a chat not open or just after the open
+    /// one changed, subscribers that join, and turns' ends.
+    #[test]
+    fn a_delta_renders_only_its_item() {
+        const STEPS: usize = 400;
+        let mut alone = HashMap::<DeltaField, usize>::new();
+        for seed in 0..16 {
+            let mut rng = FastRng::from_u64(seed);
+            let mut harness = Harness::new();
+            for _ in 0..STEPS {
+                harness.step(&mut rng);
+            }
+            let rendered = harness.state.delta_emits;
+            assert!(rendered > STEPS / 4, "Seed {seed}: {rendered} alone");
+            for (field, n) in harness.alone {
+                *alone.entry(field).or_default() += n;
+            }
+        }
+        let fields = [
+            DeltaField::Reasoning,
+            DeltaField::Text,
+            DeltaField::ToolInput,
+            DeltaField::ToolOutput,
+        ];
+        let each = fields.iter().all(|field| alone.contains_key(field));
+        assert!(each, "Rendered alone: {alone:?}");
     }
 }

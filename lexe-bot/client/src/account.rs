@@ -179,6 +179,10 @@ pub(crate) struct AccountState {
     /// The items the homes stream that the log doesn't have yet, in the
     /// order they started.
     pub live: Vec<LiveItem>,
+    /// What changed since the client last sent the views. A delta marks its
+    /// item, which the client then renders alone, so anything else changed
+    /// in the same update must mark all.
+    pub changed: Changed,
     /// Each chat's run, as its home's session reports it.
     runs: BTreeMap<ChatId, RunState>,
     /// The chats that their home's open session reported running, each
@@ -341,6 +345,18 @@ pub(crate) struct LiveItem {
     pub after: u64,
 }
 
+/// What changed in an [`AccountState`] since the client last sent the views.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Changed {
+    /// Nothing marked.
+    Unmarked,
+    /// A delta extended `field` of live item `item`, and nothing else
+    /// changed.
+    Live { item: NodeId, field: DeltaField },
+    /// Anything may have changed.
+    All,
+}
+
 /// A thinking run's quiet: how long its home has said nothing of its chat.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Quiet {
@@ -500,6 +516,7 @@ impl AccountState {
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
             live: Vec::new(),
+            changed: Changed::All,
             runs: BTreeMap::new(),
             taken: BTreeMap::new(),
             quiet: BTreeMap::new(),
@@ -772,35 +789,58 @@ impl AccountState {
             _ => None,
         };
         let status = matches!(message, ToClient::Status { .. });
-        self.unheard.remove(&home);
-        self.take_message(home, message, now);
+        let unheard = self.unheard.remove(&home).is_some();
+        let delta = self.take_message(home, message, now);
 
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
-        // A run or a delta is a sign of life of its chat's run.
-        if let Some(chat) = heard.filter(|chat| ours(self, chat)) {
-            return self.count_quiet(chat, now, true).into_iter().collect();
-        }
-        if !status {
-            return Vec::new();
-        }
-        // A status may begin or end any run of its home.
-        let chats = self
-            .quiet
-            .keys()
-            .chain(self.runs.keys())
-            .filter(|chat| ours(self, chat))
-            .copied()
-            .collect::<BTreeSet<_>>();
-        chats
-            .into_iter()
-            .filter_map(|chat| self.count_quiet(chat, now, false))
-            .collect()
+        let counts = if let Some(chat) = heard.filter(|chat| ours(self, chat)) {
+            // A run or a delta is a sign of life of its chat's run.
+            self.count_quiet(chat, now, true).into_iter().collect()
+        } else if status {
+            // A status may begin or end any run of its home.
+            let chats = self
+                .quiet
+                .keys()
+                .chain(self.runs.keys())
+                .filter(|chat| ours(self, chat))
+                .copied()
+                .collect::<BTreeSet<_>>();
+            chats
+                .into_iter()
+                .filter_map(|chat| self.count_quiet(chat, now, false))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // A delta changes the views alone unless its home was unheard, which
+        // then shows heard, or it began a count of quiet, which may end the
+        // quiet shown.
+        let delta = delta.filter(|_| !unheard && counts.is_empty());
+        self.mark_changed(delta);
+        counts
+    }
+
+    /// Marks a change since the views were last sent: a delta to `field` of
+    /// live item `item`, or anything else if `delta` is none. Two changes
+    /// mark all.
+    pub fn mark_changed(&mut self, delta: Option<(NodeId, DeltaField)>) {
+        self.changed = match (self.changed, delta) {
+            (Changed::Unmarked, Some((item, field))) =>
+                Changed::Live { item, field },
+            _ => Changed::All,
+        };
     }
 
     /// Takes a message from `home`'s session, at `now`, as
-    /// [`Self::on_message`] says.
-    fn take_message(&mut self, home: HomeId, message: ToClient, now: u64) {
+    /// [`Self::on_message`] says, returning the live item and field that a
+    /// delta extended, unless the delta began the item.
+    fn take_message(
+        &mut self,
+        home: HomeId,
+        message: ToClient,
+        now: u64,
+    ) -> Option<(NodeId, DeltaField)> {
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
         match message {
@@ -877,9 +917,10 @@ impl AccountState {
                     || self.model.node(&item).is_some()
                     || self.halts.contains_key(&home)
                 {
-                    return;
+                    return None;
                 }
-                let live = match self.live.iter().position(|l| l.id == item) {
+                let found = self.live.iter().position(|l| l.id == item);
+                let live = match found {
                     Some(i) => &mut self.live[i],
                     None => {
                         self.live.push(LiveItem {
@@ -904,11 +945,13 @@ impl AccountState {
                     DeltaField::ToolOutput => live.tool_output.push(&text),
                     DeltaField::Unknown => (),
                 }
+                // An item's first delta adds keys to its chat's blocks.
+                return found.map(|_| (item, field));
             }
             // Only its node in the log ends an item the home finished.
             ToClient::Item { chat, node } => {
                 if !ours(self, &chat) {
-                    return;
+                    return None;
                 }
                 if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
                 {
@@ -917,7 +960,7 @@ impl AccountState {
             }
             ToClient::Run(run) => {
                 if !ours(self, &run.chat) {
-                    return;
+                    return None;
                 }
                 // What the log doesn't have when the run ends may be on its
                 // way, for a while.
@@ -971,6 +1014,7 @@ impl AccountState {
             | ToClient::PairFailed
             | ToClient::Unknown => (),
         }
+        None
     }
 
     /// Lets the next keystroke's `typing` go to its home, after a focus or a

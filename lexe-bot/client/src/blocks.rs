@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    session::DeltaField,
 };
 
 use crate::{
@@ -39,6 +40,65 @@ impl AccountState {
         .render();
         self.markdown = markdown;
         blocks
+    }
+
+    /// Brings `blocks`, `chat`'s as last rendered, up to date with a delta
+    /// to `field` of its live item `item` that alone changed the state,
+    /// returning the blocks it changed, or none if `chat`'s blocks need
+    /// rendering whole.
+    pub fn delta_blocks(
+        &self,
+        chat: ChatId,
+        item: NodeId,
+        field: DeltaField,
+        blocks: &mut [Block],
+    ) -> Option<Vec<Block>> {
+        let live = self.live.iter().find(|l| l.id == item && l.chat == chat)?;
+        // Its text and a call's input both take the item's key, so an item
+        // with both has two blocks of one key.
+        if !live.text.text().is_empty() && !live.tool_input.is_empty() {
+            return None;
+        }
+        if field == DeltaField::ToolOutput {
+            let Some(call) = blocks.iter_mut().rev().find(|b| running(b))
+            else {
+                return Some(Vec::new());
+            };
+            let changed = self.show_live_output(chat, call);
+            return Some(changed.then(|| call.clone()).into_iter().collect());
+        }
+        let Some(block) = live_block(live, field) else {
+            return Some(Vec::new());
+        };
+        // A block not there yet adds a key.
+        let shown = blocks.iter_mut().rev().find(|b| b.key == block.key)?;
+        if *shown == block {
+            return Some(Vec::new());
+        }
+        *shown = block.clone();
+        Some(vec![block])
+    }
+
+    /// Shows `chat`'s live output in `call`, a running call's block: each
+    /// item's, in the order the items began. Returns whether that changed
+    /// it.
+    fn show_live_output(&self, chat: ChatId, call: &mut Block) -> bool {
+        let BlockContent::ToolCall { output, .. } = &mut call.content else {
+            return false;
+        };
+        let shown = self
+            .live
+            .iter()
+            .filter(|live| live.chat == chat && !live.tool_output.is_empty())
+            .map(|live| OutputPart::Text {
+                text: live.tool_output.text(),
+            })
+            .collect::<Vec<_>>();
+        if *output == shown {
+            return false;
+        }
+        *output = shown;
+        true
     }
 }
 
@@ -79,10 +139,22 @@ impl Renderer<'_> {
             while let Some(send) = sends.next_if(before) {
                 self.push(send.key, send.at, send.content);
             }
-            self.live(live);
+            let fields = [
+                DeltaField::Reasoning,
+                DeltaField::Text,
+                DeltaField::ToolInput,
+            ];
+            let blocks = fields.into_iter().filter_map(|f| live_block(live, f));
+            self.blocks.extend(blocks);
         }
         for send in sends {
             self.push(send.key, send.at, send.content);
+        }
+
+        // A result being made goes with the last call that has none, which
+        // is never a streamed block.
+        if let Some(call) = self.blocks.iter_mut().rev().find(|b| running(b)) {
+            state.show_live_output(chat, call);
         }
         self.blocks
     }
@@ -288,67 +360,6 @@ impl Renderer<'_> {
         })
     }
 
-    /// The blocks of an item the chat's home streams.
-    fn live(&mut self, live: &LiveItem) {
-        let id = live.id;
-        if !live.reasoning.text().is_empty() {
-            self.push(
-                reasoning_key(id),
-                None,
-                BlockContent::Reasoning {
-                    node: id.to_string(),
-                    markdown: live.reasoning.blocks(),
-                    streaming: true,
-                },
-            );
-        }
-        if !live.text.text().is_empty() {
-            self.push(
-                id.to_string(),
-                None,
-                BlockContent::Assistant {
-                    node: id.to_string(),
-                    markdown: live.text.blocks(),
-                    streaming: true,
-                    model: String::new(),
-                    branches: None,
-                },
-            );
-        }
-        if !live.tool_input.is_empty() {
-            self.push(
-                id.to_string(),
-                None,
-                BlockContent::ToolCall {
-                    node: id.to_string(),
-                    name: None,
-                    input: live.tool_input.clone(),
-                    status: ToolStatus::Writing,
-                    output: Vec::new(),
-                    branches: None,
-                },
-            );
-        }
-        // A result being made goes with the last call that has none.
-        if !live.tool_output.is_empty() {
-            let call =
-                self.blocks
-                    .iter_mut()
-                    .rev()
-                    .find_map(|block| match &mut block.content {
-                        BlockContent::ToolCall { status, output, .. }
-                            if *status == ToolStatus::Running =>
-                            Some(output),
-                        _ => None,
-                    });
-            if let Some(output) = call {
-                output.push(OutputPart::Text {
-                    text: live.tool_output.text(),
-                });
-            }
-        }
-    }
-
     /// The chat's turn requests whose user node isn't written yet.
     fn pending_sends(&self) -> Vec<PendingSend> {
         self.state
@@ -455,6 +466,60 @@ impl Renderer<'_> {
     }
 }
 
+/// The block of `field` of live item `live`, if it has any: none for its
+/// output, which shows in a call's block.
+fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
+    let node = live.id.to_string();
+    let (key, content) = match field {
+        DeltaField::Reasoning if !live.reasoning.text().is_empty() => (
+            reasoning_key(live.id),
+            BlockContent::Reasoning {
+                node,
+                markdown: live.reasoning.blocks(),
+                streaming: true,
+            },
+        ),
+        DeltaField::Text if !live.text.text().is_empty() => (
+            node.clone(),
+            BlockContent::Assistant {
+                node,
+                markdown: live.text.blocks(),
+                streaming: true,
+                model: String::new(),
+                branches: None,
+            },
+        ),
+        DeltaField::ToolInput if !live.tool_input.is_empty() => (
+            node.clone(),
+            BlockContent::ToolCall {
+                node,
+                name: None,
+                input: live.tool_input.clone(),
+                status: ToolStatus::Writing,
+                output: Vec::new(),
+                branches: None,
+            },
+        ),
+        _ => return None,
+    };
+    Some(Block {
+        key,
+        at: None,
+        content,
+    })
+}
+
+/// Whether `block` is a running call's, one with no result yet.
+fn running(block: &Block) -> bool {
+    matches!(
+        block.content,
+        BlockContent::ToolCall {
+            status: ToolStatus::Running,
+            ..
+        }
+    )
+}
+
 /// The approval of tool call `node` in `rest`, the path after it: whether it
 /// allowed the call, and its node.
 pub(crate) fn approval<'a>(
@@ -555,7 +620,7 @@ pub(crate) mod test {
         WriterId::from_array([0xd0; 16])
     }
 
-    fn other_device() -> WriterId {
+    pub(crate) fn other_device() -> WriterId {
         WriterId::from_array([0xd1; 16])
     }
 
@@ -573,7 +638,7 @@ pub(crate) mod test {
         }
     }
 
-    fn keys() -> Keys {
+    pub(crate) fn keys() -> Keys {
         Keys::from_seed_bytes([0xac; 32])
     }
 
@@ -763,7 +828,7 @@ pub(crate) mod test {
     }
 
     /// A chat created on its home, with a first exchange.
-    fn started() -> Log {
+    pub(crate) fn started() -> Log {
         let mut log = Log::new();
         let request = Request::NewChat {
             chat: chat(),
