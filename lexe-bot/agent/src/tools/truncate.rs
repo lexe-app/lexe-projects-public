@@ -2,9 +2,11 @@
 //! first, as Pi does. Lines are never cut, but for a last line longer than
 //! the byte limit, whose end is kept.
 
-/// The most lines of output a model reads at once.
+/// The most lines of output a model reads at once. The client keeps as many
+/// of a running tool's output, by a copy in its `live_output`.
 pub const MAX_LINES: usize = 2000;
-/// The most bytes of output a model reads at once.
+/// The most bytes of output a model reads at once, copied as for
+/// [`MAX_LINES`].
 pub const MAX_BYTES: usize = 50 * 1024;
 /// The most characters of one line a tool shows, such as a line `search`
 /// matched.

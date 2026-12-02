@@ -342,7 +342,7 @@ impl Renderer<'_> {
                     });
             if let Some(output) = call {
                 output.push(OutputPart::Text {
-                    text: live.tool_output.clone(),
+                    text: live.tool_output.text(),
                 });
             }
         }
@@ -1353,6 +1353,68 @@ pub(crate) mod test {
         };
         assert_eq!(by(&mut log, id(4)), Some(None));
         assert_eq!(by(&mut log, id(6)), Some(Some("Phone".to_owned())));
+    }
+
+    /// What a running shell call, `id(3)`, shows of its output, streamed in
+    /// `pieces` for its result, `id(4)`.
+    fn running_output(pieces: impl IntoIterator<Item = String>) -> String {
+        let mut log = started();
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(3), call, None);
+        for piece in pieces {
+            log.delta(id(4), DeltaField::ToolOutput, &piece);
+        }
+        let key = id(3).to_string();
+        let block = log.blocks().into_iter().find(|b| b.key == key);
+        let Some(BlockContent::ToolCall {
+            status: ToolStatus::Running,
+            output,
+            ..
+        }) = block.map(|block| block.content)
+        else {
+            panic!("A running call");
+        };
+        match output.as_slice() {
+            [OutputPart::Text { text }] => text.clone(),
+            _ => panic!("Its output's text"),
+        }
+    }
+
+    /// A running call shows its output's last lines, as its result will keep
+    /// them, under a count of the rest, however the output came: in many
+    /// reads, in one larger than what is kept, or as the home's own tail of
+    /// it, to a device that started watching late.
+    #[test]
+    fn a_running_call_shows_its_outputs_last_lines() {
+        let lines =
+            |from: usize| (from..=10_000).map(|i| format!("line {i}\n"));
+        let many = running_output(lines(1));
+        let note = "[8000 earlier lines not shown]\nline 8001\n";
+        assert!(many.starts_with(note), "{}", &many[..40]);
+        assert!(many.ends_with("\nline 9999\nline 10000\n"));
+        assert_eq!(running_output([lines(1).collect()]), many);
+
+        let late =
+            running_output([format!("…{}", lines(2).collect::<String>())]);
+        let note = "[7999 earlier lines not shown]\nline 8001\n";
+        assert!(late.starts_with(note), "{}", &late[..40]);
+    }
+
+    /// A running call's output in one unbroken line shows its end, from a
+    /// character's start, and says that earlier output isn't shown.
+    #[test]
+    fn a_running_calls_unbroken_output_shows_its_end() {
+        let shown = running_output((0..30).map(|_| "語".repeat(1_000)));
+        let kept = shown.strip_prefix("[Earlier output not shown]\n");
+        let kept = kept.expect("A note");
+        assert_eq!(kept.len(), 17_066 * 3);
+        assert!(kept.chars().all(|c| c == '語'));
     }
 
     /// A message moved past a gated call: the home ended it with an error

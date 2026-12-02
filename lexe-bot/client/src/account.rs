@@ -48,6 +48,7 @@ use crate::{
     files::Files,
     intent::Secret,
     keys::Keys,
+    live_output::LiveOutput,
     markdown::{MarkdownStream, MdBlock},
     search::Search,
     update::Update,
@@ -326,7 +327,7 @@ pub(crate) struct LiveItem {
     pub text: MarkdownStream,
     pub reasoning: MarkdownStream,
     pub tool_input: String,
-    pub tool_output: String,
+    pub tool_output: LiveOutput,
     /// Whether its home said the log has it.
     pub finished: bool,
     /// Whether the log answered a request of its chat since it began.
@@ -882,7 +883,7 @@ impl AccountState {
                             text: MarkdownStream::new(),
                             reasoning: MarkdownStream::new(),
                             tool_input: String::new(),
-                            tool_output: String::new(),
+                            tool_output: LiveOutput::default(),
                             finished: false,
                             answered: false,
                             idle_since: None,
@@ -895,7 +896,7 @@ impl AccountState {
                     DeltaField::Text => live.text.push(&text),
                     DeltaField::Reasoning => live.reasoning.push(&text),
                     DeltaField::ToolInput => live.tool_input.push_str(&text),
-                    DeltaField::ToolOutput => live.tool_output.push_str(&text),
+                    DeltaField::ToolOutput => live.tool_output.push(&text),
                     DeltaField::Unknown => (),
                 }
             }
