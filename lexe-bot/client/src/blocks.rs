@@ -23,7 +23,7 @@ use crate::{
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OfferState, OutputPart, ToolStatus, TurnOutcome,
+        OfferState, OutputPart, ToolStatus, ToolTitle, TurnOutcome,
     },
 };
 
@@ -31,14 +31,17 @@ impl AccountState {
     /// `chat`'s blocks, in order.
     pub fn blocks(&mut self, chat: ChatId) -> Vec<Block> {
         let mut markdown = std::mem::take(&mut self.markdown);
+        let mut titles = std::mem::take(&mut self.titles);
         let blocks = Renderer {
             state: self,
             markdown: &mut markdown,
+            titles: &mut titles,
             chat,
             blocks: Vec::new(),
         }
         .render();
         self.markdown = markdown;
+        self.titles = titles;
         blocks
     }
 
@@ -106,6 +109,8 @@ struct Renderer<'a> {
     state: &'a AccountState,
     /// [`AccountState::markdown`].
     markdown: &'a mut HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    /// [`AccountState::titles`].
+    titles: &'a mut HashMap<(NodeId, bool), ToolTitle>,
     chat: ChatId,
     blocks: Vec<Block>,
 }
@@ -275,12 +280,14 @@ impl Renderer<'_> {
         let output = result
             .map(|(output, _)| output.iter().filter_map(output_part).collect())
             .unwrap_or_default();
+        let title = self.title(node.id, name, input, status);
         self.push(
             node.id.to_string(),
             Some(node.at),
             BlockContent::ToolCall {
                 node: node.id.to_string(),
                 name: Some(name.to_owned()),
+                title,
                 input: input.to_owned(),
                 status,
                 output,
@@ -465,6 +472,26 @@ impl Renderer<'_> {
             .clone()
     }
 
+    /// The title of tool call `node`, a log's, read once while it is done
+    /// and once while it isn't.
+    fn title(
+        &mut self,
+        node: NodeId,
+        name: &str,
+        input: &str,
+        status: ToolStatus,
+    ) -> ToolTitle {
+        let key = (node, status == ToolStatus::Done);
+        let full = self.titles.len() >= AccountState::MAX_TITLES;
+        if full && !self.titles.contains_key(&key) {
+            self.titles.clear();
+        }
+        self.titles
+            .entry(key)
+            .or_insert_with(|| ToolTitle::of(Some(name), input, status))
+            .clone()
+    }
+
     fn push(&mut self, key: String, at: Option<u64>, content: BlockContent) {
         self.blocks.push(Block { key, at, content });
     }
@@ -495,18 +522,23 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 branches: None,
             },
         ),
-        DeltaField::ToolInput if live.is_call() => (
-            node.clone(),
-            BlockContent::ToolCall {
-                node,
-                name: (!live.tool_name.is_empty())
-                    .then(|| live.tool_name.clone()),
+        DeltaField::ToolInput if live.is_call() => {
+            let name =
+                (!live.tool_name.is_empty()).then(|| live.tool_name.clone());
+            let status = ToolStatus::Writing;
+            let title =
+                ToolTitle::of(name.as_deref(), &live.tool_input, status);
+            let content = BlockContent::ToolCall {
+                node: node.clone(),
+                name,
+                title,
                 input: live.tool_input.clone(),
-                status: ToolStatus::Writing,
+                status,
                 output: Vec::new(),
                 branches: None,
-            },
-        ),
+            };
+            (node, content)
+        }
         _ => return None,
     };
     Some(Block {
@@ -1934,9 +1966,10 @@ pub(crate) mod test {
     }
 
     /// A call being written shows as a card with its name as soon as its
-    /// home says it, then with its input as it comes. A delta of a field
-    /// this version doesn't know shows nothing, and a call from a home that
-    /// says no name shows with none.
+    /// home says it, then with its input as it comes, and what it acts on
+    /// once that argument is whole. A delta of a field this version doesn't
+    /// know shows nothing, and a call from a home that says no name shows
+    /// with none.
     #[test]
     fn a_call_being_written_shows_its_name() {
         let mut log = started();
@@ -1945,6 +1978,7 @@ pub(crate) mod test {
             |name: Option<&str>, input: &str| BlockContent::ToolCall {
                 node: id(4).to_string(),
                 name: name.map(str::to_owned),
+                title: ToolTitle::of(name, input, ToolStatus::Writing),
                 input: input.to_owned(),
                 status: ToolStatus::Writing,
                 output: Vec::new(),
@@ -1966,10 +2000,63 @@ pub(crate) mod test {
         assert_eq!(call, writing(Some("write_file"), "{\"path\":"));
         assert_eq!(log.blocks().len(), shown + 1);
 
+        log.delta(id(4), DeltaField::ToolInput, "\"a.md\",\"content\":\"x");
+        let BlockContent::ToolCall { title, .. } =
+            log.blocks().remove(shown).content
+        else {
+            panic!("Not a call");
+        };
+        let detail = Some("a.md".to_owned());
+        let action = "Writing".to_owned();
+        assert_eq!(title, ToolTitle { action, detail });
+
         let mut log = started();
         log.delta(id(4), DeltaField::ToolInput, "{}");
         let call = log.blocks().remove(shown).content;
         assert_eq!(call, writing(None, "{}"));
+    }
+
+    /// A full cache of titles starts over, and a call's title reads the
+    /// same from it as before.
+    #[test]
+    fn the_titles_kept_are_bounded() {
+        let mut log = started();
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: r#"{"command":"ls"}"#.to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(3), call, None);
+        let title = |log: &mut Log| {
+            let mut blocks = log.blocks().into_iter();
+            blocks.find_map(|block| match block.content {
+                BlockContent::ToolCall { title, .. } => Some(title),
+                _ => None,
+            })
+        };
+        let shown = title(&mut log).unwrap();
+        assert_eq!(shown.detail.as_deref(), Some("ls"));
+
+        // Fills the cache with `n` other calls' titles.
+        let fill = |log: &mut Log, n: usize| {
+            let other = |n: usize| {
+                let mut bytes = [0xff; 16];
+                let n = u64::try_from(n).unwrap().to_be_bytes();
+                bytes[..8].copy_from_slice(&n);
+                (NodeId::from_array(bytes), true)
+            };
+            let titles = (0..n).map(|n| (other(n), shown.clone()));
+            log.state.titles = titles.collect();
+        };
+        let max = AccountState::MAX_TITLES;
+        fill(&mut log, max - 1);
+        assert_eq!(title(&mut log).as_ref(), Some(&shown));
+        assert_eq!(log.state.titles.len(), max);
+        fill(&mut log, max);
+        assert_eq!(title(&mut log).as_ref(), Some(&shown));
+        assert_eq!(log.state.titles.len(), 1);
     }
 
     /// An item's reasoning streams until its answer or a call begins,

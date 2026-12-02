@@ -52,3 +52,4 @@ mod keys;
 mod live_output;
 mod remote;
 mod search;
+mod tool_title;

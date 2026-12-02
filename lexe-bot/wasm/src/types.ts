@@ -132,6 +132,10 @@ model: string, branches: Branches | null, } | { "kind": "reasoning", node: strin
  */
 name: string | null, 
 /**
+ * What it does, in words for the user.
+ */
+title: ToolTitle, 
+/**
  * The call's arguments, as JSON text.
  */
 input: string, status: ToolStatus, 
@@ -1535,6 +1539,22 @@ forged: number, };
  * Where a tool call is.
  */
 export type ToolStatus = "writing" | "waiting" | "denied" | "running" | "done" | "failed";
+
+/**
+ * What a tool call does, in words for the user, which a UI shows in place
+ * of the tool's name and arguments: "Writing" and `packing.md`.
+ */
+export type ToolTitle = { 
+/**
+ * What it does, or did once done: "Writing", or "Wrote".
+ */
+action: string, 
+/**
+ * What it acts on, from its arguments, as a path, a command or a
+ * query: plain text on one line, at most
+ * [`ToolTitle::MAX_DETAIL_CHARS`] characters.
+ */
+detail: string | null, };
 
 /**
  * How a turn ended early, tagged by its `kind`.

@@ -1,0 +1,772 @@
+//! A tool call's [`ToolTitle`]: what the call does, in words for the user,
+//! from its tool and arguments. While a call is being written its input is
+//! the start of a JSON object, read by [`partial_args`] as far as it has
+//! come, so that the title says what the call acts on as soon as that
+//! argument is whole.
+
+use serde_json::{Map, Value};
+
+use crate::view::{ToolStatus, ToolTitle, one_line};
+
+/// The arguments that say what a call of a tool without words of its own
+/// acts on, most telling first.
+const GIST: [&str; 7] = [
+    "command", "pattern", "path", "query", "url", "to", "subject",
+];
+
+impl ToolTitle {
+    /// The most characters of a [`detail`](Self::detail), with the `…` that
+    /// ends one cut. A UI clips it to its width besides.
+    pub const MAX_DETAIL_CHARS: usize = 200;
+
+    /// The most of a call's input read while it is being written, in bytes,
+    /// so that each piece of it costs no more however long it grows.
+    pub const MAX_PARTIAL_BYTES: usize = 4_096;
+
+    /// The title of a call of tool `name`, none until its home says it,
+    /// with arguments `input`, a JSON object, at `status`: "working" words
+    /// in any status but done, as the status says which. The input is read
+    /// whole, except while the call is being written.
+    pub(crate) fn of(
+        name: Option<&str>,
+        input: &str,
+        status: ToolStatus,
+    ) -> Self {
+        let args = match status {
+            ToolStatus::Writing => partial_args(input),
+            _ => whole_args(input),
+        };
+        // A name given twice reads as its last member, as the tool reads it.
+        let arg = |key: &str| {
+            let found = args.iter().rfind(|(name, _)| name == key);
+            found.and_then(|(_, value)| value.as_deref())
+        };
+        let done = status == ToolStatus::Done;
+        let words = |working, finished| if done { finished } else { working };
+
+        let name = name.map(clipped).filter(|name| !name.is_empty());
+        let Some(name) = name else {
+            return Self {
+                action: "Working".to_owned(),
+                detail: None,
+            };
+        };
+        let (action, detail) = match name.as_str() {
+            // The fake's names for `read` and `write`.
+            "read" | "read_file" => (words("Reading", "Read"), arg("path")),
+            "write" | "write_file" => (words("Writing", "Wrote"), arg("path")),
+            "edit" => (words("Editing", "Edited"), arg("path")),
+            "list" => (words("Listing", "Listed"), arg("path")),
+            "search" => (
+                words("Searching files for", "Searched files for"),
+                arg("pattern"),
+            ),
+            "shell" => (words("Running", "Ran"), arg("command")),
+            "web_search" => (
+                words("Searching the web:", "Searched the web:"),
+                arg("query"),
+            ),
+            "read_page" => (words("Reading", "Read"), arg("url").map(host)),
+            "remember" => (words("Remembering:", "Remembered:"), arg("note")),
+            "edit_memory"
+                if done
+                    && arg("new").is_none_or(|new| clipped(new).is_empty()) =>
+                ("Forgot:", arg("old")),
+            "edit_memory" =>
+                (words("Changing its memory", "Changed its memory"), None),
+            "list_connections" => (
+                words("Checking your connections", "Checked your connections"),
+                None,
+            ),
+            "search_mail" => (
+                words("Searching your mail", "Searched your mail"),
+                arg("text"),
+            ),
+            "read_mail" => (words("Reading a mail", "Read a mail"), None),
+            "save_attachment" => (
+                words("Saving an attachment", "Saved an attachment"),
+                arg("path"),
+            ),
+            "draft_mail" =>
+                (words("Drafting a mail", "Drafted a mail"), arg("subject")),
+            "send_mail" =>
+                (words("Sending a mail", "Sent a mail"), arg("subject")),
+            "list_calendars" => (
+                words("Checking your calendars", "Checked your calendars"),
+                None,
+            ),
+            "list_events" => (
+                words("Checking your calendar", "Checked your calendar"),
+                arg("text"),
+            ),
+            "create_event" =>
+                (words("Adding an event", "Added an event"), arg("title")),
+            "update_event" =>
+                (words("Changing an event", "Changed an event"), arg("title")),
+            "delete_event" =>
+                (words("Deleting an event", "Deleted an event"), None),
+            "create_routine" =>
+                (words("Setting up a routine", "Set up a routine"), None),
+            "list_routines" => (
+                words("Checking your routines", "Checked your routines"),
+                None,
+            ),
+            "delete_routine" =>
+                (words("Deleting a routine", "Deleted a routine"), None),
+            name => {
+                let mut gist = GIST.into_iter().filter_map(arg);
+                (name, gist.find(|value| !value.is_empty()))
+            }
+        };
+        Self {
+            action: action.to_owned(),
+            detail: detail.map(clipped).filter(|detail| !detail.is_empty()),
+        }
+    }
+}
+
+/// `text` as a title shows it: on one line, without direction marks or
+/// zero-width spaces, cut to [`ToolTitle::MAX_DETAIL_CHARS`] characters.
+fn clipped(text: &str) -> String {
+    // A direction mark can move the punctuation and spaces beside it, and a
+    // zero-width space hides in a word, so a path or a command could read
+    // as other than it is. `one_line` keeps them for a chat's title, which
+    // right-to-left text may need. The joiners (U+200C, U+200D) stay in
+    // both, as scripts and emoji need them.
+    const UNSEEN: [char; 6] = [
+        '\u{061C}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}',
+    ];
+    let line = one_line(&text.replace(UNSEEN, ""), &[]);
+    let max = ToolTitle::MAX_DETAIL_CHARS;
+    match line.char_indices().nth(max) {
+        Some(_) => {
+            let (end, _) = line.char_indices().nth(max - 1).expect("Longer");
+            format!("{}…", &line[..end])
+        }
+        None => line,
+    }
+}
+
+/// The host of `url`, with its port if it gives one, as written, if `url` is
+/// an `http` or `https` address whose host is plausible: not empty, and an
+/// IPv6 address's brackets closed. Otherwise `url` itself.
+fn host(url: &str) -> &str {
+    let url = url.trim();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url;
+    };
+    let web = ["http", "https"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s));
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let plausible = match host.strip_prefix('[') {
+        Some(ipv6) =>
+            ipv6.ends_with(']')
+                || ipv6.rsplit_once("]:").is_some_and(|(_, port)| {
+                    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+                }),
+        None => !host.is_empty(),
+    };
+    if web && plausible { host } else { url }
+}
+
+/// The members of `input`, a JSON object, by name, each with its value if
+/// that is a string: none unless it is one. Of a name given twice, the last.
+fn whole_args(input: &str) -> Vec<(String, Option<String>)> {
+    let Ok(args) = serde_json::from_str::<Map<String, Value>>(input) else {
+        return Vec::new();
+    };
+    args.into_iter()
+        .map(|(name, value)| match value {
+            Value::String(value) => (name, Some(value)),
+            _ => (name, None),
+        })
+        .collect()
+}
+
+/// The members of `input`, the start of a JSON object, by name, in order,
+/// each with its value if that is a string: those whose value has come
+/// whole, up to the first that hasn't, to where it stops being such an
+/// object, or to the end of its first [`ToolTitle::MAX_PARTIAL_BYTES`]
+/// bytes. Escapes are decoded, and members inside members passed over.
+fn partial_args(input: &str) -> Vec<(String, Option<String>)> {
+    let end = input.len().min(ToolTitle::MAX_PARTIAL_BYTES);
+    let mut reader = Reader {
+        bytes: &input.as_bytes()[..end],
+        at: 0,
+    };
+    let mut args = Vec::new();
+    // It reads until the input ends, or isn't an object's.
+    let _ = reader.members(&mut args);
+    args
+}
+
+/// Reads the start of a JSON text: each read is none where it ends, or
+/// where it isn't what the read expects.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    /// An object's members into `args`, each with its value if that is a
+    /// string.
+    fn members(
+        &mut self,
+        args: &mut Vec<(String, Option<String>)>,
+    ) -> Option<()> {
+        self.expect(b'{')?;
+        if self.peek()? == b'}' {
+            return Some(());
+        }
+        loop {
+            let name = self.string()?;
+            self.expect(b':')?;
+            let value = match self.peek()? {
+                b'"' => Some(self.string()?),
+                _ => {
+                    self.skip_value()?;
+                    None
+                }
+            };
+            args.push((name, value));
+            match self.next()? {
+                b',' => (),
+                b'}' => return Some(()),
+                _ => return None,
+            }
+        }
+    }
+
+    /// The next byte past white space, which is passed over.
+    fn peek(&mut self) -> Option<u8> {
+        while self.bytes.get(self.at)?.is_ascii_whitespace() {
+            self.at += 1;
+        }
+        self.bytes.get(self.at).copied()
+    }
+
+    /// The next byte past white space, taken.
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.at += 1;
+        Some(byte)
+    }
+
+    /// Takes `byte`, which must be next past white space.
+    fn expect(&mut self, byte: u8) -> Option<()> {
+        (self.next()? == byte).then_some(())
+    }
+
+    /// A string, decoded, whose opening quote is next past white space.
+    fn string(&mut self) -> Option<String> {
+        self.expect(b'"')?;
+        let mut text = Vec::new();
+        loop {
+            let rest = self.bytes.get(self.at..)?;
+            let run = rest.iter().position(|&b| b == b'"' || b == b'\\')?;
+            text.extend_from_slice(&rest[..run]);
+            self.at += run + 1;
+            if rest[run] == b'"' {
+                // A closed string is whole, so it ends on a char's end.
+                return String::from_utf8(text).ok();
+            }
+            let c = self.escaped()?;
+            text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+
+    /// The char of the escape after a backslash.
+    fn escaped(&mut self) -> Option<char> {
+        let byte = *self.bytes.get(self.at)?;
+        self.at += 1;
+        Some(match byte {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => return self.unicode(),
+            _ => return None,
+        })
+    }
+
+    /// The char of a `\u` escape, whose four hex digits are next. A
+    /// surrogate pair's two escapes make one char, and a lone surrogate is
+    /// U+FFFD.
+    fn unicode(&mut self) -> Option<char> {
+        let unit = self.hex()?;
+        if !(0xD800..0xDC00).contains(&unit) {
+            return Some(char::from_u32(unit).unwrap_or('\u{FFFD}'));
+        }
+        let after = self.at;
+        if *self.bytes.get(self.at)? == b'\\'
+            && *self.bytes.get(self.at + 1)? == b'u'
+        {
+            self.at += 2;
+            let low = self.hex()?;
+            if (0xDC00..0xE000).contains(&low) {
+                let c = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+                return char::from_u32(c);
+            }
+        }
+        // The escape after it, if any, is read on its own.
+        self.at = after;
+        Some('\u{FFFD}')
+    }
+
+    /// The four hex digits next, as a number.
+    fn hex(&mut self) -> Option<u32> {
+        let digits = self.bytes.get(self.at..self.at + 4)?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        self.at += 4;
+        let digits = std::str::from_utf8(digits).ok()?;
+        u32::from_str_radix(digits, 16).ok()
+    }
+
+    /// Passes over a value that isn't a string: an object or an array with
+    /// all it holds, or a number, `true`, `false` or `null`.
+    fn skip_value(&mut self) -> Option<()> {
+        if let b'{' | b'[' = self.peek()? {
+            let mut depth = 0_usize;
+            loop {
+                match *self.bytes.get(self.at)? {
+                    b'"' => {
+                        self.string()?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => depth -= 1,
+                    _ => (),
+                }
+                self.at += 1;
+                if depth == 0 {
+                    return Some(());
+                }
+            }
+        }
+        let rest = &self.bytes[self.at..];
+        let scalar = |b: &u8| b.is_ascii_alphanumeric() || b"+-.".contains(b);
+        let len = rest.iter().take_while(|b| scalar(b)).count();
+        self.at += len;
+        // A scalar is whole only once what follows it has come.
+        (len > 0 && len < rest.len()).then_some(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test {
+    use proptest::{collection::btree_map, prelude::*};
+
+    use super::*;
+
+    /// Each tool's words, working and done, and the argument its detail
+    /// shows, `-` for none, as `name argument: working | done`.
+    const WORDS: &str = "
+    read path: Reading | Read
+    read_file path: Reading | Read
+    write path: Writing | Wrote
+    write_file path: Writing | Wrote
+    edit path: Editing | Edited
+    list path: Listing | Listed
+    search pattern: Searching files for | Searched files for
+    shell command: Running | Ran
+    web_search query: Searching the web: | Searched the web:
+    remember note: Remembering: | Remembered:
+    edit_memory -: Changing its memory | Changed its memory
+    list_connections -: Checking your connections | Checked your connections
+    search_mail text: Searching your mail | Searched your mail
+    read_mail -: Reading a mail | Read a mail
+    save_attachment path: Saving an attachment | Saved an attachment
+    draft_mail subject: Drafting a mail | Drafted a mail
+    send_mail subject: Sending a mail | Sent a mail
+    list_calendars -: Checking your calendars | Checked your calendars
+    list_events text: Checking your calendar | Checked your calendar
+    create_event title: Adding an event | Added an event
+    update_event title: Changing an event | Changed an event
+    delete_event -: Deleting an event | Deleted an event
+    create_routine -: Setting up a routine | Set up a routine
+    list_routines -: Checking your routines | Checked your routines
+    delete_routine -: Deleting a routine | Deleted a routine
+    ";
+
+    /// The action and detail of a call of `name` with `input` at `status`.
+    fn shown(
+        name: &str,
+        input: &str,
+        status: ToolStatus,
+    ) -> (String, Option<String>) {
+        let ToolTitle { action, detail } =
+            ToolTitle::of(Some(name), input, status);
+        (action, detail)
+    }
+
+    /// Each tool's words, working in any status but done, with the argument
+    /// that says what the call acts on.
+    #[test]
+    fn a_title_says_what_a_call_does() {
+        let working = [
+            ToolStatus::Writing,
+            ToolStatus::Waiting,
+            ToolStatus::Denied,
+            ToolStatus::Running,
+            ToolStatus::Failed,
+        ];
+        for line in WORDS.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let (head, words) = line.split_once(": ").unwrap();
+            let (name, arg) = head.split_once(' ').unwrap();
+            let (working_words, done_words) = words.split_once(" | ").unwrap();
+            let mut input = serde_json::json!({ "new": "b", "id": "x" });
+            if arg != "-" {
+                input[arg] = "a\n b".into();
+            }
+            let input = input.to_string();
+            let detail = (arg != "-").then(|| "a b".to_owned());
+            for status in working {
+                let expected = (working_words.to_owned(), detail.clone());
+                assert_eq!(shown(name, &input, status), expected, "{name}");
+            }
+            let expected = (done_words.to_owned(), detail);
+            assert_eq!(shown(name, &input, ToolStatus::Done), expected);
+        }
+    }
+
+    /// A page read shows its host, or its address unless it has one; an
+    /// `edit_memory` that leaves nothing new, what it forgot.
+    #[test]
+    fn a_title_reads_some_arguments_closer() {
+        let done = ToolStatus::Done;
+        let read = |url: &str| {
+            let input = serde_json::json!({ "url": url }).to_string();
+            shown("read_page", &input, done)
+        };
+        let host = |host: &str| ("Read".to_owned(), Some(host.to_owned()));
+        assert_eq!(
+            read("https://me@Example.com:8080/a?b#c"),
+            host("Example.com:8080")
+        );
+        assert_eq!(read(" http://a.b\\c"), host("a.b"));
+        assert_eq!(
+            read("https://good.example@evil.example/"),
+            host("evil.example")
+        );
+        assert_eq!(read("HTTPS://[::1]:8080/a"), host("[::1]:8080"));
+        assert_eq!(read("Http://[::1]"), host("[::1]"));
+        // Any other address, or a host that can't be one, reads as given.
+        let given = [
+            "example.com/a",
+            "https:///a",
+            "1http://a.b",
+            "ftp://example.com/a",
+            "javascript://example.com/%0Aalert(1)",
+            "http://[not-ipv6/path",
+            "http://[::1]:/a",
+            "http://[::1]:8o/a",
+        ];
+        for url in given {
+            assert_eq!(read(url), host(url), "{url}");
+        }
+
+        let forgot = ("Forgot:".to_owned(), Some("Likes tea".to_owned()));
+        for new in [r#","new":" ""#, ""] {
+            let input = format!(r#"{{"old":"Likes tea"{new}}}"#);
+            assert_eq!(shown("edit_memory", &input, done), forgot);
+            let (action, _) = shown("edit_memory", &input, ToolStatus::Failed);
+            assert_eq!(action, "Changing its memory");
+        }
+    }
+
+    /// A tool without words of its own shows its name as it is, and the most
+    /// telling of its arguments; a call whose tool isn't said yet, that it
+    /// works. Input that isn't a JSON object has no arguments.
+    #[test]
+    fn a_title_of_any_tool() {
+        let done = ToolStatus::Done;
+        let top_up = |input| shown("top_up", input, done);
+        let gist = r#"{"to":"","path":"a","command":"go","url":"u"}"#;
+        assert_eq!(top_up(gist), ("top_up".to_owned(), Some("go".to_owned())));
+        assert_eq!(top_up(r#"{"to":"","path":"a"}"#).1.as_deref(), Some("a"));
+        assert_eq!(top_up(r#"{"amount":5,"to":""}"#).1, None);
+        assert_eq!(shown("shell", "ls", done), ("Ran".to_owned(), None));
+        assert_eq!(shown("shell", "[]", done), ("Ran".to_owned(), None));
+
+        let working = ToolTitle {
+            action: "Working".to_owned(),
+            detail: None,
+        };
+        let input = r#"{"path":"a"}"#;
+        assert_eq!(ToolTitle::of(None, input, ToolStatus::Writing), working);
+        assert_eq!(ToolTitle::of(Some("\u{202E}"), "{}", done), working);
+    }
+
+    /// A detail is plain text on one line, its control characters and the
+    /// bidi controls that reorder text dropped, and cut past its bound; so
+    /// is a name a title shows as it is.
+    #[test]
+    fn a_detail_is_one_line_of_plain_text() {
+        let input = r#"{"command":"  echo a\n\tb \u202ereversed\u0007 "}"#;
+        let shown = ToolTitle::of(Some("shell"), input, ToolStatus::Done);
+        assert_eq!(shown.detail.as_deref(), Some("echo a b reversed"));
+
+        let long = "語".repeat(ToolTitle::MAX_DETAIL_CHARS + 1);
+        let input = serde_json::json!({ "command": long }).to_string();
+        let detail = ToolTitle::of(Some("shell"), &input, ToolStatus::Done)
+            .detail
+            .unwrap();
+        assert_eq!(detail.chars().count(), ToolTitle::MAX_DETAIL_CHARS);
+        assert!(detail.ends_with("語…"));
+        let exact = "語".repeat(ToolTitle::MAX_DETAIL_CHARS);
+        assert_eq!(clipped(&exact), exact);
+
+        let name = "do\u{2066}_this\u{200F}\nnow";
+        let shown = ToolTitle::of(Some(name), "{}", ToolStatus::Done);
+        assert_eq!(shown.action, "do_this now");
+    }
+
+    /// A detail drops the direction marks and zero-width spaces that could
+    /// make it read as other than it is, but keeps the joiners that scripts
+    /// and emoji need.
+    #[test]
+    fn a_detail_drops_unseen_marks() {
+        let detail = |path: &str| {
+            let input = serde_json::json!({ "path": path }).to_string();
+            ToolTitle::of(Some("read"), &input, ToolStatus::Done).detail
+        };
+        for mark in [
+            '\u{061C}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{2060}',
+            '\u{FEFF}',
+        ] {
+            let path = format!("notes/{mark}a{mark}.md");
+            assert_eq!(
+                detail(&path).as_deref(),
+                Some("notes/a.md"),
+                "{mark:?}"
+            );
+        }
+        let joined = "می\u{200C}خواهم 👩\u{200D}🌾.md";
+        assert_eq!(detail(joined).as_deref(), Some(joined));
+    }
+
+    /// While a call is being written, its detail shows as soon as its
+    /// argument is whole, and before the rest of its input has come.
+    #[test]
+    fn a_detail_shows_once_its_argument_is_whole() {
+        let input = r#"{"path": "packing \"list\"é.md", "content": "Socks\n"#;
+        let detail = |cut: usize| {
+            let shown = ToolTitle::of(
+                Some("write"),
+                &input[..cut],
+                ToolStatus::Writing,
+            );
+            assert_eq!(shown.action, "Writing");
+            shown.detail
+        };
+        let closed = input.find(".md\"").unwrap() + 4;
+        let cuts = input.char_indices().map(|(at, _)| at);
+        for cut in cuts.chain([input.len()]) {
+            let expected = (cut >= closed).then_some("packing \"list\"é.md");
+            assert_eq!(detail(cut).as_deref(), expected, "Cut at {cut}");
+        }
+    }
+
+    /// While a call is being written, its input is read no further than its
+    /// bound; once it is finished, whole.
+    #[test]
+    fn a_call_being_written_is_read_to_a_bound() {
+        let max = ToolTitle::MAX_PARTIAL_BYTES;
+        let at = |pad: usize| {
+            let content = "x".repeat(pad);
+            format!(r#"{{"content":"{content}","path":"a.md"}}"#)
+        };
+        let fits = at(max - r#"{"content":"","path":"a.md"}"#.len());
+        let past = at(max);
+        let detail = |input: &str, status| {
+            ToolTitle::of(Some("write"), input, status).detail
+        };
+        let written = detail(&fits, ToolStatus::Writing);
+        assert_eq!(written.as_deref(), Some("a.md"));
+        assert_eq!(detail(&past, ToolStatus::Writing), None);
+        assert_eq!(detail(&past, ToolStatus::Done).as_deref(), Some("a.md"));
+
+        // Members inside members pass, and scalars once they end.
+        let input = concat!(
+            r#" { "n" : -1.5e3 , "a" : [ {"path":"x]}"} , [] ], "#,
+            r#""t": true, "path" : "b" }"#,
+        );
+        let member = |name: &str, value: Option<&str>| {
+            (name.to_owned(), value.map(str::to_owned))
+        };
+        let args = [
+            member("n", None),
+            member("a", None),
+            member("t", None),
+            member("path", Some("b")),
+        ];
+        assert_eq!(partial_args(input), args);
+        assert_eq!(partial_args(r#"{"n":12"#), []);
+        assert_eq!(partial_args(r#"{"path":"a","n":1"#).len(), 1);
+    }
+
+    /// A name given twice reads as its last member, as the tool reads it,
+    /// from the moment that member is whole.
+    #[test]
+    fn a_name_given_twice_reads_as_its_last() {
+        let detail = |input: &str, status| {
+            ToolTitle::of(Some("write"), input, status).detail
+        };
+        let input = r#"{"path":"old.md","path":"new.md","content":"#;
+        let second = input.find("new.md").unwrap();
+        let writing = ToolStatus::Writing;
+        assert_eq!(
+            detail(&input[..second], writing).as_deref(),
+            Some("old.md")
+        );
+        assert_eq!(detail(input, writing).as_deref(), Some("new.md"));
+        let done = r#"{"path":"old.md","path":"new.md"}"#;
+        assert_eq!(detail(done, ToolStatus::Done).as_deref(), Some("new.md"));
+        let not_text = r#"{"path":"a.md","path":1}"#;
+        assert_eq!(detail(not_text, writing), None);
+        assert_eq!(detail(not_text, ToolStatus::Done), None);
+    }
+
+    /// Escapes decode as JSON's do, with a lone surrogate as U+FFFD; a bad
+    /// escape ends the reading.
+    #[test]
+    fn escapes_decode() {
+        let read = |value: &str| {
+            let args = partial_args(&format!(r#"{{"a":"{value}"}}"#));
+            args.into_iter().next().and_then(|(_, value)| value)
+        };
+        assert_eq!(
+            read(r#"😀\/\b\f\n\r\t"#).as_deref(),
+            Some("😀/\u{8}\u{c}\n\r\t")
+        );
+        assert_eq!(read(r#"\ud83dx"#).as_deref(), Some("\u{FFFD}x"));
+        assert_eq!(read(r#"\ud83d\u0041"#).as_deref(), Some("\u{FFFD}A"));
+        assert_eq!(read(r#"\ud83d"#).as_deref(), Some("\u{FFFD}"));
+        assert_eq!(read(r#"\ude00"#).as_deref(), Some("\u{FFFD}"));
+        assert_eq!(read(r#"\x"#), None);
+        assert_eq!(read(r#"\u+123"#), None);
+    }
+
+    /// A JSON value: a string, a scalar, or a few of them nested.
+    fn value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            any::<String>().prop_map(Value::String),
+            any::<i64>().prop_map(Value::from),
+            any::<f64>()
+                .prop_filter("finite", |n| n.is_finite())
+                .prop_map(Value::from),
+            any::<bool>().prop_map(Value::Bool),
+            Just(Value::Null),
+        ];
+        leaf.prop_recursive(3, 16, 4, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4)
+                    .prop_map(Value::Array),
+                btree_map(any::<String>(), inner, 0..4)
+                    .prop_map(|map| Value::Object(map.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// A member's name: often one of a few, so that some are given twice.
+    fn name() -> impl Strategy<Value = String> {
+        prop_oneof![any::<String>(), "[ab]"]
+    }
+
+    proptest! {
+        /// However a call's input is cut, its members read so far are those
+        /// before the cut, each as JSON decodes it, from the moment its value
+        /// has come whole; and so all of them, as far as the bound. A name
+        /// given twice reads as its last member, as the whole reading has it.
+        #[test]
+        fn partial_reading_follows_whole_reading(
+            members in prop::collection::vec((name(), value()), 0..6),
+            spaced in any::<bool>(),
+        ) {
+            // The object, which a `Value` can't hold with a name given twice,
+            // written compactly, or spaced with its values pretty.
+            let write = |value: &Value| match spaced {
+                true => serde_json::to_string_pretty(value).unwrap(),
+                false => serde_json::to_string(value).unwrap(),
+            };
+            let (open, colon, comma, close) = match spaced {
+                true => ("{\n  ", " : ", " ,\n  ", "\n}"),
+                false => ("{", ":", ",", "}"),
+            };
+            let written = members
+                .iter()
+                .map(|(name, value)| {
+                    let name = serde_json::to_string(name).unwrap();
+                    format!("{name}{colon}{}", write(value))
+                })
+                .collect::<Vec<_>>();
+            let input = format!("{open}{}{close}", written.join(comma));
+            let expected = members
+                .iter()
+                .map(|(name, value)| {
+                    (name.clone(), value.as_str().map(str::to_owned))
+                })
+                .collect::<Vec<_>>();
+            // Where each member is read whole, when written compactly: after
+            // its value, or after the byte past a scalar.
+            let mut ends = Vec::new();
+            let mut at = open.len();
+            for ((_, value), member) in members.iter().zip(&written) {
+                at += member.len();
+                let scalar = !matches!(
+                    value,
+                    Value::String(_) | Value::Array(_) | Value::Object(_)
+                );
+                ends.push(at + usize::from(scalar));
+                at += comma.len();
+            }
+
+            let mut read = Vec::new();
+            for (cut, _) in input.char_indices().chain([(input.len(), ' ')]) {
+                let now = partial_args(&input[..cut]);
+                prop_assert!(now.starts_with(&read), "Cut at {}", cut);
+                prop_assert!(expected.starts_with(&now), "Cut at {}", cut);
+                read = now;
+                if !spaced && cut <= ToolTitle::MAX_PARTIAL_BYTES {
+                    let whole = ends.iter().filter(|end| **end <= cut).count();
+                    prop_assert_eq!(read.len(), whole, "Cut at {}", cut);
+                }
+            }
+            if input.len() <= ToolTitle::MAX_PARTIAL_BYTES {
+                prop_assert_eq!(&read, &expected);
+                let whole = whole_args(&input);
+                for (name, _) in &members {
+                    let last = |args: &[(String, Option<String>)]| {
+                        args.iter().rfind(|(n, _)| n == name).cloned()
+                    };
+                    prop_assert_eq!(last(&read), last(&whole), "{:?}", name);
+                }
+            }
+        }
+
+        /// Any text reads without a panic, in each status.
+        #[test]
+        fn any_text_reads(
+            name in prop::option::of(any::<String>()),
+            input in any::<String>(),
+            bytes in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let bytes = String::from_utf8_lossy(&bytes);
+            let input = format!("{{\"a\":\"{input}{bytes}");
+            for status in [ToolStatus::Writing, ToolStatus::Done] {
+                let _ = ToolTitle::of(name.as_deref(), &input, status);
+                let _ = ToolTitle::of(name.as_deref(), &input[1..], status);
+            }
+        }
+    }
+}

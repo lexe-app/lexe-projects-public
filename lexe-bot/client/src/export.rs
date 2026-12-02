@@ -14,7 +14,7 @@ use crate::{
     account::AccountState,
     blocks,
     connections::helpers::OFFER_CONNECTION,
-    view::{ChatExportView, ErrorView, utc_date},
+    view::{ChatExportView, ErrorView, one_line, utc_date},
 };
 
 impl AccountState {
@@ -56,7 +56,7 @@ impl AccountState {
             }
         }
 
-        let title = helpers::one_line(&chat.title, &[]);
+        let title = one_line(&chat.title, &[]);
         let title = if title.is_empty() { "Chat" } else { &title };
         let mut file = Markdown::default();
         file.line(&format!("# {title}"));
@@ -72,10 +72,8 @@ impl AccountState {
     /// name, or its id if the provider's list lacks it.
     fn answer_heading(&self, model: &ModelId) -> String {
         let listed = self.models.iter().find(|listed| listed.id == model.0);
-        let name = helpers::one_line(
-            listed.map_or(&model.0, |listed| &listed.name),
-            &[],
-        );
+        let name =
+            one_line(listed.map_or(&model.0, |listed| &listed.name), &[]);
         match name.is_empty() {
             true => "## lexe.bot".to_owned(),
             false => format!("## lexe.bot · {name}"),
@@ -268,26 +266,6 @@ mod helpers {
         matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
             || numbered("COM")
             || numbered("LPT")
-    }
-
-    /// `text` on one line: each run of white space, and of the chars in
-    /// `spaces`, one space, with no space at either end. Control characters
-    /// drop out, and so do the bidi controls that can make it read backwards,
-    /// which `lexebot`'s `title::cleaned` lists too.
-    pub(super) fn one_line(text: &str, spaces: &[char]) -> String {
-        let reorders = |c: &char| {
-            ('\u{202A}'..='\u{202E}').contains(c)
-                || ('\u{2066}'..='\u{2069}').contains(c)
-        };
-        let spaced = text
-            .chars()
-            .filter_map(|c| match c {
-                c if c.is_whitespace() || spaces.contains(&c) => Some(' '),
-                c if c.is_control() || reorders(&c) => None,
-                c => Some(c),
-            })
-            .collect::<String>();
-        spaced.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 }
 

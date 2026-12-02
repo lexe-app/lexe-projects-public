@@ -63,8 +63,9 @@ use crate::{
         OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
         PeriodView, PlanAction, PlanRenewal, PlanState, PlanView, PortalView,
         RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SearchView,
-        SendMode, SendView, SettingsView, SyncState, SyncView, TurnOutcome,
-        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
+        SendMode, SendView, SettingsView, SyncState, SyncView, ToolTitle,
+        TurnOutcome, WaitingView, WalletKind, WalletStanding, WalletView,
+        WhyOut,
     },
 };
 
@@ -298,6 +299,9 @@ pub(crate) struct AccountState {
     pub mark: Option<Mark>,
     /// The finished nodes' markdown, parsed once.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    /// The log's tool calls' titles, by whether each is done, read once
+    /// while there are few enough to keep.
+    pub titles: HashMap<(NodeId, bool), ToolTitle>,
     /// Updates to send once, after the next views: errors, and the text
     /// of a send the log refused.
     pub once: Vec<Update>,
@@ -490,6 +494,9 @@ pub(crate) enum MarkdownField {
 impl AccountState {
     /// How many of this device's records [`Self::recent`] keeps.
     const RECENT: usize = 64;
+    /// The most titles [`Self::titles`] keeps: a full cache starts over, as
+    /// a title is cheap to read again.
+    pub(crate) const MAX_TITLES: usize = 4_096;
     /// How long what was streamed stays, once its run ended, for its node
     /// to arrive from the log, as a home finished it, or for the log to
     /// answer its chat. What the log never brings, a forged or withheld
@@ -570,6 +577,7 @@ impl AccountState {
             first_sync: false,
             mark: None,
             markdown: HashMap::new(),
+            titles: HashMap::new(),
             once: Vec::new(),
         }
     }

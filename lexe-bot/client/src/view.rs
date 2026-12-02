@@ -763,6 +763,26 @@ pub(crate) fn utc_date(secs: u64) -> (u64, u64, u64) {
     (year, month, day)
 }
 
+/// `text` on one line: each run of white space, and of the chars in
+/// `spaces`, one space, with no space at either end. Control characters
+/// drop out, and so do the bidi controls that can make it read backwards,
+/// which `lexebot`'s `title::cleaned` lists too.
+pub(crate) fn one_line(text: &str, spaces: &[char]) -> String {
+    let reorders = |c: &char| {
+        ('\u{202A}'..='\u{202E}').contains(c)
+            || ('\u{2066}'..='\u{2069}').contains(c)
+    };
+    let spaced = text
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_whitespace() || spaces.contains(&c) => Some(' '),
+            c if c.is_control() || reorders(&c) => None,
+            c => Some(c),
+        })
+        .collect::<String>();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What an `ErrorView` is about, so a UI can put it by the right field.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -1089,6 +1109,8 @@ pub enum BlockContent {
         node: String,
         /// The tool; none while the call is still being written.
         name: Option<String>,
+        /// What it does, in words for the user.
+        title: ToolTitle,
         /// The call's arguments, as JSON text.
         input: String,
         status: ToolStatus,
@@ -1191,6 +1213,20 @@ pub enum ToolStatus {
     Running,
     Done,
     Failed,
+}
+
+/// What a tool call does, in words for the user, which a UI shows in place
+/// of the tool's name and arguments: "Writing" and `packing.md`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ToolTitle {
+    /// What it does, or did once done: "Writing", or "Wrote".
+    pub action: String,
+    /// What it acts on, from its arguments, as a path, a command or a
+    /// query: plain text on one line, at most
+    /// [`ToolTitle::MAX_DETAIL_CHARS`] characters.
+    pub detail: Option<String>,
 }
 
 /// A piece of a tool's output, tagged by its `kind`.
