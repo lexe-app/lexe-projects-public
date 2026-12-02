@@ -9024,7 +9024,22 @@ mod test {
             chat: Some(chat.clone()),
         });
         ui.until("its history", |m| !m.blocks.is_empty()).await;
-        let before = ui.mirror.blocks.len();
+        // Its history, but for a failure's notice, which goes once the chat
+        // goes on.
+        let before = ui
+            .mirror
+            .blocks
+            .iter()
+            .filter(|b| {
+                !matches!(
+                    b.content,
+                    BlockContent::TurnEnd {
+                        outcome: TurnOutcome::Failed { .. }
+                            | TurnOutcome::NoCredit { .. }
+                    }
+                )
+            })
+            .count();
         client.dispatch(Intent::Wake { home });
         ui.until("waking", |m| {
             matches!(cloud(m).state, HomeState::Waking { .. })

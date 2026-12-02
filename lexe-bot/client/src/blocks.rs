@@ -122,10 +122,10 @@ struct PendingSend {
 impl Renderer<'_> {
     fn render(mut self) -> Vec<Block> {
         let path = self.state.model.path(&self.chat);
-        self.turn_ends(None);
+        self.turn_end(None, &path);
         for (i, node) in path.iter().enumerate() {
             self.node(node, &path[i + 1..]);
-            self.turn_ends(Some(node.id));
+            self.turn_end(Some(node.id), &path[i + 1..]);
         }
 
         // A send the log had when an item began goes before it, as the
@@ -389,25 +389,29 @@ impl Renderer<'_> {
             .collect()
     }
 
-    /// The turns that ended early when the chat's head was `head`.
-    fn turn_ends(&mut self, head: Option<NodeId>) {
+    /// The latest turn to end early when the chat's head was `head`, which
+    /// the path goes on from with `rest`. A failure's notice, or one of
+    /// want of credit, offers a way on, so it shows only while nothing
+    /// follows its head. A stop stays, as a record of why its reply is
+    /// short or why a "Continue" follows.
+    fn turn_end(&mut self, head: Option<NodeId>, rest: &[&Node]) {
         let Some(ends) = self.state.turn_ends.get(&self.chat) else {
             return;
         };
-        let ends = ends.iter().filter(|end| end.head == head);
-        for end in ends.cloned().collect::<Vec<_>>() {
-            let outcome = match end.outcome {
-                TurnOutcome::NoCredit { .. } => TurnOutcome::NoCredit {
-                    message: self.state.no_credit().message,
-                },
-                outcome => outcome,
-            };
-            self.push(
-                request_key("end", end.re),
-                None,
-                BlockContent::TurnEnd { outcome },
-            );
-        }
+        let Some(end) = ends.iter().rfind(|end| end.head == head) else {
+            return;
+        };
+        let outcome = match &end.outcome {
+            TurnOutcome::Stopped | TurnOutcome::Steps { .. } =>
+                end.outcome.clone(),
+            _ if !rest.is_empty() => return,
+            TurnOutcome::Failed { .. } => end.outcome.clone(),
+            TurnOutcome::NoCredit { .. } => TurnOutcome::NoCredit {
+                message: self.state.no_credit().message,
+            },
+        };
+        let key = request_key("end", end.re);
+        self.push(key, None, BlockContent::TurnEnd { outcome });
     }
 
     /// Where `node` sits among the siblings of its chat.
@@ -674,20 +678,19 @@ pub(crate) mod test {
         pub(crate) state: AccountState,
         seq: u64,
         counts: HashMap<WriterId, u64>,
+        /// Each record appended, which a reload applies again.
+        records: Vec<SignedRecord>,
     }
 
     impl Log {
         /// A log with a home, and a chat on it that this device asked for.
         pub(crate) fn new() -> Self {
             let mut log = Self {
-                state: AccountState::new(
-                    device(),
-                    Model::new(*account_key().public_key(), 0),
-                ),
+                state: Self::empty(),
                 seq: 0,
                 counts: HashMap::new(),
+                records: Vec::new(),
             };
-            log.state.open = Some(chat());
             log.write(
                 other_device(),
                 Body::Home(Home {
@@ -700,6 +703,23 @@ pub(crate) mod test {
                 }),
             );
             log
+        }
+
+        /// This device's state with nothing applied, the chat open.
+        fn empty() -> AccountState {
+            let model = Model::new(*account_key().public_key(), 0);
+            let mut state = AccountState::new(device(), model);
+            state.open = Some(chat());
+            state
+        }
+
+        /// The state that a reload builds from the records appended.
+        fn reload(&self) -> AccountState {
+            let mut state = Self::empty();
+            for (seq, record) in (1..).zip(&self.records) {
+                state.apply(seq, Some(record.clone()), None, false).unwrap();
+            }
+            state
         }
 
         pub(crate) fn write(
@@ -730,8 +750,11 @@ pub(crate) mod test {
                 h if h == other_home() => other_home_key(),
                 _ => account_key(),
             };
-            let signed = Some(SignedRecord::sign(&key, record));
-            self.state.apply(self.seq, signed, None, false).unwrap();
+            let signed = SignedRecord::sign(&key, record);
+            self.records.push(signed.clone());
+            self.state
+                .apply(self.seq, Some(signed), None, false)
+                .unwrap();
             re
         }
 
@@ -2032,6 +2055,127 @@ pub(crate) mod test {
         assert!(log.state.live.is_empty());
         log.delta(id(3), DeltaField::Text, " short");
         assert!(log.state.live.is_empty());
+    }
+
+    /// Asks for a turn on `chat()` as this device, logged at once.
+    fn ask_turn(log: &mut Log, request: Request) -> RecordRef {
+        log.write(device(), asks(Some(chat()), request))
+    }
+
+    /// Ends turn `re` as its home.
+    fn ack(log: &mut Log, re: RecordRef, outcome: Outcome) {
+        log.write(home().into(), Body::Ack { re, outcome });
+    }
+
+    fn failed(message: &str) -> Outcome {
+        Outcome::Failed {
+            message: message.to_owned(),
+        }
+    }
+
+    /// Shows the branch that `head` ends, as its home.
+    fn show_head(log: &mut Log, head: NodeId) {
+        let body = Body::Head {
+            chat: chat(),
+            head: Some(head),
+            re: None,
+        };
+        log.write(home().into(), body);
+    }
+
+    /// A failure's notice, with its "Try again", shows only while the path
+    /// goes no further than where the turn failed, one for each place, the
+    /// latest; and each branch shows its own. A reload, which rebuilds them
+    /// from the log, shows the same.
+    #[test]
+    fn a_failures_notice_lasts_until_the_chat_goes_on() {
+        let end = |re| request_key("end", re);
+        let node = |n| id(n).to_string();
+        let mut log = started();
+        let send = Request::Send {
+            text: "Again".to_owned(),
+            attachments: Vec::new(),
+        };
+        let sent = ask_turn(&mut log, send);
+        log.user(id(3), "Again", sent);
+        ack(&mut log, sent, failed("Down"));
+        assert_eq!(log.keys()[2..], [node(3), end(sent)]);
+
+        // "Try again" fails again before writing a node: one notice, the
+        // latest, whether its turn runs or has ended.
+        let regenerate = Request::Regenerate { node: id(3) };
+        let again = ask_turn(&mut log, regenerate.clone());
+        assert_eq!(log.keys()[2..], [node(3), end(sent)]);
+        ack(&mut log, again, failed("Down again"));
+        assert_eq!(log.keys()[2..], [node(3), end(again)]);
+
+        // Once the next try's first node is on the path, none shows.
+        let third = ask_turn(&mut log, regenerate.clone());
+        log.assistant(id(4), "Here", "");
+        assert_eq!(log.keys()[2..], [node(3), node(4)]);
+        ack(&mut log, third, Outcome::Done);
+
+        // A branch that failed partway shows its notice after where it got
+        // to, and the other branch of the message shows none.
+        let fourth = ask_turn(&mut log, regenerate);
+        show_head(&mut log, id(3));
+        log.assistant(id(5), "Hal", "");
+        ack(&mut log, fourth, failed("Cut off"));
+        assert_eq!(log.keys()[2..], [node(3), node(5), end(fourth)]);
+        show_head(&mut log, id(4));
+        assert_eq!(log.keys()[2..], [node(3), node(4)]);
+        show_head(&mut log, id(5));
+        assert_eq!(log.keys()[2..], [node(3), node(5), end(fourth)]);
+
+        let mut reloaded = log.reload();
+        assert_eq!(reloaded.blocks(chat()), log.blocks());
+
+        // A message sent after it takes the notice away too.
+        let next = ask_turn(
+            &mut log,
+            Request::Send {
+                text: "Hello?".to_owned(),
+                attachments: Vec::new(),
+            },
+        );
+        log.user(id(6), "Hello?", next);
+        assert_eq!(log.keys()[2..], [node(3), node(5), node(6)]);
+        let mut reloaded = log.reload();
+        assert_eq!(reloaded.blocks(chat()), log.blocks());
+    }
+
+    /// Want of credit goes as a failure does once the chat goes on, but a
+    /// stop stays where it happened, as does a stop at the step bound,
+    /// whose "Continue" follows it.
+    #[test]
+    fn a_stop_stays_once_the_chat_goes_on() {
+        let end = |re| request_key("end", re);
+        let node = |n| id(n).to_string();
+        let outcomes = [
+            (Outcome::Stopped, true),
+            (Outcome::Steps { steps: 200 }, true),
+            (Outcome::NoCredit, false),
+        ];
+        for (outcome, stays) in outcomes {
+            let mut log = started();
+            let send = |text: &str| Request::Send {
+                text: text.to_owned(),
+                attachments: Vec::new(),
+            };
+            let sent = ask_turn(&mut log, send("Go"));
+            log.user(id(3), "Go", sent);
+            log.assistant(id(4), "Half", "");
+            ack(&mut log, sent, outcome.clone());
+            assert_eq!(log.keys()[2..], [node(3), node(4), end(sent)]);
+
+            let next = ask_turn(&mut log, send("Continue"));
+            log.user(id(5), "Continue", next);
+            let expected = match stays {
+                true => vec![node(3), node(4), end(sent), node(5)],
+                false => vec![node(3), node(4), node(5)],
+            };
+            assert_eq!(log.keys()[2..], expected, "{outcome:?}");
+        }
     }
 
     /// Another device's message shows, not as this device's, and a turn that
