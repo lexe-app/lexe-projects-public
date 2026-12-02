@@ -230,7 +230,12 @@ run: RunView,
  * Asked for, not yet made, and waiting for its home as a `queued` turn
  * does.
  */
-pending: boolean, };
+pending: boolean, 
+/**
+ * The log has it, so it can be exported. A chat asked for is held once
+ * its home has written it, which may be after its first answer.
+ */
+held: boolean, };
 
 /**
  * The open chat. Its blocks come in `blocks` updates.
@@ -250,7 +255,12 @@ model_quiet: boolean,
  * Asked for, not yet made, and waiting for its home as a `queued` turn
  * does.
  */
-pending: boolean, };
+pending: boolean, 
+/**
+ * The log has it, so it can be exported. A chat asked for is held once
+ * its home has written it, which may be after its first answer.
+ */
+held: boolean, };
 
 /**
  * What a mailed code is for, while the session is `awaiting_code`.

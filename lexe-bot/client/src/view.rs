@@ -918,6 +918,9 @@ pub struct ChatSummary {
     /// Asked for, not yet made, and waiting for its home as a `queued` turn
     /// does.
     pub pending: bool,
+    /// The log has it, so it can be exported. A chat asked for is held once
+    /// its home has written it, which may be after its first answer.
+    pub held: bool,
 }
 
 /// The open chat. Its blocks come in `blocks` updates.
@@ -938,6 +941,9 @@ pub struct ChatView {
     /// Asked for, not yet made, and waiting for its home as a `queued` turn
     /// does.
     pub pending: bool,
+    /// The log has it, so it can be exported. A chat asked for is held once
+    /// its home has written it, which may be after its first answer.
+    pub held: bool,
 }
 
 /// The search of the chats, tagged by its `kind`. It runs on this device,

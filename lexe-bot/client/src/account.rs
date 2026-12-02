@@ -1635,6 +1635,7 @@ impl AccountState {
                 updated_at: self.updated.get(&chat.id).copied().unwrap_or(0),
                 run: self.run(&chat.id),
                 pending: false,
+                held: true,
             })
             .collect::<Vec<_>>();
         let requested = self.unanswered().filter_map(|asked| {
@@ -1659,6 +1660,7 @@ impl AccountState {
                     false => self.run(chat),
                 },
                 pending: self.pending(chat),
+                held: false,
             })
         });
         chats.extend(requested);
@@ -1686,6 +1688,7 @@ impl AccountState {
                 run,
                 model_quiet,
                 pending: false,
+                held: true,
             });
         }
         let (title, model) =
@@ -1711,6 +1714,7 @@ impl AccountState {
             run,
             model_quiet,
             pending: self.pending(&id),
+            held: false,
         })
     }
 

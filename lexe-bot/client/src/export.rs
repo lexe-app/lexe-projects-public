@@ -295,7 +295,7 @@ mod helpers {
 mod test {
     use lexe_bot_core::{
         ids::{BlobHash, ChatId, NodeId},
-        log::{Body, Outcome, Request},
+        log::{Body, Outcome, RecordRef, Request},
         session::DeltaField,
     };
     use lexe_byte_array::ByteArray;
@@ -304,7 +304,7 @@ mod test {
     use super::*;
     use crate::{
         blocks::test::{Log, asks, chat, device, home, id},
-        view::{ErrorKind, ModelView},
+        view::{ComputerView, ErrorKind, HomeState, ModelView},
     };
 
     /// 2026-11-30, 09:00 UTC, in unix milliseconds.
@@ -339,6 +339,23 @@ mod test {
             self.node_at(id, at, payload, None);
         }
 
+        /// The chat, as its home writes it under `title` in answer to `re`.
+        fn made(&mut self, re: RecordRef, title: &str) {
+            let made = Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: title.to_owned(),
+                model: None,
+                re: None,
+            };
+            self.write(home().into(), made);
+            let ack = Body::Ack {
+                re,
+                outcome: Outcome::Done,
+            };
+            self.write(home().into(), ack);
+        }
+
         fn export(&self) -> ChatExportView {
             self.state.export(&chat().to_string()).unwrap()
         }
@@ -354,8 +371,9 @@ mod test {
         }
     }
 
-    /// A chat created on its home, under `title`, with no messages yet.
-    fn created(title: &str) -> Log {
+    /// A chat this device asked for, which its home has yet to write, and
+    /// the request.
+    fn asked() -> (Log, RecordRef) {
         let mut log = Log::new();
         let request = Request::NewChat {
             chat: chat(),
@@ -364,21 +382,6 @@ mod test {
             model: None,
         };
         let re = log.write(device(), asks(None, request));
-        let made = Body::Chat {
-            chat: chat(),
-            home: home(),
-            title: title.to_owned(),
-            model: None,
-            re: None,
-        };
-        log.write(home().into(), made);
-        log.write(
-            home().into(),
-            Body::Ack {
-                re,
-                outcome: Outcome::Done,
-            },
-        );
         log.state.models = vec![ModelView {
             id: "glm-5.3".to_owned(),
             name: "GLM 5.3".to_owned(),
@@ -386,6 +389,13 @@ mod test {
             relative_cost: None,
             sees_images: false,
         }];
+        (log, re)
+    }
+
+    /// A chat created on its home, under `title`, with no messages yet.
+    fn created(title: &str) -> Log {
+        let (mut log, re) = asked();
+        log.made(re, title);
         log
     }
 
@@ -516,6 +526,29 @@ Sintra is a day trip.
             let error = log.state.export(chat).unwrap_err();
             assert_eq!(error.kind, ErrorKind::Other, "{chat}");
         }
+    }
+
+    /// A chat asked for on a home that is online and heard isn't pending, as
+    /// the home takes it at once, but the device holds it, and so exports
+    /// it, only once the home has written it.
+    #[test]
+    fn exports_a_new_chat_once_held() {
+        let (mut log, re) = asked();
+        let online = HomeState::Online {
+            computer: ComputerView::Ready,
+        };
+        log.state.set_home_state(home(), online);
+        let summary = log.state.chat_summaries().pop().unwrap();
+        let view = log.state.chat_view().unwrap();
+        assert_eq!((summary.pending, summary.held), (false, false));
+        assert_eq!((view.pending, view.held), (false, false));
+        let refused = log.state.export(&chat().to_string()).unwrap_err();
+        assert_eq!(refused.message, "No such chat");
+
+        log.made(re, "Trip");
+        assert!(log.state.chat_summaries().pop().unwrap().held);
+        assert!(log.state.chat_view().unwrap().held);
+        assert_eq!(log.export().name, "Trip.md");
     }
 
     /// What a message leaves open at its end is closed, so that the next
