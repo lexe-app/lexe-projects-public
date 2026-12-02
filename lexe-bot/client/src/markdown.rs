@@ -26,8 +26,8 @@
 //! - Nesting stops at [`MAX_BLOCK_DEPTH`] quotes and lists, and at
 //!   [`MAX_INLINE_DEPTH`] spans; deeper ones are flattened into their parent.
 //! - Past a bound, a message is shown as written: past [`MAX_FORMULAS`], a
-//!   formula is its text, and past [`MAX_TABLE_CELLS`], a table is a code block
-//!   of its source.
+//!   formula is its text, past [`MAX_TABLE_CELLS`], a table is a code block of
+//!   its source, and past [`MAX_BLOCKS`], the rest of the message is.
 //!
 //! [`MarkdownStream`] parses a message as it streams in, reparsing only its
 //! unfinished tail.
@@ -58,12 +58,20 @@ pub const MAX_FORMULAS: usize = 500;
 /// tables draw in their text's order, and one whose cells would pass what
 /// is left is a code block of its source lines, as written, and draws none.
 pub const MAX_TABLE_CELLS: usize = 2_000;
+/// The most blocks a message draws, counted as they start: each paragraph,
+/// heading, code block, rule, table row (its head's too), quote, list item
+/// and footnote's note, but a paragraph that begins a quote, item or note,
+/// which counts with it, and a table shown as its source, which counts one.
+/// At the block that would pass it, the message ends what it has open, and
+/// the rest of its text, from that block's first byte, is a code block.
+pub const MAX_BLOCKS: usize = 1_000;
 
 /// The counts past which a message is shown as written.
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
     formulas: usize,
     table_cells: usize,
+    blocks: usize,
 }
 
 impl Default for Bounds {
@@ -71,6 +79,7 @@ impl Default for Bounds {
         Self {
             formulas: MAX_FORMULAS,
             table_cells: MAX_TABLE_CELLS,
+            blocks: MAX_BLOCKS,
         }
     }
 }
@@ -80,6 +89,7 @@ impl Default for Bounds {
 struct Counts {
     formulas: usize,
     table_cells: usize,
+    blocks: usize,
 }
 
 /// A block of markdown, tagged by its `kind`.
@@ -202,7 +212,19 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
 }
 
 fn parse_within(text: &str, bounds: Bounds) -> Vec<MdBlock> {
-    Parsed::new(text, bounds, Counts::default()).blocks
+    let Parsed {
+        mut blocks, cut, ..
+    } = Parsed::new(text, bounds, Counts::default());
+    blocks.extend(cut.map(|cut| rest_block(&text[cut..])));
+    blocks
+}
+
+/// The code block of a text's `rest`, past [`Bounds::blocks`].
+fn rest_block(rest: &str) -> MdBlock {
+    MdBlock::Code {
+        lang: None,
+        text: rest.to_owned(),
+    }
 }
 
 /// A message's markdown as it streams in. A top-level block can't change once
@@ -213,6 +235,9 @@ fn parse_within(text: &str, bounds: Bounds) -> Vec<MdBlock> {
 /// A link reference or footnote definition can change any earlier block, and
 /// so can a DEL character, which turns off `amounts::hide` for the whole text.
 /// So a text with any of them is reparsed whole each time.
+///
+/// Past [`MAX_BLOCKS`], the text after the cut is a code block of its own,
+/// so once the cut can't move, it isn't parsed again.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownStream {
     text: String,
@@ -226,6 +251,11 @@ pub struct MarkdownStream {
     /// Whether the text has a definition or a DEL.
     whole: bool,
     bounds: Bounds,
+    /// Where the text is cut, past [`Bounds::blocks`].
+    cut: Option<usize>,
+    /// Whether `cut` can't move, as a block's start can't once its line and
+    /// the next are whole.
+    cut_settled: bool,
     /// How many bytes all parses so far have read.
     #[cfg(test)]
     parsed_len: usize,
@@ -250,10 +280,15 @@ impl MarkdownStream {
     /// `bracket_math::MAX_ROUNDS`, whose finished blocks may keep formulas
     /// that [`parse`] leaves as text.
     pub fn blocks(&self) -> Vec<MdBlock> {
-        self.done.iter().chain(&self.tail_blocks).cloned().collect()
+        let rest = self.cut.map(|cut| rest_block(&self.text[cut..]));
+        let blocks = self.done.iter().chain(&self.tail_blocks).cloned();
+        blocks.chain(rest).collect()
     }
 
     fn reparse(&mut self) {
+        if self.cut_settled {
+            return;
+        }
         let tail = &self.text[self.tail..];
         #[cfg(test)]
         {
@@ -263,14 +298,14 @@ impl MarkdownStream {
             mut blocks,
             starts,
             has_definitions,
+            cut,
             ..
         } = Parsed::new(tail, self.bounds, self.done_counts);
+        self.cut = cut.map(|cut| self.tail + cut);
 
-        if self.whole {
-            self.tail_blocks = blocks;
-            return;
-        }
-        if has_definitions || tail.contains(amounts::STAND_IN) {
+        let parsed = &tail[..cut.unwrap_or(tail.len())];
+        let needs_whole = has_definitions || parsed.contains(amounts::STAND_IN);
+        if !self.whole && needs_whole {
             self.whole = true;
             self.done.clear();
             self.done_counts = Counts::default();
@@ -279,14 +314,25 @@ impl MarkdownStream {
         }
 
         // A block is done once the line where the next one starts, and the
-        // line after it, which can make it a table's head, are whole.
+        // line after it, which can make it a table's head, are whole. A cut
+        // can't move then either, and nothing after it changes what comes
+        // before, so the text is parsed no more.
         let settled = tail.rmatch_indices('\n').nth(1).map(|(i, _)| i);
+        let line =
+            |start: usize| tail[..start].rfind('\n').map_or(0, |i| i + 1);
+        let is_settled =
+            |line: usize| settled.is_some_and(|settled| line <= settled);
+        self.cut_settled = cut.is_some_and(|cut| is_settled(line(cut)));
+        if self.whole {
+            self.tail_blocks = blocks;
+            return;
+        }
         let next = starts
             .iter()
-            .map(|&(start, _)| tail[..start].rfind('\n').map_or(0, |i| i + 1))
+            .map(|&(start, _)| line(start))
             .enumerate()
             .skip(1)
-            .rfind(|(_, line)| settled.is_some_and(|settled| *line <= settled));
+            .rfind(|&(_, line)| is_settled(line));
         match next {
             Some((next, line)) if starts.len() == blocks.len() => {
                 let rest = blocks.split_off(next);
@@ -310,6 +356,9 @@ struct Parsed {
     /// what the text drew before it.
     starts: Vec<(usize, Counts)>,
     has_definitions: bool,
+    /// Where the text is cut, past [`Bounds::blocks`]: the rest is not in
+    /// `blocks`.
+    cut: Option<usize>,
     /// The most frames [`Builder`]'s stack held.
     #[cfg(test)]
     longest_stack: usize,
@@ -384,6 +433,8 @@ struct Builder<'a> {
     bounds: Bounds,
     /// What the text has drawn, from the text before it on.
     counts: Counts,
+    /// Where the block that passed [`Bounds::blocks`] starts, if one has.
+    cut: Option<usize>,
     stack: Vec<Frame>,
     block_depth: usize,
     inline_depth: usize,
@@ -400,8 +451,26 @@ struct Builder<'a> {
 }
 
 impl Parsed {
-    /// Parses `text`, after text that drew `counts`.
+    /// Parses `text`, after text that drew `counts`. A text cut past
+    /// [`Bounds::blocks`] is parsed again up to the cut, so that nothing
+    /// after the cut, such as a definition, changes what comes before.
     fn new(text: &str, bounds: Bounds, counts: Counts) -> Self {
+        let mut end = text.len();
+        loop {
+            let parsed = Self::build(&text[..end], bounds, counts);
+            match parsed.cut {
+                Some(cut) if cut < end => end = cut,
+                _ => {
+                    let cut = (end < text.len()).then_some(end);
+                    return Self { cut, ..parsed };
+                }
+            }
+        }
+    }
+
+    /// Parses `text`, after text that drew `counts`, up to where it passes
+    /// [`Bounds::blocks`], if it does.
+    fn build(text: &str, bounds: Bounds, counts: Counts) -> Self {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_STRIKETHROUGH
@@ -418,6 +487,7 @@ impl Parsed {
             text,
             bounds,
             counts,
+            cut: None,
             stack: vec![Frame::Blocks {
                 kind: BlocksKind::Root,
                 blocks: Vec::new(),
@@ -437,6 +507,9 @@ impl Parsed {
             formulas.feed(event, range, &mut |event, range| {
                 builder.event(event, range)
             });
+            if builder.cut.is_some() {
+                break;
+            }
         }
         builder.close_implicit();
         #[cfg(test)]
@@ -445,6 +518,7 @@ impl Parsed {
             stack,
             starts,
             footnotes,
+            cut,
             ..
         } = builder;
         let Some(Frame::Blocks { mut blocks, .. }) = stack.into_iter().next()
@@ -460,6 +534,7 @@ impl Parsed {
             blocks,
             starts,
             has_definitions,
+            cut,
             #[cfg(test)]
             longest_stack,
         }
@@ -473,6 +548,9 @@ impl Builder<'_> {
             self.top = (range.start, self.counts);
         }
         self.at = range.start;
+        if self.cut.is_some() {
+            return;
+        }
         if let Some(Frame::Source { start, open }) = self.stack.last_mut() {
             match event {
                 Event::Start(_) => *open += 1,
@@ -509,7 +587,10 @@ impl Builder<'_> {
             Event::DisplayMath(tex) => self.push_math(&tex, true, range.start),
             Event::SoftBreak => self.push_inline(Inline::SoftBreak),
             Event::HardBreak => self.push_inline(Inline::HardBreak),
-            Event::Rule => self.push_block(MdBlock::Rule),
+            Event::Rule =>
+                if self.count_block() {
+                    self.push_block(MdBlock::Rule);
+                },
             Event::TaskListMarker(ticked) => {
                 let item =
                     self.stack.iter_mut().rev().find_map(|frame| match frame {
@@ -648,6 +729,9 @@ impl Builder<'_> {
             | Tag::Subscript
             | Tag::MetadataBlock(_) => Frame::Flat(1),
         };
+        if self.counts_as_block(&frame) && !self.count_block() {
+            return;
+        }
         match (self.stack.last_mut(), frame) {
             (Some(Frame::Flat(run)), Frame::Flat(more)) => *run += more,
             (_, frame) => self.stack.push(frame),
@@ -661,6 +745,53 @@ impl Builder<'_> {
         }
         self.block_depth += 1;
         frame
+    }
+
+    /// Whether `frame`, just started, is a block that counts against
+    /// [`Bounds::blocks`]: a paragraph, heading or code block, a table's
+    /// row, or a quote, list item or note that is kept, but a paragraph
+    /// that begins one of them.
+    fn counts_as_block(&self, frame: &Frame) -> bool {
+        match frame {
+            Frame::Inlines {
+                kind: InlinesKind::Paragraph | InlinesKind::ImplicitParagraph,
+                ..
+            } => !self.begins_container(),
+            Frame::Inlines {
+                kind: InlinesKind::Heading(_),
+                ..
+            }
+            | Frame::Code { .. }
+            | Frame::Row { .. }
+            | Frame::Blocks { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a paragraph starting now begins a quote, list item or note.
+    fn begins_container(&self) -> bool {
+        let container = self
+            .stack
+            .iter()
+            .rev()
+            .find(|frame| !matches!(frame, Frame::Flat(_)));
+        matches!(
+            container,
+            Some(Frame::Blocks { kind, blocks })
+                if blocks.is_empty() && !matches!(kind, BlocksKind::Root)
+        )
+    }
+
+    /// Counts a block that starts here, unless that passes
+    /// [`Bounds::blocks`], which cuts the text here instead. Whether it
+    /// counted.
+    fn count_block(&mut self) -> bool {
+        if self.counts.blocks >= self.bounds.blocks {
+            self.cut = Some(self.at);
+            return false;
+        }
+        self.counts.blocks += 1;
+        true
     }
 
     /// A span of `kind` in a paragraph, unless that is too deep.
@@ -760,14 +891,17 @@ impl Builder<'_> {
                 cells.push(autolinks::linkify(inlines));
                 self.counts.table_cells += 1;
                 // Past the bound, the table and the row this cell is in are
-                // open, and the table is its source, which counts as no
-                // cell, formula or reference to a note.
+                // open, and the table is its source, which counts as one
+                // block, and as no cell, formula or reference to a note.
                 if self.counts.table_cells > self.bounds.table_cells {
                     let source = Frame::Source {
                         start: *start,
                         open: 2,
                     };
-                    self.counts = *before;
+                    self.counts = Counts {
+                        blocks: before.blocks + 1,
+                        ..*before
+                    };
                     self.footnotes.forget(*labels);
                     self.stack.truncate(self.stack.len() - 2);
                     self.stack.push(source);
@@ -861,11 +995,14 @@ impl Builder<'_> {
             .rev()
             .find(|frame| !matches!(frame, Frame::Flat(_)))
             .is_some_and(|frame| matches!(frame, Frame::Blocks { .. }));
-        if holds_blocks {
-            self.stack.push(Frame::Inlines {
-                kind: InlinesKind::ImplicitParagraph,
-                inlines: Vec::new(),
-            });
+        let paragraph = Frame::Inlines {
+            kind: InlinesKind::ImplicitParagraph,
+            inlines: Vec::new(),
+        };
+        if holds_blocks
+            && (!self.counts_as_block(&paragraph) || self.count_block())
+        {
+            self.stack.push(paragraph);
         }
     }
 
@@ -2635,6 +2772,113 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
         assert_eq!(stream(&reply, 7).blocks(), blocks);
     }
 
+    /// `text` parsed with no bound on its blocks.
+    fn parse_unbounded(text: &str) -> Vec<MdBlock> {
+        let bounds = Bounds {
+            blocks: usize::MAX,
+            ..Bounds::default()
+        };
+        parse_within(text, bounds)
+    }
+
+    /// Texts of `MAX_BLOCKS` blocks, each with the block that passes the
+    /// bound: paragraphs, a list's items, tight or loose, a quote's
+    /// paragraphs, a table's rows, and notes, the last of whose references
+    /// is before the cut.
+    fn texts_at_max_blocks() -> Vec<(String, &'static str)> {
+        let n = MAX_BLOCKS;
+        vec![
+            ("p\n\n".repeat(n), "q"),
+            ("- a\n".repeat(n), "- b\n"),
+            ("- a\n\n".repeat(n), "- b\n"),
+            // One quote, whose first paragraph counts with it.
+            ("> a\n>\n".repeat(n) + "> ", "b"),
+            ("|h|\n|-|\n".to_owned() + &"|r|\n".repeat(n - 1), "|s|\n"),
+            (
+                "a[^1] b[^2]\n\n".to_owned()
+                    + &"p\n\n".repeat(n - 2)
+                    + "[^1]: One.\n\n",
+                "[^2]: Two.",
+            ),
+        ]
+    }
+
+    /// A message of `MAX_BLOCKS` blocks draws them all.
+    #[test]
+    fn a_message_draws_max_blocks() {
+        for (reply, _) in texts_at_max_blocks() {
+            let blocks = parse(&reply);
+            assert_eq!(blocks, parse_unbounded(&reply), "{reply}");
+            assert_eq!(stream(&reply, 7).blocks(), blocks, "{reply}");
+        }
+    }
+
+    /// At the block that passes `MAX_BLOCKS`, a message ends what it has
+    /// open, and the rest of its text is a code block, after any notes. A
+    /// reference whose note is past the cut is the text written.
+    #[test]
+    fn a_message_past_max_blocks_is_its_source() {
+        for (at, past) in texts_at_max_blocks() {
+            let reply = at.clone() + past;
+            let mut expected = parse(&at);
+            expected.push(rest_block(past));
+            let blocks = parse(&reply);
+            assert_eq!(blocks, expected, "{reply}");
+            assert_eq!(stream(&reply, 7).blocks(), blocks, "{reply}");
+        }
+
+        let (notes, past) = texts_at_max_blocks().pop().unwrap();
+        let blocks = parse(&(notes + past));
+        let MdBlock::Paragraph { inlines } = &blocks[0] else {
+            panic!("{:?}", blocks[0]);
+        };
+        let written = vec![text("a"), reference(1, None), text(" b[^2]")];
+        assert_eq!(*inlines, written);
+    }
+
+    /// No text past the cut changes what comes before it: a definition, a
+    /// note, a DEL or a formula.
+    #[test]
+    fn the_text_past_the_cut_changes_nothing_before_it() {
+        let at = "[a] costs $5 or $6.[^n]\n\n".to_owned()
+            + &"p\n\n".repeat(MAX_BLOCKS - 1);
+        let reply = at.clone() + "q";
+        let expected = parse(&reply);
+        let mores = [
+            "\n\n[a]: https://a.example",
+            "\n\n[^n]: A note.",
+            "\n\n\u{7f}",
+            "\n\n\\(x\\) $y$",
+        ];
+        for more in mores {
+            let longer = reply.clone() + more;
+            let blocks = parse(&longer);
+            assert_eq!(blocks[..MAX_BLOCKS], expected[..MAX_BLOCKS], "{more}");
+            assert_eq!(
+                blocks[MAX_BLOCKS],
+                rest_block(&longer[at.len()..]),
+                "{more}"
+            );
+            assert_eq!(stream(&longer, 7).blocks(), blocks, "{more}");
+        }
+    }
+
+    /// A text of 64 KB of blocks draws `MAX_BLOCKS`, and the rest is its
+    /// source, streamed too.
+    #[test]
+    fn a_text_of_blocks_draws_max_blocks() {
+        let units = ["p\n\n", "- a\n", "# a\n", "> a\n\n", "```\na\n```\n"];
+        for unit in units {
+            let reply = unit.repeat(64 * 1024 / unit.len());
+            let blocks = parse(&reply);
+            let at = unit.repeat(MAX_BLOCKS);
+            let mut expected = parse(&at);
+            expected.push(rest_block(&reply[at.len()..]));
+            assert_eq!(blocks, expected, "{unit:?}");
+            assert_eq!(stream(&reply, 61).blocks(), blocks, "{unit:?}");
+        }
+    }
+
     /// An amount keeps its `$` in code, a link, an image and a table.
     #[test]
     fn an_amount_keeps_its_dollar() {
@@ -3241,6 +3485,21 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         assert!(stream.parsed_len < pieces * 100, "{}", stream.parsed_len);
     }
 
+    /// Once its cut can't move, a stream parses no more of its text, though
+    /// a definition has it parse the rest whole.
+    #[test]
+    fn streaming_past_a_settled_cut_parses_nothing() {
+        for first in ["", "[a]: https://a\n\n"] {
+            let reply = first.to_owned() + &"a\n\n".repeat(MAX_BLOCKS + 1);
+            let mut stream = stream(&reply, 3);
+            let parsed_len = stream.parsed_len;
+            let more = "b\n\n".repeat(100);
+            stream.push(&more);
+            assert_eq!(stream.parsed_len, parsed_len, "{first}");
+            assert_eq!(stream.blocks(), parse(&(reply + &more)), "{first}");
+        }
+    }
+
     /// A long reply, about 500 KB of every kind of block, parses in good
     /// time whole, and streamed in 20-byte pieces. The bounds are loose, so
     /// that a debug build on a machine loaded many times over passes; but a
@@ -3366,6 +3625,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             let bounds = Bounds {
                 formulas: 2,
                 table_cells: 3,
+                blocks: 5,
             };
             prop_assert_eq!(
                 stream_within(&text, len, bounds).blocks(),
