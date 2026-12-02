@@ -109,6 +109,8 @@ struct Shared {
     token: Option<Token>,
     /// lexe.cloud's for the user key.
     cloud_token: Option<Token>,
+    /// While lexe.bot says that no account has the account key.
+    unknown_key: Option<UnknownKey>,
     /// A sign-up or a sign-in by email, while the session awaits its code.
     awaiting: Option<AwaitingCode>,
     /// The new email that the unlocked account's `set_email` mailed a code
@@ -253,6 +255,15 @@ struct Token {
     token: String,
     /// Unix seconds.
     expires_at: u64,
+}
+
+/// lexe.bot's refusal of the account key, as no account has it.
+/// [`Ctx::token`] asks again only once `until_ms` passes.
+struct UnknownKey {
+    until_ms: u64,
+    /// The wait that `until_ms` was drawn from at random, which the next
+    /// refusal doubles.
+    wait: Duration,
 }
 
 /// What a backend task works with.
@@ -1057,6 +1068,7 @@ impl Ctx {
             shared.unlocked = None;
             shared.token = None;
             shared.cloud_token = None;
+            shared.unknown_key = None;
             shared.awaiting = None;
             shared.email_flow = None;
             shared.sessions.clear();
@@ -1233,25 +1245,46 @@ impl Ctx {
     // --- Tokens --- //
 
     /// lexe.bot's bearer token for the account key, minted again shortly
-    /// before it expires.
+    /// before it expires. Once lexe.bot says that no account has the key,
+    /// it fails at once until [`UnknownKey`]'s wait ends, then asks again.
     async fn token(&self) -> Result<String, TaskError> {
-        let now = self.now_secs();
-        if let Some(token) =
-            self.lock().token.as_ref().filter(|t| fresh(t, now))
+        let now_ms = self.platform.now_ms();
+        let now = now_ms / 1000;
+        let unknown = || TaskError::Other(ErrorView::account_unknown());
         {
-            return Ok(token.token.clone());
+            let shared = self.lock();
+            if let Some(token) = shared.token.as_ref().filter(|t| fresh(t, now))
+            {
+                return Ok(token.token.clone());
+            }
+            if shared.unknown_key.as_ref().is_some_and(|k| k.waits(now_ms)) {
+                return Err(unknown());
+            }
         }
         let signed = self.with_keys(|keys| auth_request(&keys.account, now))?;
-        let response = self
-            .bot
-            .post::<_, AuthResponse>("/auth", &signed, None)
-            .await?;
-        let token = response.token.clone();
-        self.lock().token = Some(Token {
-            token: response.token,
+        let posted = self.bot.post::<_, AuthResponse>("/auth", &signed, None);
+        let response = match posted.await {
+            Ok(response) => response,
+            Err(e) if e.bot_kind() == Some(BotErrorKind::NotFound) => {
+                let now_ms = self.platform.now_ms();
+                let mut shared = self.lock();
+                let key = match shared.unknown_key.take() {
+                    // A request beside this one was refused first.
+                    Some(key) if key.waits(now_ms) => key,
+                    last => UnknownKey::at(now_ms, last.as_ref()),
+                };
+                shared.unknown_key = Some(key);
+                return Err(unknown());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut shared = self.lock();
+        shared.unknown_key = None;
+        shared.token = Some(Token {
+            token: response.token.clone(),
             expires_at: response.expires_at,
         });
-        Ok(token)
+        Ok(response.token)
     }
 }
 
@@ -1268,6 +1301,34 @@ fn auth_request(key: &ed25519::KeyPair, now: u64) -> SignedRequest {
 /// Whether `token` lives on for at least a minute after `now`.
 fn fresh(token: &Token, now: u64) -> bool {
     token.expires_at > now + 60
+}
+
+impl UnknownKey {
+    /// lexe.bot's answer won't change soon, and each request spends the
+    /// server's budget for failures from the device's address, which other
+    /// devices there share. So the client waits `FIRST_WAIT` after a first
+    /// refusal, then twice as long after each refusal that follows, up to
+    /// `MAX_WAIT`. Each wait lasts a random time from half that to all of
+    /// it, so that devices refused together, as by a wiped server, ask again
+    /// apart.
+    const FIRST_WAIT: Duration = Duration::from_secs(30);
+    const MAX_WAIT: Duration = Duration::from_secs(15 * 60);
+
+    /// A refusal at `now_ms`, after the refusal `last`, if any.
+    fn at(now_ms: u64, last: Option<&Self>) -> Self {
+        let wait = last.map_or(Self::FIRST_WAIT, |last| {
+            (last.wait * 2).min(Self::MAX_WAIT)
+        });
+        Self {
+            until_ms: now_ms + Ctx::jittered(wait).as_millis() as u64,
+            wait,
+        }
+    }
+
+    /// Whether the client still waits at `now_ms`.
+    fn waits(&self, now_ms: u64) -> bool {
+        now_ms < self.until_ms
+    }
 }
 
 impl Gone {

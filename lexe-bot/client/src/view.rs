@@ -610,6 +610,15 @@ impl ErrorView {
         Self::new(ErrorKind::AccountReset, message)
     }
 
+    /// lexe.bot has no account with this device's account key, as when its
+    /// data was wiped, or restored from before the account was made. The
+    /// device stays signed in, with all it keeps, until the user signs out.
+    pub(crate) fn account_unknown() -> Self {
+        let message = "lexe.bot doesn't have this account any more. Sign out \
+                       to use another account.";
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// A recovery code refused, as its account was reset since, at
     /// `reset_at` if lexe.bot said when.
     pub(crate) fn recovery_code_reset(reset_at: Option<u64>) -> Self {

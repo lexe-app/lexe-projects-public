@@ -110,7 +110,7 @@ use serde_json::{Map, Value, json};
 use tokio::{runtime::Handle, time::timeout_at};
 
 use super::{
-    Ctx, KeptError, Outdated, StoredAccount, credits::KeptCredit,
+    Ctx, KeptError, Outdated, StoredAccount, UnknownKey, credits::KeptCredit,
     payments::KeptTopUp,
 };
 use crate::{
@@ -5061,6 +5061,154 @@ async fn focus_has_the_sync_try_again_sooner() {
     assert_eq!(tries(), before + 2);
     tokio::time::sleep(Duration::from_secs(25)).await;
     assert_eq!(tries(), before + 2);
+}
+
+/// A device whose account lexe.bot doesn't have, as after its data was
+/// wiped, stays signed in with what it keeps, and its sync says so in place
+/// of lexe.bot's "Not found". A restart asks lexe.bot again at once, and
+/// once it has the account again, the sync goes live.
+#[tokio::test]
+async fn keeps_an_account_lexe_bot_lacks() {
+    let (client, platform, watch) = signed_up().await;
+    let replica = async || {
+        let entries = platform.native.load_log(0, 1000, usize::MAX);
+        entries.await.unwrap()
+    };
+    let held = replica().await;
+    assert!(!held.is_empty());
+    drop(watch);
+    drop(client);
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let account = platform.servers().accounts.remove(&number).unwrap();
+
+    tokio::time::pause();
+    let restart = || {
+        let client = Client::new(config(), platform.clone());
+        let watch = Watch::new(&client);
+        (client, watch)
+    };
+    let (client, mut watch) = restart();
+    watch.until("the account unknown", account_unknown).await;
+    let refused_at = tokio::time::Instant::now();
+    assert!(watch.ready());
+    assert_eq!(replica().await, held);
+    let kept = platform.native.load("account".to_owned()).await;
+    assert!(kept.unwrap().is_some());
+
+    // A restart asks again before the shortest wait, 15 s, could end.
+    let asked = token_asks(&platform);
+    drop(watch);
+    drop(client);
+    let (_client, mut watch) = restart();
+    watch
+        .until("the account unknown again", account_unknown)
+        .await;
+    assert!(token_asks(&platform) > asked);
+    assert!(refused_at.elapsed() < Duration::from_secs(15));
+
+    platform.servers().accounts.insert(number, account);
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", live).await;
+}
+
+/// Told that no account has its key, the client asks lexe.bot again only
+/// after 15 to 30 s, then after 30 to 60 s, however often the homes' poll
+/// asks it for a token meanwhile, as here every 100 ms. Signing out
+/// meanwhile needs nothing of lexe.bot.
+#[tokio::test]
+async fn asks_again_for_an_unknown_key_ever_more_rarely() {
+    let (client, platform, watch) = signed_up().await;
+    drop(watch);
+    drop(client);
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    platform.servers().accounts.remove(&number);
+
+    tokio::time::pause();
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("offline", offline).await;
+    // The requests that the first refusal answered are all in by then.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // The seconds since the first refusal at which the client asked again.
+    let mut asked = Vec::new();
+    let mut last = token_asks(&platform);
+    for second in 2..=95 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let asks = token_asks(&platform);
+        if asks > last {
+            asked.push(second);
+        }
+        last = asks;
+    }
+    let [first, second, ..] = asked[..] else {
+        panic!("Asked again at {asked:?}");
+    };
+    assert!((14..=31).contains(&first), "{asked:?}");
+    assert!((29..=61).contains(&(second - first)), "{asked:?}");
+
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    let kept = platform.native.load("account".to_owned()).await;
+    assert_eq!(kept.unwrap(), None);
+}
+
+/// Each wait after a refusal of the account key is twice the last, from
+/// 30 s up to 15 minutes, and ends a random time from half of it to all of
+/// it after the refusal.
+#[test]
+fn an_unknown_keys_wait_doubles_up_to_15_minutes() {
+    let mut last = None;
+    for wait in [30, 60, 120, 240, 480, 900, 900] {
+        let key = UnknownKey::at(1_000, last.as_ref());
+        assert_eq!(key.wait, Duration::from_secs(wait));
+        let until = 1_000 + wait * 500..=1_000 + wait * 1000;
+        assert!(until.contains(&key.until_ms), "{wait}: {}", key.until_ms);
+        last = Some(key);
+    }
+}
+
+/// A 404 at a route other than `/auth` shows lexe.bot's words, as any
+/// refusal does, and the sync goes live again once the route answers.
+#[tokio::test]
+async fn shows_a_404_elsewhere_in_lexe_bots_words() {
+    let (_client, platform, mut watch) = signed_up().await;
+    servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+    {
+        let mut servers = platform.servers();
+        let (status, refusal) = refused(404, BotErrorKind::NotFound, "Gone");
+        servers.refuse_on = Some(("/v1/log/read", status, refusal));
+        // Closed, so the sync reads the log as it connects again.
+        servers.live.clear();
+    }
+    let words = SyncState::Offline {
+        error: ErrorView::new(ErrorKind::Other, "Gone"),
+    };
+    watch.until("offline", |w| w.sync() == Some(&words)).await;
+
+    platform.servers().refuse_on = None;
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live again", live).await;
+}
+
+/// Whether the sync says that lexe.bot doesn't have the account.
+fn account_unknown(watch: &Watch) -> bool {
+    let unknown = SyncState::Offline {
+        error: ErrorView::account_unknown(),
+    };
+    watch.sync() == Some(&unknown)
+}
+
+/// How many tokens for an account key lexe.bot was asked for.
+fn token_asks(platform: &TestPlatform) -> usize {
+    let servers = platform.servers();
+    servers
+        .urls
+        .iter()
+        .filter(|url| url.ends_with("/v1/auth"))
+        .count()
 }
 
 /// Connects the cloud home's `lexebot`, and waits until the client reaches
