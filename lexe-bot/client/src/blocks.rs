@@ -468,7 +468,8 @@ impl Renderer<'_> {
 
 /// The block of `field` of live item `live`, if it has any. A call's block is
 /// its input's, shown from its name on, and its output shows in that block,
-/// so the output has none of its own.
+/// so the output has none of its own. Its reasoning streams until its text
+/// or a call begins.
 fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
     let node = live.id.to_string();
     let (key, content) = match field {
@@ -477,7 +478,7 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
             BlockContent::Reasoning {
                 node,
                 markdown: live.reasoning.blocks(),
-                streaming: true,
+                streaming: live.text.text().is_empty() && !live.is_call(),
             },
         ),
         DeltaField::Text if !live.text.text().is_empty() => (
@@ -1946,6 +1947,41 @@ pub(crate) mod test {
         log.delta(id(4), DeltaField::ToolInput, "{}");
         let call = log.blocks().remove(shown).content;
         assert_eq!(call, writing(None, "{}"));
+    }
+
+    /// An item's reasoning streams until its answer or a call begins,
+    /// whichever comes first.
+    #[test]
+    fn reasoning_streams_until_the_answer_begins() {
+        let reasoning = |log: &mut Log, item: u8| {
+            let key = reasoning_key(id(item));
+            let blocks = log.blocks();
+            let block = blocks.into_iter().find(|b| b.key == key).unwrap();
+            let BlockContent::Reasoning { streaming, .. } = block.content
+            else {
+                panic!("Not reasoning");
+            };
+            streaming
+        };
+        let mut log = started();
+        log.delta(id(3), DeltaField::Reasoning, "Hmm");
+        assert!(reasoning(&mut log, 3));
+        log.delta(id(3), DeltaField::Text, "Sure");
+        assert!(!reasoning(&mut log, 3));
+        // Reasoning that goes on after the answer began streams no more.
+        log.delta(id(3), DeltaField::Reasoning, ", then");
+        assert!(!reasoning(&mut log, 3));
+
+        log.delta(id(4), DeltaField::Reasoning, "A call");
+        assert!(reasoning(&mut log, 4));
+        log.delta(id(4), DeltaField::ToolName, "write_file");
+        assert!(!reasoning(&mut log, 4));
+
+        // A home that says no name begins a call with its input.
+        log.delta(id(5), DeltaField::Reasoning, "Another");
+        assert!(reasoning(&mut log, 5));
+        log.delta(id(5), DeltaField::ToolInput, "{");
+        assert!(!reasoning(&mut log, 5));
     }
 
     /// A home that streams a turn's reply before it writes the turn's
