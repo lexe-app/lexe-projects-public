@@ -1471,6 +1471,9 @@ mod bracket_math {
 
 /// Bare URLs, which GitHub links as it does those in `<>`.
 mod autolinks {
+    #[cfg(test)]
+    use std::cell::Cell;
+
     use super::*;
 
     /// `inlines` with each bare `http` or `https` URL in their text, outside
@@ -1506,7 +1509,8 @@ mod autolinks {
                 .chars()
                 .next_back()
                 .is_none_or(|c| c.is_whitespace() || "(*_~".contains(c));
-            let Some(len) = url_len(&text[start..]).filter(|_| begins_word)
+            let Some(len) =
+                begins_word.then_some(&text[start..]).and_then(url_len)
             else {
                 from = start + "http".len();
                 continue;
@@ -1539,29 +1543,43 @@ mod autolinks {
     /// `https://`, a host, and the rest up to a space or a `<`, less the
     /// punctuation that ends a sentence and any `)` that closes nothing.
     fn url_len(text: &str) -> Option<usize> {
+        // A host begins with a letter or digit, which trimming never takes
+        // off, so a URL without one is refused before it is read.
         let rest = text
             .strip_prefix("https://")
-            .or_else(|| text.strip_prefix("http://"))?;
+            .or_else(|| text.strip_prefix("http://"))
+            .filter(|rest| rest.starts_with(char::is_alphanumeric))?;
         let scheme = text.len() - rest.len();
         let end = rest
             .find(|c: char| c.is_whitespace() || c == '<')
             .unwrap_or(rest.len());
         let mut url = &text[..scheme + end];
+
+        // Trimming punctuation takes off no parenthesis, so the counts
+        // change only as a `)` comes off.
+        let opens = url.matches('(').count();
+        let mut closes = url.matches(')').count();
+        #[cfg(test)]
+        READ.set(READ.get() + 3 * url.len());
         loop {
-            let trimmed =
+            url =
                 url.trim_end_matches(['?', '!', '.', ',', ':', '*', '_', '~']);
-            let opens = trimmed.matches('(').count();
-            let trimmed = match trimmed.strip_suffix(')') {
-                Some(inner) if trimmed.matches(')').count() > opens => inner,
-                _ => trimmed,
-            };
-            if trimmed.len() == url.len() {
-                break;
+            match url.strip_suffix(')') {
+                Some(inner) if closes > opens => {
+                    url = inner;
+                    closes -= 1;
+                }
+                _ => break,
             }
-            url = trimmed;
         }
-        let host = &url[scheme..];
-        host.starts_with(char::is_alphanumeric).then_some(url.len())
+        Some(url.len())
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// The bytes read on this thread by `url_len`'s scans of a whole URL:
+        /// the search for its end, and the counts of its parentheses.
+        pub(super) static READ: Cell<usize> = const { Cell::new(0) };
     }
 }
 
@@ -2551,6 +2569,78 @@ See https://a.example/x. Or (https://b.example/y_(z)), \
             },
         ];
         assert_eq!(parse(reply), expected);
+    }
+
+    /// A bare URL begins a word, and its host a letter or digit. A `)` after
+    /// it is in it only if it closes a `(` in it.
+    #[test]
+    fn a_bare_url_begins_a_word_and_closes_its_parentheses() {
+        let many = ")".repeat(1_000);
+        let after_many = format!("https://a.example{many}");
+        let cases = [
+            (
+                "xhttps://a.example https://b.example",
+                vec![text("xhttps://a.example "), bare("https://b.example")],
+            ),
+            (
+                "(https://-a.example https://b.example",
+                vec![text("(https://-a.example "), bare("https://b.example")],
+            ),
+            ("https://).", vec![text("https://).")]),
+            (
+                "https://a.example/xhttps://b.example (https://c.example",
+                vec![
+                    bare("https://a.example/xhttps://b.example"),
+                    text(" ("),
+                    bare("https://c.example"),
+                ],
+            ),
+            (
+                "https://a.example/f(x)",
+                vec![bare("https://a.example/f(x)")],
+            ),
+            (
+                "(see https://a.example/x)",
+                vec![text("(see "), bare("https://a.example/x"), text(")")],
+            ),
+            (
+                "https://a.example/((x)))",
+                vec![bare("https://a.example/((x))"), text(")")],
+            ),
+            (
+                "https://a.example/f(x))).",
+                vec![bare("https://a.example/f(x)"), text(")).")],
+            ),
+            (
+                "https://a.example/x).).",
+                vec![bare("https://a.example/x"), text(").).")],
+            ),
+            (
+                after_many.as_str(),
+                vec![bare("https://a.example"), text(&many)],
+            ),
+        ];
+        for (input, inlines) in cases {
+            assert_eq!(parse(input), vec![paragraph(inlines)], "{input}");
+        }
+    }
+
+    /// `url_len` reads a URL three times, to find its end and count its
+    /// parentheses, and nothing of an `http` inside a word or of a URL whose
+    /// host it refuses.
+    #[test]
+    fn bare_urls_cost_their_length() {
+        let texts = [
+            "xhttps://".repeat(5_000),
+            "https://a".to_owned() + &")".repeat(5_000),
+            "(https://-".repeat(4_500),
+        ];
+        for text in texts {
+            let before = autolinks::READ.get();
+            parse(&text);
+            let read = autolinks::READ.get() - before;
+            assert!(read <= 3 * text.len(), "{read} for {}", text.len());
+        }
     }
 
     /// An `http` or `https` URL with userinfo or a `\` before its path,
