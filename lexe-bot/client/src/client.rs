@@ -2059,12 +2059,16 @@ mod test {
     use lexe_crypto::rng::{FastRng, RngExt};
 
     use super::*;
-    use crate::blocks::test::{
-        Log, asks, chat, device, home, id, keys, other_device, started,
+    use crate::{
+        blocks::test::{
+            Log, asks, chat, device, home, id, keys, other_device, started,
+        },
+        markdown,
+        view::BlockContent,
     };
 
     /// What a delta may carry.
-    const TEXTS: [&str; 10] = [
+    const TEXTS: [&str; 11] = [
         "",
         "word ",
         "two words ",
@@ -2073,6 +2077,7 @@ mod test {
         "- item\n",
         "```\ncode\n",
         "**bold**",
+        "**open",
         "語",
         "😀\n",
     ];
@@ -2548,6 +2553,44 @@ mod test {
             state,
             error: None,
         })
+    }
+
+    /// Once its home says the log has it, an item's text and reasoning draw
+    /// as written, as its node will, before the node comes.
+    #[test]
+    fn a_finished_item_draws_as_written() {
+        for text in ["Source: `uploads/readme", "Ends in a lone *"] {
+            let mut harness = Harness::new();
+            let item = harness.node();
+            let node = item.to_string();
+            let drawn = |harness: &Harness| {
+                let (held, _) = &harness.uis[0];
+                held.blocks
+                    .iter()
+                    .filter_map(|block| match &block.content {
+                        BlockContent::Reasoning {
+                            node: of, markdown, ..
+                        }
+                        | BlockContent::Assistant {
+                            node: of, markdown, ..
+                        } if *of == node => Some(markdown.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for field in [DeltaField::Reasoning, DeltaField::Text] {
+                harness.message(delta(chat(), item, field, text));
+            }
+            let written = vec![markdown::parse(text); 2];
+            assert_ne!(drawn(&harness), written, "{text:?} streaming");
+
+            let finished = ToClient::Item {
+                chat: chat(),
+                node: item,
+            };
+            harness.message(finished);
+            assert_eq!(drawn(&harness), written, "{text:?}");
+        }
     }
 
     /// Through a seeded mix of changes, each subscriber holds what rendering

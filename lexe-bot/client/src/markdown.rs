@@ -35,6 +35,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    iter,
     ops::Range,
 };
 
@@ -212,11 +213,7 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
 }
 
 fn parse_within(text: &str, bounds: Bounds) -> Vec<MdBlock> {
-    let Parsed {
-        mut blocks, cut, ..
-    } = Parsed::new(text, bounds, Counts::default());
-    blocks.extend(cut.map(|cut| rest_block(&text[cut..])));
-    blocks
+    Parsed::new(text, bounds, Counts::default()).into_blocks(text)
 }
 
 /// The code block of a text's `rest`, past [`Bounds::blocks`].
@@ -238,6 +235,12 @@ fn rest_block(rest: &str) -> MdBlock {
 ///
 /// Past [`MAX_BLOCKS`], the text after the cut is a code block of its own,
 /// so once the cut can't move, it isn't parsed again.
+///
+/// While the text's last paragraph, heading or table cell has a mark open at
+/// its end, the stream draws it closed there, so that no mark shows as
+/// written until its closer comes; see [`blocks`](Self::blocks). This costs
+/// one more parse of the tail. Once [`finish`](Self::finish)ed, the text is
+/// drawn as written.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownStream {
     text: String,
@@ -256,6 +259,8 @@ pub struct MarkdownStream {
     /// Whether `cut` can't move, as a block's start can't once its line and
     /// the next are whole.
     cut_settled: bool,
+    /// Whether the text is whole, so that nothing in it is closed.
+    finished: bool,
     /// How many bytes all parses so far have read.
     #[cfg(test)]
     parsed_len: usize,
@@ -272,13 +277,28 @@ impl MarkdownStream {
         self.reparse();
     }
 
+    /// Ends the text, which is then drawn as [`parse`] draws it, with what is
+    /// open at its end left open.
+    pub fn finish(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            self.reparse();
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// The text's blocks, equal to [`parse`]'s but for a text past
-    /// `bracket_math::MAX_ROUNDS`, whose finished blocks may keep formulas
-    /// that [`parse`] leaves as text.
+    /// The text's blocks: once finished, [`parse`]'s of the text. Until then,
+    /// [`parse`]'s of the text with what its last paragraph, heading or table
+    /// cell has open closed at its end, as `Leaf::close` says, and so of the
+    /// text itself when it has nothing open. Each emphasis, strong,
+    /// strikethrough or code span open is closed there, a link whose address
+    /// has begun ends with no address, and a mark at the very end that opens
+    /// nothing yet is left out. A text past `bracket_math::MAX_ROUNDS` is the
+    /// exception: its settled blocks may keep formulas that [`parse`] leaves
+    /// as text.
     pub fn blocks(&self) -> Vec<MdBlock> {
         let rest = self.cut.map(|cut| rest_block(&self.text[cut..]));
         let blocks = self.done.iter().chain(&self.tail_blocks).cloned();
@@ -289,19 +309,25 @@ impl MarkdownStream {
         if self.cut_settled {
             return;
         }
-        let tail = &self.text[self.tail..];
+        let start = self.tail;
+        let tail = &self.text[start..];
         #[cfg(test)]
         {
             self.parsed_len += tail.len();
         }
+        let parsed = Parsed::new(tail, self.bounds, self.done_counts);
+        let closed = match self.finished {
+            true => None,
+            false => parsed.close(tail),
+        };
         let Parsed {
             mut blocks,
             starts,
             has_definitions,
             cut,
             ..
-        } = Parsed::new(tail, self.bounds, self.done_counts);
-        self.cut = cut.map(|cut| self.tail + cut);
+        } = parsed;
+        self.cut = cut.map(|cut| start + cut);
 
         let parsed = &tail[..cut.unwrap_or(tail.len())];
         let needs_whole = has_definitions || parsed.contains(amounts::STAND_IN);
@@ -323,16 +349,15 @@ impl MarkdownStream {
         let is_settled =
             |line: usize| settled.is_some_and(|settled| line <= settled);
         self.cut_settled = cut.is_some_and(|cut| is_settled(line(cut)));
-        if self.whole {
-            self.tail_blocks = blocks;
-            return;
-        }
-        let next = starts
-            .iter()
-            .map(|&(start, _)| line(start))
-            .enumerate()
-            .skip(1)
-            .rfind(|&(_, line)| is_settled(line));
+        let next = match self.whole {
+            true => None,
+            false => starts
+                .iter()
+                .map(|&(start, _)| line(start))
+                .enumerate()
+                .skip(1)
+                .rfind(|&(_, line)| is_settled(line)),
+        };
         match next {
             Some((next, line)) if starts.len() == blocks.len() => {
                 let rest = blocks.split_off(next);
@@ -342,6 +367,20 @@ impl MarkdownStream {
                 self.tail_blocks = rest;
             }
             _ => self.tail_blocks = blocks,
+        }
+
+        // If the last leaf has a mark open, the rest of the tail is parsed
+        // again, closed. The leaf is past the tail's new start, so the
+        // closed text is the text itself up to that start.
+        if let Some(closed) = closed {
+            let closed = &closed[self.tail - start..];
+            #[cfg(test)]
+            {
+                self.parsed_len += closed.len();
+            }
+            self.tail_blocks =
+                Parsed::new(closed, self.bounds, self.done_counts)
+                    .into_blocks(closed);
         }
     }
 }
@@ -359,6 +398,8 @@ struct Parsed {
     /// Where the text is cut, past [`Bounds::blocks`]: the rest is not in
     /// `blocks`.
     cut: Option<usize>,
+    /// The text's last paragraph, heading or table cell, if it has one.
+    leaf: Option<Leaf>,
     /// The most frames [`Builder`]'s stack held.
     #[cfg(test)]
     longest_stack: usize,
@@ -435,6 +476,9 @@ struct Builder<'a> {
     counts: Counts,
     /// Where the block that passed [`Bounds::blocks`] starts, if one has.
     cut: Option<usize>,
+    /// The last paragraph, heading or table cell so far, unless a block
+    /// other than one that holds it has started since.
+    leaf: Option<Leaf>,
     stack: Vec<Frame>,
     block_depth: usize,
     inline_depth: usize,
@@ -488,6 +532,7 @@ impl Parsed {
             bounds,
             counts,
             cut: None,
+            leaf: None,
             stack: vec![Frame::Blocks {
                 kind: BlocksKind::Root,
                 blocks: Vec::new(),
@@ -519,6 +564,7 @@ impl Parsed {
             starts,
             footnotes,
             cut,
+            leaf,
             ..
         } = builder;
         let Some(Frame::Blocks { mut blocks, .. }) = stack.into_iter().next()
@@ -535,9 +581,28 @@ impl Parsed {
             starts,
             has_definitions,
             cut,
+            leaf,
             #[cfg(test)]
             longest_stack,
         }
+    }
+
+    /// `text`, which this parsed, with what its last leaf has open closed at
+    /// its end, as [`Leaf::close`] says; `None` if it has nothing open, or
+    /// is cut past [`Bounds::blocks`].
+    fn close(&self, text: &str) -> Option<String> {
+        let leaf = self.leaf.as_ref().filter(|_| self.cut.is_none())?;
+        leaf.close(text)
+    }
+
+    /// The blocks of `text`, which this parsed, with the code block of what
+    /// is past the cut.
+    fn into_blocks(self, text: &str) -> Vec<MdBlock> {
+        let Self {
+            mut blocks, cut, ..
+        } = self;
+        blocks.extend(cut.map(|cut| rest_block(&text[cut..])));
+        blocks
     }
 }
 
@@ -564,6 +629,7 @@ impl Builder<'_> {
             }
             return;
         }
+        self.follow_leaf(&event, &range);
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(_) => self.end(),
@@ -608,6 +674,37 @@ impl Builder<'_> {
         #[cfg(test)]
         {
             self.longest_stack = self.longest_stack.max(self.stack.len());
+        }
+    }
+
+    /// Follows the last paragraph, heading or table cell through `event`, at
+    /// `range`.
+    fn follow_leaf(&mut self, event: &Event<'_>, range: &Range<usize>) {
+        match event {
+            Event::Start(Tag::Paragraph) =>
+                self.leaf = Some(Leaf::new(true, range.start)),
+            Event::Start(Tag::Heading { .. } | Tag::TableCell) =>
+                self.leaf = Some(Leaf::new(false, range.start)),
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell,
+            ) =>
+                if let Some(leaf) = &mut self.leaf {
+                    leaf.ended = true;
+                },
+            _ if bracket_math::is_inline(event) => {
+                if matches!(self.stack.last(), Some(Frame::Code { .. })) {
+                    return;
+                }
+                // Text directly in a list item is a paragraph with no events
+                // of its own.
+                let leaf = match &mut self.leaf {
+                    Some(leaf) if !leaf.ended => leaf,
+                    leaf => leaf.insert(Leaf::new(true, range.start)),
+                };
+                leaf.inline(event, range);
+            }
+            Event::Start(_) | Event::Rule => self.leaf = None,
+            _ => (),
         }
     }
 
@@ -905,6 +1002,7 @@ impl Builder<'_> {
                     self.footnotes.forget(*labels);
                     self.stack.truncate(self.stack.len() - 2);
                     self.stack.push(source);
+                    self.leaf = None;
                 }
                 return;
             }
@@ -1020,6 +1118,216 @@ impl Builder<'_> {
         };
         self.end_inlines(InlinesKind::ImplicitParagraph, inlines);
     }
+}
+
+/// A paragraph, heading or table cell, as its events go by. If a text ends
+/// in it, it may have marks open there, which [`Leaf::close`] closes.
+struct Leaf {
+    /// Whether it is a paragraph, which may go on past a line break.
+    paragraph: bool,
+    /// Where it starts.
+    start: usize,
+    /// Where its last inline event ends.
+    end: usize,
+    /// Whether its end has come.
+    ended: bool,
+    /// How many spans the latest event is in.
+    depth: usize,
+    /// Where each of its texts is that no span holds: the only text whose
+    /// marks may still open one.
+    texts: Vec<Range<usize>>,
+}
+
+impl Leaf {
+    fn new(paragraph: bool, start: usize) -> Self {
+        Self {
+            paragraph,
+            start,
+            end: start,
+            ended: false,
+            depth: 0,
+            texts: Vec::new(),
+        }
+    }
+
+    /// Follows `event`, an inline one, at `range`.
+    fn inline(&mut self, event: &Event<'_>, range: &Range<usize>) {
+        match event {
+            Event::Start(_) => self.depth += 1,
+            Event::End(_) => self.depth -= 1,
+            Event::Text(_) if self.depth == 0 => self.texts.push(range.clone()),
+            _ => (),
+        }
+        self.end = self.end.max(range.end);
+    }
+
+    /// `text`, whose last leaf this is, with what the leaf has open closed at
+    /// the text's end; `None` if it has nothing open there. The leaf is open
+    /// if the text ends in it: a paragraph may be followed by spaces, a line
+    /// break and a quote's `>`, a heading or cell by spaces. In its text that
+    /// no span holds:
+    ///
+    /// - A run of backticks that opens a code span is closed by a run as long,
+    ///   after a space if the code ends with a backtick. What follows the run
+    ///   is code, so nothing in it is closed.
+    /// - A link whose address has begun, as in `[text](http`, ends with no
+    ///   address, `[text]()`, so that its text shows plainly. Its address goes,
+    ///   and what its text has open stays as written.
+    /// - Each run of `*` or `_`, and each `~~`, that can open a span is closed
+    ///   by as many of its marks as no span took, the last first. A run of two
+    ///   or more `*` can open by CommonMark's rule, so inside a word too, as
+    ///   bold does in Chinese, which has no spaces between words; any other
+    ///   only by its rule for `_`, so not inside a word, where a single `*` is
+    ///   more often arithmetic, as in `2*3`.
+    /// - A `*`, `_`, `~`, backtick or backslash at the very end, which opens
+    ///   nothing yet, is left out.
+    ///
+    /// A `$` with no closer stays text, being too often money. Code, a closed
+    /// code span and raw HTML are as written.
+    fn close(&self, text: &str) -> Option<String> {
+        let rest = &text[self.end..];
+        let open = match self.paragraph {
+            true =>
+                rest.bytes().all(|b| b.is_ascii_whitespace() || b == b'>')
+                    && rest.bytes().filter(|&b| b == b'\n').count() <= 1,
+            false => rest.bytes().all(|b| b == b' ' || b == b'\t'),
+        };
+        if !open {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let mut in_text = vec![false; self.end - self.start];
+        for range in &self.texts {
+            in_text[range.start - self.start..range.end - self.start]
+                .fill(true);
+        }
+        let in_text = |i: usize| in_text[i - self.start];
+        let escaped = |i: usize| {
+            let backslashes =
+                bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count();
+            !backslashes.is_multiple_of(2)
+        };
+
+        // Leave out what opens nothing yet at the end.
+        let mut end = self.end;
+        let mut left_out = false;
+        loop {
+            end = self.start + text[self.start..end].trim_ascii_end().len();
+            if end == self.start {
+                break;
+            }
+            let last = end - 1;
+            let mark = b"*_~`\\".contains(&bytes[last]);
+            if !mark || !in_text(last) || escaped(last) {
+                break;
+            }
+            end = last;
+            left_out = true;
+        }
+
+        // Read the text up to a code span's opener, if one is open: the runs
+        // that open emphasis or strikethrough, as where each starts, its mark
+        // and how many of its marks are open; the brackets open; and the
+        // parentheses open, each with the bracket of the link whose address
+        // it begins, if it begins one.
+        let mut opened = Vec::new();
+        let mut code = None;
+        let mut brackets = Vec::new();
+        let mut parens = Vec::new();
+        let mut i = self.start;
+        while i < end {
+            let mark = bytes[i];
+            if !b"*_~`[]()".contains(&mark) || escaped(i) {
+                i += 1;
+                continue;
+            }
+            if b"*_~`".contains(&mark) {
+                let len =
+                    bytes[i..end].iter().take_while(|&&b| b == mark).count();
+                let run = i..i + len;
+                let open = run.clone().filter(|&j| in_text(j)).count();
+                i = run.end;
+                if open == 0 {
+                    continue;
+                }
+                if mark == b'`' {
+                    code = Some(run);
+                    break;
+                }
+                let strikes = run.len() == 2 && open == 2;
+                if (mark != b'~' || strikes) && can_open(&text[..end], &run) {
+                    opened.push((run.start, mark, open));
+                }
+                continue;
+            }
+            if in_text(i) {
+                match mark {
+                    b'[' => brackets.push(i),
+                    b']' => {
+                        let paren = i + 1;
+                        if let Some(bracket) = brackets.pop()
+                            && paren < end
+                            && bytes[paren] == b'('
+                            && in_text(paren)
+                        {
+                            parens.push((paren, Some(bracket)));
+                            i = paren;
+                        }
+                    }
+                    b'(' => parens.push((i, None)),
+                    _ => {
+                        parens.pop();
+                    }
+                }
+            }
+            i += 1;
+        }
+
+        let link = parens
+            .iter()
+            .rev()
+            .find_map(|&(paren, bracket)| Some((bracket?, paren)));
+        let (cut, mut closers) = match (link, code) {
+            (Some((bracket, paren)), _) => {
+                opened.retain(|&(start, ..)| start < bracket);
+                (paren + 1, String::from(")"))
+            }
+            (None, Some(run)) => {
+                let space = if bytes[end - 1] == b'`' { " " } else { "" };
+                (end, space.to_owned() + &"`".repeat(run.len()))
+            }
+            (None, None) => (end, String::new()),
+        };
+        for &(_, mark, open) in opened.iter().rev() {
+            closers.extend(iter::repeat_n(char::from(mark), open));
+        }
+        if closers.is_empty() && !left_out {
+            return None;
+        }
+        Some(text[..cut].to_owned() + &closers)
+    }
+}
+
+/// Whether the run of marks at `run` of `text` can open a span: a run of two
+/// or more `*` if it is left-flanking, by CommonMark's rule; any other by
+/// its rule for `_`, which adds that it is right-flanking only after
+/// punctuation.
+fn can_open(text: &str, run: &Range<usize>) -> bool {
+    let before = text[..run.start].chars().next_back();
+    let after = text[run.end..].chars().next();
+    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let punctuation = |c: Option<char>| {
+        c.is_some_and(|c| {
+            c.is_ascii_punctuation()
+                || (!c.is_ascii() && !c.is_alphanumeric() && !c.is_whitespace())
+        })
+    };
+    let left = !space(after)
+        && (!punctuation(after) || space(before) || punctuation(before));
+    let right = !space(before)
+        && (!punctuation(before) || space(after) || punctuation(after));
+    let stars = run.len() >= 2 && text.as_bytes()[run.start] == b'*';
+    left && (stars || !right || punctuation(before))
 }
 
 /// A text's footnotes, as it is parsed.
@@ -1467,7 +1775,7 @@ mod bracket_math {
 
     /// Whether `event` is part of a paragraph's text, not of the blocks
     /// around it.
-    fn is_inline(event: &Event<'_>) -> bool {
+    pub(super) fn is_inline(event: &Event<'_>) -> bool {
         match event {
             Event::Start(tag) => matches!(
                 tag,
@@ -1905,8 +2213,21 @@ mod test {
         }
     }
 
-    /// Streams `text` in pieces of `len` bytes, or less to keep characters
-    /// whole.
+    /// `text` in pieces of `len` bytes, or more to keep characters whole.
+    fn in_pieces(text: &str, len: usize) -> impl Iterator<Item = &str> {
+        let mut rest = text;
+        iter::from_fn(move || {
+            let mut end = len.min(rest.len());
+            while !rest.is_char_boundary(end) {
+                end += 1;
+            }
+            let (piece, after) = rest.split_at(end);
+            rest = after;
+            (!piece.is_empty()).then_some(piece)
+        })
+    }
+
+    /// Streams `text` in pieces of `len` bytes.
     fn stream(text: &str, len: usize) -> MarkdownStream {
         stream_within(text, len, Bounds::default())
     }
@@ -1916,17 +2237,19 @@ mod test {
             bounds,
             ..MarkdownStream::new()
         };
-        let mut rest = text;
-        while !rest.is_empty() {
-            let mut end = len.min(rest.len());
-            while !rest.is_char_boundary(end) {
-                end += 1;
-            }
-            let (piece, after) = rest.split_at(end);
-            stream.push(piece);
-            rest = after;
-        }
+        in_pieces(text, len).for_each(|piece| stream.push(piece));
         stream
+    }
+
+    /// `text` with what its last leaf has open closed at its end, which a
+    /// stream of it draws.
+    fn close(text: &str) -> String {
+        close_within(text, Bounds::default())
+    }
+
+    fn close_within(text: &str, bounds: Bounds) -> String {
+        let parsed = Parsed::new(text, bounds, Counts::default());
+        parsed.close(text).unwrap_or_else(|| text.to_owned())
     }
 
     /// How many of the inlines in `blocks` are formulas.
@@ -2481,7 +2804,9 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
             let expected =
                 vec![paragraph(vec![math("y", false)]), paragraph(inlines)];
             assert_eq!(parse(&reply), expected, "{block}");
-            assert_eq!(stream(&reply, 1).blocks(), expected, "{block}");
+            // Ended, as a stream would close the last paragraph's backticks.
+            let ended = format!("{reply}\n\n");
+            assert_eq!(stream(&ended, 1).blocks(), expected, "{block}");
         }
     }
 
@@ -2503,7 +2828,7 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
         let mut expected = vec![paragraph(vec![math("y", false)])];
         expected.extend(changed);
         assert_eq!(parse(&reply), expected);
-        assert_eq!(stream(&reply, 1).blocks(), expected);
+        assert_eq!(stream(&(reply + "\n\n"), 1).blocks(), expected);
     }
 
     /// With one more, no formula is drawn, and each block is the text it is
@@ -2519,6 +2844,90 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
         assert_eq!(streamed[0], paragraph(vec![math("y", false)]));
     }
 
+    /// A stream draws what its last paragraph, heading or table cell has open
+    /// closed at its end, and leaves out a mark at the very end that opens
+    /// nothing yet.
+    #[test]
+    fn streaming_closes_what_is_open() {
+        let closes = [
+            (
+                "**They're ex-racers, not bl",
+                "**They're ex-racers, not bl**",
+            ),
+            ("Source: `uploads/re", "Source: `uploads/re`"),
+            ("~~struck so", "~~struck so~~"),
+            ("_a *b", "_a *b*_"),
+            ("**see `foo", "**see `foo`**"),
+            ("`a ``b``", "`a ``b`` `"),
+            ("**$5", "**$5**"),
+            ("a\n\n**b\n", "a\n\n**b**"),
+            ("> **quoted\n> ", "> **quoted**"),
+            ("- item **one", "- item **one**"),
+            ("# Heading **so", "# Heading **so**"),
+            ("| a |\n|---|\n| **x", "| a |\n|---|\n| **x**"),
+            // Strong opens inside a word, as it does in text with no spaces.
+            ("foo**bar", "foo**bar**"),
+            ("这是**重要", "这是**重要**"),
+            // A link's address goes, and what is open before it closes
+            // after it.
+            ("see [the docs](https://exa", "see [the docs]()"),
+            ("**see [docs](http", "**see [docs]()**"),
+            ("x [a](b [c](d", "x [a](b [c]()"),
+            // What opens nothing yet is left out.
+            ("a lone *", "a lone"),
+            ("and **", "and"),
+            ("a `", "a"),
+            ("a \\", "a"),
+            ("**b** *", "**b**"),
+            ("`a``", "`a`"),
+        ];
+        for (text, closed) in closes {
+            assert_eq!(close(text), closed, "{text:?}");
+            assert_eq!(stream(text, 1).blocks(), parse(closed), "{text:?}");
+        }
+
+        let code = |text: &str| Inline::Code {
+            text: text.to_owned(),
+        };
+        let drawn = [
+            ("**bold so far", vec![strong(vec![text("bold so far")])]),
+            (
+                "Source: `uploads/re",
+                vec![text("Source: "), code("uploads/re")],
+            ),
+            ("see [the docs](https://exa", vec![text("see the docs")]),
+            ("foo**bar", vec![text("foo"), strong(vec![text("bar")])]),
+            ("这是**重要", vec![text("这是"), strong(vec![text("重要")])]),
+        ];
+        for (text, inlines) in drawn {
+            assert_eq!(stream(text, 3).blocks(), vec![paragraph(inlines)]);
+        }
+
+        // What is closed or in code, a `$` or `\(` with no closer, and a
+        // single `*` or a `_` inside a word, is as written.
+        let unchanged = [
+            "2*3 and snake_case",
+            "foo*bar",
+            "2*3 = 6",
+            "foo_bar",
+            "2 * 3",
+            "~5 minutes",
+            "costs $5 and $x + y",
+            "so \\(x + y",
+            "\\*not emphasis",
+            "`a` and **b**",
+            "**b\n\n",
+            "```\ncode **x",
+            "    code **x",
+            "<div>\n**x",
+            "| **x |\n|---|\n",
+        ];
+        for text in unchanged {
+            assert_eq!(close(text), text);
+            assert_eq!(stream(text, 1).blocks(), parse(text), "{text:?}");
+        }
+    }
+
     /// A formula is the text it is in CommonMark until its closer comes, then
     /// math, as one between `$` is: streamed a byte at a time, neither kind
     /// is math, then text again.
@@ -2529,7 +2938,7 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
         let shown = |text_: &str| vec![paragraph(vec![text(text_)])];
         assert_eq!(streamed.blocks(), shown("So [ x_1 +"));
         streamed.push(" y_1 \\");
-        assert_eq!(streamed.blocks(), shown("So [ x_1 + y_1 \\"));
+        assert_eq!(streamed.blocks(), shown("So [ x_1 + y_1"));
         streamed.push("]");
         let closed =
             vec![paragraph(vec![text("So "), math(" x_1 + y_1 ", true)])];
@@ -2545,7 +2954,7 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
             for (i, c) in reply.char_indices() {
                 streamed.push(&reply[i..i + c.len_utf8()]);
                 let mut blocks = streamed.blocks();
-                assert_eq!(blocks, parse(streamed.text()));
+                assert_eq!(blocks, parse(&close(streamed.text())));
                 let mut now = 0;
                 let count = &mut |inline: &mut Inline| {
                     now += usize::from(matches!(inline, Inline::Math { .. }));
@@ -3450,9 +3859,10 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         }
     }
 
-    #[test]
-    fn adversarial_input_parses() {
-        let inputs = [
+    /// Texts made to cost a parser the most, the last ones by opening many
+    /// marks that a stream closes at their end.
+    fn hostile_texts() -> Vec<String> {
+        vec![
             "`".repeat(20_000),
             "```\n".to_owned() + &"code\n".repeat(10_000),
             "|".repeat(5_000) + "\n" + &"|-".repeat(2_500) + "\n",
@@ -3465,10 +3875,59 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             "\\(".repeat(10_000) + "\\)",
             "\\[a\n".repeat(5_000) + "\\]",
             "> \\(".repeat(5_000) + "\\)",
-        ];
-        for input in inputs {
-            let blocks = parse(&input);
+            "*a ".repeat(5_000),
+            "_a **b ~~c ".repeat(2_000),
+            "[".repeat(10_000) + "](x",
+            "[a](".repeat(5_000),
+            "`a ``b ".repeat(5_000) + "*c",
+        ]
+    }
+
+    #[test]
+    fn adversarial_input_parses() {
+        for input in hostile_texts() {
+            let blocks = parse(&close(&input));
             assert_eq!(stream(&input, 997).blocks(), blocks);
+        }
+    }
+
+    /// Each push parses its tail, then at most the tail closed, whose
+    /// closers are at most one more than the tail's bytes: about three tails
+    /// in all, whatever the text. Finishing parses the tail. Run with
+    /// `--nocapture` for the times.
+    #[test]
+    fn a_push_costs_about_its_tail() {
+        for text in hostile_texts() {
+            let start = Instant::now();
+            parse(&text);
+            let whole = start.elapsed();
+
+            let mut stream = MarkdownStream::new();
+            let mut slowest = Duration::ZERO;
+            let start = Instant::now();
+            for piece in in_pieces(&text, 997) {
+                let tail = stream.text.len() + piece.len() - stream.tail;
+                let parsed_len = stream.parsed_len;
+                let pushed = Instant::now();
+                stream.push(piece);
+                slowest = slowest.max(pushed.elapsed());
+                let parsed = stream.parsed_len - parsed_len;
+                assert!(parsed <= 3 * tail + 1, "{parsed} > 3 * {tail} + 1");
+            }
+            let streaming = start.elapsed();
+
+            // Finishing parses the tail once more.
+            let tail = stream.text.len() - stream.tail;
+            let parsed_len = stream.parsed_len;
+            stream.finish();
+            let parsed = stream.parsed_len - parsed_len;
+            assert!(parsed <= tail, "{parsed} > {tail}");
+            let head = text.chars().take(12).collect::<String>();
+            let len = text.len();
+            eprintln!(
+                "{head:?}: {len} bytes, parse {whole:?}, stream {streaming:?}, \
+                 slowest push {slowest:?}"
+            );
         }
     }
 
@@ -3605,14 +4064,18 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2_000))]
 
-        /// However it is cut, a streamed text parses as it does whole.
+        /// However it is cut, a streamed text parses as it does whole,
+        /// closed at its end, and once finished, as written.
         #[test]
         fn streaming_equals_parsing(
             pieces in prop::collection::vec(piece(), 0..60),
             len in 1usize..12,
         ) {
             let text = pieces.concat();
-            prop_assert_eq!(stream(&text, len).blocks(), parse(&text));
+            let mut stream = stream(&text, len);
+            prop_assert_eq!(stream.blocks(), parse(&close(&text)));
+            stream.finish();
+            prop_assert_eq!(stream.blocks(), parse(&text));
         }
 
         /// So it does past bounds low enough for a few pieces to pass.
@@ -3627,10 +4090,13 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
                 table_cells: 3,
                 blocks: 5,
             };
+            let mut stream = stream_within(&text, len, bounds);
             prop_assert_eq!(
-                stream_within(&text, len, bounds).blocks(),
-                parse_within(&text, bounds),
+                stream.blocks(),
+                parse_within(&close_within(&text, bounds), bounds),
             );
+            stream.finish();
+            prop_assert_eq!(stream.blocks(), parse_within(&text, bounds));
         }
     }
 }

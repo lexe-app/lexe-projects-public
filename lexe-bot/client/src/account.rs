@@ -962,7 +962,8 @@ impl AccountState {
                 let alone = found.is_some() && field != DeltaField::ToolName;
                 return alone.then_some((item, field));
             }
-            // Only its node in the log ends an item the home finished.
+            // Only its node in the log ends an item the home finished, but
+            // its text is whole, so it is drawn as written from now on.
             ToClient::Item { chat, node } => {
                 if !ours(self, &chat) {
                     return None;
@@ -970,6 +971,8 @@ impl AccountState {
                 if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
                 {
                     live.finished = true;
+                    live.text.finish();
+                    live.reasoning.finish();
                 }
             }
             ToClient::Run(run) => {
