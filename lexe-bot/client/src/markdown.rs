@@ -222,6 +222,7 @@ impl MarkdownStream {
             mut blocks,
             starts,
             has_definitions,
+            ..
         } = Parsed::new(tail);
 
         if self.whole {
@@ -265,6 +266,9 @@ struct Parsed {
     /// The byte offset of each block's first event, but the footnotes'.
     starts: Vec<usize>,
     has_definitions: bool,
+    /// The most frames [`Builder`]'s stack held.
+    #[cfg(test)]
+    longest_stack: usize,
 }
 
 /// A container being built, on [`Builder`]'s stack.
@@ -291,9 +295,10 @@ enum Frame {
     },
     /// The table's head or one of its rows.
     Row { head: bool, cells: Vec<Vec<Inline>> },
-    /// A container too deep, or of a kind not enabled: what it holds goes
-    /// to the frame below.
-    Flat,
+    /// A run of containers too deep, or of kinds not enabled, and its
+    /// length: what they hold goes to the frame below. A run is one frame,
+    /// so that nesting past the limits makes no walk down the stack longer.
+    Flat(usize),
 }
 
 enum BlocksKind {
@@ -325,10 +330,14 @@ struct Builder {
     stack: Vec<Frame>,
     block_depth: usize,
     inline_depth: usize,
+    /// How many links with a URL are open.
+    open_links: usize,
     /// The offset of the latest event at the top level.
     top_start: usize,
     starts: Vec<usize>,
     footnotes: Footnotes,
+    #[cfg(test)]
+    longest_stack: usize,
 }
 
 impl Parsed {
@@ -352,9 +361,12 @@ impl Parsed {
             }],
             block_depth: 0,
             inline_depth: 0,
+            open_links: 0,
             top_start: 0,
             starts: Vec::new(),
             footnotes: Footnotes::default(),
+            #[cfg(test)]
+            longest_stack: 0,
         };
         let mut formulas = bracket_math::Formulas::new(formulas);
         for (event, range) in parser.into_offset_iter() {
@@ -364,6 +376,8 @@ impl Parsed {
             formulas.feed(event, range, &mut |event| builder.event(event));
         }
         builder.close_implicit();
+        #[cfg(test)]
+        let longest_stack = builder.longest_stack;
         let Builder {
             stack,
             starts,
@@ -383,6 +397,8 @@ impl Parsed {
             blocks,
             starts,
             has_definitions,
+            #[cfg(test)]
+            longest_stack,
         }
     }
 }
@@ -433,6 +449,10 @@ impl Builder {
                 }
             }
         }
+        #[cfg(test)]
+        {
+            self.longest_stack = self.longest_stack.max(self.stack.len());
+        }
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -471,7 +491,7 @@ impl Builder {
                     kind: BlocksKind::Item { checked: None },
                     blocks: Vec::new(),
                 },
-                _ => Frame::Flat,
+                _ => Frame::Flat(1),
             },
             Tag::CodeBlock(kind) => {
                 self.close_implicit();
@@ -531,7 +551,7 @@ impl Builder {
                 };
                 // A link inside a link, as an image in one is, keeps only
                 // its text.
-                let url = safe_url(url).filter(|_| !self.in_link());
+                let url = safe_url(url).filter(|_| self.open_links == 0);
                 self.nest_inline(InlinesKind::Link(url))
             }
             // Never flat, so that each note its references number is kept.
@@ -548,28 +568,18 @@ impl Builder {
             | Tag::DefinitionListDefinition
             | Tag::Superscript
             | Tag::Subscript
-            | Tag::MetadataBlock(_) => Frame::Flat,
+            | Tag::MetadataBlock(_) => Frame::Flat(1),
         };
-        self.stack.push(frame);
-    }
-
-    /// Whether the inlines being built are inside a link.
-    fn in_link(&self) -> bool {
-        self.stack.iter().any(|frame| {
-            matches!(
-                frame,
-                Frame::Inlines {
-                    kind: InlinesKind::Link(Some(_)),
-                    ..
-                }
-            )
-        })
+        match (self.stack.last_mut(), frame) {
+            (Some(Frame::Flat(run)), Frame::Flat(more)) => *run += more,
+            (_, frame) => self.stack.push(frame),
+        }
     }
 
     /// `frame`, a quote or list, unless that is too deep.
     fn nest_block(&mut self, frame: Frame) -> Frame {
         if self.block_depth >= MAX_BLOCK_DEPTH {
-            return Frame::Flat;
+            return Frame::Flat(1);
         }
         self.block_depth += 1;
         frame
@@ -579,9 +589,12 @@ impl Builder {
     fn nest_inline(&mut self, kind: InlinesKind) -> Frame {
         self.open_implicit();
         if self.inline_depth >= MAX_INLINE_DEPTH {
-            return Frame::Flat;
+            return Frame::Flat(1);
         }
         self.inline_depth += 1;
+        if matches!(kind, InlinesKind::Link(Some(_))) {
+            self.open_links += 1;
+        }
         Frame::Inlines {
             kind,
             inlines: Vec::new(),
@@ -590,6 +603,11 @@ impl Builder {
 
     fn end(&mut self) {
         self.close_implicit();
+        // A run of flats ends one container at a time.
+        if let Some(Frame::Flat(run @ 2..)) = self.stack.last_mut() {
+            *run -= 1;
+            return;
+        }
         let frame = self.stack.pop().expect("Every end has a start");
         match frame {
             Frame::Blocks { kind, blocks } => match kind {
@@ -632,7 +650,7 @@ impl Builder {
                     }
                 }
             }
-            Frame::Flat => (),
+            Frame::Flat(_) => (),
         }
     }
 
@@ -655,7 +673,10 @@ impl Builder {
             InlinesKind::Emphasis => Inline::Emphasis { inlines },
             InlinesKind::Strong => Inline::Strong { inlines },
             InlinesKind::Strikethrough => Inline::Strikethrough { inlines },
-            InlinesKind::Link(Some(url)) => Inline::Link { url, inlines },
+            InlinesKind::Link(Some(url)) => {
+                self.open_links -= 1;
+                Inline::Link { url, inlines }
+            }
             InlinesKind::Link(None) => {
                 self.inline_depth -= 1;
                 for inline in inlines {
@@ -678,7 +699,7 @@ impl Builder {
             .stack
             .iter_mut()
             .rev()
-            .find(|frame| !matches!(frame, Frame::Flat));
+            .find(|frame| !matches!(frame, Frame::Flat(_)));
         if let Some(Frame::Blocks { blocks, .. }) = frame {
             blocks.push(block);
         }
@@ -697,7 +718,7 @@ impl Builder {
             .stack
             .iter_mut()
             .rev()
-            .find(|frame| !matches!(frame, Frame::Flat));
+            .find(|frame| !matches!(frame, Frame::Flat(_)));
         let Some(Frame::Inlines { inlines, .. }) = frame else {
             return;
         };
@@ -715,7 +736,7 @@ impl Builder {
             .stack
             .iter()
             .rev()
-            .find(|frame| !matches!(frame, Frame::Flat))
+            .find(|frame| !matches!(frame, Frame::Flat(_)))
             .is_some_and(|frame| matches!(frame, Frame::Blocks { .. }));
         if holds_blocks {
             self.stack.push(Frame::Inlines {
@@ -2664,6 +2685,66 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         let blocks = parse(&(">".repeat(100) + " deep"));
         let json = serde_json::to_string(&blocks).unwrap();
         assert!(json.contains("deep"));
+    }
+
+    /// What nests past the limits goes to the deepest container kept, and a
+    /// task marker to the deepest item kept.
+    #[test]
+    fn deep_nesting_flattens_into_the_deepest_kept() {
+        fn wrap<T>(inner: T, times: usize, layer: impl Fn(T) -> T) -> T {
+            (0..times).fold(inner, |inner, _| layer(inner))
+        }
+
+        let quotes = ">".repeat(MAX_BLOCK_DEPTH + 2) + " x";
+        let quote = |blocks| vec![MdBlock::Quote { blocks }];
+        let x = vec![paragraph(vec![text("x")])];
+        assert_eq!(parse(&quotes), wrap(x.clone(), MAX_BLOCK_DEPTH, quote));
+
+        let lists = "- ".repeat(MAX_BLOCK_DEPTH + 2) + "[x] x";
+        let list = |checked, blocks| {
+            let items = vec![ListItem { checked, blocks }];
+            vec![MdBlock::List { start: None, items }]
+        };
+        let expected =
+            wrap(list(Some(true), x), MAX_BLOCK_DEPTH - 1, |blocks| {
+                list(None, blocks)
+            });
+        assert_eq!(parse(&lists), expected);
+
+        let stars = "**".repeat(MAX_INLINE_DEPTH + 2);
+        let spans = format!("{stars}x{stars}");
+        let expected = wrap(vec![text("x")], MAX_INLINE_DEPTH, |inlines| {
+            vec![strong(inlines)]
+        });
+        assert_eq!(parse(&spans), vec![paragraph(expected)]);
+
+        // An image in another keeps only its text.
+        let depth = MAX_INLINE_DEPTH + 2;
+        let images = "![".repeat(depth) + "x" + &"](https://a)".repeat(depth);
+        let expected = link("https://a", vec![text("x")]);
+        assert_eq!(parse(&images), vec![paragraph(vec![expected])]);
+    }
+
+    /// Past the limits the Builder's stack stops growing: nesting a thousand
+    /// deep takes no more frames than nesting just past them.
+    #[test]
+    fn deep_nesting_keeps_the_stack_short() {
+        let nested = |depth: usize| {
+            let images =
+                "![".repeat(depth) + "x" + &"](https://a)".repeat(depth);
+            [
+                ">".repeat(depth) + " x",
+                "- ".repeat(depth) + "x",
+                "**".repeat(depth) + "x" + &"**".repeat(depth),
+                ">".repeat(depth) + " " + &images,
+                images,
+            ]
+        };
+        let past = MAX_BLOCK_DEPTH.max(MAX_INLINE_DEPTH) + 1;
+        let longest = |text: &str| Parsed::new(text).longest_stack;
+        for (deep, shallow) in iter::zip(nested(1_000), nested(past)) {
+            assert_eq!(longest(&deep), longest(&shallow), "{shallow}");
+        }
     }
 
     #[test]
