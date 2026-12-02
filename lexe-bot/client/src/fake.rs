@@ -3319,6 +3319,8 @@ impl Ctx {
             self.say(home, chat, script::FOOTNOTED_REPLY).await
         } else if words.contains("sources") {
             self.say(home, chat, script::SOURCES_REPLY).await
+        } else if words.contains("formula") {
+            self.say(home, chat, script::MATH_REPLY).await
         } else if words.contains("remember") {
             self.remember(home, chat, text).await
         } else if let Some(kind) = script::wants(&words) {
@@ -5213,6 +5215,29 @@ lists what's on in March, and the trams keep their usual hours.
 Sources:
 - https://www.visitlisboa.com/en/events?month=2027-03&category=festivals-and-markets&sort=date
 - https://en.wikipedia.org/wiki/Lisbon#Climate";
+
+    /// Math of each kind, inline and display, between `$` and between
+    /// brackets: one on lines of its own, one wider than a phone, one in
+    /// colour, which a UI draws without it, one with a link, which a UI
+    /// shows as written, and money beside them.
+    pub(super) const MATH_REPLY: &str = r"The roots of \(ax^2 + bx + c = 0\) are
+
+\[x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}\]
+
+so for $a = 1$, $b = -3$ and $c = 2$ they are \(x_1 = 1\) and \(x_2 = 2\). Squares expand as
+
+\[
+\begin{aligned}
+(a + b)^2 &= a^2 + 2ab + b^2 \\
+(a - b)^2 &= a^2 - 2ab + b^2
+\end{aligned}
+\]
+
+and a plan at $20 a month for \(n\) months costs $20n in all:
+
+$$\sum_{k=1}^{n} 20 = 20n, \quad \int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}, \quad \sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}, \quad \prod_{p} \frac{1}{1 - p^{-s}} = \zeta(s)$$
+
+In colour, \(\textcolor{red}{x + y}\) is drawn without it, and with a link, \(\href{https://a.example}{x}\) shows as written.";
 
     pub(super) const LISBON_REASONING: &str = "March in Lisbon: mild, some \
                                               rain. Group the days by \

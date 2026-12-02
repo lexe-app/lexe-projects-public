@@ -1,8 +1,10 @@
 //! Markdown, parsed in the core so that both UIs render the same tree.
 //!
 //! [`parse`] reads CommonMark, with GitHub's tables, strikethrough, task
-//! lists, footnotes and bare links, and `$` math, into [`MdBlock`]s of
-//! [`Inline`]s. A `$` that begins an amount, as in `$5`, is text, not math.
+//! lists, footnotes and bare links, and math between `$` or `\(` and `\)`,
+//! or for display `$$` or `\[` and `\]`, into [`MdBlock`]s of [`Inline`]s.
+//! A formula's TeX is as written: nothing in it is read as markdown. A `$`
+//! that begins an amount, as in `$5`, is text, not math.
 //!
 //! Footnotes are numbered 1, 2, 3 in the order first referenced, whatever
 //! their labels, and their notes gather in one [`MdBlock::Footnotes`] at the
@@ -33,8 +35,8 @@ use std::{
 };
 
 use pulldown_cmark::{
-    Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser,
-    Tag,
+    Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
+    Parser, Tag, TagEnd,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -127,7 +129,8 @@ pub enum Inline {
     Code {
         text: String,
     },
-    /// TeX, between `$` (inline) or `$$` (`display`).
+    /// TeX, between `$` or `\(` and `\)`, or for `display` `$$` or `\[`
+    /// and `\]`.
     Math {
         text: String,
         display: bool,
@@ -202,7 +205,9 @@ impl MarkdownStream {
         &self.text
     }
 
-    /// The text's blocks, equal to [`parse`]'s.
+    /// The text's blocks, equal to [`parse`]'s but for a text past
+    /// `bracket_math::MAX_ROUNDS`, whose finished blocks may keep formulas
+    /// that [`parse`] leaves as text.
     pub fn blocks(&self) -> Vec<MdBlock> {
         self.done.iter().chain(&self.tail_blocks).cloned().collect()
     }
@@ -333,9 +338,11 @@ impl Parsed {
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_MATH;
-        // `hidden` is as long as `text`, so offsets into it index `text`.
+        // `hidden` and `masked` are as long as `text`, so offsets into them
+        // index `text`.
         let hidden = amounts::hide(text);
-        let parser = Parser::new_ext(&hidden, options);
+        let (masked, formulas) = bracket_math::mask(&hidden, options);
+        let parser = Parser::new_ext(&masked, options);
         let has_definitions =
             parser.reference_definitions().iter().next().is_some();
         let mut builder = Builder {
@@ -349,11 +356,12 @@ impl Parsed {
             starts: Vec::new(),
             footnotes: Footnotes::default(),
         };
+        let mut formulas = bracket_math::Formulas::new(formulas);
         for (event, range) in parser.into_offset_iter() {
             if builder.stack.len() == 1 {
                 builder.top_start = range.start;
             }
-            builder.event(event);
+            formulas.feed(event, range, &mut |event| builder.event(event));
         }
         builder.close_implicit();
         let Builder {
@@ -1041,6 +1049,405 @@ mod amounts {
     }
 }
 
+/// Math between `\(` and `\)`, or `\[` and `\]` for display, as models often
+/// write it, which CommonMark reads as escaped brackets. `mask` finds each
+/// formula in a first parse and blanks it out of the text for a second,
+/// which reads nothing in it as markdown and whose events `Formulas::feed`
+/// passes on with the formula's math in its place.
+mod bracket_math {
+    use std::{iter, mem, ops::Range};
+
+    use super::*;
+
+    /// What [`blank`] puts in place of each byte of a formula: no markdown,
+    /// and not whitespace, so that each line of the formula stays a line of
+    /// its paragraph.
+    const BLANK: char = '\u{1a}';
+
+    /// The most rounds in which [`mask`] finds a block that its formulas'
+    /// blanks change. Each round parses the whole text, so a text that needs
+    /// more draws none of its formulas.
+    pub(super) const MAX_ROUNDS: usize = 8;
+
+    pub(super) struct Formula {
+        /// From the opener's `\` to just past the closer.
+        range: Range<usize>,
+        /// The bytes that [`blank`] blanks: `range` less each line break in
+        /// it and what begins the next line before its text, such as a
+        /// quote's `>`.
+        blanked: Vec<Range<usize>>,
+        /// The TeX between the brackets, as written.
+        tex: String,
+        display: bool,
+    }
+
+    /// `text` with each formula's bytes blanked, and the formulas.
+    pub(super) fn mask(
+        text: &str,
+        options: Options,
+    ) -> (Cow<'_, str>, Vec<Formula>) {
+        let (mut formulas, blocks) = find(text, options);
+        // A formula's bytes can shape the blocks around it. A backtick in
+        // one, say, keeps a line that begins with ``` from opening a fence,
+        // and its blank doesn't. So each round parses the masked text, and
+        // the formulas of the first block that it changes stay text. A text
+        // that needs more than `MAX_ROUNDS` such rounds draws none, so it is
+        // parsed at most `MAX_ROUNDS + 2` times here. A stream parses each
+        // tail apart, though, so a text past the bound may stream with
+        // formulas drawn in its finished blocks and load later with none.
+        for _ in 0..=MAX_ROUNDS {
+            if formulas.is_empty() {
+                break;
+            }
+            let masked = blank(text, &formulas);
+            let Some(changed) = changed_block(&blocks, &masked, options) else {
+                return (Cow::Owned(masked), formulas);
+            };
+            let count = formulas.len();
+            formulas.retain(|formula| !changed.contains(&formula.range.start));
+            // A change that no formula is in would come again, so then none
+            // is drawn.
+            if formulas.len() == count {
+                break;
+            }
+        }
+        (Cow::Borrowed(text), Vec::new())
+    }
+
+    /// The formulas in `text`, and its blocks. Both brackets of each formula
+    /// are text of one paragraph, heading or table cell, so that none in
+    /// code, a link's URL or raw HTML counts, and the block's end ends the
+    /// search for a closer. They are also in the text of one link, or of
+    /// none, so that the two parses agree on each link, and a link's end
+    /// ends the search too. Inside a formula, any other bracket, or a link,
+    /// is TeX.
+    fn find(text: &str, options: Options) -> (Vec<Formula>, Vec<Block>) {
+        let (mut formulas, mut blocks) = (Vec::new(), Vec::new());
+        if !text.contains("\\(") && !text.contains("\\[") {
+            return (formulas, blocks);
+        }
+        let mut leaf = Leaf::default();
+        // The links that the next event is in, the innermost last.
+        let mut links = Vec::new();
+        let (mut code, mut autolink, mut table) = (false, false, false);
+        for (event, range) in Parser::new_ext(text, options).into_offset_iter()
+        {
+            blocks.extend(block(&event, &range));
+            if !is_inline(&event) {
+                leaf.find(text, table, &mut formulas);
+                leaf = Leaf::default();
+            }
+            match event {
+                Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => code = true,
+                Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock) =>
+                    code = false,
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink | LinkType::Email,
+                    ..
+                }) => autolink = true,
+                Event::End(TagEnd::Link) => autolink = false,
+                Event::Start(Tag::Table(_)) => table = true,
+                Event::End(TagEnd::Table) => table = false,
+                _ => (),
+            }
+            if code || !is_inline(&event) {
+                continue;
+            }
+            match event {
+                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                    links.push(leaf.ends.len());
+                    // Until it ends, every link that starts is inside it.
+                    leaf.ends.push(usize::MAX);
+                }
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    if let Some(link) = links.pop() {
+                        leaf.ends[link] = leaf.ends.len();
+                    }
+                }
+                Event::Text(_) if !autolink =>
+                    leaf.texts.push((range.clone(), links.last().copied())),
+                _ => (),
+            }
+            if !matches!(event, Event::End(_)) {
+                leaf.starts.push(range.start);
+            }
+        }
+        leaf.find(text, table, &mut formulas);
+        (formulas, blocks)
+    }
+
+    /// Whether `event` is part of a paragraph's text, not of the blocks
+    /// around it.
+    fn is_inline(event: &Event<'_>) -> bool {
+        match event {
+            Event::Start(tag) => matches!(
+                tag,
+                Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Superscript
+                    | Tag::Subscript
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+            ),
+            Event::End(tag) => matches!(
+                tag,
+                TagEnd::Emphasis
+                    | TagEnd::Strong
+                    | TagEnd::Strikethrough
+                    | TagEnd::Superscript
+                    | TagEnd::Subscript
+                    | TagEnd::Link
+                    | TagEnd::Image
+            ),
+            Event::Text(_)
+            | Event::Code(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_)
+            | Event::InlineHtml(_)
+            | Event::FootnoteReference(_)
+            | Event::SoftBreak
+            | Event::HardBreak => true,
+            Event::Html(_) | Event::Rule | Event::TaskListMarker(_) => false,
+        }
+    }
+
+    /// The events of a paragraph's, heading's or table cell's text, by where
+    /// they are. An image is a link here, as it is in the blocks.
+    #[derive(Default)]
+    struct Leaf {
+        /// Each text's, but an autolink's, and the link it is in.
+        texts: Vec<(Range<usize>, Option<usize>)>,
+        /// Each link's end, by the order they start, as how many links had
+        /// started by then: those inside link `l` are `l + 1..ends[l]`.
+        ends: Vec<usize>,
+        /// Where each event starts, but those that end spans.
+        starts: Vec<usize>,
+    }
+
+    impl Leaf {
+        /// Adds the formulas of this leaf of `text` to `formulas`.
+        fn find(&self, text: &str, table: bool, formulas: &mut Vec<Formula>) {
+            let bytes = text.as_bytes();
+            // The opener of the formula being read: where its `\` is,
+            // whether it is `\[`, and the link it is in.
+            let mut open: Option<(usize, bool, Option<usize>)> = None;
+            let brackets = self
+                .texts
+                .iter()
+                .flat_map(|(range, link)| range.clone().map(|at| (at, *link)));
+            for (at, link) in brackets {
+                let (opens, display) = match bytes[at] {
+                    b'(' => (true, false),
+                    b'[' => (true, true),
+                    b')' => (false, false),
+                    b']' => (false, true),
+                    _ => continue,
+                };
+                // A bracket in text after an odd run of backslashes was
+                // escaped by the last of them.
+                let backslashes = bytes[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|&&b| b == b'\\')
+                    .count();
+                if backslashes.is_multiple_of(2) {
+                    continue;
+                }
+                // An opener whose link has ended stays text.
+                if open.is_some_and(|(.., outer)| !self.encloses(outer, link)) {
+                    open = None;
+                }
+                match open {
+                    None if opens => open = Some((at - 1, display, link)),
+                    Some((start, opened, outer))
+                        if !opens && opened == display && outer == link =>
+                    {
+                        open = None;
+                        let range = start..at + 1;
+                        formulas
+                            .extend(self.formula(text, range, display, table));
+                    }
+                    _ => (),
+                }
+            }
+        }
+
+        /// Whether a text in link `inner` is also in link `outer`. Every
+        /// text is in `None`, no link.
+        fn encloses(&self, outer: Option<usize>, inner: Option<usize>) -> bool {
+            match (outer, inner) {
+                (None, _) => true,
+                (Some(outer), Some(inner)) =>
+                    (outer..self.ends[outer]).contains(&inner),
+                (Some(_), None) => false,
+            }
+        }
+
+        /// The formula at `range` of `text`, unless its TeX is blank.
+        fn formula(
+            &self,
+            text: &str,
+            range: Range<usize>,
+            display: bool,
+            table: bool,
+        ) -> Option<Formula> {
+            // Where the closer's `\` is.
+            let end = range.end - 2;
+            let mut tex = String::new();
+            let mut blanked = Vec::new();
+            // The line being read: where its blanks and its TeX start.
+            let (mut line, mut from) = (range.start, range.start + 2);
+            while let Some(newline) = text.get(from..end)?.find('\n') {
+                let newline = from + newline;
+                tex.push_str(&text[from..=newline]);
+                let line_end =
+                    newline - usize::from(text[..newline].ends_with('\r'));
+                blanked.push(line..line_end);
+
+                // The next line's text starts at its first event, or at the
+                // `\` of the escape that the event follows.
+                let next =
+                    self.starts.partition_point(|&start| start <= newline);
+                let mut start = *self.starts.get(next)?;
+                if text.as_bytes()[start - 1] == b'\\' {
+                    start -= 1;
+                }
+                (line, from) = (start, start);
+            }
+            tex.push_str(text.get(from..end)?);
+            blanked.push(line..range.end);
+            if tex.trim().is_empty() {
+                return None;
+            }
+            // As in code, a table's `|` in TeX is escaped.
+            if table {
+                tex = tex.replace("\\|", "|");
+            }
+            Some(Formula {
+                range,
+                blanked,
+                tex,
+                display,
+            })
+        }
+    }
+
+    /// A block's kind, and where it is.
+    type Block = (TagEnd, Range<usize>);
+
+    /// The block that `event` starts or ends, if it does.
+    fn block(event: &Event<'_>, range: &Range<usize>) -> Option<Block> {
+        let kind = match event {
+            _ if is_inline(event) => return None,
+            Event::Start(tag) => tag.to_end(),
+            Event::End(kind) => *kind,
+            _ => return None,
+        };
+        Some((kind, range.clone()))
+    }
+
+    /// Where the first of `blocks` is that `masked` doesn't parse to, if
+    /// one is.
+    fn changed_block(
+        blocks: &[Block],
+        masked: &str,
+        options: Options,
+    ) -> Option<Range<usize>> {
+        let mut parsed = Parser::new_ext(masked, options)
+            .into_offset_iter()
+            .filter_map(|(event, range)| block(&event, &range));
+        let changed = blocks
+            .iter()
+            .find(|&block| parsed.next().as_ref() != Some(block));
+        match changed {
+            Some((_, range)) => Some(range.clone()),
+            // `masked` has all of `blocks`, then more.
+            None => parsed.next().map(|_| 0..masked.len()),
+        }
+    }
+
+    /// `text` with each formula's bytes blanked.
+    fn blank(text: &str, formulas: &[Formula]) -> String {
+        let mut masked = String::with_capacity(text.len());
+        let mut done = 0;
+        for range in formulas.iter().flat_map(|formula| &formula.blanked) {
+            masked.push_str(&text[done..range.start]);
+            masked.extend(iter::repeat_n(BLANK, range.len()));
+            done = range.end;
+        }
+        masked.push_str(&text[done..]);
+        masked
+    }
+
+    /// A text's formulas, as its masked text's events go by.
+    pub(super) struct Formulas {
+        formulas: Vec<Formula>,
+        /// The first that doesn't end before the last event fed.
+        next: usize,
+    }
+
+    impl Formulas {
+        pub(super) fn new(formulas: Vec<Formula>) -> Self {
+            Self { formulas, next: 0 }
+        }
+
+        /// Passes `event`, at `range` of the masked text, on to `emit`, with
+        /// each formula's math in place of its first blank, and the rest of
+        /// its blanks and line breaks left out.
+        pub(super) fn feed(
+            &mut self,
+            event: Event<'_>,
+            range: Range<usize>,
+            emit: &mut impl FnMut(Event<'_>),
+        ) {
+            while self
+                .formulas
+                .get(self.next)
+                .is_some_and(|formula| formula.range.end <= range.start)
+            {
+                self.next += 1;
+            }
+            let inside = self
+                .formulas
+                .get(self.next)
+                .is_some_and(|formula| formula.range.contains(&range.start));
+            let overlapping = self.formulas[self.next..]
+                .iter_mut()
+                .take_while(|formula| formula.range.start < range.end);
+            match event {
+                // A text with blanks in it is a slice of the masked text,
+                // as blanks are no entity or escape.
+                Event::Text(text) if text.len() == range.len() => {
+                    let piece = |from: usize, to: usize| {
+                        let piece = &text[from - range.start..to - range.start];
+                        Event::Text(CowStr::Borrowed(piece))
+                    };
+                    let mut at = range.start;
+                    for formula in overlapping {
+                        if at < formula.range.start {
+                            emit(piece(at, formula.range.start));
+                        }
+                        if formula.range.start >= range.start {
+                            let tex = CowStr::from(mem::take(&mut formula.tex));
+                            emit(match formula.display {
+                                true => Event::DisplayMath(tex),
+                                false => Event::InlineMath(tex),
+                            });
+                        }
+                        at = at.max(formula.range.end.min(range.end));
+                    }
+                    if at < range.end {
+                        emit(piece(at, range.end));
+                    }
+                }
+                Event::SoftBreak | Event::HardBreak if inside => (),
+                event => emit(event),
+            }
+        }
+    }
+}
+
 /// Bare URLs, which GitHub links as it does those in `<>`.
 mod autolinks {
     use super::*;
@@ -1139,7 +1546,10 @@ mod autolinks {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test {
-    use std::time::{Duration, Instant};
+    use std::{
+        iter,
+        time::{Duration, Instant},
+    };
 
     use proptest::prelude::*;
 
@@ -1457,9 +1867,366 @@ fn main() {}
             (r"$$\sum_i x_i$$", vec![math(r"\sum_i x_i", true)]),
             ("$$1 + 1$$", vec![math("1 + 1", true)]),
             ("$a$ costs $5", vec![math("a", false), text(" costs $5")]),
+            // The TeX is as written: no markdown, escape or entity in it.
+            (r"$a_1 * b_2 * c$", vec![math("a_1 * b_2 * c", false)]),
+            (
+                r"$\{x\} \\ y &amp;$",
+                vec![math(r"\{x\} \\ y &amp;", false)],
+            ),
         ];
         for (input, inlines) in cases {
             assert_eq!(parse(input), vec![paragraph(inlines)], "{input}");
+        }
+    }
+
+    /// Math between `\(` and `\)`, or `\[` and `\]` for display, is math, its
+    /// TeX as written.
+    #[test]
+    fn bracketed_math_is_math() {
+        let cases = [
+            (r"\(x^2\)", vec![math("x^2", false)]),
+            (r"\[x^2\]", vec![math("x^2", true)]),
+            (
+                r"So \( x \) and \[ y \].",
+                vec![
+                    text("So "),
+                    math(" x ", false),
+                    text(" and "),
+                    math(" y ", true),
+                    text("."),
+                ],
+            ),
+            // No markdown, escape, entity or HTML in it.
+            (r"\(a_1 * b_2 * c_3\)", vec![math("a_1 * b_2 * c_3", false)]),
+            (
+                r"\(\{x \mid x_i > 0\}\)",
+                vec![math(r"\{x \mid x_i > 0\}", false)],
+            ),
+            (
+                r"\[\begin{matrix} a & b \\ c & d \end{matrix}\]",
+                vec![math(r"\begin{matrix} a & b \\ c & d \end{matrix}", true)],
+            ),
+            (
+                r"\(a < b &amp; c <em>d</em> `e` [f](https://f.example)\)",
+                vec![math(
+                    r"a < b &amp; c <em>d</em> `e` [f](https://f.example)",
+                    false,
+                )],
+            ),
+            // Money keeps its `$` beside math of either kind.
+            (
+                r"\(x\) costs $5, $y$ costs $6",
+                vec![
+                    math("x", false),
+                    text(" costs $5, "),
+                    math("y", false),
+                    text(" costs $6"),
+                ],
+            ),
+            (
+                r"\(\$5 + x\) is $5 more",
+                vec![math(r"\$5 + x", false), text(" is $5 more")],
+            ),
+            // Another bracket inside is TeX: only the opener's closer ends it.
+            (r"\[ \(x\) \]", vec![math(r" \(x\) ", true)]),
+            (r"\(a \( [b, c\] \)", vec![math(r"a \( [b, c\] ", false)]),
+            (r"\(a \\\)", vec![math(r"a \\", false)]),
+            // The closer is in the opener's link, or in none: a link between
+            // them is TeX, and an opener whose link ends first stays text.
+            (
+                r"[\(x\)](https://a.example)",
+                vec![link("https://a.example", vec![math("x", false)])],
+            ),
+            (
+                r"[\(x](https://a.example)\)",
+                vec![link("https://a.example", vec![text("(x")]), text(")")],
+            ),
+            (
+                r"[\(x](https://a.example)\(y\)",
+                vec![
+                    link("https://a.example", vec![text("(x")]),
+                    math("y", false),
+                ],
+            ),
+            (
+                r"\(x [y\)](https://a.example)",
+                vec![text("(x "), link("https://a.example", vec![text("y)")])],
+            ),
+            (
+                r"\(x [y\)](https://a.example) z\)",
+                vec![math(r"x [y\)](https://a.example) z", false)],
+            ),
+            (
+                r"![\(x](https://a.example/a.png)\)",
+                vec![
+                    link("https://a.example/a.png", vec![text("(x")]),
+                    text(")"),
+                ],
+            ),
+        ];
+        for (input, inlines) in cases {
+            assert_eq!(parse(input), vec![paragraph(inlines)], "{input}");
+        }
+    }
+
+    /// The closer is in the opener's image, as in a link.
+    #[test]
+    fn bracketed_math_in_nested_images() {
+        let cases = [
+            // An opener in an inner image stays text once a bracket comes
+            // outside it: in the outer image,
+            (
+                r"![a ![\(x](b) y\) \(z\)](https://a.example)",
+                vec![text("a (x y) "), math("z", false)],
+            ),
+            // or in the next inner image.
+            (
+                r"![a ![\(x](b) ![\(y\)](c)](https://a.example)",
+                vec![text("a (x "), math("y", false)],
+            ),
+            // An inner image between brackets in the outer one's text is
+            // TeX, and so is a closer in it.
+            (
+                r"![\(x ![y \)](b) z\)](https://a.example)",
+                vec![math(r"x ![y \)](b) z", false)],
+            ),
+        ];
+        for (input, inlines) in cases {
+            let image = link("https://a.example", inlines);
+            assert_eq!(parse(input), vec![paragraph(vec![image])], "{input}");
+        }
+    }
+
+    /// Without both brackets in the text of one block, the brackets are the
+    /// text they are in CommonMark.
+    #[test]
+    fn bracketed_math_needs_both_brackets_in_text() {
+        let cases = [
+            (r"\(x", "(x"),
+            (r"x\)", "x)"),
+            (r"\(x\] y", "(x] y"),
+            (r"\(\) and \[ \]", "() and [ ]"),
+            (r"\\(x\\)", r"\(x\)"),
+        ];
+        for (input, shown) in cases {
+            assert_eq!(
+                parse(input),
+                vec![paragraph(vec![text(shown)])],
+                "{input}"
+            );
+        }
+
+        // In code, a link's URL, raw HTML or an autolink.
+        let reply = "\
+`\\(x\\)` [a](https://a.example/\\(b\\)) <span title=\"\\(c\\)\"> \
+<https://d.example/\\(e\\)>
+
+```
+\\[f\\]
+```
+
+<div>
+\\[g\\]
+</div>
+";
+        let expected = vec![
+            paragraph(vec![
+                Inline::Code {
+                    text: r"\(x\)".to_owned(),
+                },
+                text(" "),
+                link("https://a.example/(b)", vec![text("a")]),
+                text(r#" <span title="\(c\)"> "#),
+                bare(r"https://d.example/\(e\)"),
+            ]),
+            MdBlock::Code {
+                lang: None,
+                text: "\\[f\\]\n".to_owned(),
+            },
+            MdBlock::Code {
+                lang: None,
+                text: "<div>\n\\[g\\]\n</div>\n".to_owned(),
+            },
+        ];
+        assert_eq!(parse(reply), expected);
+
+        // A blank line, or the end of a block, ends the search for a closer.
+        let expected =
+            vec![paragraph(vec![text("[a")]), paragraph(vec![text("]b]")])];
+        assert_eq!(parse("\\[a\n\n\\]b\\]"), expected);
+        let expected = vec![
+            MdBlock::Heading {
+                level: 1,
+                inlines: vec![text("(a")],
+            },
+            paragraph(vec![text("b)")]),
+        ];
+        assert_eq!(parse("# \\(a\nb\\)"), expected);
+    }
+
+    /// A formula may span the lines of a quote's or a list item's text,
+    /// without what begins each line, and be in a table's cell, a heading, a
+    /// span or a link.
+    #[test]
+    fn bracketed_math_in_blocks() {
+        let reply = "\
+> Where \\[
+> a = b \\\\
+>   c = d
+> \\]
+
+- \\(x_1\\) and
+  \\(x_2 *
+  y\\)
+
+| \\(a \\| b\\) | *\\(c\\)* |
+|---|---|
+
+# \\(h\\)
+
+Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
+";
+        let expected = vec![
+            MdBlock::Quote {
+                blocks: vec![paragraph(vec![
+                    text("Where "),
+                    math("\na = b \\\\\nc = d\n", true),
+                ])],
+            },
+            MdBlock::List {
+                start: None,
+                items: vec![ListItem {
+                    checked: None,
+                    blocks: vec![paragraph(vec![
+                        math("x_1", false),
+                        text(" and"),
+                        Inline::SoftBreak,
+                        math("x_2 *\ny", false),
+                    ])],
+                }],
+            },
+            MdBlock::Table {
+                align: vec![Align::None, Align::None],
+                head: vec![
+                    vec![math("a | b", false)],
+                    vec![Inline::Emphasis {
+                        inlines: vec![math("c", false)],
+                    }],
+                ],
+                rows: Vec::new(),
+            },
+            MdBlock::Heading {
+                level: 1,
+                inlines: vec![math("h", false)],
+            },
+            paragraph(vec![
+                text("Text "),
+                math("e = mc^2", true),
+                text(" "),
+                strong(vec![math("f", false)]),
+                text(" "),
+                link("https://g.example", vec![math("g", false)]),
+            ]),
+        ];
+        assert_eq!(parse(reply), expected);
+        for len in [1, 5] {
+            assert_eq!(stream(reply, len).blocks(), expected);
+        }
+    }
+
+    /// The formulas of a block that their blanks would change stay text, and
+    /// other blocks' are drawn: here, a backtick keeps a line from opening
+    /// a fence, a `|` a line from heading a table, and a `]` a paragraph
+    /// from defining a link.
+    #[test]
+    fn bracketed_math_keeps_the_blocks() {
+        let cases = [
+            ("```\\(`\\)", vec![text("```(`)")]),
+            (
+                "\\(a|b\\)|c\n|---|---|",
+                vec![text("(a|b)|c"), Inline::SoftBreak, text("|---|---|")],
+            ),
+            ("[a \\[x]\\] b]: /d", vec![text("[a [x]] b]: /d")]),
+        ];
+        for (block, inlines) in cases {
+            let reply = format!("\\(y\\)\n\n{block}");
+            let expected =
+                vec![paragraph(vec![math("y", false)]), paragraph(inlines)];
+            assert_eq!(parse(&reply), expected, "{block}");
+            assert_eq!(stream(&reply, 1).blocks(), expected, "{block}");
+        }
+    }
+
+    /// `\(y\)`, then `count` blocks that their formulas' blanks change, and
+    /// those blocks as they are in CommonMark.
+    fn changed_blocks(count: usize) -> (String, Vec<MdBlock>) {
+        let reply = iter::once("\\(y\\)")
+            .chain(iter::repeat_n("```\\(`\\)", count))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        (reply, vec![paragraph(vec![text("```(`)")]); count])
+    }
+
+    /// With `MAX_ROUNDS` blocks that blanks change, their formulas stay text
+    /// and the others are drawn.
+    #[test]
+    fn bracketed_math_keeps_max_rounds_blocks() {
+        let (reply, changed) = changed_blocks(bracket_math::MAX_ROUNDS);
+        let mut expected = vec![paragraph(vec![math("y", false)])];
+        expected.extend(changed);
+        assert_eq!(parse(&reply), expected);
+        assert_eq!(stream(&reply, 1).blocks(), expected);
+    }
+
+    /// With one more, no formula is drawn, and each block is the text it is
+    /// in CommonMark. Streamed, each tail is within the bound, so the first
+    /// block keeps its formula.
+    #[test]
+    fn bracketed_math_past_max_rounds_is_text() {
+        let (reply, changed) = changed_blocks(bracket_math::MAX_ROUNDS + 1);
+        let mut expected = vec![paragraph(vec![text("(y)")])];
+        expected.extend(changed);
+        assert_eq!(parse(&reply), expected);
+        let streamed = stream(&reply, 1).blocks();
+        assert_eq!(streamed[0], paragraph(vec![math("y", false)]));
+    }
+
+    /// A formula is the text it is in CommonMark until its closer comes, then
+    /// math, as one between `$` is: streamed a byte at a time, neither kind
+    /// is math, then text again.
+    #[test]
+    fn streaming_bracketed_math() {
+        let mut streamed = MarkdownStream::new();
+        streamed.push("So \\[ x_1 +");
+        let shown = |text_: &str| vec![paragraph(vec![text(text_)])];
+        assert_eq!(streamed.blocks(), shown("So [ x_1 +"));
+        streamed.push(" y_1 \\");
+        assert_eq!(streamed.blocks(), shown("So [ x_1 + y_1 \\"));
+        streamed.push("]");
+        let closed =
+            vec![paragraph(vec![text("So "), math(" x_1 + y_1 ", true)])];
+        assert_eq!(streamed.blocks(), closed);
+
+        let replies = [
+            "a \\(x_1 * y_1\\) b $5\n\nc \\[\\{z\\}\\] d\n",
+            "a $x_1 * y_1$ b $5\n\nc $$\\{z\\}$$ d\n",
+        ];
+        for reply in replies {
+            let mut streamed = MarkdownStream::new();
+            let mut maths = 0;
+            for (i, c) in reply.char_indices() {
+                streamed.push(&reply[i..i + c.len_utf8()]);
+                let mut blocks = streamed.blocks();
+                assert_eq!(blocks, parse(streamed.text()));
+                let mut now = 0;
+                let count = &mut |inline: &mut Inline| {
+                    now += usize::from(matches!(inline, Inline::Math { .. }));
+                };
+                visit(&mut blocks, &mut |_: &mut MdBlock| (), count);
+                assert!(now >= maths, "{reply:?}: a formula went at {i}");
+                maths = now;
+            }
+            assert_eq!(maths, 2, "{reply:?}");
         }
     }
 
@@ -1911,6 +2678,9 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             "* ".repeat(10_000),
             "1. ".repeat(5_000),
             "\u{0}\u{fffd}\r\n\r".repeat(5_000),
+            "\\(".repeat(10_000) + "\\)",
+            "\\[a\n".repeat(5_000) + "\\]",
+            "> \\(".repeat(5_000) + "\\)",
         ];
         for input in inputs {
             let blocks = parse(&input);
@@ -1998,6 +2768,10 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             "~~",
             "$",
             "$$",
+            "\\(",
+            "\\)",
+            "\\[",
+            "\\]",
             "0",
             "42",
             "(",
