@@ -691,7 +691,7 @@ mod test {
         let node = log.node(1, answer).to_string();
         let key = message(&log.search("window")).unwrap();
         assert_eq!(key, node);
-        let blocks = log.state.blocks(chat(1));
+        let blocks = log.state.blocks(chat(1), 0);
         let block = |key: &str| blocks.iter().find(|block| block.key == key);
         assert!(block(&format!("{node}-reasoning")).is_some());
         assert!(matches!(

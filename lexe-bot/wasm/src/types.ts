@@ -140,6 +140,13 @@ title: ToolTitle,
  */
 input: string, status: ToolStatus, 
 /**
+ * When this device first showed the call running, in milliseconds
+ * by its clock; none in any other status, or while its chat runs no
+ * turn, as when the turn ended without its result. A device that
+ * reloads counts from the reload.
+ */
+running_since: number | null, 
+/**
  * What it gave back so far.
  */
 output: Array<OutputPart>, branches: Branches | null, } | { "kind": "approval", 
@@ -249,6 +256,12 @@ export type ChatView = { id: string, home: string, title: string,
  * None for the account's default.
  */
 model: string | null, run: RunView, 
+/**
+ * When this device first knew the chat's turn was under way, by its own
+ * send or the first sign of a run, in milliseconds by its clock; none
+ * while no turn runs. A device that reloads counts from the reload.
+ */
+run_since: number | null, 
 /**
  * The run is `thinking`, and its home has said nothing of this chat for
  * 20 s: since the run began to think, the chat opened, or its last

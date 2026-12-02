@@ -190,6 +190,9 @@ pub(crate) struct AccountState {
     /// with the turn requests unanswered at the last such report, which the
     /// run takes. They stay taken after the run ends, until the session does.
     taken: BTreeMap<ChatId, BTreeSet<RecordRef>>,
+    /// When this device first knew of each running chat's turn, by its
+    /// clock: kept while, and only while, the chat runs.
+    run_since: BTreeMap<ChatId, u64>,
     /// Each thinking run's quiet, by chat: kept while, and only while, its
     /// run is `Thinking`.
     quiet: BTreeMap<ChatId, Quiet>,
@@ -302,6 +305,10 @@ pub(crate) struct AccountState {
     /// The log's tool calls' titles, by whether each is done, read once
     /// while there are few enough to keep.
     pub titles: HashMap<(NodeId, bool), ToolTitle>,
+    /// When this device first showed each call running, by its clock, by
+    /// chat and the call's node: kept while the call shows running, and
+    /// only while its chat runs.
+    pub running_since: BTreeMap<ChatId, HashMap<String, u64>>,
     /// Updates to send once, after the next views: errors, and the text
     /// of a send the log refused.
     pub once: Vec<Update>,
@@ -535,6 +542,7 @@ impl AccountState {
             changed: Changed::All,
             runs: BTreeMap::new(),
             taken: BTreeMap::new(),
+            run_since: BTreeMap::new(),
             quiet: BTreeMap::new(),
             quiet_counts: 0,
             home_states: BTreeMap::new(),
@@ -578,6 +586,7 @@ impl AccountState {
             mark: None,
             markdown: HashMap::new(),
             titles: HashMap::new(),
+            running_since: BTreeMap::new(),
             once: Vec::new(),
         }
     }
@@ -1410,7 +1419,7 @@ impl AccountState {
     /// as the log has its turn, which may wait for the user at a gated call
     /// while its home sleeps. A turn its home hasn't reported thinks while
     /// the home is heard from, and waits for the home otherwise.
-    fn run(&self, chat: &ChatId) -> RunView {
+    pub(crate) fn run(&self, chat: &ChatId) -> RunView {
         let reported = self.reported_run(chat);
         // What a reported run took is answered by the time the run ends,
         // though the log may not have the answers yet.
@@ -1432,6 +1441,30 @@ impl AccountState {
                 RunView::Thinking,
             (None, true) => RunView::Queued,
             (None, false) => RunView::Idle,
+        }
+    }
+
+    /// Times each running chat's turn from `now`, by this device's clock,
+    /// unless it is timed already, and forgets the times of each chat that
+    /// runs no more, its calls' with its turn's.
+    pub fn note_runs(&mut self, now: u64) {
+        let turns = self
+            .unanswered()
+            .filter(|asked| asked.request.is_turn())
+            .filter_map(|asked| asked.chat);
+        let running = self
+            .runs
+            .keys()
+            .copied()
+            .chain(turns)
+            .filter(|chat| {
+                !matches!(self.run(chat), RunView::Idle | RunView::Halted)
+            })
+            .collect::<BTreeSet<_>>();
+        self.run_since.retain(|chat, _| running.contains(chat));
+        self.running_since.retain(|chat, _| running.contains(chat));
+        for chat in running {
+            self.run_since.entry(chat).or_insert(now);
         }
     }
 
@@ -1768,6 +1801,7 @@ impl AccountState {
         // A halted home's run shows halted, never quiet.
         let model_quiet = run == RunView::Thinking
             && self.quiet.get(&id) == Some(&Quiet::Shown);
+        let run_since = self.run_since.get(&id).copied();
         if let Some(chat) = self.model.chat(&id) {
             return Some(ChatView {
                 id: id.to_string(),
@@ -1775,6 +1809,7 @@ impl AccountState {
                 title: chat.title.clone(),
                 model: chat.model.as_ref().map(|model| model.0.clone()),
                 run,
+                run_since,
                 model_quiet,
                 pending: false,
                 held: true,
@@ -1801,6 +1836,7 @@ impl AccountState {
             title,
             model: model.map(|model| model.0),
             run,
+            run_since,
             model_quiet,
             pending: self.pending(&id),
             held: false,

@@ -954,6 +954,10 @@ pub struct ChatView {
     /// None for the account's default.
     pub model: Option<String>,
     pub run: RunView,
+    /// When this device first knew the chat's turn was under way, by its own
+    /// send or the first sign of a run, in milliseconds by its clock; none
+    /// while no turn runs. A device that reloads counts from the reload.
+    pub run_since: Option<u64>,
     /// The run is `thinking`, and its home has said nothing of this chat for
     /// 20 s: since the run began to think, the chat opened, or its last
     /// delta.
@@ -1114,6 +1118,11 @@ pub enum BlockContent {
         /// The call's arguments, as JSON text.
         input: String,
         status: ToolStatus,
+        /// When this device first showed the call running, in milliseconds
+        /// by its clock; none in any other status, or while its chat runs no
+        /// turn, as when the turn ended without its result. A device that
+        /// reloads counts from the reload.
+        running_since: Option<u64>,
         /// What it gave back so far.
         output: Vec<OutputPart>,
         branches: Option<Branches>,

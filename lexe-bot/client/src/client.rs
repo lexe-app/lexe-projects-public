@@ -1078,10 +1078,11 @@ impl State {
             };
         };
         let state = &mut account.state;
+        state.note_runs(now);
         let chats = state.chat_summaries();
         let chat = state.chat_view();
         let blocks = match (state.open, &chat) {
-            (Some(open), Some(_)) => state.blocks(open),
+            (Some(open), Some(_)) => state.blocks(open, now),
             _ => Vec::new(),
         };
         Views {

@@ -23,16 +23,16 @@ use crate::{
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OfferState, OutputPart, ToolStatus, ToolTitle, TurnOutcome,
+        OfferState, OutputPart, RunView, ToolStatus, ToolTitle, TurnOutcome,
     },
 };
 
 impl AccountState {
-    /// `chat`'s blocks, in order.
-    pub fn blocks(&mut self, chat: ChatId) -> Vec<Block> {
+    /// `chat`'s blocks, in order, at `now` by this device's clock.
+    pub fn blocks(&mut self, chat: ChatId, now: u64) -> Vec<Block> {
         let mut markdown = std::mem::take(&mut self.markdown);
         let mut titles = std::mem::take(&mut self.titles);
-        let blocks = Renderer {
+        let mut blocks = Renderer {
             state: self,
             markdown: &mut markdown,
             titles: &mut titles,
@@ -42,7 +42,36 @@ impl AccountState {
         .render();
         self.markdown = markdown;
         self.titles = titles;
+        self.time_calls(chat, &mut blocks, now);
         blocks
+    }
+
+    /// Gives each running call in `blocks`, `chat`'s, the time this device
+    /// first showed it running, `now` if it hadn't yet, and forgets each
+    /// other call's time. A call runs only while its chat's turn does.
+    fn time_calls(&mut self, chat: ChatId, blocks: &mut [Block], now: u64) {
+        if matches!(self.run(&chat), RunView::Idle | RunView::Halted) {
+            self.running_since.remove(&chat);
+            return;
+        }
+        let times = self.running_since.entry(chat).or_default();
+        for block in blocks {
+            let BlockContent::ToolCall {
+                node,
+                status,
+                running_since,
+                ..
+            } = &mut block.content
+            else {
+                continue;
+            };
+            if *status == ToolStatus::Running {
+                let since = times.entry(node.clone()).or_insert(now);
+                *running_since = Some(*since);
+            } else {
+                times.remove(node.as_str());
+            }
+        }
     }
 
     /// Brings `blocks`, `chat`'s as last rendered, up to date with a delta
@@ -290,6 +319,7 @@ impl Renderer<'_> {
                 title,
                 input: input.to_owned(),
                 status,
+                running_since: None,
                 output,
                 branches: self.branches(node),
             },
@@ -534,6 +564,7 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 title,
                 input: live.tool_input.clone(),
                 status,
+                running_since: None,
                 output: Vec::new(),
                 branches: None,
             };
@@ -877,7 +908,7 @@ pub(crate) mod test {
         }
 
         fn blocks(&mut self) -> Vec<Block> {
-            self.state.blocks(chat())
+            self.state.blocks(chat(), 0)
         }
 
         fn keys(&mut self) -> Vec<String> {
@@ -1660,6 +1691,81 @@ pub(crate) mod test {
         assert_eq!(log.keys().len(), 2);
     }
 
+    /// A turn's clock and a running call's start when this device first
+    /// shows them, hold, and stop once the turn ends, though its call never
+    /// had a result.
+    #[test]
+    fn clocks_start_when_first_shown() {
+        let mut log = started();
+        let clocks = |log: &mut Log, now| {
+            log.state.note_runs(now);
+            let run_since = log.state.chat_view().unwrap().run_since;
+            let blocks = log.state.blocks(chat(), now);
+            let call = blocks.into_iter().find_map(|b| match b.content {
+                BlockContent::ToolCall { running_since, .. } => running_since,
+                _ => None,
+            });
+            (run_since, call)
+        };
+        assert_eq!(clocks(&mut log, 1_000), (None, None));
+
+        let send = Request::Send {
+            text: "More".to_owned(),
+            attachments: Vec::new(),
+        };
+        let sent = ask_turn(&mut log, send);
+        assert_eq!(clocks(&mut log, 2_000), (Some(2_000), None));
+
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(3), call, None);
+        assert_eq!(clocks(&mut log, 3_000), (Some(2_000), Some(3_000)));
+        assert_eq!(clocks(&mut log, 4_000), (Some(2_000), Some(3_000)));
+
+        ack(&mut log, sent, Outcome::Done);
+        assert_eq!(clocks(&mut log, 5_000), (None, None));
+    }
+
+    /// A call's time goes once its chat's turn ends, though the chat isn't
+    /// shown again.
+    #[test]
+    fn a_calls_time_goes_with_its_turn() {
+        let mut log = started();
+        let send = Request::Send {
+            text: "More".to_owned(),
+            attachments: Vec::new(),
+        };
+        let sent = ask_turn(&mut log, send);
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(3), call, None);
+        log.state.note_runs(1_000);
+        log.state.blocks(chat(), 1_000);
+        let times = |log: &Log| {
+            log.state
+                .running_since
+                .values()
+                .map(HashMap::len)
+                .sum::<usize>()
+        };
+        assert_eq!(times(&log), 1);
+
+        ack(&mut log, sent, Outcome::Done);
+        log.state.note_runs(2_000);
+        assert_eq!(times(&log), 0);
+        assert!(log.state.running_since.is_empty());
+    }
+
     /// What a home streamed and never finished, as a failed turn leaves
     /// it, goes once its run is idle and the log answers its chat, in either
     /// order. What it finished waits for its node, and an item of a run that
@@ -1981,6 +2087,7 @@ pub(crate) mod test {
                 title: ToolTitle::of(name, input, ToolStatus::Writing),
                 input: input.to_owned(),
                 status: ToolStatus::Writing,
+                running_since: None,
                 output: Vec::new(),
                 branches: None,
             };
@@ -2215,7 +2322,7 @@ pub(crate) mod test {
         assert_eq!(log.keys()[2..], [node(3), node(5), end(fourth)]);
 
         let mut reloaded = log.reload();
-        assert_eq!(reloaded.blocks(chat()), log.blocks());
+        assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
 
         // A message sent after it takes the notice away too.
         let next = ask_turn(
@@ -2228,7 +2335,7 @@ pub(crate) mod test {
         log.user(id(6), "Hello?", next);
         assert_eq!(log.keys()[2..], [node(3), node(5), node(6)]);
         let mut reloaded = log.reload();
-        assert_eq!(reloaded.blocks(chat()), log.blocks());
+        assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
     }
 
     /// Want of credit goes as a failure does once the chat goes on, but a
