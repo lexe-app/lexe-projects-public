@@ -26,7 +26,8 @@
 //! - Nesting stops at [`MAX_BLOCK_DEPTH`] quotes and lists, and at
 //!   [`MAX_INLINE_DEPTH`] spans; deeper ones are flattened into their parent.
 //! - Past a bound, a message is shown as written: past [`MAX_FORMULAS`], a
-//!   formula is its text.
+//!   formula is its text, and past [`MAX_TABLE_CELLS`], a table is a code block
+//!   of its source.
 //!
 //! [`MarkdownStream`] parses a message as it streams in, reparsing only its
 //! unfinished tail.
@@ -53,17 +54,23 @@ pub const MAX_INLINE_DEPTH: usize = 10;
 /// The most formulas a message draws, the first in its text. Each after
 /// them is its text as written, delimiters and all.
 pub const MAX_FORMULAS: usize = 500;
+/// The most cells a message draws in tables, their heads' included. Its
+/// tables draw in their text's order, and one whose cells would pass what
+/// is left is a code block of its source lines, as written, and draws none.
+pub const MAX_TABLE_CELLS: usize = 2_000;
 
 /// The counts past which a message is shown as written.
 #[derive(Clone, Copy, Debug)]
 struct Bounds {
     formulas: usize,
+    table_cells: usize,
 }
 
 impl Default for Bounds {
     fn default() -> Self {
         Self {
             formulas: MAX_FORMULAS,
+            table_cells: MAX_TABLE_CELLS,
         }
     }
 }
@@ -72,6 +79,7 @@ impl Default for Bounds {
 #[derive(Clone, Copy, Debug, Default)]
 struct Counts {
     formulas: usize,
+    table_cells: usize,
 }
 
 /// A block of markdown, tagged by its `kind`.
@@ -328,9 +336,17 @@ enum Frame {
         align: Vec<Align>,
         head: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
+        /// Where it starts, what the text had drawn then, and how many
+        /// footnote labels it had referenced.
+        start: usize,
+        before: Counts,
+        labels: usize,
     },
     /// The table's head or one of its rows.
     Row { head: bool, cells: Vec<Vec<Inline>> },
+    /// A table past [`Bounds::table_cells`], from `start`, to be a code block
+    /// of its source once `open` more ends close it.
+    Source { start: usize, open: usize },
     /// A run of containers too deep, or of kinds not enabled, and its
     /// length: what they hold goes to the frame below. A run is one frame,
     /// so that nesting past the limits makes no walk down the stack longer.
@@ -373,6 +389,8 @@ struct Builder<'a> {
     inline_depth: usize,
     /// How many links with a URL are open.
     open_links: usize,
+    /// Where the event being built starts.
+    at: usize,
     /// The offset of the latest event at the top level, and the counts then.
     top: (usize, Counts),
     starts: Vec<(usize, Counts)>,
@@ -407,6 +425,7 @@ impl Parsed {
             block_depth: 0,
             inline_depth: 0,
             open_links: 0,
+            at: 0,
             top: (0, counts),
             starts: Vec::new(),
             footnotes: Footnotes::default(),
@@ -452,6 +471,20 @@ impl Builder<'_> {
     fn event(&mut self, event: Event<'_>, range: Range<usize>) {
         if self.stack.len() == 1 {
             self.top = (range.start, self.counts);
+        }
+        self.at = range.start;
+        if let Some(Frame::Source { start, open }) = self.stack.last_mut() {
+            match event {
+                Event::Start(_) => *open += 1,
+                Event::End(_) => *open -= 1,
+                _ => (),
+            }
+            if *open == 0 {
+                let text = self.text[*start..range.end].to_owned();
+                self.stack.pop();
+                self.push_block(MdBlock::Code { lang: None, text });
+            }
+            return;
         }
         match event {
             Event::Start(tag) => self.start(tag),
@@ -560,6 +593,9 @@ impl Builder<'_> {
                     align: align.into_iter().map(Align::from).collect(),
                     head: Vec::new(),
                     rows: Vec::new(),
+                    start: self.at,
+                    before: self.counts,
+                    labels: self.footnotes.labels.len(),
                 }
             }
             Tag::TableHead => Frame::Row {
@@ -677,8 +713,9 @@ impl Builder<'_> {
             Frame::Inlines { kind, inlines } => self.end_inlines(kind, inlines),
             Frame::Code { lang, text } =>
                 self.push_block(MdBlock::Code { lang, text }),
-            Frame::Table { align, head, rows } =>
-                self.push_block(MdBlock::Table { align, head, rows }),
+            Frame::Table {
+                align, head, rows, ..
+            } => self.push_block(MdBlock::Table { align, head, rows }),
             Frame::Row { head, cells } => {
                 if let Some(Frame::Table {
                     head: table_head,
@@ -692,7 +729,7 @@ impl Builder<'_> {
                     }
                 }
             }
-            Frame::Flat(_) => (),
+            Frame::Flat(_) | Frame::Source { .. } => (),
         }
     }
 
@@ -707,8 +744,33 @@ impl Builder<'_> {
                 return self.push_block(MdBlock::Heading { level, inlines });
             }
             InlinesKind::Cell => {
-                if let Some(Frame::Row { cells, .. }) = self.stack.last_mut() {
-                    cells.push(autolinks::linkify(inlines));
+                let [
+                    ..,
+                    Frame::Table {
+                        start,
+                        before,
+                        labels,
+                        ..
+                    },
+                    Frame::Row { cells, .. },
+                ] = self.stack.as_mut_slice()
+                else {
+                    return;
+                };
+                cells.push(autolinks::linkify(inlines));
+                self.counts.table_cells += 1;
+                // Past the bound, the table and the row this cell is in are
+                // open, and the table is its source, which counts as no
+                // cell, formula or reference to a note.
+                if self.counts.table_cells > self.bounds.table_cells {
+                    let source = Frame::Source {
+                        start: *start,
+                        open: 2,
+                    };
+                    self.counts = *before;
+                    self.footnotes.forget(*labels);
+                    self.stack.truncate(self.stack.len() - 2);
+                    self.stack.push(source);
                 }
                 return;
             }
@@ -861,6 +923,14 @@ impl Footnotes {
         Inline::FootnoteRef {
             number: Self::number(place),
             url: None,
+        }
+    }
+
+    /// Forgets the labels past the first `len`, all of whose references
+    /// were dropped.
+    fn forget(&mut self, len: usize) {
+        for label in self.labels.drain(len..) {
+            self.places.remove(&Self::key(&label));
         }
     }
 
@@ -2427,6 +2497,144 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
         assert_eq!(stream(&reply, 7).blocks(), blocks);
     }
 
+    /// A table of `rows` rows, its head's included, by `columns` cells,
+    /// each of two digits, but the first, which is `first`.
+    fn table_text(rows: usize, columns: usize, first: &str) -> String {
+        let row = |r: usize| {
+            let cells = (0..columns).map(|c| match r * columns + c {
+                0 => first.to_owned(),
+                i => format!("{:02}", i % 100),
+            });
+            format!("|{}|\n", cells.collect::<Vec<_>>().join("|"))
+        };
+        let rule = format!("|{}\n", "---|".repeat(columns));
+        let mut text = row(0) + &rule;
+        text.extend((1..rows).map(row));
+        text
+    }
+
+    /// A table of `MAX_TABLE_CELLS` is a table.
+    #[test]
+    fn a_table_draws_max_table_cells() {
+        let (rows, columns) = (100, MAX_TABLE_CELLS / 100);
+        let reply = table_text(rows, columns, "a");
+        let blocks = parse(&reply);
+        let [
+            MdBlock::Table {
+                head, rows: body, ..
+            },
+        ] = blocks.as_slice()
+        else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(head.len(), columns);
+        assert_eq!(body.len(), rows - 1);
+        assert!(body.iter().all(|row| row.len() == columns));
+        assert_eq!(stream(&reply, 7).blocks(), blocks);
+    }
+
+    /// A table of more cells is a code block of its source, and its formulas
+    /// count for nothing.
+    #[test]
+    fn a_table_past_the_bound_is_its_source() {
+        // 2,001 cells.
+        let table = table_text(87, 23, "$a$");
+        assert_eq!(87 * 23, MAX_TABLE_CELLS + 1);
+        let after = formulas_text(MAX_FORMULAS, " ");
+        let reply = format!("Before.\n\n{table}\n{after}");
+        let blocks = parse(&reply);
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert_eq!(blocks[0], paragraph(vec![text("Before.")]));
+        let source = MdBlock::Code {
+            lang: None,
+            text: table.clone(),
+        };
+        assert_eq!(blocks[1], source);
+        assert_eq!(formulas(&blocks), MAX_FORMULAS);
+        assert_eq!(stream(&reply, 7).blocks(), blocks);
+    }
+
+    /// A text of 64 KB that is one table, tall or wide, is a code block of
+    /// its source, streamed too.
+    #[test]
+    fn a_text_of_a_table_is_its_source() {
+        for (rows, columns) in [(1_000, 20), (20, 1_000)] {
+            let reply = table_text(rows, columns, "a");
+            assert!(reply.len() > 60_000, "{}", reply.len());
+            let blocks = parse(&reply);
+            let source = MdBlock::Code {
+                lang: None,
+                text: reply.clone(),
+            };
+            assert_eq!(blocks, vec![source], "{rows} by {columns}");
+            let streamed = stream(&reply, 997).blocks();
+            assert_eq!(streamed, blocks, "{rows} by {columns}");
+        }
+    }
+
+    /// A message's tables draw `MAX_TABLE_CELLS` cells in all: of ten tables
+    /// of that many, tall or wide, the first is a table and the rest are
+    /// their source, streamed too.
+    #[test]
+    fn a_message_draws_max_table_cells() {
+        for (rows, columns) in [(100, 20), (2, 1_000)] {
+            let table = table_text(rows, columns, "a");
+            let reply = [table.as_str(); 10].join("\n");
+            let source = MdBlock::Code {
+                lang: None,
+                text: table.clone(),
+            };
+            let mut expected = parse(&table);
+            expected.extend(iter::repeat_n(source, 9));
+            let blocks = parse(&reply);
+            assert_eq!(blocks, expected, "{rows} by {columns}");
+            let streamed = stream(&reply, 997).blocks();
+            assert_eq!(streamed, blocks, "{rows} by {columns}");
+        }
+    }
+
+    /// A table whose cells would pass what is left of `MAX_TABLE_CELLS` is
+    /// its source and draws none, so a smaller one after it may draw.
+    #[test]
+    fn a_table_past_what_is_left_is_its_source() {
+        // 1,500, 600 and 400 cells.
+        let tables = [75, 30, 20].map(|rows| table_text(rows, 20, "a"));
+        let reply = tables.join("\n");
+        let source = MdBlock::Code {
+            lang: None,
+            text: tables[1].clone(),
+        };
+        let drawn = |table: &str| parse(table).remove(0);
+        let expected = vec![drawn(&tables[0]), source, drawn(&tables[2])];
+        let blocks = parse(&reply);
+        assert_eq!(blocks, expected);
+        for len in [7, 61] {
+            assert_eq!(stream(&reply, len).blocks(), blocks, "{len}");
+        }
+    }
+
+    /// A table shown as its source references no note, so a note referenced
+    /// only there is numbered as one never referenced.
+    #[test]
+    fn a_table_shown_as_its_source_references_no_note() {
+        let table = table_text(87, 23, "a[^x]");
+        let reply = format!("{table}\nb[^y]\n\n[^x]: X.\n\n[^y]: Y.\n");
+        let note = |text_: &str| vec![paragraph(vec![text(text_)])];
+        let expected = vec![
+            MdBlock::Code {
+                lang: None,
+                text: table.clone(),
+            },
+            paragraph(vec![text("b"), reference(1, None)]),
+            MdBlock::Footnotes {
+                notes: vec![note("Y."), note("X.")],
+            },
+        ];
+        let blocks = parse(&reply);
+        assert_eq!(blocks, expected);
+        assert_eq!(stream(&reply, 7).blocks(), blocks);
+    }
+
     /// An amount keeps its `$` in code, a link, an image and a table.
     #[test]
     fn an_amount_keeps_its_dollar() {
@@ -3121,6 +3329,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             ")",
             "|",
             "|---|",
+            "|a|b|\n|-|-|\n",
             ":-:",
             "---",
             "===",
@@ -3154,7 +3363,10 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             len in 1usize..12,
         ) {
             let text = pieces.concat();
-            let bounds = Bounds { formulas: 2 };
+            let bounds = Bounds {
+                formulas: 2,
+                table_cells: 3,
+            };
             prop_assert_eq!(
                 stream_within(&text, len, bounds).blocks(),
                 parse_within(&text, bounds),
