@@ -25,6 +25,8 @@
 //!   image inside a link is only its alt text.
 //! - Nesting stops at [`MAX_BLOCK_DEPTH`] quotes and lists, and at
 //!   [`MAX_INLINE_DEPTH`] spans; deeper ones are flattened into their parent.
+//! - Past a bound, a message is shown as written: past [`MAX_FORMULAS`], a
+//!   formula is its text.
 //!
 //! [`MarkdownStream`] parses a message as it streams in, reparsing only its
 //! unfinished tail.
@@ -32,6 +34,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    ops::Range,
 };
 
 use pulldown_cmark::{
@@ -47,6 +50,29 @@ pub const MAX_BLOCK_DEPTH: usize = 10;
 /// The most emphasis, strong, strikethrough and link spans nested in one
 /// another.
 pub const MAX_INLINE_DEPTH: usize = 10;
+/// The most formulas a message draws, the first in its text. Each after
+/// them is its text as written, delimiters and all.
+pub const MAX_FORMULAS: usize = 500;
+
+/// The counts past which a message is shown as written.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    formulas: usize,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            formulas: MAX_FORMULAS,
+        }
+    }
+}
+
+/// What a text has drawn, counted against [`Bounds`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Counts {
+    formulas: usize,
+}
 
 /// A block of markdown, tagged by its `kind`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,7 +190,11 @@ pub enum Inline {
 
 /// Parses `text`.
 pub fn parse(text: &str) -> Vec<MdBlock> {
-    Parsed::new(text).blocks
+    parse_within(text, Bounds::default())
+}
+
+fn parse_within(text: &str, bounds: Bounds) -> Vec<MdBlock> {
+    Parsed::new(text, bounds, Counts::default()).blocks
 }
 
 /// A message's markdown as it streams in. A top-level block can't change once
@@ -183,8 +213,11 @@ pub struct MarkdownStream {
     /// Where the unfinished tail starts: the start of a line.
     tail: usize,
     tail_blocks: Vec<MdBlock>,
+    /// What `done` drew.
+    done_counts: Counts,
     /// Whether the text has a definition or a DEL.
     whole: bool,
+    bounds: Bounds,
     /// How many bytes all parses so far have read.
     #[cfg(test)]
     parsed_len: usize,
@@ -223,7 +256,7 @@ impl MarkdownStream {
             starts,
             has_definitions,
             ..
-        } = Parsed::new(tail);
+        } = Parsed::new(tail, self.bounds, self.done_counts);
 
         if self.whole {
             self.tail_blocks = blocks;
@@ -232,6 +265,7 @@ impl MarkdownStream {
         if has_definitions || tail.contains(amounts::STAND_IN) {
             self.whole = true;
             self.done.clear();
+            self.done_counts = Counts::default();
             self.tail = 0;
             return self.reparse();
         }
@@ -241,7 +275,7 @@ impl MarkdownStream {
         let settled = tail.rmatch_indices('\n').nth(1).map(|(i, _)| i);
         let next = starts
             .iter()
-            .map(|&start| tail[..start].rfind('\n').map_or(0, |i| i + 1))
+            .map(|&(start, _)| tail[..start].rfind('\n').map_or(0, |i| i + 1))
             .enumerate()
             .skip(1)
             .rfind(|(_, line)| settled.is_some_and(|settled| *line <= settled));
@@ -249,6 +283,7 @@ impl MarkdownStream {
             Some((next, line)) if starts.len() == blocks.len() => {
                 let rest = blocks.split_off(next);
                 self.done.append(&mut blocks);
+                self.done_counts = starts[next].1;
                 self.tail += line;
                 self.tail_blocks = rest;
             }
@@ -263,8 +298,9 @@ impl MarkdownStream {
 /// or footnote definition.
 struct Parsed {
     blocks: Vec<MdBlock>,
-    /// The byte offset of each block's first event, but the footnotes'.
-    starts: Vec<usize>,
+    /// The byte offset of each block's first event, but the footnotes', and
+    /// what the text drew before it.
+    starts: Vec<(usize, Counts)>,
     has_definitions: bool,
     /// The most frames [`Builder`]'s stack held.
     #[cfg(test)]
@@ -326,22 +362,28 @@ enum InlinesKind {
 }
 
 /// Builds blocks from a parser's events.
-struct Builder {
+struct Builder<'a> {
+    /// The text parsed, as written.
+    text: &'a str,
+    bounds: Bounds,
+    /// What the text has drawn, from the text before it on.
+    counts: Counts,
     stack: Vec<Frame>,
     block_depth: usize,
     inline_depth: usize,
     /// How many links with a URL are open.
     open_links: usize,
-    /// The offset of the latest event at the top level.
-    top_start: usize,
-    starts: Vec<usize>,
+    /// The offset of the latest event at the top level, and the counts then.
+    top: (usize, Counts),
+    starts: Vec<(usize, Counts)>,
     footnotes: Footnotes,
     #[cfg(test)]
     longest_stack: usize,
 }
 
 impl Parsed {
-    fn new(text: &str) -> Self {
+    /// Parses `text`, after text that drew `counts`.
+    fn new(text: &str, bounds: Bounds, counts: Counts) -> Self {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_STRIKETHROUGH
@@ -355,6 +397,9 @@ impl Parsed {
         let has_definitions =
             parser.reference_definitions().iter().next().is_some();
         let mut builder = Builder {
+            text,
+            bounds,
+            counts,
             stack: vec![Frame::Blocks {
                 kind: BlocksKind::Root,
                 blocks: Vec::new(),
@@ -362,7 +407,7 @@ impl Parsed {
             block_depth: 0,
             inline_depth: 0,
             open_links: 0,
-            top_start: 0,
+            top: (0, counts),
             starts: Vec::new(),
             footnotes: Footnotes::default(),
             #[cfg(test)]
@@ -370,10 +415,9 @@ impl Parsed {
         };
         let mut formulas = bracket_math::Formulas::new(formulas);
         for (event, range) in parser.into_offset_iter() {
-            if builder.stack.len() == 1 {
-                builder.top_start = range.start;
-            }
-            formulas.feed(event, range, &mut |event| builder.event(event));
+            formulas.feed(event, range, &mut |event, range| {
+                builder.event(event, range)
+            });
         }
         builder.close_implicit();
         #[cfg(test)]
@@ -403,8 +447,12 @@ impl Parsed {
     }
 }
 
-impl Builder {
-    fn event(&mut self, event: Event<'_>) {
+impl Builder<'_> {
+    /// Builds `event`, at `range` of the text.
+    fn event(&mut self, event: Event<'_>, range: Range<usize>) {
+        if self.stack.len() == 1 {
+            self.top = (range.start, self.counts);
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(_) => self.end(),
@@ -424,14 +472,8 @@ impl Builder {
             Event::Code(text) => self.push_inline(Inline::Code {
                 text: text.into_string(),
             }),
-            Event::InlineMath(text) => self.push_inline(Inline::Math {
-                text: text.into_string(),
-                display: false,
-            }),
-            Event::DisplayMath(text) => self.push_inline(Inline::Math {
-                text: text.into_string(),
-                display: true,
-            }),
+            Event::InlineMath(tex) => self.push_math(&tex, false, range.start),
+            Event::DisplayMath(tex) => self.push_math(&tex, true, range.start),
             Event::SoftBreak => self.push_inline(Inline::SoftBreak),
             Event::HardBreak => self.push_inline(Inline::HardBreak),
             Event::Rule => self.push_block(MdBlock::Rule),
@@ -693,7 +735,7 @@ impl Builder {
     fn push_block(&mut self, block: MdBlock) {
         self.close_implicit();
         if self.stack.len() == 1 {
-            self.starts.push(self.top_start);
+            self.starts.push(self.top);
         }
         let frame = self
             .stack
@@ -709,6 +751,25 @@ impl Builder {
         self.push_inline(Inline::Text {
             text: text.to_owned(),
         });
+    }
+
+    /// Adds a formula of `tex`, written from `start`, or past the bound its
+    /// text, as written but for any line's container marks, and for a table
+    /// cell's escaped pipes, which a cell shows as `|`.
+    fn push_math(&mut self, tex: &str, display: bool, start: usize) {
+        if self.counts.formulas < self.bounds.formulas {
+            self.counts.formulas += 1;
+            let text = tex.to_owned();
+            return self.push_inline(Inline::Math { text, display });
+        }
+        let bracketed = self.text.as_bytes()[start] == b'\\';
+        let (open, close) = match (bracketed, display) {
+            (false, false) => ("$", "$"),
+            (false, true) => ("$$", "$$"),
+            (true, false) => ("\\(", "\\)"),
+            (true, true) => ("\\[", "\\]"),
+        };
+        self.push_text(&format!("{open}{tex}{close}"));
     }
 
     /// Adds `inline` to the nearest frame that holds inlines, merging text.
@@ -1076,7 +1137,7 @@ mod amounts {
 /// which reads nothing in it as markdown and whose events `Formulas::feed`
 /// passes on with the formula's math in its place.
 mod bracket_math {
-    use std::{iter, mem, ops::Range};
+    use std::{iter, mem};
 
     use super::*;
 
@@ -1415,12 +1476,13 @@ mod bracket_math {
 
         /// Passes `event`, at `range` of the masked text, on to `emit`, with
         /// each formula's math in place of its first blank, and the rest of
-        /// its blanks and line breaks left out.
+        /// its blanks and line breaks left out. Each event goes with where
+        /// it is: a formula's math from its opener to its closer.
         pub(super) fn feed(
             &mut self,
             event: Event<'_>,
             range: Range<usize>,
-            emit: &mut impl FnMut(Event<'_>),
+            emit: &mut impl FnMut(Event<'_>, Range<usize>),
         ) {
             while self
                 .formulas
@@ -1446,24 +1508,26 @@ mod bracket_math {
                     };
                     let mut at = range.start;
                     for formula in overlapping {
-                        if at < formula.range.start {
-                            emit(piece(at, formula.range.start));
+                        let start = formula.range.start;
+                        if at < start {
+                            emit(piece(at, start), at..start);
                         }
-                        if formula.range.start >= range.start {
+                        if start >= range.start {
                             let tex = CowStr::from(mem::take(&mut formula.tex));
-                            emit(match formula.display {
+                            let math = match formula.display {
                                 true => Event::DisplayMath(tex),
                                 false => Event::InlineMath(tex),
-                            });
+                            };
+                            emit(math, formula.range.clone());
                         }
                         at = at.max(formula.range.end.min(range.end));
                     }
                     if at < range.end {
-                        emit(piece(at, range.end));
+                        emit(piece(at, range.end), at..range.end);
                     }
                 }
                 Event::SoftBreak | Event::HardBreak if inside => (),
-                event => emit(event),
+                event => emit(event, range),
             }
         }
     }
@@ -1637,7 +1701,14 @@ mod test {
     /// Streams `text` in pieces of `len` bytes, or less to keep characters
     /// whole.
     fn stream(text: &str, len: usize) -> MarkdownStream {
-        let mut stream = MarkdownStream::new();
+        stream_within(text, len, Bounds::default())
+    }
+
+    fn stream_within(text: &str, len: usize, bounds: Bounds) -> MarkdownStream {
+        let mut stream = MarkdownStream {
+            bounds,
+            ..MarkdownStream::new()
+        };
         let mut rest = text;
         while !rest.is_empty() {
             let mut end = len.min(rest.len());
@@ -1649,6 +1720,17 @@ mod test {
             rest = after;
         }
         stream
+    }
+
+    /// How many of the inlines in `blocks` are formulas.
+    fn formulas(blocks: &[MdBlock]) -> usize {
+        let mut blocks = blocks.to_vec();
+        let mut count = 0;
+        let on_inline = &mut |inline: &mut Inline| {
+            count += usize::from(matches!(inline, Inline::Math { .. }));
+        };
+        visit(&mut blocks, &mut |_: &mut MdBlock| (), on_inline);
+        count
     }
 
     /// How deep the blocks nest: quotes and lists, and spans.
@@ -2269,6 +2351,82 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
         }
     }
 
+    /// `count` formulas, `$` and bracketed, inline and display, in turn.
+    fn formulas_text(count: usize, sep: &str) -> String {
+        let formulas = ["$x$", "$$y$$", "\\(z\\)", "\\[w\\]"];
+        let formulas = formulas.iter().cycle().take(count).copied();
+        formulas.collect::<Vec<_>>().join(sep)
+    }
+
+    /// A message draws the first `MAX_FORMULAS` formulas, `$` and bracketed
+    /// alike, in its text's order.
+    #[test]
+    fn a_message_draws_max_formulas() {
+        let reply = formulas_text(MAX_FORMULAS, " ");
+        let blocks = parse(&reply);
+        assert_eq!(formulas(&blocks), MAX_FORMULAS);
+        let [MdBlock::Paragraph { inlines }] = blocks.as_slice() else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(inlines.last(), Some(&math("w", true)));
+        assert_eq!(stream(&reply, 7).blocks(), blocks);
+    }
+
+    /// Past `MAX_FORMULAS`, each formula is the text written, delimiters and
+    /// all, as are those of a later block.
+    #[test]
+    fn a_formula_past_the_bound_is_text() {
+        let reply = format!(
+            "{}\n\nAnd $v$, \\(u\\), \\[t\\] and $$s$$.",
+            formulas_text(MAX_FORMULAS + 1, " "),
+        );
+        let blocks = parse(&reply);
+        assert_eq!(formulas(&blocks), MAX_FORMULAS);
+        let [MdBlock::Paragraph { inlines }, later] = blocks.as_slice() else {
+            panic!("{blocks:?}");
+        };
+        let drawn = inlines.len() - 1;
+        assert_eq!(inlines[drawn - 1], math("w", true));
+        assert_eq!(inlines[drawn], text(" $x$"));
+        let written = "And $v$, \\(u\\), \\[t\\] and $$s$$.";
+        assert_eq!(*later, paragraph(vec![text(written)]));
+        assert_eq!(stream(&reply, 7).blocks(), blocks);
+    }
+
+    /// A text of 64 KB of formulas, in one paragraph or one to a paragraph,
+    /// draws only the first `MAX_FORMULAS`, streamed too.
+    #[test]
+    fn a_text_of_formulas_draws_max_formulas() {
+        for (sep, len) in [(" ", 997), ("\n\n", 61)] {
+            let count = 64 * 1024 / (4 + sep.len());
+            let reply = formulas_text(count, sep);
+            let blocks = parse(&reply);
+            assert_eq!(formulas(&blocks), MAX_FORMULAS, "{sep:?}");
+            assert_eq!(stream(&reply, len).blocks(), blocks, "{sep:?}");
+        }
+    }
+
+    /// Past `MAX_FORMULAS`, a formula in a table's cell is its text as
+    /// written but for the cell's escaped pipes, which the cell shows as
+    /// `|`, as it does in its other text and in a formula drawn.
+    #[test]
+    fn a_formula_past_the_bound_in_a_cell_shows_its_pipes() {
+        let row = "|\\(a\\|b\\)|$c\\|d$|e\\|f|\n";
+        let reply = format!(
+            "{}\n\n{row}|-|-|-|\n{row}",
+            formulas_text(MAX_FORMULAS - 2, " "),
+        );
+        let blocks = parse(&reply);
+        let MdBlock::Table { head, rows, .. } = &blocks[1] else {
+            panic!("{blocks:?}");
+        };
+        let drawn = [math("a|b", false), math("c|d", false), text("e|f")];
+        assert_eq!(*head, drawn.map(|inline| vec![inline]));
+        let written = [text("\\(a|b\\)"), text("$c|d$"), text("e|f")];
+        assert_eq!(*rows, [written.map(|inline| vec![inline])]);
+        assert_eq!(stream(&reply, 7).blocks(), blocks);
+    }
+
     /// An amount keeps its `$` in code, a link, an image and a table.
     #[test]
     fn an_amount_keeps_its_dollar() {
@@ -2831,7 +2989,10 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             ]
         };
         let past = MAX_BLOCK_DEPTH.max(MAX_INLINE_DEPTH) + 1;
-        let longest = |text: &str| Parsed::new(text).longest_stack;
+        let longest = |text: &str| {
+            Parsed::new(text, Bounds::default(), Counts::default())
+                .longest_stack
+        };
         for (deep, shallow) in iter::zip(nested(1_000), nested(past)) {
             assert_eq!(longest(&deep), longest(&shallow), "{shallow}");
         }
@@ -2984,6 +3145,20 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         ) {
             let text = pieces.concat();
             prop_assert_eq!(stream(&text, len).blocks(), parse(&text));
+        }
+
+        /// So it does past bounds low enough for a few pieces to pass.
+        #[test]
+        fn streaming_past_the_bounds_equals_parsing(
+            pieces in prop::collection::vec(piece(), 0..60),
+            len in 1usize..12,
+        ) {
+            let text = pieces.concat();
+            let bounds = Bounds { formulas: 2 };
+            prop_assert_eq!(
+                stream_within(&text, len, bounds).blocks(),
+                parse_within(&text, bounds),
+            );
         }
     }
 }
