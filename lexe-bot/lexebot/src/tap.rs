@@ -119,13 +119,17 @@ impl Tap {
     /// How long a prefill keeps the cache warm enough not to send another.
     const PREFILL_INTERVAL: Duration = Duration::from_secs(60);
     /// How often a request that failed in a way that may pass is sent.
-    const TRIES: u32 = 3;
-    /// How long before the first retry; each waits twice as long.
-    const RETRY_AFTER: Duration = if cfg!(test) {
+    const TRIES: usize = 5;
+    /// How long before the first retry; each waits twice as long as the
+    /// last.
+    const RETRY_WAIT: Duration = if cfg!(test) {
         Duration::from_millis(10)
     } else {
         Duration::from_millis(500)
     };
+    /// The longest a refusal's `Retry-After` may ask to wait before a retry,
+    /// in place of the step's wait. One that asks longer fails at once.
+    const MAX_ASKED_WAIT: Duration = Duration::from_secs(8);
     /// How often a request refused at the key's cap is sent again.
     const CAP_RETRY: Duration = if cfg!(test) {
         Duration::from_millis(10)
@@ -330,6 +334,23 @@ impl Tap {
             | ProviderError::Unchecked(_) => false,
         }
     }
+
+    /// How long to wait before sending again a request that failed with
+    /// `error`: as long as its refusal's `Retry-After` asks, up to
+    /// [`Self::MAX_ASKED_WAIT`], or else `step`. `None` if it isn't sent
+    /// again.
+    fn retry_wait(error: &ProviderError, step: Duration) -> Option<Duration> {
+        if !Self::retryable(error) {
+            return None;
+        }
+        match error {
+            ProviderError::Status {
+                retry_after: Some(asked),
+                ..
+            } => (*asked <= Self::MAX_ASKED_WAIT).then_some(*asked),
+            _ => Some(step),
+        }
+    }
 }
 
 #[async_trait]
@@ -368,7 +389,7 @@ impl Tap {
         };
         self.secrets.scrub_request(&mut request);
 
-        let mut wait = Self::RETRY_AFTER;
+        let mut step = Self::RETRY_WAIT;
         let mut tries = 1;
         let mut attempt = 0;
         let mut cap_deadline = None;
@@ -402,15 +423,17 @@ impl Tap {
                     tracing::info!("At the key's cap, waiting: {message}");
                     tokio::time::sleep(Self::CAP_RETRY.min(left)).await;
                 }
-                Err(error)
-                    if tries < Self::TRIES && Self::retryable(&error) =>
-                {
+                Err(error) => {
+                    let wait = Self::retry_wait(&error, step)
+                        .filter(|_| tries < Self::TRIES);
+                    let Some(wait) = wait else {
+                        return Err(error);
+                    };
                     tracing::debug!("Retrying a model request: {error:?}");
                     tokio::time::sleep(wait).await;
-                    wait *= 2;
+                    step *= 2;
                     tries += 1;
                 }
-                Err(error) => return Err(error),
             }
         };
 
@@ -633,20 +656,52 @@ mod test {
         }
     }
 
-    /// Fails every request with `error`, counting each.
+    /// An answer of "Hi" from `model`, with no usage.
+    fn hi(model: ModelId) -> ResponseStream {
+        let response = Response {
+            model,
+            text: "Hi".to_owned(),
+            reasoning: None,
+            calls: Vec::new(),
+            usage: None,
+            stop: Stop::End,
+        };
+        ResponseStream::new(stream::iter([Ok(Event::Done(response))]))
+    }
+
+    /// Fails each request with the next of its errors, and answers once they
+    /// run out, noting when each was sent.
     struct Failing {
-        error: ProviderError,
-        sent: Mutex<u32>,
+        errors: Mutex<VecDeque<ProviderError>>,
+        sent: Mutex<Vec<Instant>>,
+    }
+
+    impl Failing {
+        fn new(errors: impl IntoIterator<Item = ProviderError>) -> Arc<Self> {
+            Arc::new(Self {
+                errors: Mutex::new(errors.into_iter().collect()),
+                sent: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// How long it was between each send and the next.
+        fn waits(&self) -> Vec<Duration> {
+            let sent = self.sent.lock().unwrap();
+            sent.windows(2).map(|pair| pair[1] - pair[0]).collect()
+        }
     }
 
     #[async_trait]
     impl Provider for Failing {
         async fn stream(
             &self,
-            _: Request,
+            request: Request,
         ) -> Result<ResponseStream, ProviderError> {
-            *self.sent.lock().unwrap() += 1;
-            Err(self.error.clone())
+            self.sent.lock().unwrap().push(Instant::now());
+            match self.errors.lock().unwrap().pop_front() {
+                Some(error) => Err(error),
+                None => Ok(hi(request.model)),
+            }
         }
     }
 
@@ -729,17 +784,7 @@ mod test {
                 let message = "Key is over its limit".to_owned();
                 return Err(ProviderError::AtCap(message));
             }
-            let response = Response {
-                model: request.model,
-                text: "Hi".to_owned(),
-                reasoning: None,
-                calls: Vec::new(),
-                usage: None,
-                stop: Stop::End,
-            };
-            Ok(ResponseStream::new(stream::iter([Ok(Event::Done(
-                response,
-            ))])))
+            Ok(hi(request.model))
         }
     }
 
@@ -846,15 +891,12 @@ mod test {
     #[tokio::test]
     async fn a_timeout_isnt_tried_again() {
         let tries = async |error: ProviderError| {
-            let inner = Arc::new(Failing {
-                error: error.clone(),
-                sent: Mutex::new(0),
-            });
+            let inner = Failing::new(iter::repeat_n(error.clone(), Tap::TRIES));
             let funds = Arc::new(Funds::new(true));
             let tap = capped_tap(fixed(inner.clone()), funds);
             let failed = tap.stream(request("glm-5-3", None)).await.err();
             assert_eq!(failed, Some(error));
-            *inner.sent.lock().unwrap()
+            inner.sent.lock().unwrap().len()
         };
         let detail = || "Connection refused".to_owned();
         let unreachable = ProviderError::Unreachable(detail());
@@ -862,6 +904,59 @@ mod test {
         assert_eq!(tries(ProviderError::Transport(detail())).await, Tap::TRIES);
         let timeout = ProviderError::FirstTimeout(Duration::from_secs(300));
         assert_eq!(tries(timeout).await, 1);
+    }
+
+    /// A request refused in a way that may pass is sent [`Tap::TRIES`]
+    /// times at most, waiting twice as long before each retry as before the
+    /// last, or as long as its refusal asks, up to [`Tap::MAX_ASKED_WAIT`].
+    /// One that asks longer fails at once. Each fails in its refusal's
+    /// words.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_request_is_tried_a_while() {
+        let busy = |retry_after| ProviderError::Status {
+            status: 503,
+            message: "Busy".to_owned(),
+            retry_after,
+        };
+        // The waits between its tries, and the request's error.
+        let send = async |errors: Vec<ProviderError>| {
+            let inner = Failing::new(errors);
+            let funds = Arc::new(Funds::new(true));
+            let tap = capped_tap(fixed(inner.clone()), funds);
+            let sent = tap.stream(request("glm-5-3", None)).await;
+            (inner.waits(), sent.err())
+        };
+        let step = Tap::RETRY_WAIT;
+        let steps = vec![step, step * 2, step * 4, step * 8];
+
+        // It succeeds on the fifth try, and fails after the fifth.
+        assert_eq!(send(vec![busy(None); 4]).await, (steps.clone(), None));
+        let (waits, failed) = send(vec![busy(None); 5]).await;
+        assert_eq!(waits, steps);
+        let words = "The model's provider failed (503). Try again, or pick \
+                     another model.";
+        assert_eq!(failed.unwrap().to_string(), words);
+
+        // A refusal's `Retry-After` replaces its step's wait.
+        let secs = Duration::from_secs;
+        let max = Tap::MAX_ASKED_WAIT;
+        let asked = vec![busy(Some(secs(3))), busy(None), busy(Some(max))];
+        assert_eq!(send(asked).await, (vec![secs(3), step * 2, max], None));
+
+        // One that asks longer fails at once.
+        let long = busy(Some(max + secs(1)));
+        assert_eq!(send(vec![long.clone()]).await, (Vec::new(), Some(long)));
+    }
+
+    /// An answer that broke once begun isn't sent again.
+    #[tokio::test]
+    async fn an_answer_begun_isnt_tried_again() {
+        let replies = [Reply::cut("Hi"), Reply::text("Hi")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let tap = tinfoil_tap(&endpoint, Arc::new(Funds::new(true)));
+        let stream = tap.stream(request("glm-5-3", None)).await.unwrap();
+        assert!(stream.response().await.is_err());
+        assert_eq!(endpoint.replies_left(), 1);
     }
 
     const NEW_KEY: &str = "tk_new_0123456789abcdef";
@@ -938,19 +1033,10 @@ mod test {
         ) -> Result<ResponseStream, ProviderError> {
             let (delay, error) = self.0.lock().unwrap().pop_front().unwrap();
             tokio::time::sleep(delay).await;
-            if let Some(error) = error {
-                return Err(error);
+            match error {
+                Some(error) => Err(error),
+                None => Ok(hi(request.model)),
             }
-            let response = Response {
-                model: request.model,
-                text: "Hi".to_owned(),
-                reasoning: None,
-                calls: Vec::new(),
-                usage: None,
-                stop: Stop::End,
-            };
-            let events = [Ok(Event::Done(response))];
-            Ok(ResponseStream::new(stream::iter(events)))
         }
     }
 
@@ -963,6 +1049,7 @@ mod test {
         let refused = ProviderError::Status {
             status: 400,
             message: "Bad request".to_owned(),
+            retry_after: None,
         };
         let timeout = ProviderError::FirstTimeout(secs(300));
         let delays = [

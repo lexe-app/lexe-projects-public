@@ -185,7 +185,12 @@ pub enum ProviderError {
     IdleTimeout(Duration),
     /// The endpoint refused the request.
     #[error("{}", Self::status_words(*.status, .message))]
-    Status { status: u16, message: String },
+    Status {
+        status: u16,
+        message: String,
+        /// How long its `Retry-After` asked to wait before sending again.
+        retry_after: Option<Duration>,
+    },
     /// The model refused the request as longer than its context.
     #[error("This chat is too long for the model: {0}")]
     TooLong(String),
@@ -305,7 +310,13 @@ mod test {
     fn failures_say_whose_they_are() {
         let words = |status| {
             let message = "Bad key".to_owned();
-            ProviderError::Status { status, message }.to_string()
+            let retry_after = None;
+            ProviderError::Status {
+                status,
+                message,
+                retry_after,
+            }
+            .to_string()
         };
         assert_eq!(
             words(307),

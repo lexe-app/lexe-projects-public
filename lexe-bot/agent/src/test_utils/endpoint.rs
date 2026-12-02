@@ -509,6 +509,7 @@ mod test {
             ProviderError::Status {
                 status: 429,
                 message: "Slow down".to_owned(),
+                retry_after: None,
             }
         );
 

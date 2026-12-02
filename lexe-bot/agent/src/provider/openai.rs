@@ -188,16 +188,25 @@ impl OpenAi {
         format!("data:{media_type};base64,{data}")
     }
 
-    /// What a response of `status` with `body` refuses. vLLM, which serves
-    /// the models on Tinfoil, says when a request is longer than the
-    /// model's context. Tinfoil refuses a key at its cap with 429
-    /// `insufficient_quota`, and its other 429s are rate limits.
-    /// lexerouter's fake Tinfoil refuses it with 402.
-    fn refusal(status: u16, body: &str) -> ProviderError {
+    /// What a response of `status` with `body` refuses, asking to wait
+    /// `retry_after` before sending again. vLLM, which serves the models on
+    /// Tinfoil, says when a request is longer than the model's context.
+    /// Tinfoil refuses a key at its cap with 429 `insufficient_quota`, and
+    /// its other 429s are rate limits. lexerouter's fake Tinfoil refuses it
+    /// with 402.
+    fn refusal(
+        status: u16,
+        body: &str,
+        retry_after: Option<Duration>,
+    ) -> ProviderError {
         // Its body may name where it redirects to.
         if (300..400).contains(&status) {
             let message = "A redirect, which isn't followed".to_owned();
-            return ProviderError::Status { status, message };
+            return ProviderError::Status {
+                status,
+                message,
+                retry_after,
+            };
         }
         let message = Self::error_message(body);
         if status == 400 && message.contains("maximum context length") {
@@ -211,7 +220,19 @@ impl OpenAi {
         if at_cap {
             return ProviderError::AtCap(message);
         }
-        ProviderError::Status { status, message }
+        ProviderError::Status {
+            status,
+            message,
+            retry_after,
+        }
+    }
+
+    /// How long a refusal's `Retry-After` asks to wait, if it says so in
+    /// seconds.
+    fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+        let value = headers.get(reqwest::header::RETRY_AFTER)?;
+        let secs = value.to_str().ok()?.trim().parse().ok()?;
+        Some(Duration::from_secs(secs))
     }
 
     /// Whether an error body's code or type is `insufficient_quota`.
@@ -316,9 +337,10 @@ impl Provider for OpenAi {
 
         let status = response.status();
         if !status.is_success() {
+            let retry_after = Self::retry_after(response.headers());
             let body = tokio::time::timeout_at(deadline, response.text()).await;
             let body = body.ok().and_then(Result::ok).unwrap_or_default();
-            return Err(Self::refusal(status.as_u16(), &body));
+            return Err(Self::refusal(status.as_u16(), &body, retry_after));
         }
 
         let bytes = response.bytes_stream();
@@ -965,14 +987,15 @@ mod test {
             include_str!("testdata/kimi-k3-1-pro-too-long.json"),
         ];
         for body in refusals {
-            let refusal = OpenAi::refusal(400, body);
+            let refusal = OpenAi::refusal(400, body, None);
             let ProviderError::TooLong(message) = refusal else {
                 panic!("Not too long: {refusal:?}");
             };
             let start = "This model's maximum context length";
             assert!(message.starts_with(start), "{message}");
         }
-        let other = OpenAi::refusal(400, r#"{"error":{"message":"No"}}"#);
+        let body = r#"{"error":{"message":"No"}}"#;
+        let other = OpenAi::refusal(400, body, None);
         assert!(matches!(other, ProviderError::Status { status: 400, .. }));
     }
 
@@ -981,14 +1004,14 @@ mod test {
     #[test]
     fn a_key_at_its_cap_is_refused_as_such() {
         let body = r#"{"error":{"message":"Key is over its limit"}}"#;
-        let refusal = OpenAi::refusal(402, body);
+        let refusal = OpenAi::refusal(402, body, None);
         assert_eq!(
             refusal,
             ProviderError::AtCap("Key is over its limit".into())
         );
 
         let refused = |reply| match reply {
-            Reply::Status(status, body) => OpenAi::refusal(status, &body),
+            Reply::Status(status, body) => OpenAi::refusal(status, &body, None),
             reply => panic!("Not a refusal: {reply:?}"),
         };
         let message = "Spend limit reached for this API key.";
@@ -1168,23 +1191,23 @@ mod test {
         );
     }
 
+    /// Answers one request on `listener` with `head`, and no body.
+    async fn answer(listener: tokio::net::TcpListener, head: String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 4096]).await;
+        let response =
+            format!("{head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        stream.write_all(response.as_bytes()).await.unwrap();
+    }
+
     /// A redirect is an error naming its status, and the request goes
     /// nowhere else.
     #[tokio::test]
     async fn redirects_arent_followed() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-        /// Answers one request on `listener` with `head`.
-        async fn answer(listener: TcpListener, head: String) {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let _ = stream.read(&mut [0; 4096]).await;
-            let response = format!(
-                "{head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-        }
+        use tokio::net::TcpListener;
+
         let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = elsewhere.local_addr().unwrap();
         let redirecting = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1201,13 +1224,46 @@ mod test {
 
         let key = Some(SecretString::new("sk-test".to_owned()));
         let refused = OpenAi::new(&url, key).stream(request()).await.err();
-        let Some(ProviderError::Status { status, message }) = refused else {
+        let Some(ProviderError::Status {
+            status, message, ..
+        }) = refused
+        else {
             panic!("Not refused");
         };
         assert_eq!(status, 307);
         assert!(!message.contains("secret"), "{message}");
         assert!(!elsewhere.is_finished());
         elsewhere.abort();
+    }
+
+    /// A refusal keeps how long its `Retry-After` asks to wait, if it says
+    /// so in seconds.
+    #[tokio::test]
+    async fn a_refusal_keeps_its_retry_after() {
+        use tokio::net::TcpListener;
+
+        let cases = [
+            ("\r\nRetry-After: 3", Some(Duration::from_secs(3))),
+            ("\r\nRetry-After: Wed, 02 Dec 2026 09:00:00 GMT", None),
+            ("\r\nRetry-After: soon", None),
+            ("", None),
+        ];
+        for (header, asked) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let head = format!("HTTP/1.1 503 Service Unavailable{header}");
+            tokio::spawn(answer(listener, head));
+            let refused = OpenAi::new(&url, None).stream(request()).await.err();
+            let Some(ProviderError::Status {
+                status: 503,
+                retry_after,
+                ..
+            }) = refused
+            else {
+                panic!("Not refused: {refused:?}");
+            };
+            assert_eq!(retry_after, asked, "{header}");
+        }
     }
 
     /// A connection never made is unreachable, and one closed before the
