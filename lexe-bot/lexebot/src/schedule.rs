@@ -10,7 +10,8 @@
 //! down runs once what came due meanwhile: the latest occurrence it missed.
 //! A cloud home leaves its next alarm with the backend whenever it changes,
 //! and before it stops, so that the backend wakes it then. Unless the
-//! settings allow unattended work, nothing runs.
+//! settings allow unattended work, which an account without settings
+//! doesn't, nothing runs, and the tools say so.
 
 use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
 
@@ -37,6 +38,12 @@ use crate::{
     start::Place,
     time,
 };
+
+/// What the routine tools say while routines are paused, for the model to
+/// pass on.
+pub const PAUSED: &str = "Routines are paused, as \"Work while I'm away\" is \
+                          off, so none runs until the user turns it on in \
+                          Settings. Tell them so.";
 
 /// Answers a `routine` request: the routine as it asks, or a refusal.
 pub fn answer(
@@ -274,12 +281,16 @@ impl CreateRoutine {
     /// Creates the routine `input` asks for.
     async fn create(&self, input: Value) -> Result<String, String> {
         let routine = Self::routine(self.0.home, input)?;
-        self.0
-            .log
-            .read(|model| helpers::check(model, self.0.home, &routine))?;
+        let paused = self.0.log.read(|model| {
+            helpers::check(model, self.0.home, &routine)?;
+            Ok::<_, String>(!helpers::unattended(model))
+        })?;
         let next = next_fire(&routine, time::now_ms());
         let id = routine.id;
         self.0.write(routine).await?;
+        if paused {
+            return Ok(format!("Saved routine {id}. {PAUSED}"));
+        }
         let next = next
             .and_then(|at| Timestamp::from_millisecond(at as i64).ok())
             .map_or("never".to_owned(), |at| at.to_string());
@@ -329,7 +340,9 @@ impl Tool for CreateRoutine {
     fn description(&self) -> &str {
         "Schedule a prompt to run later, once or repeatedly, even when nobody \
          is here. Give either `cron` (with `tz`) or `at`. Each run posts the \
-         prompt to `chat`, or to a new chat if none is given."
+         prompt to `chat`, or to a new chat if none is given. Routines run \
+         only while the user's \"Work while I'm away\" setting is on: when \
+         the result says it is off, tell the user."
     }
 
     fn schema(&self) -> Value {
@@ -387,14 +400,15 @@ impl Tool for CreateRoutine {
 }
 
 impl ListRoutines {
-    /// Lists the home's routines, with when each last ran and runs next.
+    /// Lists the home's routines, with when each last ran and runs next,
+    /// after [`PAUSED`] while routines are paused.
     fn list(&self) -> String {
         let shown = |at: u64| {
             let at = Timestamp::from_millisecond(i64::try_from(at).ok()?);
             at.ok().map(|at| at.to_string())
         };
-        let routines = self.0.log.read_routines(|model, changed| {
-            model
+        let (paused, routines) = self.0.log.read_routines(|model, changed| {
+            let routines = model
                 .routines()
                 .filter(|routine| routine.home == self.0.home)
                 .map(|routine| {
@@ -410,9 +424,14 @@ impl ListRoutines {
                         "next": next_fire(routine, after).and_then(shown),
                     })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (!helpers::unattended(model), routines)
         });
-        Value::Array(routines).to_string()
+        let routines = Value::Array(routines);
+        match paused {
+            true => format!("{PAUSED}\n{routines}"),
+            false => routines.to_string(),
+        }
     }
 }
 
@@ -538,18 +557,24 @@ mod helpers {
         Ok(())
     }
 
+    /// Whether the home may work with nobody present: only once the
+    /// settings say so. An account has no settings until its user first
+    /// saves them, and such work spends credits, so it must be chosen.
+    pub(super) fn unattended(model: &Model) -> bool {
+        model.settings().is_some_and(|settings| settings.unattended)
+    }
+
     /// The home's routines, each with after when its occurrences count,
-    /// unless the settings forbid unattended work. `changed` says when each
-    /// routine last changed, and `tried` which occurrence of each the
-    /// schedule last tried to run.
+    /// unless it may not work unattended. `changed` says when each routine
+    /// last changed, and `tried` which occurrence of each the schedule last
+    /// tried to run.
     pub(super) fn routines(
         model: &Model,
         changed: &BTreeMap<RoutineId, u64>,
         home: HomeId,
         tried: &BTreeMap<RoutineId, u64>,
     ) -> Vec<(Routine, u64)> {
-        let unattended = model.settings().is_none_or(|s| s.unattended);
-        if !unattended {
+        if !unattended(model) {
             return Vec::new();
         }
         model
