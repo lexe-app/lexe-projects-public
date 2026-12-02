@@ -3296,6 +3296,11 @@ impl Ctx {
         text: &str,
         moved: bool,
     ) -> Option<Outcome> {
+        // A test's texts: see `script::render_cost`. Answered whatever the
+        // credit.
+        if let Some(name) = text.strip_prefix(script::RENDER_COST) {
+            return self.render_cost(home, chat, name).await;
+        }
         if self.lock().spendable_micro() <= 0 {
             return Some(Outcome::NoCredit);
         }
@@ -3359,6 +3364,49 @@ impl Ctx {
     ) -> Result<Option<Outcome>, Stopped> {
         self.assistant(home, chat, None, text).await?;
         Ok(Some(Outcome::Done))
+    }
+
+    /// Replies with the test text `name` names (`script::render_cost`),
+    /// written whole, or streamed in 200 pieces first if `name` ends
+    /// `:streamed`.
+    async fn render_cost(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        name: &str,
+    ) -> Option<Outcome> {
+        let (name, streamed) = match name.strip_suffix(":streamed") {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
+        let text = script::render_cost(name)
+            .unwrap_or_else(|| format!("No render-cost text {name}."));
+        let id = NodeId::from_rng(&mut SysRng::new());
+        if streamed {
+            let len = text.len().div_ceil(200);
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
+                let mut end = len.min(rest.len());
+                while !rest.is_char_boundary(end) {
+                    end += 1;
+                }
+                let (piece, after) = rest.split_at(end);
+                let field = DeltaField::Text;
+                if self.stream_piece(home, chat, id, field, piece).is_err() {
+                    return Some(Outcome::Stopped);
+                }
+                rest = after;
+                self.platform.sleep(Ctx::DELTA_INTERVAL).await;
+            }
+        }
+        let payload = Payload::Assistant {
+            text,
+            reasoning: None,
+            model: ModelId::from(script::MODEL),
+            usage: None,
+        };
+        self.node(home, chat, id, payload, None);
+        Some(Outcome::Done)
     }
 
     /// Starts on a reply, then fails.
@@ -5088,6 +5136,214 @@ mod script {
 
     /// The model the fake agent claims to be.
     pub(super) const MODEL: &str = "deepseek-v4.1-flash";
+
+    /// The keyword of a test's texts, as `render-cost:math-inline`.
+    pub(super) const RENDER_COST: &str = "render-cost:";
+
+    /// A test's text `name`, sized to a reply's ceiling (16,384 tokens, at
+    /// about 4 bytes each), to measure what drawing it costs. It ends with
+    /// a paragraph that counts its units and bytes.
+    pub(super) fn render_cost(name: &str) -> Option<String> {
+        const SIZE: usize = 64 * 1024;
+        // Room for the last paragraph.
+        let body = SIZE - 80;
+        let (text, units) = match name {
+            "control" => ("Done.".to_owned(), 1),
+            "warm" => (
+                "A formula, $x^2 + y_{1}$, and code:\n\n```rust\nlet a = 1;\n```"
+                    .to_owned(),
+                2,
+            ),
+            "math-inline" => fill(body, " ", |i| format!("$x_{{{i}}}$")),
+            "math-display" => fill(body, "\n\n", |i| format!("$$x_{{{i}}}$$")),
+            "math-same" => fill(body, " ", |_| "$x_{1}$".to_owned()),
+            "table-tall" => (table(1_000, 20), 20_000),
+            "table-wide" => (table(20, 1_000), 20_000),
+            "list" => fill(body, "\n", |_| "- a".to_owned()),
+            "paragraphs" => fill(body, "\n\n", |_| "a".to_owned()),
+            "links" => fill(body, " ", |i| format!("[a](https://a.io/{i})")),
+            "bare-urls" => fill(body, " ", |i| format!("https://a.io/{i}")),
+            "footnotes" => footnotes(body),
+            "code-big" => code(body - 12),
+            "code-coloured" => code(49_000),
+            "code-blocks" => fill(body, "\n\n", |i| {
+                format!("```rust\nlet a = {i};\n```")
+            }),
+            "code-spans" => fill(body, " ", |_| "`a`".to_owned()),
+            "long-word" => ("a".repeat(body), 1),
+            "long-code" => (format!("`{}`", "a".repeat(body - 2)), 1),
+            "emphasis" => fill(body, " ", |i| {
+                if i % 2 == 1 { "*a*" } else { "_a_" }.to_owned()
+            }),
+            "headings" => fill(body, "\n", |_| "# a".to_owned()),
+            "prose" => prose(body),
+            // Smaller texts, of 500 formulas, of 999 list items (with the
+            // last paragraph, 1,000 blocks), and a table of 2,000 cells.
+            "math-500" => (vec!["$x_{1}$"; 500].join(" "), 500),
+            "list-999" => (vec!["- a"; 999].join("\n"), 999),
+            "table-2000" => (table(99, 20), 2_000),
+            // As many tables of 2,000 cells as fit, tall and wide.
+            "tables-tall" => fill(body, "\n\n", |_| table(99, 20)),
+            "tables-wide" => fill(body, "\n\n", |_| table(1, 1_000)),
+            _ => return None,
+        };
+        let len = text.len();
+        Some(format!(
+            "{text}\n\nEnd of {name}: {units} units, {len} bytes."
+        ))
+    }
+
+    /// Units `unit(1)`, `unit(2)`, …, joined by `sep`, as many as fit in
+    /// `size` bytes, and how many.
+    fn fill(
+        size: usize,
+        sep: &str,
+        unit: impl Fn(usize) -> String,
+    ) -> (String, usize) {
+        let mut text = String::new();
+        let mut n = 0;
+        loop {
+            let next = unit(n + 1);
+            let sep = if n == 0 { "" } else { sep };
+            if text.len() + sep.len() + next.len() > size {
+                return (text, n);
+            }
+            text.push_str(sep);
+            text.push_str(&next);
+            n += 1;
+        }
+    }
+
+    /// A table of `rows` by `cols` cells of two digits.
+    fn table(rows: usize, cols: usize) -> String {
+        let line = |cell: &dyn Fn(usize) -> String| {
+            let mut line = String::from("|");
+            for c in 0..cols {
+                line.push_str(&cell(c));
+                line.push('|');
+            }
+            line
+        };
+        let mut text = line(&|_| "h".to_owned());
+        text.push('\n');
+        text.push_str(&line(&|_| "-".to_owned()));
+        for r in 0..rows {
+            text.push('\n');
+            text.push_str(&line(&|c| format!("{:02}", (r * cols + c) % 100)));
+        }
+        text
+    }
+
+    /// Each note's reference in one paragraph, then the notes.
+    fn footnotes(size: usize) -> (String, usize) {
+        let (mut refs, mut notes) = (String::new(), String::new());
+        let mut n = 0;
+        loop {
+            let i = n + 1;
+            let r = format!("a[^{i}] ");
+            let note = format!("\n\n[^{i}]: b");
+            if refs.len() + notes.len() + r.len() + note.len() > size {
+                return (format!("{}{notes}", refs.trim_end()), n);
+            }
+            refs.push_str(&r);
+            notes.push_str(&note);
+            n += 1;
+        }
+    }
+
+    /// One block of Rust, its code at most `size` bytes, and its lines.
+    fn code(size: usize) -> (String, usize) {
+        let (code, lines) =
+            fill(size, "\n", |i| format!("let x{i} = {i} + 1; // line {i}"));
+        (format!("```rust\n{code}\n```"), lines)
+    }
+
+    /// Ordinary prose, as a long honest answer has it: sections of
+    /// paragraphs, with a list, a table, a code block and a few formulas;
+    /// and its paragraphs.
+    fn prose(size: usize) -> (String, usize) {
+        const WORDS: [&str; 40] = [
+            "the", "agent", "reads", "your", "notes", "and", "writes", "a",
+            "short", "summary", "of", "what", "changed", "since", "last",
+            "week", "while", "it", "keeps", "each", "file", "on", "its",
+            "computer", "so", "that", "only", "you", "can", "see", "them",
+            "which", "means", "every", "report", "stays", "private", "with",
+            "careful", "detail",
+        ];
+        const INLINE: [&str; 4] = [
+            "$E = mc^2$",
+            "$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$",
+            "$a^2 + b^2 = c^2$",
+            "$\\int_0^1 x^2\\,dx = \\frac{1}{3}$",
+        ];
+        let mut seed: u64 = 1;
+        let mut next = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let mut text = String::new();
+        let mut paragraphs = 0;
+        loop {
+            let mut block = String::new();
+            if paragraphs % 8 == 0 {
+                let section = paragraphs / 8 + 1;
+                block.push_str(&format!("## Section {section}\n\n"));
+            }
+            for s in 0..3 + next(4) {
+                let words = 8 + next(13);
+                for w in 0..words {
+                    let word = WORDS[next(WORDS.len())];
+                    if w == 0 {
+                        let mut chars = word.chars();
+                        let first = chars.next().unwrap().to_ascii_uppercase();
+                        block.push(first);
+                        block.push_str(chars.as_str());
+                    } else {
+                        block.push(' ');
+                        block.push_str(word);
+                    }
+                }
+                if s == 1 && paragraphs % 10 == 5 {
+                    let formula = INLINE[paragraphs / 10 % INLINE.len()];
+                    block.push_str(&format!(", as {formula} says"));
+                }
+                block.push_str(". ");
+            }
+            let mut block = block.trim_end().to_owned();
+            match paragraphs {
+                3 => block.push_str(
+                    "\n\n- Read the notes\n- Write the summary\n- Keep \
+                     the files\n- Check the report\n- Send it to you",
+                ),
+                12 => {
+                    block.push_str("\n\n| File | Size | Changed | Kept |\n");
+                    block.push_str("|---|---:|---|---|");
+                    for r in 1..=8 {
+                        block.push_str(&format!(
+                            "\n| notes-{r}.md | {} KB | day {r} | yes |",
+                            r * 3
+                        ));
+                    }
+                }
+                20 => block
+                    .push_str("\n\n$$\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$"),
+                28 => block.push_str(
+                    "\n\n```python\ndef summary(notes):\n    \
+                     return [n.title for n in notes if n.changed]\n```",
+                ),
+                _ => {}
+            }
+            let sep = if text.is_empty() { "" } else { "\n\n" };
+            if text.len() + sep.len() + block.len() > size {
+                return (text, paragraphs);
+            }
+            text.push_str(sep);
+            text.push_str(&block);
+            paragraphs += 1;
+        }
+    }
 
     pub(super) const REASONING: &str = "They want me to look into their \
                                        notes. I'll list the folder first, \
