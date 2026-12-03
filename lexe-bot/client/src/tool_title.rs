@@ -63,7 +63,7 @@ impl ToolTitle {
             ),
             "shell" => (words("Running", "Ran"), arg("command")),
             "web_search" => (
-                words("Searching the web:", "Searched the web:"),
+                words("Searching the web for", "Searched the web for"),
                 arg("query"),
             ),
             "read_page" => (words("Reading", "Read"), arg("url").map(host)),
@@ -379,7 +379,7 @@ mod test {
     list path: Listing | Listed
     search pattern: Searching files for | Searched files for
     shell command: Running | Ran
-    web_search query: Searching the web: | Searched the web:
+    web_search query: Searching the web for | Searched the web for
     remember note: Remembering: | Remembered:
     edit_memory -: Changing its memory | Changed its memory
     list_connections -: Checking your connections | Checked your connections
