@@ -27,7 +27,6 @@ use lexe_bot_core::{
     vault::VaultKey,
 };
 use lexe_hex::hex;
-use reqwest::StatusCode;
 use secrecy::ExposeSecret;
 use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
 
@@ -318,7 +317,7 @@ impl Running {
 
     /// Signs in, reads the log, and starts answering it once the backend
     /// starts the home, which it waits for while the account has no credit
-    /// left.
+    /// left. It waits out each call's failures that may pass.
     pub async fn start(
         start: Start,
         wiring: &dyn Wiring,
@@ -395,6 +394,14 @@ impl Running {
                 }
             }
         };
+        // While a call fails in a way that may pass, the socket says what
+        // can't be done for now, and why.
+        let failing = |cant: &'static str| {
+            move |why: &str| {
+                let message = format!("{cant} for now: {why}");
+                waiting(LocalReply::Error { message })
+            }
+        };
         let too_old = match &update {
             Some(_) => Place::MACHINE_UPDATES,
             None => place.too_old(),
@@ -403,8 +410,16 @@ impl Running {
             let waiting = waiting(LocalReply::UpdateRequired { why });
             helpers::until_switched(update.as_deref(), waiting)
         };
+        let sign_in = || {
+            let cant = failing("the backend can't sign the home in");
+            let call = || backend.sign_in();
+            helpers::until_passed(&backend, "the sign-in", call, cant)
+        };
         let signed_in = helpers::until_current(
-            || helpers::sign_in(&backend, waiting(LocalReply::KeyRefused)),
+            || {
+                let refused = waiting(LocalReply::KeyRefused);
+                helpers::sign_in(&backend, &sign_in, refused)
+            },
             too_old,
             outdated,
         );
@@ -431,10 +446,10 @@ impl Running {
             replica,
             limits,
         );
-        let caught_up = helpers::catch_up(&log, &backend, |error| {
-            let message = format!("the log can't be read for now: {error}");
-            waiting(LocalReply::Error { message })
-        });
+        // A read that fails for now reads on from the last record read.
+        let cant = failing("the log can't be read");
+        let caught_up =
+            helpers::until_passed(&backend, "the log", || log.catch_up(), cant);
         match caught_up.await {
             // A later release reset the log, which only an update follows,
             // so the home waits for one, idle.
@@ -455,11 +470,18 @@ impl Running {
             Some(_) => bail!("The log names another key for home {id}"),
             None => bail!("The log has no home {id}"),
         }
+        // The backend charges nothing for `home/start` and changes nothing a
+        // first call didn't, so a repeat after a lost answer is safe.
+        let start = || {
+            let cant = failing("the backend can't start the home");
+            let call = || backend.home_start(id);
+            helpers::until_passed(&backend, "the home's start", call, cant)
+        };
         let start_funded = || {
             let backoff =
                 Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
             let no_credit = waiting(LocalReply::NoCredit);
-            helpers::start_funded(|| backend.home_start(id), backoff, no_credit)
+            helpers::start_funded(&start, backoff, no_credit)
         };
         let started = helpers::until_current(start_funded, too_old, outdated)
             .await?
@@ -835,57 +857,59 @@ mod helpers {
         started
     }
 
-    /// Reads `log` to its end. While the backend can't be reached, fails or
-    /// refuses a read for now, as past the account's budget for reads, it
-    /// reads on from the last record read after each of [`Backoff`]'s waits,
-    /// meanwhile running `waiting` with the first failure. Each failure is
-    /// logged as [`Unreachable`] says it, and one line as the wait ends. Any
-    /// other failure, as one that says the home is wrong, ends it at once.
-    pub(super) async fn catch_up<W>(
-        log: &HomeLog,
+    /// `call`'s result, once it no longer fails in a way that may pass
+    /// ([`BackendError::may_pass`]), as while `backend` restarts. Until then
+    /// it calls again after each of [`Backoff`]'s waits, meanwhile running
+    /// `waiting` with why the first call failed. It logs one line naming
+    /// `what` and why as the wait begins, and one as it ends. Any other
+    /// failure, as one that says the home is wrong, ends it at once.
+    pub(super) async fn until_passed<T, C, F, W>(
         backend: &Backend,
-        waiting: impl FnOnce(&BackendError) -> W,
-    ) -> Result<(), BackendError>
+        what: &str,
+        mut call: C,
+        waiting: impl FnOnce(&str) -> W,
+    ) -> Result<T, BackendError>
     where
+        C: FnMut() -> F,
+        F: Future<Output = Result<T, BackendError>>,
         W: Future<Output = Infallible>,
     {
-        let passing = |error: &BackendError| match error {
-            BackendError::Http(_) => true,
-            BackendError::Api { status, .. } =>
-                status.is_server_error()
-                    || matches!(
-                        *status,
-                        StatusCode::REQUEST_TIMEOUT
-                            | StatusCode::TOO_MANY_REQUESTS
-                    ),
-            _ => false,
-        };
-        let error = match log.catch_up().await {
-            Err(error) if passing(&error) => error,
-            read => return read,
+        let error = match call().await {
+            Err(error) if error.may_pass() => error,
+            result => return result,
         };
 
-        let mut unreachable = Unreachable::new("the log", backend);
-        unreachable.failed(&error);
-        let waiting = waiting(&error);
+        // A proxy in front of the backend may answer with a page of its
+        // own as the error's message, so the status stands for it.
+        let why = match &error {
+            BackendError::Api { status, .. } =>
+                format!("The backend answered {status}"),
+            error => error.to_string(),
+        };
+        let url = backend.url();
+        tracing::warn!(
+            "Reaching the backend at {url} for {what} failed: {why}; \
+             trying again"
+        );
+        let waiting = waiting(&why);
         let tries = async {
             let mut backoff = Backoff::new();
             loop {
                 backoff.wait().await;
-                match log.catch_up().await {
-                    Err(error) if passing(&error) => unreachable.failed(&error),
-                    read => return read,
+                match call().await {
+                    Err(error) if error.may_pass() => (),
+                    result => return result,
                 }
             }
         };
-        let read = tokio::select! {
-            read = tries => read,
+        let result = tokio::select! {
+            result = tries => result,
             never = waiting => match never {},
         };
-        if read.is_ok() {
-            tracing::info!("The log reads again; starting");
+        if result.is_ok() {
+            tracing::info!("Reached the backend for {what} again");
         }
-        read
+        result
     }
 
     /// `call`'s result, once the backend takes this lexebot. While it says
@@ -932,17 +956,22 @@ mod helpers {
         Ok(result)
     }
 
-    /// Signs in to `backend`, waiting while it refuses the key, as it does a
-    /// deleted account's once its keys are dropped. That can't be told from
-    /// a fault, and a home that exited on it would be started again within
-    /// 30 s, so it waits here, offering the key ever less often, meanwhile
-    /// running `waiting`. It logs one line as the wait begins and one as it
-    /// ends.
-    pub(super) async fn sign_in(
+    /// Signs in to `backend` with `sign_in`, waiting while it refuses the
+    /// key, as it does a deleted account's once its keys are dropped. That
+    /// can't be told from a fault, and a home that exited on it would be
+    /// started again within 30 s, so it waits here, offering the key ever
+    /// less often, meanwhile running `waiting`. It logs one line as the wait
+    /// begins and one as it ends.
+    pub(super) async fn sign_in<S, F>(
         backend: &Backend,
+        mut sign_in: S,
         waiting: impl Future<Output = Infallible>,
-    ) -> Result<(), BackendError> {
-        let error = match backend.sign_in().await {
+    ) -> Result<(), BackendError>
+    where
+        S: FnMut() -> F,
+        F: Future<Output = Result<(), BackendError>>,
+    {
+        let error = match sign_in().await {
             Err(error @ BackendError::KeyRefused(_)) => error,
             signed => return signed,
         };
@@ -951,7 +980,7 @@ mod helpers {
         let tries = async {
             loop {
                 backend.refusal_over().await;
-                match backend.sign_in().await {
+                match sign_in().await {
                     Err(BackendError::KeyRefused(_)) => (),
                     signed => return signed,
                 }
@@ -1261,31 +1290,18 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::{io, net::SocketAddr, path::PathBuf};
+    use std::{collections::VecDeque, net::SocketAddr, path::PathBuf};
 
     use lexe_bot_core::{
         api::{ConnectClients, Provider},
         ids::ModelId,
     };
+    use lexe_crypto::ed25519;
+    use reqwest::StatusCode;
     use tokio::time;
 
     use super::*;
-    use crate::vault::VaultKind;
-
-    /// The log's lines, collected.
-    #[derive(Clone, Default)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Lines {
-        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(data);
-            Ok(data.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::{test_utils::Lines, vault::VaultKind};
 
     fn api_error(status: StatusCode, kind: BotErrorKind) -> BackendError {
         BackendError::Api {
@@ -1293,6 +1309,12 @@ mod test {
             code: Some(kind.code()),
             msg: format!("{kind:?}"),
         }
+    }
+
+    const URL: &str = "https://app.lexe.bot";
+
+    fn backend() -> Backend {
+        Backend::new(URL, ed25519::KeyPair::from_seed(&[1; 32]))
     }
 
     /// From 5 seconds up to a minute, as a real home waits.
@@ -1344,16 +1366,7 @@ mod test {
     /// once as it ends. The clock is tokio's, paused.
     #[tokio::test(start_paused = true)]
     async fn a_start_waits_for_credit() {
-        let lines = Lines::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer({
-                let lines = lines.clone();
-                move || lines.clone()
-            })
-            .finish();
-        let _logging = tracing::subscriber::set_default(subscriber);
-
+        let (lines, _logging) = Lines::capture();
         let begun = time::Instant::now();
         let tries = Mutex::new(Vec::new());
         let start = || {
@@ -1379,8 +1392,7 @@ mod test {
             let waited = pair[1] - pair[0];
             assert!(step / 2 <= waited && waited <= step, "{tries:?}");
         }
-        let lines = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-        let lines = lines.lines().collect::<Vec<_>>();
+        let lines = lines.lines();
         assert_eq!(lines.len(), 2, "{lines:#?}");
         assert!(lines[0].ends_with("waiting for it"), "{}", lines[0]);
         assert!(lines[1].ends_with("starting"), "{}", lines[1]);
@@ -1411,15 +1423,7 @@ mod test {
             ),
         ];
         for (place, words) in places {
-            let lines = Lines::default();
-            let subscriber = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer({
-                    let lines = lines.clone();
-                    move || lines.clone()
-                })
-                .finish();
-            let _logging = tracing::subscriber::set_default(subscriber);
+            let (lines, _logging) = Lines::capture();
 
             // Refused twice, then taken.
             let mut refusals = 2;
@@ -1448,9 +1452,7 @@ mod test {
                 .unwrap();
 
             assert_eq!(said.as_deref(), Some(words), "{place:?}");
-            let lines =
-                String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-            let lines = lines.lines().collect::<Vec<_>>();
+            let lines = lines.lines();
             assert_eq!(lines.len(), 2, "{lines:#?}");
             let refused = format!("{words}; asking again every hour");
             assert!(lines[0].ends_with(&refused), "{}", lines[0]);
@@ -1458,8 +1460,7 @@ mod test {
         }
     }
 
-    /// Any other failure of the start ends it at once, for the service to
-    /// try again, or not at all.
+    /// Any failure but a lack of credit ends the wait for credit at once.
     #[tokio::test(start_paused = true)]
     async fn only_a_lack_of_credit_waits() {
         let failures = [
@@ -1483,5 +1484,99 @@ mod test {
             assert_eq!(error.to_string(), shown);
             assert_eq!(begun.elapsed(), Duration::ZERO);
         }
+    }
+
+    /// While a call fails in a way that may pass, it is made again after a
+    /// quarter of a second, then twice as long each time, each wait cut
+    /// short at random by up to half, and the home says the first failure
+    /// as it waits. The wait is logged once as it begins and once as it
+    /// ends. The clock is tokio's, paused.
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_that_may_pass_is_waited_out() {
+        let (lines, _logging) = Lines::capture();
+        let unsent = reqwest::Client::new().get("nowhere").build();
+        let mut failures = VecDeque::from([
+            BackendError::Api {
+                status: StatusCode::BAD_GATEWAY,
+                code: None,
+                msg: "<html>A proxy's page</html>".to_owned(),
+            },
+            BackendError::Http(unsent.unwrap_err()),
+            api_error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited),
+            api_error(StatusCode::REQUEST_TIMEOUT, BotErrorKind::Timeout),
+        ]);
+        // The proxy's page is said nowhere.
+        let first = "The backend answered 502 Bad Gateway";
+
+        let begun = time::Instant::now();
+        let mut tries = Vec::new();
+        let call = || {
+            tries.push(begun.elapsed());
+            let failure = failures.pop_front();
+            async move { failure.map_or(Ok(()), Err) }
+        };
+        let mut said = None;
+        let waiting = |why: &str| {
+            said = Some(why.to_owned());
+            future::pending()
+        };
+        helpers::until_passed(&backend(), "the call", call, waiting)
+            .await
+            .unwrap();
+
+        assert_eq!(said.as_deref(), Some(first));
+        let steps = [250, 500, 1000, 2000].map(Duration::from_millis);
+        assert_eq!(tries.len(), steps.len() + 1, "{tries:?}");
+        for (pair, step) in tries.windows(2).zip(steps) {
+            let waited = pair[1] - pair[0];
+            assert!(step / 2 <= waited && waited <= step, "{tries:?}");
+        }
+        let lines = lines.lines();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        let began = format!(
+            "Reaching the backend at {URL} for the call failed: {first}; \
+             trying again"
+        );
+        assert!(lines[0].ends_with(&began), "{}", lines[0]);
+        let ended = "Reached the backend for the call again";
+        assert!(lines[1].ends_with(ended), "{}", lines[1]);
+    }
+
+    /// A failure that says the call is wrong, or won't be taken as it
+    /// stands, ends it at once, with nothing said.
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_for_good_ends_at_once() {
+        let (lines, _logging) = Lines::capture();
+        let failures = [
+            api_error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection),
+            api_error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+            api_error(StatusCode::CONFLICT, BotErrorKind::NoCredit),
+            api_error(StatusCode::GONE, BotErrorKind::AccountDeleted),
+            api_error(
+                StatusCode::UPGRADE_REQUIRED,
+                BotErrorKind::UpdateRequired,
+            ),
+            BackendError::KeyRefused("Refused".to_owned()),
+            BackendError::Silent,
+        ];
+        for failure in failures {
+            let shown = failure.to_string();
+            let mut failure = Some(failure);
+            let begun = time::Instant::now();
+            let call = || {
+                let failure = failure.take().expect("Called once");
+                async move { Err::<(), _>(failure) }
+            };
+            let waiting = |_: &str| -> future::Pending<Infallible> {
+                panic!("Waited on {shown}")
+            };
+            let error =
+                helpers::until_passed(&backend(), "the call", call, waiting)
+                    .await
+                    .unwrap_err();
+            assert_eq!(error.to_string(), shown);
+            assert_eq!(begun.elapsed(), Duration::ZERO);
+        }
+        assert_eq!(lines.lines(), Vec::<String>::new());
     }
 }

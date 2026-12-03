@@ -13,7 +13,11 @@ pub mod microsoft;
 pub mod mime;
 pub mod search;
 
-use std::{env, fs, path::Path, sync::Arc};
+use std::{
+    env, fs, io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
@@ -41,6 +45,7 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use secrecy::{ExposeSecret, Secret};
 use serde_json::{Map, Value, json};
+use tracing::subscriber::DefaultGuard;
 
 use self::backend::{FakeBackend, Password};
 use crate::{
@@ -382,6 +387,44 @@ pub fn real_provider() -> Option<(String, api::Provider)> {
 /// ([`ScriptedEndpoint::set_aside`](lexe_bot_agent::test_utils::endpoint::ScriptedEndpoint::set_aside)).
 pub fn is_title(body: &Value) -> bool {
     body["messages"][0]["content"] == title::INSTRUCTION
+}
+
+/// The lines logged at info and above on a test's thread, as `lexebot`
+/// writes them.
+#[derive(Clone, Default)]
+pub struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl Lines {
+    /// Collects the lines logged on this thread until the guard drops.
+    pub fn capture() -> (Self, DefaultGuard) {
+        let lines = Self::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer({
+                let lines = lines.clone();
+                move || lines.clone()
+            })
+            .finish();
+        (lines, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// The lines so far.
+    pub fn lines(&self) -> Vec<String> {
+        let text = self.0.lock().unwrap();
+        let text = String::from_utf8_lossy(&text);
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
+impl io::Write for Lines {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Gives a home a harness and a computer of the test's, and a provider that

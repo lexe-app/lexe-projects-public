@@ -65,8 +65,11 @@ use crate::{backend::Backend, login::SignInBy, time};
 pub struct FakeBackend {
     /// `http://127.0.0.1:<port>`.
     pub url: String,
+    addr: SocketAddr,
     state: Arc<Fake>,
-    server: JoinHandle<()>,
+    router: Router,
+    /// What serves `router` at `addr`, unless it stopped listening.
+    server: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// A route whose replies the fake can make too long for a home to take.
@@ -154,6 +157,8 @@ struct Fake {
     outdated: watch::Sender<bool>,
     /// How many starts it refused for want of credit or as too old.
     refused_starts: watch::Sender<usize>,
+    /// While set, how it refuses each `home/start`.
+    refuse_starts: Mutex<Option<(StatusCode, BotErrorKind)>>,
     /// What each request and each of the home's sockets said its client
     /// is, if anything.
     clients: Mutex<BTreeSet<Option<String>>>,
@@ -170,6 +175,8 @@ struct Fake {
     refuse_keys: AtomicBool,
     /// How many keys it refused so.
     refused_keys: watch::Sender<usize>,
+    /// While set, how `/v1/auth` refuses each sign-in.
+    refuse_sign_ins: Mutex<Option<(StatusCode, BotErrorKind)>>,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
     /// The codes mailed to sign in, oldest first.
@@ -329,12 +336,14 @@ impl FakeBackend {
             no_credit: AtomicBool::new(false),
             outdated: watch::channel(false).0,
             refused_starts: watch::channel(0).0,
+            refuse_starts: Mutex::new(None),
             clients: Mutex::new(BTreeSet::new()),
             gone: watch::channel(None).0,
             spared: Mutex::new(None),
             gone_sign_ins: AtomicUsize::new(0),
             refuse_keys: AtomicBool::new(false),
             refused_keys: watch::channel(0).0,
+            refuse_sign_ins: Mutex::new(None),
             password: Mutex::new(None),
             mailed: Mutex::new(Vec::new()),
             login_codes: AtomicUsize::new(0),
@@ -380,11 +389,37 @@ impl FakeBackend {
             .with_state(state.clone())
             .layer(middleware::from_fn_with_state(state.clone(), gone));
         let listener = TcpListener::bind(addr).await.expect("Binds");
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
+        let addr = listener.local_addr().unwrap();
+        let server = Self::serve(listener, router.clone());
+        Self {
+            url: format!("http://{addr}"),
+            addr,
+            state,
+            router,
+            server: Mutex::new(Some(server)),
+        }
+    }
+
+    fn serve(listener: TcpListener, router: Router) -> JoinHandle<()> {
+        tokio::spawn(async move {
             axum::serve(listener, router).await.expect("Serves");
-        });
-        Self { url, state, server }
+        })
+    }
+
+    /// Stops listening until [`Self::listen_again`], so that a connection
+    /// to it is refused, as one to a backend that is down. A connection
+    /// open already is still served.
+    pub async fn stop_listening(&self) {
+        let server = self.server.lock().unwrap().take().expect("Listens");
+        server.abort();
+        // Its listener closes as it ends.
+        let _ = server.await;
+    }
+
+    pub async fn listen_again(&self) {
+        let listener = TcpListener::bind(self.addr).await.expect("Binds");
+        let server = Self::serve(listener, self.router.clone());
+        *self.server.lock().unwrap() = Some(server);
     }
 
     /// Lets the account log in with the password that `password` keeps.
@@ -535,6 +570,26 @@ impl FakeBackend {
     pub async fn wait_refused_keys(&self, keys: usize) {
         let mut refused = self.state.refused_keys.subscribe();
         let _ = refused.wait_for(|refused| *refused >= keys).await;
+    }
+
+    /// Refuses each sign-in with `status` and `kind`, until
+    /// [`Self::let_sign_ins_through`].
+    pub fn refuse_sign_ins(&self, status: StatusCode, kind: BotErrorKind) {
+        *self.state.refuse_sign_ins.lock().unwrap() = Some((status, kind));
+    }
+
+    pub fn let_sign_ins_through(&self) {
+        *self.state.refuse_sign_ins.lock().unwrap() = None;
+    }
+
+    /// Refuses each `home/start` with `status` and `kind`, until
+    /// [`Self::let_starts_through`].
+    pub fn refuse_starts(&self, status: StatusCode, kind: BotErrorKind) {
+        *self.state.refuse_starts.lock().unwrap() = Some((status, kind));
+    }
+
+    pub fn let_starts_through(&self) {
+        *self.state.refuse_starts.lock().unwrap() = None;
     }
 
     /// Waits until `home/start` has refused `starts` starts for want of
@@ -864,7 +919,9 @@ impl FakeBackend {
 
 impl Drop for FakeBackend {
     fn drop(&mut self) {
-        self.server.abort();
+        if let Some(server) = self.server.get_mut().unwrap() {
+            server.abort();
+        }
     }
 }
 
@@ -1085,6 +1142,9 @@ async fn auth(
     else {
         return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadSignedRequest);
     };
+    if let Some((status, kind)) = *fake.refuse_sign_ins.lock().unwrap() {
+        return error(status, kind);
+    }
     if fake.refuse_keys.load(Ordering::SeqCst) {
         fake.refused_keys.send_modify(|refused| *refused += 1);
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
@@ -1466,6 +1526,9 @@ async fn home_start(
 ) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    if let Some((status, kind)) = *fake.refuse_starts.lock().unwrap() {
+        return error(status, kind);
     }
     if fake.no_credit.load(Ordering::SeqCst) {
         fake.refused_starts.send_modify(|refused| *refused += 1);

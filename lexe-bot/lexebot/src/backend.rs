@@ -213,6 +213,23 @@ impl BackendError {
 }
 
 impl BackendError {
+    /// Whether the failure may pass while the request stands: the backend
+    /// couldn't be reached, failed, or asked to be called later. A start
+    /// waits these out.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::Http(_) => true,
+            Self::Api { status, .. } =>
+                status.is_server_error()
+                    || matches!(
+                        *status,
+                        StatusCode::REQUEST_TIMEOUT
+                            | StatusCode::TOO_MANY_REQUESTS
+                    ),
+            _ => false,
+        }
+    }
+
     /// Whether the backend said this lexebot is too old.
     pub fn is_too_old(&self) -> bool {
         self.kind() == Some(BotErrorKind::UpdateRequired)

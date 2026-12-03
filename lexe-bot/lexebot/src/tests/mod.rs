@@ -3,6 +3,7 @@
 
 mod approvals;
 mod attachments;
+mod blips;
 mod catch_up;
 mod chats;
 mod connections;
