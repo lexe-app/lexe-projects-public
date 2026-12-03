@@ -1141,6 +1141,8 @@ pub enum BlockContent {
         /// The tool call's node, which `approve` names.
         call: String,
         name: String,
+        /// What the call does, as its own block's title says.
+        title: ToolTitle,
         /// The call's arguments, as JSON text.
         input: String,
         state: ApprovalState,

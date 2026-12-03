@@ -171,6 +171,10 @@ output: Array<OutputPart>, branches: Branches | null, } | { "kind": "approval",
  */
 call: string, name: string, 
 /**
+ * What the call does, as its own block's title says.
+ */
+title: ToolTitle, 
+/**
  * The call's arguments, as JSON text.
  */
 input: string, state: ApprovalState, 

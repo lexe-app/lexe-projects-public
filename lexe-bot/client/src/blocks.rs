@@ -427,12 +427,14 @@ impl Renderer<'_> {
                 }
             },
         };
+        let title = self.title(node.id, name, input, status);
         self.push(
             approval_key(node.id),
             at,
             BlockContent::Approval {
                 call: node.id.to_string(),
                 name: name.to_owned(),
+                title,
                 input: input.to_owned(),
                 state,
                 why: asks_why(reason),
@@ -1796,6 +1798,36 @@ pub(crate) mod test {
         let exposed = "Asks first because this chat has read mail or calendar.";
         let said = [Some(unsandboxed), Some(exposed), None, None];
         assert_eq!(whys, said.map(|why| why.map(str::to_owned)));
+    }
+
+    /// An approval names what its call does as the call's block does, not
+    /// by the tool's name.
+    #[test]
+    fn an_approval_reads_as_its_calls_title() {
+        let mut log = started();
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: r#"{"command":"ls -la"}"#.to_owned(),
+            gate: Some(Gate::Approval),
+            reason: None,
+        };
+        log.node(id(3), call, None);
+
+        let titles = log
+            .blocks()
+            .into_iter()
+            .filter_map(|block| match block.content {
+                BlockContent::ToolCall { title, .. }
+                | BlockContent::Approval { title, .. } => Some(title),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let running = ToolTitle {
+            action: "Running".to_owned(),
+            detail: Some("ls -la".to_owned()),
+        };
+        assert_eq!(titles, [running.clone(), running]);
     }
 
     /// A session speaks only for its own home's chats, and what it streams
