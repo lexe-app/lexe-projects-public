@@ -396,16 +396,18 @@ impl Provider for Client {
 impl Client {
     /// The client of the proxy at `address`.
     fn inner(&self, address: SocketAddr) -> Arc<OpenAi> {
-        let mut inner = self.inner.lock().unwrap();
-        if let Some((at, client)) = &*inner
+        if let Some((at, client)) = &*self.inner.lock().unwrap()
             && *at == address
         {
             return client.clone();
         }
+
+        // The home can't see this lock to stop when a panic poisons it, so
+        // build the client, which can panic, outside it.
         let key = SecretString::new(self.key.clone());
         let url = self.proxied.url_at(address);
         let client = Arc::new(OpenAi::new(&url, Some(key)));
-        *inner = Some((address, client.clone()));
+        *self.inner.lock().unwrap() = Some((address, client.clone()));
         client
     }
 }

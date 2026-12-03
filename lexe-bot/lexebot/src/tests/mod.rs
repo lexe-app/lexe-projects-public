@@ -538,6 +538,16 @@ async fn before_end<T>(
     }
 }
 
+/// Waits until the home stops itself, as a panic stops it.
+async fn stops(running: &Running) {
+    let mut panicked = running.home.panicked.subscribe();
+    let stopped = panicked.wait_for(|panicked| *panicked);
+    tokio::time::timeout(PATIENCE, stopped)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 /// Poisons `lock`, as a panic while it is held does.
 fn poison<T: Send>(lock: &Mutex<T>) {
     thread::scope(|scope| {

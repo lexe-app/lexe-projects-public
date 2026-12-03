@@ -81,6 +81,9 @@ pub struct Home {
     pub uploads: Uploads,
     /// Set once the home starts to stop.
     pub shutdown: watch::Sender<bool>,
+    /// Set once a task of the home panicked, or a panic poisoned the state
+    /// the whole home shares, either of which stops it.
+    pub panicked: Arc<watch::Sender<bool>>,
     /// Set once a client asks the halted home to start over, which it does
     /// once it stops.
     pub starting_over: watch::Sender<bool>,
@@ -204,6 +207,37 @@ impl Home {
     pub async fn stopped(&self) {
         let mut shutdown = self.shutdown.subscribe();
         let _ = shutdown.wait_for(|stopping| *stopping).await;
+    }
+
+    /// Ends the home, as a panic in one of its tasks does, if a panic
+    /// poisoned a lock on state the whole home shares, which it may have
+    /// left half changed. Called where a panic is caught, ahead of the
+    /// cleanup, which may wait for good, as for the log's check, or panic on
+    /// the poisoned lock. So the stop may cut the cleanup off, as a kill
+    /// would.
+    pub fn end_if_poisoned(&self) {
+        if self.is_poisoned() {
+            tracing::error!("A panic poisoned the home's state; stopping");
+            self.panicked.send_replace(true);
+        }
+    }
+
+    /// Whether a panic poisoned a lock on state the whole home shares. The
+    /// harness's images and a proxied provider's client have locks it can't
+    /// see, under which nothing can panic.
+    fn is_poisoned(&self) -> bool {
+        let pairing = self.pairing.as_ref().is_some_and(Mutex::is_poisoned);
+        pairing
+            || self.stopped_turns.is_poisoned()
+            || self.lanes.is_poisoned()
+            || self.hub.is_poisoned()
+            || self.log.is_poisoned()
+            || self.tap.is_poisoned()
+            || self.connections.is_poisoned()
+            || self.files.is_poisoned()
+            || self.uploads.is_poisoned()
+            || self.in_use.is_poisoned()
+            || self.secrets.is_poisoned()
     }
 
     /// Resolves once a client asks the halted home to start over.

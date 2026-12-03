@@ -81,8 +81,8 @@ pub struct Running {
 #[error("Switched to lexebot {0}, as this one is too old")]
 pub struct Switched(String);
 
-/// A task of the home panicked, so it stopped, for its service manager to
-/// start a fresh process.
+/// A task of the home panicked, or a panic poisoned the state the whole home
+/// shares, so it stopped, for its service manager to start a fresh process.
 #[derive(Debug, thiserror::Error)]
 #[error("A task of the home panicked, so it stopped")]
 pub struct Panicked;
@@ -143,7 +143,9 @@ impl Drop for Task {
 /// Spawns the tasks that serve a home for as long as it runs, and notes a
 /// panic in any, which the panic hook has logged. What a panic leaves
 /// behind, such as a poisoned lock or half a write, isn't to be served on,
-/// so the home then stops, and `run` ends with [`Panicked`].
+/// so the home then stops, and `run` ends with [`Panicked`]. So does a
+/// panic caught elsewhere that poisoned the state the whole home shares
+/// ([`Home::end_if_poisoned`]).
 struct Tasks(Arc<watch::Sender<bool>>);
 
 impl Tasks {
@@ -251,7 +253,8 @@ impl Running {
     /// starts again. A home that a client has switch to a staged release
     /// stops, for `lexebot` to restart into it, as does one that switches to
     /// a newer release while it waits for an update. A home one of whose
-    /// tasks panicked stops as well as it can and ends with [`Panicked`].
+    /// tasks panicked, or whose shared state a panic poisoned, stops as well
+    /// as it can and ends with [`Panicked`].
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -667,6 +670,7 @@ impl Running {
             files: InFlight::default(),
             uploads: Uploads::default(),
             shutdown: watch::channel(false).0,
+            panicked: tasks.0.clone(),
             starting_over: watch::channel(false).0,
             update,
             updating: watch::channel(false).0,

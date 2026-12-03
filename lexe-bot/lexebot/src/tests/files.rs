@@ -492,6 +492,7 @@ async fn a_request_that_panics_fails() {
     world.computer.panic_on_list(false);
     let listing = listed("", vec![file("notes.md", 2)]);
     assert_eq!(client.list(max + 1, "").await, listing);
+    assert!(!*running.home.panicked.borrow());
     running.stop().await;
 }
 
@@ -673,6 +674,7 @@ async fn a_piece_that_panics_stops_its_upload() {
     let broke = not_written("The upload stopped. Try again.");
     let again = piece(1, "a.bin", 2, b"c", true);
     assert_eq!(client.write(3, again).await, broke);
+    assert!(!*running.home.panicked.borrow());
     running.stop().await;
 }
 

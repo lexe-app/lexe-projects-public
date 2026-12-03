@@ -181,7 +181,8 @@ pub async fn run(home: Arc<Home>) {
         tokio::select! {
             () = tokio::time::sleep(wait) => (),
             _ = applied.changed() => (),
-            Some(_) = firing.join_next() => (),
+            // A run that ended may have panicked.
+            Some(_) = firing.join_next() => home.end_if_poisoned(),
             () = home.log.halts() => (),
             () = home.stopped() => {
                 if cloud {

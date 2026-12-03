@@ -428,7 +428,8 @@ async fn pairing() {
 
 /// A relay session that panics, here as a device asks to pair while the
 /// test has poisoned the pairing's lock, closes the device's end, as a
-/// session that ends does, so that the device connects again.
+/// session that ends does, so that the device connects again. The lock
+/// guards the home's pairing, so the home then stops.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_panics_closes_its_peer() {
     let world = World::new(HomeKind::Machine).await;
@@ -441,6 +442,7 @@ async fn a_session_that_panics_closes_its_peer() {
     client.pair("1234 5678").await;
     let deadline = tokio::time::Instant::now() + PATIENCE;
     assert!(closes(&mut client.socket, deadline).await);
+    stops(&running).await;
     running.stop().await;
 }
 

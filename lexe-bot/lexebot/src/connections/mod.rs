@@ -567,6 +567,13 @@ impl Connections {
         }
     }
 
+    /// Whether a panic poisoned one of its locks.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.tokens.is_poisoned()
+            || self.refreshes.is_poisoned()
+            || self.flows.is_poisoned()
+    }
+
     /// Learns the tokens of the vault that `read` holds, read at the home's
     /// start, so that a turn before [`Self::start`] sends none of them out.
     /// It changes no connection. The read comes before the log is checked,

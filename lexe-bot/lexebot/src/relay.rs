@@ -237,9 +237,14 @@ impl Session {
     /// Runs the session on the client's messages, `inbound`, then closes
     /// the client's end however the session ended, even by a panic, which
     /// the panic hook logs.
-    async fn run(self, inbound: mpsc::Receiver<Vec<u8>>) {
+    async fn run(mut self, inbound: mpsc::Receiver<Vec<u8>>) {
+        let served = AssertUnwindSafe(self.serve(inbound)).catch_unwind();
+        if served.await.is_err() {
+            self.home.end_if_poisoned();
+        }
         let (conn, out) = (self.conn, self.out.clone());
-        let _ = AssertUnwindSafe(self.serve(inbound)).catch_unwind().await;
+        // The hub forgets the client before its end closes.
+        drop(self);
         let close = RelayMessage {
             conn,
             event: RelayEvent::Close,
@@ -249,7 +254,7 @@ impl Session {
 
     /// Serves the client until either end hangs up or the hub closes the
     /// client.
-    async fn serve(mut self, mut inbound: mpsc::Receiver<Vec<u8>>) {
+    async fn serve(&mut self, mut inbound: mpsc::Receiver<Vec<u8>>) {
         let deadline = tokio::time::Instant::now() + AUTH_DEADLINE;
         loop {
             let input = tokio::select! {

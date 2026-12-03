@@ -33,6 +33,11 @@ impl InUse {
     /// How often it reports while it stays in use.
     pub const REPORT_EVERY: Duration = Duration::from_secs(60);
 
+    /// Whether a panic poisoned one of its locks.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.person_at.is_poisoned() || self.reported_at.is_poisoned()
+    }
+
     /// Notes that a person acted at `at`.
     pub fn person_acted(&self, at: Instant) {
         let mut person_at = self.person_at.lock().unwrap();

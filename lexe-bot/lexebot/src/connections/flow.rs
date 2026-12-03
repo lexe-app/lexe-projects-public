@@ -108,7 +108,10 @@ async fn run(
             AssertUnwindSafe(connect(&home, flow, provider, grants))
                 .catch_unwind()
                 .map(|connected| {
-                    connected.unwrap_or_else(|_| failed(PANICKED))
+                    connected.unwrap_or_else(|_| {
+                        home.end_if_poisoned();
+                        failed(PANICKED)
+                    })
                 });
         tokio::select! {
             // In order, so that a halted home's flow goes no further.

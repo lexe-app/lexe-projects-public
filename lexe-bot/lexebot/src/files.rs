@@ -141,7 +141,10 @@ pub(crate) fn write(
         let written = AssertUnwindSafe(gathered)
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| Err(PANICKED.to_owned()));
+            .unwrap_or_else(|_| {
+                home.end_if_poisoned();
+                Err(PANICKED.to_owned())
+            });
         if written.is_err() || piece.last {
             home.uploads.forget(key, &upload);
             if written.is_err() && taken.is_some() {
@@ -273,13 +276,14 @@ where
         home.hub.send_to(client, message(Err(why.to_owned())));
         return false;
     }
-    let served = AssertUnwindSafe(serve(home.clone()))
-        .catch_unwind()
-        .map(|served| served.unwrap_or_else(|_| Err(PANICKED.to_owned())));
+    let served = AssertUnwindSafe(serve(home.clone())).catch_unwind();
     let home = home.clone();
     tokio::spawn(async move {
         let served = tokio::select! {
-            served = served => Some(served),
+            served = served => Some(served.unwrap_or_else(|_| {
+                home.end_if_poisoned();
+                Err(PANICKED.to_owned())
+            })),
             () = home.stopped() => None,
         };
         home.files.finish(client);
@@ -382,6 +386,11 @@ impl InFlight {
     /// rest, such as listings.
     pub const MAX: usize = 8;
 
+    /// Whether a panic poisoned its lock.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+
     /// Counts a request of `client`'s in, unless it has too many.
     fn start(&self, client: ClientId) -> bool {
         let mut counts = self.0.lock().unwrap();
@@ -442,6 +451,11 @@ pub(crate) struct Upload {
 impl Uploads {
     /// How many uploads a client may have under way at once.
     const MAX: usize = 4;
+
+    /// Whether a panic poisoned its lock.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
 
     /// The upload `key` that a piece for `path` at `offset` continues, or
     /// that it starts at 0, and whether it started.

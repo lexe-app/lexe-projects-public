@@ -150,6 +150,11 @@ impl Hub {
         }
     }
 
+    /// Whether a panic poisoned its lock.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.state.is_poisoned()
+    }
+
     /// Adds a client whose messages go to `tx`, with its id, and tells it
     /// the status, what the home can connect, and how its latest connect
     /// flows ended.
@@ -512,6 +517,14 @@ impl Client {
             tracing::debug!("Client {id} fell behind");
         }
         sent
+    }
+}
+
+#[cfg(test)]
+impl Hub {
+    /// Its lock, for tests to poison.
+    pub(crate) fn state(&self) -> &Mutex<impl Send> {
+        &self.state
     }
 }
 

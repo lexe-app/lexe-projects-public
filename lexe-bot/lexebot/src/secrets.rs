@@ -40,6 +40,11 @@ impl Secrets {
         secrets
     }
 
+    /// Whether a panic poisoned its lock.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+
     /// Adds `value`, as when a device pairs.
     pub fn add(&self, value: &str) {
         if value.len() >= Self::MIN_LEN {

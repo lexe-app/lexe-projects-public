@@ -180,6 +180,15 @@ impl Tap {
         }
     }
 
+    /// Whether a panic poisoned one of its locks.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        let slow = self.slow.as_ref().is_some_and(|slow| slow.is_poisoned());
+        self.client.is_poisoned()
+            || self.usage.is_poisoned()
+            || self.prefilled.is_poisoned()
+            || slow
+    }
+
     /// `wanted` if the provider serves it, else the provider's default.
     pub fn model(&self, wanted: Option<&ModelId>) -> ModelId {
         wanted
@@ -483,6 +492,10 @@ impl SlowReports {
             last: Mutex::new(None),
             sending: Mutex::new(None),
         }
+    }
+
+    fn is_poisoned(&self) -> bool {
+        self.last.is_poisoned() || self.sending.is_poisoned()
     }
 
     /// Sends `report`, unless a report went less than [`Self::EVERY`] ago,

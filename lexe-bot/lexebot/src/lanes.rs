@@ -96,7 +96,10 @@ pub async fn dispatch(home: Arc<Home>) {
                 };
                 let result = match AssertUnwindSafe(lane).catch_unwind().await {
                     Ok(result) => result,
-                    Err(_) => helpers::abandon(&home, key).await,
+                    Err(_) => {
+                        home.end_if_poisoned();
+                        helpers::abandon(&home, key).await
+                    }
                 };
                 match result {
                     Ok(()) | Err(AppendError::Stopped) => (),
@@ -112,7 +115,8 @@ pub async fn dispatch(home: Arc<Home>) {
         }
         tokio::select! {
             _ = applied.changed() => (),
-            Some(_) = tasks.join_next() => (),
+            // A lane that ended may have panicked, as may its cleanup.
+            Some(_) = tasks.join_next() => home.end_if_poisoned(),
             () = home.stopped() => (),
             () = home.log.halts() => (),
         }
@@ -410,6 +414,11 @@ impl ChatLane {
                 }
             }
         };
+        // Ahead of the cleanup below, whose own panic lands in the lane's
+        // catch, which checks again.
+        if end.is_err() {
+            home.end_if_poisoned();
+        }
         // A stopping home leaves the turn open in the log, unanswered, as if
         // killed, for its next start to go on with.
         if home.stopping() {

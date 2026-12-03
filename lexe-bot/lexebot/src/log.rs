@@ -338,6 +338,15 @@ impl HomeLog {
         Arc::new(log)
     }
 
+    /// Whether a panic poisoned one of its locks.
+    pub(crate) fn is_poisoned(&self) -> bool {
+        let replica = self.replica.as_ref().is_some_and(Mutex::is_poisoned);
+        self.seen.is_poisoned()
+            || self.writer.is_poisoned()
+            || self.mine.is_poisoned()
+            || replica
+    }
+
     /// Reads the model. `f` must not block.
     pub fn read<T>(&self, f: impl FnOnce(&Model) -> T) -> T {
         f(&self.seen.read().unwrap().model)

@@ -248,7 +248,8 @@ pub async fn serve(home: Arc<Home>, socket: Socket) {
                 }
                 Err(error) => tracing::warn!("Local socket: {error}"),
             },
-            Some(_) = conns.join_next() => (),
+            // A connection that ended may have panicked.
+            Some(_) = conns.join_next() => home.end_if_poisoned(),
             () = home.stopped() => break,
         }
     }
