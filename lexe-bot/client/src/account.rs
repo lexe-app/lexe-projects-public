@@ -335,10 +335,10 @@ pub(crate) struct AccountState {
     /// The log's tool calls' titles, by whether each is done, read once
     /// while there are few enough to keep.
     pub titles: HashMap<(NodeId, bool), ToolTitle>,
-    /// When this device first showed each call running, by its clock, by
-    /// chat and the call's node: kept while the call shows running, and
-    /// only while its chat runs.
-    pub running_since: BTreeMap<ChatId, HashMap<String, u64>>,
+    /// When this device first showed each call working, by its clock, by
+    /// chat and the call's node: kept while the call is written and runs,
+    /// and only while its chat runs.
+    pub working_since: BTreeMap<ChatId, HashMap<String, u64>>,
     /// Updates to send once, after the next views: errors, and the text
     /// of a send the log refused.
     pub once: Vec<Update>,
@@ -729,7 +729,7 @@ impl AccountState {
             mark: None,
             markdown: HashMap::new(),
             titles: HashMap::new(),
-            running_since: BTreeMap::new(),
+            working_since: BTreeMap::new(),
             once: Vec::new(),
         }
     }
@@ -1730,7 +1730,7 @@ impl AccountState {
         }
 
         self.heard_at.retain(|chat, _| running.contains(chat));
-        self.running_since.retain(|chat, _| running.contains(chat));
+        self.working_since.retain(|chat, _| running.contains(chat));
         for chat in running {
             let woke =
                 self.chat_home(&chat).is_some_and(|h| woken.contains(&h));

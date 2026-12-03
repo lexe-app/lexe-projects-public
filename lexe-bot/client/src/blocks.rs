@@ -55,28 +55,29 @@ impl AccountState {
         blocks
     }
 
-    /// Gives each running call in `blocks`, `chat`'s, the time this device
-    /// first showed it running, `now` if it hadn't yet, and forgets each
-    /// other call's time. A call runs only while its chat's turn does.
+    /// Gives each call in `blocks`, `chat`'s, that is written or runs the
+    /// time this device first showed it working, `now` if it hadn't yet,
+    /// and forgets each other call's time. A call works only while its
+    /// chat's turn runs.
     fn time_calls(&mut self, chat: ChatId, blocks: &mut [Block], now: u64) {
         if matches!(self.run(&chat), RunView::Idle | RunView::Halted) {
-            self.running_since.remove(&chat);
+            self.working_since.remove(&chat);
             return;
         }
-        let times = self.running_since.entry(chat).or_default();
+        let times = self.working_since.entry(chat).or_default();
         for block in blocks {
             let BlockContent::ToolCall {
                 node,
                 status,
-                running_since,
+                working_since,
                 ..
             } = &mut block.content
             else {
                 continue;
             };
-            if *status == ToolStatus::Running {
+            if matches!(status, ToolStatus::Writing | ToolStatus::Running) {
                 let since = times.entry(node.clone()).or_insert(now);
-                *running_since = Some(*since);
+                *working_since = Some(*since);
             } else {
                 times.remove(node.as_str());
             }
@@ -142,10 +143,21 @@ impl AccountState {
         if kind(&shown.content) != kind(&block.content) {
             return None;
         }
-        // The versions its turn gave it stay as it streams.
+        // The versions its turn gave it, and a call's clock, stay as it
+        // streams.
         if let Some(versions) = branches_mut(&mut block.content) {
             *versions =
                 branches_mut(&mut shown.content).and_then(|v| v.clone());
+        }
+        if let (
+            BlockContent::ToolCall { working_since, .. },
+            BlockContent::ToolCall {
+                working_since: since,
+                ..
+            },
+        ) = (&mut block.content, &shown.content)
+        {
+            *working_since = *since;
         }
         if *shown == block {
             return Some(Vec::new());
@@ -452,7 +464,7 @@ impl Renderer<'_> {
                 input: input.to_owned(),
                 status,
                 exit_code,
-                running_since: None,
+                working_since: None,
                 output,
                 branches: self.own_branches(node),
             },
@@ -749,7 +761,7 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 input: live.tool_input.clone(),
                 status,
                 exit_code: None,
-                running_since: None,
+                working_since: None,
                 output: Vec::new(),
                 branches: None,
             };
@@ -2125,7 +2137,7 @@ pub(crate) mod test {
             let waiting_since = log.state.chat_view().unwrap().waiting_since;
             let blocks = log.state.blocks(chat(), now);
             let call = blocks.into_iter().find_map(|b| match b.content {
-                BlockContent::ToolCall { running_since, .. } => running_since,
+                BlockContent::ToolCall { working_since, .. } => working_since,
                 _ => None,
             });
             (waiting_since, call)
@@ -2284,8 +2296,8 @@ pub(crate) mod test {
         );
     }
 
-    /// A call's time goes once its chat's turn ends, though the chat isn't
-    /// shown again.
+    /// A call's time holds while its chat isn't shown, and goes once the
+    /// chat's turn ends, though the chat isn't shown again.
     #[test]
     fn a_calls_time_goes_with_its_turn() {
         let mut log = started();
@@ -2307,17 +2319,31 @@ pub(crate) mod test {
         log.state.blocks(chat(), 1_000);
         let times = |log: &Log| {
             log.state
-                .running_since
+                .working_since
                 .values()
                 .map(HashMap::len)
                 .sum::<usize>()
         };
         assert_eq!(times(&log), 1);
 
+        // Another chat shows a while, and then this one again.
+        log.state.open = None;
+        log.state.note_waits(5_000);
+        log.state.open = Some(chat());
+        log.state.note_waits(9_000);
+        let blocks = log.state.blocks(chat(), 9_000);
+        let since = blocks.into_iter().find_map(|b| match b.content {
+            BlockContent::ToolCall { working_since, .. } => working_since,
+            _ => None,
+        });
+        assert_eq!(since, Some(1_000));
+
+        // Its turn ends while another chat shows.
+        log.state.open = None;
         ack(&mut log, sent, Outcome::Done);
-        log.state.note_waits(2_000);
+        log.state.note_waits(10_000);
         assert_eq!(times(&log), 0);
-        assert!(log.state.running_since.is_empty());
+        assert!(log.state.working_since.is_empty());
     }
 
     /// What a home streamed and never finished, as a failed turn leaves
@@ -2646,7 +2672,7 @@ pub(crate) mod test {
                 input: input.to_owned(),
                 status: ToolStatus::Writing,
                 exit_code: None,
-                running_since: None,
+                working_since: None,
                 output: Vec::new(),
                 branches: None,
             };

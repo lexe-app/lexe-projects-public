@@ -2143,7 +2143,7 @@ mod test {
             Log, asks, chat, device, home, id, keys, other_device, started,
         },
         markdown::{self, MarkdownStream, MdBlock},
-        view::{BlockContent, RunView},
+        view::{BlockContent, RunView, ToolStatus},
     };
 
     /// What a delta may carry.
@@ -3207,6 +3207,43 @@ mod test {
                 assert_eq!(shown(&harness, &call_key), None);
             }
         }
+    }
+
+    /// A call's card counts from when it first shows, as its input streams,
+    /// and on through its run, as its node comes.
+    #[test]
+    fn a_calls_clock_starts_as_it_shows() {
+        let mut harness = Harness::new();
+        harness.step = 1_000;
+        let item = harness.node();
+        let clock = |harness: &Harness| {
+            let blocks = &harness.uis[0].0.blocks;
+            blocks.iter().find_map(|block| match block.content {
+                BlockContent::ToolCall {
+                    status,
+                    working_since,
+                    ..
+                } => Some((status, working_since)),
+                _ => None,
+            })
+        };
+        let since = Some(harness.now);
+        harness.message(delta(chat(), item, DeltaField::ToolName, "shell"));
+        let input = r#"{"command":"sleep 9"}"#;
+        for piece in pieces(input, 8) {
+            harness.message(delta(chat(), item, DeltaField::ToolInput, piece));
+            assert_eq!(clock(&harness), Some((ToolStatus::Writing, since)));
+        }
+
+        let call = Payload::ToolCall {
+            call: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: input.to_owned(),
+            gate: None,
+            reason: None,
+        };
+        harness.update(|log, _| log.node_at(item, 0, call, None));
+        assert_eq!(clock(&harness), Some((ToolStatus::Running, since)));
     }
 
     /// A switch of versions asked for while the chat's turn is open sends

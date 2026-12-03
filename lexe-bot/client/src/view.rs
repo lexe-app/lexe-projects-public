@@ -1140,11 +1140,11 @@ pub enum BlockContent {
         /// The exit status of a `shell` command that ran and exited
         /// non-zero, so `Failed`, which a UI shows in place of "Failed".
         exit_code: Option<i32>,
-        /// When this device first showed the call running, in milliseconds
-        /// by its clock; none in any other status, or while its chat runs no
-        /// turn, as when the turn ended without its result. A device that
-        /// reloads counts from the reload.
-        running_since: Option<u64>,
+        /// When this device first showed the call, as it was written or
+        /// ran, in milliseconds by its clock; none in any other status, or
+        /// while its chat runs no turn, as when the turn ended without its
+        /// result. A device that reloads counts from the reload.
+        working_since: Option<u64>,
         /// What it gave back so far.
         output: Vec<OutputPart>,
         branches: Option<Branches>,

@@ -166,12 +166,12 @@ input: string, status: ToolStatus,
  */
 exit_code: number | null, 
 /**
- * When this device first showed the call running, in milliseconds
- * by its clock; none in any other status, or while its chat runs no
- * turn, as when the turn ended without its result. A device that
- * reloads counts from the reload.
+ * When this device first showed the call, as it was written or
+ * ran, in milliseconds by its clock; none in any other status, or
+ * while its chat runs no turn, as when the turn ended without its
+ * result. A device that reloads counts from the reload.
  */
-running_since: number | null, 
+working_since: number | null, 
 /**
  * What it gave back so far.
  */
