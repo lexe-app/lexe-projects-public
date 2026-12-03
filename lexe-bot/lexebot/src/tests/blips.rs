@@ -87,6 +87,44 @@ async fn a_failure_for_good_ends_the_start() {
     }
 }
 
+/// A refusal whose body isn't lexe.bot's own error, as a proxy's page that
+/// may echo a signed address, is said by its status alone: the start waits
+/// out a 502, then ends on a 403, and neither leaves any of the page in a
+/// log line or in the error the start ends with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxys_page_is_said_nowhere() {
+    let (lines, _logging) = Lines::capture();
+    let world = World::new(HomeKind::Cloud).await;
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    let marker = "sig=marker-7f3a";
+    let page = format!("<html>Bad gateway for /v1/home/start?{marker}</html>");
+    let backend = &world.backend;
+    backend.refuse_starts_with_page(StatusCode::BAD_GATEWAY, &page);
+    let start = Running::start(world.start_config().await, &wiring);
+
+    // Once the start waits out the 502, its next try meets a 403.
+    let refused = async {
+        let waiting = |line: &String| line.ends_with("; trying again");
+        while !lines.lines().iter().any(waiting) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        backend.refuse_starts_with_page(StatusCode::FORBIDDEN, &page);
+    };
+    let both = async { tokio::join!(start, refused) };
+    let (ended, ()) = tokio::time::timeout(PATIENCE, both).await.unwrap();
+
+    let error = format!("{:#}", ended.err().unwrap());
+    let failed = "Failed to start with the backend: The backend answered 403 \
+                  Forbidden";
+    assert_eq!(error, failed);
+    let lines = lines.lines();
+    assert!(lines.iter().any(|line| line.contains("403")), "{lines:#?}");
+    assert!(
+        !lines.iter().any(|line| line.contains(marker)),
+        "{lines:#?}"
+    );
+}
+
 /// Starts `world`'s machine home, whose call of `what` fails for now, and
 /// checks that it says `why` on its socket as it waits. Then, once `mend`
 /// lets the call through, checks that the home starts, having logged one

@@ -157,8 +157,9 @@ struct Fake {
     outdated: watch::Sender<bool>,
     /// How many starts it refused for want of credit or as too old.
     refused_starts: watch::Sender<usize>,
-    /// While set, how it refuses each `home/start`.
-    refuse_starts: Mutex<Option<(StatusCode, BotErrorKind)>>,
+    /// While set, how it refuses each `home/start`: the status and the
+    /// body.
+    refuse_starts: Mutex<Option<(StatusCode, String)>>,
     /// What each request and each of the home's sockets said its client
     /// is, if anything.
     clients: Mutex<BTreeSet<Option<String>>>,
@@ -585,7 +586,17 @@ impl FakeBackend {
     /// Refuses each `home/start` with `status` and `kind`, until
     /// [`Self::let_starts_through`].
     pub fn refuse_starts(&self, status: StatusCode, kind: BotErrorKind) {
-        *self.state.refuse_starts.lock().unwrap() = Some((status, kind));
+        let error = ErrorResponse::new(kind, format!("{kind:?}"));
+        let body = serde_json::to_string(&error).unwrap();
+        *self.state.refuse_starts.lock().unwrap() = Some((status, body));
+    }
+
+    /// Refuses each `home/start` with `status` and `page`, a body that isn't
+    /// lexe.bot's own error, as a proxy's, until
+    /// [`Self::let_starts_through`].
+    pub fn refuse_starts_with_page(&self, status: StatusCode, page: &str) {
+        let refusal = Some((status, page.to_owned()));
+        *self.state.refuse_starts.lock().unwrap() = refusal;
     }
 
     pub fn let_starts_through(&self) {
@@ -1527,8 +1538,8 @@ async fn home_start(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
-    if let Some((status, kind)) = *fake.refuse_starts.lock().unwrap() {
-        return error(status, kind);
+    if let Some(refusal) = fake.refuse_starts.lock().unwrap().clone() {
+        return refusal.into_response();
     }
     if fake.no_credit.load(Ordering::SeqCst) {
         fake.refused_starts.send_modify(|refused| *refused += 1);

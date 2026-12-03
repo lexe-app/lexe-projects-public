@@ -152,11 +152,16 @@ pub enum BackendError {
     /// The backend's log doesn't read as a log.
     #[error("{0}")]
     Broken(String),
-    #[error("The backend answered {status}: {msg}")]
+    /// It answered `status`, saying why if the body was lexe.bot's own
+    /// `{ code, msg }`. Any other body, as a proxy's page, may echo an
+    /// address or a header, so none of it is kept.
+    #[error(
+        "The backend answered {status}{}",
+        BackendError::saying(.said.as_ref())
+    )]
     Api {
         status: StatusCode,
-        code: Option<ErrorCode>,
-        msg: String,
+        said: Option<(ErrorCode, String)>,
     },
     /// It closed a WebSocket for a reason, lexe.bot's `{ code, msg }` in a
     /// 1008 close frame.
@@ -240,7 +245,8 @@ impl BackendError {
     pub fn kind(&self) -> Option<BotErrorKind> {
         match self {
             Self::Api {
-                code: Some(code), ..
+                said: Some((code, _)),
+                ..
             }
             | Self::Closed { code, .. } => BotErrorKind::from_code(*code),
             Self::AccountDeleted => Some(BotErrorKind::AccountDeleted),
@@ -258,6 +264,12 @@ impl BackendError {
             _ => (self.kind() == Some(BotErrorKind::AccountDeleted))
                 .then_some(Gone::Deleted),
         }
+    }
+
+    /// What an answer's status is shown with: lexe.bot's message, if it
+    /// said one.
+    fn saying(said: Option<&(ErrorCode, String)>) -> String {
+        said.map_or_else(String::new, |(_, msg)| format!(": {msg}"))
     }
 
     /// The error of `code`, `msg` and `data`, as the backend answered them:
@@ -826,7 +838,7 @@ impl Backend {
         let response = self.http.post(url).json(&signed).send().await?;
         let auth = Self::parse::<AuthResponse>(response, Self::MAX_BODY).await;
         let auth = match self.noted(auth) {
-            Err(BackendError::Api { status, msg, .. })
+            Err(BackendError::Api { status, said })
                 if matches!(
                     status,
                     StatusCode::UNAUTHORIZED
@@ -834,7 +846,8 @@ impl Backend {
                         | StatusCode::NOT_FOUND
                 ) =>
             {
-                let why = format!("{status}: {msg}");
+                let why =
+                    format!("{status}{}", BackendError::saying(said.as_ref()));
                 let last = sign_in.refused.as_ref();
                 let refused = Refusal::at(Instant::now(), last, why);
                 let error = BackendError::KeyRefused(refused.why.clone());
@@ -901,14 +914,11 @@ impl Backend {
         let Ok(ErrorResponse { code, msg, data }) =
             serde_json::from_slice(&body)
         else {
-            let msg = String::from_utf8_lossy(&body).into_owned();
-            let code = None;
-            return BackendError::Api { status, code, msg };
+            return BackendError::Api { status, said: None };
         };
         let api = || BackendError::Api {
             status,
-            code: Some(code),
-            msg,
+            said: Some((code, msg)),
         };
         BackendError::answered(code, data, api)
     }

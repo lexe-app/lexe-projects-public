@@ -517,19 +517,21 @@ impl Running {
         }
         // The backend charges nothing for `home/start` and changes nothing a
         // first call didn't, so a repeat after a lost answer is safe.
-        let start = || {
-            let cant = failing("the backend can't start the home");
-            let call = || backend.home_start(id);
-            helpers::until_passed(&backend, "the home's start", call, cant)
-        };
-        // While the account has no credit, a retry that fails for now waits
-        // within the wait for credit, so both serve the socket at once, and
-        // a connection gets the reply of either.
+        let call = || backend.home_start(id);
+        let what = "the home's start";
         let start_funded = || {
+            let cant = failing("the backend can't start the home");
+            let first = helpers::until_passed(&backend, what, call, cant);
+            // The wait for credit serves the socket, so a retry within it
+            // that fails for now waits without serving the socket.
+            let retry = || {
+                let quiet = |_: &str| future::pending();
+                helpers::until_passed(&backend, what, call, quiet)
+            };
             let backoff =
                 Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
             let no_credit = waiting(LocalReply::NoCredit);
-            helpers::start_funded(&start, backoff, no_credit)
+            helpers::start_funded(first, retry, backoff, no_credit)
         };
         let started = helpers::until_current(start_funded, too_old, outdated)
             .await?
@@ -877,17 +879,19 @@ mod helpers {
         Ok(())
     }
 
-    /// Starts the home with `start`, a call of `home/start`. While the
-    /// account has no credit left, it tries again after each of `backoff`'s
-    /// waits, meanwhile running `waiting`, and logs one line as the wait
-    /// begins and one as it ends. Any other failure ends it at once.
-    pub(super) async fn start_funded<S, F>(
-        mut start: S,
+    /// Starts the home with `first`, a call of `home/start`. While the
+    /// account has no credit left, it calls `retry` after each of
+    /// `backoff`'s waits, meanwhile running `waiting`, and logs one line as
+    /// the wait begins and one as it ends. Any other failure ends it at
+    /// once.
+    pub(super) async fn start_funded<R, F>(
+        first: impl Future<Output = Result<HomeStartResponse, BackendError>>,
+        mut retry: R,
         mut backoff: Backoff,
         waiting: impl Future<Output = Infallible>,
     ) -> Result<HomeStartResponse, BackendError>
     where
-        S: FnMut() -> F,
+        R: FnMut() -> F,
         F: Future<Output = Result<HomeStartResponse, BackendError>>,
     {
         let no_credit = |started: &Result<_, BackendError>| {
@@ -895,7 +899,7 @@ mod helpers {
                 .as_ref()
                 .is_err_and(|e| e.kind() == Some(BotErrorKind::NoCredit))
         };
-        let started = start().await;
+        let started = first.await;
         if !no_credit(&started) {
             return started;
         }
@@ -904,7 +908,7 @@ mod helpers {
         let tries = async {
             loop {
                 backoff.wait().await;
-                let started = start().await;
+                let started = retry().await;
                 if !no_credit(&started) {
                     return started;
                 }
@@ -942,8 +946,8 @@ mod helpers {
             result => return result,
         };
 
-        // A proxy in front of the backend may answer with a page of its
-        // own as the error's message, so the status stands for it.
+        // The status alone says why, the same for lexe.bot's answer as for
+        // a proxy's.
         let why = match &error {
             BackendError::Api { status, .. } =>
                 format!("The backend answered {status}"),
@@ -1101,11 +1105,27 @@ mod helpers {
     }
 
     /// Says at warn, with the backend's URL, that `error` keeps the home
-    /// from starting, which the service manager tries again.
+    /// from starting, which the service manager tries again. The line and
+    /// the error returned keep at most the first line of lexe.bot's
+    /// message, cut at 200 characters.
     pub(super) fn failed_start(
         backend: &Backend,
         error: BackendError,
     ) -> BackendError {
+        let error = match error {
+            BackendError::Api {
+                status,
+                said: Some((code, msg)),
+            } => {
+                let line = msg.lines().next().unwrap_or_default();
+                let msg = line.chars().take(200).collect();
+                BackendError::Api {
+                    status,
+                    said: Some((code, msg)),
+                }
+            }
+            error => error,
+        };
         Unreachable::new("the home's start", backend).failed(&error);
         error
     }
@@ -1369,8 +1389,7 @@ mod test {
     fn api_error(status: StatusCode, kind: BotErrorKind) -> BackendError {
         BackendError::Api {
             status,
-            code: Some(kind.code()),
-            msg: format!("{kind:?}"),
+            said: Some((kind.code(), format!("{kind:?}"))),
         }
     }
 
@@ -1444,7 +1463,7 @@ mod test {
                 Ok(started())
             }
         };
-        helpers::start_funded(start, backoff(), future::pending())
+        helpers::start_funded(start(), start, backoff(), future::pending())
             .await
             .unwrap();
 
@@ -1536,17 +1555,45 @@ mod test {
             let shown = failure.to_string();
             let mut failure = Some(failure);
             let begun = time::Instant::now();
-            let start = || {
+            let mut start = || {
                 let failure = failure.take().expect("Tried once");
                 async move { Err(failure) }
             };
-            let error =
-                helpers::start_funded(start, backoff(), future::pending())
-                    .await
-                    .unwrap_err();
+            let first = start();
+            let error = helpers::start_funded(
+                first,
+                start,
+                backoff(),
+                future::pending(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error.to_string(), shown);
             assert_eq!(begun.elapsed(), Duration::ZERO);
         }
+    }
+
+    /// A start that fails on lexe.bot's own error says its status and at
+    /// most its message's first line, cut at 200 characters: in its log
+    /// line and in the error it ends with.
+    #[test]
+    fn a_failed_start_says_one_line() {
+        let (lines, _logging) = Lines::capture();
+        let msg = format!("{}\nAnd more", "a".repeat(300));
+        let error = BackendError::Api {
+            status: StatusCode::BAD_REQUEST,
+            said: Some((BotErrorKind::Rejection.code(), msg)),
+        };
+        let error = helpers::failed_start(&backend(), error);
+
+        let said = format!(
+            "The backend answered 400 Bad Request: {}",
+            "a".repeat(200)
+        );
+        assert_eq!(error.to_string(), said);
+        let lines = lines.lines();
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].ends_with(&said), "{}", lines[0]);
     }
 
     /// While a call fails in a way that may pass, it is made again after a
@@ -1561,14 +1608,12 @@ mod test {
         let mut failures = VecDeque::from([
             BackendError::Api {
                 status: StatusCode::BAD_GATEWAY,
-                code: None,
-                msg: "<html>A proxy's page</html>".to_owned(),
+                said: None,
             },
             BackendError::Http(unsent.unwrap_err()),
             api_error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited),
             api_error(StatusCode::REQUEST_TIMEOUT, BotErrorKind::Timeout),
         ]);
-        // The proxy's page is said nowhere.
         let first = "The backend answered 502 Bad Gateway";
 
         let begun = time::Instant::now();

@@ -990,10 +990,10 @@ mod test {
     /// any other error shows as it is.
     #[test]
     fn a_too_old_login_names_the_update() {
+        let msg = "This lexebot is too old for lexe.bot: update it".to_owned();
         let refused = BackendError::Api {
             status: StatusCode::UPGRADE_REQUIRED,
-            code: Some(BotErrorKind::UpdateRequired.code()),
-            msg: "This lexebot is too old for lexe.bot: update it".to_owned(),
+            said: Some((BotErrorKind::UpdateRequired.code(), msg)),
         };
         let error = anyhow::Error::new(refused).context("Failed to log in");
         let shown = format!("{:#}", reworded(error));
