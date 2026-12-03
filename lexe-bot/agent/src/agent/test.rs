@@ -41,6 +41,10 @@ const MODEL: &str = "glm-5-3";
 const SEEING: &str = "kimi-k3-1-pro";
 /// The tokens a response may take.
 const MAX_TOKENS: u32 = 4096;
+/// How the model reads the end of the tests' messages, whose nodes are
+/// stored at 0 and keep no zone.
+const SENT: &str = "\n\n[Sent Thursday 1970-01-01 00:00 UTC, the person's \
+                    time zone is not known]";
 
 fn harness(endpoint: &ScriptedEndpoint) -> AgentHarness {
     harness_with(endpoint, tools::builtin(), None)
@@ -332,7 +336,7 @@ async fn a_turn_streams_its_reply_and_keeps_its_prompt() {
         request["messages"],
         json!([
             { "role": "system", "content": prompt.system },
-            { "role": "user", "content": "Hi" },
+            { "role": "user", "content": format!("Hi{SENT}") },
         ])
     );
     assert_eq!(request["tools"], json!(prompt.tools));
@@ -356,7 +360,7 @@ async fn a_turn_streams_its_reply_and_keeps_its_prompt() {
         messages(&endpoint, 1)[1..],
         [
             json!({ "role": "assistant", "content": "Hello" }),
-            json!({ "role": "user", "content": "Again?" }),
+            json!({ "role": "user", "content": format!("Again?{SENT}") }),
         ]
     );
 }
@@ -704,7 +708,7 @@ async fn a_message_instead_of_an_approval_skips_the_call() {
             calling("", &calls),
             tool_message("c1", reason::NOT_APPROVED),
             tool_message("c2", reason::MESSAGE),
-            json!({ "role": "user", "content": "Also this" }),
+            json!({ "role": "user", "content": format!("Also this{SENT}") }),
         ]
     );
 }
@@ -917,7 +921,7 @@ async fn a_steer_halts_the_calls_after_it() {
             calling("", &calls),
             tool_message("c1", "echo a"),
             tool_message("c2", reason::MESSAGE),
-            json!({ "role": "user", "content": "Also this" }),
+            json!({ "role": "user", "content": format!("Also this{SENT}") }),
         ]
     );
 }
@@ -964,6 +968,7 @@ async fn attachments_are_placed_before_the_model_reads_them() {
             assert_eq!(end.unwrap(), TurnEnd::Done);
             let text = "Read this\n\n[Attached: uploads/3f3f3f3f/notes.txt \
                         (text/plain, 5 bytes)]";
+            let text = format!("{text}{SENT}");
             let message = json!({ "role": "user", "content": text });
             assert_eq!(messages(&endpoint, 0), [message]);
             continue;
@@ -990,6 +995,7 @@ async fn attachments_are_placed_before_the_model_reads_them() {
             assert_eq!(end.unwrap(), TurnEnd::Done);
             let text = "Also this\n\n[Attached: uploads/0a0a0a0a/todo.txt \
                         (text/plain, 5 bytes)]";
+            let text = format!("{text}{SENT}");
             let message = json!({ "role": "user", "content": text });
             assert_eq!(messages(&endpoint, 0)[1], message);
             continue;
@@ -1118,7 +1124,7 @@ impl TurnSink for NoCalls {
         item: NodeId,
         payload: Payload,
         harness: Option<String>,
-    ) -> Result<(), SinkError> {
+    ) -> Result<u64, SinkError> {
         if matches!(payload, Payload::ToolCall { .. }) {
             return Err(SinkError("Refused".to_owned()));
         }
@@ -1220,7 +1226,9 @@ async fn compact_summarizes_a_path() {
     let request = &endpoint.requests()[0];
     assert_eq!(request["messages"][0]["content"], compact::SYSTEM);
     let asked = request["messages"][1]["content"].as_str().unwrap();
-    assert!(asked.starts_with("<conversation>\n[User]: Hi\n</conversation>"));
+    let conversation =
+        format!("<conversation>\n[User]: Hi{SENT}\n</conversation>");
+    assert!(asked.starts_with(&conversation));
     assert!(request.get("tools").is_none());
 
     // Not at a gate, whose call is still to run.
@@ -1277,10 +1285,10 @@ async fn the_path_is_compacted_when_due() {
     let after = messages(&endpoint, 2);
     assert_eq!(after.len(), 1);
     let summary = after[0]["content"].as_str().unwrap();
-    assert!(summary.contains(
-        "<summary>\nWe said hi\n\nThe user's latest message, verbatim:\n\n\
-         And now?\n</summary>"
-    ));
+    assert!(summary.contains(&format!(
+        "<summary>\nWe said hi\n\nThe user's latest message, \
+             verbatim:\n\nAnd now?{SENT}\n</summary>"
+    )));
 }
 
 /// A model that sees images is shown a message's after its text, as a
@@ -1300,7 +1308,7 @@ async fn a_model_that_sees_images_is_shown_them() {
     let sink = RecordingSink::default();
     let (end, _, _) = run(&harness, seeing, &computer, sink, nothing).await;
     assert_eq!(end.unwrap(), TurnEnd::Done);
-    let text = format!("What is this?\n\n{line}]");
+    let text = format!("What is this?\n\n{line}]{SENT}");
     let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
     let content = json!([
         { "type": "text", "text": text },
@@ -1325,7 +1333,7 @@ async fn a_model_that_sees_images_is_shown_them() {
     let (end, _, _) = run(&harness, blind, &computer, sink, nothing).await;
     assert_eq!(end.unwrap(), TurnEnd::Done);
     let why = "not shown to you: this model can't see images";
-    let text = format!("What is this?\n\n{line}; {why}]");
+    let text = format!("What is this?\n\n{line}; {why}]{SENT}");
     let message = json!({ "role": "user", "content": text });
     assert_eq!(messages(&endpoint, 1), [message]);
 }
@@ -1367,7 +1375,8 @@ async fn an_image_that_compacts_the_path_stays_shown() {
     assert_eq!(after.len(), 1);
     let content = &after[0]["content"];
     let summary = content[0]["text"].as_str().unwrap();
-    assert!(summary.ends_with(&format!("And this?\n\n{line}]\n</summary>")));
+    let quote = format!("And this?\n\n{line}]{SENT}\n</summary>");
+    assert!(summary.ends_with(&quote));
     assert_eq!(content[1]["image_url"]["url"], url);
 }
 
@@ -1387,6 +1396,13 @@ fn the_prompt_lists_the_tools_and_their_rules() {
         "\n- When you use what you read in a file, a mail or a web page, \
          say where it is from: the link of a page, the name and page of a \
          file.\n"
+    ));
+    assert!(prompt.system.contains(
+        "\n- Each of the user's messages ends with a note of when they sent \
+         it, in their time zone when it is known. Say times, and set \
+         schedules, in that zone unless they name another. When it isn't \
+         known, ask, or say which zone you used. Don't run a command to find \
+         the time.\n"
     ));
     assert!(
         prompt
@@ -1408,7 +1424,7 @@ fn the_prompt_lists_the_tools_and_their_rules() {
                 text: turn.prompt.system.clone(),
             },
             Message::User {
-                text: "Hi".to_owned(),
+                text: format!("Hi{SENT}"),
                 images: Vec::new(),
             },
         ]
@@ -1684,7 +1700,8 @@ async fn a_looping_model_is_stopped_after_a_turns_most_responses() {
         assert_eq!(end.unwrap(), TurnEnd::Done);
         assert_eq!(payloads(&sink), [assistant("Done")]);
         let sent = messages(&endpoint, most + 1);
-        let continued = json!({ "role": "user", "content": "Continue" });
+        let continued = format!("Continue{SENT}");
+        let continued = json!({ "role": "user", "content": continued });
         assert_eq!(
             sent[sent.len() - 2..],
             [tool_message("c1", "A"), continued]
@@ -2505,8 +2522,8 @@ impl TurnSink for Holds {
         _: NodeId,
         _: Payload,
         _: Option<String>,
-    ) -> Result<(), SinkError> {
-        Ok(())
+    ) -> Result<u64, SinkError> {
+        Ok(0)
     }
 }
 

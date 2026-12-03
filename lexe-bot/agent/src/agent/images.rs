@@ -551,6 +551,7 @@ mod test {
         };
         Item {
             id: NodeId::from_array([byte; 16]),
+            at: 0,
             payload,
             entry: None,
         }

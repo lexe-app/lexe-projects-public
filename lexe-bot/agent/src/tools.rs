@@ -6,6 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
+use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_core::{
     ids::NodeId,
     log::{Gate, GateReason, Mode},
@@ -245,6 +246,25 @@ pub fn path(path: &str) -> PathBuf {
         Some(rest) if rest.starts_with('/') =>
             PathBuf::from(rest.trim_start_matches('/')),
         _ => PathBuf::from(path),
+    }
+}
+
+/// `at`, in unix milliseconds, as the model is told a time: its weekday,
+/// date and time in IANA zone `tz`, named, with the zone's offset then, as
+/// `Thursday 2026-12-03 01:03, America/Los_Angeles (UTC-08:00)`; or in UTC,
+/// as `Thursday 2026-12-03 09:03 UTC`, without a zone `jiff` knows. In
+/// English, whatever the home's locale.
+pub fn when(at: u64, tz: Option<&str>) -> String {
+    const WHEN: &str = "%A %Y-%m-%d %H:%M";
+    let at = i64::try_from(at).unwrap_or(i64::MAX);
+    let at = Timestamp::from_millisecond(at).unwrap_or(Timestamp::MAX);
+    match tz.and_then(|name| Some((name, TimeZone::get(name).ok()?))) {
+        Some((name, zone)) => {
+            let at = at.to_zoned(zone);
+            let (when, offset) = (at.strftime(WHEN), at.strftime("%:z"));
+            format!("{when}, {name} (UTC{offset})")
+        }
+        None => format!("{} UTC", at.to_zoned(TimeZone::UTC).strftime(WHEN)),
     }
 }
 

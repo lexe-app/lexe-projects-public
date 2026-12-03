@@ -7,7 +7,7 @@ use lexe_bot_agent::{
     uploads,
 };
 use lexe_bot_core::log::{self, BlobRef, MAX_ATTACHMENTS, Outcome};
-use serde_json::{Map, json};
+use serde_json::Map;
 
 use super::*;
 use crate::plan;
@@ -48,8 +48,15 @@ async fn attachments_are_placed_where_the_model_reads() {
         "Read these\n\n[Attached: {first_path} (text/plain, 5 bytes)]\n\n\
          [Attached: {second_path} (text/plain, 7 bytes)]"
     );
-    let asked = &endpoint.requests()[0]["messages"][1];
-    assert_eq!(*asked, json!({ "role": "user", "content": text }));
+    let asked = &endpoint.requests()[0]["messages"][1]["content"];
+    // The files' lines come before the note of when the message was sent.
+    let (said, sent) =
+        asked.as_str().unwrap().split_once("\n\n[Sent ").unwrap();
+    assert_eq!(said, text);
+    assert!(
+        sent.ends_with("the person's time zone is not known]"),
+        "{sent}"
+    );
 
     let node = user_node(&world.model(), &chat, "Read these").unwrap();
     let again = world.request(Some(chat), Request::Regenerate { node });

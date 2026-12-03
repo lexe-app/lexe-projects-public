@@ -673,7 +673,7 @@ impl TurnSink for ChatSink {
         item: NodeId,
         mut payload: Payload,
         harness: Option<String>,
-    ) -> Result<(), SinkError> {
+    ) -> Result<u64, SinkError> {
         // A stopping home stores no more of a turn, as if killed, so that
         // its next start goes on with it.
         if self.home.stopping() {
@@ -712,11 +712,12 @@ impl TurnSink for ChatSink {
             .home
             .log
             .read(|model| model.chat(&self.chat).and_then(|chat| chat.head));
+        let at = time::now_ms();
         let node = Node {
             id: item,
             chat: self.chat,
             parent,
-            at: time::now_ms(),
+            at,
             re,
             payload,
             harness,
@@ -749,7 +750,7 @@ impl TurnSink for ChatSink {
         if runs_a_tool {
             self.home.write_mark(Marks::AT_TOOL).await;
         }
-        Ok(())
+        Ok(at)
     }
 
     /// Nothing of the turn acts until the log is checked and has the

@@ -21,7 +21,7 @@ use crate::{
     agent::images::{NotShown, Shown},
     harness::HarnessError,
     provider::{Message, ToolCall},
-    uploads,
+    tools, uploads,
 };
 
 /// What a call's result says when it never ran, as an earlier call of its
@@ -39,6 +39,8 @@ const SUMMARY_SUFFIX: &str = "\n</summary>";
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Item {
     pub id: NodeId,
+    /// Its node's [`Node::at`]: when the home stored it.
+    pub at: u64,
     pub payload: Payload,
     pub entry: Option<Entry>,
 }
@@ -256,6 +258,7 @@ pub(super) fn items(path: &[Node]) -> Result<Vec<Item>, HarnessError> {
                 .transpose()?;
             Ok(Item {
                 id: node.id,
+                at: node.at,
                 payload: node.payload.clone(),
                 entry,
             })
@@ -306,14 +309,15 @@ pub(super) fn responses(items: &[Item]) -> usize {
 }
 
 /// The last summary's text, if the path has one, with the lines of the
-/// message it quotes as `shown` shows them.
+/// message it quotes as `shown` shows them, and the note of when that
+/// message was sent.
 pub(super) fn summary(items: &[Item], shown: &Shown) -> Option<String> {
     let at = helpers::context_start(items).checked_sub(1)?;
     let Payload::Summary { text } = &items[at].payload else {
         return None;
     };
     let mut text = text.clone();
-    let Some((node, attachments)) = quoted(items) else {
+    let Some((quote, attachments)) = quoted(items) else {
         return Some(text);
     };
     // The quote ends the summary, so searching back from the end finds
@@ -326,21 +330,24 @@ pub(super) fn summary(items: &[Item], shown: &Shown) -> Option<String> {
             continue;
         };
         end = at;
-        if let Some(why) = shown.not_shown(node, index) {
+        if let Some(why) = shown.not_shown(quote.id, index) {
             let noted = attached(&path, blob, Some(why));
             text.replace_range(at..at + line.len(), &noted);
         }
     }
+    // The summary keeps the quote as people read it, without the note.
+    text.push_str("\n\n");
+    text.push_str(&sent(quote));
     Some(text)
 }
 
-/// The message the last summary quotes, by node, and its attachments.
-fn quoted(items: &[Item]) -> Option<(NodeId, &[BlobRef])> {
+/// The message the last summary quotes, and its attachments.
+fn quoted(items: &[Item]) -> Option<(&Item, &[BlobRef])> {
     let at = helpers::context_start(items).checked_sub(1)?;
     let node = items[at].entry.as_ref()?.quoted?;
     let quoted = items[..at].iter().rfind(|item| item.id == node)?;
     match &quoted.payload {
-        Payload::User { attachments, .. } => Some((node, attachments)),
+        Payload::User { attachments, .. } => Some((quoted, attachments)),
         _ => None,
     }
 }
@@ -359,7 +366,9 @@ pub(super) fn attachments(
                     Some((item.id, attachments.as_slice())),
                 _ => None,
             });
-    quoted(items).into_iter().chain(since)
+    let quoted =
+        quoted(items).map(|(quote, attachments)| (quote.id, attachments));
+    quoted.into_iter().chain(since)
 }
 
 /// The path's items after its last summary.
@@ -437,7 +446,7 @@ pub(super) fn messages(
         messages.push(Message::User {
             text: format!("{SUMMARY_PREFIX}{summary}{SUMMARY_SUFFIX}"),
             images: quoted
-                .map_or_else(Vec::new, |(node, _)| shown.images(node)),
+                .map_or_else(Vec::new, |(quote, _)| shown.images(quote.id)),
         });
     }
 
@@ -448,7 +457,7 @@ pub(super) fn messages(
                 text, attachments, ..
             } => {
                 let message = Message::User {
-                    text: user_text(item.id, text, attachments, shown),
+                    text: user_message_text(item, text, attachments, shown),
                     images: shown.images(item.id),
                 };
                 match &mut response {
@@ -490,6 +499,19 @@ pub(super) fn messages(
     messages
 }
 
+/// User message `item`, of `text` and `attachments`, as the model reads it:
+/// [`user_text`], then the note of when it was sent.
+pub(super) fn user_message_text(
+    item: &Item,
+    text: &str,
+    attachments: &[BlobRef],
+    shown: &Shown,
+) -> String {
+    let text = user_text(item.id, text, attachments, shown);
+    let sent = sent(item);
+    format!("{text}\n\n{sent}")
+}
+
 /// The user's latest message since the last summary, if any: its node, and
 /// its text with its attachments' lines.
 pub(super) fn latest_message(items: &[Item]) -> Option<(NodeId, String)> {
@@ -508,7 +530,7 @@ pub(super) fn latest_message(items: &[Item]) -> Option<(NodeId, String)> {
 /// The text of user message `node`, with a line for each attachment that
 /// names its path on the computer, and says why `shown` doesn't show an
 /// image.
-pub(super) fn user_text(
+fn user_text(
     node: NodeId,
     text: &str,
     attachments: &[BlobRef],
@@ -522,6 +544,20 @@ pub(super) fn user_text(
         text.push_str(&attached(&path, attachment, why));
     }
     text
+}
+
+/// The note that ends user message `item` as the model reads it: when the
+/// home stored it, in the sender's time zone if the node keeps one.
+fn sent(item: &Item) -> String {
+    let tz = match &item.payload {
+        Payload::User { tz, .. } => tz.as_deref(),
+        _ => None,
+    };
+    let when = tools::when(item.at, tz);
+    match tz {
+        Some(_) => format!("[Sent {when}]"),
+        None => format!("[Sent {when}, the person's time zone is not known]"),
+    }
 }
 
 /// A result's text. A blob in it isn't on the computer, so only its name
@@ -576,11 +612,11 @@ pub(super) fn context_tokens(
             let prompt_chars = prompt.system.len() + tools.sum::<usize>();
             // The summary's message shows the images of the one it quotes.
             let quoted =
-                quoted(items).map_or(0, |(node, _)| shown.tokens(node));
+                quoted(items).map_or(0, |(quote, _)| shown.tokens(quote.id));
             (helpers::estimate(prompt_chars) + quoted, since)
         }
     };
-    let chars = rest.iter().map(helpers::chars).sum();
+    let chars = rest.iter().map(|item| helpers::chars(item, shown)).sum();
     let images = rest.iter().map(|item| shown.tokens(item.id)).sum::<u64>();
     base + helpers::estimate(chars) + images
 }
@@ -647,11 +683,13 @@ mod helpers {
         u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX)
     }
 
-    /// The characters of an item the model reads.
-    pub(super) fn chars(item: &Item) -> usize {
+    /// The characters of `item`, one after the last summary, as the model
+    /// reads it with the images `shown` shows.
+    pub(super) fn chars(item: &Item, shown: &Shown) -> usize {
         match &item.payload {
-            Payload::User { text, .. } | Payload::Summary { text } =>
-                text.len(),
+            Payload::User {
+                text, attachments, ..
+            } => user_message_text(item, text, attachments, shown).len(),
             Payload::Assistant { text, .. } => {
                 let calls = item.entry.iter().flat_map(|entry| &entry.calls);
                 let arguments = calls.map(|call| call.arguments.text().len());
@@ -680,6 +718,7 @@ mod test {
     fn item(byte: u8, payload: Payload, entry: Option<Entry>) -> Item {
         Item {
             id: NodeId::from_array([byte; 16]),
+            at: 0,
             payload,
             entry,
         }
@@ -746,6 +785,11 @@ mod test {
             text: text.to_owned(),
         }
     }
+
+    /// How the model reads the end of the tests' messages, whose nodes are
+    /// stored at 0 and keep no zone.
+    const SENT: &str = "\n\n[Sent Thursday 1970-01-01 00:00 UTC, the \
+                        person's time zone is not known]";
 
     fn user_message(text: &str) -> Message {
         Message::User {
@@ -861,11 +905,11 @@ mod test {
             Message::System {
                 text: "Be brief".to_owned(),
             },
-            user_message("Read a and b"),
+            user_message(&format!("Read a and b{SENT}")),
             assistant_message("Reading", &["a", "b"]),
             tool("a", "A"),
             tool("b", "B"),
-            user_message("Also c"),
+            user_message(&format!("Also c{SENT}")),
             assistant_message("Done", &[]),
         ];
         assert_eq!(
@@ -1019,7 +1063,7 @@ mod test {
                 user_message(&format!(
                     "{SUMMARY_PREFIX}We said hi{SUMMARY_SUFFIX}"
                 )),
-                user_message("And now?"),
+                user_message(&format!("And now?{SENT}")),
             ]
         );
     }
@@ -1032,7 +1076,8 @@ mod test {
         };
         let none = Shown::default();
         let mut items = vec![item(1, user(&"y".repeat(40)), None)];
-        assert_eq!(context_tokens(&items, &prompt, &none), 110);
+        let read = helpers::estimate(40 + SENT.len());
+        assert_eq!(context_tokens(&items, &prompt, &none), 100 + read);
         let usage = Some(Usage {
             input_tokens: 1000,
             output_tokens: 20,
@@ -1049,7 +1094,8 @@ mod test {
         assert_eq!(context_tokens(&items, &prompt, &none), 1022);
 
         // An image after the usage counts a token for each 750 pixels, and
-        // one before it is in the usage.
+        // one before it is in the usage. Its message counts as the model
+        // reads it, with its files' lines.
         let (cat, dog) = (png(0x0a, "cat.png"), png(0x0b, "dog.png"));
         items.push(item(4, attaching("", &[cat, dog]), None));
         let (one, four) = (items[0].id, items[3].id);
@@ -1059,7 +1105,41 @@ mod test {
             ((four, 1), Err(NotShown::Gone)),
         ];
         let shown = shown.into_iter().collect::<Shown>();
-        assert_eq!(context_tokens(&items, &prompt, &shown), 1022 + 2000);
+        let last = messages(&items, String::new(), &shown).pop();
+        let Some(Message::User { text, .. }) = last else {
+            panic!("A user message");
+        };
+        // The usage, then the result's 8 characters and the message.
+        let read = 1020 + helpers::estimate(8 + text.len());
+        assert_eq!(context_tokens(&items, &prompt, &shown), read + 2000);
+    }
+
+    /// A chat of many short messages is estimated as the model reads it,
+    /// each message with its files' lines and its note, so that it isn't
+    /// sent larger than the estimate that decides when to compact.
+    #[test]
+    fn short_messages_are_estimated_as_sent() {
+        let prompt = Prompt {
+            system: "Be brief".to_owned(),
+            tools: Vec::new(),
+        };
+        let none = Shown::default();
+        let items = (1..=200)
+            .map(|byte| match byte % 10 {
+                0 => item(byte, attaching("Ok", &[png(byte, "a.png")]), None),
+                _ => item(byte, user("Ok"), None),
+            })
+            .collect::<Vec<_>>();
+        let sent = messages(&items, prompt.system.clone(), &none)
+            .into_iter()
+            .map(|message| match message {
+                Message::System { text } | Message::User { text, .. } =>
+                    text.len(),
+                _ => unreachable!("Only the user's messages"),
+            })
+            .sum::<usize>();
+        let estimate = context_tokens(&items, &prompt, &none);
+        assert!(estimate >= helpers::estimate(sent), "{estimate} for {sent}");
     }
 
     /// A message shows its images after its text, and each image it
@@ -1081,7 +1161,7 @@ mod test {
         let gone = "; not shown to you: the file is gone";
         let items = [item(1, asked.clone(), None)];
         let message = Message::User {
-            text: format!("Look\n\n{cat}\n\n{dog}{gone}]"),
+            text: format!("Look\n\n{cat}\n\n{dog}{gone}]{SENT}"),
             images: vec![image.clone()],
         };
         assert_eq!(messages(&items, String::new(), &shown)[1..], [message]);
@@ -1099,7 +1179,7 @@ mod test {
         ];
         let text = format!(
             "{SUMMARY_PREFIX}We looked\n\nThe latest, verbatim:\n\n\
-             Look\n\n{cat}\n\n{dog}{gone}]{SUMMARY_SUFFIX}"
+             Look\n\n{cat}\n\n{dog}{gone}]{SENT}{SUMMARY_SUFFIX}"
         );
         let message = Message::User {
             text,
@@ -1149,6 +1229,122 @@ mod test {
             output_text(&output),
             "[Attached: ../cat.png (image/png, 48211 bytes)]\n\
              [Attached: odd.bin (application/octet-stream, 48211 bytes)]"
+        );
+    }
+
+    /// 2026-12-03 09:03 UTC, a Thursday.
+    const DEC_3: u64 = 1_796_288_580_000;
+
+    /// A message, `byte`'s, sent at `at` from zone `tz`.
+    fn sent_from(byte: u8, at: u64, tz: Option<&str>) -> Item {
+        let mut message = item(byte, user("Hi"), None);
+        message.at = at;
+        if let Payload::User { tz: zone, .. } = &mut message.payload {
+            *zone = tz.map(str::to_owned);
+        }
+        message
+    }
+
+    /// A message's note says when the home stored it, in the zone it was
+    /// sent from, and in UTC, saying so, where the node keeps no zone.
+    #[test]
+    fn a_message_ends_with_when_it_was_sent() {
+        let la = sent_from(1, DEC_3, Some("America/Los_Angeles"));
+        assert_eq!(
+            sent(&la),
+            "[Sent Thursday 2026-12-03 01:03, America/Los_Angeles \
+             (UTC-08:00)]"
+        );
+        let unknown = sent_from(1, DEC_3, None);
+        assert_eq!(
+            sent(&unknown),
+            "[Sent Thursday 2026-12-03 09:03 UTC, the person's time zone is \
+             not known]"
+        );
+
+        // The same local time on either side of the change to standard
+        // time, which the offset tells apart.
+        let (summer, winter) = (1_793_521_800_000, 1_793_525_400_000);
+        let summer = sent_from(1, summer, Some("America/Los_Angeles"));
+        let winter = sent_from(1, winter, Some("America/Los_Angeles"));
+        assert_eq!(
+            sent(&summer),
+            "[Sent Sunday 2026-11-01 01:30, America/Los_Angeles (UTC-07:00)]"
+        );
+        assert_eq!(
+            sent(&winter),
+            "[Sent Sunday 2026-11-01 01:30, America/Los_Angeles (UTC-08:00)]"
+        );
+
+        // The model reads the note after the message and its files.
+        let text = |items: &[Item]| {
+            let messages = messages(items, String::new(), &Shown::default());
+            let Message::User { text, .. } = &messages[1] else {
+                panic!("A user message");
+            };
+            text.clone()
+        };
+        assert_eq!(
+            text(&[la]),
+            "Hi\n\n[Sent Thursday 2026-12-03 01:03, America/Los_Angeles \
+             (UTC-08:00)]"
+        );
+    }
+
+    /// A message's note is read from its node alone, so each time the
+    /// messages are built again, as after a regeneration or a restart,
+    /// it is the same, and an edit's message gives the edit's.
+    #[test]
+    fn a_messages_note_is_the_same_every_rebuild() {
+        let texts = |items: &[Item]| {
+            let messages = messages(items, String::new(), &Shown::default());
+            messages[1..].to_vec()
+        };
+        let first = sent_from(1, DEC_3, Some("Europe/Berlin"));
+        let reply = item(2, assistant("Hello"), None);
+        let asked = texts(std::slice::from_ref(&first));
+        let regenerated = texts(&[first.clone(), reply]);
+        assert_eq!(asked[0], regenerated[0]);
+        assert_eq!(
+            asked[0],
+            user_message(
+                "Hi\n\n[Sent Thursday 2026-12-03 10:03, Europe/Berlin \
+                 (UTC+01:00)]"
+            )
+        );
+
+        // The edit, an hour later, from Lisbon.
+        let edit = sent_from(3, DEC_3 + 3_600_000, Some("Europe/Lisbon"));
+        assert_eq!(
+            texts(&[edit]),
+            [user_message(
+                "Hi\n\n[Sent Thursday 2026-12-03 10:03, Europe/Lisbon \
+                 (UTC+00:00)]"
+            )]
+        );
+    }
+
+    /// A summary keeps the message it quotes as people read it, and the
+    /// model reads the quote's note after it.
+    #[test]
+    fn a_quotes_note_follows_its_summary() {
+        let first = sent_from(1, DEC_3, Some("Europe/Berlin"));
+        let latest = latest_message(std::slice::from_ref(&first));
+        assert_eq!(latest, Some((first.id, "Hi".to_owned())));
+
+        let compacted = Payload::Summary {
+            text: "We said hi\n\nThe user's latest message, verbatim:\n\nHi"
+                .to_owned(),
+        };
+        let quoting = Entry {
+            quoted: Some(first.id),
+            ..Entry::default()
+        };
+        let items = [first, item(2, compacted, Some(quoting))];
+        assert_eq!(
+            summary(&items, &Shown::default()).unwrap(),
+            "We said hi\n\nThe user's latest message, verbatim:\n\nHi\n\n\
+             [Sent Thursday 2026-12-03 10:03, Europe/Berlin (UTC+01:00)]"
         );
     }
 }

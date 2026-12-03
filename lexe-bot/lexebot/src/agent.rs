@@ -607,8 +607,8 @@ impl TurnSink for Quiet {
         _: NodeId,
         _: Payload,
         _: Option<String>,
-    ) -> Result<(), SinkError> {
-        Ok(())
+    ) -> Result<u64, SinkError> {
+        Ok(0)
     }
 }
 

@@ -1,5 +1,6 @@
 //! Compaction: a summary of the path, written by the model, that stands for
-//! everything before it. The prompts are Pi's (see `THIRD-PARTY.md`).
+//! everything before it. The prompts are Pi's (see `THIRD-PARTY.md`), but
+//! for the sentence on times.
 
 use lexe_bot_core::log::Payload;
 
@@ -31,7 +32,9 @@ if any]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale]\n\n## Next \
 Steps\n1. [Ordered list of what should happen next]\n\n## Critical Context\n- \
 [Any data, examples, or references needed to continue]\n- [Or \"(none)\" if \
 not applicable]\n\nKeep each section concise. Preserve exact file paths, \
-function names, and error messages.";
+function names, and error messages. Each user message ends with when it was \
+sent: write times as dates with their time zones, not as \"today\" or \
+\"tomorrow\".";
 
 /// Asks for a summary that takes in the summary before it.
 const UPDATE: &str = "The messages above are NEW conversation messages to \
@@ -52,7 +55,8 @@ Key Decisions\n- **[Decision]**: [Brief rationale] (preserve all previous, add \
 new)\n\n## Next Steps\n1. [Update based on current state]\n\n## Critical \
 Context\n- [Preserve important context, add new if needed]\n\nKeep each \
 section concise. Preserve exact file paths, function names, and error \
-messages.";
+messages. Each user message ends with when it was sent: write times as dates \
+with their time zones, not as \"today\" or \"tomorrow\".";
 
 /// The most of a result the summarizer reads.
 const MAX_RESULT_CHARS: usize = 2000;
@@ -91,10 +95,11 @@ fn conversation(items: &[Item], shown: &Shown) -> String {
         match &item.payload {
             Payload::User {
                 text, attachments, ..
-            } => parts.push(format!(
-                "[User]: {}",
-                history::user_text(item.id, text, attachments, shown)
-            )),
+            } => {
+                let text =
+                    history::user_message_text(item, text, attachments, shown);
+                parts.push(format!("[User]: {text}"));
+            }
             Payload::Assistant { text, .. } => {
                 if !text.is_empty() {
                     parts.push(format!("[Assistant]: {text}"));
@@ -148,6 +153,7 @@ mod test {
     fn item(payload: Payload, entry: Option<Entry>) -> Item {
         Item {
             id: NodeId::from_array([1; 16]),
+            at: 0,
             payload,
             entry,
         }
@@ -210,7 +216,9 @@ mod test {
         };
         assert!(images.is_empty());
         let expected = format!(
-            "<conversation>\n[User]: Read a\n\n[Assistant]: Sure\n\n\
+            "<conversation>\n[User]: Read a\n\n[Sent Thursday 1970-01-01 \
+             00:00 UTC, the person's time zone is not known]\n\n\
+             [Assistant]: Sure\n\n\
              [Assistant tool calls]: read({{\"path\":\"a\"}})\n\n\
              [Tool result]: {}\n\n[... 3 more characters truncated]\n\
              </conversation>\n\n<previous-summary>\nEarlier\n\

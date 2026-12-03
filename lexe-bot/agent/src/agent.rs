@@ -103,11 +103,15 @@ impl AgentHarness {
     /// routine's run, where nobody is there to stop a loop.
     const MAX_UNATTENDED_RESPONSES: usize = 100;
     /// The rules after the tools' own.
-    const RULES: [&str; 8] = [
+    const RULES: [&str; 9] = [
         "When asked what you are, say you are lexe.bot and what you can do \
          for the user. Name the model that runs you only when asked which \
          model it is.",
         "Paths that aren't absolute are relative to your home directory",
+        "Each of the user's messages ends with a note of when they sent it, \
+         in their time zone when it is known. Say times, and set schedules, \
+         in that zone unless they name another. When it isn't known, ask, \
+         or say which zone you used. Don't run a command to find the time.",
         "Files the user attaches are saved on your computer under uploads/, \
          at the path each message gives. Read them with the computer's \
          programs. A cloud computer has pdftotext for a PDF; pandoc for \
@@ -958,9 +962,10 @@ impl Run<'_> {
         let json = entry
             .as_ref()
             .map(|entry| serde_json::to_string(entry).expect("Serializes"));
-        self.out.finish(item, payload.clone(), json).await?;
+        let at = self.out.finish(item, payload.clone(), json).await?;
         self.items.push(Item {
             id: item,
+            at,
             payload,
             entry,
         });

@@ -456,13 +456,14 @@ impl TurnSink for RecordingSink {
         item: NodeId,
         payload: Payload,
         harness: Option<String>,
-    ) -> Result<(), SinkError> {
+    ) -> Result<u64, SinkError> {
         if self.refuse {
             return Err(SinkError("Refused".to_owned()));
         }
         self.events.push(SinkEvent::Finish(item, payload));
         self.entries.extend(harness.map(|entry| (item, entry)));
-        Ok(())
+        // As [`Self::path`] stores it.
+        Ok(0)
     }
 
     async fn attach(

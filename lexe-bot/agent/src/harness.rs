@@ -134,15 +134,15 @@ pub trait TurnSink: Send {
     fn delta(&mut self, item: NodeId, field: DeltaField, text: &str);
 
     /// Stores item `item` as the next node on the path, and returns once
-    /// it is stored. `harness` is the harness's own entry for it, as JSON
-    /// text. A steering message or an approval is finished under the id
-    /// that `lexebot` gave it.
+    /// it is stored, with its node's [`Node::at`]. `harness` is the
+    /// harness's own entry for it, as JSON text. A steering message or an
+    /// approval is finished under the id that `lexebot` gave it.
     async fn finish(
         &mut self,
         item: NodeId,
         payload: Payload,
         harness: Option<String>,
-    ) -> Result<(), SinkError>;
+    ) -> Result<u64, SinkError>;
 
     /// Puts `attachments`, a user message's, on the computer, each at its
     /// [`uploads::path`](crate::uploads::path), and returns once they are
