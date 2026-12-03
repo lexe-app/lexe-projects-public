@@ -662,6 +662,8 @@ fn asks_why(reason: Option<GateReason>) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) mod test {
+    use std::time::Duration;
+
     use lexe_bot_core::{
         api::{
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
@@ -681,9 +683,13 @@ pub(crate) mod test {
     use super::*;
     use crate::{
         account::Mark,
+        client::Effect,
         keys::Keys,
         update::Update,
-        view::{self, ErrorKind, ErrorView, RunView, TurnOutcome},
+        view::{
+            self, ErrorKind, ErrorView, HomeState, RunView, TurnOutcome,
+            WakeStep,
+        },
     };
 
     pub(crate) fn device() -> WriterId {
@@ -1698,14 +1704,14 @@ pub(crate) mod test {
     fn clocks_start_when_first_shown() {
         let mut log = started();
         let clocks = |log: &mut Log, now| {
-            log.state.note_runs(now);
-            let run_since = log.state.chat_view().unwrap().run_since;
+            log.state.note_waits(now);
+            let waiting_since = log.state.chat_view().unwrap().waiting_since;
             let blocks = log.state.blocks(chat(), now);
             let call = blocks.into_iter().find_map(|b| match b.content {
                 BlockContent::ToolCall { running_since, .. } => running_since,
                 _ => None,
             });
-            (run_since, call)
+            (waiting_since, call)
         };
         assert_eq!(clocks(&mut log, 1_000), (None, None));
 
@@ -1731,6 +1737,132 @@ pub(crate) mod test {
         assert_eq!(clocks(&mut log, 5_000), (None, None));
     }
 
+    /// The chat's run, as its home reports it.
+    fn run(state: RunState) -> ToClient {
+        ToClient::Run(Run {
+            chat: chat(),
+            state,
+            error: None,
+        })
+    }
+
+    /// A piece of the chat's answer, as its home streams it.
+    fn piece() -> ToClient {
+        ToClient::Delta {
+            chat: chat(),
+            item: id(9),
+            field: DeltaField::Text,
+            text: "Well".to_owned(),
+        }
+    }
+
+    /// When the open chat's wait began, as the views show it at `now`.
+    fn waiting_since(log: &mut Log, now: u64) -> Option<u64> {
+        log.state.note_waits(now);
+        log.state.chat_view().unwrap().waiting_since
+    }
+
+    /// A turn waits from what this device last heard of it: its send, a run,
+    /// a streamed piece, once a second at most, or a call's result.
+    #[test]
+    fn a_wait_counts_from_what_was_last_heard() {
+        let mut log = started();
+        let send = Request::Send {
+            text: "More".to_owned(),
+            attachments: Vec::new(),
+        };
+        ask_turn(&mut log, send);
+        assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
+
+        log.state.on_message(home(), run(RunState::Thinking), 3_000);
+        assert_eq!(waiting_since(&mut log, 4_000), Some(3_000));
+
+        // Each piece restarts it, but the next at most a second later.
+        log.state.on_message(home(), piece(), 6_000);
+        assert_eq!(waiting_since(&mut log, 6_000), Some(6_000));
+        log.state.on_message(home(), piece(), 6_999);
+        assert_eq!(waiting_since(&mut log, 6_999), Some(6_000));
+        log.state.on_message(home(), piece(), 7_000);
+        assert_eq!(waiting_since(&mut log, 7_000), Some(7_000));
+
+        // A call runs 14 s: then its result, and the run thinking again.
+        log.state.on_message(home(), run(RunState::Tool), 8_000);
+        assert_eq!(waiting_since(&mut log, 21_000), Some(8_000));
+        let result = ToClient::Item {
+            chat: chat(),
+            node: id(10),
+        };
+        log.state.on_message(home(), result, 22_000);
+        log.state
+            .on_message(home(), run(RunState::Thinking), 22_000);
+        assert_eq!(waiting_since(&mut log, 37_000), Some(22_000));
+    }
+
+    /// A turn that waits on its home's wake counts from the wake's start,
+    /// through its steps, and then from its end.
+    #[test]
+    fn a_wake_counts_through_its_steps() {
+        let mut log = started();
+        let send = Request::Send {
+            text: "More".to_owned(),
+            attachments: Vec::new(),
+        };
+        ask_turn(&mut log, send);
+        assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
+
+        let waking = |step| HomeState::Waking { step };
+        log.state.set_home_state(home(), waking(WakeStep::Placing));
+        assert_eq!(waiting_since(&mut log, 2_000), Some(2_000));
+        log.state.set_home_state(home(), waking(WakeStep::Booting));
+        assert_eq!(waiting_since(&mut log, 30_000), Some(2_000));
+        log.state.set_home_state(home(), waking(WakeStep::Starting));
+        assert_eq!(waiting_since(&mut log, 40_000), Some(2_000));
+
+        log.state.session_opened(home());
+        assert_eq!(waiting_since(&mut log, 45_000), Some(45_000));
+        log.state
+            .on_message(home(), run(RunState::Thinking), 46_000);
+        assert_eq!(waiting_since(&mut log, 47_000), Some(46_000));
+    }
+
+    /// The quiet counts from when the turn's wait began, so the clock reads
+    /// 20 s as the quiet shows. Both restart as the chat opens again, as its
+    /// home streams it only to the devices that watch it.
+    #[test]
+    fn the_quiet_counts_from_the_wait() {
+        let mut log = started();
+        let send = Request::Send {
+            text: "More".to_owned(),
+            attachments: Vec::new(),
+        };
+        ask_turn(&mut log, send);
+        log.state.note_waits(1_000);
+        let effects =
+            log.state.on_message(home(), run(RunState::Thinking), 1_000);
+        let [Effect::ModelQuiet { count, .. }] = effects[..] else {
+            panic!("No count of quiet");
+        };
+        log.state.on_message(home(), piece(), 5_000);
+
+        let quiet = |log: &mut Log, now| {
+            let left = log.state.quiet_left(chat(), count, now);
+            log.state.note_waits(now);
+            let view = log.state.chat_view().unwrap();
+            (left, view.model_quiet, view.waiting_since)
+        };
+        let second = Some(Duration::from_secs(1));
+        assert_eq!(quiet(&mut log, 24_000), (second, false, Some(5_000)));
+        assert_eq!(quiet(&mut log, 25_000), (None, true, Some(5_000)));
+
+        let effects = log.state.watched(chat(), 30_000);
+        assert!(matches!(effects, Some(Effect::ModelQuiet { .. })));
+        let view = log.state.chat_view().unwrap();
+        assert_eq!(
+            (view.model_quiet, view.waiting_since),
+            (false, Some(30_000))
+        );
+    }
+
     /// A call's time goes once its chat's turn ends, though the chat isn't
     /// shown again.
     #[test]
@@ -1749,7 +1881,7 @@ pub(crate) mod test {
             reason: None,
         };
         log.node(id(3), call, None);
-        log.state.note_runs(1_000);
+        log.state.note_waits(1_000);
         log.state.blocks(chat(), 1_000);
         let times = |log: &Log| {
             log.state
@@ -1761,7 +1893,7 @@ pub(crate) mod test {
         assert_eq!(times(&log), 1);
 
         ack(&mut log, sent, Outcome::Done);
-        log.state.note_runs(2_000);
+        log.state.note_waits(2_000);
         assert_eq!(times(&log), 0);
         assert!(log.state.running_since.is_empty());
     }

@@ -190,11 +190,17 @@ pub(crate) struct AccountState {
     /// with the turn requests unanswered at the last such report, which the
     /// run takes. They stay taken after the run ends, until the session does.
     taken: BTreeMap<ChatId, BTreeSet<RecordRef>>,
-    /// When this device first knew of each running chat's turn, by its
-    /// clock: kept while, and only while, the chat runs.
-    run_since: BTreeMap<ChatId, u64>,
-    /// Each thinking run's quiet, by chat: kept while, and only while, its
-    /// run is `Thinking`.
+    /// When this device last heard of each running chat's turn, by its
+    /// clock, as [`Self::hear`] says: first its own send or the first sign
+    /// of a run, then the end of its home's wake, and each run, item and
+    /// streamed piece of the chat from its home. Kept while, and only while,
+    /// the chat runs.
+    heard_at: BTreeMap<ChatId, u64>,
+    /// When this device first showed each home waking, by its clock: kept
+    /// while, and only while, it shows waking.
+    waking_since: BTreeMap<HomeId, u64>,
+    /// Each thinking run's quiet, by chat, counted from its `heard_at`:
+    /// kept while, and only while, its run is `Thinking`.
     quiet: BTreeMap<ChatId, Quiet>,
     /// The number of the last count of a run's quiet.
     quiet_counts: u64,
@@ -377,12 +383,12 @@ pub(crate) enum Changed {
     All,
 }
 
-/// A thinking run's quiet: how long its home has said nothing of its chat.
+/// A thinking run's quiet: how long its home has said nothing of its chat,
+/// since [`AccountState::heard_at`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Quiet {
-    /// Counted from `heard_at`, in unix milliseconds, when the run began to
-    /// think or was last heard of. Count `count`'s task waits it out.
-    Counting { count: u64, heard_at: u64 },
+    /// Count `count`'s task waits it out.
+    Counting { count: u64 },
     /// It lasted [`AccountState::MODEL_QUIET_MS`], which the chat shows
     /// until the run is heard of again.
     Shown,
@@ -512,6 +518,10 @@ impl AccountState {
     /// How long a thinking run's home may say nothing of its chat, in
     /// milliseconds, before the chat shows `model_quiet`.
     pub const MODEL_QUIET_MS: u64 = 20_000;
+    /// How long after this device last heard of a turn it may hear of it
+    /// again: a stream sends many pieces a second, and each changes the
+    /// chat's view.
+    pub const HEARD_STEP_MS: u64 = 1_000;
     /// The longest text a person may send, new or as an edit, in UTF-16
     /// code units: what the UIs' strings count as their length, so that
     /// the composers, each with a copy of it, tell a paste past it without
@@ -542,7 +552,8 @@ impl AccountState {
             changed: Changed::All,
             runs: BTreeMap::new(),
             taken: BTreeMap::new(),
-            run_since: BTreeMap::new(),
+            heard_at: BTreeMap::new(),
+            waking_since: BTreeMap::new(),
             quiet: BTreeMap::new(),
             quiet_counts: 0,
             home_states: BTreeMap::new(),
@@ -810,18 +821,36 @@ impl AccountState {
         now: u64,
     ) -> Vec<Effect> {
         let heard = match &message {
-            ToClient::Run(Run { chat, .. }) | ToClient::Delta { chat, .. } =>
-                Some(*chat),
+            ToClient::Run(Run { chat, .. })
+            | ToClient::Delta { chat, .. }
+            | ToClient::Item { chat, .. } => Some(*chat),
             _ => None,
         };
         let status = matches!(message, ToClient::Status { .. });
+        let runs = status.then(|| self.runs.clone());
         let unheard = self.unheard.remove(&home).is_some();
         let delta = self.take_message(home, message, now);
 
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
+        // The turns that the message tells of: its chat's, or each that a
+        // status changes the run of.
+        let told = match runs {
+            Some(runs) => runs
+                .keys()
+                .chain(self.runs.keys())
+                .copied()
+                .filter(|chat| runs.get(chat) != self.runs.get(chat))
+                .filter(|chat| ours(self, chat))
+                .collect::<BTreeSet<_>>(),
+            None => heard.filter(|chat| ours(self, chat)).into_iter().collect(),
+        };
+        let mut moved = false;
+        for chat in told {
+            moved |= self.hear(chat, now) && self.open == Some(chat);
+        }
         let counts = if let Some(chat) = heard.filter(|chat| ours(self, chat)) {
-            // A run or a delta is a sign of life of its chat's run.
+            // A run, an item or a delta is a sign of life of its chat's run.
             self.count_quiet(chat, now, true).into_iter().collect()
         } else if status {
             // A status may begin or end any run of its home.
@@ -840,9 +869,9 @@ impl AccountState {
             Vec::new()
         };
         // A delta changes the views alone unless its home was unheard, which
-        // then shows heard, or it began a count of quiet, which may end the
-        // quiet shown.
-        let delta = delta.filter(|_| !unheard && counts.is_empty());
+        // then shows heard, it began a count of quiet, which may end the
+        // quiet shown, or the open chat's wait restarts with it.
+        let delta = delta.filter(|_| !unheard && counts.is_empty() && !moved);
         self.mark_changed(delta);
         counts
     }
@@ -1156,11 +1185,23 @@ impl AccountState {
         self.taken.insert(chat, turns);
     }
 
+    /// Notes that this device began to watch `chat`, at `now`, returning the
+    /// task of the count of quiet it begins. The home streams a chat only to
+    /// the devices that watch it, so a thinking run is heard of from the
+    /// watch.
+    pub fn watched(&mut self, chat: ChatId, now: u64) -> Option<Effect> {
+        if self.runs.get(&chat) == Some(&RunState::Thinking) {
+            self.hear(chat, now);
+        }
+        self.count_quiet(chat, now, true)
+    }
+
     /// Keeps `chat`'s quiet in step with its run, which its home just
-    /// reported. The quiet is counted while the run thinks, afresh from
-    /// `now` if the run just began to or was `heard` of, and a new count's
+    /// reported. The quiet is counted while the run thinks, from when this
+    /// device last heard of the turn, by a new count if the run just began
+    /// to think, or was `heard` of since the quiet showed. A new count's
     /// task is returned.
-    pub fn count_quiet(
+    fn count_quiet(
         &mut self,
         chat: ChatId,
         now: u64,
@@ -1170,18 +1211,31 @@ impl AccountState {
             self.quiet.remove(&chat);
             return None;
         }
-        match (self.quiet.get_mut(&chat), heard) {
-            (Some(Quiet::Counting { heard_at, .. }), true) => *heard_at = now,
-            (Some(_), false) => (),
+        match (self.quiet.get(&chat), heard) {
+            (Some(Quiet::Counting { .. }), _) | (Some(Quiet::Shown), false) =>
+                None,
             (Some(Quiet::Shown), true) | (None, _) => {
+                self.heard_at.entry(chat).or_insert(now);
                 self.quiet_counts += 1;
                 let count = self.quiet_counts;
-                let heard_at = now;
-                self.quiet.insert(chat, Quiet::Counting { count, heard_at });
-                return Some(Effect::ModelQuiet { chat, count });
+                self.quiet.insert(chat, Quiet::Counting { count });
+                Some(Effect::ModelQuiet { chat, count })
             }
         }
-        None
+    }
+
+    /// Notes that this device heard of `chat`'s turn at `now`, unless it
+    /// did less than [`Self::HEARD_STEP_MS`] before, returning whether that
+    /// moved [`Self::heard_at`]. Only a running chat is heard of.
+    fn hear(&mut self, chat: ChatId, now: u64) -> bool {
+        let Some(heard_at) = self.heard_at.get_mut(&chat) else {
+            return false;
+        };
+        let moved = now >= *heard_at + Self::HEARD_STEP_MS;
+        if moved {
+            *heard_at = now;
+        }
+        moved
     }
 
     /// How long count `count` of `chat`'s quiet has left at `now`, for its
@@ -1193,12 +1247,10 @@ impl AccountState {
         count: u64,
         now: u64,
     ) -> Option<Duration> {
+        let heard_at = *self.heard_at.get(&chat)?;
         let quiet = self.quiet.get_mut(&chat)?;
         match *quiet {
-            Quiet::Counting {
-                count: counting,
-                heard_at,
-            } if counting == count => {
+            Quiet::Counting { count: counting } if counting == count => {
                 let left =
                     (heard_at + Self::MODEL_QUIET_MS).saturating_sub(now);
                 if left > 0 {
@@ -1444,10 +1496,13 @@ impl AccountState {
         }
     }
 
-    /// Times each running chat's turn from `now`, by this device's clock,
-    /// unless it is timed already, and forgets the times of each chat that
-    /// runs no more, its calls' with its turn's.
-    pub fn note_runs(&mut self, now: u64) {
+    /// Notes the waits the views show at `now`, by this device's clock:
+    /// each running chat's turn, heard of from `now` unless it was before,
+    /// and each home that shows waking, from `now` unless it did before. A
+    /// wake's end is heard of by the running chats of its home. The times of
+    /// each chat that runs no more go, its calls' with its turn's, and of
+    /// each home that wakes no more.
+    pub fn note_waits(&mut self, now: u64) {
         let turns = self
             .unanswered()
             .filter(|asked| asked.request.is_turn())
@@ -1461,10 +1516,32 @@ impl AccountState {
                 !matches!(self.run(chat), RunView::Idle | RunView::Halted)
             })
             .collect::<BTreeSet<_>>();
-        self.run_since.retain(|chat, _| running.contains(chat));
+        let waking = self
+            .home_states
+            .iter()
+            .filter(|(_, state)| matches!(state, HomeState::Waking { .. }))
+            .map(|(home, _)| *home)
+            .collect::<BTreeSet<_>>();
+        let woken = self
+            .waking_since
+            .keys()
+            .filter(|home| !waking.contains(home))
+            .copied()
+            .collect::<BTreeSet<_>>();
+        self.waking_since.retain(|home, _| waking.contains(home));
+        for home in waking {
+            self.waking_since.entry(home).or_insert(now);
+        }
+
+        self.heard_at.retain(|chat, _| running.contains(chat));
         self.running_since.retain(|chat, _| running.contains(chat));
         for chat in running {
-            self.run_since.entry(chat).or_insert(now);
+            let woke =
+                self.chat_home(&chat).is_some_and(|h| woken.contains(&h));
+            let heard_at = self.heard_at.entry(chat).or_insert(now);
+            if woke {
+                *heard_at = now;
+            }
         }
     }
 
@@ -1801,7 +1878,11 @@ impl AccountState {
         // A halted home's run shows halted, never quiet.
         let model_quiet = run == RunView::Thinking
             && self.quiet.get(&id) == Some(&Quiet::Shown);
-        let run_since = self.run_since.get(&id).copied();
+        // A turn waits on its home's wake from the wake's start, through
+        // its steps.
+        let woke = self.chat_home(&id).and_then(|h| self.waking_since.get(&h));
+        let waiting_since =
+            self.heard_at.get(&id).map(|heard| *woke.unwrap_or(heard));
         if let Some(chat) = self.model.chat(&id) {
             return Some(ChatView {
                 id: id.to_string(),
@@ -1809,7 +1890,7 @@ impl AccountState {
                 title: chat.title.clone(),
                 model: chat.model.as_ref().map(|model| model.0.clone()),
                 run,
-                run_since,
+                waiting_since,
                 model_quiet,
                 pending: false,
                 held: true,
@@ -1836,7 +1917,7 @@ impl AccountState {
             title,
             model: model.map(|model| model.0),
             run,
-            run_since,
+            waiting_since,
             model_quiet,
             pending: self.pending(&id),
             held: false,

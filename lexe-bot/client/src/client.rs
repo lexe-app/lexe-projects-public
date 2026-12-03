@@ -1078,7 +1078,7 @@ impl State {
             };
         };
         let state = &mut account.state;
-        state.note_runs(now);
+        state.note_waits(now);
         let chats = state.chat_summaries();
         let chat = state.chat_view();
         let blocks = match (state.open, &chat) {
@@ -1810,9 +1810,7 @@ impl AccountState {
         self.forget_live(chat);
         let message = ToHome::Watch { chat: Some(chat) };
         let watch = Effect::Session { home, message };
-        // The home streams a chat only to the devices that watch it, so the
-        // count of its run's quiet starts afresh with the watch.
-        let counted = self.count_quiet(chat, now, true);
+        let counted = self.watched(chat, now);
         [watch].into_iter().chain(counted).collect()
     }
 }

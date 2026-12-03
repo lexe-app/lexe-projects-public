@@ -257,15 +257,18 @@ export type ChatView = { id: string, home: string, title: string,
  */
 model: string | null, run: RunView, 
 /**
- * When this device first knew the chat's turn was under way, by its own
- * send or the first sign of a run, in milliseconds by its clock; none
- * while no turn runs. A device that reloads counts from the reload.
+ * When the wait that the chat's run shows began, in milliseconds by
+ * this device's clock; none while no turn runs. While its home wakes,
+ * that is when this device first showed the wake, through its steps.
+ * Otherwise it is when this device last heard of the turn, at most once
+ * a second: its own send or the first sign of a run, the wake's end, or
+ * a run, an item or a streamed piece of the chat from its home. A device
+ * that reloads, or opens a thinking chat, counts from then.
  */
-run_since: number | null, 
+waiting_since: number | null, 
 /**
  * The run is `thinking`, and its home has said nothing of this chat for
- * 20 s: since the run began to think, the chat opened, or its last
- * delta.
+ * 20 s since `waiting_since`.
  */
 model_quiet: boolean, 
 /**
