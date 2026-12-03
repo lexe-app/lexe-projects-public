@@ -4,10 +4,11 @@
 //! gets so far, and what it can connect and how each connect flow ended.
 //! None of it lasts; the log has everything that must.
 //!
-//! Each client has a queue of its own. A delta that finds it full is
-//! dropped, as the finished item makes up for it. Any other message that
-//! finds it full closes the client, which gets a fresh status when it comes
-//! back.
+//! Each client has a queue of its own. A client adds each delta to the
+//! item's text it has, so a dropped delta would leave a gap. Thus any
+//! message that finds the queue full closes the client. When it connects
+//! again, it gets a fresh status, and when it watches again, each open
+//! item's text so far, whole.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -104,7 +105,7 @@ struct Kept {
 }
 
 impl Hub {
-    /// How many messages a client may fall behind before it misses some.
+    /// How many messages a client may fall behind before it is closed.
     pub const CLIENT_QUEUE: usize = 1024;
     /// How much of each field of an unfinished item is kept for clients
     /// that start watching later.
@@ -482,13 +483,9 @@ impl Kept {
 }
 
 impl Client {
-    /// Queues `message`, returning whether the client keeps up: a delta
-    /// that finds the queue full is dropped, and any other message closes
-    /// the client.
+    /// Queues `message`, returning whether the client keeps up.
     fn send(&self, message: ToClient) -> bool {
-        let droppable = matches!(message, ToClient::Delta { .. });
-        let sent = self.send_outbound(Outbound::Session(message));
-        sent || droppable
+        self.send_outbound(Outbound::Session(message))
     }
 
     fn answered(&self, re: RecordRef, outcome: Outcome) -> bool {
@@ -508,6 +505,7 @@ impl Client {
 #[cfg(test)]
 mod test {
     use lexe_byte_array::ByteArray;
+    use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
 
@@ -674,29 +672,49 @@ mod test {
         assert!(kept.ends_with("aé!"));
     }
 
-    /// A client whose queue is full misses deltas, and is closed by any
-    /// other message.
+    /// A client that reads nothing while an item streams 2,000 pieces, then
+    /// reads, is closed rather than left with a gap, and once back has the
+    /// item's text whole.
     #[test]
-    fn a_client_that_falls_behind() {
+    fn a_client_that_falls_behind_gets_the_text_whole() {
         let hub = Hub::new(ComputerState::Ready, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
-        let (tx, mut rx) = mpsc::channel(3);
-        let client = hub.connect(tx);
-        hub.watch(client, Some(chat));
+        hub.set_run(chat, RunState::Thinking, None);
         hub.begin(chat, item);
-        for _ in 0..3 {
-            hub.delta(chat, item, DeltaField::Text, "a");
-        }
-        // The status, the connections and one delta; the rest were dropped.
-        assert_eq!(recv_all(&mut rx).len(), 3);
-        assert!(!rx.is_closed());
 
-        for _ in 0..3 {
-            hub.delta(chat, item, DeltaField::Text, "a");
+        // Connects and watches, as lexe.bot's client does as its session
+        // opens, starting the item's text afresh.
+        let watch = || {
+            let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+            hub.watch(hub.connect(tx), Some(chat));
+            (rx, String::new())
+        };
+        // Reads what is queued, adding each delta to the text, as the
+        // client does, and watching again once closed.
+        let read = |rx: &mut mpsc::Receiver<_>, text: &mut String| loop {
+            let message = match rx.try_recv() {
+                Ok((_, Outbound::Session(message))) => message,
+                Ok(_) => continue,
+                Err(TryRecvError::Disconnected) => {
+                    (*rx, *text) = watch();
+                    continue;
+                }
+                Err(TryRecvError::Empty) => return,
+            };
+            if let ToClient::Delta { text: piece, .. } = message {
+                text.push_str(&piece);
+            }
+        };
+
+        let piece = |n: usize| format!("{n} ");
+        let (mut rx, mut text) = watch();
+        for n in 0..2000 {
+            hub.delta(chat, item, DeltaField::Text, &piece(n));
         }
-        hub.finish(chat, item);
-        assert_eq!(recv_all(&mut rx).len(), 3);
-        assert!(rx.is_closed());
+        read(&mut rx, &mut text);
+        hub.delta(chat, item, DeltaField::Text, &piece(2000));
+        read(&mut rx, &mut text);
+        assert_eq!(text, (0..=2000).map(piece).collect::<String>());
     }
 }
