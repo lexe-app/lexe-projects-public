@@ -401,8 +401,10 @@ impl LiveItem {
     pub const EVERY_PIECE_LEN: usize = 16 * 1024;
     /// Bounds a burst's renders to cost about this many times its length.
     pub const GROWTH: usize = 64;
-    /// Bounds how long a field shows behind while it streams, in ms.
-    pub const RENDER_WAIT_MS: u64 = 100;
+    /// [`Self::render_wait_ms`] at [`Self::EVERY_PIECE_LEN`].
+    pub const RENDER_WAIT_MS: u64 = 32;
+    /// Bounds how long any field shows behind while it streams, in ms.
+    pub const MAX_RENDER_WAIT_MS: u64 = 250;
 
     /// Whether it is a call being written: it has a name or some input.
     pub fn is_call(&self) -> bool {
@@ -413,7 +415,7 @@ impl LiveItem {
     /// piece parses its field's open block and copies the field whole, so
     /// every piece renders only up to [`Self::EVERY_PIECE_LEN`]. Past it, one
     /// renders once the field grew by 1/[`Self::GROWTH`] of its length since
-    /// it last rendered, or [`Self::RENDER_WAIT_MS`] after that render. A
+    /// it last rendered, or [`Self::render_wait_ms`] after that render. A
     /// piece of a field that doesn't stream text always renders.
     pub fn renders(&self, field: DeltaField, now: u64) -> bool {
         let Some(i) = Self::shown_index(field) else {
@@ -422,7 +424,17 @@ impl LiveItem {
         let (len, shown) = (self.len(field), self.shown[i]);
         len <= Self::EVERY_PIECE_LEN
             || len.saturating_sub(shown.len) >= len / Self::GROWTH
-            || now >= shown.at + Self::RENDER_WAIT_MS
+            || now >= shown.at + Self::render_wait_ms(len)
+    }
+
+    /// How long a field of `len` bytes past [`Self::EVERY_PIECE_LEN`] waits
+    /// after a render to render again: in proportion to its length, so that
+    /// about as many bytes render each second at any length, up to
+    /// [`Self::MAX_RENDER_WAIT_MS`].
+    pub fn render_wait_ms(len: usize) -> u64 {
+        let every = Self::EVERY_PIECE_LEN as u64;
+        let wait = Self::RENDER_WAIT_MS * len as u64 / every;
+        wait.min(Self::MAX_RENDER_WAIT_MS)
     }
 
     /// Parses `field` for a render of it at `now`, and notes it shown then.

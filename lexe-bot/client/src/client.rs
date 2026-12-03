@@ -2978,12 +2978,12 @@ mod test {
 
     /// A reply and a call's input of 50 KiB stream in 40-byte pieces 10 ms
     /// apart. Each piece renders up to [`LiveItem::EVERY_PIECE_LEN`]. Past
-    /// it, one renders [`LiveItem::RENDER_WAIT_MS`] after the last render,
-    /// or once its field grew by 1/[`LiveItem::GROWTH`]: so at most one
-    /// each 100 ms, once that growth takes longer than 100 ms to stream.
+    /// it, one renders once its field grew by 1/[`LiveItem::GROWTH`] since
+    /// the last render, or [`LiveItem::render_wait_ms`] of its length after
+    /// it. So once that growth takes longer to stream than the wait, the
+    /// first piece after the wait renders.
     #[test]
-    fn a_stream_in_real_time_renders_each_100_ms() {
-        let wait = LiveItem::RENDER_WAIT_MS;
+    fn a_stream_in_real_time_waits_as_its_length_calls_for() {
         let every = LiveItem::EVERY_PIECE_LEN;
         let cases = [
             (DeltaField::Text, markdown::prose(50 * 1024, None)),
@@ -3003,13 +3003,45 @@ mod test {
             eprintln!("{field:?}: {past} of {pieces} pieces past it rendered");
             for pair in renders.windows(2).filter(|pair| pair[1].0 > every) {
                 let [(len, at), (next_len, next_at)] = [pair[0], pair[1]];
+                let wait = LiveItem::render_wait_ms(next_len);
                 let grew = next_len - len >= next_len / LiveItem::GROWTH;
                 assert!(next_at >= at + wait || grew, "{field:?} {next_len}");
+                assert!(next_at < at + wait + 10, "{field:?} {next_len}");
                 // What streams in the wait, at 40 bytes each 10 ms.
                 if next_len / LiveItem::GROWTH >= 40 * wait as usize / 10 {
                     assert!(next_at >= at + wait, "{field:?} {next_len}");
                 }
             }
+        }
+    }
+
+    /// The wait grows with the field's length, so that about as many bytes
+    /// render each second at any length, up to a bound.
+    #[test]
+    fn the_render_wait_grows_with_the_length() {
+        let waits = [16, 20, 50, 125, 200]
+            .map(|kib| LiveItem::render_wait_ms(kib * 1024));
+        assert_eq!(waits, [32, 40, 100, 250, 250]);
+    }
+
+    /// A reply streams to 17 KiB in 8-byte pieces 16 ms apart, about as a
+    /// model's reply comes. Just past [`LiveItem::EVERY_PIECE_LEN`] the wait
+    /// is a little over 32 ms, so at least every third piece renders, and
+    /// the text goes on flowing.
+    #[test]
+    fn a_stream_just_past_every_piece_renders_often() {
+        let reply = markdown::prose(17 * 1024, Some(4));
+        let mut harness = Harness::new();
+        harness.step = 16;
+        let item = harness.node();
+        let streaming = harness.stream(item, DeltaField::Text, &reply, 8);
+        let every = LiveItem::EVERY_PIECE_LEN;
+        let past = streaming.renders.iter().filter(|(len, _)| *len > every);
+        let pieces = (reply.len() - every) / 8;
+        assert!(3 * past.count() >= pieces, "{pieces} pieces");
+        for pair in streaming.renders.windows(2) {
+            let [(_, at), (len, next_at)] = [pair[0], pair[1]];
+            assert!(next_at - at <= 3 * 16, "{len}");
         }
     }
 
