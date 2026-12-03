@@ -2989,13 +2989,14 @@ impl Credits {
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
             spendable: credit::words(self.spendable_micro),
+            spendable_from: self.spendable_from(),
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message,
-            plan: self
-                .plan
-                .as_ref()
-                .map(|plan| helpers::plan_view(plan, self.plan_renewal())),
+            plan: self.plan.as_ref().map(|plan| {
+                let renewal = self.plan_renewal();
+                helpers::plan_view(plan, renewal, self.balance_micro)
+            }),
             wallet: self.wallet.as_ref().map(helpers::wallet_view),
             can: CanView {
                 plan: self.plan_action(),
@@ -3008,6 +3009,36 @@ impl Credits {
             portal: None,
             connect: None,
         }
+    }
+
+    /// Where what the account may spend comes from: see
+    /// [`CreditsView::spendable_from`].
+    fn spendable_from(&self) -> Option<String> {
+        if self.spendable_micro < credit::CREDIT_MICRO {
+            return None;
+        }
+        let allowance = self.plan.as_ref()?.allowance.as_ref()?;
+        let whole = |micro: i64| micro.div_euclid(credit::CREDIT_MICRO);
+        let count =
+            |credits: i64| credit::helpers::grouped(credits.unsigned_abs());
+        let left = helpers::allowance_left_micro(allowance, self.balance_micro);
+        let (left, balance) = (whole(left), whole(self.balance_micro));
+        let week = count(whole(allowance.micro));
+
+        let mut from = match left >= 0 {
+            true => format!("{} of this week's {week}", count(left)),
+            false => format!("None of this week's {week}"),
+        };
+        if balance >= 0 {
+            from += &format!(", and {} added", count(balance));
+        }
+        // Each of the two below zero is owed, and the sum still adds up.
+        let owed = left.min(0) + balance.min(0);
+        if owed < 0 {
+            from += &format!(", less {} owed", count(owed));
+        }
+        from.push('.');
+        Some(from)
     }
 
     /// How `plan_checkout` may pay now: see [`CanView::plan_by`].
@@ -3119,10 +3150,12 @@ mod helpers {
         }
     }
 
-    /// `plan`, as its user sees it, with its card's `renewal`.
+    /// `plan`, as its user sees it, with its card's `renewal`, beside a
+    /// balance of `balance_micro`.
     pub(super) fn plan_view(
         plan: &PlanStatus,
         renewal: Option<PlanRenewal>,
+        balance_micro: i64,
     ) -> PlanView {
         let comeback = plan.comeback.map(|comeback| ComebackView {
             months: comeback.periods,
@@ -3147,7 +3180,10 @@ mod helpers {
             },
             renewal,
             method: pay_method(plan.method),
-            allowance: plan.allowance.as_ref().map(allowance_view),
+            allowance: plan
+                .allowance
+                .as_ref()
+                .map(|allowance| allowance_view(allowance, balance_micro)),
             comeback,
         }
     }
@@ -3196,15 +3232,20 @@ mod helpers {
         }
     }
 
-    /// `allowance`, as the share of it used, and what is owed past it. One
-    /// of none is used up, and owes nothing.
-    pub(super) fn allowance_view(allowance: &Allowance) -> AllowanceView {
+    /// `allowance`, beside a balance of `balance_micro`, as what is left of
+    /// it, the share used, and what is owed past it. One of none is used up,
+    /// and owes nothing.
+    pub(super) fn allowance_view(
+        allowance: &Allowance,
+        balance_micro: i64,
+    ) -> AllowanceView {
         let Allowance {
             micro,
             used_micro,
             resets_at,
         } = *allowance;
         let used_up = micro <= 0 || used_micro >= micro;
+        let left = allowance_left_micro(allowance, balance_micro);
         // `percent_used` floors, so a debt under 1% of the allowance starts
         // the next week at 0% used, and needs no word. Nor does one under a
         // credit.
@@ -3214,7 +3255,7 @@ mod helpers {
                 i128::from(owed) * 100 >= i128::from(micro)
                     && owed >= credit::CREDIT_MICRO
             })
-            .map(credit::words);
+            .map(|_| credit::below_zero_words(left));
         let percent_used = match used_up {
             true => 100,
             false => {
@@ -3223,7 +3264,10 @@ mod helpers {
                 u8::try_from(percent).expect("Under 100 until used up")
             }
         };
+        let left = left.max(0).div_euclid(credit::CREDIT_MICRO);
         AllowanceView {
+            size: credit::words(micro),
+            left: credit::helpers::grouped(left.unsigned_abs()),
             percent_used,
             used_up,
             over,
@@ -3231,10 +3275,25 @@ mod helpers {
         }
     }
 
+    /// What is left of `allowance` beside a balance of `balance_micro`, in
+    /// USD micro-dollars, below zero by what is owed past it. Whole credits
+    /// round down, so this and the balance in whole credits could add up to
+    /// one less than what may be spent; counting the balance's fraction of a
+    /// credit here makes them add up to it.
+    pub(super) fn allowance_left_micro(
+        allowance: &Allowance,
+        balance_micro: i64,
+    ) -> i64 {
+        let fraction = balance_micro.rem_euclid(credit::CREDIT_MICRO);
+        let left = allowance.micro.saturating_sub(allowance.used_micro);
+        left.saturating_add(fraction)
+    }
+
     /// `offer`, each amount in words beside its cents.
     pub(super) fn offer_view(offer: &Offer) -> OfferView {
         OfferView {
             plan_price: credit::dollars(offer.plan_cents),
+            allowance: credit::words(offer.allowance_micro),
             top_up_min_cents: offer.topup_min_cents,
             top_up_min: credit::dollars(offer.topup_min_cents),
             top_up_default_cents: offer.topup_default_cents,
@@ -3614,32 +3673,9 @@ mod test {
     fn says_why_the_account_is_out() {
         const CREDIT: i64 = credit::CREDIT_MICRO;
         // The credit, by its plan's state, the allowance left and the
-        // balance, in credits; the plan's allowance is 5,000.
-        let account = |state: Option<api::PlanState>, left: i64, balance| {
-            let active = state == Some(api::PlanState::Active);
-            let allowance = api::Allowance {
-                micro: 5_000 * CREDIT,
-                used_micro: (5_000 - left) * CREDIT,
-                resets_at: 1_794_614_400,
-            };
-            let plan = state.map(|state| PlanStatus {
-                name: "lexe.bot".to_owned(),
-                paid_until: 1_794_614_400,
-                renews: true,
-                renews_by: None,
-                state,
-                method: api::PayMethod::Card,
-                card_saved: true,
-                allowance: active.then_some(allowance),
-                comeback: None,
-            });
-            let spendable = if active { left + balance } else { 0 };
-            Credits {
-                balance_micro: balance * CREDIT,
-                spendable_micro: spendable * CREDIT,
-                plan,
-                ..credits(0)
-            }
+        // balance, in credits.
+        let account = |state, left: i64, balance: i64| {
+            planned(state, (5_000 - left) * CREDIT, balance * CREDIT)
         };
 
         let active = Some(api::PlanState::Active);
@@ -3693,7 +3729,7 @@ mod test {
                 allowance: None,
                 comeback: None,
             };
-            let plan = helpers::plan_view(&plan, None);
+            let plan = helpers::plan_view(&plan, None, 0);
             assert_eq!(plan.method, expected, "{method:?}");
         }
     }
@@ -3824,14 +3860,142 @@ mod test {
                 used_micro,
                 resets_at: 1_794_614_400,
             };
-            let expected = AllowanceView {
-                percent_used,
-                used_up,
-                over: over.map(str::to_owned),
-                resets_at: 1_794_614_400,
+            let view = helpers::allowance_view(&allowance, 0);
+            let said = (view.percent_used, view.used_up, view.over.as_deref());
+            let expected = (percent_used, used_up, over);
+            assert_eq!(said, expected, "{micro} {used_micro}");
+        }
+    }
+
+    /// The credit page's first number is what may be spent, and its line
+    /// says where that comes from: what is left of the week's allowance,
+    /// the balance, and what either owes, each in whole credits. What is
+    /// left counts the balance's fraction of a credit, so that the line
+    /// adds up, and the allowance says as much left, and as much owed.
+    #[test]
+    fn says_where_what_may_be_spent_comes_from() {
+        let active = Some(api::PlanState::Active);
+        let lapsed = Some(api::PlanState::Lapsed);
+        let cases = [
+            // (plan, used of the 5,000 credits, balance, in micro-dollars;
+            // what may be spent, where it comes from, what is left of the
+            // allowance, and what is owed past it)
+            (
+                active,
+                0,
+                0,
+                "5,000 credits",
+                Some("5,000 of this week's 5,000, and 0 added."),
+                Some(("5,000", None)),
+            ),
+            (
+                active,
+                1_485_000,
+                0,
+                "3,515 credits",
+                Some("3,515 of this week's 5,000, and 0 added."),
+                Some(("3,515", None)),
+            ),
+            (
+                active,
+                5_000_000,
+                1,
+                "under 1 credit",
+                None,
+                Some(("0", None)),
+            ),
+            (
+                active,
+                1_484_600,
+                12_345_678,
+                "15,861 credits",
+                Some("3,516 of this week's 5,000, and 12,345 added."),
+                Some(("3,516", None)),
+            ),
+            (
+                active,
+                5_000_000,
+                2_000_500,
+                "2,000 credits",
+                Some("0 of this week's 5,000, and 2,000 added."),
+                Some(("0", None)),
+            ),
+            (active, 5_000_000, 0, "0 credits", None, Some(("0", None))),
+            (
+                active,
+                7_000_300,
+                10_000_000,
+                "7,999 credits",
+                Some(
+                    "None of this week's 5,000, and 10,000 added, less 2,001 \
+                     owed.",
+                ),
+                Some(("0", Some("2,001 credits"))),
+            ),
+            (
+                active,
+                2_000_000,
+                -1_000_000,
+                "2,000 credits",
+                Some("3,000 of this week's 5,000, less 1,000 owed."),
+                Some(("3,000", None)),
+            ),
+            (
+                active,
+                2_000_000,
+                -15_000_000,
+                "−12,000 credits",
+                None,
+                Some(("3,000", None)),
+            ),
+            (None, 0, 0, "0 credits", None, None),
+            (lapsed, 0, 0, "0 credits", None, None),
+        ];
+        for (state, used, balance, spendable, from, allowance) in cases {
+            let view = planned(state, used, balance).view();
+            let case = format!("{state:?} {used} {balance}");
+            assert_eq!(view.spendable, spendable, "{case}");
+            assert_eq!(view.spendable_from.as_deref(), from, "{case}");
+            let shown = view.plan.and_then(|plan| plan.allowance);
+            if let Some(shown) = &shown {
+                assert_eq!(shown.size, "5,000 credits", "{case}");
+            }
+            let shown = shown.as_ref();
+            let left = shown.map(|a| (a.left.as_str(), a.over.as_deref()));
+            assert_eq!(left, allowance, "{case}");
+        }
+    }
+
+    /// Whatever fractions of a credit the allowance and the balance hold,
+    /// the numbers of the line add up to what may be spent, in the whole
+    /// credits that its words say.
+    #[test]
+    fn adds_up_to_what_may_be_spent() {
+        let active = Some(api::PlanState::Active);
+        let used = [0, 1, 999, 1_484_600, 4_999_999, 5_000_000, 7_000_300];
+        let balances = [0, 1, 678, 999, 1_000, 12_345_678, -1, -1_000_001];
+        // A part's number, as its first word says it: none for `None`.
+        let number = |part: &str| -> i64 {
+            let first = part.split(' ').next().unwrap_or_default();
+            first.replace(',', "").parse().unwrap_or(0)
+        };
+        let cases = used.iter().flat_map(|&u| balances.map(|b| (u, b)));
+        for (used, balance) in cases {
+            let credits = planned(active, used, balance);
+            let Some(from) = credits.view().spendable_from else {
+                let under_one = credits.spendable_micro < credit::CREDIT_MICRO;
+                assert!(under_one, "{used} {balance}");
+                continue;
             };
-            let view = helpers::allowance_view(&allowance);
-            assert_eq!(view, expected, "{micro} {used_micro}");
+            let parts = from.trim_end_matches('.').split(", ");
+            let sum = parts.fold(0, |sum, part| match part.split_once(' ') {
+                Some(("and", added)) => sum + number(added),
+                Some(("less", owed)) => sum - number(owed),
+                _ => sum + number(part),
+            });
+            let spendable =
+                credits.spendable_micro.div_euclid(credit::CREDIT_MICRO);
+            assert_eq!(sum, spendable, "{used} {balance}: {from}");
         }
     }
 
@@ -3865,6 +4029,44 @@ mod test {
             assert_eq!(view.owed.as_deref(), owed, "{kind:?} {micro}");
             let amount = credit::signed_words(total_micro);
             assert_eq!(view.amount, Some(amount), "{kind:?} {micro}");
+        }
+    }
+
+    /// The account's credit, its plan in `state`, with `used_micro` drawn on
+    /// its week's allowance of 5,000 credits, and `balance_micro`, as the
+    /// server says them.
+    fn planned(
+        state: Option<api::PlanState>,
+        used_micro: i64,
+        balance_micro: i64,
+    ) -> Credits {
+        const ALLOWANCE_MICRO: i64 = 5_000_000;
+        let active = state == Some(api::PlanState::Active);
+        let allowance = api::Allowance {
+            micro: ALLOWANCE_MICRO,
+            used_micro,
+            resets_at: 1_794_614_400,
+        };
+        let plan = state.map(|state| PlanStatus {
+            name: "lexe.bot".to_owned(),
+            paid_until: 1_794_614_400,
+            renews: true,
+            renews_by: None,
+            state,
+            method: api::PayMethod::Card,
+            card_saved: true,
+            allowance: active.then_some(allowance),
+            comeback: None,
+        });
+        let spendable_micro = match active {
+            true => ALLOWANCE_MICRO - used_micro + balance_micro,
+            false => 0,
+        };
+        Credits {
+            balance_micro,
+            spendable_micro,
+            plan,
+            ..credits(0)
         }
     }
 

@@ -1834,6 +1834,12 @@ pub struct CreditsView {
     /// What the account may spend now, in words: while the plan is active,
     /// what is left of the week's allowance and the balance, else nothing.
     pub spendable: String,
+    /// Where `spendable` comes from: what is left of this week's allowance
+    /// and the balance, in whole credits that add up to it, less what either
+    /// owes: `3,515 of this week's 5,000, and 0 added.`, `None of this
+    /// week's 5,000, and 10,000 added, less 1,234 owed.` Absent while the
+    /// account may spend under a credit.
+    pub spendable_from: Option<String>,
     /// The account can spend nothing, so turns end and wakes are refused.
     pub out_of_credit: bool,
     /// Why, while out of credit.
@@ -1995,12 +2001,19 @@ pub enum PayMethod {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct AllowanceView {
+    /// The whole week's, in words: `5,000 credits`.
+    pub size: String,
+    /// What is left of it, in whole credits, without the unit: `3,515`, and
+    /// `0` once `used_up`. It and the balance, each in whole credits, add up
+    /// to what the account may spend.
+    pub left: String,
     /// The share of it used, a whole number from 0 to 100, rounded down: 100
     /// only once `used_up`.
     pub percent_used: u8,
     pub used_up: bool,
-    /// What the account owes past it, in words: `1,234 credits`. None for
-    /// less than 1% of the allowance or less than a credit.
+    /// What the account owes past it, in words: `1,234 credits`, as far
+    /// below zero as `left` would read. None for less than 1% of the
+    /// allowance or less than a credit.
     pub over: Option<String>,
     /// When the next week's allowance starts, in unix seconds.
     pub resets_at: u64,
@@ -2199,6 +2212,8 @@ pub enum PlanAction {
 pub struct OfferView {
     /// A month of the plan: `$25`.
     pub plan_price: String,
+    /// The plan's weekly allowance: `5,000 credits`.
+    pub allowance: String,
     /// The least a top-up may be.
     pub top_up_min_cents: i64,
     pub top_up_min: String,

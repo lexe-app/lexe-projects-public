@@ -51,13 +51,24 @@ export type Align = "none" | "left" | "center" | "right";
  */
 export type AllowanceView = { 
 /**
+ * The whole week's, in words: `5,000 credits`.
+ */
+size: string, 
+/**
+ * What is left of it, in whole credits, without the unit: `3,515`, and
+ * `0` once `used_up`. It and the balance, each in whole credits, add up
+ * to what the account may spend.
+ */
+left: string, 
+/**
  * The share of it used, a whole number from 0 to 100, rounded down: 100
  * only once `used_up`.
  */
 percent_used: number, used_up: boolean, 
 /**
- * What the account owes past it, in words: `1,234 credits`. None for
- * less than 1% of the allowance or less than a credit.
+ * What the account owes past it, in words: `1,234 credits`, as far
+ * below zero as `left` would read. None for less than 1% of the
+ * allowance or less than a credit.
  */
 over: string | null, 
 /**
@@ -528,6 +539,14 @@ balance: string,
  * what is left of the week's allowance and the balance, else nothing.
  */
 spendable: string, 
+/**
+ * Where `spendable` comes from: what is left of this week's allowance
+ * and the balance, in whole credits that add up to it, less what either
+ * owes: `3,515 of this week's 5,000, and 0 added.`, `None of this
+ * week's 5,000, and 10,000 added, less 1,234 owed.` Absent while the
+ * account may spend under a credit.
+ */
+spendable_from: string | null, 
 /**
  * The account can spend nothing, so turns end and wakes are refused.
  */
@@ -1152,6 +1171,10 @@ export type OfferView = {
  * A month of the plan: `$25`.
  */
 plan_price: string, 
+/**
+ * The plan's weekly allowance: `5,000 credits`.
+ */
+allowance: string, 
 /**
  * The least a top-up may be.
  */

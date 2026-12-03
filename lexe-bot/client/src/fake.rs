@@ -8117,6 +8117,7 @@ mod test {
             };
             assert_eq!(credits.can.top_up_by, top_up_by, "{scenario:?}");
             assert_eq!(credits.offer.plan_price, "$25");
+            assert_eq!(credits.offer.allowance, "5,000 credits");
             let Some(plan) = credits.plan else {
                 assert_eq!(scenario, Scenario::PlanNone);
                 continue;
@@ -8127,7 +8128,10 @@ mod test {
                     assert_eq!(plan.method, PayMethod::Card);
                     let allowance = plan.allowance.unwrap();
                     assert_eq!(allowance.percent_used, 40);
+                    assert_eq!(allowance.left, "3,000");
                     assert!(!allowance.used_up);
+                    let from = "3,000 of this week's 5,000, and 12,345 added.";
+                    assert_eq!(credits.spendable_from.as_deref(), Some(from));
                 }
                 Scenario::PlanUsedUp => {
                     assert_eq!(credits.balance, "0 credits");
