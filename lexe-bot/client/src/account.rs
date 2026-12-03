@@ -770,12 +770,13 @@ impl AccountState {
         Err(ErrorView::new(ErrorKind::Other, message))
     }
 
-    /// Notes a turn that ended early, or a request of this device's that
-    /// was refused, from the ack that answered it.
+    /// Notes a turn that ended early or with nothing to show, or a request of
+    /// this device's that was refused, from the ack that answered it.
     fn note_ack(&mut self, answered: PendingRequest, outcome: &Outcome) {
         let PendingRequest {
             re, chat, request, ..
         } = answered;
+        let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
         let outcome = match outcome {
             Outcome::Stopped => TurnOutcome::Stopped,
             Outcome::Failed { message } => TurnOutcome::Failed {
@@ -787,9 +788,16 @@ impl AccountState {
                 TurnOutcome::NoCredit { message }
             }
             Outcome::Steps { steps } => TurnOutcome::Steps { steps: *steps },
+            // The ack sees only the turn's last node; the renderer judges the
+            // rest of the turn.
+            Outcome::Done
+                if request.is_turn()
+                    && head
+                        .flatten()
+                        .is_some_and(|h| self.shows_nothing(h)) =>
+                TurnOutcome::NoAnswer,
             Outcome::Done | Outcome::Unknown => return,
         };
-        let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
         match (request.is_turn(), chat, head) {
             (true, Some(chat), Some(head)) => self
                 .turn_ends
@@ -803,10 +811,29 @@ impl AccountState {
                     TurnOutcome::NoCredit { .. } => self.no_credit(),
                     TurnOutcome::Stopped | TurnOutcome::Steps { .. } =>
                         ErrorView::new(ErrorKind::Other, "Stopped"),
+                    // Only a turn's, noted above.
+                    TurnOutcome::NoAnswer => return,
                 };
                 self.once.push(Update::Error { error });
             }
             _ => (),
+        }
+    }
+
+    /// Whether node `id`, as a turn's last, shows nothing: the turn's
+    /// message, or a reply with neither text nor thought.
+    fn shows_nothing(&self, id: NodeId) -> bool {
+        let Some(entry) = self.model.node(&id) else {
+            return false;
+        };
+        match &entry.node.payload {
+            Payload::User { .. } => true,
+            Payload::Assistant {
+                text, reasoning, ..
+            } =>
+                text.is_empty()
+                    && reasoning.as_deref().is_none_or(str::is_empty),
+            _ => false,
         }
     }
 

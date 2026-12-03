@@ -1171,7 +1171,7 @@ pub enum BlockContent {
         /// JSON text.
         detail: String,
     },
-    /// A turn that ended early.
+    /// A turn that ended early, or with no answer.
     TurnEnd {
         outcome: TurnOutcome,
         /// Its turn's versions, when the turn shows no reply or call.
@@ -1302,7 +1302,7 @@ pub enum OfferState {
     MovedOn,
 }
 
-/// How a turn ended early, tagged by its `kind`.
+/// How a turn ended early, or with no answer, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -1318,6 +1318,10 @@ pub enum TurnOutcome {
     /// `steps` times since the user's last message, the most a turn takes.
     /// The next message goes on from it.
     Steps { steps: u32 },
+    /// It ended done, but showed nothing: no reply, thought or call. A UI
+    /// says "No answer came back." with the way to run it again that a
+    /// failure has.
+    NoAnswer,
 }
 
 /// A chat as a Markdown file, which `export_chat` makes.

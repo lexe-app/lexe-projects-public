@@ -1615,9 +1615,9 @@ action: string,
 detail: string | null, };
 
 /**
- * How a turn ended early, tagged by its `kind`.
+ * How a turn ended early, or with no answer, tagged by its `kind`.
  */
-export type TurnOutcome = { "kind": "stopped" } | { "kind": "failed", message: string, } | { "kind": "no_credit", message: string, } | { "kind": "steps", steps: number, };
+export type TurnOutcome = { "kind": "stopped" } | { "kind": "failed", message: string, } | { "kind": "no_credit", message: string, } | { "kind": "steps", steps: number, } | { "kind": "no_answer" };
 
 /**
  * A change to a view model, tagged by its `kind`.
