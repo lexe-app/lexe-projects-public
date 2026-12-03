@@ -277,6 +277,7 @@ impl ScriptedHarness {
                     attachments: steer.attachments.clone(),
                     author: steer.author,
                     from: steer.from,
+                    tz: None,
                 };
                 out.finish(steer.node, payload, None).await?;
                 if !steer.attachments.is_empty() {
@@ -986,6 +987,7 @@ mod test {
                 writer: author,
                 n: 7,
             }),
+            tz: None,
         }
     }
 
@@ -1017,6 +1019,7 @@ mod test {
             attachments: Vec::new(),
             author: WriterId::from_array([0xd0; 16]),
             from: None,
+            tz: None,
         };
         let call = Payload::ToolCall {
             call: "call_1".to_owned(),
@@ -1251,6 +1254,7 @@ mod test {
             attachments: Vec::new(),
             author: WriterId::from_array([0xd0; 16]),
             from: None,
+            tz: None,
         };
         let path =
             vec![path_node(0xa0, user), path_node(0xa1, assistant("Hi"))];
@@ -1288,6 +1292,7 @@ mod test {
                     attachments: Vec::new(),
                     author: steer().author,
                     from: steer().from,
+                    tz: None,
                 }
             )
         );

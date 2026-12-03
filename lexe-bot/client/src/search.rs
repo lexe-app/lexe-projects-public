@@ -497,6 +497,7 @@ mod test {
                         attachments: Vec::new(),
                         author: home().into(),
                         from: None,
+                        tz: None,
                     },
                     _ => Payload::Assistant {
                         text,
@@ -772,6 +773,7 @@ mod test {
             attachments: Vec::new(),
             author: home().into(),
             from: None,
+            tz: None,
         };
         log.node(4, edit);
         assert_eq!(hits(&log.search("rome")), []);

@@ -379,6 +379,11 @@ pub enum Payload {
         /// The request that made it, which a device ties its own copy of
         /// the message to. Not an answer.
         from: Option<RecordRef>,
+        /// The sender's IANA time zone as they sent it, if the home took
+        /// the one their request gave.
+        // compat: Messages from before zones lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tz: Option<String>,
     },
     Assistant {
         text: String,
@@ -541,12 +546,22 @@ pub enum Request {
         attachments: Vec<BlobRef>,
         /// `None` for the account's default.
         model: Option<ModelId>,
+        /// The device's IANA time zone as the message was sent, if it
+        /// knew it.
+        // compat: Requests from before zones lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tz: Option<String>,
     },
     /// A message, and a turn. One sent while a turn runs steers it or
     /// follows it, as the harness allows.
     Send {
         text: String,
         attachments: Vec<BlobRef>,
+        /// The device's IANA time zone as the message was sent, if it
+        /// knew it.
+        // compat: Requests from before zones lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tz: Option<String>,
     },
     /// Rewinds: "rewind to this message" sets the head to the message's
     /// parent, and puts its text back in the composer.
@@ -558,6 +573,11 @@ pub enum Request {
         node: NodeId,
         text: String,
         attachments: Vec<BlobRef>,
+        /// The device's IANA time zone as the message was sent, if it
+        /// knew it.
+        // compat: Requests from before zones lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tz: Option<String>,
     },
     /// A turn again from user node `node`.
     Regenerate {
@@ -1144,6 +1164,7 @@ mod test {
                     request: Request::Send {
                         text: "Summarize my inbox".to_owned(),
                         attachments: vec![],
+                        tz: None,
                     },
                     run: Some(RoutineRun {
                         routine: RoutineId::from_array([8; 16]),
@@ -1365,6 +1386,7 @@ mod test {
                     attachments: vec![blob()],
                     author: writer(),
                     from: Some(re()),
+                    tz: None,
                 },
                 json!({
                     "kind": "user",
@@ -1372,6 +1394,23 @@ mod test {
                     "attachments": [blob_json()],
                     "author": "01".repeat(16),
                     "from": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Payload::User {
+                    text: "Hi".to_owned(),
+                    attachments: vec![],
+                    author: writer(),
+                    from: None,
+                    tz: Some("Europe/Berlin".to_owned()),
+                },
+                json!({
+                    "kind": "user",
+                    "text": "Hi",
+                    "attachments": [],
+                    "author": "01".repeat(16),
+                    "from": null,
+                    "tz": "Europe/Berlin",
                 }),
             ),
             (
@@ -1762,6 +1801,112 @@ mod test {
         assert_eq!(serde_json::from_value::<Payload>(later).unwrap(), call);
     }
 
+    /// A message's time zone, which its request and its node gained, passes
+    /// both ways between readers from before it and after: a reader from
+    /// before ignores it, one after reads its absence as none, and a
+    /// message without one reads the same to both.
+    #[test]
+    fn zones_pass_between_older_and_newer_readers() {
+        /// The kinds that gained `tz`, as they were before it.
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            NewChat {
+                chat: ChatId,
+                text: String,
+                attachments: Vec<BlobRef>,
+                model: Option<ModelId>,
+            },
+            Send {
+                text: String,
+                attachments: Vec<BlobRef>,
+            },
+            Edit {
+                node: NodeId,
+                text: String,
+                attachments: Vec<BlobRef>,
+            },
+            User {
+                text: String,
+                attachments: Vec<BlobRef>,
+                author: WriterId,
+                from: Option<RecordRef>,
+            },
+        }
+        /// `newer`, with a zone, as a reader from before reads it, and as it
+        /// writes it back; then `newer` without its zone, which both write
+        /// alike.
+        fn passes<T>(newer: T, without: T, older: Older)
+        where
+            T: Serialize + de::DeserializeOwned + PartialEq + std::fmt::Debug,
+        {
+            let json = serde_json::to_value(&newer).unwrap();
+            assert!(json.get("tz").is_some());
+            let read = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(read, older);
+            let back = serde_json::to_value(&read).unwrap();
+            assert_eq!(serde_json::from_value::<T>(back).unwrap(), without);
+
+            let json = serde_json::to_value(&without).unwrap();
+            assert_eq!(json, serde_json::to_value(&older).unwrap());
+        }
+
+        let (text, zone) = ("Hi".to_owned(), Some("Asia/Tokyo".to_owned()));
+        let new_chat = |tz| Request::NewChat {
+            chat: chat(),
+            text: text.clone(),
+            attachments: vec![blob()],
+            model: None,
+            tz,
+        };
+        let older = Older::NewChat {
+            chat: chat(),
+            text: text.clone(),
+            attachments: vec![blob()],
+            model: None,
+        };
+        passes(new_chat(zone.clone()), new_chat(None), older);
+
+        let send = |tz| Request::Send {
+            text: text.clone(),
+            attachments: vec![],
+            tz,
+        };
+        let older = Older::Send {
+            text: text.clone(),
+            attachments: vec![],
+        };
+        passes(send(zone.clone()), send(None), older);
+
+        let edit = |tz| Request::Edit {
+            node: node_id(),
+            text: text.clone(),
+            attachments: vec![],
+            tz,
+        };
+        let older = Older::Edit {
+            node: node_id(),
+            text: text.clone(),
+            attachments: vec![],
+        };
+        passes(edit(zone.clone()), edit(None), older);
+
+        let user = |tz| Payload::User {
+            text: text.clone(),
+            attachments: vec![],
+            author: writer(),
+            from: Some(re()),
+            tz,
+        };
+        let older = Older::User {
+            text: text.clone(),
+            attachments: vec![],
+            author: writer(),
+            from: Some(re()),
+        };
+        passes(user(zone.clone()), user(None), older);
+    }
+
     /// Pins every request.
     #[test]
     fn request_json_snapshots() {
@@ -1773,6 +1918,7 @@ mod test {
                     text: "Hi".to_owned(),
                     attachments: vec![],
                     model: Some(ModelId::from("glm-5.3")),
+                    tz: None,
                 },
                 json!({
                     "kind": "new_chat",
@@ -1786,11 +1932,25 @@ mod test {
                 Request::Send {
                     text: "Hi".to_owned(),
                     attachments: vec![blob()],
+                    tz: None,
                 },
                 json!({
                     "kind": "send",
                     "text": "Hi",
                     "attachments": [blob_json()],
+                }),
+            ),
+            (
+                Request::Send {
+                    text: "Hi".to_owned(),
+                    attachments: vec![],
+                    tz: Some("Europe/Berlin".to_owned()),
+                },
+                json!({
+                    "kind": "send",
+                    "text": "Hi",
+                    "attachments": [],
+                    "tz": "Europe/Berlin",
                 }),
             ),
             (
@@ -1804,6 +1964,7 @@ mod test {
                     node: node_id(),
                     text: "Hi again".to_owned(),
                     attachments: vec![],
+                    tz: None,
                 },
                 json!({
                     "kind": "edit",
@@ -1889,6 +2050,7 @@ mod test {
         let send = Request::Send {
             text: String::new(),
             attachments: vec![],
+            tz: None,
         };
         assert_eq!(chat_of(&send), (Some(true), None));
         let routine = Request::Routine(Routine {
@@ -1961,6 +2123,7 @@ mod test {
         let send = Request::Send {
             text: String::new(),
             attachments: vec![],
+            tz: None,
         };
         assert!(send.is_turn());
         let rename = Request::Rename {

@@ -691,6 +691,7 @@ mod test {
             attachments: Vec::new(),
             author: WriterId::from_array([1; 16]),
             from: None,
+            tz: None,
         }
     }
 

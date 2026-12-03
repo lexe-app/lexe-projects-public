@@ -213,10 +213,15 @@ impl Connection {
                 text,
                 attachments,
                 model,
+                tz: None,
             };
             return (chat, request);
         };
-        let request = Request::Send { text, attachments };
+        let request = Request::Send {
+            text,
+            attachments,
+            tz: None,
+        };
         (chat, request)
     }
 

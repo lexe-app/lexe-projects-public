@@ -547,6 +547,7 @@ mod test {
             attachments,
             author: WriterId::from_array([1; 16]),
             from: None,
+            tz: None,
         };
         Item {
             id: NodeId::from_array([byte; 16]),

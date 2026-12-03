@@ -431,6 +431,7 @@ impl Run<'_> {
                         attachments: steer.attachments.clone(),
                         author: steer.author,
                         from: steer.from,
+                        tz: steer.tz,
                     };
                     self.finish(steer.node, payload, None).await?;
                     if let Some(end) = self.attach(&steer.attachments).await? {

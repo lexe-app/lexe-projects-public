@@ -383,6 +383,7 @@ fn routine_run(world: &World, auto: bool) -> PendingRequest {
         request: LogRequest::Send {
             text: String::new(),
             attachments: Vec::new(),
+            tz: None,
         },
         run: None,
         auto,

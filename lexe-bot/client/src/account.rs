@@ -433,8 +433,9 @@ fn unsent(body: Body) -> Option<Update> {
         return None;
     };
     let (chat, text, attachments) = match request {
-        Request::Send { text, attachments } =>
-            (chat.map(|c| c.to_string()), text, attachments),
+        Request::Send {
+            text, attachments, ..
+        } => (chat.map(|c| c.to_string()), text, attachments),
         Request::NewChat {
             text, attachments, ..
         } => (None, text, attachments),
@@ -456,7 +457,9 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::NewChat {
                 text, attachments, ..
             }
-            | Request::Send { text, attachments }
+            | Request::Send {
+                text, attachments, ..
+            }
             | Request::Edit {
                 text, attachments, ..
             } => {
@@ -1952,6 +1955,7 @@ impl AccountState {
                     text,
                     attachments,
                     model,
+                    ..
                 } if *chat == id => {
                     let title = helpers::pending_title(text, attachments);
                     Some((title, model.clone()))

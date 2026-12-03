@@ -105,6 +105,7 @@ async fn withheld_and_reordered_records() {
             text: text.to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         },
         run: None,
     };

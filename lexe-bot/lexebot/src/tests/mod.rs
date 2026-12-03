@@ -336,6 +336,7 @@ impl World {
                 text: text.to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                tz: None,
             },
         )
     }
@@ -346,6 +347,7 @@ impl World {
             Request::Send {
                 text: text.to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             },
         )
     }

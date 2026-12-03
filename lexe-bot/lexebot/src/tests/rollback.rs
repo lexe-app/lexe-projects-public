@@ -135,6 +135,7 @@ async fn unauthentic_records_fill_nothing() {
     let big = Request::Send {
         text: "x".repeat(500_000),
         attachments: Vec::new(),
+        tz: None,
     };
     forger.write(
         &world.backend,

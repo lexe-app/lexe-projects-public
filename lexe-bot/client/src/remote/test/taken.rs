@@ -144,6 +144,7 @@ impl NewChat {
                 attachments: Vec::new(),
                 author: self.re.writer,
                 from: Some(self.re),
+                tz: None,
             },
             harness: None,
         };

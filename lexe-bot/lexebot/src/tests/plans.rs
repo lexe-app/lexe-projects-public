@@ -39,6 +39,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
             node: more,
             text: "less".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         },
     );
     assert_eq!(check(&world, &reader, c).await, ["head", "user"]);
@@ -55,6 +56,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: Some(ModelId::from("kimi-k3")),
+            tz: None,
         },
     );
     assert_eq!(check(&world, &reader, d).await, ["chat", "user"]);

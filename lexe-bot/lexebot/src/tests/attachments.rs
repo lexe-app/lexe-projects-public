@@ -36,6 +36,7 @@ async fn attachments_are_placed_where_the_model_reads() {
             text: "Read these".to_owned(),
             attachments: vec![first.clone(), second.clone()],
             model: None,
+            tz: None,
         },
     );
     world.answered(new).await;
@@ -76,6 +77,7 @@ async fn a_chat_of_files_alone_is_titled_by_its_first() {
             text: " \n".to_owned(),
             attachments: vec![first, second],
             model: None,
+            tz: None,
         },
     );
     world.answered(new).await;
@@ -244,6 +246,7 @@ async fn a_message_of_too_many_files_is_refused() {
             text: "Read these".to_owned(),
             attachments: too_many.clone(),
             model: None,
+            tz: None,
         },
     );
     world.answered(new).await;
@@ -362,7 +365,14 @@ pub(super) mod helpers {
         attachments: Vec<BlobRef>,
     ) -> RecordRef {
         let text = text.to_owned();
-        world.request(Some(chat), Request::Send { text, attachments })
+        world.request(
+            Some(chat),
+            Request::Send {
+                text,
+                attachments,
+                tz: None,
+            },
+        )
     }
 
     /// Why request `re` failed, if its ack says it did.

@@ -354,6 +354,7 @@ fn chats() -> Log {
         text: "Pay my invoice".to_owned(),
         attachments: vec![invoice.clone()],
         model: None,
+        tz: None,
     };
     let asked = log.write(
         d1(),
@@ -440,6 +441,7 @@ fn chats() -> Log {
         node: u2,
         text: "No more".to_owned(),
         attachments: vec![],
+        tz: None,
     };
     let edited = log.write(
         d1(),
@@ -560,6 +562,7 @@ fn chats() -> Log {
         text: "Later".to_owned(),
         attachments: vec![],
         model: Some(ModelId::from("kimi-k3")),
+        tz: None,
     };
     let later = log.write(
         d2(),
@@ -2026,6 +2029,7 @@ fn new_chat(chat: ChatId, text: &str) -> Request {
         text: text.to_owned(),
         attachments: vec![],
         model: None,
+        tz: None,
     }
 }
 
@@ -2033,6 +2037,7 @@ fn send(text: &str) -> Request {
     Request::Send {
         text: text.to_owned(),
         attachments: vec![],
+        tz: None,
     }
 }
 
@@ -2149,6 +2154,7 @@ fn user(
         attachments,
         author,
         from,
+        tz: None,
     }
 }
 

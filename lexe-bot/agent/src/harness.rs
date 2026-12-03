@@ -213,6 +213,8 @@ pub struct Steer {
     pub author: WriterId,
     /// The request that sent it, which its user node names.
     pub from: Option<RecordRef>,
+    /// The sender's IANA time zone, which its user node keeps.
+    pub tz: Option<String>,
 }
 
 /// The answer to gated tool call `call`, from an `approve` request. `lexebot`

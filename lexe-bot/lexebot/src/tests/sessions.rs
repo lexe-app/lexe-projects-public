@@ -397,6 +397,7 @@ async fn the_local_socket() {
         text: "hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        tz: None,
     };
     let submit = LocalRequest::Submit {
         chat: None,
@@ -475,6 +476,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         },
         run: None,
     };
@@ -488,6 +490,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
     let request = Request::Send {
         text: "hi".to_owned(),
         attachments: Vec::new(),
+        tz: None,
     };
     let submit = LocalRequest::Submit {
         chat: Some(theirs),
@@ -521,10 +524,12 @@ async fn the_cli_sends_to_a_chat_being_made() {
         text: "one".to_owned(),
         attachments: Vec::new(),
         model: None,
+        tz: None,
     };
     let send = Request::Send {
         text: "two".to_owned(),
         attachments: Vec::new(),
+        tz: None,
     };
     for (chat, request) in [(None, new_chat), (Some(c), send)] {
         let submit = LocalRequest::Submit { chat, request };

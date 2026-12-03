@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::tz::TimeZone;
 use lexe_bot_agent::harness::{Approval, Steer, Turn};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
@@ -376,7 +377,9 @@ pub fn steers(
     for pending in later {
         match &pending.request {
             Request::Send {
-                text, attachments, ..
+                text,
+                attachments,
+                tz,
             } => {
                 if pending.user_node.is_some()
                     || taken.contains(&pending.re)
@@ -390,6 +393,7 @@ pub fn steers(
                     attachments: attachments.clone(),
                     author: pending.re.writer,
                     from: Some(pending.re),
+                    tz: helpers::zone(tz.as_deref()),
                 };
                 steers.push((pending.re, steer));
             }
@@ -518,29 +522,32 @@ fn prepare(
 ) -> Result<(Vec<Body>, Option<Steer>), &'static str> {
     let open_call = helpers::open_call(model, head);
     let mut message = None;
-    let user = |parent, text: &String, attachments: &Vec<_>, rng: &mut _| {
-        let payload = Payload::User {
-            text: text.clone(),
-            attachments: attachments.clone(),
-            author: opener.re.writer,
-            from: Some(opener.re),
+    let user =
+        |parent, text: &String, attachments: &Vec<_>, tz, rng: &mut _| {
+            let payload = Payload::User {
+                text: text.clone(),
+                attachments: attachments.clone(),
+                author: opener.re.writer,
+                from: Some(opener.re),
+                tz,
+            };
+            Body::Node(Node {
+                id: NodeId::from_rng(rng),
+                chat,
+                parent,
+                at: time::now_ms(),
+                re: None,
+                payload,
+                harness: None,
+            })
         };
-        Body::Node(Node {
-            id: NodeId::from_rng(rng),
-            chat,
-            parent,
-            at: time::now_ms(),
-            re: None,
-            payload,
-            harness: None,
-        })
-    };
-    let steer = |text: &String, attachments: &Vec<_>, rng: &mut _| Steer {
+    let steer = |text: &String, attachments: &Vec<_>, tz, rng: &mut _| Steer {
         node: NodeId::from_rng(rng),
         text: text.clone(),
         attachments: attachments.clone(),
         author: opener.re.writer,
         from: Some(opener.re),
+        tz,
     };
     let written = opener.user_node.is_some();
     let prepare = match &opener.request {
@@ -548,8 +555,10 @@ fn prepare(
             text,
             attachments,
             model: wanted,
+            tz,
             ..
         } => {
+            let tz = helpers::zone(tz.as_deref());
             let mut bodies = Vec::new();
             if model.chat(&chat).is_none() {
                 let chosen = wanted
@@ -564,26 +573,34 @@ fn prepare(
                 });
             }
             if !written && open_call {
-                message = Some(steer(text, attachments, rng));
+                message = Some(steer(text, attachments, tz, rng));
             } else if !written {
-                bodies.push(user(head, text, attachments, rng));
+                bodies.push(user(head, text, attachments, tz, rng));
             }
             bodies
         }
         Request::Send {
-            text, attachments, ..
+            text,
+            attachments,
+            tz,
         } if !written && open_call => {
-            message = Some(steer(text, attachments, rng));
+            let tz = helpers::zone(tz.as_deref());
+            message = Some(steer(text, attachments, tz, rng));
             Vec::new()
         }
         Request::Send {
-            text, attachments, ..
-        } if !written => vec![user(head, text, attachments, rng)],
+            text,
+            attachments,
+            tz,
+        } if !written => {
+            let tz = helpers::zone(tz.as_deref());
+            vec![user(head, text, attachments, tz, rng)]
+        }
         Request::Edit {
             node,
             text,
             attachments,
-            ..
+            tz,
         } if !written => {
             let parent = helpers::user_node(model, &chat, node)?.parent;
             let mut bodies = Vec::new();
@@ -594,7 +611,8 @@ fn prepare(
                     re: None,
                 });
             }
-            bodies.push(user(parent, text, attachments, rng));
+            let tz = helpers::zone(tz.as_deref());
+            bodies.push(user(parent, text, attachments, tz, rng));
             bodies
         }
         Request::Regenerate { node, .. } => {
@@ -615,6 +633,18 @@ fn prepare(
 
 mod helpers {
     use super::*;
+
+    /// The most bytes of a time zone the home takes. IANA's longest name
+    /// has 32.
+    const MAX_ZONE_LEN: usize = 64;
+
+    /// `tz`, a request's time zone, if the home takes it: an IANA name
+    /// `jiff` knows, of at most [`MAX_ZONE_LEN`] bytes. It is the device's
+    /// text, so it is never part of a path, a command or a log line.
+    pub(super) fn zone(tz: Option<&str>) -> Option<String> {
+        let tz = tz.filter(|tz| tz.len() <= MAX_ZONE_LEN)?;
+        TimeZone::get(tz).is_ok().then(|| tz.to_owned())
+    }
 
     /// Why answering gated call `call` with `allow` and `sig` doesn't open
     /// it, if it doesn't. A signed approval needs the account key's

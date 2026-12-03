@@ -121,10 +121,12 @@ async fn a_routine_fires_and_leaves_its_alarm() {
         .await;
     let model = world.model();
     let first = model.path(&chat)[0].clone();
-    let Payload::User { author, .. } = first.payload else {
+    let Payload::User { author, tz, .. } = first.payload else {
         panic!("Not a user node");
     };
     assert_eq!(author, WriterId::from(home));
+    // A routine that runs once keeps no zone for its message.
+    assert_eq!(tz, None);
     // The log has its run, so it never runs again.
     assert_eq!(model.last_run(&once.id), Some(at));
     let runs = test_utils::records(&world.backend, &world.account)

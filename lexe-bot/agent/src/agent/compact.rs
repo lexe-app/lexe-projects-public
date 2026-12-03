@@ -177,6 +177,7 @@ mod test {
                     attachments: Vec::new(),
                     author: WriterId::from_array([2; 16]),
                     from: None,
+                    tz: None,
                 },
                 None,
             ),

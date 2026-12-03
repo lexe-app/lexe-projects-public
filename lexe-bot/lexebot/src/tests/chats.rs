@@ -195,6 +195,7 @@ async fn a_chats_life() {
             node: hi,
             text: "hello".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         },
     );
     world.answered(edit).await;
@@ -388,6 +389,7 @@ async fn a_message_moves_on_from_a_gate() {
     let message = Request::Send {
         text: "and then?".to_owned(),
         attachments: Vec::new(),
+        tz: None,
     };
     let after = world.requests(vec![(Some(c), approve), (Some(c), message)])[1];
     world.answered(send).await;
@@ -544,6 +546,7 @@ async fn requests_about_a_running_turn() {
             node: second,
             text: "second, edited".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         },
     );
     world.backend.release();
@@ -840,6 +843,7 @@ async fn changes_during_a_turn_and_other_chats_messages() {
             node: in_a,
             text: "no".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         },
     );
     let regenerate = world.request(Some(b), Request::Regenerate { node: in_a });
@@ -856,6 +860,58 @@ async fn changes_during_a_turn_and_other_chats_messages() {
         })
     };
     assert!(refused(edit) && refused(regenerate));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A message keeps the time zone its request gives only if the home knows
+/// it and it is short enough; otherwise, as without one, it keeps none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_keeps_a_zone_the_home_knows() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let long = format!("Europe/{}", "a".repeat(60));
+    let zones = [
+        (Some("Europe/Berlin"), Some("Europe/Berlin")),
+        (Some(long.as_str()), None),
+        (Some("Mars/Olympus_Mons"), None),
+        (None, None),
+    ];
+    let scripts = zones.iter().map(|_| vec![say("Noted")]).collect();
+    let (running, _) = world.start(scripts).await;
+    let chat = chat_id();
+
+    for (index, (sent, _)) in zones.iter().enumerate() {
+        let text = format!("Message {index}");
+        let request = match index {
+            0 => Request::NewChat {
+                chat,
+                text,
+                attachments: Vec::new(),
+                model: None,
+                tz: sent.map(str::to_owned),
+            },
+            _ => Request::Send {
+                text,
+                attachments: Vec::new(),
+                tz: sent.map(str::to_owned),
+            },
+        };
+        let chat = (index > 0).then_some(chat);
+        let re = world.request(chat, request);
+        world.answered(re).await;
+    }
+    let kept = world
+        .model()
+        .path(&chat)
+        .into_iter()
+        .filter_map(|node| match &node.payload {
+            Payload::User { tz, .. } => Some(tz.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let expected = zones.map(|(_, kept)| kept.map(str::to_owned));
+    assert_eq!(kept, expected);
+
     world.assert_clean().await;
     running.stop().await;
 }

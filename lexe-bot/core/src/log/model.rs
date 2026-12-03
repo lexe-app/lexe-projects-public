@@ -1401,6 +1401,7 @@ mod test {
             attachments: vec![],
             author,
             from,
+            tz: None,
         };
         Body::Node(node(id(n), chat, parent.map(id), payload))
     }
@@ -1476,6 +1477,7 @@ mod test {
         let send = Request::Send {
             text: "hi".to_owned(),
             attachments: vec![],
+            tz: None,
         };
         request_to(home, Some(chat), send)
     }
@@ -1509,6 +1511,7 @@ mod test {
             text: "user 1".to_owned(),
             attachments: vec![],
             model: None,
+            tz: None,
         };
         request_to(home, None, new_chat)
     }
@@ -1746,6 +1749,7 @@ mod test {
                 node: id(3),
                 text: "user 7".to_owned(),
                 attachments: vec![],
+                tz: None,
             },
         ));
         log.ok(home(), head(c, Some(2), None));
@@ -2772,6 +2776,7 @@ mod test {
                     Request::Send {
                         text: "hi".to_owned(),
                         attachments: vec![],
+                        tz: None,
                     },
                 ),
                 WrongChat,
@@ -3138,6 +3143,7 @@ mod test {
                 Request::Send {
                     text: text.clone(),
                     attachments: vec![],
+                    tz: None,
                 },
             ));
             for payload in [
@@ -3146,6 +3152,7 @@ mod test {
                     attachments: vec![],
                     author: device(),
                     from: Some(request),
+                    tz: None,
                 },
                 Payload::Assistant {
                     text: text.clone(),
@@ -3250,10 +3257,12 @@ mod test {
                         text: String::new(),
                         attachments: vec![],
                         model: None,
+                        tz: None,
                     },
                     1 => Request::Send {
                         text: String::new(),
                         attachments: vec![],
+                        tz: None,
                     },
                     2 => Request::SetHead { head: Some(node) },
                     3 => Request::Fork {
@@ -3429,6 +3438,7 @@ mod test {
                         node: last_user.expect("Checked"),
                         text: String::new(),
                         attachments: vec![],
+                        tz: None,
                     },
                 ),
                 4 if exists && last_user.is_some() => about(
@@ -3659,6 +3669,7 @@ mod test {
                 attachments: vec![],
                 author: device(),
                 from: Some(from),
+                tz: None,
             };
             let id = self.write_node(log, c, head, payload);
             self.open.insert(from, Some(id));

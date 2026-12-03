@@ -290,7 +290,8 @@ mod test {
     const DAY: u64 = 86_400_000;
 
     impl Log {
-        /// The person's message, as its home writes one from its CLI.
+        /// The person's message, sent from Lisbon, as its home writes one
+        /// from its CLI.
         fn said(
             &mut self,
             id: NodeId,
@@ -303,6 +304,7 @@ mod test {
                 attachments: files,
                 author: home().into(),
                 from: None,
+                tz: Some("Europe/Lisbon".to_owned()),
             };
             self.node_at(id, at, payload, None);
         }
@@ -358,6 +360,7 @@ mod test {
             text: "Plan a trip".to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let re = log.write(device(), asks(None, request));
         log.state.models = vec![ModelView {
@@ -380,7 +383,8 @@ mod test {
     /// The shown branch's finished messages come out as written, each
     /// fenced block left open closed; a failed call is a line between its
     /// answers. An edited message's first branch, the reasoning, a reply
-    /// still streaming and a send not yet in the log stay out.
+    /// still streaming, a send not yet in the log, and the zone each
+    /// message was sent in, which only the model is told of, stay out.
     #[test]
     fn a_chat_comes_out_as_written() {
         let mut log = created("Trip: Lisbon / Porto");

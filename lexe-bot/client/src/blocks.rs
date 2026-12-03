@@ -490,7 +490,9 @@ impl Renderer<'_> {
                 Request::NewChat {
                     text, attachments, ..
                 }
-                | Request::Send { text, attachments }
+                | Request::Send {
+                    text, attachments, ..
+                }
                 | Request::Edit {
                     text, attachments, ..
                 } if asked.chat == Some(self.chat) => Some(PendingSend {
@@ -986,6 +988,7 @@ pub(crate) mod test {
             let request = Request::Send {
                 text: text.to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             };
             let body = asks(Some(chat()), request);
             let record = self.state.write(0, body, &keys()).unwrap();
@@ -1023,6 +1026,7 @@ pub(crate) mod test {
             self.write(home().into(), Body::Node(node));
         }
 
+        /// The person's message, sent from Lisbon.
         fn user(&mut self, id: NodeId, text: &str, from: RecordRef) {
             self.node(
                 id,
@@ -1031,6 +1035,7 @@ pub(crate) mod test {
                     attachments: Vec::new(),
                     author: from.writer,
                     from: Some(from),
+                    tz: Some("Europe/Lisbon".to_owned()),
                 },
                 None,
             );
@@ -1084,6 +1089,7 @@ pub(crate) mod test {
             text: "Hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let re = log.write(device(), asks(None, request));
         log.write(
@@ -1106,6 +1112,21 @@ pub(crate) mod test {
             },
         );
         log
+    }
+
+    /// A message's block holds what the person wrote alone, which is what a
+    /// copy of it takes: the zone they sent it in, which only the model is
+    /// told of, stays out.
+    #[test]
+    fn a_messages_block_holds_no_zone() {
+        let mut log = started();
+        let blocks = log.blocks();
+        let texts = blocks.iter().filter_map(|block| match &block.content {
+            BlockContent::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(texts.collect::<Vec<_>>(), ["Hi"]);
+        assert!(!format!("{blocks:?}").contains("Lisbon"));
     }
 
     /// `home`'s connection `n` to `address` at `provider`, granting `grants`.
@@ -1311,6 +1332,7 @@ pub(crate) mod test {
             text: "Hi there".to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let body = asks(None, request);
         let record = log.state.write(0, body, &keys()).unwrap();
@@ -1406,6 +1428,7 @@ pub(crate) mod test {
             text: "New".to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let new_chat = asks(None, request);
         let new_chat = log.state.write(0, new_chat, &keys()).unwrap();
@@ -1537,6 +1560,7 @@ pub(crate) mod test {
             text: "Later".to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let at = 1_700_000_000_000;
         let body = asks(None, request);
@@ -1602,6 +1626,7 @@ pub(crate) mod test {
                 writer: device(),
                 n: 999,
             }),
+            tz: None,
         };
         log.node(id(3), claimed, None);
         let mine = |log: &mut Log| {
@@ -1902,6 +1927,7 @@ pub(crate) mod test {
         let send = Request::Send {
             text: "More".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let sent = ask_turn(&mut log, send);
         assert_eq!(clocks(&mut log, 2_000), (Some(2_000), None));
@@ -1954,6 +1980,7 @@ pub(crate) mod test {
         let send = Request::Send {
             text: "More".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         ask_turn(&mut log, send);
         assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
@@ -1990,6 +2017,7 @@ pub(crate) mod test {
         let send = Request::Send {
             text: "More".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         ask_turn(&mut log, send);
         assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
@@ -2018,6 +2046,7 @@ pub(crate) mod test {
         let send = Request::Send {
             text: "More".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         ask_turn(&mut log, send);
         log.state.note_waits(1_000);
@@ -2055,6 +2084,7 @@ pub(crate) mod test {
         let send = Request::Send {
             text: "More".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let sent = ask_turn(&mut log, send);
         let call = Payload::ToolCall {
@@ -2099,6 +2129,7 @@ pub(crate) mod test {
             let request = Request::Send {
                 text: "Again".to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             };
             asks(Some(chat()), request)
         };
@@ -2177,6 +2208,7 @@ pub(crate) mod test {
             Request::Send {
                 text: "Nowhere".to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             },
         );
         let unsent = Update::Unsent {
@@ -2192,6 +2224,7 @@ pub(crate) mod test {
                 text: "No home".to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                tz: None,
             },
             run: None,
         };
@@ -2294,6 +2327,7 @@ pub(crate) mod test {
             let send = Request::Send {
                 text: "Hi".to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             };
             asks(Some(chat()), send)
         };
@@ -2605,6 +2639,7 @@ pub(crate) mod test {
         let send = Request::Send {
             text: "Again".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let sent = ask_turn(&mut log, send);
         log.user(id(3), "Again", sent);
@@ -2646,6 +2681,7 @@ pub(crate) mod test {
             Request::Send {
                 text: "Hello?".to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             },
         );
         log.user(id(6), "Hello?", next);
@@ -2671,6 +2707,7 @@ pub(crate) mod test {
             let send = |text: &str| Request::Send {
                 text: text.to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             };
             let sent = ask_turn(&mut log, send("Go"));
             log.user(id(3), "Go", sent);
@@ -2766,6 +2803,7 @@ pub(crate) mod test {
         let request = Request::Send {
             text: "From my phone".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let re = log.write(other_device(), asks(Some(chat()), request));
         let pending = log.blocks();
@@ -2817,6 +2855,7 @@ pub(crate) mod test {
         Request::Send {
             text: text.to_owned(),
             attachments: Vec::new(),
+            tz: None,
         }
     }
 
@@ -3019,6 +3058,7 @@ pub(crate) mod test {
             node: id(1),
             text: "Hey".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let re = ask_turn(&mut log, edit);
         log.user(id(3), "Hey", re);

@@ -422,6 +422,7 @@ fn asked(text: &str) -> Vec<Node> {
         attachments: Vec::new(),
         author: WriterId::from_array([0xd0; 16]),
         from: None,
+        tz: None,
     };
     vec![Node {
         id: NodeId::from_array([0xa0; 16]),

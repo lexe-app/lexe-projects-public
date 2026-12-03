@@ -110,12 +110,14 @@ pub(super) fn fit(
             attachments,
             author,
             from,
+            tz,
         } => {
             let message = |text: &str| Payload::User {
                 text: text.to_owned(),
                 attachments: attachments.clone(),
                 author,
                 from,
+                tz: tz.clone(),
             };
             shrink(&text, |cut| fits(&message(cut), entry.as_ref()))
                 .map(|text| (message(&text), entry))

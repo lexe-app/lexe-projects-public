@@ -248,6 +248,8 @@ pub(crate) struct State {
     pub sign_up_unfinished: bool,
     /// What the user did while the client started, to run once it has.
     held: Vec<Intent>,
+    /// This device's IANA time zone, as its UI last told it.
+    tz: Option<String>,
     /// How many emits rendered a delta alone.
     #[cfg(test)]
     delta_emits: usize,
@@ -746,6 +748,7 @@ impl State {
             once: Vec::new(),
             sign_up_unfinished: false,
             held: Vec::new(),
+            tz: None,
             #[cfg(test)]
             delta_emits: 0,
         }
@@ -766,6 +769,10 @@ impl State {
     fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
         if let Some(account) = self.session.account_mut() {
             account.state.mark_changed(None);
+        }
+        if let Intent::SetTimeZone { tz } = intent {
+            self.tz = tz.filter(|tz| !tz.is_empty());
+            return Vec::new();
         }
         match self.session {
             Session::Starting => {
@@ -903,7 +910,8 @@ impl State {
                     }),
                     _ => None,
                 };
-                match account.dispatch(intent, now, &mut self.once) {
+                let tz = self.tz.as_deref();
+                match account.dispatch(intent, now, tz, &mut self.once) {
                     Ok(effects) => effects,
                     Err(error) => {
                         self.once.extend(unsent);
@@ -1165,11 +1173,13 @@ impl Session {
 }
 
 impl Account {
-    /// Applies one of the chats' and homes' intents.
+    /// Applies one of the chats' and homes' intents. A message carries
+    /// `tz`, the device's time zone.
     fn dispatch(
         &mut self,
         intent: Intent,
         now: u64,
+        tz: Option<&str>,
         once: &mut Vec<Update>,
     ) -> Result<Vec<Effect>, ErrorView> {
         let state = &mut self.state;
@@ -1208,6 +1218,7 @@ impl Account {
                     text,
                     attachments,
                     model: model.map(ModelId),
+                    tz: tz.map(str::to_owned),
                 };
                 (home, None, request)
             }
@@ -1219,7 +1230,16 @@ impl Account {
             } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let attachments = state.blob_refs(Some(chat), attachments)?;
-                (home, Some(chat), Request::Send { text, attachments })
+                let tz = tz.map(str::to_owned);
+                (
+                    home,
+                    Some(chat),
+                    Request::Send {
+                        text,
+                        attachments,
+                        tz,
+                    },
+                )
             }
             Intent::Stop { chat } => {
                 let chat = state.known_chat(&chat)?;
@@ -1266,6 +1286,7 @@ impl Account {
                     node: node.id,
                     text,
                     attachments: attachments.clone(),
+                    tz: tz.map(str::to_owned),
                 };
                 (home, Some(chat), request)
             }
@@ -1634,7 +1655,8 @@ impl Account {
             | Intent::ConfirmEmail { .. }
             | Intent::ResendEmailCode
             | Intent::CancelEmailChange
-            | Intent::RemoveEmail { .. } =>
+            | Intent::RemoveEmail { .. }
+            | Intent::SetTimeZone { .. } =>
                 unreachable!("The session's intents"),
         };
         // A halted home runs nothing until it starts over, so it is asked
@@ -2162,6 +2184,7 @@ mod test {
             let request = Request::Send {
                 text: "Again".to_owned(),
                 attachments: Vec::new(),
+                tz: None,
             };
             let re = log.write(other_device(), asks(Some(chat()), request));
             let user = Payload::User {
@@ -2169,6 +2192,7 @@ mod test {
                 attachments: Vec::new(),
                 author: re.writer,
                 from: Some(re),
+                tz: None,
             };
             log.node_at(id(10), 0, user, None);
             let request = Request::NewChat {
@@ -2176,6 +2200,7 @@ mod test {
                 text: "Other".to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                tz: None,
             };
             log.write(other_device(), asks(None, request));
             let body = Body::Chat {
@@ -2414,6 +2439,7 @@ mod test {
                 let request = Request::Send {
                     text: "More".to_owned(),
                     attachments: Vec::new(),
+                    tz: None,
                 };
                 let body = asks(Some(chat()), request);
                 let re = self.update(|log, _| log.write(other_device(), body));
@@ -2427,6 +2453,7 @@ mod test {
                 attachments: Vec::new(),
                 author: re.writer,
                 from: Some(re),
+                tz: None,
             };
             self.update(|log, _| log.node_at(node, 0, user, None));
         }
@@ -2715,5 +2742,72 @@ mod test {
             assert!(sent, "{name}");
             assert_eq!(said(&mut harness), (false, rewind), "{name}");
         }
+    }
+
+    /// A new chat's first message, a message and an edit carry the zone the
+    /// UI last told the client, and none once told none.
+    #[test]
+    fn a_message_carries_the_zone_it_was_told() {
+        let zones = |tz: Option<&str>| {
+            let mut harness = Harness::new();
+            // Once the open turn ends, an edit goes out.
+            let re = harness.turns.remove(0);
+            let body = Body::Ack {
+                re,
+                outcome: Outcome::Done,
+            };
+            harness.update(|log, _| log.write(home().into(), body));
+            harness.message(run(RunState::Idle));
+
+            harness.dispatch(Intent::SetTimeZone {
+                tz: Some("Asia/Tokyo".to_owned()),
+            });
+            harness.dispatch(Intent::SetTimeZone {
+                tz: tz.map(str::to_owned),
+            });
+            let intents = [
+                Intent::Edit {
+                    chat: chat().to_string(),
+                    node: id(1).to_string(),
+                    text: "Hello".to_owned(),
+                },
+                Intent::Send {
+                    chat: None,
+                    text: "New".to_owned(),
+                    model: None,
+                    attachments: Vec::new(),
+                },
+                Intent::Send {
+                    chat: Some(chat().to_string()),
+                    text: "More".to_owned(),
+                    model: None,
+                    attachments: Vec::new(),
+                },
+            ];
+            intents
+                .into_iter()
+                .flat_map(|intent| harness.state.dispatch(intent, harness.now))
+                .flat_map(|effect| match effect {
+                    Effect::Append(records) => records,
+                    _ => Vec::new(),
+                })
+                .filter_map(|record| match record.body {
+                    Body::Request {
+                        request:
+                            Request::Edit { tz, .. }
+                            | Request::NewChat { tz, .. }
+                            | Request::Send { tz, .. },
+                        ..
+                    } => Some(tz),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let berlin = Some("Europe/Berlin".to_owned());
+        assert_eq!(
+            zones(Some("Europe/Berlin")),
+            [berlin.clone(), berlin.clone(), berlin]
+        );
+        assert_eq!(zones(None), [None, None, None]);
     }
 }

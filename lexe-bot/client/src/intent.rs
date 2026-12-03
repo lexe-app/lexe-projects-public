@@ -151,6 +151,13 @@ pub enum Intent {
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         attachments: Vec<AttachmentView>,
     },
+    /// Tells the client this device's IANA time zone, such as
+    /// `Europe/Berlin`, which each message it sends carries: at start, and
+    /// again whenever it may have changed. `None` if the device can't
+    /// tell, and its messages then carry none.
+    SetTimeZone {
+        tz: Option<String>,
+    },
     /// Interrupts the chat's turn.
     Stop {
         chat: String,

@@ -98,6 +98,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
             text: long.clone(),
             attachments: vec![file],
             model: None,
+            tz: None,
         },
     );
     titled(&world, done, "Reading the report").await;
@@ -263,6 +264,7 @@ async fn a_titles_usage_counts_under_the_chats_model() {
             text: "When do I plant tomatoes?".to_owned(),
             attachments: Vec::new(),
             model: Some(kimi.clone()),
+            tz: None,
         },
     );
     titled(&world, chat, "Tomatoes").await;

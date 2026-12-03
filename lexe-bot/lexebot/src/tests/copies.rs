@@ -29,6 +29,7 @@ async fn attachments_keep_what_a_later_device_wrote() {
     let send = |text: &str, later: &Value| Request::Send {
         text: text.to_owned(),
         attachments: vec![helpers::blob(later)],
+        tz: None,
     };
     let new = world.new_chat(c, "hi");
     world.answered(new).await;
@@ -65,6 +66,7 @@ async fn attachments_keep_what_a_later_device_wrote() {
             node: hi,
             text: "edited".to_owned(),
             attachments: vec![helpers::blob(&edited_blob)],
+            tz: None,
         },
     );
     world.answered(edit).await;

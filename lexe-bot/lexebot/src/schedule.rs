@@ -663,21 +663,10 @@ mod helpers {
         routine: &Routine,
         at: u64,
     ) -> Result<(), AppendError> {
-        let text = routine.prompt.clone();
-        let attachments = Vec::new();
-        let request = match routine.chat {
-            Some(_) => Request::Send { text, attachments },
-            None => Request::NewChat {
-                chat: ChatId::from_rng(&mut SysRng::new()),
-                text,
-                attachments,
-                model: None,
-            },
-        };
         let body = Body::Request {
             home: home.id(),
             chat: routine.chat,
-            request,
+            request: run_request(routine),
             run: Some(RoutineRun {
                 routine: routine.id,
                 at,
@@ -685,6 +674,31 @@ mod helpers {
         };
         home.log.append(vec![body]).await?;
         Ok(())
+    }
+
+    /// The request that runs `routine`: its prompt, as a message in its
+    /// time zone, which only a repeating routine has.
+    pub(super) fn run_request(routine: &Routine) -> Request {
+        let text = routine.prompt.clone();
+        let attachments = Vec::new();
+        let tz = match &*routine.schedule {
+            Schedule::Cron { tz, .. } => Some(tz.clone()),
+            Schedule::At { .. } | Schedule::Unknown => None,
+        };
+        match routine.chat {
+            Some(_) => Request::Send {
+                text,
+                attachments,
+                tz,
+            },
+            None => Request::NewChat {
+                chat: ChatId::from_rng(&mut SysRng::new()),
+                text,
+                attachments,
+                model: None,
+                tz,
+            },
+        }
     }
 
     /// A call's input, as `T`.
@@ -726,6 +740,24 @@ mod test {
 
     fn ms(time: &str) -> u64 {
         time.parse::<Timestamp>().unwrap().as_millisecond() as u64
+    }
+
+    /// A run's message carries a repeating routine's time zone, and none
+    /// for one that runs once, which keeps none.
+    #[test]
+    fn a_runs_message_carries_its_routines_zone() {
+        let daily = Schedule::Cron {
+            expr: "0 9 * * *".to_owned(),
+            tz: "Europe/Berlin".to_owned(),
+        };
+        let once = Schedule::At { at: 1 };
+        let zone = |schedule| match helpers::run_request(&routine(1, schedule))
+        {
+            Request::NewChat { tz, .. } => tz,
+            request => panic!("Not a new chat: {request:?}"),
+        };
+        assert_eq!(zone(daily).as_deref(), Some("Europe/Berlin"));
+        assert_eq!(zone(once), None);
     }
 
     /// What's due comes from the routines, after when their occurrences

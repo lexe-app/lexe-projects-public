@@ -221,6 +221,7 @@ async fn a_message_too_long_for_its_node_is_refused() {
         let request = Request::Send {
             text: "a".repeat(len),
             attachments: Vec::new(),
+            tz: None,
         };
         let record = Record {
             v: Record::VERSION,

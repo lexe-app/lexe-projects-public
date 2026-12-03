@@ -851,6 +851,7 @@ mod test {
                 attachments: Vec::new(),
                 author: WriterId::from_array([1; 16]),
                 from: None,
+                tz: None,
             };
             let asked = Node {
                 id: NodeId::from_array([0xa0; 16]),

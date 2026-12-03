@@ -79,6 +79,7 @@ fn user(text: &str) -> Payload {
         attachments: Vec::new(),
         author: WriterId::from_array([0xd0; 16]),
         from: None,
+        tz: None,
     }
 }
 
@@ -276,6 +277,7 @@ fn steer() -> Steer {
             writer: author,
             n: 7,
         }),
+        tz: None,
     }
 }
 
@@ -287,6 +289,7 @@ fn steered() -> Payload {
         attachments: steer.attachments,
         author: steer.author,
         from: steer.from,
+        tz: None,
     }
 }
 
@@ -945,6 +948,7 @@ async fn attachments_are_placed_before_the_model_reads_them() {
         attachments: vec![todo.clone()],
         author: with_todo.author,
         from: with_todo.from,
+        tz: None,
     };
 
     for unplaced in [None, Some("No room for notes.txt")] {

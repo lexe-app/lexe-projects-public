@@ -2793,6 +2793,7 @@ impl Writer {
             text: text.clone(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let body = Body::Request {
             home,
@@ -2815,6 +2816,7 @@ impl Writer {
             attachments: Vec::new(),
             author: re.writer,
             from: Some(re),
+            tz: None,
         };
         let call = Payload::ToolCall {
             call: "call_1".to_owned(),
@@ -2947,6 +2949,7 @@ impl Writer {
                 attachments: Vec::new(),
                 author: re.writer,
                 from: Some(re),
+                tz: None,
             };
             let reply = Payload::Assistant {
                 text: format!("Re: {text}"),
@@ -6197,6 +6200,7 @@ async fn an_answered_chat(
         text: "Hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        tz: None,
     };
     let body = Body::Request {
         home,
@@ -10531,6 +10535,7 @@ async fn reads_on_from_what_the_model_read() {
         text: "Hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        tz: None,
     };
     let body = Body::Request {
         home,

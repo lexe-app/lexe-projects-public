@@ -2150,6 +2150,7 @@ impl Ctx {
                 text,
                 attachments: Vec::new(),
                 model: None,
+                tz: None,
             };
             let body = Body::Request {
                 home,
@@ -3191,6 +3192,7 @@ impl Ctx {
                 text,
                 attachments,
                 model,
+                tz,
                 ..
             } => {
                 self.write(
@@ -3203,17 +3205,22 @@ impl Ctx {
                         re: None,
                     },
                 );
-                self.user_node(home, chat, re, &text, attachments);
+                self.user_node(home, chat, re, &text, attachments, tz);
                 text
             }
-            Request::Send { text, attachments } => {
-                self.user_node(home, chat, re, &text, attachments);
+            Request::Send {
+                text,
+                attachments,
+                tz,
+            } => {
+                self.user_node(home, chat, re, &text, attachments, tz);
                 text
             }
             Request::Edit {
                 node,
                 text,
                 attachments,
+                tz,
             } => {
                 let parent = self.with_model(home, |model| {
                     model.node(&node).and_then(|entry| entry.node.parent)
@@ -3226,7 +3233,7 @@ impl Ctx {
                         re: None,
                     },
                 );
-                self.user_node(home, chat, re, &text, attachments);
+                self.user_node(home, chat, re, &text, attachments, tz);
                 text
             }
             Request::Regenerate { node } => {
@@ -3824,12 +3831,14 @@ impl Ctx {
         re: RecordRef,
         text: &str,
         attachments: Vec<BlobRef>,
+        tz: Option<String>,
     ) {
         let payload = Payload::User {
             text: text.to_owned(),
             attachments,
             author: re.writer,
             from: Some(re),
+            tz,
         };
         self.node(
             home,
@@ -4656,6 +4665,7 @@ impl World {
         let send = Request::Send {
             text: "And a quick one for shoes?".to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         seed.request(device, Some(seed.chat), send);
         self.home(home).halted = Some(Ctx::SHORTER_LOG.to_owned());
@@ -5177,6 +5187,7 @@ impl<'a> Seeder<'a> {
             text: text.to_owned(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let re = self.request(writer, None, request);
         self.open_chat(re, text, title);
@@ -5191,6 +5202,7 @@ impl<'a> Seeder<'a> {
             text: text.clone(),
             attachments: Vec::new(),
             model: None,
+            tz: None,
         };
         let body = Body::Request {
             home: self.home,
@@ -5225,6 +5237,7 @@ impl<'a> Seeder<'a> {
         let request = Request::Send {
             text: text.to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let re = self.request(writer, Some(self.chat), request);
         self.user_node(re, text);
@@ -5235,6 +5248,7 @@ impl<'a> Seeder<'a> {
             node,
             text: text.to_owned(),
             attachments: Vec::new(),
+            tz: None,
         };
         let re = self.request(writer, Some(self.chat), request);
         let parent = self.world.homes[&self.home].model.node(&node);
@@ -5257,6 +5271,7 @@ impl<'a> Seeder<'a> {
             attachments: Vec::new(),
             author: re.writer,
             from: Some(re),
+            tz: None,
         });
     }
 
