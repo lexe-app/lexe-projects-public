@@ -245,6 +245,7 @@ impl Ctx {
         if !self.is_cloud(home) || left(make) || !self.join_wake(home, make) {
             return;
         }
+        self.show_waking(home);
         loop {
             self.lock().failed_starts.remove(&home);
             let woken = self.wake_retrying(home, &mut make).await;
@@ -260,9 +261,10 @@ impl Ctx {
             let again = asked.filter(|&asked| !done && !left(asked));
             match again {
                 Some(again) if self.join_wake(home, again) => make = again,
-                _ => return,
+                _ => break,
             }
         }
+        self.show_waking(home);
     }
 
     /// Has cloud home `home` ready for what the user does next: unless it
@@ -297,6 +299,19 @@ impl Ctx {
         if !woken {
             self.wake(home, make).await;
         }
+    }
+
+    /// Notes in the deposit check whether this device wakes cloud home
+    /// `home` or follows its start, which the deposit's line reads.
+    fn show_waking(&self, home: HomeId) {
+        let waking = {
+            let shared = self.lock();
+            shared.waking.contains_key(&home)
+                || shared.following.contains_key(&home)
+        };
+        self.update_account(|account| {
+            account.state.deposit_check.waking = waking;
+        });
     }
 
     /// Marks `home` waking, by this task: `false` if another wakes it
@@ -1004,7 +1019,7 @@ impl Ctx {
     /// until its disk is open, when this device knows the disk; or until it
     /// fails, which the home shows. Ends, knowing nothing more, when the
     /// home sleeps, another follower takes over, the session ends, or past
-    /// [`Self::FOLLOW_BOUND`]. Meanwhile, `deposit_check.following` is set.
+    /// [`Self::FOLLOW_BOUND`].
     fn follow_tenant(
         &self,
         home: HomeId,
@@ -1014,9 +1029,7 @@ impl Ctx {
     ) {
         let token = Arc::new(());
         self.lock().following.insert(home, token.clone());
-        self.update_account(|account| {
-            account.state.deposit_check.following = true;
-        });
+        self.show_waking(home);
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
             let polls =
@@ -1046,7 +1059,7 @@ impl Ctx {
                         match stored.await {
                             // A check that ran before the disk opened found
                             // it never opened; the deposit may be left now.
-                            Ok(()) => ctx.keep_deposit(),
+                            Ok(()) => ctx.saw_disk_open(),
                             Err(e) => ctx.error(e),
                         }
                     }
@@ -1066,9 +1079,7 @@ impl Ctx {
             if ours.is_some_and(|ours| Arc::ptr_eq(ours, &token)) {
                 shared.following.remove(&home);
                 drop(shared);
-                ctx.update_account(|account| {
-                    account.state.deposit_check.following = false;
-                });
+                ctx.show_waking(home);
             }
         }));
     }

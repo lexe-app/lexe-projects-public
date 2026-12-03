@@ -102,8 +102,11 @@ pub(crate) enum Effect {
     },
     /// Deletes machine home `home` once the log has it retired.
     DeleteHome(HomeId),
-    /// Checks the cloud home's deposit with lexe.cloud's key service: leaves
-    /// it, or takes it back, as the user wants.
+    /// Runs the check of the cloud home's deposit with lexe.cloud's key
+    /// service that [`DepositCheck::ask`] started: leaves it, or takes it
+    /// back, as the user wants.
+    ///
+    /// [`DepositCheck::ask`]: crate::account::DepositCheck::ask
     CheckDeposit,
     /// Reads a page of the credit history for read `read`: the first, or the
     /// one after `before`.
@@ -1522,7 +1525,10 @@ impl Account {
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
                 let mut effects = vec![Effect::Append(vec![record])];
-                effects.extend(changed.then_some(Effect::CheckDeposit));
+                // The check is asked for in the change's own update, or the
+                // deposit's line would read the new wish with no check.
+                let check = changed && state.deposit_check.ask(now / 1000);
+                effects.extend(check.then_some(Effect::CheckDeposit));
                 // No home leaves an alarm while unattended wakes are off, so
                 // once they are on, each with a routine on wakes to run what
                 // it missed and leave its alarm.

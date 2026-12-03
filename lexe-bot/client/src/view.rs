@@ -361,8 +361,12 @@ pub enum DepositView {
     /// The key host offered now holds a copy until `expires_at`, in unix
     /// seconds: with the wish off, until a device withdraws it.
     Kept { expires_at: u64 },
-    /// This device is depositing it or withdrawing it, or follows the
-    /// start of the cloud home it woke, to deposit it once the disk opens.
+    /// The wish is on, with no copy, and a check runs that doesn't know yet
+    /// whether this device saw the cloud home's disk open, so whether it may
+    /// leave one. A UI says nothing yet.
+    Checking,
+    /// This device is depositing it or withdrawing it, or wakes the cloud
+    /// home whose disk it never saw open, to deposit it once the disk opens.
     Working,
     /// The key host offered now holds no copy, though the wish is on, or
     /// is off with copies left in `earlier_deposits`.

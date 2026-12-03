@@ -120,11 +120,28 @@ pub struct DepositCheck {
     pub offered: Option<Vec<u8>>,
     /// Why this device's last check failed.
     pub failed: Option<ErrorView>,
-    /// This device never saw the cloud home's disk open.
-    pub never_opened: bool,
-    /// This device follows the cloud home's start, after a wake of its own,
-    /// and checks the deposit once the disk opens.
-    pub following: bool,
+    /// Whether this device saw the cloud home's disk open, which it must
+    /// before it deposits. `None` until a check with the wish on looks, or
+    /// this device sees the disk open.
+    pub opened: Option<bool>,
+    /// This device wakes the cloud home, or follows its start after a wake
+    /// of its own, and checks the deposit once the disk opens.
+    pub waking: bool,
+}
+
+impl DepositCheck {
+    /// Asks for a check at `now`, in unix seconds. Returns `true` if none
+    /// runs, so the caller must start one. Otherwise the check under way
+    /// may have read too early, so another runs after it.
+    pub fn ask(&mut self, now: u64) -> bool {
+        self.now = now;
+        let idle = self.working.is_none();
+        self.working = Some(match idle {
+            true => Working::Once,
+            false => Working::Again,
+        });
+        idle
+    }
 }
 
 /// A deposit check under way.
@@ -2589,10 +2606,12 @@ impl AccountState {
 
     /// The copies of the cloud home's key that live as of
     /// [`DepositCheck::now`]: the pin's on the key host offered now, if it
-    /// holds one, and the earlier copies, on key hosts out of reach.
+    /// holds one, and the earlier copies, on key hosts out of reach. A
+    /// check's record counts before the log takes it, as the check ended
+    /// with the copy left or taken back.
     fn deposit_views(&self) -> (DepositView, Vec<EarlierDepositView>) {
         let check = &self.deposit_check;
-        let live = self.model.deposits().iter().filter_map(|deposit| {
+        let live = self.deposits().into_iter().filter_map(|deposit| {
             let held = deposit.held.as_ref()?;
             let expires_at = held.expires_at_secs;
             (expires_at > check.now).then_some((deposit, expires_at))
@@ -2615,18 +2634,28 @@ impl AccountState {
         let earlier = earlier.collect::<Vec<_>>();
 
         let wish = self.unattended();
+        let working = check.working.is_some();
         let not_kept = |reason| DepositView::NotKept { reason };
-        let deposit = match (pin, &check.failed) {
-            _ if check.working.is_some() => DepositView::Working,
+        let deposit = match (pin, check.opened) {
+            // A check with the wish off takes the copy back. One with the
+            // wish on leaves it again only past half its life, so the copy
+            // shows kept while that check runs.
+            (Some(_), _) if !wish && working => DepositView::Working,
             (Some((_, expires_at)), _) => DepositView::Kept { expires_at },
-            _ if wish && check.never_opened && check.following =>
-                DepositView::Working,
-            _ if wish && check.never_opened =>
-                not_kept(NotKeptReason::NeverOpened),
-            (None, Some(error)) if wish => not_kept(NotKeptReason::Failed {
-                error: error.clone(),
-            }),
-            _ if wish => not_kept(NotKeptReason::Waiting),
+            // With the wish on and no copy, a check leaves one only if this
+            // device saw the disk open, so until it knows, the line says
+            // nothing.
+            (None, None) if wish && working => DepositView::Checking,
+            (None, Some(true)) if wish && working => DepositView::Working,
+            // A disk never opened opens in a wake of this device's.
+            (None, Some(false)) if wish && check.waking => DepositView::Working,
+            (None, Some(false)) if wish => not_kept(NotKeptReason::NeverOpened),
+            (None, _) if wish => match &check.failed {
+                Some(error) => not_kept(NotKeptReason::Failed {
+                    error: error.clone(),
+                }),
+                None => not_kept(NotKeptReason::Waiting),
+            },
             _ if !earlier.is_empty() => not_kept(NotKeptReason::TurnedOff),
             _ => DepositView::Off,
         };

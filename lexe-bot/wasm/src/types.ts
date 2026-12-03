@@ -625,7 +625,7 @@ state: DeletionState | null, };
  * A UI words the line under the unattended switch from this and the wish
  * together.
  */
-export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: number, } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
+export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: number, } | { "kind": "checking" } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
 
 /**
  * A cloud computer's disk: the filesystem that holds the agent's home.

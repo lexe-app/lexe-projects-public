@@ -82,19 +82,32 @@ impl Ctx {
     /// runs already, once more after it, as it may have read too early.
     pub(super) fn keep_deposit(&self) {
         let now = self.now_secs();
+        let started =
+            self.update_account(|account| account.state.deposit_check.ask(now));
+        if started == Some(true) {
+            self.run_deposit_checks();
+        }
+    }
+
+    /// Notes that this device saw the cloud home's disk open, and checks
+    /// the deposit, which it may leave now.
+    pub(super) fn saw_disk_open(&self) {
+        let now = self.now_secs();
         let started = self.update_account(|account| {
             let check = &mut account.state.deposit_check;
-            check.now = now;
-            let idle = check.working.is_none();
-            check.working = Some(match idle {
-                true => Working::Once,
-                false => Working::Again,
-            });
-            idle
+            check.opened = Some(true);
+            check.ask(now)
         });
-        if started != Some(true) {
-            return;
+        if started == Some(true) {
+            self.run_deposit_checks();
         }
+    }
+
+    /// Runs the check that [`DepositCheck::ask`] started, and each asked for
+    /// meanwhile, in a task of their own.
+    ///
+    /// [`DepositCheck::ask`]: crate::account::DepositCheck::ask
+    pub(super) fn run_deposit_checks(&self) {
         let ctx = self.clone();
         self.spawn_task(Box::pin(
             async move { while ctx.check_deposit().await {} },
@@ -231,7 +244,7 @@ impl Ctx {
             let disk = Self::disk_key(desktop.data_disk_id);
             let opened = self.platform.load(disk).await?.is_some();
             self.update_account(|account| {
-                account.state.deposit_check.never_opened = !opened;
+                account.state.deposit_check.opened = Some(opened);
             });
             if !opened {
                 return Ok(());

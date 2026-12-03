@@ -108,7 +108,6 @@ use ts_rs::TS;
 use crate::{
     account::{
         AccountState, CreditRead, Credits, Purchase, ReadyWake, RefusedWake,
-        Working,
     },
     client::{Account, Backend, Client, Effect, File, Inner, Session, State},
     connections::{
@@ -1987,9 +1986,10 @@ impl Ctx {
                 }
             }
         }
-        // The key host this device last reached, and the time the deposits'
-        // expiry is judged by.
+        // The key host this device last reached, that it saw the cloud
+        // home's disk open, and the time the deposits' expiry is judged by.
         state.deposit_check.offered = Some(KEY_HOST.to_vec());
+        state.deposit_check.opened = Some(true);
         state.deposit_check.now = self.platform.now_ms() / 1000;
         account
     }
@@ -2007,9 +2007,6 @@ impl Ctx {
         let Some(client) = self.client.upgrade() else {
             return;
         };
-        client.update_account(|account| {
-            account.state.deposit_check.working = Some(Working::Once);
-        });
         self.platform.sleep(Self::LATENCY).await;
         let now = self.platform.now_ms();
         let failed = self.scenario == Scenario::DepositFailed;

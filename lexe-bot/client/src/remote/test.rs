@@ -3386,6 +3386,8 @@ struct Watch {
     credits: Option<crate::view::CreditsView>,
     credit_history: Option<crate::view::CreditHistoryView>,
     settings: Option<crate::view::SettingsView>,
+    /// Each deposit the settings showed, as it changed.
+    deposits: Vec<DepositView>,
     routines: Vec<crate::view::RoutineView>,
     password_changed: Option<Option<crate::view::ErrorView>>,
     errors: Vec<crate::view::ErrorView>,
@@ -3404,19 +3406,26 @@ impl Watch {
             credits: None,
             credit_history: None,
             settings: None,
+            deposits: Vec::new(),
             routines: Vec::new(),
             password_changed: None,
             errors: Vec::new(),
         }
     }
 
-    /// Applies updates until `done` holds.
+    /// Applies updates until `done` holds, for at most [`WAIT`]. `done` may
+    /// read the servers, whose changes no update need follow, so it is
+    /// checked every [`RECHECK`] as well as after each update.
     async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        // The homes' poll never lets the updates stop.
         let deadline = tokio::time::Instant::now() + WAIT;
         while !done(self) {
-            let next = timeout_at(deadline, self.updates.next());
-            let update = next.await.unwrap_or_else(|_| panic!("No {what}"));
+            let now = tokio::time::Instant::now();
+            assert!(now < deadline, "No {what}");
+            let recheck = deadline.min(now + RECHECK);
+            let Ok(update) = timeout_at(recheck, self.updates.next()).await
+            else {
+                continue;
+            };
             match update.expect("The client lives") {
                 Update::Session { session } => self.session = Some(session),
                 Update::Chats { chats } => self.chats = chats,
@@ -3442,7 +3451,14 @@ impl Watch {
                 Update::PasswordChanged { error } =>
                     self.password_changed = Some(error),
                 Update::Models { models } => self.models = models,
-                Update::Settings { settings } => self.settings = settings,
+                Update::Settings { settings } => {
+                    let deposit = settings.as_ref().map(|s| &s.deposit);
+                    if deposit.is_some_and(|d| self.deposits.last() != Some(d))
+                    {
+                        self.deposits.extend(deposit.cloned());
+                    }
+                    self.settings = settings;
+                }
                 Update::Routines { routines } => self.routines = routines,
                 _ => (),
             }
@@ -3674,16 +3690,19 @@ fn another_device(platform: &TestPlatform) -> Arc<TestPlatform> {
 /// once what it waits for holds, so a generous one costs nothing, and this
 /// one leaves room for a machine many times slower than a developer's.
 const WAIT: Duration = Duration::from_secs(60);
+/// How often a wait checks again whether what it waits for holds.
+const RECHECK: Duration = Duration::from_millis(10);
 
 /// How long the fake relay holds a client that asks to wait for its home.
 const RELAY_WAIT: Duration = Duration::from_millis(500);
 
-/// Waits until `done` holds, checking every 10 ms, for at most [`WAIT`].
+/// Waits until `done` holds, checking every [`RECHECK`], for at most
+/// [`WAIT`].
 async fn poll_until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !done().await {
         assert!(tokio::time::Instant::now() < deadline, "No {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(RECHECK).await;
     }
 }
 
@@ -5952,7 +5971,11 @@ async fn keeps_the_cloud_homes_key() {
     let (state, config) = platform.servers().key_host.held.clone().unwrap();
     assert_eq!(state.service.as_deref(), Some("lexe-bot"));
     assert_eq!(state.data_disk_id, data_disk());
-    let model = Writer::of(&client).read(&platform.servers());
+    // The copy shows kept before the log takes its pin.
+    let writer = Writer::of(&client);
+    let pinned = || !writer.read(&platform.servers()).deposits().is_empty();
+    poll_until("the pin in the log", async || pinned()).await;
+    let model = writer.read(&platform.servers());
     let pin = model.deposits().last().unwrap();
     let cert_key = platform.servers().key_host.host.cert_der.clone();
     let cert = x509_cert::Certificate::from_der(&cert_key).unwrap();
@@ -6022,13 +6045,13 @@ async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
     let never_opened = Some(DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     });
-    // Whether no check runs, whether the disk never opened, and the line.
+    // Whether no check runs, whether the disk opened, and the line.
     let check = || {
         client.inner().read(|state| {
             let account = &state.session.account().unwrap().state;
             let check = &account.deposit_check;
             let deposit = account.settings_view().deposit;
-            (check.working.is_none(), check.never_opened, deposit)
+            (check.working.is_none(), check.opened, deposit)
         })
     };
     client.dispatch(unattended(true));
@@ -6050,13 +6073,126 @@ async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
         platform.servers().check_ends > ends && check().0
     })
     .await;
-    assert_eq!(check(), (true, true, DepositView::Working));
+    assert_eq!(check(), (true, Some(false), DepositView::Working));
 
     // The disk never opens, so the follower gives up.
     watch
         .until("never opened again", |w| deposit(w) == never_opened)
         .await;
     assert_eq!(platform.servers().deposits, 0);
+}
+
+/// Switched on, the deposit's line says nothing until the first check finds
+/// whether this device saw the cloud home's disk open, here that it didn't.
+#[tokio::test]
+async fn says_nothing_of_the_deposit_until_the_first_check_answers() {
+    let (client, _platform, mut watch, _home) = signed_up_after_a_check().await;
+    let never_opened = DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    };
+    let from = watch.deposits.len();
+    client.dispatch(unattended(true));
+    watch
+        .until("never opened", |w| {
+            deposit(w).as_ref() == Some(&never_opened)
+        })
+        .await;
+    assert_eq!(
+        watch.deposits[from..],
+        [DepositView::Checking, never_opened]
+    );
+}
+
+/// From the start of a wake of this device's, the deposit's line reads as
+/// the copy being left, as the wake lets this device see the disk open.
+#[tokio::test]
+async fn shows_the_deposit_left_from_this_devices_wake() {
+    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let never_opened = Some(DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    });
+    client.dispatch(unattended(true));
+    watch
+        .until("never opened", |w| deposit(w) == never_opened)
+        .await;
+
+    // lexe.bot holds the wake's answer while it places the home.
+    platform.servers().hold_wakes = true;
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let placing = HomeState::Waking {
+        step: WakeStep::Placing,
+    };
+    watch.until("placing", state_is(home, placing)).await;
+    assert_eq!(deposit(&watch), Some(DepositView::Working));
+}
+
+/// A wake of this device's that fails leaves the deposit's line asking for
+/// a wake again.
+#[tokio::test]
+async fn asks_for_a_wake_again_once_this_devices_wake_fails() {
+    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let never_opened = DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    };
+    client.dispatch(unattended(true));
+    watch
+        .until("never opened", |w| {
+            deposit(w).as_ref() == Some(&never_opened)
+        })
+        .await;
+
+    let from = watch.deposits.len();
+    let words = "lexe.cloud: No host is free right now. Wake it again in a \
+                 few minutes.";
+    platform.servers().fail_wakes =
+        vec![refused(503, BotErrorKind::NoHostCapacity, words)];
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    let no_room = HomeState::Failed {
+        error: ErrorView::no_host_room(),
+    };
+    watch
+        .until("the wake's failure", state_is(home, no_room))
+        .await;
+    watch
+        .until("never opened again", |w| {
+            w.deposits.len() > from + 1
+                && deposit(w) == Some(never_opened.clone())
+        })
+        .await;
+    assert_eq!(watch.deposits[from..], [DepositView::Working, never_opened]);
+}
+
+/// The deposit's line goes straight from the copy being left to kept as
+/// the check that left it ends, before the log takes its record.
+#[tokio::test]
+async fn shows_the_deposit_kept_before_the_log_has_it() {
+    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    client.dispatch(unattended(true));
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    watch
+        .until("left", |w| deposit(w) == Some(DepositView::Working))
+        .await;
+
+    // The log holds the check's record back as the disk opens.
+    let from = watch.deposits.len();
+    platform.servers().hold_appends = true;
+    platform.servers().attach_blank_disk();
+    watch.until("kept", kept).await;
+    assert!(
+        matches!(watch.deposits[from..], [DepositView::Kept { .. }]),
+        "{:?}",
+        watch.deposits
+    );
+    let model = Writer::of(&client).read(&platform.servers());
+    assert!(model.deposits().is_empty());
 }
 
 /// A check asked for while another runs follows it. So the first wake's
