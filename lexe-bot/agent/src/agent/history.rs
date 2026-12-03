@@ -329,18 +329,24 @@ pub(super) fn summary(items: &[Item], shown: &Shown) -> Option<String> {
         return Some(text);
     };
     // The quote ends the summary, so searching back from the end finds
-    // each of its lines, the last first.
+    // each of its lines, the last first. A summary written before files
+    // were called by name names each by its path alone.
     let mut end = text.len();
     for (index, blob) in attachments.iter().enumerate().rev() {
-        let path = uploads::path(blob);
-        let line = attached(&path, blob, None);
-        let Some(at) = text[..end].rfind(&line) else {
+        let (name, path) =
+            (uploads::name(blob.name.as_deref()), uploads::path(blob));
+        let lines = [(name.as_str(), Some(path.as_str())), (&path, None)];
+        let found = lines.into_iter().find_map(|(what, saved)| {
+            let line = attached(what, saved, blob, None);
+            Some((text[..end].rfind(&line)?, line.len(), what, saved))
+        });
+        let Some((at, len, what, saved)) = found else {
             continue;
         };
         end = at;
         if let Some(why) = shown.not_shown(quote.id, index) {
-            let noted = attached(&path, blob, Some(why));
-            text.replace_range(at..at + line.len(), &noted);
+            let noted = attached(what, saved, blob, Some(why));
+            text.replace_range(at..at + len, &noted);
         }
     }
     // The summary keeps the quote as people read it, without the note.
@@ -536,8 +542,8 @@ pub(super) fn latest_message(items: &[Item]) -> Option<(NodeId, String)> {
 }
 
 /// The text of user message `node`, with a line for each attachment that
-/// names its path on the computer, and says why `shown` doesn't show an
-/// image.
+/// names it, as its path on the computer does, says where it is saved, and
+/// says why `shown` doesn't show an image.
 fn user_text(
     node: NodeId,
     text: &str,
@@ -546,10 +552,11 @@ fn user_text(
 ) -> String {
     let mut text = text.to_owned();
     for (index, attachment) in attachments.iter().enumerate() {
+        let name = uploads::name(attachment.name.as_deref());
         let path = uploads::path(attachment);
         let why = shown.not_shown(node, index);
         text.push_str("\n\n");
-        text.push_str(&attached(&path, attachment, why));
+        text.push_str(&attached(&name, Some(&path), attachment, why));
     }
     text
 }
@@ -577,7 +584,7 @@ pub(super) fn output_text(output: &[Part]) -> String {
             Part::Text { text } => Some(text.clone()),
             Part::Blob { blob } => {
                 let name = blob.name.as_deref().unwrap_or("unnamed");
-                Some(attached(name, blob, None))
+                Some(attached(name, None, blob, None))
             }
             Part::Unknown => None,
         })
@@ -585,12 +592,19 @@ pub(super) fn output_text(output: &[Part]) -> String {
         .join("\n")
 }
 
-/// The line for `blob`, named `name`, with why it isn't shown, if given.
-fn attached(name: &str, blob: &BlobRef, not_shown: Option<NotShown>) -> String {
+/// The line for `blob`, named `name`, with the path it is saved at and
+/// why it isn't shown, if given.
+fn attached(
+    name: &str,
+    saved: Option<&str>,
+    blob: &BlobRef,
+    not_shown: Option<NotShown>,
+) -> String {
     let (kind, size) = (uploads::media_type(&blob.media_type), blob.size);
+    let saved = saved.map(|path| format!(", saved at {path}"));
     let why = not_shown.map(|why| format!("; not shown to you: {why}"));
-    let why = why.unwrap_or_default();
-    format!("[Attached: {name} ({kind}, {size} bytes){why}]")
+    let (saved, why) = (saved.unwrap_or_default(), why.unwrap_or_default());
+    format!("[Attached: {name} ({kind}, {size} bytes){saved}{why}]")
 }
 
 /// The model's context, in tokens: the last response's usage, which
@@ -1164,8 +1178,10 @@ mod test {
         ];
         let shown = shown.into_iter().collect::<Shown>();
         let image = prepared(1, 1).image;
-        let cat = "[Attached: uploads/0a0a0a0a/cat.png (image/png, 3 bytes)]";
-        let dog = "[Attached: uploads/0b0b0b0b/dog.png (image/png, 3 bytes)";
+        let cat = "[Attached: cat.png (image/png, 3 bytes), saved at \
+                   uploads/0a0a0a0a/cat.png]";
+        let dog = "[Attached: dog.png (image/png, 3 bytes), saved at \
+                   uploads/0b0b0b0b/dog.png";
         let gone = "; not shown to you: the file is gone";
         let items = [item(1, asked.clone(), None)];
         let message = Message::User {
@@ -1226,17 +1242,44 @@ mod test {
                 &Shown::default(),
             ),
             "Look\n\n\
-             [Attached: uploads/3f3f3f3f/report.pdf (application/pdf, 48211 \
-             bytes)]\n\n\
-             [Attached: uploads/0a0a0a0a/cat.png (image/png, 48211 bytes)]\n\n\
-             [Attached: uploads/5e5e5e5e/odd.bin (application/octet-stream, \
-             48211 bytes)]"
+             [Attached: report.pdf (application/pdf, 48211 bytes), saved at \
+             uploads/3f3f3f3f/report.pdf]\n\n\
+             [Attached: cat.png (image/png, 48211 bytes), saved at \
+             uploads/0a0a0a0a/cat.png]\n\n\
+             [Attached: odd.bin (application/octet-stream, 48211 bytes), \
+             saved at uploads/5e5e5e5e/odd.bin]"
         );
         let output = [Part::Blob { blob: cat }, Part::Blob { blob: odd }];
         assert_eq!(
             output_text(&output),
             "[Attached: ../cat.png (image/png, 48211 bytes)]\n\
              [Attached: odd.bin (application/octet-stream, 48211 bytes)]"
+        );
+    }
+
+    /// A summary written before files were called by name names each by
+    /// its path alone, and its lines still say why an image isn't shown.
+    #[test]
+    fn an_older_summarys_lines_are_still_found() {
+        let one = NodeId::from_array([1; 16]);
+        let shown = [((one, 0), Err(NotShown::Gone))];
+        let shown = shown.into_iter().collect::<Shown>();
+        let asked = attaching("Look", &[png(0x0a, "cat.png")]);
+        let line = "[Attached: uploads/0a0a0a0a/cat.png (image/png, 3 bytes)";
+        let quote = "We looked\n\nThe latest, verbatim:\n\nLook\n\n";
+        let quoted = Entry {
+            quoted: Some(one),
+            ..Entry::default()
+        };
+        let text = format!("{quote}{line}]");
+        let items = [
+            item(1, asked, None),
+            item(2, Payload::Summary { text }, Some(quoted)),
+        ];
+        let gone = "; not shown to you: the file is gone";
+        assert_eq!(
+            summary(&items, &shown).unwrap(),
+            format!("{quote}{line}{gone}]{SENT}")
         );
     }
 

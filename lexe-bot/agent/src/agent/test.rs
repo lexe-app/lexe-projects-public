@@ -116,7 +116,9 @@ async fn cat(computer: &MemoryComputer) -> (BlobRef, Vec<u8>, String) {
     let path = uploads::path(&blob);
     computer.write(Path::new(&path), &png).await.unwrap();
     let size = png.len();
-    let line = format!("[Attached: {path} (image/png, {size} bytes)");
+    let line = format!(
+        "[Attached: cat.png (image/png, {size} bytes), saved at {path}"
+    );
     (blob, png, line)
 }
 
@@ -966,8 +968,8 @@ async fn attachments_are_placed_before_the_model_reads_them() {
         assert_eq!(sink.attached, [(0, vec![notes.clone()])]);
         let Some(why) = unplaced else {
             assert_eq!(end.unwrap(), TurnEnd::Done);
-            let text = "Read this\n\n[Attached: uploads/3f3f3f3f/notes.txt \
-                        (text/plain, 5 bytes)]";
+            let text = "Read this\n\n[Attached: notes.txt (text/plain, 5 \
+                        bytes), saved at uploads/3f3f3f3f/notes.txt]";
             let text = format!("{text}{SENT}");
             let message = json!({ "role": "user", "content": text });
             assert_eq!(messages(&endpoint, 0), [message]);
@@ -993,8 +995,8 @@ async fn attachments_are_placed_before_the_model_reads_them() {
         assert_eq!(payloads(&sink)[0], steered);
         let Some(why) = unplaced else {
             assert_eq!(end.unwrap(), TurnEnd::Done);
-            let text = "Also this\n\n[Attached: uploads/0a0a0a0a/todo.txt \
-                        (text/plain, 5 bytes)]";
+            let text = "Also this\n\n[Attached: todo.txt (text/plain, 5 \
+                        bytes), saved at uploads/0a0a0a0a/todo.txt]";
             let text = format!("{text}{SENT}");
             let message = json!({ "role": "user", "content": text });
             assert_eq!(messages(&endpoint, 0)[1], message);
@@ -1403,6 +1405,10 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          schedules, in that zone unless they name another. When it isn't \
          known, ask, or say which zone you used. Don't run a command to find \
          the time.\n"
+    ));
+    assert!(prompt.system.contains(
+        "\n- Call a file the user attached by its name. Give its path only \
+         when they ask where it is.\n"
     ));
     assert!(
         prompt

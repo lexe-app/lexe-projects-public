@@ -13,8 +13,9 @@ use super::*;
 use crate::plan;
 
 /// A message's two attachments, of one name, are put at their two paths
-/// before the model reads it, which names them. Run again, the turn finds
-/// them there and writes nothing.
+/// before the model reads it, which gives each by its name, made safe as
+/// for its path, and its path. Run again, the turn finds them there and
+/// writes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn attachments_are_placed_where_the_model_reads() {
     let mut world = World::new(HomeKind::Machine).await;
@@ -45,8 +46,9 @@ async fn attachments_are_placed_where_the_model_reads() {
     assert_eq!(world.computer.file(&second_path).unwrap(), b"second!");
     assert_eq!(world.computer.writes(), 2);
     let text = format!(
-        "Read these\n\n[Attached: {first_path} (text/plain, 5 bytes)]\n\n\
-         [Attached: {second_path} (text/plain, 7 bytes)]"
+        "Read these\n\n[Attached: notes.txt (text/plain, 5 bytes), saved at \
+         {first_path}]\n\n[Attached: notes.txt (text/plain, 7 bytes), saved \
+         at {second_path}]"
     );
     let asked = &endpoint.requests()[0]["messages"][1]["content"];
     // The files' lines come before the note of when the message was sent.
