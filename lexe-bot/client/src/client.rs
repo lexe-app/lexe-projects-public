@@ -2768,6 +2768,35 @@ mod test {
         assert_eq!((received.blocks, received.chats), (600, 60));
     }
 
+    /// A call whose input of 50 KiB, then of 200 KiB, streams in 40-byte
+    /// pieces: the bytes of input the client sends a UI. Run with
+    /// `--ignored --nocapture` for the numbers.
+    #[test]
+    #[ignore]
+    fn measure_streaming_a_long_call() {
+        for kib in [50, 200] {
+            let mut harness = Harness::new();
+            let mut updates = harness.state.subscribe();
+            Received::default().take(&mut updates);
+            let mut received = Received::default();
+            let item = harness.node();
+            let name = delta(chat(), item, DeltaField::ToolName, "write_file");
+            harness.message(name);
+            let input = format!(
+                r#"{{"path":"a.md","content":"{}"}}"#,
+                "x".repeat(kib * 1024)
+            );
+            let pieces = input.as_bytes().chunks(40);
+            for piece in pieces.map(|p| std::str::from_utf8(p).unwrap()) {
+                let field = DeltaField::ToolInput;
+                harness.message(delta(chat(), item, field, piece));
+                received.take(&mut updates);
+            }
+            let len = input.len();
+            eprintln!("{kib} KiB call: {len} B of input, sent {received:?}");
+        }
+    }
+
     /// A switch of versions asked for while the chat's turn is open sends
     /// nothing, as its home would take it only once the turn ends. Once the
     /// turn ends, the same switch is sent.
