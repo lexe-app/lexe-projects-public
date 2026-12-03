@@ -545,14 +545,15 @@ tenants (`IPAddressDeny=`, the tenants' egress policy's ranges). Of the
 host's path sockets, it sees only nscd's, through which it resolves
 names: `/run` and `/nix/var` are empty in its view, but for its
 credentials, so no daemon on the host, D-Bus, systemd or the Nix daemon
-among them, acts for it. Abstract sockets are another matter: they belong
-to the network namespace, not the file system, and the service shares the
-host's, as it reaches the internet through the host's. So it may connect
-to any abstract socket a host daemon listens on. On the image the only
-one is systemd-udevd's, on which udevd hears from its own workers and
-ignores any other sender. A network namespace of the service's own, with
-a veth and the tenants' egress policy as each container has, would end
-it.
+among them, acts for it. A service's own module may bind in another, as
+`lexe-bot`'s does systemd's notify socket (see "lexe.bot's home").
+Abstract sockets are another matter: they belong to the network namespace,
+not the file system, and the service shares the host's, as it reaches the
+internet through the host's. So it may connect to any abstract socket a
+host daemon listens on. On the image the only one is systemd-udevd's, on
+which udevd hears from its own workers and ignores any other sender. A
+network namespace of the service's own, with a veth and the tenants'
+egress policy as each container has, would end it.
 
 The unit is bound to hostd's (`BindsTo=`), so nothing of a tenant
 outlives hostd. `checks.x86_64-linux.tenant-service` checks the units of
@@ -631,6 +632,12 @@ address; no other tenant service reaches a loopback address. LLMNR, which
 would listen on every address, is off. The debug image adds sshd, on port
 22022 of every address, which takes only operators' keys.
 
+Of the host's path sockets, the `lexe-bot` service's instances see nscd's
+and systemd's notify socket. A home that keeps failing is restarted ever
+later, up to 5 minutes apart, and `lexebot run`, once it has run a while,
+resets the delay with `RESTART_RESET=1` on that socket; systemd takes a
+message there only from the unit's main process, and only about that unit.
+
 `checks.x86_64-linux.lexebot` checks the image's units as built, and runs
 `nix/tests/lexebot-network.nix`: on a VM of the image's modules, with
 listeners in place of hostd and the proxies and network namespaces behind
@@ -641,7 +648,9 @@ tenant service reaches its tenant but neither proxy nor hostd's port; and
 neither another tenant's namespace, nor one beyond a link that isn't a
 tenant's, reaches a tenant's port 3300, nor does a tenant reach the host's.
 The provider proxy's listener starts 3 s late, as the real one does, and a
-`lexe-bot` instance started with it reaches it on its first try.
+`lexe-bot` instance started with it reaches it on its first try. A
+stand-in for `lexebot run` resets its restart counter from inside its
+unit, which sees of `/run` only its credentials and those two sockets.
 
 Every tenant still has the lexe.bot profile, `nix/modules/lexe-bot.nix`, its
 own proxies and Claude Code inside the container, which `flake.nix` imports

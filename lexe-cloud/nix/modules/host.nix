@@ -388,7 +388,9 @@ in
             # Of the host's path sockets, it reaches only nscd's, for names,
             # and its credentials, which systemd mounts under the empty
             # `/run`: no daemon on the host acts for it, the Nix daemon's least
-            # of all, whose builders would run outside its network policy.
+            # of all, whose builders would run outside its network policy. A
+            # service's own module may bind another, as `lexebot.nix` does
+            # systemd's notify socket.
             # Abstract sockets belong to the network namespace, which it
             # shares with the host to reach the internet, so the host's stay
             # reachable (`README.md`, "Tenant services").

@@ -271,8 +271,9 @@
           '';
         # lexe.bot's home (`nix/modules/lexebot.nix`): the image's units as
         # built, and on a VM (`nix/tests/lexebot-network.nix`) what listens
-        # on a host and who reaches it and a tenant's tool server, and that a
-        # home starts once the provider proxy listens.
+        # on a host and who reaches it and a tenant's tool server, that a
+        # home starts once the provider proxy listens, and that its restart
+        # reset reaches systemd.
         lexebot =
           let
             units = image.nixos.config.environment.etc."systemd/system".source;
@@ -300,6 +301,11 @@
             has "$service" IPAddressAllow=127.0.0.1/32
             has "$service" IPAddressDeny=localhost
             has "$service" IPAddressDeny=10.0.0.0/8
+            # Of the host's path sockets, it sees nscd's and systemd's notify
+            # socket alone.
+            has "$service" BindReadOnlyPaths=/run/nscd/socket
+            has "$service" BindReadOnlyPaths=/run/systemd/notify
+            test "$(grep -c '^BindReadOnlyPaths=' "$service")" = 2
             lists "$service" Wants lexe-bot-provider-proxy.service
             lists "$service" After lexe-bot-provider-proxy.service
             # It reaches the search proxy, and never waits for it.

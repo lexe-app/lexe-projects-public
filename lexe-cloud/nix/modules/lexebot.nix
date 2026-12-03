@@ -113,13 +113,17 @@ in
   # that keeps failing is restarted ever later: 2 s at first (host.nix), then
   # about twice as long each time, up to 5 minutes. It is never given up on,
   # as one that fails while lexe.bot is down must come back by itself, and
-  # `lexebot run` resets the delay to 2 s once it has run for a while.
+  # `lexebot run` resets the delay to 2 s once it has run for a while. It
+  # says so on systemd's notify socket, which is bound in, as the service's
+  # `/run` is empty (host.nix): systemd takes a message there only from the
+  # unit's main process, and only about this unit.
   systemd.services."lexe-cloud-service-lexe-bot@" = {
     startLimitIntervalSec = 0;
     serviceConfig = {
       RestartSteps = 7;
       RestartMaxDelaySec = "5min";
       NotifyAccess = "main";
+      BindReadOnlyPaths = [ "/run/systemd/notify" ];
     };
   };
 

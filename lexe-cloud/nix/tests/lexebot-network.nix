@@ -3,11 +3,12 @@
 # namespace behind its slot's veth, as the host names them (`ve-<slot>`), so
 # the host's rules apply to it as to a container; a third namespace,
 # `outside`, is the internet. Each serves port 3300, as `lexebot computer`
-# does. The `lexe-bot` service's unit runs a probe in place of `lexebot run`,
-# and hostd's and the proxies' units a listener on their own addresses, as
-# hostd needs a vTPM and the proxies their enclaves: the units' confinement
-# is unchanged. An empty slot's tenant address is refused at once, and to a
-# tenant, as a running slot's.
+# does. The `lexe-bot` service's unit runs a probe in place of `lexebot run`
+# (in slot2, a stand-in for its restart reset), and hostd's and the proxies'
+# units a listener on their own addresses, as hostd needs a vTPM and the
+# proxies their enclaves: the units' confinement is unchanged. An empty
+# slot's tenant address is refused at once, and to a tenant, as a running
+# slot's. And a home's restart reset reaches systemd from inside its unit.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -25,6 +26,15 @@ let
       done
     echo probed
     exec sleep infinity
+  '';
+  # In place of `lexebot run` in slot2: lists what of `/run` its unit sees,
+  # then resets its restart counter as `lexebot run` does, from the unit's
+  # main process, and fails.
+  resetter = pkgs.writeShellScript "lexe-cloud-resetter" ''
+    find /run -mindepth 1 -maxdepth 2 -printf 'sees %p\n'
+    # systemd takes a reset only once it has seen the unit start running.
+    sleep 1
+    exec systemd-notify --exec -- RESTART_RESET=1 ';' false
   '';
   # Connects to `<address> <port>`, giving up after 1 s, and reports how it
   # ended and in how long: `connected|timeout|<errno name> <ms>`.
@@ -64,6 +74,10 @@ in
     imports = hostModules;
     lexe-cloud.tenantServices.lexe-bot.command = lib.mkForce "${probe}";
     lexe-cloud.tenantServices.sample.command = "${probe}";
+    systemd.services."lexe-cloud-service-lexe-bot@slot2".serviceConfig.ExecStart = [
+      ""
+      "${resetter}"
+    ];
     systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart = lib.mkForce (listener "0.0.0.0" 7443);
     systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart = lib.mkForce "${slowProxy}";
     systemd.services.lexe-bot-search-proxy.serviceConfig.ExecStart = lib.mkForce (
@@ -116,20 +130,25 @@ in
         )[0] == 0
 
 
-    # Writes the instance's files as hostd does, starts it, and returns
-    # what it reached.
-    def probe(service, slot, targets):
+    # Writes the instance's files as hostd does, (re)starts it, and returns
+    # its unit.
+    def start(service, slot, config):
         unit = f"lexe-cloud-service-{service}@{slot}"
         files = f"/run/lexe-cloud/services/{slot}/{service}"
-        config = json.dumps({"targets": [f"{a} {p}" for a, p in targets]})
         host.succeed(
             f"install -d -m 700 {files}",
             f"printf %s {'ab' * 32} > {files}/secret",
-            f"printf %s '{config}' > {files}/config",
+            f"printf %s '{json.dumps(config)}' > {files}/config",
             f"echo LEXE_CLOUD_TENANT_ID={'0' * 32} > {files}/env",
             f"chmod 600 {files}/*",
             f"systemctl restart {unit}",
         )
+        return unit
+
+
+    # Starts the instance, and returns what it reached.
+    def probe(service, slot, targets):
+        unit = start(service, slot, {"targets": [f"{a} {p}" for a, p in targets]})
         invocation = host.succeed(
             f"systemctl show -p InvocationID --value {unit}"
         ).strip()
@@ -220,6 +239,32 @@ in
         host.succeed("systemctl restart --no-block lexe-bot-provider-proxy.service")
         first = probe("lexe-bot", "slot1", [proxy])
         assert first["127.0.0.1:7445"] == "yes", first
+
+    with subtest("a home's restart reset reaches systemd"):
+        # The stand-in resets its counter, then fails: the counter stays at 1
+        # if systemd takes the reset, and climbs past it if not.
+        unit = start("lexe-bot", "slot2", {})
+        journal = f"journalctl -u {unit} -o cat"
+        host.wait_until_succeeds(
+            f"{journal} | grep -qF 'resetting restart counter from 1.'"
+            f" || test $(systemctl show -p NRestarts --value {unit}) -ge 2",
+            timeout=120,
+        )
+        host.succeed(f"systemctl stop {unit}")
+        output = host.succeed(journal)
+        assert "resetting restart counter from 1." in output, output
+
+    with subtest("through the one host socket it sees but nscd's"):
+        lines = output.splitlines()
+        seen = {line.removeprefix("sees ") for line in lines if line.startswith("sees ")}
+        assert seen == {
+            "/run/credentials",
+            f"/run/credentials/{unit}.service",
+            "/run/nscd",
+            "/run/nscd/socket",
+            "/run/systemd",
+            "/run/systemd/notify",
+        }, seen
 
     # A slot without a tenant, until the last subtest starts one.
     slot, net = "slot3", "10.231.4"
