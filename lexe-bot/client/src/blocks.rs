@@ -30,6 +30,9 @@ use crate::{
 impl AccountState {
     /// `chat`'s blocks, in order, at `now` by this device's clock.
     pub fn blocks(&mut self, chat: ChatId, now: u64) -> Vec<Block> {
+        for live in self.live.iter_mut().filter(|live| live.chat == chat) {
+            live.settle();
+        }
         let mut parsed = std::mem::take(&mut self.markdown);
         let mut markdown = HashMap::new();
         let mut titles = std::mem::take(&mut self.titles);
@@ -83,13 +86,18 @@ impl AccountState {
     /// returning the blocks it changed, or none if `chat`'s blocks need
     /// rendering whole.
     pub fn delta_blocks(
-        &self,
+        &mut self,
         chat: ChatId,
         item: NodeId,
         field: DeltaField,
         blocks: &mut [Block],
     ) -> Option<Vec<Block>> {
-        let live = self.live.iter().find(|l| l.id == item && l.chat == chat)?;
+        let live = self
+            .live
+            .iter_mut()
+            .find(|l| l.id == item && l.chat == chat)?;
+        live.settle();
+        let live = &*live;
         // Its text and a call both take the item's key, so an item with both
         // has two blocks of one key.
         if !live.text.text().is_empty() && live.is_call() {

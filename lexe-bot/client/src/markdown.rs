@@ -226,8 +226,9 @@ fn rest_block(rest: &str) -> MdBlock {
 
 /// A message's markdown as it streams in. A top-level block can't change once
 /// the next one has started and its first two lines are whole, so each
-/// [`push`](Self::push) reparses the text from the line where the last such
-/// block starts.
+/// [`settle`](Self::settle) reparses the text from the line where the last
+/// such block starts, which takes in each piece [`append`](Self::append)ed
+/// since. A piece that no render shows is then never parsed alone.
 ///
 /// A link reference or footnote definition can change any earlier block, and
 /// so can a DEL character, which turns off `amounts::hide` for the whole text.
@@ -264,6 +265,8 @@ pub struct MarkdownStream {
     cut_settled: bool,
     /// Whether the text is whole, so that nothing in it is closed.
     finished: bool,
+    /// Whether text was appended since the last parse.
+    unsettled: bool,
     /// How many bytes all parses so far have read.
     #[cfg(test)]
     parsed_len: usize,
@@ -274,10 +277,25 @@ impl MarkdownStream {
         Self::default()
     }
 
-    /// Appends `delta` to the text.
-    pub fn push(&mut self, delta: &str) {
+    /// Appends `delta` to the text, which [`settle`](Self::settle) parses.
+    pub fn append(&mut self, delta: &str) {
         self.text.push_str(delta);
-        self.reparse();
+        self.unsettled = true;
+    }
+
+    /// Parses what was appended since the last parse, for
+    /// [`blocks`](Self::blocks) to show.
+    pub fn settle(&mut self) {
+        if self.unsettled {
+            self.reparse();
+        }
+    }
+
+    /// Appends `delta` and parses it, as a render after each piece does.
+    #[cfg(test)]
+    pub fn push(&mut self, delta: &str) {
+        self.append(delta);
+        self.settle();
     }
 
     /// Ends the text, which is then drawn as [`parse`] draws it, with what is
@@ -303,12 +321,14 @@ impl MarkdownStream {
     /// exception: its settled blocks may keep formulas that [`parse`] leaves
     /// as text.
     pub fn blocks(&self) -> Vec<MdBlock> {
+        debug_assert!(!self.unsettled, "A stream's blocks before it settled");
         let rest = self.cut.map(|cut| rest_block(&self.text[cut..]));
         let blocks = self.done.iter().chain(&self.tail_blocks).cloned();
         blocks.chain(rest).collect()
     }
 
     fn reparse(&mut self) {
+        self.unsettled = false;
         if self.cut_settled {
             return;
         }
@@ -4318,6 +4338,41 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             );
             stream.finish();
             prop_assert_eq!(stream.blocks(), parse_within(&text, bounds));
+        }
+
+        /// A stream parses its pieces only as a render asks, so however few
+        /// of them render, each render shows what a stream that renders
+        /// every piece does, within the bounds and past them.
+        #[test]
+        fn streaming_with_renders_skipped_equals_parsing(
+            pieces in prop::collection::vec((piece(), any::<bool>()), 0..60),
+        ) {
+            let low = Bounds {
+                formulas: 2,
+                table_cells: 3,
+                blocks: 5,
+            };
+            for bounds in [Bounds::default(), low] {
+                let mut stream = MarkdownStream {
+                    bounds,
+                    ..MarkdownStream::new()
+                };
+                let mut text = String::new();
+                for (piece, renders) in &pieces {
+                    stream.append(piece);
+                    text.push_str(piece);
+                    if *renders {
+                        stream.settle();
+                        let closed = close_within(&text, bounds);
+                        prop_assert_eq!(
+                            stream.blocks(),
+                            parse_within(&closed, bounds),
+                        );
+                    }
+                }
+                stream.finish();
+                prop_assert_eq!(stream.blocks(), parse_within(&text, bounds));
+            }
         }
     }
 }

@@ -393,6 +393,12 @@ impl LiveItem {
     pub fn is_call(&self) -> bool {
         !self.tool_name.is_empty() || !self.tool_input.is_empty()
     }
+
+    /// Parses what each field shows, for a render of the whole chat.
+    pub fn settle(&mut self) {
+        self.reasoning.settle();
+        self.text.settle();
+    }
 }
 
 /// What changed in an [`AccountState`] since the client last sent the views.
@@ -1052,8 +1058,8 @@ impl AccountState {
                     }
                 };
                 match field {
-                    DeltaField::Text => live.text.push(&text),
-                    DeltaField::Reasoning => live.reasoning.push(&text),
+                    DeltaField::Text => live.text.append(&text),
+                    DeltaField::Reasoning => live.reasoning.append(&text),
                     DeltaField::ToolName => live.tool_name.push_str(&text),
                     DeltaField::ToolInput => live.tool_input.push_str(&text),
                     DeltaField::ToolOutput => live.tool_output.push(&text),
