@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    computer::{Exec, ExecEvent, ExitStatus},
+    computer::{Exec, ExecEvent, ExecStream, ExitStatus},
     tools::{
         Tool, ToolContext, ToolError, args, changes,
         truncate::{self, Limit},
@@ -125,9 +125,7 @@ impl Tool for ShellTool {
             (Some(ExitStatus::Killed), Some(secs)) =>
                 format!("Command timed out after {secs} seconds"),
             (Some(ExitStatus::Killed), None) => "Command was killed".to_owned(),
-            (None, _) => "The command's runner failed; its exit status is \
-                          unknown."
-                .to_owned(),
+            (None, _) => ExecStream::NO_EXIT.to_owned(),
         };
         let text = match text.is_empty() {
             true => status,

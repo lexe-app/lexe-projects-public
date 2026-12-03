@@ -239,7 +239,7 @@ impl ScriptedHarness {
         let payload = Payload::ToolResult {
             call,
             output: vec![Part::Text { text }],
-            is_error: status != ExitStatus::Code(0),
+            is_error: status != Some(ExitStatus::Code(0)),
         };
         out.finish(item, payload, None).await?;
         Ok(())

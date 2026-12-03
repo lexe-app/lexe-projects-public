@@ -58,7 +58,7 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     let (stdout, stderr, status) =
         computer.exec(exec).await.unwrap().output().await;
     assert_eq!((&stdout[..], &stderr[..]), (&b"out\n"[..], &b"err\n"[..]));
-    assert_eq!(status, ExitStatus::Code(3));
+    assert_eq!(status, Some(ExitStatus::Code(3)));
 
     // Standard input, the working directory, and the environment.
     std::fs::create_dir(home.join("sub")).unwrap();
@@ -74,7 +74,7 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     let sub = home.join("sub").canonicalize().unwrap();
     let sub = sub.display();
     assert_eq!(stdout, format!("{sub}\nhello\npiped"));
-    assert_eq!(status, ExitStatus::Code(0));
+    assert_eq!(status, Some(ExitStatus::Code(0)));
 
     // A timeout kills it. It must print first, and a loaded machine can take
     // hundreds of milliseconds to start the shell, so it has a second.
@@ -85,7 +85,7 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
     assert_eq!(
         (&stdout[..], status),
-        (&b"started\n"[..], ExitStatus::Killed)
+        (&b"started\n"[..], Some(ExitStatus::Killed))
     );
 
     // A program that doesn't exist.
@@ -194,7 +194,7 @@ pub async fn check_descendants(computer: &dyn Computer) {
     // At its exit.
     let exec = sh("sleep 30 & echo $!");
     let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
-    assert_eq!(status, ExitStatus::Code(0));
+    assert_eq!(status, Some(ExitStatus::Code(0)));
     let pid = String::from_utf8(stdout).unwrap().trim().parse().unwrap();
     // SAFETY: Signal 0 only checks that the process exists.
     assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "{pid} was killed");
@@ -208,7 +208,7 @@ pub async fn check_descendants(computer: &dyn Computer) {
     let mut events = computer.exec(sh(writer)).await.unwrap();
     let pid = self::pid(&mut events, true).await;
     let (_, _, status) = events.output().await;
-    assert_eq!(status, ExitStatus::Code(0));
+    assert_eq!(status, Some(ExitStatus::Code(0)));
     assert!(start.elapsed() < Duration::from_secs(3));
     // SAFETY: Only sends a signal.
     unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -224,7 +224,7 @@ pub async fn check_descendants(computer: &dyn Computer) {
     let mut events = computer.exec(exec).await.unwrap();
     let pid = self::pid(&mut events, true).await;
     let (_, _, status) = events.output().await;
-    assert_eq!(status, ExitStatus::Killed);
+    assert_eq!(status, Some(ExitStatus::Killed));
     assert!(gone(pid).await, "{pid} still runs");
 
     // Once its stream is dropped.

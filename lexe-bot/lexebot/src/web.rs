@@ -263,7 +263,7 @@ impl Fetched {
                     }
                 }
                 Some(ExecEvent::Exit(status)) => break status,
-                None => break ExitStatus::Killed,
+                None => return Err(ExecStream::NO_EXIT.to_owned()),
             }
         };
         if stderr_too_long {

@@ -179,6 +179,11 @@ pub enum ComputerError {
 }
 
 impl ExecStream {
+    /// What a model reads of a command whose events end without its exit,
+    /// as its runner failed.
+    pub const NO_EXIT: &str =
+        "The command's runner failed; its exit status is unknown.";
+
     pub fn new(events: impl Stream<Item = ExecEvent> + Send + 'static) -> Self {
         Self(Box::pin(events))
     }
@@ -189,16 +194,17 @@ impl ExecStream {
     }
 
     /// Everything until the exit: standard output, standard error and the
-    /// exit status, which is `Killed` if the stream ends without one.
-    pub async fn output(mut self) -> (Vec<u8>, Vec<u8>, ExitStatus) {
+    /// exit status, `None` if the stream ends without one.
+    pub async fn output(mut self) -> (Vec<u8>, Vec<u8>, Option<ExitStatus>) {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         while let Some(event) = self.next().await {
             match event {
                 ExecEvent::Stdout(data) => stdout.extend(data),
                 ExecEvent::Stderr(data) => stderr.extend(data),
-                ExecEvent::Exit(status) => return (stdout, stderr, status),
+                ExecEvent::Exit(status) =>
+                    return (stdout, stderr, Some(status)),
             }
         }
-        (stdout, stderr, ExitStatus::Killed)
+        (stdout, stderr, None)
     }
 }

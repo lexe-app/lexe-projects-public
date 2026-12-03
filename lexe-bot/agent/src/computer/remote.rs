@@ -378,7 +378,8 @@ mod test {
         let exec = sh("sleep 0.3; echo hi");
         let (stdout, _, status) =
             remote.exec(exec).await.unwrap().output().await;
-        assert_eq!((&stdout[..], status), (&b"hi\n"[..], ExitStatus::Code(0)));
+        let hi = (&b"hi\n"[..], Some(ExitStatus::Code(0)));
+        assert_eq!((&stdout[..], status), hi);
 
         // A server that never answers.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -470,7 +471,8 @@ mod test {
         };
         let start = async { remote.set_state(ComputerState::Ready) };
         let ((stdout, _, status), ()) = tokio::join!(wait, start);
-        assert_eq!((&stdout[..], status), (&b"hi"[..], ExitStatus::Code(0)));
+        let hi = (&b"hi"[..], Some(ExitStatus::Code(0)));
+        assert_eq!((&stdout[..], status), hi);
         assert_eq!(memory.execs().len(), 1);
 
         remote.set_state(ComputerState::Failed);

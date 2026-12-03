@@ -508,6 +508,17 @@ async fn a_failed_fetch_says_why() {
     }
 }
 
+/// A fetch whose events end without curl's exit, as its runner failed,
+/// says so.
+#[tokio::test]
+async fn a_fetch_whose_runner_failed_says_so() {
+    let computer = Answer::page("text/html", "<p>Hi</p>").computer();
+    computer.lose_exits(true);
+    let read = run(&ReadPage, &computer, json!({ "url": URL })).await;
+    let failed = "The command's runner failed; its exit status is unknown.";
+    assert_eq!(read.unwrap_err(), failed);
+}
+
 /// A fetch fails when its facts, here a final address of 32 KiB, overflow
 /// what `read_page` reads of curl's standard error.
 #[tokio::test]
