@@ -10,6 +10,7 @@ use lexe_bot_core::{
     log::{self, BlobRef},
     seal::MAX_BLOB_DATA_LEN,
     session::DiskUse,
+    text,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -768,18 +769,13 @@ pub(crate) fn utc_date(secs: u64) -> (u64, u64, u64) {
 
 /// `text` on one line: each run of white space, and of the chars in
 /// `spaces`, one space, with no space at either end. Control characters
-/// drop out, and so do the bidi controls that can make it read backwards,
-/// which `lexebot`'s `title::cleaned` lists too.
+/// drop out, and so do the bidi controls that can make it read backwards.
 pub(crate) fn one_line(text: &str, spaces: &[char]) -> String {
-    let reorders = |c: &char| {
-        ('\u{202A}'..='\u{202E}').contains(c)
-            || ('\u{2066}'..='\u{2069}').contains(c)
-    };
     let spaced = text
         .chars()
         .filter_map(|c| match c {
             c if c.is_whitespace() || spaces.contains(&c) => Some(' '),
-            c if c.is_control() || reorders(&c) => None,
+            c if c.is_control() || text::reorders(c) => None,
             c => Some(c),
         })
         .collect::<String>();

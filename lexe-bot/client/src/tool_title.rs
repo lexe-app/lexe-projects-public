@@ -4,6 +4,7 @@
 //! come, so that the title says what the call acts on as soon as that
 //! argument is whole.
 
+use lexe_bot_core::text;
 use serde_json::{Map, Value};
 
 use crate::view::{ToolStatus, ToolTitle, one_line};
@@ -128,15 +129,10 @@ impl ToolTitle {
 /// `text` as a title shows it: on one line, without direction marks or
 /// zero-width spaces, cut to [`ToolTitle::MAX_DETAIL_CHARS`] characters.
 fn clipped(text: &str) -> String {
-    // A direction mark can move the punctuation and spaces beside it, and a
-    // zero-width space hides in a word, so a path or a command could read
-    // as other than it is. `one_line` keeps them for a chat's title, which
-    // right-to-left text may need. The joiners (U+200C, U+200D) stay in
-    // both, as scripts and emoji need them.
-    const UNSEEN: [char; 6] = [
-        '\u{061C}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}',
-    ];
-    let line = one_line(&text.replace(UNSEEN, ""), &[]);
+    // `one_line` keeps the direction marks and zero-width spaces for a
+    // chat's title, which right-to-left text may need, but they could make
+    // a path or a command read as other than it is.
+    let line = one_line(&text.replace(text::misleads, ""), &[]);
     let max = ToolTitle::MAX_DETAIL_CHARS;
     match line.char_indices().nth(max) {
         Some(_) => {

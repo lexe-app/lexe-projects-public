@@ -12,6 +12,7 @@ use lexe_bot_core::{
         BlobRef, Body, Payload, Request,
         model::{Chat, Model, PendingRequest},
     },
+    text,
 };
 use serde_json::Map;
 
@@ -236,22 +237,15 @@ async fn write_model_title(
 }
 
 /// The title the model's `answer` gives: its first line that isn't blank,
-/// without control characters, bidirectional embeddings, overrides or
-/// isolates, quotes, markdown, a leading "Title:" or a full stop at its
-/// end, shortened. `None` if nothing is left.
+/// without control characters, those that could make it read as other than
+/// it is ([`text::misleads`]), quotes, markdown, a leading "Title:" or a
+/// full stop at its end, shortened. `None` if nothing is left.
 fn cleaned(answer: &str) -> Option<String> {
     const DROPPED: &[char] = &['"', '“', '”', '„', '«', '»', '`', '*'];
-    // These can make a title read backwards; the joiners and the plain
-    // marks, which scripts and emoji need, stay.
-    let reorders = |c: &char| {
-        ('\u{202A}'..='\u{202E}').contains(c)
-            || ('\u{2066}'..='\u{2069}').contains(c)
-    };
+    let dropped =
+        |c: char| c.is_control() || text::misleads(c) || DROPPED.contains(&c);
     let line = answer.lines().find(|line| !line.trim().is_empty())?;
-    let line = line
-        .chars()
-        .filter(|c| !c.is_control() && !reorders(c) && !DROPPED.contains(c))
-        .collect::<String>();
+    let line = line.replace(dropped, "");
     let line = line.trim_start_matches('#').trim();
     let line = match line.get(..6) {
         Some(label) if label.eq_ignore_ascii_case("title:") => line[6..].trim(),
@@ -300,7 +294,11 @@ mod test {
             ("Garden\u{7}plans\u{1b}", Some("Gardenplans")),
             (
                 "\u{202E}Garden\u{202C} \u{2066}👩\u{200D}🌾\u{2069}\u{200F}",
-                Some("Garden 👩\u{200D}🌾\u{200F}"),
+                Some("Garden 👩\u{200D}🌾"),
+            ),
+            (
+                "Gar\u{200B}den\u{061C} pl\u{2060}ans\u{FEFF}\u{200E}",
+                Some("Garden plans"),
             ),
             ("Max's garden", Some("Max's garden")),
             ("Plans for 2027.", Some("Plans for 2027")),
