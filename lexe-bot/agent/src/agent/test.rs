@@ -1211,6 +1211,57 @@ async fn calls_that_cant_run_get_error_results() {
     assert_eq!(calls[1]["function"]["arguments"], "{}");
 }
 
+/// A response's calls after its most neither stream nor run: each gets an
+/// error result that says so, and the model plans again.
+#[tokio::test]
+async fn a_response_makes_at_most_its_most_calls() {
+    let most = AgentHarness::MAX_CALLS;
+    let ids = (0..most + 2).map(|n| format!("c{n}")).collect::<Vec<_>>();
+    let echo = shell("echo hi");
+    let calls = ids
+        .iter()
+        .map(|id| (id.as_str(), "shell", echo.as_str()))
+        .collect::<Vec<_>>();
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let streamed = sink
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(event, SinkEvent::Delta(_, DeltaField::ToolName, _))
+        })
+        .count();
+    assert_eq!(streamed, most);
+    assert_eq!(computer.execs().len(), most);
+    let payloads = payloads(&sink);
+    let results = payloads
+        .iter()
+        .filter_map(|payload| match payload {
+            Payload::ToolResult {
+                output, is_error, ..
+            } => Some((history::output_text(output), *is_error)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let refused = (
+        "At most 64 tool calls in one response; call the rest in your next \
+         one."
+            .to_owned(),
+        true,
+    );
+    assert_eq!(results.len(), most + 2);
+    assert_eq!(results[most - 1], ("echo hi".to_owned(), false));
+    assert_eq!(results[most..], [refused.clone(), refused]);
+    assert_eq!(payloads.last(), Some(&assistant("Done")));
+}
+
 #[tokio::test]
 async fn compact_summarizes_a_path() {
     let endpoint =

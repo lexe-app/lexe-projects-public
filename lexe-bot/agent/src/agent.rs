@@ -12,6 +12,10 @@
 //!   stopped, or finds the computer unavailable, or once the user sends a
 //!   message, the response's calls after it don't run. Each gets a result that
 //!   says so, and the model plans again.
+//! - A response makes at most `AgentHarness::MAX_CALLS` calls, and only those
+//!   stream, each as an item of its own, which bounds the items a response
+//!   keeps open at once. Those after them don't run. Each gets a result that
+//!   says so, and the model plans again.
 //! - Every node is cut, if it must be, to fit in a log record.
 //! - Before a model call, the path is compacted once the model's context
 //!   reaches its `compact_at` tokens, and once more if the model refuses the
@@ -102,6 +106,8 @@ impl AgentHarness {
     /// As [`Self::MAX_RESPONSES`], for a turn nobody attends, such as a
     /// routine's run, where nobody is there to stop a loop.
     const MAX_UNATTENDED_RESPONSES: usize = 100;
+    /// The most tool calls one response makes.
+    pub const MAX_CALLS: usize = 64;
     /// The rules after the tools' own.
     const RULES: [&str; 10] = [
         "When asked what you are, say you are lexe.bot and what you can do \
@@ -515,6 +521,14 @@ impl Run<'_> {
         if batch.halted {
             return self.skip(index, &call, NOT_RUN, Ended::Halted).await;
         }
+        if index >= AgentHarness::MAX_CALLS {
+            let most = AgentHarness::MAX_CALLS;
+            let why = format!(
+                "At most {most} tool calls in one response; call the rest in \
+                 your next one."
+            );
+            return self.skip(index, &call, &why, Ended::Failed).await;
+        }
         let (tool, input) = match self.tool(&call) {
             Ok(found) => found,
             Err(why) =>
@@ -809,7 +823,9 @@ impl Run<'_> {
                     arguments,
                     ..
                 } => {
-                    if index == call_items.len() {
+                    if index == call_items.len()
+                        && index < AgentHarness::MAX_CALLS
+                    {
                         call_items.push(self.out.begin());
                     }
                     if let Some(&call_item) = call_items.get(index) {

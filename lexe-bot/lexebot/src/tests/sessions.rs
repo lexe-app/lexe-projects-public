@@ -5,6 +5,7 @@ use std::{fs, time::Instant};
 
 use axum::extract::ws;
 use futures_util::{SinkExt, StreamExt, future};
+use lexe_bot_agent::{agent::AgentHarness, test_utils::endpoint::Reply};
 use lexe_bot_core::{
     api::TokenMessage,
     ids::WriterId,
@@ -16,6 +17,7 @@ use lexe_bot_core::{
     version::Software,
 };
 use lexe_crypto::{ed25519, rng::RngExt};
+use serde_json::json;
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, tungstenite::Message,
@@ -272,6 +274,73 @@ async fn a_client_connects_mid_stream() {
             _ => None,
         })
         .await;
+    running.stop().await;
+}
+
+/// A device that starts watching while a response streams 2,000 calls gets
+/// what the response keeps open, which fits its queue, and stays connected
+/// to the turn's end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_watching_many_calls_stays_connected() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let ids = (0..2000).map(|n| format!("c{n}")).collect::<Vec<_>>();
+    let ls = "{\"command\": \"ls\"}";
+    let calls = ids
+        .iter()
+        .map(|id| (id.as_str(), "shell", ls))
+        .collect::<Vec<_>>();
+    let Reply::Stream(mut first) = Reply::calls("", &calls) else {
+        unreachable!("Streams");
+    };
+    // The response's end waits, after a word that shows its calls came.
+    let rest = first.split_off(first.len() - 2);
+    let said = json!({ "index": 0, "delta": { "content": "All called" } });
+    first.push(json!({ "choices": [said] }));
+    let endpoint = ScriptedEndpoint::start([Reply::Held(first, rest)]).await;
+    let running = world.start_agent(&endpoint).await;
+    let c = chat_id();
+    // A client with room for the whole stream follows it.
+    let (tx, mut follows) = mpsc::channel(1 << 20);
+    let hub = &running.home.hub;
+    hub.watch(hub.connect(tx), Some(c));
+    world.new_chat(c, "Call them all");
+    let called = async {
+        loop {
+            let (_, message) = follows.recv().await.expect("Connected");
+            if let Outbound::Session(ToClient::Delta {
+                field: DeltaField::Text,
+                ..
+            }) = message
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(PATIENCE, called).await.unwrap();
+
+    let mut device = RelayClient::connect(&world, device_key()).await;
+    assert_eq!(device.event().await, ClientEvent::Open);
+    device.send(ToHome::Watch { chat: Some(c) }).await;
+    let call = |message: &ToClient| {
+        matches!(
+            message,
+            ToClient::Delta {
+                field: DeltaField::ToolName,
+                ..
+            }
+        )
+    };
+    for _ in 0..AgentHarness::MAX_CALLS {
+        device.message(|message| call(message).then_some(())).await;
+    }
+    running.home.stop(c);
+    let more = device
+        .message(|message| match message {
+            ToClient::Run(run) if run.state == RunState::Idle => Some(false),
+            message => call(message).then_some(true),
+        })
+        .await;
+    assert!(!more, "More calls than the most a response makes");
     running.stop().await;
 }
 

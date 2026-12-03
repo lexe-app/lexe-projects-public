@@ -18,6 +18,7 @@ use std::{
     },
 };
 
+use lexe_bot_agent::agent::AgentHarness;
 use lexe_bot_core::{
     ids::{ChatId, ConnectFlowId, NodeId},
     log::{Outcome, RecordRef},
@@ -103,6 +104,16 @@ struct Kept {
     /// Whether text before the tail was dropped.
     cut: bool,
 }
+
+// A watch sends the run and each field of each open item at once. A chat
+// keeps open only its running turn's items (see `set_run`): at most its
+// response's calls and one other item, the response or a call's result.
+// Each has at most one field of each of the five kinds the home sends, so
+// the snapshot fills at most half a client's queue.
+const _: () = {
+    let snapshot = 1 + (AgentHarness::MAX_CALLS + 1) * 5;
+    assert!(snapshot <= Hub::CLIENT_QUEUE / 2);
+};
 
 impl Hub {
     /// How many messages a client may fall behind before it is closed.
@@ -287,8 +298,9 @@ impl Hub {
         state.send_watchers(chat, ToClient::Item { chat, node });
     }
 
-    /// `chat`'s run is now in state `run`. [`RunState::Idle`] ends it,
-    /// dropping what it left open.
+    /// `chat`'s run is now in state `run`. [`RunState::Idle`] ends it. While
+    /// it is idle or waits for an approval, no turn runs to finish what it
+    /// left open, so that is dropped.
     pub fn set_run(&self, chat: ChatId, run: RunState, error: Option<String>) {
         let mut state = self.state.lock().unwrap();
         let run = Run {
@@ -299,13 +311,14 @@ impl Hub {
         if state.runs.get(&chat) == Some(&run) {
             return;
         }
+        if matches!(run.state, RunState::Idle | RunState::WaitingApproval) {
+            state.items.remove(&chat);
+        }
         match run.state {
-            RunState::Idle => {
+            RunState::Idle =>
                 if state.runs.remove(&chat).is_some() {
                     self.run_ended.notify_one();
-                }
-                state.items.remove(&chat);
-            }
+                },
             _ => {
                 state.runs.insert(chat, run.clone());
             }
@@ -670,6 +683,30 @@ mod test {
         let kept = text.strip_prefix(Hub::CUT_MARK).unwrap();
         assert!(kept.len() <= Hub::KEPT);
         assert!(kept.ends_with("aé!"));
+    }
+
+    /// A run that waits for an approval drops what its turn left open, which
+    /// no turn will finish, so a late watcher isn't sent it.
+    #[test]
+    fn a_run_waiting_for_approval_drops_what_was_left_open() {
+        let hub = Hub::new(ComputerState::Ready, None);
+        let chat = ChatId::from_array([1; 16]);
+        let item = NodeId::from_array([2; 16]);
+        hub.set_run(chat, RunState::Thinking, None);
+        hub.begin(chat, item);
+        hub.delta(chat, item, DeltaField::ToolName, "shell");
+        hub.set_run(chat, RunState::WaitingApproval, None);
+
+        let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = hub.connect(tx);
+        recv_all(&mut rx);
+        hub.watch(client, Some(chat));
+        let run = Run {
+            chat,
+            state: RunState::WaitingApproval,
+            error: None,
+        };
+        assert_eq!(recv_all(&mut rx), [ToClient::Run(run)]);
     }
 
     /// A client that reads nothing while an item streams 2,000 pieces, then
