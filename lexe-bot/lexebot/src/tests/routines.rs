@@ -235,7 +235,8 @@ async fn the_tools_say_whether_routines_run() {
 
         assert!(listed.contains("Water the plants"), "{listed}");
         if on == Some(true) {
-            let next = "; it next runs at 2030-01-01T09:00:00Z";
+            let next = " in time zone UTC; it next runs Tuesday 2030-01-01 \
+                        09:00, UTC (UTC+00:00)";
             assert!(created.starts_with("Created routine "), "{created}");
             assert!(created.ends_with(next), "{created}");
             assert!(listed.starts_with('['), "{listed}");
@@ -247,6 +248,76 @@ async fn the_tools_say_whether_routines_run() {
         }
         running.stop().await;
     }
+}
+
+/// A routine made without a time zone is in the user's: that of their
+/// latest message that gives one. The tool says so, and when it next runs
+/// there, and a time to run once without an offset is read there too, as
+/// `list_routines` shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_takes_the_users_zone() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    work_unattended(&mut world);
+    let daily = "{\"prompt\": \"Water the plants\", \"cron\": \"0 9 * * *\"}";
+    let once = "{\"prompt\": \"Call Ana\", \"at\": \"2030-01-01T09:00\"}";
+    let replies = [
+        Reply::calls("", &[("c1", "create_routine", daily)]),
+        Reply::calls("", &[("c2", "create_routine", once)]),
+        Reply::calls("", &[("c3", "list_routines", "{}")]),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.request(
+        None,
+        Request::NewChat {
+            chat,
+            text: "Remind me".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+            tz: Some("Europe/Berlin".to_owned()),
+        },
+    );
+    let shown = world
+        .until("the answer", |model| {
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Done").then_some(shown)
+        })
+        .await;
+    let result = |call: &str| {
+        let prefix = format!("result {call}: ");
+        let found = shown.iter().find_map(|s| s.strip_prefix(&prefix));
+        found.unwrap().to_owned()
+    };
+
+    // 09:00 in Berlin, an hour ahead of UTC in winter and two in summer.
+    let daily = result("c1");
+    let berlin = " in time zone Europe/Berlin; it next runs ";
+    assert!(daily.contains(berlin), "{daily}");
+    let winter = daily.ends_with(" 09:00, Europe/Berlin (UTC+01:00)");
+    let summer = daily.ends_with(" 09:00, Europe/Berlin (UTC+02:00)");
+    assert!(winter || summer, "{daily}");
+    let once = result("c2");
+    let next = "Tuesday 2030-01-01 09:00, Europe/Berlin (UTC+01:00)";
+    assert!(once.ends_with(&format!("{berlin}{next}")), "{once}");
+    let listed = result("c3");
+    assert!(listed.contains(&format!("\"next\":\"{next}\"")), "{listed}");
+
+    let model = world.model();
+    let mut schedules = model.routines().map(|routine| &*routine.schedule);
+    let cron = Schedule::Cron {
+        expr: "0 9 * * *".to_owned(),
+        tz: "Europe/Berlin".to_owned(),
+    };
+    // 2030-01-01 08:00 UTC.
+    let at = Schedule::At {
+        at: 1_893_484_800_000,
+    };
+    assert!(schedules.any(|schedule| *schedule == cron));
+    let mut schedules = model.routines().map(|routine| &*routine.schedule);
+    assert!(schedules.any(|schedule| *schedule == at));
+    running.stop().await;
 }
 
 /// A routine's run, which nobody attends, whose model keeps calling tools

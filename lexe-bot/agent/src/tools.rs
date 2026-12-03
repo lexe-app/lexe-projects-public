@@ -105,6 +105,7 @@ pub struct ToolContext<'a> {
     out: &'a mut dyn TurnSink,
     item: NodeId,
     unattended: bool,
+    time_zone: Option<String>,
     bound: Option<Value>,
     /// What the call did that can't be taken back, as `(what, detail)`, in
     /// order.
@@ -134,6 +135,7 @@ impl<'a> ToolContext<'a> {
             out,
             item,
             unattended: false,
+            time_zone: None,
             bound: None,
             effects: Vec::new(),
         }
@@ -156,6 +158,17 @@ impl<'a> ToolContext<'a> {
     /// Whether nobody attends the call's turn, as in a routine's run.
     pub fn unattended(&self) -> bool {
         self.unattended
+    }
+
+    /// The context of a call in a chat whose user writes from `time_zone`.
+    pub fn with_time_zone(self, time_zone: Option<String>) -> Self {
+        Self { time_zone, ..self }
+    }
+
+    /// The user's IANA time zone: that of their latest message in the
+    /// call's chat that gives one.
+    pub fn time_zone(&self) -> Option<&str> {
+        self.time_zone.as_deref()
     }
 
     /// What the call's approval bound, as [`Tool::bind`] read it: `None` for

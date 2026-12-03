@@ -16,8 +16,8 @@
 use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use jiff::{Timestamp, tz::TimeZone};
-use lexe_bot_agent::tools::{Tool, ToolContext, ToolError};
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
+use lexe_bot_agent::tools::{self, Tool, ToolContext, ToolError};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
@@ -278,9 +278,14 @@ impl Routines {
 }
 
 impl CreateRoutine {
-    /// Creates the routine `input` asks for.
-    async fn create(&self, input: Value) -> Result<String, String> {
-        let routine = Self::routine(self.0.home, input)?;
+    /// Creates the routine `input` asks for, in the user's time zone,
+    /// `user_tz`, unless `input` names one.
+    async fn create(
+        &self,
+        input: Value,
+        user_tz: Option<&str>,
+    ) -> Result<String, String> {
+        let (routine, tz) = Self::routine(self.0.home, input, user_tz)?;
         let paused = self.0.log.read(|model| {
             helpers::check(model, self.0.home, &routine)?;
             Ok::<_, String>(!helpers::unattended(model))
@@ -289,35 +294,42 @@ impl CreateRoutine {
         let id = routine.id;
         self.0.write(routine).await?;
         if paused {
-            return Ok(format!("Saved routine {id}. {PAUSED}"));
+            return Ok(format!(
+                "Saved routine {id} in time zone {tz}. {PAUSED}"
+            ));
         }
-        let next = next
-            .and_then(|at| Timestamp::from_millisecond(at as i64).ok())
-            .map_or("never".to_owned(), |at| at.to_string());
-        Ok(format!("Created routine {id}; it next runs at {next}"))
+        let next =
+            next.map_or("never".to_owned(), |at| tools::when(at, Some(&tz)));
+        Ok(format!(
+            "Created routine {id} in time zone {tz}; it next runs {next}"
+        ))
     }
 
-    /// The routine on `home` that `input` asks for. Its runs ask as the
-    /// settings say, whatever `input` carries.
-    fn routine(home: HomeId, input: Value) -> Result<Routine, String> {
+    /// The routine on `home` that `input` asks for, and the time zone its
+    /// times are in: the one `input` names, else the user's, `user_tz`,
+    /// else UTC. Its runs ask as the settings say, whatever `input`
+    /// carries.
+    fn routine(
+        home: HomeId,
+        input: Value,
+        user_tz: Option<&str>,
+    ) -> Result<(Routine, String), String> {
         let input = helpers::input::<CreateInput>(input)?;
+        let tz = input.tz.or_else(|| user_tz.map(str::to_owned));
+        let tz = tz.unwrap_or_else(|| "UTC".to_owned());
+        let zone = TimeZone::get(&tz)
+            .map_err(|_| format!("No such time zone: {tz}"))?;
         let schedule = match (input.cron, input.at) {
             (Some(expr), None) => Schedule::Cron {
                 expr,
-                tz: input.tz.unwrap_or_else(|| "UTC".to_owned()),
+                tz: tz.clone(),
             },
-            (None, Some(at)) => {
-                let at = at
-                    .parse::<Timestamp>()
-                    .map_err(|e| format!("Invalid `at`: {e}"))?;
-                Schedule::At {
-                    at: u64::try_from(at.as_millisecond())
-                        .map_err(|_| "`at` is before 1970")?,
-                }
-            }
+            (None, Some(at)) => Schedule::At {
+                at: helpers::once_at(&at, zone)?,
+            },
             _ => return Err("Give either `cron` or `at`".to_owned()),
         };
-        Ok(Routine {
+        let routine = Routine {
             id: RoutineId::from_rng(&mut SysRng::new()),
             home,
             schedule: schedule.into(),
@@ -327,7 +339,8 @@ impl CreateRoutine {
             auto: false,
             deleted: false,
             rest: Map::new(),
-        })
+        };
+        Ok((routine, tz))
     }
 }
 
@@ -339,10 +352,11 @@ impl Tool for CreateRoutine {
 
     fn description(&self) -> &str {
         "Schedule a prompt to run later, once or repeatedly, even when nobody \
-         is here. Give either `cron` (with `tz`) or `at`. Each run posts the \
-         prompt to `chat`, or to a new chat if none is given. Routines run \
-         only while the user's \"Work while I'm away\" setting is on: when \
-         the result says it is off, tell the user."
+         is here. Give either `cron` or `at`, in `tz`, which is the user's \
+         time zone if left out. Each run posts the prompt to `chat`, or to a \
+         new chat if none is given. Routines run only while the user's \
+         \"Work while I'm away\" setting is on: when the result says it is \
+         off, tell the user."
     }
 
     fn schema(&self) -> Value {
@@ -360,13 +374,18 @@ impl Tool for CreateRoutine {
                 },
                 "tz": {
                     "type": "string",
-                    "description": "The IANA time zone of `cron`, e.g. \
-                                    \"Europe/Berlin\". UTC if omitted.",
+                    "description": "The IANA time zone of `cron` or `at`, \
+                                    e.g. \"Europe/Berlin\". If omitted, the \
+                                    user's: that of their latest message \
+                                    here that gives one, else UTC.",
                 },
                 "at": {
                     "type": "string",
-                    "description": "Runs once, at this RFC 3339 time, e.g. \
-                                    \"2026-11-14T09:00:00+01:00\".",
+                    "description": "Runs once, at this date and time in \
+                                    `tz`, e.g. \"2026-11-14T09:00\". An \
+                                    offset, as in \
+                                    \"2026-11-14T09:00+01:00\", wins over \
+                                    `tz`.",
                 },
                 "chat": {
                     "type": "string",
@@ -393,35 +412,44 @@ impl Tool for CreateRoutine {
     async fn run(
         &self,
         input: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.create(input).await.map_err(ToolError::Failed)
+        let created = self.create(input, cx.time_zone()).await;
+        created.map_err(ToolError::Failed)
     }
 }
 
 impl ListRoutines {
     /// Lists the home's routines, with when each last ran and runs next,
-    /// after [`PAUSED`] while routines are paused.
-    fn list(&self) -> String {
-        let shown = |at: u64| {
-            let at = Timestamp::from_millisecond(i64::try_from(at).ok()?);
-            at.ok().map(|at| at.to_string())
-        };
+    /// after [`PAUSED`] while routines are paused. Each time is in its
+    /// routine's zone, and a routine that runs once, which keeps none, in
+    /// the user's, `user_tz`.
+    fn list(&self, user_tz: Option<&str>) -> String {
         let (paused, routines) = self.0.log.read_routines(|model, changed| {
             let routines = model
                 .routines()
                 .filter(|routine| routine.home == self.0.home)
                 .map(|routine| {
                     let after = helpers::after(model, changed, routine);
+                    let (schedule, tz) = match &*routine.schedule {
+                        Schedule::At { at } => {
+                            let at = tools::when(*at, user_tz);
+                            (json!({ "kind": "at", "at": at }), user_tz)
+                        }
+                        Schedule::Cron { tz, .. } =>
+                            (json!(routine.schedule), Some(tz.as_str())),
+                        Schedule::Unknown => (json!(routine.schedule), None),
+                    };
+                    let shown = |at| tools::when(at, tz);
                     json!({
                         "id": routine.id,
-                        "schedule": routine.schedule,
+                        "schedule": schedule,
                         "prompt": routine.prompt,
                         "chat": routine.chat,
                         "enabled": routine.enabled,
                         "auto": routine.auto,
-                        "last_run": model.last_run(&routine.id).and_then(shown),
-                        "next": next_fire(routine, after).and_then(shown),
+                        "last_run": model.last_run(&routine.id).map(shown),
+                        "next": next_fire(routine, after).map(shown),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -442,8 +470,10 @@ impl Tool for ListRoutines {
     }
 
     fn description(&self) -> &str {
-        "List the routines scheduled here, with when each next runs and \
-         whether the user lets it run without asking (`auto`)."
+        "List the routines scheduled here, with when each next runs, in its \
+         time zone, and whether the user lets it run without asking \
+         (`auto`). A routine that runs once keeps no zone, so its times are \
+         in the user's."
     }
 
     fn schema(&self) -> Value {
@@ -461,9 +491,9 @@ impl Tool for ListRoutines {
     async fn run(
         &self,
         _: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        Ok(self.list())
+        Ok(self.list(cx.time_zone()))
     }
 }
 
@@ -701,6 +731,21 @@ mod helpers {
         }
     }
 
+    /// `at`, a time to run once, in unix milliseconds: as its offset says,
+    /// or else in `zone`.
+    pub(super) fn once_at(at: &str, zone: TimeZone) -> Result<u64, String> {
+        let invalid = |e: jiff::Error| format!("Invalid `at`: {e}");
+        let at = match at.parse::<Timestamp>() {
+            Ok(at) => at,
+            Err(_) => {
+                let at = at.parse::<DateTime>().map_err(invalid)?;
+                at.to_zoned(zone).map_err(invalid)?.timestamp()
+            }
+        };
+        u64::try_from(at.as_millisecond())
+            .map_err(|_| "`at` is before 1970".to_owned())
+    }
+
     /// A call's input, as `T`.
     pub(super) fn input<T: DeserializeOwned>(
         input: Value,
@@ -893,7 +938,7 @@ mod test {
                 }
             }
             let home = HomeId::from_array([0; 16]);
-            let routine = CreateRoutine::routine(home, input).unwrap();
+            let (routine, _) = CreateRoutine::routine(home, input, None).unwrap();
             prop_assert!(!routine.auto);
         }
     }

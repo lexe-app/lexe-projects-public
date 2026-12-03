@@ -297,6 +297,14 @@ pub(super) fn answered(items: &[Item]) -> bool {
     )
 }
 
+/// The time zone of the path's latest user message that keeps one.
+pub(super) fn time_zone(items: &[Item]) -> Option<String> {
+    items.iter().rev().find_map(|item| match &item.payload {
+        Payload::User { tz, .. } => tz.clone(),
+        _ => None,
+    })
+}
+
 /// The model's responses since the user's last message.
 pub(super) fn responses(items: &[Item]) -> usize {
     let since = items
@@ -1322,6 +1330,17 @@ mod test {
                  (UTC+00:00)]"
             )]
         );
+    }
+
+    /// The user's zone is that of their latest message that gives one.
+    #[test]
+    fn the_users_zone_is_their_latest_given() {
+        let berlin = sent_from(1, DEC_3, Some("Europe/Berlin"));
+        let reply = item(2, assistant("Hello"), None);
+        let unknown = sent_from(3, DEC_3, None);
+        let items = [berlin, reply, unknown.clone()];
+        assert_eq!(time_zone(&items).as_deref(), Some("Europe/Berlin"));
+        assert_eq!(time_zone(&[unknown]), None);
     }
 
     /// A summary keeps the message it quotes as people read it, and the

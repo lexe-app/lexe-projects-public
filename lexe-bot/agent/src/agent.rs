@@ -653,7 +653,8 @@ impl Run<'_> {
         let item = self.out.begin();
         let (outcome, effects) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
-                .with_unattended(self.unattended);
+                .with_unattended(self.unattended)
+                .with_time_zone(history::time_zone(&self.items));
             if let Some(bound) = bound {
                 cx = cx.with_bound(bound);
             }
