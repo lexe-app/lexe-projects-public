@@ -4,15 +4,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     time::Instant,
 };
 
+use async_trait::async_trait;
 use futures_util::future;
-use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
 use lexe_bot_core::{
     api::{
-        BotErrorKind, ConnectClients, LogEntry, SealedRecord, SealedVault,
-        VaultResponse,
+        BotErrorKind, ConnectClients, HomeConfig, LogEntry, SealedRecord,
+        SealedVault, VaultResponse,
     },
     ids::{ConnectFlowId, ConnectionId},
     log::{
@@ -31,9 +33,15 @@ use super::{
     *,
 };
 use crate::{
-    connections::{ConnectionSource, Connections, TokenError},
+    agent::{Site, Watch, Wiring},
+    connections::{
+        ConnectionSource, Connections, OAuthError, OAuthProvider, Redeemed,
+        Refreshed, TokenError,
+    },
     home::Home,
     log::{AppendError, HomeLog},
+    sandbox::Walls,
+    tap::{Connect, Tap},
     test_utils::{
         backend::Route,
         google::{Consent, FakeGoogle, GoogleAccount},
@@ -655,6 +663,30 @@ async fn a_failed_flow_says_why() {
 
     assert_eq!(world.model().connections().count(), 0);
     assert_eq!(world.vault().0, 0);
+    running.stop().await;
+}
+
+/// A flow that panics ends failed, saying nothing of the panic, and is no
+/// longer open, so that four such leave room for a fifth.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_that_panics_fails_and_closes() {
+    let world = World::new(HomeKind::Cloud).await;
+    let harness = Arc::new(ScriptedHarness::new(Vec::new()));
+    let wiring = PanickingWiring(world.wiring(harness));
+    let running = Running::start(world.start_config().await, &wiring);
+    let running = running.await.unwrap();
+    let mut client = Client::ready(&running).await;
+
+    let why = "The sign-in failed on an error in lexe.bot itself; try again";
+    let failed = ConnectOutcome::Failed {
+        why: why.to_owned(),
+    };
+    // One more than may be open at once.
+    for _ in 0..5 {
+        let flow = client.begin(&[Grant::Mail]);
+        assert_eq!(client.ended(flow).await, failed);
+        assert_eq!(running.home.connections.open_flows(), 0);
+    }
     running.stop().await;
 }
 
@@ -1919,5 +1951,82 @@ impl World {
 
     fn disconnect(&mut self, connection: ConnectionId) -> RecordRef {
         self.request(None, Request::Disconnect { connection })
+    }
+}
+
+/// The world's wiring, but its home connects [`PanickingGoogle`] alone.
+struct PanickingWiring(TestWiring);
+
+#[async_trait]
+impl Wiring for PanickingWiring {
+    fn connect(&self, url: &str) -> Connect {
+        self.0.connect(url)
+    }
+
+    async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls {
+        self.0.walls(state_dir, proxy).await
+    }
+
+    fn harness(
+        &self,
+        tap: Arc<Tap>,
+        tools: Vec<Arc<dyn Tool>>,
+        site: &Site,
+    ) -> Arc<dyn Agent> {
+        self.0.harness(tap, tools, site)
+    }
+
+    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
+        self.0.computer(site)
+    }
+
+    fn providers(
+        &self,
+        _: &HomeConfig,
+        _: &ConnectClients,
+    ) -> Vec<Arc<dyn OAuthProvider>> {
+        vec![Arc::new(PanickingGoogle)]
+    }
+}
+
+/// Google, whose sign-in panics as it makes its link.
+struct PanickingGoogle;
+
+#[async_trait]
+impl OAuthProvider for PanickingGoogle {
+    fn provider(&self) -> ConnectionProvider {
+        ConnectionProvider::Google
+    }
+
+    fn scopes(&self, _: Grant) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn api_base(&self, _: Grant) -> Option<&str> {
+        None
+    }
+
+    fn authorize_url(&self, _: &[Grant], _: &str, _: &str) -> String {
+        panic!("A sign-in panicked, as the test asked");
+    }
+
+    async fn redeem(&self, _: &str, _: &str) -> Result<Redeemed, OAuthError> {
+        unreachable!()
+    }
+
+    async fn refresh(&self, _: &str) -> Result<Refreshed, OAuthError> {
+        unreachable!()
+    }
+
+    async fn revoke(&self, _: &str) -> Result<bool, OAuthError> {
+        unreachable!()
+    }
+
+    fn refusal_why(&self, _: &str) -> String {
+        unreachable!()
+    }
+
+    fn ungranted_why(&self, _: &str) -> String {
+        unreachable!()
     }
 }

@@ -49,7 +49,7 @@ use tracing::subscriber::DefaultGuard;
 
 use self::backend::{FakeBackend, Password};
 use crate::{
-    agent::{self, Agent, RealWiring, Site, Wiring},
+    agent::{self, Agent, RealWiring, Site, Watch, Wiring},
     proxy::Proxy,
     sandbox::{Sandbox, Walls},
     start::MachineFiles,
@@ -453,8 +453,8 @@ impl Wiring for TestWiring {
         self.harness.clone()
     }
 
-    fn computer(&self, _: &Site) -> Arc<dyn Computer> {
-        self.computer.clone()
+    fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
+        (self.computer.clone(), None)
     }
 }
 
@@ -487,8 +487,8 @@ impl Wiring for EndpointWiring {
         Arc::new(AgentHarness::new(provider, tools, models))
     }
 
-    fn computer(&self, _: &Site) -> Arc<dyn Computer> {
-        self.computer.clone()
+    fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
+        (self.computer.clone(), None)
     }
 }
 
@@ -520,8 +520,8 @@ impl Wiring for TapWiring {
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
-    fn computer(&self, _: &Site) -> Arc<dyn Computer> {
-        self.computer.clone()
+    fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
+        (self.computer.clone(), None)
     }
 }
 

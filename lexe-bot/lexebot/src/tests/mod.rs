@@ -18,6 +18,7 @@ mod in_use;
 mod login;
 mod memory;
 mod models;
+mod panics;
 mod plans;
 mod proxy;
 mod real_model;

@@ -3,9 +3,10 @@
 //! home's process: one that restarts mid-flow leaves the device's flow to
 //! expire.
 
-use std::{sync::Arc, time::Duration};
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::FutureExt;
 use lexe_bot_core::{
     api::{BotErrorKind, ConnectReturn},
     ids::ConnectFlowId,
@@ -29,6 +30,10 @@ use crate::{
 
 /// How many flows may be open at once, as many as the backend keeps.
 const MAX_FLOWS: usize = 4;
+/// Why a flow that panicked failed, in place of the panic's message, which
+/// the panic hook logged.
+const PANICKED: &str =
+    "The sign-in failed on an error in lexe.bot itself; try again";
 /// How often a flow asks the backend for the provider's redirect.
 const POLL: Duration = if cfg!(test) {
     Duration::from_millis(20)
@@ -89,7 +94,8 @@ pub(crate) fn begin(
 
 /// Runs flow `flow` to its end, which every client hears of, unless the
 /// home stops first, keeping the home in use meanwhile. If the home
-/// halts, the flow ends there, failed.
+/// halts, the flow ends there, failed. If it panics, it fails with
+/// [`PANICKED`].
 async fn run(
     home: Arc<Home>,
     flow: ConnectFlowId,
@@ -98,6 +104,12 @@ async fn run(
 ) {
     let outcome = {
         let _open = home.in_use.flow();
+        let connected =
+            AssertUnwindSafe(connect(&home, flow, provider, grants))
+                .catch_unwind()
+                .map(|connected| {
+                    connected.unwrap_or_else(|_| failed(PANICKED))
+                });
         tokio::select! {
             // In order, so that a halted home's flow goes no further.
             biased;
@@ -105,7 +117,7 @@ async fn run(
             // A token redeemed and not yet kept is dropped, so the user
             // connects again once the home starts over.
             () = home.log.halts() => halted(&home),
-            outcome = connect(&home, flow, provider, grants) => outcome,
+            outcome = connected => outcome,
         }
     };
     home.connections.flows.lock().unwrap().remove(&flow);
@@ -123,11 +135,6 @@ async fn connect(
     provider: ConnectionProvider,
     grants: Vec<Grant>,
 ) -> Option<ConnectOutcome> {
-    let failed = |why: &str| {
-        Some(ConnectOutcome::Failed {
-            why: why.to_owned(),
-        })
-    };
     let connections = &home.connections;
     let Some(provider) = connections.provider(provider).cloned() else {
         return failed("This home can't connect that provider");
@@ -261,4 +268,11 @@ fn send_url(home: &Home, flow: ConnectFlowId, message: ToClient) -> bool {
 fn halted(home: &Home) -> Option<ConnectOutcome> {
     let why = AppendError::Halted(home.log.halted()?).to_string();
     Some(ConnectOutcome::Failed { why })
+}
+
+/// How a flow that fails for `why` ends.
+fn failed(why: &str) -> Option<ConnectOutcome> {
+    Some(ConnectOutcome::Failed {
+        why: why.to_owned(),
+    })
 }

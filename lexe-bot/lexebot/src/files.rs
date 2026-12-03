@@ -9,11 +9,13 @@
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
+    panic::AssertUnwindSafe,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use futures_util::FutureExt;
 use lexe_bot_agent::{
     computer::{ComputerError, DirEntry, EntryKind, FileRead},
     tools,
@@ -37,6 +39,11 @@ const READY_WAIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30)
 };
+
+/// What a request that panicked fails with, in place of the panic's
+/// message, which the panic hook logged.
+const PANICKED: &str =
+    "This request failed on an error in lexe.bot itself. Try again.";
 
 /// Answers `client`'s `list_files` `request` for `path`.
 pub(crate) fn list(
@@ -244,7 +251,8 @@ fn stop(home: &Arc<Home>, uploads: impl IntoIterator<Item = Arc<Upload>>) {
 /// Sends `client` the `message` of what `serve` gives, served off the task
 /// that reads its session, so that a slow computer holds up none of its
 /// other messages. A client with too many requests in flight is told so at
-/// once, and `false` returned.
+/// once, and `false` returned. A request that panics fails with
+/// [`PANICKED`].
 fn spawn<T, F>(
     home: &Arc<Home>,
     client: ClientId,
@@ -259,7 +267,9 @@ where
         home.hub.send_to(client, message(Err(why.to_owned())));
         return false;
     }
-    let served = serve(home.clone());
+    let served = AssertUnwindSafe(serve(home.clone()))
+        .catch_unwind()
+        .map(|served| served.unwrap_or_else(|_| Err(PANICKED.to_owned())));
     let home = home.clone();
     tokio::spawn(async move {
         let served = tokio::select! {

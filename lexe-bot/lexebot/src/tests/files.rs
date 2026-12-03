@@ -471,6 +471,30 @@ async fn a_request_waits_for_the_computer() {
     running.stop().await;
 }
 
+/// A request that panics fails, without the panic's message, and frees its
+/// place among the client's requests in flight.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_panics_fails() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("notes.md", b"hi")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    world.computer.panic_on_list(true);
+    let why = "This request failed on an error in lexe.bot itself. Try again.";
+    let failed = FilesOutcome::Failed {
+        why: why.to_owned(),
+    };
+    let max = InFlight::MAX as u64;
+    for request in 1..=max {
+        assert_eq!(client.list(request, "").await, failed);
+    }
+    world.computer.panic_on_list(false);
+    let listing = listed("", vec![file("notes.md", 2)]);
+    assert_eq!(client.list(max + 1, "").await, listing);
+    running.stop().await;
+}
+
 /// A file reads in ranges, each with the file's size as it is then, and no
 /// range is longer than a message carries.
 #[tokio::test(flavor = "multi_thread")]

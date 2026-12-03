@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
-use futures_util::stream;
+use futures_util::{FutureExt, future::BoxFuture, stream};
 use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
     computer::{
@@ -39,6 +39,7 @@ use serde_json::Value;
 use tokio::net::TcpListener;
 
 use crate::{
+    connections::{self, OAuthProvider},
     sandbox::{Machine, Walls},
     tap::{Connect, Tap},
 };
@@ -64,11 +65,25 @@ pub trait Wiring: Send + Sync {
         site: &Site,
     ) -> Arc<dyn Agent>;
 
-    /// The computer of a home at `site`. On a machine, its file calls must
-    /// refuse the protected places, and its commands run in the sandbox if
-    /// it is in force.
-    fn computer(&self, site: &Site) -> Arc<dyn Computer>;
+    /// The computer of a home at `site`, and its watch, if any. On a
+    /// machine, its file calls must refuse the protected places, and its
+    /// commands run in the sandbox if it is in force.
+    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>);
+
+    /// The OAuth providers a home with `config` connects, of those that
+    /// `home/start` gave `clients` for.
+    fn providers(
+        &self,
+        config: &api::HomeConfig,
+        clients: &api::ConnectClients,
+    ) -> Vec<Arc<dyn OAuthProvider>> {
+        connections::providers(config, clients)
+    }
 }
+
+/// What keeps a home's computer's state current, for the home to run among
+/// its tasks, as a remote computer's pings of its tool server.
+pub type Watch = BoxFuture<'static, ()>;
 
 /// Where a home's agent acts.
 pub enum Site {
@@ -143,13 +158,17 @@ impl Wiring for RealWiring {
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
-    fn computer(&self, site: &Site) -> Arc<dyn Computer> {
+    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
         match site {
-            Site::Cloud(computer) => helpers::remote(*computer),
-            Site::Machine(walls) => Arc::new(LocalComputer::fenced(
-                self.home.clone(),
-                walls.fence(),
-            )),
+            Site::Cloud(computer) => {
+                let (computer, watch) = helpers::remote(*computer);
+                (computer, Some(watch))
+            }
+            Site::Machine(walls) => {
+                let fence = walls.fence();
+                let local = LocalComputer::fenced(self.home.clone(), fence);
+                (Arc::new(local), None)
+            }
         }
     }
 }
@@ -652,8 +671,9 @@ mod helpers {
     }
 
     /// A client of the tool server at `addr`, which is ready once the server
-    /// answers.
-    pub(super) fn remote(addr: SocketAddr) -> Arc<dyn Computer> {
+    /// answers, and the watch that pings the server until the client is
+    /// dropped.
+    pub(super) fn remote(addr: SocketAddr) -> (Arc<dyn Computer>, Watch) {
         /// How often the tool server is asked whether it is up.
         const EVERY: Duration = Duration::from_secs(2);
         /// How often it is asked while the computer starts, which each turn
@@ -664,7 +684,7 @@ mod helpers {
         let remote =
             Arc::new(RemoteComputer::new(addr, ComputerState::Starting));
         let weak = Arc::downgrade(&remote);
-        tokio::spawn(async move {
+        let watch = async move {
             while let Some(remote) = weak.upgrade() {
                 // A ping sent before the computer's network is up can hang,
                 // its connect unanswered, so one sent while the computer
@@ -686,8 +706,8 @@ mod helpers {
                 drop(remote);
                 tokio::time::sleep(next).await;
             }
-        });
-        remote
+        };
+        (remote, watch.boxed())
     }
 }
 
@@ -929,7 +949,8 @@ mod test {
     #[tokio::test]
     async fn a_hung_ping_doesnt_hold_a_starting_computer() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let computer = helpers::remote(listener.local_addr().unwrap());
+        let (computer, watch) = helpers::remote(listener.local_addr().unwrap());
+        tokio::spawn(watch);
         let (_hung, _) = listener.accept().await.unwrap();
         let served = Arc::new(MemoryComputer::new(ComputerState::Ready));
         tokio::spawn(server::serve(listener, served));

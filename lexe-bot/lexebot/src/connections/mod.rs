@@ -603,6 +603,12 @@ impl Connections {
         self.started.receiver_count() > 0
     }
 
+    /// How many flows are open.
+    #[cfg(test)]
+    pub(crate) fn open_flows(&self) -> usize {
+        self.flows.lock().unwrap().len()
+    }
+
     /// What clients are told, as it changes.
     pub(crate) fn subscribe(&self) -> watch::Receiver<ConnectionsState> {
         self.state.subscribe()

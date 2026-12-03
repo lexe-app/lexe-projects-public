@@ -8,7 +8,7 @@ use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
 
 use super::{attachments::helpers, *};
 use crate::{
-    agent::{RealWiring, Site, Wiring},
+    agent::{RealWiring, Site, Watch, Wiring},
     sandbox::Walls,
     tap::{Connect, Tap},
     title::INSTRUCTION,
@@ -305,7 +305,7 @@ impl Wiring for Tapped {
         self.0.harness(tap, tools, site)
     }
 
-    fn computer(&self, site: &Site) -> Arc<dyn Computer> {
+    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
         self.0.computer(site)
     }
 }

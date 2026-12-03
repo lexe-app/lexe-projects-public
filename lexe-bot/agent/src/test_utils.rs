@@ -534,6 +534,10 @@ struct Memory {
     refuse_writes: Option<ComputerError>,
     /// How it refuses to start each command, while set.
     refuse_execs: Option<ComputerError>,
+    /// Whether each listing panics.
+    panic_on_list: bool,
+    /// Whether each measure of its disk panics.
+    panic_on_disk: bool,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     on_read: Option<ReadHandler>,
@@ -565,6 +569,8 @@ impl MemoryComputer {
             writes: 0,
             refuse_writes: None,
             refuse_execs: None,
+            panic_on_list: false,
+            panic_on_disk: false,
             execs: Vec::new(),
             handler: None,
             on_read: None,
@@ -638,6 +644,17 @@ impl MemoryComputer {
     /// computer without the program does.
     pub fn refuse_execs(&self, error: Option<ComputerError>) {
         self.0.lock().unwrap().refuse_execs = error;
+    }
+
+    /// Has each listing panic while set, outside the computer's lock, which
+    /// stays sound.
+    pub fn panic_on_list(&self, panic: bool) {
+        self.0.lock().unwrap().panic_on_list = panic;
+    }
+
+    /// Likewise each measure of its disk.
+    pub fn panic_on_disk(&self, panic: bool) {
+        self.0.lock().unwrap().panic_on_disk = panic;
     }
 }
 
@@ -761,6 +778,9 @@ impl Computer for MemoryComputer {
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         self.ready().await?;
+        if self.0.lock().unwrap().panic_on_list {
+            panic!("A listing panicked, as the test asked");
+        }
         let memory = self.0.lock().unwrap();
         if memory.kind(path) != Some(EntryKind::Dir) {
             return Err(ComputerError::NotFound(path.to_owned()));
@@ -867,6 +887,9 @@ impl Computer for MemoryComputer {
 
     async fn disk(&self) -> Result<Disk, ComputerError> {
         self.ready().await?;
+        if self.0.lock().unwrap().panic_on_disk {
+            panic!("A measure of the disk panicked, as the test asked");
+        }
         let mut memory = self.0.lock().unwrap();
         memory.measured.push(Instant::now());
         let hung_up = || "The tool server hung up".to_owned();

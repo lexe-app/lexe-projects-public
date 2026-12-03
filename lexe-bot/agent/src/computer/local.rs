@@ -583,8 +583,10 @@ mod helpers {
         call: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
     ) -> Result<T, ComputerError> {
         let call = move || call(&path).map_err(|e| error(&path, e));
-        tokio::task::spawn_blocking(call).await.map_err(|e| {
-            ComputerError::Other(format!("A file call failed: {e}"))
+        // A panic's message is for the log alone, not for a tool's result,
+        // which the model and the chat read.
+        tokio::task::spawn_blocking(call).await.map_err(|_| {
+            ComputerError::Other("A file call failed on a fault".to_owned())
         })?
     }
 
@@ -802,6 +804,17 @@ mod test {
 
     fn denied<T>(result: Result<T, ComputerError>) -> bool {
         matches!(result, Err(ComputerError::PermissionDenied(_)))
+    }
+
+    /// A file call that panics fails without the panic's message.
+    #[tokio::test]
+    async fn a_panicking_file_call_fails_without_its_message() {
+        let call = |_: &Path| -> io::Result<()> { panic!("For the log alone") };
+        let failed = helpers::blocking(PathBuf::from("a"), call).await;
+        let Err(ComputerError::Other(why)) = failed else {
+            panic!("Not failed: {failed:?}");
+        };
+        assert_eq!(why, "A file call failed on a fault");
     }
 
     #[tokio::test]

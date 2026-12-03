@@ -9,12 +9,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::{self, Future},
     mem,
+    panic::AssertUnwindSafe,
     pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use lexe_bot_agent::harness::{
     Approval, Ask, AttachError, HarnessError, SinkError, Steer, TurnControl,
     TurnEnd, TurnHandle, TurnSink,
@@ -174,6 +176,11 @@ struct ChatLane {
 }
 
 impl ChatLane {
+    /// What a turn that panicked ends with, in place of the panic's
+    /// message, which the panic hook logged.
+    const PANICKED: &str =
+        "This turn failed on an error in lexe.bot itself. Try again.";
+
     fn new(
         home: Arc<Home>,
         chat: ChatId,
@@ -326,6 +333,7 @@ impl ChatLane {
         let end = {
             let run =
                 home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
+            let run = AssertUnwindSafe(run).catch_unwind();
             tokio::pin!(run);
             loop {
                 tokio::select! {
@@ -430,6 +438,10 @@ impl ChatLane {
             }
         }
 
+        let Ok(end) = end else {
+            let message = Self::PANICKED.to_owned();
+            return self.end_turn(Outcome::Failed { message }).await;
+        };
         let outcome = match end {
             Ok(TurnEnd::Approval { .. }) => {
                 let waiting = RunState::WaitingApproval;

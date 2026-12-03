@@ -6,6 +6,7 @@ use std::{
     ffi::{OsStr, OsString},
     future::Future,
     io,
+    panic::AssertUnwindSafe,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -63,6 +64,8 @@ use crate::{
 /// A running home and its tasks, which end when it is dropped.
 pub struct Running {
     pub home: Arc<Home>,
+    /// Notes a panic in any of the tasks below.
+    tasks: Tasks,
     /// The tasks a clean stop waits for: the lanes, the schedule and the
     /// usage report.
     finishing: Vec<Task>,
@@ -77,6 +80,12 @@ pub struct Running {
 #[derive(Debug, thiserror::Error)]
 #[error("Switched to lexebot {0}, as this one is too old")]
 pub struct Switched(String);
+
+/// A task of the home panicked, so it stopped, for its service manager to
+/// start a fresh process.
+#[derive(Debug, thiserror::Error)]
+#[error("A task of the home panicked, so it stopped")]
+pub struct Panicked;
 
 /// The log retired the home, which runs no more.
 #[derive(Debug, thiserror::Error)]
@@ -109,6 +118,8 @@ enum Ended {
     StartOver,
     /// A client had `lexebot` switch to a staged release.
     Update,
+    /// One of its tasks panicked.
+    Panicked,
 }
 
 impl Exit {
@@ -123,15 +134,36 @@ impl Exit {
 /// A task that ends when dropped.
 struct Task(JoinHandle<()>);
 
-impl Task {
-    fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(tokio::spawn(future))
-    }
-}
-
 impl Drop for Task {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// Spawns the tasks that serve a home for as long as it runs, and notes a
+/// panic in any, which the panic hook has logged. What a panic leaves
+/// behind, such as a poisoned lock or half a write, isn't to be served on,
+/// so the home then stops, and `run` ends with [`Panicked`].
+struct Tasks(Arc<watch::Sender<bool>>);
+
+impl Tasks {
+    fn new() -> Self {
+        Self(Arc::new(watch::channel(false).0))
+    }
+
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> Task {
+        let panicked = self.0.clone();
+        Task(tokio::spawn(async move {
+            if AssertUnwindSafe(task).catch_unwind().await.is_err() {
+                panicked.send_replace(true);
+            }
+        }))
+    }
+
+    /// Resolves once a task has panicked.
+    async fn panicked(&self) {
+        let mut panicked = self.0.subscribe();
+        let _ = panicked.wait_for(|panicked| *panicked).await;
     }
 }
 
@@ -142,6 +174,9 @@ impl Running {
     /// How long a stopping home's reports, of its start and of a slow
     /// request the stop cut off, have to go, together.
     pub(crate) const REPORT_GRACE: Duration = Duration::from_secs(2);
+    /// How long the stop after a panic has, in all, before `run` ends
+    /// without it.
+    const PANICKED_STOP: Duration = Duration::from_secs(10);
     const USAGE_INTERVAL: Duration = Duration::from_secs(60);
     /// How often it checks whether a busy report is due, so that one goes
     /// out within this of the home's coming into use.
@@ -215,7 +250,8 @@ impl Running {
     /// that a client asks to start over stops, forgets what it read, and
     /// starts again. A home that a client has switch to a staged release
     /// stops, for `lexebot` to restart into it, as does one that switches to
-    /// a newer release while it waits for an update.
+    /// a newer release while it waits for an update. A home one of whose
+    /// tasks panicked stops as well as it can and ends with [`Panicked`].
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -263,11 +299,17 @@ impl Running {
                 () = running.home.backend.outdated() => Ended::Outdated,
                 () = running.home.backend.reset() => Ended::Reset,
                 () = running.home.starts_over() => Ended::StartOver,
+                () = running.tasks.panicked() => Ended::Panicked,
                 never = &mut reset => match never {},
             };
             let home = running.home.clone();
-            running.stop().await;
+            if matches!(ended, Ended::Panicked) {
+                helpers::stop_panicked(running).await;
+            } else {
+                running.stop().await;
+            }
             match ended {
+                Ended::Panicked => return Err(Panicked.into()),
                 Ended::Stopped => return Ok(Exit::Stopped),
                 Ended::Gone(gone) => {
                     // The backend deletes the reset account's vaults, so
@@ -346,12 +388,15 @@ impl Running {
         let proxy_program = tinfoil_proxy
             .as_ref()
             .and_then(|proxy| proxy.program.clone().ok());
-        let (proxy, proxy_task) = tinfoil_proxy.map(helpers::run_proxy).unzip();
+        let tasks = Tasks::new();
+        let (proxy, proxy_task) = tinfoil_proxy
+            .map(|proxy| helpers::run_proxy(&tasks, proxy))
+            .unzip();
         // Its searches' proxy too, if any, which no turn waits for.
         let (search, search_task) = match search {
             Some(Search::Host(url)) => (Some(Server::host(url)), None),
             Some(Search::Proxy(proxy)) => {
-                let (proxied, task) = helpers::run_proxy(proxy);
+                let (proxied, task) = helpers::run_proxy(&tasks, proxy);
                 (Some(Server::Proxy(proxied)), Some(task))
             }
             None => (None, None),
@@ -477,6 +522,9 @@ impl Running {
             let call = || backend.home_start(id);
             helpers::until_passed(&backend, "the home's start", call, cant)
         };
+        // While the account has no credit, a retry that fails for now waits
+        // within the wait for credit, so both serve the socket at once, and
+        // a connection gets the reply of either.
         let start_funded = || {
             let backoff =
                 Backoff::between(Self::CREDIT_RETRY, Self::CREDIT_RETRY_MAX);
@@ -532,7 +580,7 @@ impl Running {
             backend.clone(),
             secrets.clone(),
             VaultKey::derive(&secret, &id),
-            connections::providers(&config, &started.connect),
+            wiring.providers(&config, &started.connect),
         ));
 
         let connect = match &proxy {
@@ -578,7 +626,8 @@ impl Running {
         };
         let harness = wiring.harness(tap.clone(), tools, &site);
         let prompt = harness.prompt();
-        let computer = wiring.computer(&site);
+        let (computer, watching) = wiring.computer(&site);
+        let watching = watching.map(|watch| tasks.spawn(watch));
         let (sandbox_off, sandbox) = match &site {
             Site::Machine(walls) =>
                 (walls.off().map(str::to_owned), Some(walls.state())),
@@ -622,31 +671,32 @@ impl Running {
         });
 
         let mut serving = vec![
-            Task::spawn(home.log.clone().follow()),
-            Task::spawn(home.log.clone().write()),
-            Task::spawn(helpers::check_mark(home.clone(), began)),
+            tasks.spawn(home.log.clone().follow()),
+            tasks.spawn(home.log.clone().write()),
+            tasks.spawn(helpers::check_mark(home.clone(), began)),
         ];
         serving.extend(proxy_task);
         serving.extend(search_task);
-        serving.push(Task::spawn(relay::run(home.clone())));
-        serving.push(Task::spawn(helpers::watch_computer(home.clone())));
-        serving.push(Task::spawn(helpers::watch_log(home.clone())));
-        serving.push(Task::spawn(helpers::watch_halt(home.clone())));
-        serving.push(Task::spawn(helpers::watch_requests(home.clone())));
-        serving.push(Task::spawn(helpers::report_busy(home.clone())));
-        serving.push(Task::spawn(helpers::watch_connections(home.clone())));
+        serving.extend(watching);
+        serving.push(tasks.spawn(relay::run(home.clone())));
+        serving.push(tasks.spawn(helpers::watch_computer(home.clone())));
+        serving.push(tasks.spawn(helpers::watch_log(home.clone())));
+        serving.push(tasks.spawn(helpers::watch_halt(home.clone())));
+        serving.push(tasks.spawn(helpers::watch_requests(home.clone())));
+        serving.push(tasks.spawn(helpers::report_busy(home.clone())));
+        serving.push(tasks.spawn(helpers::watch_connections(home.clone())));
         // A machine home's disk is its user's own, as is its log, which
         // says how its start went.
         if matches!(home.place, Place::Cloud { .. }) {
-            serving.push(Task::spawn(helpers::measure_disk(home.clone())));
+            serving.push(tasks.spawn(helpers::measure_disk(home.clone())));
         }
         if let Some(update) = &home.update {
             let checking =
                 helpers::check_releases(home.clone(), update.clone());
-            serving.push(Task::spawn(checking));
+            serving.push(tasks.spawn(checking));
         }
         if let Some(reading) = reading {
-            serving.push(Task::spawn({
+            serving.push(tasks.spawn({
                 let home = home.clone();
                 async move {
                     let read = match reading.await {
@@ -663,7 +713,7 @@ impl Running {
         }
         // Squaring the vault needs the log caught up, as it was at open, and
         // checked.
-        serving.push(Task::spawn({
+        serving.push(tasks.spawn({
             let home = home.clone();
             async move {
                 if home.log.checked().await.is_ok() {
@@ -672,18 +722,19 @@ impl Running {
             }
         }));
         if let Some(socket) = socket {
-            serving.push(Task::spawn(local::serve(home.clone(), socket)));
+            serving.push(tasks.spawn(local::serve(home.clone(), socket)));
         }
         let mut finishing = vec![
-            Task::spawn(lanes::dispatch(home.clone())),
-            Task::spawn(schedule::run(home.clone())),
-            Task::spawn(helpers::report_usage(home.clone())),
+            tasks.spawn(lanes::dispatch(home.clone())),
+            tasks.spawn(schedule::run(home.clone())),
+            tasks.spawn(helpers::report_usage(home.clone())),
         ];
         if matches!(home.place, Place::Cloud { .. }) {
-            finishing.push(Task::spawn(helpers::report_timings(home.clone())));
+            finishing.push(tasks.spawn(helpers::report_timings(home.clone())));
         }
         Ok(Self {
             home,
+            tasks,
             finishing,
             serving,
             _lock: lock,
@@ -745,9 +796,21 @@ mod helpers {
     use super::*;
 
     /// Runs `proxy` in a task of its own, until the task is dropped.
-    pub(super) fn run_proxy(proxy: Proxy) -> (Proxied, Task) {
+    pub(super) fn run_proxy(tasks: &Tasks, proxy: Proxy) -> (Proxied, Task) {
         let (proxied, running) = proxy.run();
-        (proxied, Task::spawn(async move { match running.await {} }))
+        (proxied, tasks.spawn(async move { match running.await {} }))
+    }
+
+    /// Stops `running` after one of its tasks panicked. What the panic left
+    /// behind may fail the stop or hang it, so a stop that panics or takes
+    /// over [`Running::PANICKED_STOP`] is given up on.
+    pub(super) async fn stop_panicked(running: Running) {
+        let stopping = AssertUnwindSafe(running.stop()).catch_unwind();
+        match tokio::time::timeout(Running::PANICKED_STOP, stopping).await {
+            Ok(Ok(())) => (),
+            Ok(Err(_)) => tracing::error!("The stop panicked too"),
+            Err(_) => tracing::error!("The stop didn't end in time"),
+        }
     }
 
     /// Waits for an update, saying `why` on a machine home's socket, until
@@ -1345,9 +1408,9 @@ mod test {
         let socket = dir.path().join("notify");
         let manager = UnixDatagram::bind(&socket).unwrap();
         let socket = Some(socket.into_os_string());
-        let _reset = Task::spawn(async {
+        let _reset = Task(tokio::spawn(async {
             match helpers::reset_restarts(socket).await {}
-        });
+        }));
 
         let mut said = [0; 32];
         time::sleep(Running::RESET_RESTARTS - Duration::from_secs(1)).await;
