@@ -129,7 +129,12 @@ node: string, text: string, attachments: Array<AttachmentView>,
 /**
  * Sent from this device.
  */
-mine: boolean, branches: Branches | null, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, } | { "kind": "assistant", node: string, markdown: Array<MdBlock>, 
+mine: boolean, 
+/**
+ * Sent by a routine's run, not by the person: that routine. Such a
+ * message offers neither Edit nor Rewind.
+ */
+routine: RoutineRef | null, branches: Branches | null, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, } | { "kind": "assistant", node: string, markdown: Array<MdBlock>, 
 /**
  * Still being written.
  */
@@ -1345,6 +1350,15 @@ paid_until: number | null, };
 export type RenewsBy = "card" | "wallet";
 
 /**
+ * A routine, as a message its run sent names it.
+ */
+export type RoutineRef = { id: string, 
+/**
+ * What the person calls it, if it has a name.
+ */
+name: string | null, };
+
+/**
  * A prompt that a home runs on a schedule.
  */
 export type RoutineView = { id: string, 
@@ -1365,6 +1379,12 @@ chat: string | null, enabled: boolean,
  * switch reads "Paused", not "On".
  */
 paused: boolean, 
+/**
+ * It runs once, and has run, so it won't again: it is never paused
+ * and waits for no device, and its row shows when it ran, not a
+ * switch.
+ */
+done: boolean, 
 /**
  * Its runs go ahead without asking, whatever the approval mode.
  */

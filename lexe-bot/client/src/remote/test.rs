@@ -6130,7 +6130,8 @@ async fn shows_a_chat_waiting_for_you() {
 
 /// A routine that was to run once and never did says what becomes of it:
 /// while unattended wakes are off, it runs once they are on, unless it is
-/// off. One that ran, or whose time is ahead, says nothing.
+/// off. One that ran, or whose time is ahead, says nothing, and one that ran
+/// is done, so never paused.
 #[tokio::test]
 async fn says_what_becomes_of_a_missed_routine() {
     let (client, platform, mut watch) = signed_up().await;
@@ -6167,6 +6168,10 @@ async fn says_what_becomes_of_a_missed_routine() {
     let wont_run = Some(MissedView::WontRun { at: past });
     let off = vec![None, runs_when_on, wont_run, None];
     watch.until("missed", |w| missed(w) == off).await;
+    // Each one's (done, paused).
+    let shown = watch.routines.iter().map(|r| (r.done, r.paused));
+    let paused = [(true, false), (false, true), (false, false), (false, true)];
+    assert_eq!(shown.collect::<Vec<_>>(), paused);
 
     client.dispatch(unattended(true));
     let on = vec![None, None, wont_run, None];

@@ -288,6 +288,7 @@ impl Renderer<'_> {
                     .map(AttachmentView::of)
                     .collect(),
                 mine: self.state.is_mine(node),
+                routine: self.state.run_of(node),
                 branches: self.branches(node),
             },
             Payload::Assistant {
@@ -824,10 +825,11 @@ pub(crate) mod test {
         api::{
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
         },
-        ids::{ConnectionId, HomeId, ModelId, WriterId},
+        ids::{ConnectionId, HomeId, ModelId, RoutineId, WriterId},
         log::{
             Body, Connection, ConnectionProvider, ConnectionState, Grant, Home,
-            HomeKind, Outcome, Record, SignedRecord, model::Model,
+            HomeKind, Outcome, Record, Routine, RoutineRun, Schedule,
+            SignedRecord, model::Model,
         },
         session::{ComputerState, DeltaField, Run, RunState, ToClient},
     };
@@ -843,8 +845,8 @@ pub(crate) mod test {
         keys::Keys,
         update::Update,
         view::{
-            self, ErrorKind, ErrorView, HomeState, RunView, TurnOutcome,
-            WakeStep,
+            self, ErrorKind, ErrorView, HomeState, RoutineRef, RunView,
+            TurnOutcome, WakeStep,
         },
     };
 
@@ -1127,6 +1129,79 @@ pub(crate) mod test {
         });
         assert_eq!(texts.collect::<Vec<_>>(), ["Hi"]);
         assert!(!format!("{blocks:?}").contains("Lisbon"));
+    }
+
+    /// A message that a routine's run sent names the routine, by the name
+    /// it has now, if any, as it does once a reload reads the log again.
+    /// The person's own message names none.
+    #[test]
+    fn a_runs_message_names_its_routine() {
+        let mut log = Log::new();
+        let plants = RoutineId::from_array([7; 16]);
+        let routine = |name: Option<&str>| Body::Routine {
+            routine: Routine {
+                id: plants,
+                home: home(),
+                schedule: Schedule::At { at: 5 }.into(),
+                prompt: "Water the plants".to_owned(),
+                name: name.map(str::to_owned),
+                chat: None,
+                enabled: true,
+                auto: false,
+                deleted: false,
+                rest: Map::new(),
+            },
+            re: None,
+        };
+        log.write(home().into(), routine(Some("Plants")));
+        let request = Request::NewChat {
+            chat: chat(),
+            text: "Water the plants".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+            tz: None,
+        };
+        let run = Some(RoutineRun {
+            routine: plants,
+            at: 5,
+        });
+        let body = Body::Request {
+            home: home(),
+            chat: None,
+            request,
+            run,
+        };
+        let re = log.write(home().into(), body);
+        log.write(
+            home().into(),
+            Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: "Plants".to_owned(),
+                model: None,
+                re: None,
+            },
+        );
+        log.user(id(1), "Water the plants", re);
+
+        let shown = |blocks: Vec<Block>| {
+            blocks.into_iter().find_map(|block| match block.content {
+                BlockContent::User { routine, .. } => Some(routine),
+                _ => None,
+            })
+        };
+        let by = |name: Option<&str>| {
+            Some(Some(RoutineRef {
+                id: plants.to_string(),
+                name: name.map(str::to_owned),
+            }))
+        };
+        assert_eq!(shown(log.blocks()), by(Some("Plants")));
+        assert_eq!(shown(log.reload().blocks(chat(), 0)), by(Some("Plants")));
+        log.write(home().into(), routine(None));
+        assert_eq!(shown(log.blocks()), by(None));
+
+        assert_eq!(shown(started().blocks()), Some(None));
     }
 
     /// `home`'s connection `n` to `address` at `provider`, granting `grants`.

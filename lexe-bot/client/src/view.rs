@@ -493,6 +493,10 @@ pub struct RoutineView {
     /// Enabled, but not run while the user wants no work while away: its
     /// switch reads "Paused", not "On".
     pub paused: bool,
+    /// It runs once, and has run, so it won't again: it is never paused
+    /// and waits for no device, and its row shows when it ran, not a
+    /// switch.
+    pub done: bool,
     /// Its runs go ahead without asking, whatever the approval mode.
     pub auto: bool,
     /// Changed by this or another device, and not yet by its home.
@@ -1088,6 +1092,9 @@ pub enum BlockContent {
         attachments: Vec<AttachmentView>,
         /// Sent from this device.
         mine: bool,
+        /// Sent by a routine's run, not by the person: that routine. Such a
+        /// message offers neither Edit nor Rewind.
+        routine: Option<RoutineRef>,
         branches: Option<Branches>,
     },
     /// A message sent and not yet in the chat. Its home's answer replaces
@@ -1204,6 +1211,16 @@ impl AttachmentView {
             size: blob.size,
         }
     }
+}
+
+/// A routine, as a message its run sent names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct RoutineRef {
+    pub id: String,
+    /// What the person calls it, if it has a name.
+    pub name: Option<String>,
 }
 
 /// Which version shows, of a message (its edits) or of a turn (the replies

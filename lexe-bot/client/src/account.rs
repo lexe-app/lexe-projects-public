@@ -62,10 +62,10 @@ use crate::{
         MemoryView, MissedView, ModelView, NextComputer, NotKeptReason,
         OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
         PeriodView, PlanAction, PlanRenewal, PlanState, PlanView, PortalView,
-        RenewsBy, RoutineView, RunView, SandboxView, ScheduleView, SearchView,
-        SendMode, SendView, SettingsView, SyncState, SyncView, ToolTitle,
-        TurnOutcome, WaitingView, WalletKind, WalletStanding, WalletView,
-        WhyOut,
+        RenewsBy, RoutineRef, RoutineView, RunView, SandboxView, ScheduleView,
+        SearchView, SendMode, SendView, SettingsView, SyncState, SyncView,
+        ToolTitle, TurnOutcome, WaitingView, WalletKind, WalletStanding,
+        WalletView, WhyOut,
     },
 };
 
@@ -162,6 +162,9 @@ pub(crate) struct AccountState {
     /// The `n`s of this device's requests that the log took: a user node is
     /// this device's only if it names one of them.
     my_requests: BTreeSet<u64>,
+    /// The routine of each run's request that the log took: a user node is
+    /// a run's if it names one of them.
+    run_requests: BTreeMap<RecordRef, RoutineId>,
     /// The approval nodes that answered this device's `approve` requests,
     /// as the model says, whatever the node itself names.
     pub my_approvals: BTreeSet<NodeId>,
@@ -544,6 +547,7 @@ impl AccountState {
             outbox: Vec::new(),
             recent: VecDeque::new(),
             my_requests: BTreeSet::new(),
+            run_requests: BTreeMap::new(),
             my_approvals: BTreeSet::new(),
             typing: TypingHint::Spent,
             unsigned: 0,
@@ -688,6 +692,9 @@ impl AccountState {
         match &record.body {
             Body::Request { .. } if record.writer == self.device => {
                 self.my_requests.insert(record.n);
+            }
+            Body::Request { run: Some(run), .. } => {
+                self.run_requests.insert(record.as_ref(), run.routine);
             }
             Body::Node(node)
                 if matches!(node.payload, Payload::Approval { .. })
@@ -1400,6 +1407,22 @@ impl AccountState {
         }
     }
 
+    /// The routine whose run sent `node`, if it is a message one did.
+    pub fn run_of(&self, node: &Node) -> Option<RoutineRef> {
+        let Payload::User {
+            from: Some(from), ..
+        } = &node.payload
+        else {
+            return None;
+        };
+        let routine = self.run_requests.get(from)?;
+        let name = self.model.routine(routine).and_then(|r| r.name.clone());
+        Some(RoutineRef {
+            id: routine.to_string(),
+            name,
+        })
+    }
+
     /// The home of a chat that exists or that a request asks for.
     pub fn chat_home(&self, chat: &ChatId) -> Option<HomeId> {
         if let Some(chat) = self.model.chat(chat) {
@@ -1651,9 +1674,7 @@ impl AccountState {
         let Schedule::At { at } = *routine.schedule else {
             return None;
         };
-        let last_run = self.model.last_run(&routine.id);
-        let ran = last_run.is_some_and(|last_run| last_run >= at);
-        if at > now || ran {
+        if at > now || self.done(routine) {
             return None;
         }
         match (routine.enabled, self.unattended()) {
@@ -1661,6 +1682,17 @@ impl AccountState {
             (true, false) => Some(MissedView::RunsWhenOn { at }),
             (true, true) => None,
         }
+    }
+
+    /// Whether `routine` runs once and has run, at its time or later. The
+    /// home runs an occurrence only after the routine's last run, so it
+    /// won't run again.
+    fn done(&self, routine: &Routine) -> bool {
+        let Schedule::At { at } = *routine.schedule else {
+            return false;
+        };
+        let last_run = self.model.last_run(&routine.id);
+        last_run.is_some_and(|last_run| last_run >= at)
     }
 
     /// The gated tool call at `chat`'s head, which its open turn waits at
@@ -2678,38 +2710,46 @@ impl AccountState {
             .collect::<BTreeMap<_, _>>();
         let routines = routines.into_values().filter(|(r, _)| !r.deleted);
         let paused = self.routines_paused();
-        let view = |(routine, pending): (&Routine, bool)| RoutineView {
-            id: routine.id.to_string(),
-            home: routine.home.to_string(),
-            schedule: match &*routine.schedule {
-                Schedule::At { at } => ScheduleView::At { at: *at },
-                Schedule::Cron { expr, tz } => ScheduleView::Cron {
-                    expr: expr.clone(),
-                    tz: tz.clone(),
+        let view = |(routine, pending): (&Routine, bool)| {
+            let done = self.done(routine);
+            RoutineView {
+                id: routine.id.to_string(),
+                home: routine.home.to_string(),
+                schedule: match &*routine.schedule {
+                    Schedule::At { at } => ScheduleView::At { at: *at },
+                    Schedule::Cron { expr, tz } => ScheduleView::Cron {
+                        expr: expr.clone(),
+                        tz: tz.clone(),
+                    },
+                    Schedule::Unknown => ScheduleView::Unknown,
                 },
-                Schedule::Unknown => ScheduleView::Unknown,
-            },
-            prompt: routine.prompt.clone(),
-            name: routine.name.clone(),
-            chat: routine.chat.map(|chat| chat.to_string()),
-            enabled: routine.enabled,
-            paused: routine.enabled && paused,
-            auto: routine.auto,
-            pending,
-            last_run: self.model.last_run(&routine.id),
-            waiting: self.waiting(routine),
-            missed: self.missed(routine, now),
-            // With the wish off, no device has it run. A home with no
-            // computer leaves no alarm, and only a device makes it one.
-            waits_for_device: routine.enabled
-                && self.unattended()
-                && (self.has_no_computer(&routine.home)
-                    || self.alarms.get(&routine.home).is_some_and(|outcome| {
-                        matches!(
-                            outcome,
-                            AlarmOutcome::NoDeposit | AlarmOutcome::NotOpened
-                        )
-                    })),
+                prompt: routine.prompt.clone(),
+                name: routine.name.clone(),
+                chat: routine.chat.map(|chat| chat.to_string()),
+                enabled: routine.enabled,
+                paused: routine.enabled && paused && !done,
+                done,
+                auto: routine.auto,
+                pending,
+                last_run: self.model.last_run(&routine.id),
+                waiting: self.waiting(routine),
+                missed: self.missed(routine, now),
+                // With the wish off, no device has it run. A home with no
+                // computer leaves no alarm, and only a device makes it one.
+                waits_for_device: routine.enabled
+                    && !done
+                    && self.unattended()
+                    && (self.has_no_computer(&routine.home)
+                        || self.alarms.get(&routine.home).is_some_and(
+                            |outcome| {
+                                matches!(
+                                    outcome,
+                                    AlarmOutcome::NoDeposit
+                                        | AlarmOutcome::NotOpened
+                                )
+                            },
+                        )),
+            }
         };
         routines.map(view).collect()
     }
