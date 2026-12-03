@@ -122,6 +122,9 @@ pub struct DepositCheck {
     pub failed: Option<ErrorView>,
     /// This device never saw the cloud home's disk open.
     pub never_opened: bool,
+    /// This device follows the cloud home's start, after a wake of its own,
+    /// and checks the deposit once the disk opens.
+    pub following: bool,
 }
 
 /// A deposit check under way.
@@ -2616,6 +2619,8 @@ impl AccountState {
         let deposit = match (pin, &check.failed) {
             _ if check.working.is_some() => DepositView::Working,
             (Some((_, expires_at)), _) => DepositView::Kept { expires_at },
+            _ if wish && check.never_opened && check.following =>
+                DepositView::Working,
             _ if wish && check.never_opened =>
                 not_kept(NotKeptReason::NeverOpened),
             (None, Some(error)) if wish => not_kept(NotKeptReason::Failed {

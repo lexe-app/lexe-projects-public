@@ -1004,7 +1004,7 @@ impl Ctx {
     /// until its disk is open, when this device knows the disk; or until it
     /// fails, which the home shows. Ends, knowing nothing more, when the
     /// home sleeps, another follower takes over, the session ends, or past
-    /// [`Self::FOLLOW_BOUND`].
+    /// [`Self::FOLLOW_BOUND`]. Meanwhile, `deposit_check.following` is set.
     fn follow_tenant(
         &self,
         home: HomeId,
@@ -1014,6 +1014,9 @@ impl Ctx {
     ) {
         let token = Arc::new(());
         self.lock().following.insert(home, token.clone());
+        self.update_account(|account| {
+            account.state.deposit_check.following = true;
+        });
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
             let polls =
@@ -1062,6 +1065,10 @@ impl Ctx {
             let ours = shared.following.get(&home);
             if ours.is_some_and(|ours| Arc::ptr_eq(ours, &token)) {
                 shared.following.remove(&home);
+                drop(shared);
+                ctx.update_account(|account| {
+                    account.state.deposit_check.following = false;
+                });
             }
         }));
     }

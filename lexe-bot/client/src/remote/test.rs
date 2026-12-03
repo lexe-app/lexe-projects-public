@@ -6012,6 +6012,53 @@ async fn deposits_once_the_first_wakes_disk_opens() {
     assert_eq!(platform.servers().deposits, 1);
 }
 
+/// From a wake of this device's until the cloud home's disk opens, the
+/// deposit shows as being left, even once the home is online and the check
+/// its session's opening started found the disk never opened. A follower
+/// that ends without seeing the disk open leaves it waiting for a wake.
+#[tokio::test]
+async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
+    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let never_opened = Some(DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    });
+    // Whether no check runs, whether the disk never opened, and the line.
+    let check = || {
+        client.inner().read(|state| {
+            let account = &state.session.account().unwrap().state;
+            let check = &account.deposit_check;
+            let deposit = account.settings_view().deposit;
+            (check.working.is_none(), check.never_opened, deposit)
+        })
+    };
+    client.dispatch(unattended(true));
+    watch
+        .until("never opened", |w| deposit(w) == never_opened)
+        .await;
+    poll_until("the first check's end", async || check().0).await;
+
+    // The first wake: the home comes online before its disk attaches.
+    let ends = platform.servers().check_ends;
+    platform.servers().disk = Some(DataDiskState::Absent);
+    lexebot_up(&platform, &client, home);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    watch.until("online", online(home)).await;
+    poll_until("the opening's check", async || {
+        platform.servers().check_ends > ends && check().0
+    })
+    .await;
+    assert_eq!(check(), (true, true, DepositView::Working));
+
+    // The disk never opens, so the follower gives up.
+    watch
+        .until("never opened again", |w| deposit(w) == never_opened)
+        .await;
+    assert_eq!(platform.servers().deposits, 0);
+}
+
 /// A check asked for while another runs follows it. So the first wake's
 /// disk, which opens as a check that read it never opened ends, gets the
 /// deposit without waiting for the daily check.
