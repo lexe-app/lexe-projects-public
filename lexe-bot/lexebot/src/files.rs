@@ -42,7 +42,7 @@ const READY_WAIT: Duration = if cfg!(test) {
 
 /// What a request that panicked fails with, in place of the panic's
 /// message, which the panic hook logged.
-const PANICKED: &str =
+pub(crate) const PANICKED: &str =
     "This request failed on an error in lexe.bot itself. Try again.";
 
 /// Answers `client`'s `list_files` `request` for `path`.

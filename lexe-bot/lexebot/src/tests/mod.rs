@@ -35,7 +35,12 @@ mod unreliable;
 mod update;
 mod versions;
 
-use std::{pin::Pin, sync::Arc, time::Duration};
+use std::{
+    pin::Pin,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 use lexe_bot_agent::{
     computer::{Computer, Exec, ExitStatus},
@@ -414,15 +419,16 @@ impl Watcher {
         items
     }
 
-    /// Waits until it is told its chat's run is in `state`.
-    async fn until_run(&mut self, state: RunState) {
+    /// Waits until it is told its chat's run is in `state`, returning the
+    /// error the run says.
+    async fn until_run(&mut self, state: RunState) -> Option<String> {
         let wait = async {
             loop {
                 let (_, message) = self.0.recv().await.expect("Connected");
                 if let Outbound::Session(ToClient::Run(run)) = message
                     && run.state == state
                 {
-                    return;
+                    return run.error;
                 }
             }
         };
@@ -530,4 +536,15 @@ async fn before_end<T>(
         ran = run.as_mut() => panic!("Ran: {:?}", ran.err()),
         done = tokio::time::timeout(PATIENCE, future) => done.unwrap(),
     }
+}
+
+/// Poisons `lock`, as a panic while it is held does.
+fn poison<T: Send>(lock: &Mutex<T>) {
+    thread::scope(|scope| {
+        let held = scope.spawn(|| {
+            let _held = lock.lock().unwrap();
+            panic!("A lock poisoned, as the test asked");
+        });
+        assert!(held.join().is_err());
+    });
 }

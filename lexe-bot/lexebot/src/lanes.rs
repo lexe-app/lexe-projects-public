@@ -34,6 +34,7 @@ use tokio::{
 
 use crate::{
     connections::tools,
+    files,
     home::Home,
     log::{Append, AppendError},
     mark::Marks,
@@ -86,10 +87,16 @@ pub async fn dispatch(home: Arc<Home>) {
             lanes.insert(key, tx);
             let home = home.clone();
             tasks.spawn(async move {
-                let result = match key {
-                    Some(chat) =>
-                        ChatLane::new(home.clone(), chat, stops).run().await,
-                    None => routine_lane(&home).await,
+                let lane = async {
+                    match key {
+                        Some(chat) =>
+                            ChatLane::new(home.clone(), chat, stops).run().await,
+                        None => routine_lane(&home).await,
+                    }
+                };
+                let result = match AssertUnwindSafe(lane).catch_unwind().await {
+                    Ok(result) => result,
+                    Err(_) => helpers::abandon(&home, key).await,
                 };
                 match result {
                     Ok(()) | Err(AppendError::Stopped) => (),
@@ -99,6 +106,7 @@ pub async fn dispatch(home: Arc<Home>) {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 }
+                // However it ended, the next request starts a fresh lane.
                 home.lanes.lock().unwrap().remove(&key);
             });
         }
@@ -839,6 +847,46 @@ impl ChatSink {
 
 mod helpers {
     use super::*;
+
+    /// Fails each request pending in `key`'s lane, which panicked, so that
+    /// none waits for good or panics the next lane too: a turn with
+    /// [`ChatLane::PANICKED`], any other request with [`files::PANICKED`].
+    /// A chat's run goes idle, saying so.
+    pub(super) async fn abandon(
+        home: &Home,
+        key: LaneKey,
+    ) -> Result<(), AppendError> {
+        let held = home.log.read(|model| {
+            model
+                .pending(&home.id())
+                .filter(|pending| pending.chat == key)
+                .map(|pending| (pending.re, pending.request.is_turn()))
+                .collect::<Vec<_>>()
+        });
+        if let Some(chat) = key {
+            let why = ChatLane::PANICKED.to_owned();
+            home.hub.set_run(chat, RunState::Idle, Some(why));
+        }
+        home.log.checked().await?;
+        let (bodies, answered) = held
+            .into_iter()
+            .map(|(re, turn)| {
+                let message = match turn {
+                    true => ChatLane::PANICKED,
+                    false => files::PANICKED,
+                };
+                let outcome = Outcome::Failed {
+                    message: message.to_owned(),
+                };
+                let body = Body::Ack {
+                    re,
+                    outcome: outcome.clone(),
+                };
+                (body, (re, outcome))
+            })
+            .unzip();
+        home.answer(Answers { bodies, answered }).await
+    }
 
     /// Why the sink stores nothing: `error`, in the harness's terms.
     pub(super) fn unstored(error: impl ToString) -> SinkError {

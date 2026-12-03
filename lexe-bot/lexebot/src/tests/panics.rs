@@ -1,6 +1,6 @@
 //! A panic in a task that serves the whole home stops the home, for its
 //! service manager to start a fresh process; one in a turn fails the turn
-//! alone.
+//! alone, and one in a chat's lane outside a turn fails what the lane held.
 
 use std::{
     future,
@@ -54,19 +54,71 @@ async fn a_panicked_turn_fails_and_the_next_runs() {
         .path_is(c, &["user: hi", "user: again", "assistant: Hello"])
         .await;
 
-    let acks = test_utils::records(&world.backend, &world.account)
-        .into_iter()
-        .filter_map(|record| match record.body {
-            Body::Ack { re, outcome } => Some((re, outcome)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
     let why = "This turn failed on an error in lexe.bot itself. Try again.";
     let failed = Outcome::Failed {
         message: why.to_owned(),
     };
+    let acks = helpers::acks(&world);
     assert_eq!(acks, [(first, failed), (next, Outcome::Done)]);
     running.stop().await;
+}
+
+/// A chat's lane that panics outside a turn, here on a lock the test
+/// poisoned as it plans the turn an approval continues, fails what it held,
+/// the turn and the approval. Its run goes idle, saying so, and the chat's
+/// next message starts a fresh lane.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lane_that_panics_ends_what_it_held() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![gated("c1", "rm a.txt")], vec![say("Hello")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let mut watcher = Watcher::new(&running, c);
+    let first = world.new_chat(c, "remove a.txt");
+    world
+        .path_is(c, &["user: remove a.txt", "call c1 (gated)"])
+        .await;
+    watcher.until_run(RunState::WaitingApproval).await;
+
+    poison(&running.home.stopped_turns);
+    let call = head(&world.model(), &c).unwrap();
+    let approve = world.approve(c, call, true);
+    let turn = "This turn failed on an error in lexe.bot itself. Try again.";
+    let error = watcher.until_run(RunState::Idle).await;
+    assert_eq!(error.as_deref(), Some(turn));
+    world.answered(first).await;
+    world.answered(approve).await;
+
+    running.home.stopped_turns.clear_poison();
+    let next = world.send(c, "hi");
+    world.answered(next).await;
+    let request =
+        "This request failed on an error in lexe.bot itself. Try again.";
+    let failed = |why: &str| Outcome::Failed {
+        message: why.to_owned(),
+    };
+    let acks = [
+        (first, failed(turn)),
+        (approve, failed(request)),
+        (next, Outcome::Done),
+    ];
+    assert_eq!(helpers::acks(&world), acks);
+    running.stop().await;
+}
+
+mod helpers {
+    use super::*;
+
+    /// The acks in the log, in order.
+    pub(super) fn acks(world: &World) -> Vec<(RecordRef, Outcome)> {
+        test_utils::records(&world.backend, &world.account)
+            .into_iter()
+            .filter_map(|record| match record.body {
+                Body::Ack { re, outcome } => Some((re, outcome)),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// The scripted harness, but its first turn panics.
