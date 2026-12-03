@@ -511,6 +511,9 @@ pub(crate) enum Changed {
     Live { item: NodeId, field: DeltaField },
     /// A delta that changed no live item came, and nothing else changed.
     Dropped,
+    /// A message about a chat not open came, which may change any view but
+    /// the open chat's blocks, and nothing else changed.
+    Elsewhere,
     /// Anything may have changed.
     All,
 }
@@ -1040,10 +1043,11 @@ impl AccountState {
         } else {
             Vec::new()
         };
-        // A delta changes the views alone unless its home was unheard, which
-        // then shows heard, or it began a count of quiet, which may end the
-        // quiet shown.
-        let alone = !unheard && counts.is_empty();
+        // A message changes the views it marks alone unless its home was
+        // unheard, which then shows heard, or it began a count of quiet,
+        // which may end the quiet the open chat shows.
+        let elsewhere = changed == Changed::Elsewhere;
+        let alone = !unheard && (counts.is_empty() || elsewhere);
         self.mark_changed(if alone { changed } else { Changed::All });
         counts
     }
@@ -1184,7 +1188,7 @@ impl AccountState {
             // its text is whole, so it is drawn as written from now on.
             ToClient::Item { chat, node } => {
                 if !ours(self, &chat) {
-                    return Changed::All;
+                    return Changed::Elsewhere;
                 }
                 if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
                 {
@@ -1192,10 +1196,13 @@ impl AccountState {
                     live.text.finish();
                     live.reasoning.finish();
                 }
+                if self.open != Some(chat) {
+                    return Changed::Elsewhere;
+                }
             }
             ToClient::Run(run) => {
                 if !ours(self, &run.chat) {
-                    return Changed::All;
+                    return Changed::Elsewhere;
                 }
                 // What the log doesn't have when the run ends may be on its
                 // way, for a while.
@@ -1207,6 +1214,9 @@ impl AccountState {
                     self.drop_unfinished(run.chat);
                 }
                 self.report_run(run.chat, run.state);
+                if self.open != Some(run.chat) {
+                    return Changed::Elsewhere;
+                }
             }
             ToClient::Connections { state } => {
                 self.connectable.insert(home, state);
