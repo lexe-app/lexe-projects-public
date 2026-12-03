@@ -6425,6 +6425,7 @@ async fn a_chat_change_wakes_its_home() {
 
 /// A routine waits for a device while the user wants unattended wakes and
 /// its home's alarm finds lexe.cloud keeping no copy of the cloud home's key.
+/// With the wish off, it is paused instead.
 #[tokio::test]
 async fn a_routine_waits_for_a_device() {
     let (client, platform, mut watch) = signed_up().await;
@@ -6443,20 +6444,28 @@ async fn a_routine_waits_for_a_device() {
     };
     let body = Body::Routine { routine, re: None };
     Writer::of(&client).write(&mut platform.servers(), home.into(), body);
-    let waits = |w: &Watch| w.routines.first().map(|r| r.waits_for_device);
+    // Whether it waits for a device, and whether it is paused.
+    let waits = |w: &Watch| {
+        let routine = w.routines.first()?;
+        Some((routine.waits_for_device, routine.paused))
+    };
     watch
-        .until("the routine", |w| waits(w) == Some(false))
+        .until("the routine", |w| waits(w) == Some((false, false)))
         .await;
 
     platform.servers().alarm = Some(AlarmStatus {
         at: 0,
         outcome: Some(AlarmOutcome::NoDeposit),
     });
-    watch.until("waits", |w| waits(w) == Some(true)).await;
+    watch
+        .until("waits", |w| waits(w) == Some((true, false)))
+        .await;
 
     // With the wish off, no device has it run.
     client.dispatch(unattended(false));
-    watch.until("no wait", |w| waits(w) == Some(false)).await;
+    watch
+        .until("paused", |w| waits(w) == Some((false, true)))
+        .await;
 }
 
 /// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the

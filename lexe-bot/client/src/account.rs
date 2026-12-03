@@ -2520,6 +2520,17 @@ impl AccountState {
         self.settings().is_some_and(|settings| settings.unattended)
     }
 
+    /// Whether enabled routines are paused, as the user wants no work while
+    /// away. An account that never wrote its settings has that wish off,
+    /// but during the first sync they may be still unread, so until it is
+    /// over, none is paused without them.
+    fn routines_paused(&self) -> bool {
+        match self.settings() {
+            Some(settings) => !settings.unattended,
+            None => !self.first_sync,
+        }
+    }
+
     pub fn settings_view(&self) -> SettingsView {
         let (deposit, earlier_deposits) = self.deposit_views();
         let settings = self.settings();
@@ -2662,6 +2673,7 @@ impl AccountState {
             .map(|(routine, pending)| (routine.id, (routine, pending)))
             .collect::<BTreeMap<_, _>>();
         let routines = routines.into_values().filter(|(r, _)| !r.deleted);
+        let paused = self.routines_paused();
         let view = |(routine, pending): (&Routine, bool)| RoutineView {
             id: routine.id.to_string(),
             home: routine.home.to_string(),
@@ -2676,6 +2688,7 @@ impl AccountState {
             prompt: routine.prompt.clone(),
             chat: routine.chat.map(|chat| chat.to_string()),
             enabled: routine.enabled,
+            paused: routine.enabled && paused,
             auto: routine.auto,
             pending,
             last_run: self.model.last_run(&routine.id),
@@ -4071,6 +4084,76 @@ mod test {
             let amount = credit::signed_words(total_micro);
             assert_eq!(view.amount, Some(amount), "{kind:?} {micro}");
         }
+    }
+
+    /// An enabled routine is paused while the settings say the user wants no
+    /// work while away, or once the first sync is over without settings, as
+    /// an account that never wrote them has that wish off. While the first
+    /// sync may still read them, none is.
+    #[test]
+    fn a_routine_is_paused_once_the_settings_are_known() {
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let machine_key = ed25519::KeyPair::from_seed(&[4; 32]);
+        let device = WriterId::from_array([5; 16]);
+        let apply = |state: &mut AccountState, seq, signed| {
+            state.apply(seq, Some(signed), None, false).unwrap();
+        };
+        let record = |writer, n, body| Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer,
+            n,
+            at: 0,
+            body,
+        };
+        // A first sync reads the machine home's routine.
+        let first_sync = || {
+            let (mut state, _, machine) = with_homes();
+            state.first_sync = true;
+            let routine = Routine {
+                id: RoutineId::from_array([6; 16]),
+                home: machine,
+                schedule: Schedule::At { at: 0 }.into(),
+                prompt: "Water the plants".to_owned(),
+                chat: None,
+                enabled: true,
+                auto: false,
+                deleted: false,
+                rest: Map::new(),
+            };
+            let body = Body::Routine { routine, re: None };
+            let writer = WriterId::from_array(machine.to_array());
+            let unsigned = record(writer, 0, body);
+            apply(&mut state, 3, SignedRecord::sign(&machine_key, unsigned));
+            state
+        };
+        let settings = |n, unattended| {
+            let body = Body::Settings(Settings {
+                model: None,
+                mode: Mode::default().into(),
+                send: Default::default(),
+                unattended,
+                wallet_budget: None,
+                memory: true,
+                rest: Map::new(),
+            });
+            SignedRecord::sign(&account, record(device, n, body))
+        };
+        let paused = |state: &AccountState| state.routine_views(0)[0].paused;
+
+        // Unknown, then known on, then known off.
+        let mut state = first_sync();
+        assert!(!paused(&state));
+        apply(&mut state, 4, settings(2, true));
+        assert!(!paused(&state));
+        apply(&mut state, 5, settings(3, false));
+        assert!(paused(&state));
+
+        // Never written, which the sync's going live shows.
+        let mut state = first_sync();
+        assert!(!paused(&state));
+        state.set_sync(SyncState::Live);
+        assert!(paused(&state));
     }
 
     /// The account's credit, its plan in `state`, with `used_micro` drawn on

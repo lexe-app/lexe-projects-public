@@ -487,6 +487,9 @@ pub struct RoutineView {
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<String>,
     pub enabled: bool,
+    /// Enabled, but not run while the user wants no work while away: its
+    /// switch reads "Paused", not "On".
+    pub paused: bool,
     /// Its runs go ahead without asking, whatever the approval mode.
     pub auto: bool,
     /// Changed by this or another device, and not yet by its home.

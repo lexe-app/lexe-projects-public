@@ -1353,6 +1353,11 @@ home: string, schedule: ScheduleView, prompt: string,
  */
 chat: string | null, enabled: boolean, 
 /**
+ * Enabled, but not run while the user wants no work while away: its
+ * switch reads "Paused", not "On".
+ */
+paused: boolean, 
+/**
  * Its runs go ahead without asking, whatever the approval mode.
  */
 auto: boolean, 
