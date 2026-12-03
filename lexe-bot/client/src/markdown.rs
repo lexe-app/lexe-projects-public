@@ -234,7 +234,11 @@ fn rest_block(rest: &str) -> MdBlock {
 /// So a text with any of them is reparsed whole each time.
 ///
 /// Past [`MAX_BLOCKS`], the text after the cut is a code block of its own,
-/// so once the cut can't move, it isn't parsed again.
+/// so once the cut can't move, it isn't parsed again. The text before the
+/// cut is parsed as if it ended there, which can undo the start of the block
+/// the cut falls in, and so change the block before it. So when a cut falls
+/// in the first two lines of the text a push reparses, the text is reparsed
+/// from its start.
 ///
 /// While the text's last paragraph, heading or table cell has a mark open at
 /// its end, the stream draws it closed there, so that no mark shows as
@@ -256,8 +260,7 @@ pub struct MarkdownStream {
     bounds: Bounds,
     /// Where the text is cut, past [`Bounds::blocks`].
     cut: Option<usize>,
-    /// Whether `cut` can't move, as a block's start can't once its line and
-    /// the next are whole.
+    /// Whether `cut` can't move, as [`Cut::settles`] says.
     cut_settled: bool,
     /// Whether the text is whole, so that nothing in it is closed.
     finished: bool,
@@ -327,28 +330,39 @@ impl MarkdownStream {
             cut,
             ..
         } = parsed;
-        self.cut = cut.map(|cut| start + cut);
+        self.cut = cut.map(|cut| start + cut.at);
 
-        let parsed = &tail[..cut.unwrap_or(tail.len())];
+        let parsed = &tail[..cut.map_or(tail.len(), |cut| cut.at)];
         let needs_whole = has_definitions || parsed.contains(amounts::STAND_IN);
         if !self.whole && needs_whole {
             self.whole = true;
-            self.done.clear();
-            self.done_counts = Counts::default();
-            self.tail = 0;
-            return self.reparse();
+            return self.reparse_from_start();
         }
 
         // A block is done once the line where the next one starts, and the
-        // line after it, which can make it a table's head, are whole. A cut
-        // can't move then either, and nothing after it changes what comes
-        // before, so the text is parsed no more.
-        let settled = tail.rmatch_indices('\n').nth(1).map(|(i, _)| i);
+        // line after it, which can make it a table's head, are whole in the
+        // text parsed, up to the cut if there is one. Each line that starts
+        // before `settled(text)` is whole, and so is the line after it.
         let line =
             |start: usize| tail[..start].rfind('\n').map_or(0, |i| i + 1);
-        let is_settled =
-            |line: usize| settled.is_some_and(|settled| line <= settled);
-        self.cut_settled = cut.is_some_and(|cut| is_settled(line(cut)));
+        let settled = |text: &str| {
+            text.rmatch_indices('\n').nth(1).map_or(0, |(i, _)| i + 1)
+        };
+        let kept = settled(parsed);
+
+        // The text before a cut is parsed as if it ended there. So a cut in
+        // the tail's first two lines, which leaves none of the tail settled,
+        // can undo the start of a block there, and with it the end of the
+        // block before the tail. Cut at its heading, `1. # a` is `1. `, which
+        // can't interrupt a paragraph and so continues it.
+        if start > 0 && kept == 0 {
+            return self.reparse_from_start();
+        }
+
+        // Once the cut can't move, nothing after it changes what comes
+        // before, so the text is parsed no more.
+        self.cut_settled =
+            cut.is_some_and(|cut| line(cut.settles) < settled(tail));
         let next = match self.whole {
             true => None,
             false => starts
@@ -356,7 +370,7 @@ impl MarkdownStream {
                 .map(|&(start, _)| line(start))
                 .enumerate()
                 .skip(1)
-                .rfind(|&(_, line)| is_settled(line)),
+                .rfind(|&(_, line)| line < kept),
         };
         match next {
             Some((next, line)) if starts.len() == blocks.len() => {
@@ -383,6 +397,15 @@ impl MarkdownStream {
                     .into_blocks(closed);
         }
     }
+
+    /// Reparses the text from its start, as the blocks before the tail may
+    /// have changed.
+    fn reparse_from_start(&mut self) {
+        self.done.clear();
+        self.done_counts = Counts::default();
+        self.tail = 0;
+        self.reparse();
+    }
 }
 
 // --- Parsing --- //
@@ -397,12 +420,26 @@ struct Parsed {
     has_definitions: bool,
     /// Where the text is cut, past [`Bounds::blocks`]: the rest is not in
     /// `blocks`.
-    cut: Option<usize>,
+    cut: Option<Cut>,
     /// The text's last paragraph, heading or table cell, if it has one.
     leaf: Option<Leaf>,
     /// The most frames [`Builder`]'s stack held.
     #[cfg(test)]
     longest_stack: usize,
+}
+
+/// Where a text is cut, past [`Bounds::blocks`].
+#[derive(Copy, Clone)]
+struct Cut {
+    /// Where the rest starts.
+    at: usize,
+    /// Once the line here and the next are whole, no text added moves the
+    /// cut. A block's start can't move once its line and the next are whole,
+    /// but lines up to a paragraph's or heading's end can turn it into a
+    /// heading, a paragraph or a link reference definition, which may count
+    /// otherwise. So this is where the block past the bound in the whole
+    /// text starts, or ends if it is a paragraph or heading.
+    settles: usize,
 }
 
 /// A container being built, on [`Builder`]'s stack.
@@ -500,12 +537,18 @@ impl Parsed {
     /// after the cut, such as a definition, changes what comes before.
     fn new(text: &str, bounds: Bounds, counts: Counts) -> Self {
         let mut end = text.len();
+        // The cuts after the first depend only on the text up to it, so the
+        // cut settles where the first does.
+        let mut settles = None;
         loop {
             let parsed = Self::build(&text[..end], bounds, counts);
             match parsed.cut {
-                Some(cut) if cut < end => end = cut,
+                Some(cut) if cut.at < end => {
+                    settles.get_or_insert(cut.settles);
+                    end = cut.at;
+                }
                 _ => {
-                    let cut = (end < text.len()).then_some(end);
+                    let cut = settles.map(|settles| Cut { at: end, settles });
                     return Self { cut, ..parsed };
                 }
             }
@@ -548,13 +591,41 @@ impl Parsed {
             longest_stack: 0,
         };
         let mut formulas = bracket_math::Formulas::new(formulas);
-        for (event, range) in parser.into_offset_iter() {
+        let mut events = parser.into_offset_iter();
+        let mut cut = None;
+        while let Some((event, range)) = events.next() {
+            // Whether a cut here is at a paragraph or heading. Text cuts only
+            // where it opens a paragraph in a list item.
+            let at_leaf = bracket_math::is_inline(&event)
+                || matches!(
+                    event,
+                    Event::Start(Tag::Paragraph | Tag::Heading { .. })
+                );
             formulas.feed(event, range, &mut |event, range| {
                 builder.event(event, range)
             });
-            if builder.cut.is_some() {
-                break;
-            }
+            let Some(at) = builder.cut else {
+                continue;
+            };
+            // pulldown-cmark puts an item's task list marker in its first
+            // paragraph, so a paragraph or heading ends with the first event
+            // past its text but that marker. A paragraph in a tight list item
+            // has no events of its own, so then that event is the next block's
+            // start, or its item's end.
+            let settles = match at_leaf {
+                true => events
+                    .find(|(event, _)| {
+                        !bracket_math::is_inline(event)
+                            && !matches!(event, Event::TaskListMarker(_))
+                    })
+                    .map_or(text.len(), |(event, range)| match event {
+                        Event::End(_) => range.end,
+                        _ => range.start,
+                    }),
+                false => at,
+            };
+            cut = Some(Cut { at, settles });
+            break;
         }
         builder.close_implicit();
         #[cfg(test)]
@@ -563,7 +634,6 @@ impl Parsed {
             stack,
             starts,
             footnotes,
-            cut,
             leaf,
             ..
         } = builder;
@@ -601,7 +671,7 @@ impl Parsed {
         let Self {
             mut blocks, cut, ..
         } = self;
-        blocks.extend(cut.map(|cut| rest_block(&text[cut..])));
+        blocks.extend(cut.map(|cut| rest_block(&text[cut.at..])));
         blocks
     }
 }
@@ -3949,13 +4019,97 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
     #[test]
     fn streaming_past_a_settled_cut_parses_nothing() {
         for first in ["", "[a]: https://a\n\n"] {
-            let reply = first.to_owned() + &"a\n\n".repeat(MAX_BLOCKS + 1);
+            // The cut is at a paragraph, so it settles once the next starts.
+            let reply = first.to_owned() + &"a\n\n".repeat(MAX_BLOCKS + 2);
             let mut stream = stream(&reply, 3);
             let parsed_len = stream.parsed_len;
             let more = "b\n\n".repeat(100);
             stream.push(&more);
             assert_eq!(stream.parsed_len, parsed_len, "{first}");
             assert_eq!(stream.blocks(), parse(&(reply + &more)), "{first}");
+        }
+    }
+
+    /// The text before a cut is parsed as if it ended there, so a cut can
+    /// undo the start of the block it falls in. Here the list item's last
+    /// line underlines its text, making it a heading, the block past the
+    /// bound, after a stream has kept the paragraph above the list. Cut at
+    /// the heading, `1. ` is no item but that paragraph's last line,
+    /// streamed too.
+    #[test]
+    fn streaming_a_cut_that_changes_the_block_before_it() {
+        let reply = "# |a|b|\n|-|-|\n# |a|b|\n|-|-|\n1. **- - \n    `\n\t- ";
+        let bounds = Bounds {
+            formulas: 2,
+            table_cells: 3,
+            blocks: 5,
+        };
+        let heading = MdBlock::Heading {
+            level: 1,
+            inlines: vec![text("|a|b|")],
+        };
+        let blocks = vec![
+            heading.clone(),
+            paragraph(vec![text("|-|-|")]),
+            heading,
+            paragraph(vec![text("|-|-|"), Inline::SoftBreak, text("1.")]),
+            rest_block("**- - \n    `\n\t- "),
+        ];
+        assert_eq!(parse_within(reply, bounds), blocks);
+        for len in 1..=reply.len() {
+            let stream = stream_within(reply, len, bounds);
+            assert_eq!(stream.blocks(), blocks, "{len}");
+        }
+
+        // So at `MAX_BLOCKS`, where the push that cuts parses the text from
+        // its start, and each other push about its tail.
+        let at = "p\n\n".repeat(MAX_BLOCKS - 2);
+        let reply = at.clone() + "q\n1. a\n   b\n   -\n";
+        let mut blocks = parse(&at);
+        blocks.push(paragraph(vec![text("q"), Inline::SoftBreak, text("1.")]));
+        blocks.push(rest_block("a\n   b\n   -\n"));
+        assert_eq!(parse(&reply), blocks);
+        let mut stream = MarkdownStream::new();
+        let mut from_start = 0;
+        for piece in in_pieces(&reply, 1) {
+            let tail = stream.text.len() + piece.len() - stream.tail;
+            let parsed_len = stream.parsed_len;
+            stream.push(piece);
+            let parsed = stream.parsed_len - parsed_len;
+            if parsed > 3 * tail + 1 {
+                let len = stream.text.len();
+                assert!(parsed <= tail + len, "{parsed} > {tail} + {len}");
+                from_start += 1;
+            }
+        }
+        assert_eq!(stream.blocks(), blocks);
+        assert_eq!(from_start, 1);
+    }
+
+    /// A block's start can't move once its line and the next are whole, but
+    /// the lines up to a paragraph's or heading's end can change whether it
+    /// counts. Here the last line of a task list item, and of a note, which
+    /// a stream parses whole, underlines its text for a moment, making it a
+    /// heading past the bound, and a paragraph past the bound becomes a link
+    /// reference definition. Each reply ends within the bound.
+    #[test]
+    fn streaming_a_cut_that_a_later_line_moves() {
+        let bounds = Bounds {
+            formulas: 2,
+            table_cells: 3,
+            blocks: 1,
+        };
+        for reply in [
+            "- [ ] a\n  b\n  -c",
+            "[^a]: a\n    b\n    -c\n",
+            "p\n\n[a\nb\nc]: https://a\n",
+        ] {
+            let blocks = parse(reply);
+            assert_eq!(parse_within(reply, bounds), blocks, "{reply:?}");
+            for len in 1..=reply.len() {
+                let stream = stream_within(reply, len, bounds);
+                assert_eq!(stream.blocks(), blocks, "{reply:?} {len}");
+            }
         }
     }
 
