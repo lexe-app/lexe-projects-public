@@ -440,15 +440,16 @@ impl Renderer<'_> {
             (None, None, Some(_)) => ToolStatus::Waiting,
             (_, None, _) => ToolStatus::Running,
         };
-        let exit_code = match (status, result) {
-            (ToolStatus::Failed, Some((output, _))) => exit_code(name, output),
+        let shell_status = match (status, result) {
+            (ToolStatus::Failed, Some((output, _))) =>
+                shell_status(name, output),
             _ => None,
         };
-        // A command that exited non-zero ran, so its title says it was done.
-        let titled = if exit_code.is_some() {
-            ToolStatus::Done
-        } else {
-            status
+        let exit_code = shell_status.and_then(exit_code);
+        // A command that ran, however it ended, says so in its title.
+        let titled = match shell_status.is_some_and(ran) {
+            true => ToolStatus::Done,
+            false => status,
         };
         let output = result
             .map(|(output, _)| output.iter().filter_map(output_part).collect())
@@ -869,17 +870,39 @@ fn request_key(prefix: &str, re: RecordRef) -> String {
     format!("{prefix}-{}-{}", re.writer, re.n)
 }
 
-/// The exit status of a `shell` call whose command ran and exited non-zero,
-/// read from the last paragraph of its failed result's `output`. None for
-/// any other call, or one killed or cut to fit the log.
-fn exit_code(name: &str, output: &[Part]) -> Option<i32> {
+/// The last paragraph of a failed `shell` call's result `output`, where the
+/// shell tool says how its command ended, or why it didn't run. None for
+/// another tool.
+fn shell_status<'a>(name: &str, output: &'a [Part]) -> Option<&'a str> {
     let ("shell", [Part::Text { text }]) = (name, output) else {
         return None;
     };
     let last = text
         .rsplit_once("\n\n")
         .map_or(text.as_str(), |(_, last)| last);
-    last.strip_prefix("Command exited with code ")?.parse().ok()
+    Some(last)
+}
+
+/// The exit status in a shell call's `status`, if its command exited
+/// non-zero.
+fn exit_code(status: &str) -> Option<i32> {
+    status
+        .strip_prefix("Command exited with code ")?
+        .parse()
+        .ok()
+}
+
+/// Whether a shell call's `status` says its command ran: it exited, timed
+/// out, was killed, or lost its runner. A call refused before it ran, or
+/// whose status was cut to fit the log, says none of these.
+fn ran(status: &str) -> bool {
+    const RAN: [&str; 4] = [
+        "Command exited with code ",
+        "Command timed out after ",
+        "Command was killed",
+        "The command's runner failed",
+    ];
+    RAN.iter().any(|said| status.starts_with(said))
 }
 
 fn output_part(part: &Part) -> Option<OutputPart> {
@@ -1954,18 +1977,29 @@ pub(crate) mod test {
         assert!(failed);
     }
 
-    /// A shell call whose command ran and exited non-zero carries its exit
-    /// status, as the shell tool's last paragraph says, and reads as run.
-    /// One killed, one whose text was cut to fit the log, and another tool's
-    /// fail plainly.
+    /// A failed shell call whose command ran reads as run, as the shell
+    /// tool's last paragraph says: one that exited non-zero, which carries
+    /// its exit status, one that timed out, one killed, and one whose runner
+    /// failed. One refused before it ran, one whose text was cut to fit the
+    /// log, and another tool's read as calls that failed.
     #[test]
-    fn a_shell_call_that_exited_non_zero_carries_its_status() {
+    fn a_failed_shell_call_that_ran_reads_as_run() {
         let cut = "[Cut to fit the log: 10 of 20 bytes kept.]";
+        let runner = "The command's runner failed; its exit status is unknown.";
         let ended = [
             ("shell", "Dec 1\n\nCommand exited with code 1".to_owned()),
             ("shell", "Command exited with code 127".to_owned()),
-            ("shell", "Command timed out after 30 seconds".to_owned()),
+            (
+                "shell",
+                "starting\n\nCommand timed out after 5 seconds".to_owned(),
+            ),
             ("shell", "Command was killed".to_owned()),
+            ("shell", format!("partial\n\n{runner}")),
+            (
+                "shell",
+                "Invalid timeout: must be a finite number of seconds"
+                    .to_owned(),
+            ),
             ("shell", format!("a\n\nCommand exited with code 2\n\n{cut}")),
             ("read", "Command exited with code 1".to_owned()),
         ];
@@ -2003,7 +2037,9 @@ pub(crate) mod test {
         let said = [
             (Some(1), "Ran"),
             (Some(127), "Ran"),
-            (None, "Running"),
+            (None, "Ran"),
+            (None, "Ran"),
+            (None, "Ran"),
             (None, "Running"),
             (None, "Running"),
             (None, "Reading"),

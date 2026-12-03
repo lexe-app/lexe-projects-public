@@ -1540,13 +1540,13 @@ impl AccountState {
     /// request of this device's that the log took. Its `author` is the
     /// home's word alone.
     pub fn is_mine(&self, node: &Node) -> bool {
-        match &node.payload {
-            Payload::User {
-                from: Some(from), ..
-            } =>
-                from.writer == self.device && self.my_requests.contains(&from.n),
-            _ => false,
-        }
+        let Payload::User {
+            from: Some(from), ..
+        } = &node.payload
+        else {
+            return false;
+        };
+        from.writer == self.device && self.my_requests.contains(&from.n)
     }
 
     /// The routine whose run sent `node`, if it is a message one did.
