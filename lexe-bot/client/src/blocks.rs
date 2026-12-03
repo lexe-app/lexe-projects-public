@@ -389,10 +389,20 @@ impl Renderer<'_> {
             (None, None, Some(_)) => ToolStatus::Waiting,
             (_, None, _) => ToolStatus::Running,
         };
+        let exit_code = match (status, result) {
+            (ToolStatus::Failed, Some((output, _))) => exit_code(name, output),
+            _ => None,
+        };
+        // A command that exited non-zero ran, so its title says it was done.
+        let titled = if exit_code.is_some() {
+            ToolStatus::Done
+        } else {
+            status
+        };
         let output = result
             .map(|(output, _)| output.iter().filter_map(output_part).collect())
             .unwrap_or_default();
-        let title = self.title(node.id, name, input, status);
+        let title = self.title(node.id, name, input, titled);
         self.push(
             node.id.to_string(),
             Some(node.at),
@@ -402,6 +412,7 @@ impl Renderer<'_> {
                 title,
                 input: input.to_owned(),
                 status,
+                exit_code,
                 running_since: None,
                 output,
                 branches: self.own_branches(node),
@@ -428,7 +439,7 @@ impl Renderer<'_> {
                 }
             },
         };
-        let title = self.title(node.id, name, input, status);
+        let title = self.title(node.id, name, input, titled);
         self.push(
             approval_key(node.id),
             at,
@@ -694,6 +705,7 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 title,
                 input: live.tool_input.clone(),
                 status,
+                exit_code: None,
                 running_since: None,
                 output: Vec::new(),
                 branches: None,
@@ -792,6 +804,19 @@ fn approval_key(call: NodeId) -> String {
 
 fn request_key(prefix: &str, re: RecordRef) -> String {
     format!("{prefix}-{}-{}", re.writer, re.n)
+}
+
+/// The exit status of a `shell` call whose command ran and exited non-zero,
+/// read from the last paragraph of its failed result's `output`. None for
+/// any other call, or one killed or cut to fit the log.
+fn exit_code(name: &str, output: &[Part]) -> Option<i32> {
+    let ("shell", [Part::Text { text }]) = (name, output) else {
+        return None;
+    };
+    let last = text
+        .rsplit_once("\n\n")
+        .map_or(text.as_str(), |(_, last)| last);
+    last.strip_prefix("Command exited with code ")?.parse().ok()
 }
 
 fn output_part(part: &Part) -> Option<OutputPart> {
@@ -1866,6 +1891,63 @@ pub(crate) mod test {
         assert!(failed);
     }
 
+    /// A shell call whose command ran and exited non-zero carries its exit
+    /// status, as the shell tool's last paragraph says, and reads as run.
+    /// One killed, one whose text was cut to fit the log, and another tool's
+    /// fail plainly.
+    #[test]
+    fn a_shell_call_that_exited_non_zero_carries_its_status() {
+        let cut = "[Cut to fit the log: 10 of 20 bytes kept.]";
+        let ended = [
+            ("shell", "Dec 1\n\nCommand exited with code 1".to_owned()),
+            ("shell", "Command exited with code 127".to_owned()),
+            ("shell", "Command timed out after 30 seconds".to_owned()),
+            ("shell", "Command was killed".to_owned()),
+            ("shell", format!("a\n\nCommand exited with code 2\n\n{cut}")),
+            ("read", "Command exited with code 1".to_owned()),
+        ];
+        let mut log = started();
+        for ((name, text), n) in ended.into_iter().zip((3..).step_by(2)) {
+            let call = Payload::ToolCall {
+                call: format!("call_{n}"),
+                name: name.to_owned(),
+                input: r#"{"command":"date"}"#.to_owned(),
+                gate: None,
+                reason: None,
+            };
+            log.node(id(n), call, None);
+            let result = Payload::ToolResult {
+                call: format!("call_{n}"),
+                output: vec![Part::Text { text }],
+                is_error: true,
+            };
+            log.node(id(n + 1), result, None);
+        }
+
+        let shown = log
+            .blocks()
+            .into_iter()
+            .filter_map(|block| match block.content {
+                BlockContent::ToolCall {
+                    status: ToolStatus::Failed,
+                    exit_code,
+                    title,
+                    ..
+                } => Some((exit_code, title.action)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let said = [
+            (Some(1), "Ran"),
+            (Some(127), "Ran"),
+            (None, "Running"),
+            (None, "Running"),
+            (None, "Running"),
+            (None, "Reading"),
+        ];
+        assert_eq!(shown, said.map(|(code, action)| (code, action.to_owned())));
+    }
+
     /// An approval says why it asks when its call's node gives a reason
     /// this version knows: a call outside a machine's sandbox, or an older
     /// node's call that read mail first, carries the words, and a call that
@@ -2512,6 +2594,7 @@ pub(crate) mod test {
                 title: ToolTitle::of(name, input, ToolStatus::Writing),
                 input: input.to_owned(),
                 status: ToolStatus::Writing,
+                exit_code: None,
                 running_since: None,
                 output: Vec::new(),
                 branches: None,

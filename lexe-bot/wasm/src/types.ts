@@ -161,6 +161,11 @@ title: ToolTitle,
  */
 input: string, status: ToolStatus, 
 /**
+ * The exit status of a `shell` command that ran and exited
+ * non-zero, so `Failed`, which a UI shows in place of "Failed".
+ */
+exit_code: number | null, 
+/**
  * When this device first showed the call running, in milliseconds
  * by its clock; none in any other status, or while its chat runs no
  * turn, as when the turn ended without its result. A device that
