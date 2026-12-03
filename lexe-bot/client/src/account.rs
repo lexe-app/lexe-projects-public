@@ -1531,6 +1531,20 @@ impl AccountState {
         self.run(chat) != RunView::Idle
     }
 
+    /// Whether a move of `chat`'s head would wait for the chat's turn to
+    /// end, as its home holds such a move until then. The UIs offer no move
+    /// while the turn is open, so a move asked for then raced the turn's
+    /// start, and is better not sent than done late. A halted `home`
+    /// refuses the move first.
+    pub(crate) fn head_waits(
+        &self,
+        home: &HomeId,
+        chat: &ChatId,
+    ) -> Result<bool, ErrorView> {
+        self.refuse_halted(home)?;
+        Ok(self.turn_open(chat))
+    }
+
     /// Notes the waits the views show at `now`, by this device's clock:
     /// each running chat's turn, heard of from `now` unless it was before,
     /// and each home that shows waking, from `now` unless it did before. A

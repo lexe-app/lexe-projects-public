@@ -9337,22 +9337,38 @@ mod test {
         ui.until("the second", |m| user(m, "And this", &[&plan]).is_some())
             .await;
 
+        // While a turn runs, an edit is refused, saying why, and a rewind is
+        // dropped, so each goes once the turn has ended. The edit asks for a
+        // quick reply, so that its turn ends rather than wait at a call for
+        // approval.
+        let idle = |m: &Mirror| {
+            m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        };
         let first = user(&ui.mirror, "", &[&notes]).unwrap();
-        client.dispatch(Intent::Edit {
+        let quick = "Read this quickly";
+        let edit = || Intent::Edit {
             chat: chat.id.clone(),
-            node: first,
-            text: "Read this".to_owned(),
-        });
-        ui.until("edited", |m| user(m, "Read this", &[&notes]).is_some())
+            node: first.clone(),
+            text: quick.to_owned(),
+        };
+        client.dispatch(edit());
+        ui.drain();
+        let refused = ui.errors.drain(..).map(|e| e.message);
+        let refused = refused.collect::<Vec<_>>();
+        assert_eq!(refused, ["Not sent: wait for this turn to end"]);
+        ui.until("the second's end", idle).await;
+        client.dispatch(edit());
+        ui.until("edited", |m| user(m, quick, &[&notes]).is_some())
             .await;
+        ui.until("the edit's end", idle).await;
 
-        let edited = user(&ui.mirror, "Read this", &[&notes]).unwrap();
+        let edited = user(&ui.mirror, quick, &[&notes]).unwrap();
         client.dispatch(Intent::Rewind {
             chat: chat.id.clone(),
             node: edited,
         });
         ui.until("rewound", |m| m.blocks.is_empty()).await;
-        let rewound = (chat.id.clone(), "Read this".to_owned(), vec![notes]);
+        let rewound = (chat.id.clone(), quick.to_owned(), vec![notes]);
         assert_eq!(ui.composer.take(), Some(rewound));
 
         let eleven = vec![plan; MAX_ATTACHMENTS + 1];

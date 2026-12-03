@@ -1229,6 +1229,9 @@ impl Account {
             }
             Intent::Rewind { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
+                if state.head_waits(&home, &chat)? {
+                    return Ok(Vec::new());
+                }
                 let node = state.user_node(&node)?;
                 let Payload::User {
                     text, attachments, ..
@@ -1249,6 +1252,12 @@ impl Account {
             }
             Intent::Edit { chat, node, text } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
+                // Refused, not dropped, so the edit's text isn't lost without
+                // a word.
+                if state.head_waits(&home, &chat)? {
+                    let error = "Not sent: wait for this turn to end";
+                    return Err(ErrorView::new(ErrorKind::Other, error));
+                }
                 let node = state.user_node(&node)?;
                 let Payload::User { attachments, .. } = &node.payload else {
                     unreachable!("A user node");
@@ -1262,6 +1271,9 @@ impl Account {
             }
             Intent::Regenerate { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
+                if state.head_waits(&home, &chat)? {
+                    return Ok(Vec::new());
+                }
                 let mut node = state.node(&node)?;
                 while !matches!(node.payload, Payload::User { .. }) {
                     let parent = node.parent.and_then(|p| state.model.node(&p));
@@ -1277,11 +1289,7 @@ impl Account {
             Intent::ShowBranch { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.node(&node)?.id;
-                // Its home would hold the move until the turn ends, so a
-                // press that raced the turn's start is dropped, not left to
-                // act late. A halted home's refusal still shows.
-                state.refuse_halted(&home)?;
-                if state.turn_open(&chat) {
+                if state.head_waits(&home, &chat)? {
                     return Ok(Vec::new());
                 }
                 let head = Some(state.newest_leaf(chat, node));
@@ -2655,5 +2663,57 @@ mod test {
         harness.message(run(RunState::Idle));
         let effects = harness.state.dispatch(switch(), harness.now);
         assert!(effects.iter().any(|e| matches!(e, Effect::Append(_))));
+    }
+
+    /// A rewind, an edit or a regeneration asked for while the chat's turn
+    /// is open is not sent, as its home would take it only once the turn
+    /// ends. An edit says why, and a rewind fills no composer. Once the
+    /// turn ends, each is sent.
+    #[test]
+    fn a_head_move_while_the_turn_is_open_sends_nothing() {
+        let (chat, node) = (chat().to_string(), id(1).to_string());
+        let moves = [
+            Intent::Rewind {
+                chat: chat.clone(),
+                node: node.clone(),
+            },
+            Intent::Edit {
+                chat: chat.clone(),
+                node: node.clone(),
+                text: "Hello".to_owned(),
+            },
+            Intent::Regenerate { chat, node },
+        ];
+        for intent in moves {
+            let name = format!("{intent:?}");
+            let rewind = matches!(intent, Intent::Rewind { .. });
+            let edit = matches!(intent, Intent::Edit { .. });
+            let said = |harness: &mut Harness| {
+                let once = std::mem::take(&mut harness.state.once);
+                let refused =
+                    once.iter().any(|u| matches!(u, Update::Error { .. }));
+                let composed =
+                    once.iter().any(|u| matches!(u, Update::Composer { .. }));
+                (refused, composed)
+            };
+            let mut harness = Harness::new();
+            said(&mut harness);
+            let effects = harness.state.dispatch(intent.clone(), harness.now);
+            assert!(effects.is_empty(), "{name}");
+            assert_eq!(said(&mut harness), (edit, false), "{name}");
+
+            let re = harness.turns.remove(0);
+            let body = Body::Ack {
+                re,
+                outcome: Outcome::Done,
+            };
+            harness.update(|log, _| log.write(home().into(), body));
+            harness.message(run(RunState::Idle));
+            said(&mut harness);
+            let effects = harness.state.dispatch(intent, harness.now);
+            let sent = effects.iter().any(|e| matches!(e, Effect::Append(_)));
+            assert!(sent, "{name}");
+            assert_eq!(said(&mut harness), (false, rewind), "{name}");
+        }
     }
 }

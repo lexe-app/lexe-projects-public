@@ -156,20 +156,20 @@ pub enum Intent {
         chat: String,
     },
     /// Rewinds to just before user message `node`, and puts its text and
-    /// files back in the composer.
+    /// files back in the composer. Dropped while the chat's turn is open.
     Rewind {
         chat: String,
         node: String,
     },
     /// Sends `text` in place of user message `node`, as a new branch, with
-    /// the message's files.
+    /// the message's files. Refused while the chat's turn is open.
     Edit {
         chat: String,
         node: String,
         text: String,
     },
     /// Runs again from the user message `node` answers, or `node` itself,
-    /// as a new branch.
+    /// as a new branch. Dropped while the chat's turn is open.
     Regenerate {
         chat: String,
         node: String,
