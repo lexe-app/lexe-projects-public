@@ -242,6 +242,10 @@ pub enum EmailChange {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct SyncView {
     pub state: SyncState,
+    /// No sync of this device has yet reached the account's log's end, so
+    /// the list of chats holds only those it asked for since unlock, until
+    /// the sync is live.
+    pub first_sync: bool,
     /// Records that the server withheld, which their writers' counts
     /// skipping show: what the chats may be missing.
     pub withheld: u64,

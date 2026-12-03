@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::{Mark, Verdict},
-    client::Account,
+    client::{Account, Effect},
     platform::{Kept, KeptData, Socket, SocketMessage},
     remote::{Ctx, KeptError, Outdated, TaskError},
     update::Update,
@@ -91,6 +91,11 @@ struct Stamp {
     epoch: Option<u32>,
     /// The last entry of the replica it replaced, if it was rebuilt.
     mark: Option<Mark>,
+    /// Whether the replica holds part of a first sync, one that hasn't yet
+    /// reached the log's end.
+    // compat: A replica stamped before this field counts as whole.
+    #[serde(default)]
+    first_sync: bool,
 }
 
 /// What a sync task keeps across connections.
@@ -211,7 +216,18 @@ impl Ctx {
             let kept = KeptError::of(&error);
             self.keep_json(Self::REFUSED, Some(&kept)).await?;
         }
-        account.state.first_sync = after == 0;
+        // What a first sync kept may hold a chat that the log deletes further
+        // on, so the sync goes on across restarts until it reaches the log's
+        // end.
+        let first_sync = after == 0 || stamp.first_sync;
+        if first_sync && !stamp.first_sync {
+            let stamp = Stamp {
+                first_sync,
+                ..stamp
+            };
+            self.keep_json(Self::REPLICA, Some(&stamp)).await?;
+        }
+        account.state.first_sync = first_sync;
         account.state.mark = stamp.mark.filter(|mark| mark.seq > after);
         Ok(account)
     }
@@ -227,6 +243,7 @@ impl Ctx {
             version: 1,
             epoch: None,
             mark: None,
+            first_sync: false,
         });
         if stamp.version == REPLICA_VERSION {
             // compat: Those from before epochs are of epoch 0, unless they
@@ -258,6 +275,7 @@ impl Ctx {
             version: stamp.version,
             epoch,
             mark,
+            first_sync: false,
         };
         self.keep_json(Self::REPLICA, Some(&kept)).await?;
         self.write(|p| p.clear_log()).await?;
@@ -276,17 +294,36 @@ impl Ctx {
         account: &mut Account,
         epoch: u32,
     ) -> Result<(), TaskError> {
-        self.keep_epoch(epoch).await?;
+        self.keep_epoch(epoch, false).await?;
         account.state.model.adopt(epoch);
         Ok(())
     }
 
-    /// Keeps `epoch` as the empty replica's, before it takes any entry.
-    async fn keep_epoch(&self, epoch: u32) -> Result<(), TaskError> {
+    /// Keeps `epoch` as the empty replica's, before it takes any entry, and
+    /// whether a first sync fills it.
+    async fn keep_epoch(
+        &self,
+        epoch: u32,
+        first_sync: bool,
+    ) -> Result<(), TaskError> {
         let stamp = Stamp {
             version: REPLICA_VERSION,
             epoch: Some(epoch),
             mark: None,
+            first_sync,
+        };
+        self.keep_json(Self::REPLICA, Some(&stamp)).await
+    }
+
+    /// Unmarks the replica as a first sync's, once the sync has reached the
+    /// log's end, so that the next unlock lists every chat at once.
+    async fn end_first_sync(&self) -> Result<(), TaskError> {
+        let Some(stamp) = self.load_json::<Stamp>(Self::REPLICA).await? else {
+            return Ok(());
+        };
+        let stamp = Stamp {
+            first_sync: false,
+            ..stamp
         };
         self.keep_json(Self::REPLICA, Some(&stamp)).await
     }
@@ -559,7 +596,15 @@ impl Ctx {
     /// Shows the sync live, as the server took its socket, and reads what
     /// the account and its homes are now.
     async fn go_live(&self, rejoin: bool) {
+        let first_sync = self.read_account(|account| account.state.first_sync);
         self.set_sync(SyncState::Live);
+        // The catch-up appended all it read, so the replica reaches the log's
+        // end.
+        if first_sync.unwrap_or(false)
+            && let Err(e) = self.end_first_sync().await
+        {
+            self.error(e);
+        }
         self.refresh_credit();
         // A home that the log names only now, as after a sign-in, is acted on
         // at once, not at the next read of the homes.
@@ -622,6 +667,8 @@ impl Ctx {
         let mut verdicts = Vec::with_capacity(entries.len());
         let mut refused = None;
         let mut credit_spent = false;
+        let mut searched = None;
+        let mut first_ended = false;
         let mut heard = BTreeSet::new();
         self.in_slices(|| {
             let more = self.update_account(|account| {
@@ -644,7 +691,8 @@ impl Ctx {
                 credit_spent |= std::mem::take(&mut account.state.credit_spent);
                 heard.append(&mut account.state.homes_heard);
                 if !more && seq >= latest && refused.is_none() {
-                    account.state.set_sync(SyncState::Live);
+                    first_ended = account.state.first_sync;
+                    searched = account.state.set_sync(SyncState::Live);
                 }
                 more
             });
@@ -654,6 +702,7 @@ impl Ctx {
         if credit_spent {
             self.refresh_credit();
         }
+        self.run_effect(searched);
         // A home that wrote is up, so its session, if it waits to try again,
         // tries at once.
         for home in heard {
@@ -687,6 +736,9 @@ impl Ctx {
         let replica = unkept.last().map_or(sync.replica, |kept| kept.seq);
         self.write(|p| p.append_log(unkept)).await?;
         sync.replica = replica;
+        if first_ended {
+            self.end_first_sync().await?;
+        }
         self.update_account(|account| account.state.replica_bytes += bytes);
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
@@ -799,7 +851,16 @@ impl Ctx {
     }
 
     fn set_sync(&self, sync: SyncState) {
-        self.update_account(|account| account.state.set_sync(sync));
+        let searched =
+            self.update_account(|account| account.state.set_sync(sync));
+        self.run_effect(searched.flatten());
+    }
+
+    /// Runs `effect`, if any, as the client runs an intent's.
+    fn run_effect(&self, effect: Option<Effect>) {
+        if let Some(client) = self.client.upgrade() {
+            client.run(effect.into_iter().collect());
+        }
     }
 
     /// Whether the server's log is of another epoch than the replica's, as
@@ -808,9 +869,11 @@ impl Ctx {
     /// writing nothing more and keeping its replica. An empty replica, whose
     /// epoch is unknown, takes the one said.
     async fn reset(&self, said: u32) -> Result<bool, TaskError> {
-        let epoch = self.read_account(|account| account.state.model.epoch())?;
+        let (epoch, first_sync) = self.read_account(|account| {
+            (account.state.model.epoch(), account.state.first_sync)
+        })?;
         let Some(epoch) = epoch else {
-            self.keep_epoch(said).await?;
+            self.keep_epoch(said, first_sync).await?;
             self.update_account(|account| account.state.model.adopt(said))
                 .ok_or(TaskError::Stopped)?;
             return Ok(false);

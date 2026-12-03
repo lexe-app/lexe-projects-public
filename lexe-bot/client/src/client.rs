@@ -1227,7 +1227,7 @@ impl Account {
         let mut composer = None;
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
-                let chat = chat.as_deref().map(|chat| state.known_chat(chat));
+                let chat = chat.as_deref().map(|chat| state.listed_chat(chat));
                 return Ok(state.open_chat(chat.transpose()?, now));
             }
             Intent::Search { query } =>
@@ -1734,6 +1734,7 @@ impl Account {
             Request::Routine(_) | Request::Unknown => None,
         };
         let creates = request.creates();
+        state.made_here.extend(creates);
         let body = Body::Request {
             home,
             chat,

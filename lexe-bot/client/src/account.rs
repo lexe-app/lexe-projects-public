@@ -322,9 +322,13 @@ pub(crate) struct AccountState {
     pub models: Vec<ModelView>,
     /// Where the copy of the log is, as the backend reports it.
     pub sync: SyncState,
-    /// The replica was empty at unlock, and the sync hasn't been live since,
-    /// so the model may not yet have a home's retirement.
+    /// No sync of this device has yet reached the log's end, as when the
+    /// replica was empty at unlock or a first sync cut short kept it. So the
+    /// model may not yet have a home's retirement or a chat's deletion.
     pub first_sync: bool,
+    /// The chats this device asked for since unlock, by a new chat or a
+    /// fork: all that a first sync lists.
+    pub made_here: BTreeSet<ChatId>,
     /// The last entry of the replica before it was rebuilt, until the
     /// rebuilt one reaches it: what it holds up to there was checked when
     /// it was fresh.
@@ -726,6 +730,7 @@ impl AccountState {
             models: Vec::new(),
             sync: SyncState::Connecting,
             first_sync: false,
+            made_here: BTreeSet::new(),
             mark: None,
             markdown: HashMap::new(),
             titles: HashMap::new(),
@@ -797,12 +802,18 @@ impl AccountState {
         self.forged_before += u64::from(dropped);
     }
 
-    /// Sets where the copy of the log is. Going live ends the first sync.
-    pub fn set_sync(&mut self, sync: SyncState) {
-        if sync == SyncState::Live {
-            self.first_sync = false;
-        }
+    /// Sets where the copy of the log is. Going live ends the first sync and
+    /// lists every chat, so a search under way runs again, by the task this
+    /// returns.
+    pub fn set_sync(&mut self, sync: SyncState) -> Option<Effect> {
+        let first_ended = self.first_sync && sync == SyncState::Live;
         self.sync = sync;
+        if !first_ended {
+            return None;
+        }
+        self.first_sync = false;
+        let query = self.search.as_ref()?.query().to_owned();
+        self.search(query)
     }
 
     /// What follows from a record the model accepted.
@@ -1781,6 +1792,10 @@ impl AccountState {
             asked.run.filter(|run| run.routine == routine.id)?;
             asked.chat
         })?;
+        // Its row links to the chat, so never to one the list hides.
+        if !self.listed(&chat) {
+            return None;
+        }
         let call = self.waiting_call(&chat)?;
         Some(WaitingView {
             chat: chat.to_string(),
@@ -1837,6 +1852,22 @@ impl AccountState {
     /// `chat`, if it exists or is asked for.
     pub fn known_chat(&self, chat: &str) -> Result<ChatId, ErrorView> {
         self.known_chat_home(chat).map(|(id, _)| id)
+    }
+
+    /// `chat`, if the list of chats shows it, as it must to open.
+    pub fn listed_chat(&self, chat: &str) -> Result<ChatId, ErrorView> {
+        let id = helpers::parse_id::<ChatId>(chat)?;
+        if !self.listed(&id) {
+            let error = "This chat shows once your chats have loaded";
+            return Err(ErrorView::new(ErrorKind::Other, error));
+        }
+        self.known_chat(chat)
+    }
+
+    /// Whether the list of chats may show `chat`: a first sync lists only
+    /// the chats made here, as the log may delete any other further on.
+    fn listed(&self, chat: &ChatId) -> bool {
+        !self.first_sync || self.made_here.contains(chat)
     }
 
     /// `chat`, if the log has it.
@@ -2026,12 +2057,14 @@ impl AccountState {
 
     // --- Views --- //
 
-    /// Every chat, newest first: those created, and those requested.
+    /// Every chat [`listed`](Self::listed), newest first: those created, and
+    /// those requested.
     pub fn chat_summaries(&self) -> Vec<ChatSummary> {
+        let shown = |chat: &ChatId| self.listed(chat) && !self.deleting(chat);
         let mut chats = self
             .model
             .chats()
-            .filter(|chat| !self.deleting(&chat.id))
+            .filter(|chat| shown(&chat.id))
             .map(|chat| ChatSummary {
                 id: chat.id.to_string(),
                 home: chat.home.to_string(),
@@ -2053,7 +2086,10 @@ impl AccountState {
                 Request::Fork { chat, .. } => (chat, "Fork".to_owned()),
                 _ => return None,
             };
-            (self.model.chat(chat).is_none()).then(|| ChatSummary {
+            if self.model.chat(chat).is_some() || !shown(chat) {
+                return None;
+            }
+            Some(ChatSummary {
                 id: chat.to_string(),
                 home: asked.home.to_string(),
                 title,
@@ -2145,6 +2181,7 @@ impl AccountState {
         let skips = self.model.skips().iter();
         SyncView {
             state: self.sync.clone(),
+            first_sync: self.first_sync,
             withheld: skips
                 .fold(0, |sum, skip| sum.saturating_add(skipped(skip))),
             forged: self

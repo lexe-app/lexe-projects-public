@@ -214,6 +214,11 @@ impl Search {
         matches!(self.progress, Progress::Text { .. })
     }
 
+    /// The query, as asked, up to the most characters.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     /// The view, with `chats`, the list as it shows now: a hit whose chat it
     /// no longer shows is left out, and each has its title as it is now.
     pub fn view(&self, chats: &[ChatSummary]) -> SearchView {

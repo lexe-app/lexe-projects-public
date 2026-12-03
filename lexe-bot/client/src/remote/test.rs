@@ -141,6 +141,7 @@ use crate::{
 mod blobs;
 mod disk;
 mod files;
+mod first_sync;
 mod halted;
 mod opened;
 mod quiet;
@@ -331,6 +332,9 @@ struct Servers {
     card_subscription: bool,
     /// Holds reads of the log until cleared.
     hold_log_reads: bool,
+    /// How many more reads of the log to answer, if set, before holding
+    /// the rest until cleared.
+    log_reads_left: Option<usize>,
     /// The most records a read of the log gives, if set, as a server whose
     /// byte limit ends a page early does.
     read_page: Option<usize>,
@@ -1811,6 +1815,9 @@ impl Servers {
             .get(&account)
             .map(Vec::as_slice)
             .unwrap_or_default();
+        if let Some(left) = &mut self.log_reads_left {
+            *left -= 1;
+        }
         let limit = param("limit").min(self.read_page.unwrap_or(usize::MAX));
         let records = log.iter().skip(param("after")).take(limit);
         Ok(json!(ReadResponse {
@@ -2737,6 +2744,38 @@ impl Writer {
         body: Body,
     ) -> RecordRef {
         let n = self.read(servers).next_n(&writer);
+        let (sealed, name) = self.seal(epoch, writer, n, body);
+        servers.push(self.account, vec![sealed], Self::now());
+        name
+    }
+
+    /// Appends `bodies` at once, as `writer`, reading the log once: for a
+    /// log too long to read again per record.
+    fn write_all(
+        &self,
+        servers: &mut Servers,
+        writer: WriterId,
+        bodies: impl IntoIterator<Item = Body>,
+    ) {
+        let epoch = servers.epochs.read;
+        let first = self.read(servers).next_n(&writer);
+        let sealed = bodies
+            .into_iter()
+            .zip(first..)
+            .map(|(body, n)| self.seal(epoch, writer, n, body).0)
+            .collect();
+        servers.push(self.account, sealed, Self::now());
+    }
+
+    /// `body` as `writer`'s record `n` of epoch `epoch`, sealed, and its
+    /// name.
+    fn seal(
+        &self,
+        epoch: u32,
+        writer: WriterId,
+        n: u64,
+        body: Body,
+    ) -> (SealedRecord, RecordRef) {
         let record = Record {
             v: Record::VERSION,
             epoch,
@@ -2752,13 +2791,13 @@ impl Writer {
             false => home_key.key_pair(),
         };
         let sealed = self.log_key.seal_record(&mut SysRng::new(), key, &record);
+        (SealedRecord(sealed.unwrap()), record.as_ref())
+    }
+
+    /// Now, in unix seconds, as the server dates an append.
+    fn now() -> u64 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        servers.push(
-            self.account,
-            vec![SealedRecord(sealed.unwrap())],
-            now.as_secs(),
-        );
-        record.as_ref()
+        now.as_secs()
     }
 
     /// Runs a routine of `home`'s, due at unix milliseconds
@@ -3102,7 +3141,9 @@ impl Platform for TestPlatform {
             let url = &request.url;
             let held = |servers: &Servers| {
                 (url.ends_with("/log/append") && servers.hold_appends)
-                    || (url.contains("/log/read") && servers.hold_log_reads)
+                    || (url.contains("/log/read")
+                        && (servers.hold_log_reads
+                            || servers.log_reads_left == Some(0)))
                     || (url.ends_with("/v1/account") && servers.hold_homes)
                     || (url.ends_with("/v1/account/password")
                         && servers.hold_password)
@@ -3426,42 +3467,45 @@ impl Watch {
             else {
                 continue;
             };
-            match update.expect("The client lives") {
-                Update::Session { session } => self.session = Some(session),
-                Update::Chats { chats } => self.chats = chats,
-                Update::Chat { chat } => self.chat = chat,
-                Update::Credits { credits } => self.credits = credits,
-                Update::CreditHistory { history } =>
-                    self.credit_history = history,
-                Update::Blocks { keys, blocks, .. } => {
-                    let keys = keys.unwrap_or_else(|| {
-                        self.blocks.iter().map(|b| b.key.clone()).collect()
-                    });
-                    let mut by_key = self
-                        .blocks
-                        .drain(..)
-                        .chain(blocks)
-                        .map(|block| (block.key.clone(), block))
-                        .collect::<BTreeMap<_, _>>();
-                    self.blocks =
-                        keys.iter().filter_map(|k| by_key.remove(k)).collect();
-                }
-                Update::Homes { homes } => self.homes = homes,
-                Update::Error { error } => self.errors.push(error),
-                Update::PasswordChanged { error } =>
-                    self.password_changed = Some(error),
-                Update::Models { models } => self.models = models,
-                Update::Settings { settings } => {
-                    let deposit = settings.as_ref().map(|s| &s.deposit);
-                    if deposit.is_some_and(|d| self.deposits.last() != Some(d))
-                    {
-                        self.deposits.extend(deposit.cloned());
-                    }
-                    self.settings = settings;
-                }
-                Update::Routines { routines } => self.routines = routines,
-                _ => (),
+            self.apply(update.expect("The client lives"));
+        }
+    }
+
+    /// Applies `update`, as a UI does.
+    fn apply(&mut self, update: Update) {
+        match update {
+            Update::Session { session } => self.session = Some(session),
+            Update::Chats { chats } => self.chats = chats,
+            Update::Chat { chat } => self.chat = chat,
+            Update::Credits { credits } => self.credits = credits,
+            Update::CreditHistory { history } => self.credit_history = history,
+            Update::Blocks { keys, blocks, .. } => {
+                let keys = keys.unwrap_or_else(|| {
+                    self.blocks.iter().map(|b| b.key.clone()).collect()
+                });
+                let mut by_key = self
+                    .blocks
+                    .drain(..)
+                    .chain(blocks)
+                    .map(|block| (block.key.clone(), block))
+                    .collect::<BTreeMap<_, _>>();
+                self.blocks =
+                    keys.iter().filter_map(|k| by_key.remove(k)).collect();
             }
+            Update::Homes { homes } => self.homes = homes,
+            Update::Error { error } => self.errors.push(error),
+            Update::PasswordChanged { error } =>
+                self.password_changed = Some(error),
+            Update::Models { models } => self.models = models,
+            Update::Settings { settings } => {
+                let deposit = settings.as_ref().map(|s| &s.deposit);
+                if deposit.is_some_and(|d| self.deposits.last() != Some(d)) {
+                    self.deposits.extend(deposit.cloned());
+                }
+                self.settings = settings;
+            }
+            Update::Routines { routines } => self.routines = routines,
+            _ => (),
         }
     }
 
@@ -11464,6 +11508,31 @@ async fn chats_before_its_home_syncs() {
     };
     servers_hold(&platform, "the logged chat", |s| texts(s) == ["Hi"]).await;
     assert_eq!(writer.read(&platform.servers()).rejected(), []);
+}
+
+/// A chat this device asked for and then deleted, before its home answered,
+/// goes from the list at once, though the log doesn't have the deletion
+/// yet.
+#[tokio::test]
+async fn lists_no_chat_deleted_before_its_answer() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    let asked = |s: &Servers| writer.read(s).pending(&home).count() == 1;
+    servers_hold(&platform, "the logged request", asked).await;
+    watch.until("the new chat", |w| w.chats.len() == 1).await;
+
+    platform.servers().hold_appends = true;
+    let chat = watch.chats[0].id.clone();
+    client.dispatch(Intent::Delete { chat });
+    watch.until("the chat gone", |w| w.chats.is_empty()).await;
+    assert_eq!(watch.errors, []);
 }
 
 /// Focus wakes a new device's cloud home before the log has it back.

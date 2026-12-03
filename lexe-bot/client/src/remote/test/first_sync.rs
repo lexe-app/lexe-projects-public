@@ -1,0 +1,422 @@
+//! A device's first sync, which reads the account's whole log: its chat
+//! list shows only the chats it made until the sync ends, so that it never
+//! lists one that the log deletes further on. It goes on across restarts
+//! until it reaches the log's end.
+
+use std::{cell::Cell, time::Instant};
+
+use super::*;
+
+/// An account whose log holds chats that its cloud home wrote, the first of
+/// which another device deleted last.
+struct Filled {
+    platform: Arc<TestPlatform>,
+    writer: Writer,
+    home: HomeId,
+    /// The records from before the chats, which the sign-up wrote.
+    before: usize,
+    /// How many records the log holds.
+    len: usize,
+    deleted: ChatId,
+}
+
+impl Filled {
+    async fn new(chats: usize) -> Self {
+        let (client, platform, watch) = signed_up().await;
+        let writer = Writer::of(&client);
+        let home = *platform.servers().homes.keys().next().unwrap();
+        // Nobody reads the log as it fills.
+        drop((client, watch));
+        let mut servers = platform.servers();
+        servers.live.clear();
+
+        let before = servers.logs[&writer.account].len();
+        let ids = (0..chats)
+            .map(|_| ChatId::from_rng(&mut SysRng::new()))
+            .collect::<Vec<_>>();
+        let bodies = ids
+            .iter()
+            .enumerate()
+            .flat_map(|(i, chat)| Self::chat(i, *chat, home));
+        writer.write_all(&mut servers, home.into(), bodies);
+        let delete = Body::Delete { chat: ids[0] };
+        writer.write(&mut servers, Writer::device(), delete);
+
+        let len = servers.logs[&writer.account].len();
+        drop(servers);
+        Self {
+            platform,
+            writer,
+            home,
+            before,
+            len,
+            deleted: ids[0],
+        }
+    }
+
+    /// The records of chat `i`, `chat`: its title, a message and the reply.
+    fn chat(i: usize, chat: ChatId, home: HomeId) -> [Body; 3] {
+        let asked = NodeId::from_rng(&mut SysRng::new());
+        let node = |id, parent, payload| {
+            Body::Node(Node {
+                id,
+                chat,
+                parent,
+                at: 1_700_000_000_000 + i as u64 * 60_000,
+                re: None,
+                payload,
+                harness: None,
+            })
+        };
+        let message = Payload::User {
+            text: format!("Question {i}"),
+            attachments: Vec::new(),
+            author: home.into(),
+            from: None,
+            tz: None,
+        };
+        let reply = Payload::Assistant {
+            text: format!("Answer {i}"),
+            reasoning: None,
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        };
+        [
+            Body::Chat {
+                chat,
+                home,
+                title: format!("Chat {i}"),
+                model: None,
+                re: None,
+            },
+            node(asked, None, message),
+            node(NodeId::from_rng(&mut SysRng::new()), Some(asked), reply),
+        ]
+    }
+
+    /// A client that signs in on another device, its watch, which has seen
+    /// nothing of the account yet, and the device.
+    async fn sign_in(&self) -> (Client, Watch, Arc<TestPlatform>) {
+        let device = another_device(&self.platform);
+        let client = Client::new(config(), device.clone());
+        let mut watch = Watch::new(&client);
+        watch.until("start", Watch::started).await;
+        client.dispatch(Intent::SignIn {
+            name: self.writer.account.to_string(),
+            password: Secret::new(PASSWORD),
+        });
+        (client, watch, device)
+    }
+
+    /// Has the sync's probe and first read go through, the read giving all
+    /// but the log's last `unread` records, and holds the next.
+    fn first_page_but(&self, unread: usize) {
+        let mut servers = self.platform.servers();
+        let len = servers.logs[&self.writer.account].len();
+        servers.read_page = Some(len - unread);
+        servers.log_reads_left = Some(2);
+    }
+}
+
+fn live(w: &Watch) -> bool {
+    w.sync() == Some(&SyncState::Live)
+}
+
+/// Lets the held reads of the log through, `page` records a read.
+fn read_on(platform: &TestPlatform, page: usize) {
+    let mut servers = platform.servers();
+    servers.read_page = Some(page);
+    servers.log_reads_left = None;
+}
+
+/// `client` started again on `device`, as after a restart, which unlocks as
+/// the device keeps the account's secrets.
+async fn restarted(
+    client: Client,
+    watch: Watch,
+    device: &Arc<TestPlatform>,
+) -> (Client, Watch) {
+    drop((client, watch));
+    let client = Client::new(config(), device.clone());
+    let watch = Watch::new(&client);
+    (client, watch)
+}
+
+/// Waits until the replica on `device` ends at `seq`.
+async fn kept_to(device: &TestPlatform, seq: usize) {
+    poll_until("the replica", async || {
+        let last = device.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == seq as u64)
+    })
+    .await;
+}
+
+/// The replica's stamp on `device`.
+async fn stamp(device: &TestPlatform) -> Value {
+    let stamp = device.native.load("replica".into()).await.unwrap();
+    serde_json::from_slice::<Value>(&stamp.unwrap()).unwrap()
+}
+
+/// The most chats `watch` listed before the sync was live, until it lists
+/// `chats` live; and whether it ever listed `deleted`.
+async fn listed_until_live(
+    watch: &mut Watch,
+    chats: usize,
+    deleted: ChatId,
+) -> (usize, bool) {
+    let deleted = deleted.to_string();
+    let (early, listed) = (Cell::new(0), Cell::new(false));
+    watch
+        .until("the whole list", |w| {
+            if !live(w) {
+                early.set(early.get().max(w.chats.len()));
+            }
+            listed.set(listed.get() || w.chats.iter().any(|c| c.id == deleted));
+            live(w) && w.chats.len() == chats
+        })
+        .await;
+    (early.get(), listed.get())
+}
+
+/// A first sync lists none of the chats it reads until it has read the
+/// whole log, so never one that the log deletes later; then it lists every
+/// other.
+#[tokio::test]
+async fn a_first_sync_never_lists_a_chat_it_deletes() {
+    let filled = Filled::new(20).await;
+    // Five records a read, so that the sync takes many.
+    filled.platform.servers().read_page = Some(5);
+    let (_client, mut watch, _) = filled.sign_in().await;
+
+    let (early, listed) =
+        listed_until_live(&mut watch, 19, filled.deleted).await;
+    assert_eq!(early, 0, "Chats listed before the sync ended");
+    assert!(!listed, "Listed the deleted chat");
+}
+
+/// A first sync cut short, whose replica holds a chat's creation but not
+/// the delete further on, goes on after a restart: it lists no chat until
+/// the sync ends, then every chat but that one. Once it has ended, a
+/// restart lists them at once.
+#[tokio::test]
+async fn a_first_sync_cut_short_goes_on_after_a_restart() {
+    let filled = Filled::new(20).await;
+    // The sign-up's records and two chats, the deleted one first.
+    let first_page = filled.before + 6;
+    filled.first_page_but(filled.len - first_page);
+    let (client, mut watch, device) = filled.sign_in().await;
+    watch.until("ready", Watch::ready).await;
+    kept_to(&device, first_page).await;
+
+    let (client, mut watch) = restarted(client, watch, &device).await;
+    read_on(&filled.platform, 5);
+    let (early, listed) =
+        listed_until_live(&mut watch, 19, filled.deleted).await;
+    assert_eq!(early, 0, "Chats listed before the sync ended");
+    assert!(!listed, "Listed the deleted chat");
+
+    poll_until("the sync's end kept", async || {
+        stamp(&device).await["first_sync"] == false
+    })
+    .await;
+    filled.platform.servers().hold_log_reads = true;
+    let (_client, mut watch) = restarted(client, watch, &device).await;
+    watch
+        .until("the list, at once", |w| w.chats.len() == 19)
+        .await;
+    assert!(!live(&watch));
+}
+
+/// A replica with entries and no mark, as one kept before the mark existed,
+/// counts as whole, so a restart lists its chats at once.
+#[tokio::test]
+async fn a_replica_kept_before_the_mark_lists_its_chats_at_once() {
+    let filled = Filled::new(20).await;
+    let first_page = filled.before + 6;
+    filled.first_page_but(filled.len - first_page);
+    let (client, mut watch, device) = filled.sign_in().await;
+    watch.until("ready", Watch::ready).await;
+    kept_to(&device, first_page).await;
+    drop((client, watch));
+
+    let mut kept = stamp(&device).await;
+    assert_eq!(kept["first_sync"], true);
+    kept.as_object_mut().unwrap().remove("first_sync");
+    let kept = serde_json::to_vec(&kept).unwrap();
+    device
+        .native
+        .store("replica".into(), Some(kept))
+        .await
+        .unwrap();
+
+    let client = Client::new(config(), device.clone());
+    let mut watch = Watch::new(&client);
+    watch.until("the kept chats", |w| w.chats.len() == 2).await;
+    assert!(!live(&watch));
+}
+
+/// A first sync opens no chat that its list hides, and shows no routine's
+/// run waiting in one. Once it ends, the chat opens and the run shows, and
+/// a chat that the log deleted is no such chat.
+#[tokio::test]
+async fn a_first_sync_opens_no_chat_it_hides() {
+    let filled = Filled::new(20).await;
+    let (waits_in, _) = {
+        let mut servers = filled.platform.servers();
+        filled.writer.routine_waits(&mut servers, filled.home)
+    };
+    // A record that the held read has, so that the sync goes on.
+    let unread = Body::Delete {
+        chat: ChatId::from_rng(&mut SysRng::new()),
+    };
+    filled.writer.write(
+        &mut filled.platform.servers(),
+        Writer::device(),
+        unread,
+    );
+    filled.first_page_but(1);
+    let read = filled.platform.servers().logs[&filled.writer.account].len() - 1;
+    let (client, mut watch, _) = filled.sign_in().await;
+    watch.until("ready", Watch::ready).await;
+    // The routine's run, once the sync has read all it can.
+    let waiting = || {
+        client.inner().read(|state| {
+            let account = state.session.account()?;
+            let all_read = account.state.model.seq() == read as u64;
+            all_read.then(|| account.state.routine_views(0)[0].waiting.clone())
+        })
+    };
+    poll_until("the first page", async || waiting().is_some()).await;
+    assert_eq!(waiting(), Some(None), "Showed a run in a hidden chat");
+
+    let open = |chat: ChatId| {
+        client.dispatch(Intent::OpenChat {
+            chat: Some(chat.to_string()),
+        });
+    };
+    open(waits_in);
+    let answered = |w: &Watch| !w.errors.is_empty() || w.chat.is_some();
+    watch.until("an answer", answered).await;
+    assert!(watch.chat.is_none(), "Opened a hidden chat");
+    let refused = "This chat shows once your chats have loaded";
+    assert_eq!(watch.errors[0].message, refused);
+
+    read_on(&filled.platform, 1000);
+    watch.until("live", live).await;
+    let shown = |w: &Watch| w.routines.first().and_then(|r| r.waiting.clone());
+    let in_its_chat = |w: &Watch| {
+        shown(w).is_some_and(|waiting| waiting.chat == waits_in.to_string())
+    };
+    watch.until("the run, waiting", in_its_chat).await;
+    open(waits_in);
+    let opened = |w: &Watch| {
+        w.chat
+            .as_ref()
+            .is_some_and(|c| c.id == waits_in.to_string())
+    };
+    watch.until("the chat, open", opened).await;
+    open(filled.deleted);
+    watch.until("no such chat", |w| w.errors.len() == 2).await;
+    assert_eq!(watch.errors[1].message, "No such chat");
+}
+
+/// A chat this device makes while its first sync reads the log is listed
+/// at once, alone, and with every other chat once the sync ends.
+#[tokio::test]
+async fn a_chat_made_during_a_first_sync_is_listed_at_once() {
+    let filled = Filled::new(20).await;
+    // The first page holds the sign-up's records and two chats.
+    filled.first_page_but(filled.len - (filled.before + 6));
+    let (client, mut watch, _) = filled.sign_in().await;
+    watch.until("ready", Watch::ready).await;
+    poll_until("the first read", async || {
+        client.inner().read(|state| {
+            let account = state.session.account();
+            account
+                .is_some_and(|a| a.state.model.chat(&filled.deleted).is_some())
+        })
+    })
+    .await;
+
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Plan a trip".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    watch.until("a chat", |w| !w.chats.is_empty()).await;
+    let titles = |w: &Watch| {
+        let titles = w.chats.iter().map(|chat| chat.title.clone());
+        titles.collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&watch), ["Plan a trip"]);
+
+    filled.platform.servers().log_reads_left = None;
+    watch
+        .until("the whole list", |w| live(w) && w.chats.len() == 20)
+        .await;
+    assert_eq!(titles(&watch)[0], "Plan a trip");
+    let deleted = filled.deleted.to_string();
+    assert!(!watch.chats.iter().any(|chat| chat.id == deleted));
+}
+
+/// Measures a device's first sync of logs of 51 and 5,000 chats, with one
+/// more deleted at the end: how long it takes, the updates it sends, and
+/// for how long it lists the deleted chat.
+#[tokio::test]
+#[ignore = "A measurement: run with --ignored --nocapture"]
+async fn measures_a_first_sync() {
+    for chats in [51, 5_000] {
+        let filled_at = Instant::now();
+        let filled = Filled::new(chats + 1).await;
+        let filled_in = filled_at.elapsed();
+        let (_client, mut watch, _) = filled.sign_in().await;
+        let start = Instant::now();
+
+        let deleted = filled.deleted.to_string();
+        let (mut ready, mut synced) = (None, None);
+        let (mut updates, mut lists) = (0, 0);
+        let (mut listed, mut unlisted) = (None, None);
+        // Until the sync is live, and quiet for a second.
+        let end = Duration::from_secs(1);
+        loop {
+            let wait = if synced.is_some() { end } else { WAIT };
+            let Ok(update) =
+                tokio::time::timeout(wait, watch.updates.next()).await
+            else {
+                assert!(synced.is_some(), "No sync");
+                break;
+            };
+            let update = update.expect("The client lives");
+            let at = start.elapsed();
+            updates += 1;
+            if matches!(update, Update::Chats { .. }) {
+                lists += 1;
+            }
+            watch.apply(update);
+            if watch.ready() {
+                ready.get_or_insert(at);
+            }
+            let shows = watch.chats.iter().any(|chat| chat.id == deleted);
+            match (shows, listed) {
+                (true, None) => listed = Some(at),
+                (false, Some(_)) if unlisted.is_none() => unlisted = Some(at),
+                _ => (),
+            }
+            if synced.is_none() && live(&watch) {
+                synced = Some(at);
+            }
+        }
+        let (ready, synced) = (ready.unwrap(), synced.unwrap());
+        let listed = listed.zip(unlisted).map(|(from, to)| to - from);
+        println!(
+            "{chats} chats, {len} records (filled in {filled_in:?}): ready \
+             {ready:?} after the sign-in, the first sync {sync:?} more; \
+             {updates} updates, {lists} of the chat list, the last of {shown} \
+             chats; the deleted chat listed for {listed:?}",
+            len = filled.len,
+            sync = synced - ready,
+            shown = watch.chats.len(),
+        );
+    }
+}

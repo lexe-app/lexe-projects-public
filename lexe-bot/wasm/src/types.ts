@@ -1624,6 +1624,12 @@ export type SyncState = { "kind": "connecting" } | { "kind": "live" } | { "kind"
  */
 export type SyncView = { state: SyncState, 
 /**
+ * No sync of this device has yet reached the account's log's end, so
+ * the list of chats holds only those it asked for since unlock, until
+ * the sync is live.
+ */
+first_sync: boolean, 
+/**
  * Records that the server withheld, which their writers' counts
  * skipping show: what the chats may be missing.
  */
