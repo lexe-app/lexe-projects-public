@@ -152,6 +152,8 @@ struct Inner {
     /// How the next call to Graph whose method and path hold each pattern
     /// fails, in the order the test said.
     failing: Vec<(String, GraphFailure)>,
+    /// The error code the token endpoint refuses everything with, if any.
+    refusing: Option<String>,
 }
 
 /// A handler's answer, or Graph's refusal.
@@ -198,6 +200,7 @@ impl FakeMicrosoft {
                 uploads: BTreeMap::new(),
                 calls: Vec::new(),
                 failing: Vec::new(),
+                refusing: None,
             }),
         });
         let oauth = "/microsoft/common/oauth2/v2.0";
@@ -253,6 +256,11 @@ impl FakeMicrosoft {
     pub fn access_token(&self, account: &MicrosoftAccount) -> String {
         let mut inner = self.state.inner.lock().unwrap();
         inner.mint("EwA", &account.key())
+    }
+
+    /// Has the token endpoint refuse every request with `error`, as a 400.
+    pub fn refuse_tokens(&self, error: &str) {
+        self.state.inner.lock().unwrap().refusing = Some(error.to_owned());
     }
 
     /// Has the next call to Graph whose method and path hold `call`, such
@@ -694,6 +702,9 @@ async fn token(
         return oauth_error("invalid_client", 700025, why);
     }
     let mut inner = fake.inner.lock().unwrap();
+    if let Some(error) = &inner.refusing {
+        return oauth_error(error, 70000, "Refused, as the test asked");
+    }
     let key = match param("grant_type") {
         Some("authorization_code") => {
             inner.redemptions += 1;

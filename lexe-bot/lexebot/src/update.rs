@@ -24,12 +24,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
+use lexe_bot_agent::json;
 use lexe_bot_core::{
     deploy::Deployment,
     release::{
-        LATEST_PATH, Manifest, RELEASES_PATH, Release, ReleaseFile,
-        SignedManifest, System,
+        LATEST_PATH, Manifest, ManifestError, RELEASES_PATH, Release,
+        ReleaseFile, SignedManifest, System,
     },
 };
 use lexe_crypto::ed25519;
@@ -526,7 +527,8 @@ impl Update {
                 .get(url.clone())
                 .timeout(Self::MANIFEST_TIMEOUT)
                 .send()
-                .await?;
+                .await
+                .map_err(reqwest::Error::without_url)?;
             let status = response.status();
             ensure!(status.is_success(), "It answered {status}");
             anyhow::Ok(Backend::body(response, Self::MAX_MANIFEST).await?)
@@ -534,7 +536,15 @@ impl Update {
         let json = fetched
             .await
             .with_context(|| format!("Failed to fetch {url}"))?;
+        // Nothing has signed what doesn't parse, so its error quotes none.
         SignedManifest::verify(&json, self.deployment, &self.keys)
+            .map_err(|e| match e {
+                ManifestError::Malformed(e) => {
+                    let why = json::error(&e);
+                    anyhow!("It isn't a signed manifest: {why}")
+                }
+                e => e.into(),
+            })
             .with_context(|| format!("lexebot refuses {url}"))
     }
 
@@ -618,7 +628,8 @@ mod helpers {
         file: &ReleaseFile,
         path: &Path,
     ) -> anyhow::Result<()> {
-        let mut response = client.get(url.clone()).send().await?;
+        let send = client.get(url.clone()).send();
+        let mut response = send.await.map_err(reqwest::Error::without_url)?;
         let status = response.status();
         ensure!(status.is_success(), "It answered {status}");
 
@@ -628,7 +639,11 @@ mod helpers {
             .with_context(|| format!("Failed to create {}", path.display()))?;
         let mut hash = sha256::Context::new();
         let mut len = 0;
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
             len += chunk.len() as u64;
             ensure!(
                 len <= size,

@@ -27,9 +27,12 @@ use std::{io, path::PathBuf, time::Duration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::computer::{
-    ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent, ExitStatus,
-    MAX_WRITE,
+use crate::{
+    computer::{
+        ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent, ExitStatus,
+        MAX_WRITE,
+    },
+    json,
 };
 
 /// The longest frame: a read's data, base64, with room to spare.
@@ -324,7 +327,9 @@ pub(super) async fn recv<T: DeserializeOwned>(
     }
     let mut json = vec![0; len];
     stream.read_exact(&mut json).await?;
-    let message = serde_json::from_slice(&json)?;
+    let message = serde_json::from_slice(&json).map_err(|e| {
+        io::Error::new(io::ErrorKind::InvalidData, json::error(&e))
+    })?;
     Ok(Some(message))
 }
 
@@ -407,5 +412,15 @@ mod test {
         client.write_all(&len.to_be_bytes()).await.unwrap();
         let error = recv::<Call>(&mut server).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        // A frame that doesn't parse is refused without quoting it.
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let json = br#"{"kind":"marker-5b1c"}"#;
+        let len = u32::try_from(json.len()).unwrap();
+        client.write_all(&len.to_be_bytes()).await.unwrap();
+        client.write_all(json).await.unwrap();
+        let error = recv::<Reply>(&mut server).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.to_string().contains("marker-5b1c"), "{error}");
     }
 }

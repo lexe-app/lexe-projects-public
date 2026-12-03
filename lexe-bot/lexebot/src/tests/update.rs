@@ -469,6 +469,21 @@ async fn bad_downloads_refuse() {
     fixture.assert_untouched();
 }
 
+/// A manifest that doesn't parse installs nothing, and its error quotes
+/// none of it, as nothing has signed it.
+#[tokio::test]
+async fn a_malformed_manifest_isnt_quoted() {
+    let fixture = Fixture::new().await;
+    let json = br#"{"manifest":"","signatures":"marker-5b1c"}"#.to_vec();
+    let len = json.len();
+    fixture.server.serve("/releases/latest.json", json, len);
+    let error = fixture.run_unrestarted().await.unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("isn't a signed manifest"), "{error}");
+    assert!(!error.contains("marker-5b1c"), "{error}");
+    fixture.assert_untouched();
+}
+
 /// A tarball with an entry that would land outside its directory installs
 /// nothing, and writes nothing there.
 #[tokio::test]

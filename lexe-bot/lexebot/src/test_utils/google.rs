@@ -120,6 +120,8 @@ struct Inner {
     calls: Vec<String>,
     /// How the next write to Gmail or Calendar fails, if it does.
     failing_write: Option<WriteFailure>,
+    /// The error code the token endpoint refuses everything with, if any.
+    refusing: Option<String>,
 }
 
 /// A code, and what it was given for.
@@ -203,6 +205,11 @@ impl FakeGoogle {
     /// Has the next authorizations do as `consent` says.
     pub fn consent(&self, consent: Consent) {
         self.state.inner.lock().unwrap().consent = Some(consent);
+    }
+
+    /// Has the token endpoint refuse every request with `error`, as a 400.
+    pub fn refuse_tokens(&self, error: &str) {
+        self.state.inner.lock().unwrap().refusing = Some(error.to_owned());
     }
 
     /// Gives access tokens that last `secs` seconds.
@@ -519,6 +526,10 @@ async fn token(
         let _ = holding.wait_for(|holding| !holding).await;
     }
     let mut inner = fake.inner.lock().unwrap();
+    if let Some(error) = &inner.refusing {
+        let why = "Refused, as the test asked";
+        return oauth_error(StatusCode::BAD_REQUEST, error, why);
+    }
     let expires_in = inner.expires_in.unwrap_or(3599);
     match param("grant_type") {
         Some("authorization_code") => {

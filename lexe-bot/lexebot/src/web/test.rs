@@ -19,7 +19,7 @@ use lexe_bot_agent::{
 use lexe_bot_core::{ids::NodeId, session::ComputerState};
 use lexe_byte_array::ByteArray;
 use search::{Key, Server, WebSearch};
-use tokio::net::TcpListener;
+use tokio::{io::AsyncReadExt, net::TcpListener};
 
 use super::*;
 use crate::{
@@ -236,6 +236,26 @@ async fn a_search_that_cant_be_made_says_why() {
         assert_eq!(why, "`query` is from 1 to 400 characters");
     }
     assert_eq!(fake.searches().len(), asked);
+}
+
+/// A search whose connection breaks says so, without the server's address.
+#[tokio::test]
+async fn a_broken_search_doesnt_name_its_address() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/marker-5b1c");
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+        }
+    });
+    let tool = search_at(Server::host(Some(url)), Arc::new(|| KEY.to_owned()));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let input = json!({ "query": "quokkas" });
+    let why = run(&tool, &computer, input).await.unwrap_err();
+    assert!(why.contains("The search's connection failed"), "{why}");
+    assert!(!why.contains("marker-5b1c"), "{why}");
 }
 
 /// An error of the server's injection check may quote a page, so the

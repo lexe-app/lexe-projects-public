@@ -21,7 +21,7 @@ use serde::Deserialize;
 
 use super::{
     Access, OAuthError, OAuthProvider, Redeemed, Refreshed,
-    oauth::{self, ErrorBody, Tokens},
+    oauth::{self, Tokens},
 };
 
 pub mod calendar;
@@ -105,6 +105,14 @@ impl Microsoft {
         "https://graph.microsoft.com/",
         "https%3A%2F%2Fgraph.microsoft.com%2F",
     ];
+    /// The codes Microsoft's docs list for its token endpoint's errors
+    /// besides RFC 6749's.
+    const TOKEN_ERRORS: &[&str] = &[
+        "consent_required",
+        "interaction_required",
+        "invalid_resource",
+        "temporarily_unavailable",
+    ];
 
     /// Microsoft with `client`, redirecting to `redirect_uri`, at
     /// `endpoints`.
@@ -130,20 +138,17 @@ impl Microsoft {
     /// The error that `status` and `body`, an OAuth error's, say: one that
     /// asks the user to sign in again refuses the grant for good.
     fn refusal(status: StatusCode, body: &[u8]) -> OAuthError {
-        let error = serde_json::from_slice::<ErrorBody>(body);
-        let error = error.as_ref().map(|body| body.error.as_str());
-        match error {
-            Ok(
+        match oauth::token_error(body, Self::TOKEN_ERRORS) {
+            Some(
                 "invalid_grant" | "interaction_required" | "consent_required",
             ) => OAuthError::Refused(
                 "Microsoft refused the grant: connect the account again"
                     .to_owned(),
             ),
-            Ok(error) => OAuthError::Failed(format!(
+            Some(error) => OAuthError::Failed(format!(
                 "Microsoft answered {status}: {error}"
             )),
-            Err(_) =>
-                OAuthError::Failed(format!("Microsoft answered {status}")),
+            None => OAuthError::Failed(format!("Microsoft answered {status}")),
         }
     }
 
@@ -155,10 +160,8 @@ impl Microsoft {
         let claims = oauth::claims::<Claims>("Microsoft", id_token)?;
         let issuer = format!("{}/{}/v2.0", self.endpoints.issuer, claims.tid);
         if claims.iss != issuer {
-            return Err(OAuthError::Failed(format!(
-                "The ID token's issuer isn't Microsoft: {}",
-                claims.iss
-            )));
+            let why = "The ID token's issuer isn't Microsoft".to_owned();
+            return Err(OAuthError::Failed(why));
         }
         if claims.aud != self.client.client_id {
             let why = "The ID token is for another client".to_owned();
@@ -325,7 +328,12 @@ impl OAuthProvider for Microsoft {
                 "Microsoft couldn't sign you in just now: try again in a few \
                  minutes"
                     .to_owned(),
-            error => format!("Microsoft refused the sign-in ({error})"),
+            // Microsoft's docs list one code besides RFC 6749's.
+            error => match oauth::sign_in_error(error, &["invalid_resource"]) {
+                Some(error) =>
+                    format!("Microsoft refused the sign-in ({error})"),
+                None => "Microsoft refused the sign-in".to_owned(),
+            },
         }
     }
 
@@ -532,6 +540,38 @@ mod test {
             assert!(microsoft.identity(&id_token(claims)).is_err());
         }
         assert!(microsoft.identity("not a token").is_err());
+
+        // The error names no issuer, which may be any text.
+        let mut forged = claims("t1", "ours");
+        forged["iss"] = json!("https://marker-5b1c.example.com/t1/v2.0");
+        let why = microsoft.identity(&id_token(forged)).unwrap_err();
+        assert_eq!(why.to_string(), "The ID token's issuer isn't Microsoft");
+    }
+
+    /// An error names a code that OAuth's RFC or Microsoft's docs list, and
+    /// no other, as Microsoft's answer may hold anything.
+    #[test]
+    fn an_error_names_only_known_codes() {
+        crate::install_crypto();
+        let client = MicrosoftClient {
+            client_id: "ours".to_owned(),
+        };
+        let microsoft = microsoft(client, Endpoints::real());
+        let refusal = |error: &str| {
+            let body = json!({ "error": error }).to_string();
+            Microsoft::refusal(StatusCode::BAD_REQUEST, body.as_bytes())
+                .to_string()
+        };
+
+        let named =
+            "Microsoft answered 400 Bad Request: temporarily_unavailable";
+        assert_eq!(refusal("temporarily_unavailable"), named);
+        let unnamed = "Microsoft answered 400 Bad Request";
+        assert_eq!(refusal("marker-5b1c"), unnamed);
+        let why = microsoft.refusal_why("invalid_resource");
+        assert_eq!(why, "Microsoft refused the sign-in (invalid_resource)");
+        let why = microsoft.refusal_why("marker-5b1c");
+        assert_eq!(why, "Microsoft refused the sign-in");
     }
 
     /// An error that asks the user to sign in again refuses the grant for

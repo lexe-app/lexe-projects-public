@@ -180,7 +180,10 @@ impl WebSearch {
             .await
             .map_err(|e| match e.is_connect() {
                 true => helpers::NOT_LISTENING.to_owned(),
-                false => format!("The search's connection failed: {e}"),
+                false => {
+                    let e = e.without_url();
+                    format!("The search's connection failed: {e}")
+                }
             })?;
         let status = response.status();
         let content_type = response
@@ -339,7 +342,10 @@ mod helpers {
         max: usize,
     ) -> Result<Vec<u8>, String> {
         let mut body = Vec::new();
-        let broke = |e| format!("The search's answer broke off: {e}");
+        let broke = |e: reqwest::Error| {
+            let e = e.without_url();
+            format!("The search's answer broke off: {e}")
+        };
         while let Some(chunk) = response.chunk().await.map_err(broke)? {
             if body.len() + chunk.len() > max {
                 let kib = max >> 10;

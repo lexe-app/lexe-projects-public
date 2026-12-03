@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::{
     Access, OAuthError, OAuthProvider, Redeemed, Refreshed,
-    oauth::{self, ErrorBody, Tokens},
+    oauth::{self, Tokens},
 };
 use crate::backend::Backend;
 
@@ -124,16 +124,16 @@ impl Google {
     /// The error that `status` and `body`, an OAuth error's, say:
     /// `invalid_grant` refuses the grant for good.
     fn refusal(status: StatusCode, body: &[u8]) -> OAuthError {
-        match serde_json::from_slice::<ErrorBody>(body) {
-            Ok(ErrorBody { error }) if error == "invalid_grant" => {
+        match oauth::token_error(body, &[]) {
+            Some("invalid_grant") => {
                 let why = "Google refused the grant: connect the account again";
                 OAuthError::Refused(why.to_owned())
             }
-            Ok(ErrorBody { error }) => {
+            Some(error) => {
                 let why = format!("Google answered {status}: {error}");
                 OAuthError::Failed(why)
             }
-            Err(_) => OAuthError::Failed(format!("Google answered {status}")),
+            None => OAuthError::Failed(format!("Google answered {status}")),
         }
     }
 
@@ -142,10 +142,8 @@ impl Google {
     fn identity(&self, id_token: &str) -> Result<(String, String), OAuthError> {
         let claims = oauth::claims::<Claims>("Google", id_token)?;
         if !self.endpoints.issuers.contains(&claims.iss) {
-            return Err(OAuthError::Failed(format!(
-                "The ID token's issuer isn't Google: {}",
-                claims.iss
-            )));
+            let why = "The ID token's issuer isn't Google".to_owned();
+            return Err(OAuthError::Failed(why));
         }
         if claims.aud != self.client.client_id {
             let why = "The ID token is for another client".to_owned();
@@ -292,7 +290,10 @@ impl OAuthProvider for Google {
                 "Your organisation must let lexe.bot in before this account \
                  can connect: ask its Google Workspace admin"
                     .to_owned(),
-            error => format!("Google refused the sign-in ({error})"),
+            error => match oauth::sign_in_error(error, &[]) {
+                Some(error) => format!("Google refused the sign-in ({error})"),
+                None => "Google refused the sign-in".to_owned(),
+            },
         }
     }
 
@@ -394,5 +395,35 @@ mod test {
             assert!(google.identity(&id_token(claims)).is_err());
         }
         assert!(google.identity("not a token").is_err());
+
+        // The error names no issuer, which may be any text.
+        let forged = claims("https://marker-5b1c.example.com", "ours");
+        let why = google.identity(&id_token(forged)).unwrap_err();
+        assert_eq!(why.to_string(), "The ID token's issuer isn't Google");
+    }
+
+    /// An error names a code that OAuth's RFC lists, and no other, as
+    /// Google's answer may hold anything.
+    #[test]
+    fn an_error_names_only_known_codes() {
+        crate::install_crypto();
+        let client = GoogleClient {
+            client_id: "ours".to_owned(),
+            client_secret: "secret".to_owned(),
+        };
+        let google = google(client, Endpoints::real());
+        let refusal = |error: &str| {
+            let body = json!({ "error": error }).to_string();
+            Google::refusal(StatusCode::BAD_REQUEST, body.as_bytes())
+                .to_string()
+        };
+
+        let named = "Google answered 400 Bad Request: invalid_client";
+        assert_eq!(refusal("invalid_client"), named);
+        assert_eq!(refusal("marker-5b1c"), "Google answered 400 Bad Request");
+        let why = google.refusal_why("invalid_scope");
+        assert_eq!(why, "Google refused the sign-in (invalid_scope)");
+        let why = google.refusal_why("marker-5b1c");
+        assert_eq!(why, "Google refused the sign-in");
     }
 }

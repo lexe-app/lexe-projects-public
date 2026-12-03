@@ -580,6 +580,7 @@ mod helpers {
         }
 
         let unsaid = |e: reqwest::Error| {
+            let e = e.without_url();
             format!("tinfoil-proxy didn't say its version: {e}")
         };
         // On loopback, so never through a proxy `HTTP_PROXY` names.

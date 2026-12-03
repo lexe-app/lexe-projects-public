@@ -43,6 +43,7 @@ use crate::{
     sandbox::Walls,
     tap::{Connect, Tap},
     test_utils::{
+        Lines,
         backend::Route,
         google::{Consent, FakeGoogle, GoogleAccount},
         mail::FakeMail,
@@ -884,6 +885,65 @@ async fn a_refused_microsoft_sign_in_says_why() {
     };
     assert!(why.contains("organisation must approve"), "{why}");
     assert_eq!(world.model().connections().count(), 0);
+    running.stop().await;
+}
+
+/// A token endpoint's error names its code only if OAuth's RFC or the
+/// provider's docs list it, as the answer may hold anything: a code of its
+/// own is in no log line, no flow's outcome and no tool's result.
+// One thread runs every task, so that each logs where the test reads.
+#[tokio::test]
+async fn a_token_error_names_no_unknown_code() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let refuse = |error: &str| google.refuse_tokens(error);
+    names_no_unknown_code(world, ConnectionProvider::Google, refuse).await;
+
+    let (world, microsoft) = microsoft_world().await;
+    microsoft.consent(MicrosoftConsent::Give(carol()));
+    let refuse = |error: &str| microsoft.refuse_tokens(error);
+    names_no_unknown_code(world, ConnectionProvider::Microsoft, refuse).await;
+}
+
+/// Connects `world`'s account at `provider`, has `refuse` make the token
+/// endpoint answer a code of its own, and checks that neither a mail
+/// search, which can't refresh its token, nor a sign-in, which can't redeem
+/// its code, says it.
+async fn names_no_unknown_code(
+    mut world: World,
+    provider: ConnectionProvider,
+    refuse: impl Fn(&str),
+) {
+    let (lines, _logging) = Lines::capture();
+    let replies = [
+        Reply::calls("", &[("r1", "search_mail", "{}")]),
+        Reply::text("Searched"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::ready_at(&running, provider).await;
+    let id = connected(client.connect(&[Grant::Mail]).await);
+
+    let marker = "marker-5b1c";
+    refuse(marker);
+    running.home.connections.invalidate(&id);
+    let new = world.new_chat(chat_id(), "Any mail?");
+    world.answered(new).await;
+    let outcome = client.connect(&[Grant::Mail]).await;
+
+    let why = format!("{provider:?} answered 400 Bad Request");
+    assert_eq!(outcome, ConnectOutcome::Failed { why: why.clone() });
+    let asked = endpoint.requests();
+    let asked = asked.iter().map(|request| request.to_string());
+    let asked = asked.collect::<String>();
+    assert!(asked.contains(&why), "{asked}");
+    assert!(!asked.contains(marker), "{asked}");
+    let lines = lines.lines();
+    assert!(lines.iter().any(|line| line.contains(&why)), "{lines:#?}");
+    assert!(
+        !lines.iter().any(|line| line.contains(marker)),
+        "{lines:#?}"
+    );
     running.stop().await;
 }
 

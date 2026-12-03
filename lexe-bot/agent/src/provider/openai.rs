@@ -34,9 +34,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use crate::provider::{
-    CacheSecret, Event, FirstByte, Image, Message, Provider, ProviderError,
-    Request, Response, ResponseStream, Stop, ToolCall,
+use crate::{
+    json,
+    provider::{
+        CacheSecret, Event, FirstByte, Image, Message, Provider, ProviderError,
+        Request, Response, ResponseStream, Stop, ToolCall,
+    },
 };
 
 /// A chat completions endpoint.
@@ -300,14 +303,15 @@ impl OpenAi {
     /// made broke.
     fn send_error(e: reqwest::Error) -> ProviderError {
         match e.is_connect() {
-            true => ProviderError::Unreachable(Self::detail(&e)),
-            false => ProviderError::Transport(Self::detail(&e)),
+            true => ProviderError::Unreachable(Self::detail(e)),
+            false => ProviderError::Transport(Self::detail(e)),
         }
     }
 
     /// `e` and its causes, such as a refused connection, which reqwest's own
-    /// words leave out.
-    fn detail(e: &reqwest::Error) -> String {
+    /// words leave out, but not its URL.
+    fn detail(e: reqwest::Error) -> String {
+        let e = e.without_url();
         let causes = iter::successors(e.source(), |&cause| cause.source());
         causes.fold(e.to_string(), |detail, cause| format!("{detail}: {cause}"))
     }
@@ -418,7 +422,7 @@ where
                     self.parser.push(bytes.as_ref())
                 }
                 Ok(Some(Err(e))) =>
-                    Err(ProviderError::Transport(OpenAi::detail(&e))),
+                    Err(ProviderError::Transport(OpenAi::detail(e))),
                 Ok(None) => self.parser.end(),
                 Err(_) => Err(match self.deadline {
                     Some(_) => ProviderError::FirstTimeout(self.first_timeout),
@@ -576,7 +580,8 @@ impl Assembler {
         events: &mut Vec<Event>,
     ) -> Result<(), ProviderError> {
         let chunk = serde_json::from_str::<Chunk>(chunk).map_err(|e| {
-            ProviderError::Response(format!("A chunk doesn't parse: {e}"))
+            let why = json::error(&e);
+            ProviderError::Response(format!("A chunk doesn't parse: {why}"))
         })?;
         if let Some(error) = chunk.error {
             let message = OpenAi::message_in(&error).map(OpenAi::shorten);
@@ -977,6 +982,17 @@ mod test {
         assert!(parser.push(call.as_bytes()).is_err());
     }
 
+    /// A chunk that doesn't parse fails without quoting what it holds,
+    /// which may be the model's text.
+    #[test]
+    fn a_chunk_that_doesnt_parse_isnt_quoted() {
+        let mut parser = Parser::new(ModelId::from("m"));
+        let chunk = "data: {\"choices\":\"marker-5b1c\"}\n\n";
+        let error = parser.push(chunk.as_bytes()).unwrap_err();
+        assert!(matches!(error, ProviderError::Response(_)), "{error:?}");
+        assert!(!format!("{error:?}").contains("marker-5b1c"), "{error:?}");
+    }
+
     /// Each target model's refusal of a request longer than its context,
     /// recorded from Tinfoil, is read as such.
     #[test]
@@ -1267,24 +1283,27 @@ mod test {
     }
 
     /// A connection never made is unreachable, and one closed before the
-    /// response came is broken.
+    /// response came is broken. Neither's detail has the address.
     #[tokio::test]
     async fn a_connection_never_made_isnt_a_broken_one() {
         use tokio::{io::AsyncReadExt, net::TcpListener};
 
         // Nothing listens on a port just freed.
         let freed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/v1", freed.local_addr().unwrap());
+        let addr = freed.local_addr().unwrap();
+        let url = format!("http://{addr}/marker-5b1c");
         drop(freed);
         let error = OpenAi::new(&url, None).stream(request()).await.err();
         let Some(ProviderError::Unreachable(detail)) = error else {
             panic!("Not unreachable: {error:?}");
         };
         assert!(detail.contains("Connection refused"), "{detail}");
+        assert!(!detail.contains("marker-5b1c"), "{detail}");
 
         // Each connection is closed once its request is read.
         let closing = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/v1", closing.local_addr().unwrap());
+        let addr = closing.local_addr().unwrap();
+        let url = format!("http://{addr}/marker-5b1c");
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = closing.accept().await.unwrap();
@@ -1292,8 +1311,10 @@ mod test {
             }
         });
         let error = OpenAi::new(&url, None).stream(request()).await.err();
-        let broken = matches!(error, Some(ProviderError::Transport(_)));
-        assert!(broken, "{error:?}");
+        let Some(ProviderError::Transport(detail)) = error else {
+            panic!("Not broken: {error:?}");
+        };
+        assert!(!detail.contains("marker-5b1c"), "{detail}");
     }
 
     /// A response fails at its deadline while its headers don't come, or it
