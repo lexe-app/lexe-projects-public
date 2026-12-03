@@ -10,6 +10,7 @@
 use std::{
     collections::BTreeMap,
     future,
+    panic::AssertUnwindSafe,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -17,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{RelayEvent, RelayMessage},
     session::{HomeEvent, HomeSession, HomeSessionConfig},
@@ -233,9 +234,22 @@ impl Session {
         }
     }
 
-    /// Runs the session on the client's messages, `inbound`, until either
-    /// end hangs up or the hub closes the client.
-    async fn run(mut self, mut inbound: mpsc::Receiver<Vec<u8>>) {
+    /// Runs the session on the client's messages, `inbound`, then closes
+    /// the client's end however the session ended, even by a panic, which
+    /// the panic hook logs.
+    async fn run(self, inbound: mpsc::Receiver<Vec<u8>>) {
+        let (conn, out) = (self.conn, self.out.clone());
+        let _ = AssertUnwindSafe(self.serve(inbound)).catch_unwind().await;
+        let close = RelayMessage {
+            conn,
+            event: RelayEvent::Close,
+        };
+        let _ = out.send(close).await;
+    }
+
+    /// Serves the client until either end hangs up or the hub closes the
+    /// client.
+    async fn serve(mut self, mut inbound: mpsc::Receiver<Vec<u8>>) {
         let deadline = tokio::time::Instant::now() + AUTH_DEADLINE;
         loop {
             let input = tokio::select! {
@@ -266,11 +280,6 @@ impl Session {
                 break;
             }
         }
-        let close = RelayMessage {
-            conn: self.conn,
-            event: RelayEvent::Close,
-        };
-        let _ = self.out.send(close).await;
     }
 
     /// The hub's next message for the client, once admitted.

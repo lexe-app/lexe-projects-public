@@ -357,6 +357,24 @@ async fn pairing() {
     running.stop().await;
 }
 
+/// A relay session that panics, here as a device asks to pair while the
+/// test has poisoned the pairing's lock, closes the device's end, as a
+/// session that ends does, so that the device connects again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_panics_closes_its_peer() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::connect(&world, device_key()).await;
+    assert_eq!(client.event().await, ClientEvent::Open);
+    assert_eq!(client.event().await, ClientEvent::PairRequired);
+
+    poison(running.home.pairing.as_ref().unwrap());
+    client.pair("1234 5678").await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    assert!(closes(&mut client.socket, deadline).await);
+    running.stop().await;
+}
+
 /// The local socket tells how many records the model dropped as not
 /// signed by their writer.
 #[tokio::test(flavor = "multi_thread")]
