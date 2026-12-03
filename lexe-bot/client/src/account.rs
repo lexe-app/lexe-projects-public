@@ -903,9 +903,8 @@ impl AccountState {
                 .collect::<BTreeSet<_>>(),
             None => heard.filter(|chat| ours(self, chat)).into_iter().collect(),
         };
-        let mut moved = false;
         for chat in told {
-            moved |= self.hear(chat, now) && self.open == Some(chat);
+            self.hear(chat, now);
         }
         let counts = if let Some(chat) = heard.filter(|chat| ours(self, chat)) {
             // A run, an item or a delta is a sign of life of its chat's run.
@@ -927,9 +926,9 @@ impl AccountState {
             Vec::new()
         };
         // A delta changes the views alone unless its home was unheard, which
-        // then shows heard, it began a count of quiet, which may end the
-        // quiet shown, or the open chat's wait restarts with it.
-        let delta = delta.filter(|_| !unheard && counts.is_empty() && !moved);
+        // then shows heard, or it began a count of quiet, which may end the
+        // quiet shown.
+        let delta = delta.filter(|_| !unheard && counts.is_empty());
         self.mark_changed(delta);
         counts
     }
@@ -1283,17 +1282,14 @@ impl AccountState {
     }
 
     /// Notes that this device heard of `chat`'s turn at `now`, unless it
-    /// did less than [`Self::HEARD_STEP_MS`] before, returning whether that
-    /// moved [`Self::heard_at`]. Only a running chat is heard of.
-    fn hear(&mut self, chat: ChatId, now: u64) -> bool {
-        let Some(heard_at) = self.heard_at.get_mut(&chat) else {
-            return false;
-        };
-        let moved = now >= *heard_at + Self::HEARD_STEP_MS;
-        if moved {
+    /// did less than [`Self::HEARD_STEP_MS`] before. Only a running chat is
+    /// heard of.
+    fn hear(&mut self, chat: ChatId, now: u64) {
+        if let Some(heard_at) = self.heard_at.get_mut(&chat)
+            && now >= *heard_at + Self::HEARD_STEP_MS
+        {
             *heard_at = now;
         }
-        moved
     }
 
     /// How long count `count` of `chat`'s quiet has left at `now`, for its

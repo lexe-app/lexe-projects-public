@@ -257,6 +257,9 @@ pub(crate) struct State {
     /// How many emits rendered a delta alone.
     #[cfg(test)]
     delta_emits: usize,
+    /// How many blocks the emits that rendered the views whole made.
+    #[cfg(test)]
+    whole_blocks: usize,
 }
 
 /// The account on this device.
@@ -755,6 +758,8 @@ impl State {
             tz: None,
             #[cfg(test)]
             delta_emits: 0,
+            #[cfg(test)]
+            whole_blocks: 0,
         }
     }
 
@@ -947,6 +952,10 @@ impl State {
             Some(updates) => updates,
             None => {
                 let views = self.render(now);
+                #[cfg(test)]
+                {
+                    self.whole_blocks += views.blocks.len();
+                }
                 self.sent.diff(views)
             }
         };
@@ -966,8 +975,9 @@ impl State {
 
     /// The updates since the views were last sent if a delta alone changed
     /// the state, with its item's blocks rendered alone, or none if the views
-    /// need rendering whole. Only the open chat's blocks show a live item, and
-    /// besides them only the routines change with the time.
+    /// need rendering whole. Only the open chat's blocks show a live item.
+    /// Besides them, the chat's header shows its wait, which restarts as its
+    /// turn is heard of, and the routines change with the time.
     fn delta_updates(&mut self, now: u64) -> Option<Vec<Update>> {
         let account = self.session.account_mut()?;
         let changed =
@@ -990,9 +1000,14 @@ impl State {
             state.delta_blocks(open, item, field, &mut self.sent.blocks)?;
 
         let mut updates = Vec::new();
+        let chat = state.chat_view();
+        if chat != self.sent.chat {
+            self.sent.chat = chat.clone();
+            updates.push(Update::Chat { chat });
+        }
         if !blocks.is_empty() {
             updates.push(Update::Blocks {
-                chat: chat.id.clone(),
+                chat: open.to_string(),
                 keys: None,
                 blocks,
             });
@@ -2179,6 +2194,8 @@ mod test {
         nodes: u64,
         /// How many deltas of each field rendered their item alone.
         alone: HashMap<DeltaField, usize>,
+        /// How far each emit moves the clock, in milliseconds.
+        step: u64,
     }
 
     impl Harness {
@@ -2255,6 +2272,7 @@ mod test {
                 quiet: None,
                 nodes: 0,
                 alone: HashMap::new(),
+                step: 250,
             };
             harness.subscribe();
             harness.message(run(RunState::Thinking));
@@ -2517,7 +2535,7 @@ mod test {
                 }
                 assert_eq!(*held, views, "A subscriber's views");
             }
-            self.now += 250;
+            self.now += self.step;
         }
 
         /// Swaps the account's state for the log's.
@@ -2679,6 +2697,75 @@ mod test {
         let each = fields.iter().all(|field| alone.contains_key(field));
         assert!(each, "Rendered alone: {alone:?}");
         assert!(!alone.contains_key(&DeltaField::ToolName));
+    }
+
+    /// What a UI is sent: the blocks, the key lists and the chat's headers,
+    /// and the bytes of the calls' inputs in the blocks.
+    #[derive(Debug, Default)]
+    struct Received {
+        blocks: usize,
+        keys: usize,
+        chats: usize,
+        input_bytes: usize,
+    }
+
+    impl Received {
+        fn take(&mut self, updates: &mut UnboundedReceiver<Update>) {
+            while let Ok(update) = updates.try_recv() {
+                match update {
+                    Update::Blocks { keys, blocks, .. } => {
+                        self.blocks += blocks.len();
+                        self.keys += usize::from(keys.is_some());
+                        let inputs = blocks.iter().map(|b| match &b.content {
+                            BlockContent::ToolCall { input, .. } => input.len(),
+                            _ => 0,
+                        });
+                        self.input_bytes += inputs.sum::<usize>();
+                    }
+                    Update::Chat { .. } => self.chats += 1,
+                    _ => (),
+                }
+            }
+        }
+    }
+
+    /// A reply streams in 40-byte pieces, ten a second for 60 s, in a chat of
+    /// 400 blocks. Only its first piece, which adds the reply's key, renders
+    /// the views whole: each other makes and sends the reply's block alone,
+    /// and the chat's header once a second, as its wait restarts. Run with
+    /// `--nocapture` for the counts.
+    #[test]
+    fn a_stream_in_a_long_chat_makes_only_its_block() {
+        let mut harness = Harness::new();
+        let replies = (0..399).map(|_| harness.node()).collect::<Vec<_>>();
+        harness.update(|log, _| {
+            for node in replies {
+                let reply = Payload::Assistant {
+                    text: "An earlier reply.".to_owned(),
+                    reasoning: None,
+                    model: ModelId::from("glm-5.3"),
+                    usage: None,
+                };
+                log.node_at(node, 0, reply, None);
+            }
+        });
+        let blocks = harness.uis[0].0.blocks.len();
+        let mut updates = harness.state.subscribe();
+        Received::default().take(&mut updates);
+        let mut received = Received::default();
+        let (whole_blocks, item) = (harness.state.whole_blocks, harness.node());
+        harness.step = 100;
+        let piece = "word ".repeat(8);
+        for _ in 0..600 {
+            harness.message(delta(chat(), item, DeltaField::Text, &piece));
+            received.take(&mut updates);
+        }
+        let made = harness.state.whole_blocks - whole_blocks;
+        eprintln!(
+            "{blocks} blocks, 60 s: made {made} whole, sent {received:?}"
+        );
+        assert!(made <= blocks + 1, "{made} made whole");
+        assert_eq!((received.blocks, received.chats), (600, 60));
     }
 
     /// A switch of versions asked for while the chat's turn is open sends
