@@ -179,6 +179,10 @@ impl Running {
     /// How long the stop after a panic has, in all, before `run` ends
     /// without it.
     const PANICKED_STOP: Duration = Duration::from_secs(10);
+    /// How long a stopping home waits for its aborted tasks to end. One
+    /// stuck in a call that doesn't yield, as a write to a hung disk, never
+    /// ends.
+    const ABORT_WAIT: Duration = Duration::from_secs(5);
     const USAGE_INTERVAL: Duration = Duration::from_secs(60);
     /// How often it checks whether a busy report is due, so that one goes
     /// out within this of the home's coming into use.
@@ -791,9 +795,14 @@ impl Running {
 
         // An aborted task is dropped later, on the runtime, so wait until
         // it is: the socket is removed by a drop.
-        for task in &mut self.serving {
-            task.0.abort();
-            let _ = (&mut task.0).await;
+        let ended = async {
+            for task in &mut self.serving {
+                task.0.abort();
+                let _ = (&mut task.0).await;
+            }
+        };
+        if tokio::time::timeout(Self::ABORT_WAIT, ended).await.is_err() {
+            tracing::warn!("The home's aborted tasks didn't end in time");
         }
     }
 }

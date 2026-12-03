@@ -26,11 +26,19 @@ use lexebot::{
     },
     vault::{Changed, Refused, VaultKind},
 };
-use tokio::signal::{self, unix::SignalKind};
+use tokio::{
+    runtime::Runtime,
+    signal::{self, unix::SignalKind},
+};
 
 /// How long a restart waits for the children that the runtime's end killed
 /// to end, so that it reaps them.
 const REAP_WAIT: Duration = Duration::from_secs(2);
+
+/// How long `lexebot` waits at its end for the runtime's tasks to end. One
+/// stuck in a call that never returns, as a read of a hung disk, would
+/// otherwise hold the exit, and a restart, for good.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 /// Where every home this binary makes or runs keeps its secrets: the
 /// platform's place, the login keychain on macOS. No argument or variable
@@ -178,7 +186,7 @@ fn main() -> anyhow::Result<()> {
     let exit = rt.block_on(run(args, start));
     // Ends every task, killing the children they hold, as the model proxy,
     // which an exec would leave running.
-    drop(rt);
+    end_runtime(rt);
     match exit? {
         Exit::Stopped => Ok(()),
         Exit::Restart { link } => Err(restart(&link, notify_socket)),
@@ -261,6 +269,15 @@ fn restart(link: &Path, notify_socket: Option<OsString>) -> anyhow::Error {
     anyhow::Error::new(error).context(format!("Failed to restart into {shown}"))
 }
 
+/// Ends `rt`'s tasks, waiting up to [`EXIT_WAIT`] for them to end.
+fn end_runtime(rt: Runtime) {
+    let start = Instant::now();
+    rt.shutdown_timeout(EXIT_WAIT);
+    if start.elapsed() >= EXIT_WAIT {
+        tracing::warn!("The runtime's tasks didn't end in time");
+    }
+}
+
 /// Reaps the children that the runtime's end killed, as the model proxy,
 /// waiting up to [`REAP_WAIT`] for them to end, so that none outlives the
 /// exec as a zombie of the release restarted into.
@@ -293,4 +310,35 @@ async fn stop_signal() -> anyhow::Result<()> {
         result = signal::ctrl_c() => result?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A task stuck in a call that never returns holds the exit for
+    /// [`EXIT_WAIT`] at most.
+    #[test]
+    fn a_stuck_task_doesnt_hold_the_exit() {
+        let rt = tokio::runtime::Builder::new_multi_thread().build().unwrap();
+        let (unstick, stuck) = mpsc::channel::<()>();
+        let (started, has_started) = mpsc::channel();
+        rt.spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = stuck.recv();
+        });
+        has_started.recv().unwrap();
+
+        let (ended, has_ended) = mpsc::channel();
+        thread::spawn(move || {
+            end_runtime(rt);
+            let _ = ended.send(());
+        });
+        let in_time =
+            has_ended.recv_timeout(EXIT_WAIT + Duration::from_secs(10));
+        let _ = unstick.send(());
+        assert!(in_time.is_ok(), "The exit waited for the stuck task");
+    }
 }

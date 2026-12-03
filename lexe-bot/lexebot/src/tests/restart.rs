@@ -1,14 +1,23 @@
 //! A home killed at every step of a turn, and started again.
 
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, path::Path};
 
+use async_trait::async_trait;
+use lexe_bot_agent::tools::Tool;
 use lexe_bot_core::{
     ids::WriterId,
     log::{Body, HomeKind, Record},
 };
+use tokio::sync::oneshot;
 
 use super::*;
-use crate::{agent::Wiring, start::MachineFiles, test_utils::TestWiring};
+use crate::{
+    agent::{Site, Watch, Wiring},
+    sandbox::Walls,
+    start::MachineFiles,
+    tap::{Connect, Tap},
+    test_utils::{Lines, TestWiring},
+};
 
 /// The turn's scripts: a call and a gated call; then, once it is approved,
 /// the model's reply. A reply ends the turn, since the scripted harness
@@ -320,4 +329,66 @@ async fn a_turn_at_a_gate_leaves_no_alarm() {
             .any(|pending| pending.re == new)
     );
     assert_eq!(world.backend.alarm(&home), Some(None));
+}
+
+/// A stop whose task is stuck in a call that doesn't yield, here the
+/// computer's watch, ends anyway, saying so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_task_doesnt_hold_the_stop() {
+    let (lines, _logging) = Lines::capture();
+    let world = World::new(HomeKind::Cloud).await;
+    let (started, has_started) = oneshot::channel();
+    let (unstick, stuck) = std::sync::mpsc::channel::<()>();
+    let watch: Watch = Box::pin(async move {
+        let _ = started.send(());
+        let _ = stuck.recv();
+    });
+    let wiring = StuckWiring {
+        wiring: world.wiring(Arc::new(ScriptedHarness::new(Vec::new()))),
+        watch: Mutex::new(Some(watch)),
+    };
+    let start = world.start_config().await;
+    let running = Running::start(start, &wiring).await.unwrap();
+    has_started.await.unwrap();
+
+    let stopped = tokio::time::timeout(PATIENCE, running.stop()).await;
+    let _ = unstick.send(());
+    assert!(stopped.is_ok(), "The stop waited for the stuck task");
+    let lines = lines.lines();
+    let warned = "The home's aborted tasks didn't end in time";
+    assert!(
+        lines.iter().any(|line| line.ends_with(warned)),
+        "{lines:#?}"
+    );
+}
+
+/// The world's wiring, but its computer's watch is `watch`.
+struct StuckWiring {
+    wiring: TestWiring,
+    watch: Mutex<Option<Watch>>,
+}
+
+#[async_trait]
+impl Wiring for StuckWiring {
+    fn connect(&self, url: &str) -> Connect {
+        self.wiring.connect(url)
+    }
+
+    async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls {
+        self.wiring.walls(state_dir, proxy).await
+    }
+
+    fn harness(
+        &self,
+        tap: Arc<Tap>,
+        tools: Vec<Arc<dyn Tool>>,
+        site: &Site,
+    ) -> Arc<dyn Agent> {
+        self.wiring.harness(tap, tools, site)
+    }
+
+    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
+        let (computer, _) = self.wiring.computer(site);
+        (computer, self.watch.lock().unwrap().take())
+    }
 }
