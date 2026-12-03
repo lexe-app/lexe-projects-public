@@ -108,6 +108,17 @@ pub struct FileEntryView {
     pub kind: FileKind,
     /// In bytes, for a file alone.
     pub size: Option<u64>,
+    /// Not put there by a person: a name that begins with `.`, or
+    /// `lost+found` at the home's root. A UI leaves it out until asked.
+    pub hidden: bool,
+}
+
+impl FileEntryView {
+    /// Whether an entry named `name`, in the home's root if `root`, is
+    /// hidden.
+    fn is_hidden(name: &str, root: bool) -> bool {
+        name.starts_with('.') || (root && name == "lost+found")
+    }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -505,8 +516,10 @@ impl AccountState {
                 entries,
                 more,
             } => {
+                let root = path.is_empty();
                 folder.path = path;
                 let entries = entries.into_iter().map(|entry| FileEntryView {
+                    hidden: FileEntryView::is_hidden(&entry.name, root),
                     name: entry.name,
                     kind: match entry.kind {
                         WireKind::File => FileKind::File,

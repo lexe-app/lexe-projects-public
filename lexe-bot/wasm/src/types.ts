@@ -705,7 +705,12 @@ export type FileEntryView = { name: string, kind: FileKind,
 /**
  * In bytes, for a file alone.
  */
-size: number | null, };
+size: number | null, 
+/**
+ * Not put there by a person: a name that begins with `.`, or
+ * `lost+found` at the home's root. A UI leaves it out until asked.
+ */
+hidden: boolean, };
 
 export type FileKind = "file" | "dir" | "other";
 

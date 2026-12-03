@@ -50,11 +50,14 @@ struct Upload {
 }
 
 /// What "Cloud" starts with, by path. The folders that hold these are made
-/// too.
+/// too. Its root also holds what a person didn't put there, as a cloud
+/// home's does, which a UI hides.
 fn seed() -> Vec<(&'static str, Content)> {
     let text = |text: &'static str| Content::File(text.as_bytes().into());
     let bytes = |bytes: &'static [u8]| Content::File(bytes.into());
     vec![
+        (".bash_history", text("ls\ncat notes/summary.md\n")),
+        (".cache", Content::Folder),
         ("archive.zip", bytes(ARCHIVE)),
         ("companies/acme/brief.md", text(BRIEF)),
         ("companies/acme/log.md", text(LOG)),
@@ -63,6 +66,7 @@ fn seed() -> Vec<(&'static str, Content)> {
         ("data.csv", text(DATA)),
         ("heatmap.svg", heatmap::content()),
         ("logo.png", bytes(LOGO)),
+        ("lost+found", Content::Folder),
         ("notes/daily", Content::Partial),
         ("notes/daily/2026-11-17.md", text(DAY)),
         ("notes/daily/2026-11-18.md", text(DAY)),

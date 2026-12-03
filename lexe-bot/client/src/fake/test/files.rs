@@ -70,9 +70,12 @@ async fn lists_and_reads_the_cloud_homes_files() {
     };
     let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
     let expected = [
+        ".cache",
         "companies",
+        "lost+found",
         "notes",
         "private",
+        ".bash_history",
         "archive.zip",
         "data.csv",
         "heatmap.svg",
@@ -81,6 +84,9 @@ async fn lists_and_reads_the_cloud_homes_files() {
         "server.log",
     ];
     assert_eq!((names.as_slice(), more), (expected.as_slice(), false));
+    let hidden = entries.iter().filter(|e| e.hidden).map(|e| e.name.as_str());
+    let expected = [".cache", "lost+found", ".bash_history"];
+    assert!(hidden.eq(expected));
 
     list("~/companies/acme/");
     ui.until("acme", listed("Cloud", "companies/acme")).await;

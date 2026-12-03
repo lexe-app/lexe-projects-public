@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use lexe_bot_core::session::{
-    FileChangedOutcome, FileRangeOutcome, FileWrittenOutcome, FilesOutcome,
-    MAX_FILE_CHUNK_LEN,
+    FileChangedOutcome, FileEntry, FileKind, FileRangeOutcome,
+    FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
 };
 
 use super::*;
@@ -91,6 +91,66 @@ async fn asks_once_open_and_fails_unanswered() {
     watch
         .until("unanswered", |w| shown(w, cloud).1 == failed)
         .await;
+}
+
+/// A listing marks what a person didn't put there: a name that begins with
+/// `.` in any folder, and `lost+found` at the home's root alone.
+#[tokio::test]
+async fn marks_hidden_entries() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+
+    let root = [
+        (".git", FileKind::Dir),
+        ("lost+found", FileKind::Dir),
+        ("notes", FileKind::Dir),
+        (".env", FileKind::File),
+        ("a.md", FileKind::File),
+    ];
+    let notes = [
+        (".obsidian", FileKind::Dir),
+        ("b.md", FileKind::File),
+        ("lost+found", FileKind::File),
+    ];
+    for (path, entries, hidden) in [
+        ("", &root[..], &[".git", "lost+found", ".env"][..]),
+        ("notes", &notes[..], &[".obsidian"][..]),
+    ] {
+        received.lock().unwrap().clear();
+        client.dispatch(Intent::ListFiles {
+            home: cloud.to_string(),
+            path: path.to_owned(),
+        });
+        let request = listing_asked(&received).await;
+        let entries = entries
+            .iter()
+            .map(|&(name, kind)| FileEntry {
+                name: name.to_owned(),
+                kind,
+                size: None,
+            })
+            .collect();
+        let outcome = FilesOutcome::Listed {
+            path: path.to_owned(),
+            entries,
+            more: false,
+        };
+        sends
+            .lock()
+            .unwrap()
+            .push(ToClient::Files { request, outcome });
+        let marked = |w: &Watch| match shown(w, cloud).0 {
+            Some(FolderState::Listed { entries, .. }) => entries
+                .iter()
+                .filter(|entry| entry.hidden)
+                .map(|entry| entry.name.clone())
+                .eq(hidden.iter().map(|&name| name.to_owned())),
+            _ => false,
+        };
+        watch.until(&format!("{path:?} listed"), marked).await;
+    }
 }
 
 /// A computer's files, as a `lexebot` that takes calls serves them: a file
