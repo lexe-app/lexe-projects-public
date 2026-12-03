@@ -7324,7 +7324,8 @@ async fn runs_out_of_credit() {
                 matches!(
                     &b.content,
                     BlockContent::TurnEnd {
-                        outcome: TurnOutcome::NoCredit { .. }
+                        outcome: TurnOutcome::NoCredit { .. },
+                        ..
                     }
                 )
             })

@@ -37,7 +37,9 @@ impl AccountState {
             markdown: &mut markdown,
             titles: &mut titles,
             chat,
+            open: self.turn_open(&chat),
             blocks: Vec::new(),
+            turns: Vec::new(),
         }
         .render();
         self.markdown = markdown;
@@ -99,11 +101,16 @@ impl AccountState {
             let changed = self.show_live_output(chat, call);
             return Some(changed.then(|| call.clone()).into_iter().collect());
         }
-        let Some(block) = live_block(live, field) else {
+        let Some(mut block) = live_block(live, field) else {
             return Some(Vec::new());
         };
         // A block not there yet adds a key.
         let shown = blocks.iter_mut().rev().find(|b| b.key == block.key)?;
+        // The versions its turn gave it stay as it streams.
+        if let Some(versions) = branches_mut(&mut block.content) {
+            *versions =
+                branches_mut(&mut shown.content).and_then(|v| v.clone());
+        }
         if *shown == block {
             return Some(Vec::new());
         }
@@ -141,7 +148,11 @@ struct Renderer<'a> {
     /// [`AccountState::titles`].
     titles: &'a mut HashMap<(NodeId, bool), ToolTitle>,
     chat: ChatId,
+    /// Whether the chat's turn is open, as [`AccountState::turn_open`] says.
+    open: bool,
     blocks: Vec<Block>,
+    /// Each turn's versions, by the index of its message's block.
+    turns: Vec<(usize, Branches)>,
 }
 
 /// A turn's request whose user node isn't written yet, as its block.
@@ -158,8 +169,15 @@ impl Renderer<'_> {
         let path = self.state.model.path(&self.chat);
         self.turn_end(None, &path);
         for (i, node) in path.iter().enumerate() {
-            self.node(node, &path[i + 1..]);
-            self.turn_end(Some(node.id), &path[i + 1..]);
+            let rest = &path[i + 1..];
+            // By the index the message's block takes next.
+            if let Payload::User { .. } = node.payload
+                && let Some(versions) = self.versions(node, rest.first())
+            {
+                self.turns.push((self.blocks.len(), versions));
+            }
+            self.node(node, rest);
+            self.turn_end(Some(node.id), rest);
         }
 
         // A send the log had when an item began goes before it, as the
@@ -190,7 +208,70 @@ impl Renderer<'_> {
         if let Some(call) = self.blocks.iter_mut().rev().find(|b| running(b)) {
             state.show_live_output(chat, call);
         }
+        self.carry_versions();
+        self.hold_versions();
         self.blocks
+    }
+
+    /// Gives each turn's versions to the one block of the turn that shows
+    /// them: its last reply, else its last call, else its end's notice,
+    /// else, once the turn is over, its last thought.
+    fn carry_versions(&mut self) {
+        let carriers: [fn(&BlockContent) -> bool; 4] = [
+            |c| matches!(c, BlockContent::Assistant { .. }),
+            |c| matches!(c, BlockContent::ToolCall { .. }),
+            |c| matches!(c, BlockContent::TurnEnd { .. }),
+            |c| matches!(c, BlockContent::Reasoning { .. }),
+        ];
+        for (message, versions) in std::mem::take(&mut self.turns) {
+            // The turn runs to the next message, sent or pending.
+            let rest = &mut self.blocks[message + 1..];
+            let end = rest
+                .iter()
+                .position(|b| {
+                    matches!(
+                        b.content,
+                        BlockContent::User { .. }
+                            | BlockContent::PendingSend { .. }
+                    )
+                })
+                .unwrap_or(rest.len());
+            let followed = end < rest.len();
+            let turn = &mut rest[..end];
+            // Until the turn is over, a reply, a call or an end may yet
+            // follow its thought and take the versions from it. It is over
+            // once the chat's turn isn't open, or once a message follows its
+            // blocks, all written: a turn still streaming can add a block
+            // before a send not yet logged.
+            let written = turn.iter().all(|b| b.at.is_some());
+            let over = !self.open || (followed && written);
+            let carriers = if over { &carriers[..] } else { &carriers[..3] };
+            let carrier = carriers.iter().find_map(|carries| {
+                turn.iter().rposition(|b| carries(&b.content))
+            });
+            if let Some(i) = carrier
+                && let Some(slot) = branches_mut(&mut turn[i].content)
+            {
+                *slot = Some(versions);
+            }
+        }
+    }
+
+    /// Drops every version's `previous` and `next` while the chat's turn is
+    /// open. Its home moves the chat's head only between turns, so a move
+    /// asked for now would wait and act long after.
+    fn hold_versions(&mut self) {
+        if !self.open {
+            return;
+        }
+        let shown = self
+            .blocks
+            .iter_mut()
+            .filter_map(|block| branches_mut(&mut block.content)?.as_mut());
+        for versions in shown {
+            versions.previous = None;
+            versions.next = None;
+        }
     }
 
     /// The blocks of `node`, whose path goes on with `rest`.
@@ -230,6 +311,7 @@ impl Renderer<'_> {
                             node: node.id.to_string(),
                             markdown,
                             streaming: false,
+                            branches: None,
                         },
                     );
                 }
@@ -241,7 +323,7 @@ impl Renderer<'_> {
                     markdown: self.parsed(node.id, MarkdownField::Text, text),
                     streaming: false,
                     model: model.0.clone(),
-                    branches: self.branches(node),
+                    branches: self.own_branches(node),
                 }
             }
             Payload::ToolCall {
@@ -321,7 +403,7 @@ impl Renderer<'_> {
                 status,
                 running_since: None,
                 output,
-                branches: self.branches(node),
+                branches: self.own_branches(node),
             },
         );
 
@@ -448,27 +530,63 @@ impl Renderer<'_> {
             },
         };
         let key = request_key("end", end.re);
-        self.push(key, None, BlockContent::TurnEnd { outcome });
+        let branches = None;
+        self.push(key, None, BlockContent::TurnEnd { outcome, branches });
     }
 
     /// Where `node` sits among the siblings of its chat.
     fn branches(&self, node: &Node) -> Option<Branches> {
+        let siblings = self.children(node.parent, node.chat)?;
+        let index = siblings.iter().position(|id| *id == node.id)?;
+        version(&siblings, index)
+    }
+
+    /// [`Self::branches`] of `node`, a reply or a call, if its parent isn't
+    /// a message. A message's replies are its turn's versions, which
+    /// [`Self::carry_versions`] gives to one block of the turn.
+    fn own_branches(&self, node: &Node) -> Option<Branches> {
+        let parent = node.parent.and_then(|p| self.state.model.node(&p));
+        match parent {
+            Some(p) if matches!(p.node.payload, Payload::User { .. }) => None,
+            _ => self.branches(node),
+        }
+    }
+
+    /// The versions of the turn that answers message `user`, which `next`
+    /// follows on the path: the message's replies. While the path ends at
+    /// the message, the turn shown is a new one that the log doesn't have
+    /// yet, after them.
+    fn versions(&self, user: &Node, next: Option<&&Node>) -> Option<Branches> {
+        match next {
+            Some(next) if matches!(next.payload, Payload::User { .. }) => None,
+            Some(next) => self.branches(next),
+            None => {
+                let replies = self.children(Some(user.id), self.chat)?;
+                version(&replies, replies.len())
+            }
+        }
+    }
+
+    /// The nodes of `chat` whose parent is `parent`, in order.
+    fn children(
+        &self,
+        parent: Option<NodeId>,
+        chat: ChatId,
+    ) -> Option<Vec<NodeId>> {
         let model = &self.state.model;
         let of_chat = |id: &&NodeId| {
-            model
-                .node(id)
-                .is_some_and(|entry| entry.node.chat == node.chat)
+            model.node(id).is_some_and(|entry| entry.node.chat == chat)
         };
-        let siblings = match node.parent {
+        let children = match parent {
             Some(parent) => model
                 .node(&parent)?
                 .children
                 .iter()
                 .filter(of_chat)
                 .copied()
-                .collect::<Vec<_>>(),
+                .collect(),
             None => model
-                .chat(&node.chat)?
+                .chat(&chat)?
                 .nodes
                 .iter()
                 .filter(|id| {
@@ -477,16 +595,7 @@ impl Renderer<'_> {
                 .copied()
                 .collect(),
         };
-        if siblings.len() < 2 {
-            return None;
-        }
-        let index = siblings.iter().position(|id| *id == node.id)?;
-        Some(Branches {
-            index: u32::try_from(index).ok()?,
-            count: u32::try_from(siblings.len()).ok()?,
-            previous: index.checked_sub(1).map(|i| siblings[i].to_string()),
-            next: siblings.get(index + 1).map(NodeId::to_string),
-        })
+        Some(children)
     }
 
     /// `text`, a finished node's, parsed once.
@@ -540,6 +649,7 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 node,
                 markdown: live.reasoning.blocks(),
                 streaming: live.text.text().is_empty() && !live.is_call(),
+                branches: None,
             },
         ),
         DeltaField::Text if !live.text.text().is_empty() => (
@@ -577,6 +687,33 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
         at: None,
         content,
     })
+}
+
+/// Version `index` of `siblings`, or a new one after them if `index` is
+/// their count; none if it has no others.
+fn version(siblings: &[NodeId], index: usize) -> Option<Branches> {
+    let count = siblings.len().max(index + 1);
+    if count < 2 {
+        return None;
+    }
+    Some(Branches {
+        index: u32::try_from(index).ok()?,
+        count: u32::try_from(count).ok()?,
+        previous: index.checked_sub(1).map(|i| siblings[i].to_string()),
+        next: siblings.get(index + 1).map(NodeId::to_string),
+    })
+}
+
+/// The versions `content` shows, if it is of a kind that can.
+fn branches_mut(content: &mut BlockContent) -> Option<&mut Option<Branches>> {
+    match content {
+        BlockContent::User { branches, .. }
+        | BlockContent::Assistant { branches, .. }
+        | BlockContent::Reasoning { branches, .. }
+        | BlockContent::ToolCall { branches, .. }
+        | BlockContent::TurnEnd { branches, .. } => Some(branches),
+        _ => None,
+    }
 }
 
 /// Whether `block` is a running call's, one with no result yet.
@@ -2542,6 +2679,7 @@ pub(crate) mod test {
                 outcome: TurnOutcome::Failed {
                     message: "No credit".to_owned(),
                 },
+                branches: None,
             }
         );
         assert_eq!(log.state.chat_view().unwrap().run, RunView::Idle);
@@ -2556,5 +2694,252 @@ pub(crate) mod test {
             },
         );
         assert_eq!(log.keys(), [id(1).to_string(), id(2).to_string()]);
+    }
+
+    fn message(text: &str) -> Request {
+        Request::Send {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// Writes call `n`, and its result as node `n + 1` if `done`.
+    fn call(log: &mut Log, n: u8, done: bool) {
+        let call = Payload::ToolCall {
+            call: format!("call_{n}"),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(n), call, None);
+        if done {
+            let result = Payload::ToolResult {
+                call: format!("call_{n}"),
+                output: Vec::new(),
+                is_error: false,
+            };
+            log.node(id(n + 1), result, None);
+        }
+    }
+
+    /// The blocks that show versions, by key.
+    fn versions(log: &mut Log) -> Vec<(String, Branches)> {
+        log.blocks()
+            .into_iter()
+            .filter_map(|mut block| {
+                let versions = branches_mut(&mut block.content)?.take()?;
+                Some((block.key, versions))
+            })
+            .collect()
+    }
+
+    /// Version `index` of `count`, between nodes `previous` and `next`.
+    fn of(
+        index: u32,
+        count: u32,
+        previous: Option<u8>,
+        next: Option<u8>,
+    ) -> Branches {
+        Branches {
+            index,
+            count,
+            previous: previous.map(|n| id(n).to_string()),
+            next: next.map(|n| id(n).to_string()),
+        }
+    }
+
+    /// A regenerated turn of reasoning, a call and an answer shows its
+    /// versions on its answer alone, and its other version, once shown,
+    /// shows whole, with them on its own answer. A reload shows the same.
+    #[test]
+    fn a_turns_versions_show_on_its_answer() {
+        let node = |n: u8| id(n).to_string();
+        let answer = |log: &mut Log, first: u8, text: &str| {
+            log.assistant(id(first), "", "Let me look");
+            call(log, first + 1, true);
+            log.assistant(id(first + 3), text, "");
+        };
+        let mut log = started();
+        let sent = ask_turn(&mut log, message("Weather?"));
+        log.user(id(3), "Weather?", sent);
+        answer(&mut log, 4, "Sunny");
+        ack(&mut log, sent, Outcome::Done);
+
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(3) });
+        show_head(&mut log, id(3));
+        answer(&mut log, 8, "Rainy");
+        ack(&mut log, again, Outcome::Done);
+        let shown = [node(3), reasoning_key(id(8)), node(9), node(11)];
+        assert_eq!(log.keys()[2..], shown);
+        assert_eq!(versions(&mut log), [(node(11), of(1, 2, Some(4), None))]);
+
+        show_head(&mut log, id(7));
+        let shown = [node(3), reasoning_key(id(4)), node(5), node(7)];
+        assert_eq!(log.keys()[2..], shown);
+        assert_eq!(versions(&mut log), [(node(7), of(0, 2, None, Some(8)))]);
+
+        let mut reloaded = log.reload();
+        assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
+    }
+
+    /// A turn with no answer shows its versions on its last call, and one
+    /// with neither on its end's notice: a regeneration that failed before
+    /// writing anything leads back to the turn it would have replaced. A
+    /// try that wrote nothing isn't a version once another follows it.
+    #[test]
+    fn a_turn_without_an_answer_shows_its_versions() {
+        let node = |n: u8| id(n).to_string();
+        let end = |re| request_key("end", re);
+        let mut log = started();
+        let sent = ask_turn(&mut log, message("Look"));
+        log.user(id(3), "Look", sent);
+        call(&mut log, 4, true);
+        call(&mut log, 6, false);
+        ack(&mut log, sent, Outcome::Stopped);
+        assert!(versions(&mut log).is_empty());
+
+        let regenerate = Request::Regenerate { node: id(3) };
+        let again = ask_turn(&mut log, regenerate.clone());
+        show_head(&mut log, id(3));
+        ack(&mut log, again, failed("Down"));
+        assert_eq!(log.keys()[2..], [node(3), end(again)]);
+        assert_eq!(versions(&mut log), [(end(again), of(1, 2, Some(4), None))]);
+
+        let third = ask_turn(&mut log, regenerate);
+        log.assistant(id(7), "Found it", "");
+        ack(&mut log, third, Outcome::Done);
+        assert_eq!(versions(&mut log), [(node(7), of(1, 2, Some(4), None))]);
+
+        show_head(&mut log, id(6));
+        assert_eq!(log.keys()[2..], [node(3), node(4), node(6), end(sent)]);
+        assert_eq!(versions(&mut log), [(node(6), of(0, 2, None, Some(7)))]);
+    }
+
+    /// While a new version streams, its versions show once a block can
+    /// carry them, with no move while its turn is open, and move to its last
+    /// answer, and a piece of that answer changes its block alone, keeping
+    /// them. Once the turn ends, they offer the move back.
+    #[test]
+    fn a_streaming_turns_versions_move_with_its_answer() {
+        let node = |n: u8| id(n).to_string();
+        let mut log = started();
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(1) });
+        show_head(&mut log, id(1));
+        let held = of(1, 2, None, None);
+        log.delta(id(3), DeltaField::Reasoning, "Hmm");
+        assert!(versions(&mut log).is_empty());
+        log.delta(id(3), DeltaField::Text, "Hel");
+        assert_eq!(versions(&mut log), [(node(3), held.clone())]);
+
+        let mut blocks = log.blocks();
+        log.delta(id(3), DeltaField::Text, "lo");
+        let changed = log.state.delta_blocks(
+            chat(),
+            id(3),
+            DeltaField::Text,
+            &mut blocks,
+        );
+        assert_eq!(changed.map(|blocks| blocks.len()), Some(1));
+        assert_eq!(blocks, log.blocks());
+
+        log.delta(id(4), DeltaField::ToolName, "shell");
+        log.delta(id(4), DeltaField::ToolInput, "{}");
+        assert_eq!(versions(&mut log), [(node(3), held.clone())]);
+        log.delta(id(6), DeltaField::Text, "Done");
+        assert_eq!(versions(&mut log), [(node(6), held.clone())]);
+
+        log.assistant(id(3), "Hello", "Hmm");
+        call(&mut log, 4, true);
+        log.assistant(id(6), "Done", "");
+        assert_eq!(versions(&mut log), [(node(6), held)]);
+        ack(&mut log, again, Outcome::Done);
+        assert_eq!(versions(&mut log), [(node(6), of(1, 2, Some(2), None))]);
+    }
+
+    /// A regenerated turn whose call waits for approval shows its versions
+    /// on the call with no move while it waits, and offers them once the
+    /// turn ends.
+    #[test]
+    fn a_waiting_calls_versions_offer_no_move() {
+        let node = |n: u8| id(n).to_string();
+        let mut log = started();
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(1) });
+        show_head(&mut log, id(1));
+        let gated = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: "{}".to_owned(),
+            gate: Some(Gate::Approval),
+            reason: None,
+        };
+        log.node(id(3), gated, None);
+        assert_eq!(log.state.run(&chat()), RunView::WaitingApproval);
+        assert_eq!(versions(&mut log), [(node(3), of(1, 2, None, None))]);
+
+        let approval = Payload::Approval {
+            call: id(3),
+            allow: false,
+            sig: None,
+        };
+        log.node(id(4), approval, None);
+        ack(&mut log, again, Outcome::Done);
+        assert_eq!(versions(&mut log), [(node(3), of(1, 2, Some(2), None))]);
+    }
+
+    /// A message's own versions, its edits, stay on its block, with no move
+    /// while its turn is open, and its edit's only reply shows none.
+    #[test]
+    fn an_edits_versions_stay_on_its_message() {
+        let mut log = started();
+        let body = Body::Head {
+            chat: chat(),
+            head: None,
+            re: None,
+        };
+        log.write(home().into(), body);
+        let edit = Request::Edit {
+            node: id(1),
+            text: "Hey".to_owned(),
+            attachments: Vec::new(),
+        };
+        let re = ask_turn(&mut log, edit);
+        log.user(id(3), "Hey", re);
+        log.assistant(id(4), "Hey there", "");
+        let edited = |previous| [(id(3).to_string(), of(1, 2, previous, None))];
+        assert_eq!(versions(&mut log), edited(None));
+        ack(&mut log, re, Outcome::Done);
+        assert_eq!(versions(&mut log), edited(Some(1)));
+    }
+
+    /// A turn that shows only a thought carries its versions on the thought
+    /// once it is over, and none while it is open, as a reply, a call or an
+    /// end may yet follow the thought. A turn with a reply carries them on
+    /// the reply. A message sent after the thought leaves them on it.
+    #[test]
+    fn a_thought_alone_carries_its_turns_versions_once_over() {
+        let thought = reasoning_key(id(3));
+        let mut log = started();
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(1) });
+        show_head(&mut log, id(1));
+        log.assistant(id(3), "", "Nothing to add");
+        assert_eq!(log.keys(), [id(1).to_string(), thought.clone()]);
+        assert!(versions(&mut log).is_empty());
+        ack(&mut log, again, Outcome::Done);
+        let shown = versions(&mut log);
+        assert_eq!(shown, [(thought.clone(), of(1, 2, Some(2), None))]);
+
+        let third = ask_turn(&mut log, Request::Regenerate { node: id(1) });
+        show_head(&mut log, id(1));
+        log.assistant(id(4), "Here", "Let me think");
+        ack(&mut log, third, Outcome::Done);
+        let shown = versions(&mut log);
+        assert_eq!(shown, [(id(4).to_string(), of(2, 3, Some(3), None))]);
+
+        show_head(&mut log, id(3));
+        let shown = versions(&mut log);
+        assert_eq!(shown, [(thought.clone(), of(1, 3, Some(2), Some(4)))]);
+        log.send("More?");
+        assert_eq!(versions(&mut log), [(thought, of(1, 3, None, None))]);
     }
 }

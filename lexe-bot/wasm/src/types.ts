@@ -126,7 +126,12 @@ streaming: boolean,
 /**
  * The model that wrote it; empty while it streams.
  */
-model: string, branches: Branches | null, } | { "kind": "reasoning", node: string, markdown: Array<MdBlock>, streaming: boolean, } | { "kind": "tool_call", node: string, 
+model: string, branches: Branches | null, } | { "kind": "reasoning", node: string, markdown: Array<MdBlock>, streaming: boolean, 
+/**
+ * Its turn's versions, when the turn is over and shows no reply,
+ * call or end's notice.
+ */
+branches: Branches | null, } | { "kind": "tool_call", node: string, 
 /**
  * The tool; none while the call is still being written.
  */
@@ -175,12 +180,21 @@ grant: Grant, state: OfferState, } | { "kind": "summary", node: string, markdown
 /**
  * JSON text.
  */
-detail: string, } | { "kind": "turn_end", outcome: TurnOutcome, };
+detail: string, } | { "kind": "turn_end", outcome: TurnOutcome, 
+/**
+ * Its turn's versions, when the turn shows no reply or call.
+ */
+branches: Branches | null, };
 
 /**
- * Where a block's node sits among its siblings: the other replies to the
- * same message, as an edit or a regeneration makes. `show_branch` with
- * `previous` or `next` shows another.
+ * Which version shows, of a message (its edits) or of a turn (the replies
+ * to its message, as Regenerate and "Try again" make). A message's block
+ * shows its own versions; a turn's show on one block of the turn: its last
+ * reply, else its last call, else its end's notice, else, once the turn is
+ * over, its last thought. `show_branch` with `previous` or `next` shows
+ * another. While the chat's turn is open, which is while [`ChatView::run`]
+ * isn't `Idle`, both are absent, and come back once it ends: its home
+ * moves the chat's head only between turns.
  */
 export type Branches = { 
 /**

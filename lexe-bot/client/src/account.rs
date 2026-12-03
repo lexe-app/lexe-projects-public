@@ -1496,6 +1496,14 @@ impl AccountState {
         }
     }
 
+    /// Whether `chat`'s turn is open, as far as this device can tell: from
+    /// its request, this device's or another's, until it ends, whether it
+    /// runs, waits for its home or waits for an approval. Its home holds a
+    /// move of the chat's head for as long.
+    pub(crate) fn turn_open(&self, chat: &ChatId) -> bool {
+        self.run(chat) != RunView::Idle
+    }
+
     /// Notes the waits the views show at `now`, by this device's clock:
     /// each running chat's turn, heard of from `now` unless it was before,
     /// and each home that shows waking, from `now` unless it did before. A

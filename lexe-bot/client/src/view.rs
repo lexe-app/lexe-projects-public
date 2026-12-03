@@ -1110,6 +1110,9 @@ pub enum BlockContent {
         node: String,
         markdown: Vec<MdBlock>,
         streaming: bool,
+        /// Its turn's versions, when the turn is over and shows no reply,
+        /// call or end's notice.
+        branches: Option<Branches>,
     },
     /// A tool call, with its result once there is one.
     ToolCall {
@@ -1169,7 +1172,11 @@ pub enum BlockContent {
         detail: String,
     },
     /// A turn that ended early.
-    TurnEnd { outcome: TurnOutcome },
+    TurnEnd {
+        outcome: TurnOutcome,
+        /// Its turn's versions, when the turn shows no reply or call.
+        branches: Option<Branches>,
+    },
 }
 
 /// A file attached to a message or given back by a tool.
@@ -1196,9 +1203,14 @@ impl AttachmentView {
     }
 }
 
-/// Where a block's node sits among its siblings: the other replies to the
-/// same message, as an edit or a regeneration makes. `show_branch` with
-/// `previous` or `next` shows another.
+/// Which version shows, of a message (its edits) or of a turn (the replies
+/// to its message, as Regenerate and "Try again" make). A message's block
+/// shows its own versions; a turn's show on one block of the turn: its last
+/// reply, else its last call, else its end's notice, else, once the turn is
+/// over, its last thought. `show_branch` with `previous` or `next` shows
+/// another. While the chat's turn is open, which is while [`ChatView::run`]
+/// isn't `Idle`, both are absent, and come back once it ends: its home
+/// moves the chat's head only between turns.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]

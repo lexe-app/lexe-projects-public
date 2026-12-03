@@ -1277,6 +1277,13 @@ impl Account {
             Intent::ShowBranch { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.node(&node)?.id;
+                // Its home would hold the move until the turn ends, so a
+                // press that raced the turn's start is dropped, not left to
+                // act late. A halted home's refusal still shows.
+                state.refuse_halted(&home)?;
+                if state.turn_open(&chat) {
+                    return Ok(Vec::new());
+                }
                 let head = Some(state.newest_leaf(chat, node));
                 (home, Some(chat), Request::SetHead { head })
             }
@@ -2624,5 +2631,29 @@ mod test {
         let each = fields.iter().all(|field| alone.contains_key(field));
         assert!(each, "Rendered alone: {alone:?}");
         assert!(!alone.contains_key(&DeltaField::ToolName));
+    }
+
+    /// A switch of versions asked for while the chat's turn is open sends
+    /// nothing, as its home would take it only once the turn ends. Once the
+    /// turn ends, the same switch is sent.
+    #[test]
+    fn a_switch_while_the_turn_is_open_sends_nothing() {
+        let mut harness = Harness::new();
+        let switch = || Intent::ShowBranch {
+            chat: chat().to_string(),
+            node: id(1).to_string(),
+        };
+        let effects = harness.state.dispatch(switch(), harness.now);
+        assert!(effects.is_empty());
+
+        let re = harness.turns.remove(0);
+        let body = Body::Ack {
+            re,
+            outcome: Outcome::Done,
+        };
+        harness.update(|log, _| log.write(home().into(), body));
+        harness.message(run(RunState::Idle));
+        let effects = harness.state.dispatch(switch(), harness.now);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Append(_))));
     }
 }

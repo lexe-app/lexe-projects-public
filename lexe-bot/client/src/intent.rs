@@ -175,6 +175,7 @@ pub enum Intent {
         node: String,
     },
     /// Shows the branch `node` is on: a sibling a block's `branches` names.
+    /// Dropped while the chat's turn is open.
     ShowBranch {
         chat: String,
         node: String,

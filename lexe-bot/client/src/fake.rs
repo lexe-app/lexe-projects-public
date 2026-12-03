@@ -8060,7 +8060,8 @@ mod test {
                 matches!(
                     b,
                     BlockContent::TurnEnd {
-                        outcome: TurnOutcome::NoCredit { .. }
+                        outcome: TurnOutcome::NoCredit { .. },
+                        ..
                     }
                 )
             })
@@ -8357,7 +8358,8 @@ mod test {
                 matches!(
                     b,
                     BlockContent::TurnEnd {
-                        outcome: TurnOutcome::NoCredit { message }
+                        outcome: TurnOutcome::NoCredit { message },
+                        ..
                     } if *message == words
                 )
             })
@@ -9035,7 +9037,8 @@ mod test {
                     b.content,
                     BlockContent::TurnEnd {
                         outcome: TurnOutcome::Failed { .. }
-                            | TurnOutcome::NoCredit { .. }
+                            | TurnOutcome::NoCredit { .. },
+                        ..
                     }
                 )
             })
@@ -9230,7 +9233,8 @@ mod test {
         assert!(matches!(
             ui.mirror.blocks.last().map(|b| &b.content),
             Some(BlockContent::TurnEnd {
-                outcome: TurnOutcome::Failed { .. }
+                outcome: TurnOutcome::Failed { .. },
+                ..
             })
         ));
 
@@ -9243,7 +9247,8 @@ mod test {
         assert!(matches!(
             ui.mirror.blocks[2].content,
             BlockContent::TurnEnd {
-                outcome: TurnOutcome::Failed { .. }
+                outcome: TurnOutcome::Failed { .. },
+                ..
             }
         ));
         let Some(BlockContent::User { node: first, .. }) =
@@ -9510,7 +9515,8 @@ mod test {
                 matches!(
                     b,
                     BlockContent::TurnEnd {
-                        outcome: TurnOutcome::Stopped
+                        outcome: TurnOutcome::Stopped,
+                        ..
                     }
                 )
             })
@@ -9620,6 +9626,7 @@ mod test {
         let steps = script::MOST_STEPS;
         let stopped = BlockContent::TurnEnd {
             outcome: TurnOutcome::Steps { steps },
+            branches: None,
         };
         ui.until("stopped at its bound", |m| {
             m.blocks.last().map(|block| &block.content) == Some(&stopped)
@@ -9728,7 +9735,8 @@ mod test {
                 matches!(
                     b,
                     BlockContent::TurnEnd {
-                        outcome: TurnOutcome::Stopped
+                        outcome: TurnOutcome::Stopped,
+                        ..
                     }
                 )
             }) && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
