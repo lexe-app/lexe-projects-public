@@ -538,6 +538,8 @@ struct Memory {
     panic_on_list: bool,
     /// Whether each measure of its disk panics.
     panic_on_disk: bool,
+    /// Whether each append panics.
+    panic_on_append: bool,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     on_read: Option<ReadHandler>,
@@ -571,6 +573,7 @@ impl MemoryComputer {
             refuse_execs: None,
             panic_on_list: false,
             panic_on_disk: false,
+            panic_on_append: false,
             execs: Vec::new(),
             handler: None,
             on_read: None,
@@ -655,6 +658,11 @@ impl MemoryComputer {
     /// Likewise each measure of its disk.
     pub fn panic_on_disk(&self, panic: bool) {
         self.0.lock().unwrap().panic_on_disk = panic;
+    }
+
+    /// Likewise each append.
+    pub fn panic_on_append(&self, panic: bool) {
+        self.0.lock().unwrap().panic_on_append = panic;
     }
 }
 
@@ -757,6 +765,9 @@ impl Computer for MemoryComputer {
         data: &[u8],
     ) -> Result<(), ComputerError> {
         self.ready().await?;
+        if self.0.lock().unwrap().panic_on_append {
+            panic!("An append panicked, as the test asked");
+        }
         let mut memory = self.0.lock().unwrap();
         if let Some(error) = &memory.refuse_writes {
             return Err(error.clone());

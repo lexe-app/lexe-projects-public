@@ -135,7 +135,13 @@ pub(crate) fn write(
     };
     let served = spawn(home, client, message, move |home| async move {
         let mut taken = upload.taken.lock().await;
-        let written = upload.gather(&home, &mut taken, &piece).await;
+        // A piece that panics fails as one that fails does, which stops its
+        // upload. The panic hook logs the panic.
+        let gathered = upload.gather(&home, &mut taken, &piece);
+        let written = AssertUnwindSafe(gathered)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(PANICKED.to_owned()));
         if written.is_err() || piece.last {
             home.uploads.forget(key, &upload);
             if written.is_err() && taken.is_some() {

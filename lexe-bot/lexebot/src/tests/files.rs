@@ -652,6 +652,30 @@ async fn a_stopped_upload_leaves_nothing() {
     running.stop().await;
 }
 
+/// A piece that panics fails its upload as one that fails does: what the
+/// upload gathered goes, and so does the upload, whose next piece fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_piece_that_panics_stops_its_upload() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    let first = piece(1, "a.bin", 0, b"ab", false);
+    let written = FileWrittenOutcome::Written { taken: 2 };
+    assert_eq!(client.write(1, first).await, written);
+    world.computer.panic_on_append(true);
+    let why = "This request failed on an error in lexe.bot itself. Try again.";
+    let second = piece(1, "a.bin", 2, b"c", false);
+    assert_eq!(client.write(2, second).await, not_written(why));
+    world.computer.panic_on_append(false);
+    assert_eq!(gathering(&world, "").await, Vec::<String>::new());
+
+    let broke = not_written("The upload stopped. Try again.");
+    let again = piece(1, "a.bin", 2, b"c", true);
+    assert_eq!(client.write(3, again).await, broke);
+    running.stop().await;
+}
+
 /// An upload replaces a file only if it says so, and fails, leaving
 /// nothing, if a file comes to its name before its last piece.
 #[tokio::test(flavor = "multi_thread")]
