@@ -1598,6 +1598,27 @@ fn visit_inlines(
     }
 }
 
+/// The bytes of text and URLs in `blocks`: about what a copy copies.
+#[cfg(test)]
+pub(crate) fn text_bytes(blocks: &[MdBlock]) -> usize {
+    let bytes = std::cell::Cell::new(0);
+    let add = |text: &str| bytes.set(bytes.get() + text.len());
+    let on_block = &mut |block: &mut MdBlock| {
+        if let MdBlock::Code { text, .. } = block {
+            add(text);
+        }
+    };
+    let on_inline = &mut |inline: &mut Inline| match inline {
+        Inline::Text { text }
+        | Inline::Code { text }
+        | Inline::Math { text, .. } => add(text),
+        Inline::Link { url, .. } => add(url),
+        _ => (),
+    };
+    visit(&mut blocks.to_vec(), on_block, on_inline);
+    bytes.get()
+}
+
 /// `url`, if a UI may link to it.
 fn safe_url(url: String) -> Option<String> {
     let (scheme, rest) = url.split_once(':')?;

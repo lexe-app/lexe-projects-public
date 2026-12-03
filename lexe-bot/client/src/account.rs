@@ -329,7 +329,8 @@ pub(crate) struct AccountState {
     /// rebuilt one reaches it: what it holds up to there was checked when
     /// it was fresh.
     pub mark: Option<Mark>,
-    /// The finished nodes' markdown, parsed once.
+    /// The markdown of the finished nodes the open chat last showed, each
+    /// parsed once while it shows.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
     /// The log's tool calls' titles, by whether each is done, read once
     /// while there are few enough to keep.

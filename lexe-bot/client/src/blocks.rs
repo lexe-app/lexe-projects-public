@@ -30,10 +30,12 @@ use crate::{
 impl AccountState {
     /// `chat`'s blocks, in order, at `now` by this device's clock.
     pub fn blocks(&mut self, chat: ChatId, now: u64) -> Vec<Block> {
-        let mut markdown = std::mem::take(&mut self.markdown);
+        let mut parsed = std::mem::take(&mut self.markdown);
+        let mut markdown = HashMap::new();
         let mut titles = std::mem::take(&mut self.titles);
         let mut blocks = Renderer {
             state: self,
+            parsed: &mut parsed,
             markdown: &mut markdown,
             titles: &mut titles,
             chat,
@@ -143,7 +145,10 @@ impl AccountState {
 
 struct Renderer<'a> {
     state: &'a AccountState,
-    /// [`AccountState::markdown`].
+    /// [`AccountState::markdown`] as the last render left it.
+    parsed: &'a mut HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    /// The markdown this render shows, which [`AccountState::markdown`]
+    /// keeps.
     markdown: &'a mut HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
     /// [`AccountState::titles`].
     titles: &'a mut HashMap<(NodeId, bool), ToolTitle>,
@@ -629,16 +634,20 @@ impl Renderer<'_> {
         Some(children)
     }
 
-    /// `text`, a finished node's, parsed once.
+    /// `text`, a finished node's, parsed once while the chat shows it.
     fn parsed(
         &mut self,
         node: NodeId,
         field: MarkdownField,
         text: &str,
     ) -> Vec<MdBlock> {
+        let key = (node, field);
         self.markdown
-            .entry((node, field))
-            .or_insert_with(|| markdown::parse(text))
+            .entry(key)
+            .or_insert_with(|| {
+                let parsed = self.parsed.remove(&key);
+                parsed.unwrap_or_else(|| markdown::parse(text))
+            })
             .clone()
     }
 
@@ -3256,5 +3265,130 @@ pub(crate) mod test {
         assert_eq!(shown, [(thought.clone(), of(1, 3, Some(2), Some(4)))]);
         log.send("More?");
         assert_eq!(versions(&mut log), [(thought, of(1, 3, None, None))]);
+    }
+
+    /// Chat `n` on the home, with ten turns of another device's message, a
+    /// reply with its thought, a call and its result: 40 nodes, all finished.
+    fn seed_chat(log: &mut Log, n: u64) -> ChatId {
+        let mut bytes = [0xc5; 16];
+        bytes[..8].copy_from_slice(&n.to_be_bytes());
+        let chat = ChatId::from_array(bytes);
+        let body = Body::Chat {
+            chat,
+            home: home(),
+            title: format!("Chat {n}"),
+            model: None,
+            re: None,
+        };
+        log.write(home().into(), body);
+        let reply = "A **reply** with `code` and a [link](https://a.test).\n\n";
+        for turn in 0..10_u64 {
+            let text = format!("Message {turn}");
+            let request = Request::Send {
+                text: text.clone(),
+                attachments: Vec::new(),
+                tz: None,
+            };
+            let re = log.write(other_device(), asks(Some(chat), request));
+            let call = format!("call_{turn}");
+            let payloads = [
+                Payload::User {
+                    text,
+                    attachments: Vec::new(),
+                    author: re.writer,
+                    from: Some(re),
+                    tz: None,
+                },
+                Payload::Assistant {
+                    text: reply.repeat(10),
+                    reasoning: Some("Some *thought* first. ".repeat(10)),
+                    model: ModelId::from("glm-5.3"),
+                    usage: None,
+                },
+                Payload::ToolCall {
+                    call: call.clone(),
+                    name: "shell".to_owned(),
+                    input: format!(r#"{{"command":"ls {turn}"}}"#),
+                    gate: None,
+                    reason: None,
+                },
+                Payload::ToolResult {
+                    call,
+                    output: vec![Part::Text {
+                        text: "Out".to_owned(),
+                    }],
+                    is_error: false,
+                },
+            ];
+            for (i, payload) in (0_u64..).zip(payloads) {
+                let mut bytes = bytes;
+                bytes[8..].copy_from_slice(&(turn * 4 + i).to_be_bytes());
+                let node = Node {
+                    id: NodeId::from_array(bytes),
+                    chat,
+                    parent: log.state.model.chat(&chat).and_then(|c| c.head),
+                    at: 0,
+                    re: None,
+                    payload,
+                    harness: None,
+                };
+                log.write(home().into(), Body::Node(node));
+            }
+            let outcome = Outcome::Done;
+            log.write(home().into(), Body::Ack { re, outcome });
+        }
+        chat
+    }
+
+    /// What the parsed markdown and the calls' titles kept hold: entries,
+    /// and bytes of text.
+    fn kept(state: &AccountState) -> [(usize, usize); 2] {
+        let markdown = state.markdown.values();
+        let titles = state.titles.values();
+        [
+            (
+                state.markdown.len(),
+                markdown.map(|b| markdown::text_bytes(b)).sum(),
+            ),
+            (
+                state.titles.len(),
+                titles
+                    .map(|t| {
+                        t.action.len()
+                            + t.detail.as_ref().map_or(0, String::len)
+                    })
+                    .sum(),
+            ),
+        ]
+    }
+
+    /// A session that opens 50, then 200, chats of 40 finished nodes, one
+    /// after another, keeps the parsed markdown of the open chat's alone, so
+    /// as much as after the first; and a chat opened again shows what it
+    /// showed. Run with `--nocapture` for what is kept.
+    #[test]
+    fn opening_many_chats_keeps_the_open_ones_markdown() {
+        for count in [50, 200] {
+            let mut log = Log::new();
+            let chats = (0..count).map(|n| seed_chat(&mut log, n));
+            let chats = chats.collect::<Vec<_>>();
+            let mut first = None;
+            for &chat in &chats {
+                log.state.open = Some(chat);
+                let blocks = log.state.blocks(chat, 0);
+                first.get_or_insert_with(|| (blocks, kept(&log.state)[0]));
+            }
+            let [markdown, (titles, title_bytes)] = kept(&log.state);
+            let (entries, bytes) = markdown;
+            eprintln!(
+                "{count} chats: markdown {entries} entries, {bytes} B; \
+                 titles {titles} entries, {title_bytes} B"
+            );
+            let (blocks, after_one) = first.unwrap();
+            assert_eq!(markdown, after_one, "{count} chats");
+
+            log.state.open = Some(chats[0]);
+            assert_eq!(log.state.blocks(chats[0], 0), blocks);
+        }
     }
 }
