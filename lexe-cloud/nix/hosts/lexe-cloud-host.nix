@@ -6,7 +6,7 @@
   networking.hostName = "lexe-cloud-host";
 
   lexe-cloud = {
-    release.version = "0.0.38";
+    release.version = "0.0.39";
 
     # Azure's wire server, also its recursive resolver, which tenants reach
     # only through the host's.
