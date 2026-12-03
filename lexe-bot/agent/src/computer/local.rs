@@ -678,7 +678,8 @@ mod helpers {
     }
 
     /// Sends `child`'s output to `tx` until it exits, then its exit. Kills its
-    /// process group after `timeout`, or once `tx`'s receiver is gone.
+    /// process group after `timeout`, once `tx`'s receiver is gone, or if it
+    /// panics, which ends `tx` without the exit.
     pub(super) async fn run(
         mut child: Child,
         timeout: Option<Duration>,
@@ -710,22 +711,18 @@ mod helpers {
                 status = child.wait() => break status,
             }
         };
-        // Reaped, so dropping the group no longer kills it. Its id names no
-        // other group while a process it started lives, and what it started
-        // dies with it if it times out or its receiver goes before its
-        // output ends. Otherwise, what it started keeps running.
-        let pgid = group.0.take();
+        // Reaped. The group's id names no other group while a process it
+        // started lives, so the group stays armed until the output ends:
+        // what it started dies on a timeout, or as the group drops if the
+        // receiver goes or the runner panics before then.
         let grace = tokio::time::sleep(EXIT_GRACE);
         tokio::pin!(grace);
         while stdout.is_some() || stderr.is_some() {
             let event = tokio::select! {
-                () = tx.closed() => {
-                    kill_group(pgid);
-                    return;
-                }
+                () = tx.closed() => return,
                 () = &mut deadline, if !timed_out => {
                     timed_out = true;
-                    kill_group(pgid);
+                    group.kill();
                     break;
                 }
                 () = &mut grace => break,
@@ -734,10 +731,11 @@ mod helpers {
                 event = output(&mut stderr, ExecEvent::Stderr) => event,
             };
             if !send(&tx, event).await {
-                kill_group(pgid);
                 return;
             }
         }
+        // What it started keeps running from here.
+        group.0 = None;
 
         let status = match status.ok().and_then(|status| status.code()) {
             Some(code) if !timed_out => ExitStatus::Code(code),
@@ -815,6 +813,45 @@ mod test {
             panic!("Not failed: {failed:?}");
         };
         assert_eq!(why, "A file call failed on a fault");
+    }
+
+    /// A runner that ends before its command's output does, as one that
+    /// panics, or here one aborted, kills what the command started, even
+    /// once the command has exited, as a dropped stream does.
+    #[tokio::test]
+    async fn a_runner_that_ends_early_kills_what_its_command_started() {
+        // Ignores SIGPIPE, so it outlives its output's closing, and writes on
+        // once `sh` exits.
+        let writer = "(trap '' PIPE; while true; do echo x; sleep 0.01; done) \
+                      & echo $! >&2";
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", writer])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // SAFETY: `setsid` is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let child = command.spawn().unwrap();
+        let (tx, rx) = mpsc::channel(16);
+        let runner = tokio::spawn(helpers::run(child, None, tx));
+        let mut events = ExecStream::new(Events(rx));
+        let pid = checks::pid(&mut events, true).await;
+
+        // By now `sh` has exited, and the runner waits to send the writer's
+        // output, which is left unread.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        runner.abort();
+        let gone = checks::gone(pid).await;
+        if !gone {
+            // SAFETY: Only sends a signal.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(gone, "{pid} still ran");
     }
 
     #[tokio::test]

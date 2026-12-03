@@ -94,27 +94,32 @@ impl Tool for ShellTool {
         let mut events = cx.computer().await?.exec(exec).await?;
 
         let mut output = Output::default();
+        // Events that end without the exit, as a runner that failed leaves
+        // them, say no status.
         let status = loop {
             match events.next().await {
                 Some(ExecEvent::Stdout(data) | ExecEvent::Stderr(data)) => {
                     cx.output(&String::from_utf8_lossy(&data));
                     output.push(&data);
                 }
-                Some(ExecEvent::Exit(status)) => break status,
-                None => break ExitStatus::Killed,
+                Some(ExecEvent::Exit(status)) => break Some(status),
+                None => break None,
             }
         };
 
         let text = output.text();
         let status = match (status, timeout) {
-            (ExitStatus::Code(0), _) if text.is_empty() =>
+            (Some(ExitStatus::Code(0)), _) if text.is_empty() =>
                 return Ok("(no output)".to_owned()),
-            (ExitStatus::Code(0), _) => return Ok(text),
-            (ExitStatus::Code(code), _) =>
+            (Some(ExitStatus::Code(0)), _) => return Ok(text),
+            (Some(ExitStatus::Code(code)), _) =>
                 format!("Command exited with code {code}"),
-            (ExitStatus::Killed, Some(secs)) =>
+            (Some(ExitStatus::Killed), Some(secs)) =>
                 format!("Command timed out after {secs} seconds"),
-            (ExitStatus::Killed, None) => "Command was killed".to_owned(),
+            (Some(ExitStatus::Killed), None) => "Command was killed".to_owned(),
+            (None, _) => "The command's runner failed; its exit status is \
+                          unknown."
+                .to_owned(),
         };
         let text = match text.is_empty() {
             true => status,
@@ -238,6 +243,25 @@ mod test {
         computer.on_exec(|_| output("", ExitStatus::Code(0)));
         let (result, _) = run(&ShellTool, &computer, json!({ "command": "x" }));
         assert_eq!(result.unwrap(), "(no output)");
+    }
+
+    /// A command whose runner failed, so that its events end without its
+    /// exit, fails saying so, whether or not it had a timeout.
+    #[test]
+    fn a_command_whose_runner_failed_says_so() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        computer.on_exec(|_| output("partial\n", ExitStatus::Code(0)));
+        computer.lose_exits(true);
+        let inputs = [
+            json!({ "command": "x" }),
+            json!({ "command": "x", "timeout": 5 }),
+        ];
+        let failed = "partial\n\nThe command's runner failed; its exit status \
+                      is unknown.";
+        for input in inputs {
+            let (result, _) = run(&ShellTool, &computer, input);
+            assert_eq!(failure(result), failed);
+        }
     }
 
     #[test]

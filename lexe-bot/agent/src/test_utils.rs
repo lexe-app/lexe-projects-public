@@ -540,6 +540,8 @@ struct Memory {
     panic_on_disk: bool,
     /// Whether each append panics.
     panic_on_append: bool,
+    /// Whether each command's events end without its exit.
+    lose_exits: bool,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     on_read: Option<ReadHandler>,
@@ -574,6 +576,7 @@ impl MemoryComputer {
             panic_on_list: false,
             panic_on_disk: false,
             panic_on_append: false,
+            lose_exits: false,
             execs: Vec::new(),
             handler: None,
             on_read: None,
@@ -664,6 +667,12 @@ impl MemoryComputer {
     pub fn panic_on_append(&self, panic: bool) {
         self.0.lock().unwrap().panic_on_append = panic;
     }
+
+    /// Ends each command's events without its exit while set, as a runner
+    /// that failed leaves them.
+    pub fn lose_exits(&self, lose: bool) {
+        self.0.lock().unwrap().lose_exits = lose;
+    }
 }
 
 #[async_trait]
@@ -710,11 +719,14 @@ impl Computer for MemoryComputer {
             },
         };
         memory.execs.push(cmd);
-        let events = VecDeque::from([
+        let mut events = VecDeque::from([
             ExecEvent::Stdout(output.stdout),
             ExecEvent::Stderr(output.stderr),
             ExecEvent::Exit(output.status),
         ]);
+        if memory.lose_exits {
+            events.pop_back();
+        }
         Ok(ExecStream::new(Events(events)))
     }
 
