@@ -3078,19 +3078,15 @@ mod test {
 
     /// A sentence, then a call whose input of 50 KiB streams in 40-byte
     /// pieces 10 ms apart, in a chat of 400 blocks. A home sends the call as
-    /// an item of its own, whose pieces render its block alone. In an item
-    /// that had both, the sentence and the call would be two blocks of one
-    /// key, which a UI tells apart by key alone, so each piece that renders
-    /// renders the chat whole: as the input grows, few do. Run with
-    /// `--nocapture` for the counts.
+    /// an item of its own, but an item may have both. Either way the call's
+    /// name renders the chat whole, as it adds the call's block, and each
+    /// piece that renders renders that block alone: as the input grows, few
+    /// do. Run with `--nocapture` for the counts.
     #[test]
     fn a_call_after_a_sentence_renders_as_its_input_grows() {
         for one_item in [false, true] {
             let mut harness = Harness::new();
             let blocks = harness.lengthen();
-            // The subscriber's check applies blocks by key, as a UI does, so
-            // it can't hold two blocks of one key.
-            harness.uis.clear();
             harness.step = 10;
             let sentence = harness.node();
             let call = if one_item { sentence } else { harness.node() };
@@ -3107,13 +3103,76 @@ mod test {
                 "one item {one_item}: {blocks} blocks, {renders} of {pieces} \
                  pieces rendered, made {made} whole, sent {received:?}"
             );
-            match one_item {
-                // Its name renders the views whole, as it adds a block.
-                false => assert!(made <= blocks + 2, "{made}"),
-                true => {
-                    assert!(made <= (renders + 1) * (blocks + 2), "{made}");
-                    assert!(2 * renders < pieces, "{renders} of {pieces}");
+            assert!(made <= blocks + 2, "one item {one_item}: {made}");
+            assert!(2 * renders < pieces, "{renders} of {pieces}");
+        }
+    }
+
+    /// An item streams both text and a call, in either order, then its node
+    /// comes: a reply or a call. While it streams, its text keeps its key
+    /// and its call's block takes another, and once both show, each piece
+    /// renders its block alone. Its node then takes its key. The subscriber,
+    /// which applies its updates by key as a UI does, holds what rendering
+    /// whole gives throughout.
+    #[test]
+    fn an_item_with_text_and_a_call_shows_both() {
+        let text = [(DeltaField::Text, "I'll list them.")];
+        let call = [
+            (DeltaField::ToolName, "shell"),
+            (DeltaField::ToolInput, r#"{"command":"ls"}"#),
+        ];
+        let reply = Payload::Assistant {
+            text: "I'll list them.".to_owned(),
+            reasoning: None,
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        };
+        let shell = Payload::ToolCall {
+            call: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: r#"{"command":"ls"}"#.to_owned(),
+            gate: None,
+            reason: None,
+        };
+        for call_first in [false, true] {
+            for node in [&reply, &shell] {
+                let mut harness = Harness::new();
+                let item = harness.node();
+                let (key, call_key) =
+                    (item.to_string(), format!("{item}-call"));
+                let shown = |harness: &Harness, key: &str| {
+                    let blocks = &harness.uis[0].0.blocks;
+                    let block = blocks.iter().find(|block| block.key == key);
+                    block.map(|block| match block.content {
+                        BlockContent::Assistant { .. } => "text",
+                        BlockContent::ToolCall { .. } => "call",
+                        _ => "other",
+                    })
+                };
+                let deltas = match call_first {
+                    true => [&call[..], &text[..]].concat(),
+                    false => [&text[..], &call[..]].concat(),
+                };
+                for (field, piece) in deltas {
+                    harness.message(delta(chat(), item, field, piece));
                 }
+                assert_eq!(shown(&harness, &key), Some("text"));
+                assert_eq!(shown(&harness, &call_key), Some("call"));
+
+                let alone = harness.state.delta_emits;
+                for field in [DeltaField::Text, DeltaField::ToolInput] {
+                    harness.message(delta(chat(), item, field, " "));
+                }
+                assert_eq!(harness.state.delta_emits, alone + 2);
+
+                let written = match node {
+                    Payload::Assistant { .. } => "text",
+                    _ => "call",
+                };
+                let node = node.clone();
+                harness.update(|log, _| log.node_at(item, 0, node, None));
+                assert_eq!(shown(&harness, &key), Some(written));
+                assert_eq!(shown(&harness, &call_key), None);
             }
         }
     }

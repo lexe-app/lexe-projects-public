@@ -5,7 +5,9 @@
 //! Keys: a node's block is keyed by the node's id, which a streamed item
 //! already has, so a block keeps its key as it moves from the stream to the
 //! log. A reasoning block adds `-reasoning` to its node's id, and an
-//! approval `-approval` to its call's. A request's blocks are keyed by its
+//! approval `-approval` to its call's. An item that streams both text and a
+//! call, which a home sends as two items, keeps its id for its text and adds
+//! `-call` to it for its call's block. A request's blocks are keyed by its
 //! writer and count: `send-<writer>-<n>` for a pending send, and
 //! `end-<writer>-<n>` for how its turn ended.
 
@@ -122,11 +124,6 @@ impl AccountState {
         }
         live.render(field, now);
         let live = &*live;
-        // Its text and a call both take the item's key, so an item with both
-        // has two blocks of one key.
-        if !live.text.text().is_empty() && live.is_call() {
-            return None;
-        }
         if field == DeltaField::ToolOutput {
             let Some(call) = blocks.iter_mut().rev().find(|b| running(b))
             else {
@@ -138,8 +135,13 @@ impl AccountState {
         let Some(mut block) = live_block(live, field) else {
             return Some(Vec::new());
         };
-        // A block not there yet adds a key.
+        // A block not there yet adds a key. A call's first text takes the
+        // item's key from the call's block, which moves to a key of its own.
         let shown = blocks.iter_mut().rev().find(|b| b.key == block.key)?;
+        let kind = std::mem::discriminant::<BlockContent>;
+        if kind(&shown.content) != kind(&block.content) {
+            return None;
+        }
         // The versions its turn gave it stay as it streams.
         if let Some(versions) = branches_mut(&mut block.content) {
             *versions =
@@ -751,7 +753,11 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 output: Vec::new(),
                 branches: None,
             };
-            (node, content)
+            let key = match live.text.text().is_empty() {
+                true => node,
+                false => call_key(live.id),
+            };
+            (key, content)
         }
         _ => return None,
     };
@@ -841,6 +847,10 @@ fn reasoning_key(node: NodeId) -> String {
 
 fn approval_key(call: NodeId) -> String {
     format!("{call}-approval")
+}
+
+fn call_key(item: NodeId) -> String {
+    format!("{item}-call")
 }
 
 fn request_key(prefix: &str, re: RecordRef) -> String {
