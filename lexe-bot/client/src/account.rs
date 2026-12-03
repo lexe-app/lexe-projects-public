@@ -493,6 +493,8 @@ pub(crate) enum Changed {
     /// A delta extended `field` of live item `item`, and nothing else
     /// changed.
     Live { item: NodeId, field: DeltaField },
+    /// A delta that changed no live item came, and nothing else changed.
+    Dropped,
     /// Anything may have changed.
     All,
 }
@@ -977,7 +979,7 @@ impl AccountState {
         let status = matches!(message, ToClient::Status { .. });
         let runs = status.then(|| self.runs.clone());
         let unheard = self.unheard.remove(&home).is_some();
-        let delta = self.take_message(home, message, now);
+        let changed = self.take_message(home, message, now);
 
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
@@ -1018,31 +1020,27 @@ impl AccountState {
         // A delta changes the views alone unless its home was unheard, which
         // then shows heard, or it began a count of quiet, which may end the
         // quiet shown.
-        let delta = delta.filter(|_| !unheard && counts.is_empty());
-        self.mark_changed(delta);
+        let alone = !unheard && counts.is_empty();
+        self.mark_changed(if alone { changed } else { Changed::All });
         counts
     }
 
-    /// Marks a change since the views were last sent: a delta to `field` of
-    /// live item `item`, or anything else if `delta` is none. Two changes
-    /// mark all.
-    pub fn mark_changed(&mut self, delta: Option<(NodeId, DeltaField)>) {
-        self.changed = match (self.changed, delta) {
-            (Changed::Unmarked, Some((item, field))) =>
-                Changed::Live { item, field },
+    /// Marks `changed` since the views were last sent. Two changes mark all.
+    pub fn mark_changed(&mut self, changed: Changed) {
+        self.changed = match self.changed {
+            Changed::Unmarked => changed,
             _ => Changed::All,
         };
     }
 
     /// Takes a message from `home`'s session, at `now`, as
-    /// [`Self::on_message`] says, returning the live item and field that a
-    /// delta extended, unless the delta began the item.
+    /// [`Self::on_message`] says, returning what it changed.
     fn take_message(
         &mut self,
         home: HomeId,
         message: ToClient,
         now: u64,
-    ) -> Option<(NodeId, DeltaField)> {
+    ) -> Changed {
         let ours =
             |state: &Self, chat: &ChatId| state.chat_home(chat) == Some(home);
         match message {
@@ -1112,14 +1110,15 @@ impl AccountState {
                 field,
                 text,
             } => {
-                // Drop deltas still in flight for a chat no longer open, late
-                // ones for an item the log has, and a halted home's.
+                // Drop deltas for a chat not open, which a home streams until
+                // this device watches another of its chats, late ones for an
+                // item the log has, and a halted home's.
                 if !ours(self, &chat)
                     || self.open != Some(chat)
                     || self.model.node(&item).is_some()
                     || self.halts.contains_key(&home)
                 {
-                    return None;
+                    return Changed::Dropped;
                 }
                 let found = self.live.iter().position(|l| l.id == item);
                 let live = match found {
@@ -1153,14 +1152,16 @@ impl AccountState {
                 // An item's first delta adds keys to its chat's blocks, and a
                 // call's name may add the call's block, so neither renders
                 // alone.
-                let alone = found.is_some() && field != DeltaField::ToolName;
-                return alone.then_some((item, field));
+                if found.is_none() || field == DeltaField::ToolName {
+                    return Changed::All;
+                }
+                return Changed::Live { item, field };
             }
             // Only its node in the log ends an item the home finished, but
             // its text is whole, so it is drawn as written from now on.
             ToClient::Item { chat, node } => {
                 if !ours(self, &chat) {
-                    return None;
+                    return Changed::All;
                 }
                 if let Some(live) = self.live.iter_mut().find(|l| l.id == node)
                 {
@@ -1171,7 +1172,7 @@ impl AccountState {
             }
             ToClient::Run(run) => {
                 if !ours(self, &run.chat) {
-                    return None;
+                    return Changed::All;
                 }
                 // What the log doesn't have when the run ends may be on its
                 // way, for a while.
@@ -1225,7 +1226,7 @@ impl AccountState {
             | ToClient::PairFailed
             | ToClient::Unknown => (),
         }
-        None
+        Changed::All
     }
 
     /// Lets the next keystroke's `typing` go to its home, after a focus or a

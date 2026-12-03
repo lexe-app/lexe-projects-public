@@ -777,7 +777,7 @@ impl State {
     /// Applies `intent`, at `now` in unix milliseconds.
     fn dispatch(&mut self, intent: Intent, now: u64) -> Vec<Effect> {
         if let Some(account) = self.session.account_mut() {
-            account.state.mark_changed(None);
+            account.state.mark_changed(Changed::All);
         }
         if let Intent::SetTimeZone { tz } = intent {
             self.tz = tz.filter(|tz| !tz.is_empty());
@@ -978,16 +978,17 @@ impl State {
 
     /// The updates since the views were last sent if a delta alone changed
     /// the state, with its item's blocks rendered alone, or none if the views
-    /// need rendering whole. Only the open chat's blocks show a live item.
-    /// Besides them, the chat's header shows its wait, which restarts as its
-    /// turn is heard of, and the routines change with the time.
+    /// need rendering whole. Only the open chat's blocks show a live item, so
+    /// a delta that changed none, as one of a chat not open, renders no
+    /// block. Besides them, the chat's header shows its wait, which restarts
+    /// as its turn is heard of, and the routines change with the time.
     fn delta_updates(&mut self, now: u64) -> Option<Vec<Update>> {
         let account = self.session.account_mut()?;
         let changed =
             std::mem::replace(&mut account.state.changed, Changed::Unmarked);
-        let Changed::Live { item, field } = changed else {
+        if !matches!(changed, Changed::Live { .. } | Changed::Dropped) {
             return None;
-        };
+        }
         // An unlocked account's views show once its recovery code is saved.
         let Session::Ready(account) = &mut self.session else {
             return None;
@@ -999,13 +1000,16 @@ impl State {
         if chat.id != open.to_string() {
             return None;
         }
-        let blocks = state.delta_blocks(
-            open,
-            item,
-            field,
-            now,
-            &mut self.sent.blocks,
-        )?;
+        let blocks = match changed {
+            Changed::Live { item, field } => state.delta_blocks(
+                open,
+                item,
+                field,
+                now,
+                &mut self.sent.blocks,
+            )?,
+            _ => Vec::new(),
+        };
 
         let mut updates = Vec::new();
         let chat = state.chat_view();
@@ -2139,7 +2143,7 @@ mod test {
             Log, asks, chat, device, home, id, keys, other_device, started,
         },
         markdown::{self, MarkdownStream, MdBlock},
-        view::BlockContent,
+        view::{BlockContent, RunView},
     };
 
     /// What a delta may carry.
@@ -2374,9 +2378,12 @@ mod test {
                 Streamed::Output { .. } => DeltaField::ToolOutput,
             };
             let text = TEXTS[rng.gen_range_usize(0..TEXTS.len())];
+            // A delta while another chat is open renders no item.
+            let account = self.state.session.account();
+            let open = account.is_some_and(|a| a.state.open == Some(chat()));
             let rendered = self.state.delta_emits;
             self.message(delta(chat(), item.node(), field, text));
-            if self.state.delta_emits > rendered {
+            if open && self.state.delta_emits > rendered {
                 *self.alone.entry(field).or_default() += 1;
             }
         }
@@ -2887,6 +2894,42 @@ mod test {
         );
         assert!(made <= blocks + 1, "{made} made whole");
         assert_eq!((received.blocks, received.chats), (600, 60));
+    }
+
+    /// A reply streams in a chat not open, ten pieces a second for 60 s,
+    /// while the chat open has 400 blocks. Its pieces make none of the open
+    /// chat's blocks, and the list's row of its chat shows its run as it
+    /// goes. Run with `--nocapture` for the counts.
+    #[test]
+    fn a_stream_in_a_chat_not_open_makes_no_block() {
+        let mut harness = Harness::new();
+        let blocks = harness.lengthen();
+        let whole_blocks = harness.state.whole_blocks;
+        harness.step = 100;
+        let other_run = |state| {
+            ToClient::Run(Run {
+                chat: other(),
+                state,
+                error: None,
+            })
+        };
+        let shown = |harness: &Harness| {
+            let (other, chats) = (other().to_string(), &harness.uis[0].0.chats);
+            chats.iter().find(|row| row.id == other).map(|row| row.run)
+        };
+        harness.message(other_run(RunState::Thinking));
+        let (item, piece) = (harness.node(), "word ".repeat(8));
+        for _ in 0..600 {
+            harness.message(delta(other(), item, DeltaField::Text, &piece));
+        }
+        assert_eq!(shown(&harness), Some(RunView::Thinking));
+        harness.message(other_run(RunState::Tool));
+        assert_eq!(shown(&harness), Some(RunView::Tool));
+
+        let made = harness.state.whole_blocks - whole_blocks;
+        eprintln!("{blocks} blocks, 60 s in a chat not open: made {made}");
+        // Its run's two changes render the views whole.
+        assert!(made <= 2 * blocks, "{made} made whole");
     }
 
     /// A reply of one paragraph, one of short paragraphs, and a call's input,
