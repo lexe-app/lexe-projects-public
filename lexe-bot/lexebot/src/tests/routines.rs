@@ -24,6 +24,7 @@ pub(super) fn routine(
         home,
         schedule: schedule.into(),
         prompt: prompt.to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -253,12 +254,13 @@ async fn the_tools_say_whether_routines_run() {
 /// A routine made without a time zone is in the user's: that of their
 /// latest message that gives one. The tool says so, and when it next runs
 /// there, and a time to run once without an offset is read there too, as
-/// `list_routines` shows it.
+/// `list_routines` shows it, with each routine's name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_takes_the_users_zone() {
     let mut world = World::new(HomeKind::Cloud).await;
     work_unattended(&mut world);
-    let daily = "{\"prompt\": \"Water the plants\", \"cron\": \"0 9 * * *\"}";
+    let daily = "{\"prompt\": \"Water the plants\", \"name\": \"Plants\", \
+                 \"cron\": \"0 9 * * *\"}";
     let once = "{\"prompt\": \"Call Ana\", \"at\": \"2030-01-01T09:00\"}";
     let replies = [
         Reply::calls("", &[("c1", "create_routine", daily)]),
@@ -303,6 +305,7 @@ async fn a_routine_takes_the_users_zone() {
     assert!(once.ends_with(&format!("{berlin}{next}")), "{once}");
     let listed = result("c3");
     assert!(listed.contains(&format!("\"next\":\"{next}\"")), "{listed}");
+    assert!(listed.contains("\"name\":\"Plants\""), "{listed}");
 
     let model = world.model();
     let mut schedules = model.routines().map(|routine| &*routine.schedule);

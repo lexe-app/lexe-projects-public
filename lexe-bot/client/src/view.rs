@@ -485,6 +485,8 @@ pub struct RoutineView {
     pub home: String,
     pub schedule: ScheduleView,
     pub prompt: String,
+    /// What the person calls it, if it has a name.
+    pub name: Option<String>,
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<String>,
     pub enabled: bool,

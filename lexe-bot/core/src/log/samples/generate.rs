@@ -2084,6 +2084,7 @@ fn routine(
         home,
         schedule: schedule.into(),
         prompt: prompt.to_owned(),
+        name: None,
         chat,
         enabled,
         auto: true,

@@ -2775,6 +2775,7 @@ impl Writer {
             home,
             schedule: Schedule::At { at }.into(),
             prompt: "What's the date today?".to_owned(),
+            name: None,
             chat: None,
             enabled: true,
             auto: false,
@@ -5580,6 +5581,7 @@ async fn an_edited_routine_keeps_what_a_later_device_wrote() {
             tz: "UTC".to_owned(),
         },
         prompt: "Water the ferns".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -5599,6 +5601,68 @@ async fn an_edited_routine_keeps_what_a_later_device_wrote() {
     servers_hold(&platform, "the edit", |s| asked(s).is_some()).await;
     later["prompt"] = json!("Water the ferns");
     assert_eq!(asked(&platform.servers()), Some(later));
+}
+
+/// A routine's name is shown as its home wrote it, and one the user gives
+/// is saved as a label: one line, without the characters that mislead.
+#[tokio::test]
+async fn a_routines_name_is_shown_and_saved_as_a_label() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, number, 1).await;
+    let daily = Schedule::Cron {
+        expr: "0 9 * * *".to_owned(),
+        tz: "UTC".to_owned(),
+    };
+    let routine = Routine {
+        id: RoutineId::from_array([1; 16]),
+        home,
+        schedule: daily.into(),
+        prompt: "Water the plants".to_owned(),
+        name: Some("Plants".to_owned()),
+        chat: None,
+        enabled: true,
+        auto: false,
+        deleted: false,
+        rest: Map::new(),
+    };
+    let body = Body::Routine {
+        routine: routine.clone(),
+        re: None,
+    };
+    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    watch.until("the routine", |w| !w.routines.is_empty()).await;
+    assert_eq!(watch.routines[0].name.as_deref(), Some("Plants"));
+
+    let view = watch.routines[0].clone();
+    client.dispatch(Intent::SaveRoutine {
+        id: Some(view.id),
+        home: view.home,
+        schedule: view.schedule,
+        prompt: view.prompt,
+        name: Some(" Water\n the\u{202E} plants\u{200B} ".to_owned()),
+        chat: None,
+        enabled: true,
+        auto: false,
+    });
+    let writer = Writer::of(&client);
+    let asked = |servers: &Servers| {
+        let model = writer.read(servers);
+        let mut pending = model.pending(&home);
+        pending.find_map(|pending| match &pending.request {
+            Request::Routine(routine) => Some(routine.clone()),
+            _ => None,
+        })
+    };
+    servers_hold(&platform, "the edit", |s| asked(s).is_some()).await;
+    let named = Routine {
+        name: Some("Water the plants".to_owned()),
+        ..routine
+    };
+    assert_eq!(asked(&platform.servers()), Some(named));
 }
 
 /// A machine home that a later device wrote with a field this version
@@ -6079,6 +6143,7 @@ async fn says_what_becomes_of_a_missed_routine() {
         home,
         schedule: Schedule::At { at }.into(),
         prompt: format!("Routine {id}"),
+        name: None,
         chat: None,
         enabled,
         auto: false,
@@ -6122,6 +6187,7 @@ async fn unattended_wakes_wake_a_routines_home() {
         }
         .into(),
         prompt: "Water the plants".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -6155,6 +6221,7 @@ async fn saving_a_routine_wakes_its_home() {
             at: 4_000_000_000_000,
         },
         prompt: "Water the plants".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -6440,6 +6507,7 @@ async fn a_routine_waits_for_a_device() {
         home,
         schedule: Schedule::At { at: 0 }.into(),
         prompt: "Water the plants".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -12438,6 +12506,7 @@ async fn only_the_users_use_makes_a_computer() {
             at: 4_000_000_000_000,
         },
         prompt: "Water the plants".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -12479,6 +12548,7 @@ async fn a_send_during_a_read_makes_a_computer() {
         }
         .into(),
         prompt: "Water the plants".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -12568,6 +12638,7 @@ async fn a_routine_waits_for_a_new_computer() {
         }
         .into(),
         prompt: "Water the plants".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,
@@ -13188,6 +13259,7 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
                     at: 4_000_000_000_000,
                 },
                 prompt: "Water the plants".to_owned(),
+                name: None,
                 chat: None,
                 enabled: true,
                 auto: false,

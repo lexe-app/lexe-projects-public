@@ -357,6 +357,7 @@ async fn refuses_new_acts_on_a_halted_home() {
                 at: 1_800_000_000_000,
             },
             prompt: "Later".to_owned(),
+            name: None,
             chat: None,
             enabled: false,
             auto: false,

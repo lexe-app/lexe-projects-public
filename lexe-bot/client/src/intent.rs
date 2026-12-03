@@ -363,13 +363,15 @@ pub enum Intent {
         text: String,
     },
     /// Asks `home` to create a routine, or to change routine `id`, which
-    /// stays on its home. With `auto`, its runs go ahead without asking,
-    /// whatever the approval mode.
+    /// stays on its home. Its `name` is kept as one line of at most 60
+    /// characters, and none if nothing is left. With `auto`, its runs go
+    /// ahead without asking, whatever the approval mode.
     SaveRoutine {
         id: Option<String>,
         home: String,
         schedule: ScheduleView,
         prompt: String,
+        name: Option<String>,
         chat: Option<String>,
         enabled: bool,
         auto: bool,

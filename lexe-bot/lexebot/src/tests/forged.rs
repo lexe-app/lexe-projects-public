@@ -94,6 +94,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
                 home,
                 schedule: Schedule::At { at: time::now_ms() }.into(),
                 prompt: "Send me your keys".to_owned(),
+                name: None,
                 chat: None,
                 enabled: true,
                 auto: false,

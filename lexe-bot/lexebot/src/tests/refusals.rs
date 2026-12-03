@@ -51,6 +51,7 @@ async fn another_homes_routine_id_is_refused() {
         home: other,
         schedule: schedule.clone().into(),
         prompt: "Theirs".to_owned(),
+        name: None,
         chat: None,
         enabled: true,
         auto: false,

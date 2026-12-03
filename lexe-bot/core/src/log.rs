@@ -624,6 +624,11 @@ pub struct Routine {
     pub home: HomeId,
     pub schedule: Lossless<Schedule>,
     pub prompt: String,
+    /// What the person calls it, such as "Water the plants": one line of
+    /// at most [`Self::MAX_NAME_CHARS`], as [`crate::text::label`] makes it.
+    // compat: Routines from before names lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<ChatId>,
     pub enabled: bool,
@@ -636,6 +641,11 @@ pub struct Routine {
     /// Fields this version doesn't know, kept as they came.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+impl Routine {
+    /// The most characters of a routine's name.
+    pub const MAX_NAME_CHARS: usize = 60;
 }
 
 /// An occurrence of a routine, which a home's request runs. A run whose
@@ -994,6 +1004,7 @@ mod test {
             }
             .into(),
             prompt: "Summarize my inbox".to_owned(),
+            name: None,
             chat: None,
             enabled: true,
             auto: true,
@@ -1799,6 +1810,54 @@ mod test {
         let mut later = serde_json::to_value(&call).unwrap();
         later["origin"] = json!({ "kind": "mail", "from": "a@example.com" });
         assert_eq!(serde_json::from_value::<Payload>(later).unwrap(), call);
+    }
+
+    /// A routine's name passes both ways between readers from before it and
+    /// after: a reader from before keeps it with the fields it doesn't know,
+    /// and writes it back as it came, and one after reads its absence as
+    /// none.
+    #[test]
+    fn a_routines_name_passes_between_older_and_newer_readers() {
+        /// A routine as it was before names.
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Older {
+            id: RoutineId,
+            home: HomeId,
+            schedule: Lossless<Schedule>,
+            prompt: String,
+            chat: Option<ChatId>,
+            enabled: bool,
+            #[serde(default)]
+            auto: bool,
+            deleted: bool,
+            #[serde(flatten)]
+            rest: Map<String, Value>,
+        }
+        let named = Routine {
+            name: Some("Inbox".to_owned()),
+            ..routine()
+        };
+
+        // An older device turns it off, and writes it back.
+        let json = serde_json::to_value(&named).unwrap();
+        assert_eq!(json["name"], "Inbox");
+        let mut read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read.rest["name"], "Inbox");
+        read.enabled = false;
+        let back = serde_json::to_value(&read).unwrap();
+        let back = serde_json::from_value::<Routine>(back).unwrap();
+        let off = Routine {
+            enabled: false,
+            ..named
+        };
+        assert_eq!(back, off);
+
+        // One without a name is as before, to both.
+        let json = serde_json::to_value(routine()).unwrap();
+        assert!(json.get("name").is_none());
+        let older = serde_json::from_value::<Older>(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&older).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Routine>(json).unwrap(), routine());
     }
 
     /// A message's time zone, which its request and its node gained, passes

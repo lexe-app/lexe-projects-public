@@ -32,6 +32,7 @@ use lexe_bot_core::{
     },
     seal::MAX_BLOB_DATA_LEN,
     session::{MAX_FILE_CHUNK_LEN, ToHome},
+    text,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
@@ -1546,6 +1547,7 @@ impl Account {
                 home,
                 schedule,
                 prompt,
+                name,
                 chat,
                 enabled,
                 auto,
@@ -1567,6 +1569,9 @@ impl Account {
                 };
                 let chat = chat.map(|chat| state.known_chat(&chat));
                 let chat = chat.transpose()?;
+                let name = name.and_then(|name| {
+                    text::label(&name, Routine::MAX_NAME_CHARS)
+                });
                 let routine = match old {
                     // An edit writes back what the user didn't change as it
                     // was read: a schedule left as shown, and fields this
@@ -1577,6 +1582,7 @@ impl Account {
                             false => schedule.into(),
                         },
                         prompt,
+                        name,
                         chat,
                         enabled,
                         auto,
@@ -1588,6 +1594,7 @@ impl Account {
                         home,
                         schedule: schedule.into(),
                         prompt,
+                        name,
                         chat,
                         enabled,
                         auto,

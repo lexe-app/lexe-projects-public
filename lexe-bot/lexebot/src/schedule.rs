@@ -24,6 +24,7 @@ use lexe_bot_core::{
         Body, Gate, Mode, Request, Routine, RoutineRun, Schedule,
         model::{Model, PendingRequest},
     },
+    text,
 };
 use lexe_crypto::rng::SysRng;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -247,6 +248,7 @@ struct DeleteRoutine(Arc<Routines>);
 #[derive(Deserialize)]
 struct CreateInput {
     prompt: String,
+    name: Option<String>,
     cron: Option<String>,
     tz: Option<String>,
     at: Option<String>,
@@ -334,6 +336,9 @@ impl CreateRoutine {
             home,
             schedule: schedule.into(),
             prompt: input.prompt,
+            name: input
+                .name
+                .and_then(|name| text::label(&name, Routine::MAX_NAME_CHARS)),
             chat: input.chat,
             enabled: true,
             auto: false,
@@ -367,6 +372,12 @@ impl Tool for CreateRoutine {
                     "type": "string",
                     "description": "What to do each time it runs.",
                 },
+                "name": {
+                    "type": "string",
+                    "description": "A short name for the routine, as the \
+                                    person would say it, e.g. \"Water the \
+                                    plants\".",
+                },
                 "cron": {
                     "type": "string",
                     "description": "Repeats: minute hour day-of-month month \
@@ -392,7 +403,9 @@ impl Tool for CreateRoutine {
                     "description": "The chat id to post in.",
                 },
             },
-            "required": ["prompt"],
+            // Required so that the model names routines, but a call
+            // without a name still works.
+            "required": ["prompt", "name"],
         })
     }
 
@@ -443,6 +456,7 @@ impl ListRoutines {
                     let shown = |at| tools::when(at, tz);
                     json!({
                         "id": routine.id,
+                        "name": routine.name,
                         "schedule": schedule,
                         "prompt": routine.prompt,
                         "chat": routine.chat,
@@ -775,6 +789,7 @@ mod test {
             home: HomeId::from_array([0; 16]),
             schedule: schedule.into(),
             prompt: String::new(),
+            name: None,
             chat: None,
             enabled: true,
             auto: false,
@@ -886,6 +901,31 @@ mod test {
         );
     }
 
+    /// The tool's `name` is made one line, without the characters that
+    /// mislead, and cut at [`Routine::MAX_NAME_CHARS`]. One left out, or
+    /// left empty, is none.
+    #[test]
+    fn a_routine_is_named_as_the_tool_says() {
+        let home = HomeId::from_array([0; 16]);
+        let named = |name: Option<&str>| {
+            let mut input = json!({ "prompt": "Water", "cron": "0 9 * * *" });
+            if let Some(name) = name {
+                input["name"] = json!(name);
+            }
+            let (routine, _) = CreateRoutine::routine(home, input, None)
+                .expect("A valid routine");
+            routine.name
+        };
+        let plants = Some("Water the plants".to_owned());
+        assert_eq!(named(Some("Water the plants")), plants);
+        assert_eq!(named(Some(" Water\n the\u{202E} plants ")), plants);
+        let long = "a".repeat(Routine::MAX_NAME_CHARS + 1);
+        let cut = "a".repeat(Routine::MAX_NAME_CHARS);
+        assert_eq!(named(Some(&long)), Some(cut));
+        assert_eq!(named(Some(" \n ")), None);
+        assert_eq!(named(None), None);
+    }
+
     /// A field name for a tool's input: one that names something about
     /// approvals or routines, or any.
     fn field() -> impl Strategy<Value = String> {
@@ -931,7 +971,7 @@ mod test {
                 true => input["cron"] = json!("0 9 * * *"),
                 false => input["at"] = json!("2026-11-14T09:00:00Z"),
             }
-            let own = ["prompt", "cron", "tz", "at", "chat"];
+            let own = ["prompt", "name", "cron", "tz", "at", "chat"];
             for (field, value) in extra {
                 if !own.contains(&field.as_str()) {
                     input[field] = value;
