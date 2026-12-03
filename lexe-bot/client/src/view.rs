@@ -1071,8 +1071,11 @@ pub enum RunView {
     Halted,
 }
 
-/// A block of the open chat. Its `key` is stable for as long as it is
-/// shown, so a UI redraws only the blocks an update names.
+/// A block of the open chat. Updates name blocks by `key`, so a UI redraws
+/// only the blocks an update names. A block keeps its key while it shows,
+/// but for a call that streams in one item with text: its block is keyed
+/// apart once the text begins, and takes the item's key once the item's
+/// node, the call, comes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]

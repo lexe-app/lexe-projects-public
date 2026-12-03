@@ -109,8 +109,11 @@ hash: string, name: string | null,
 media_type: string, size: number, };
 
 /**
- * A block of the open chat. Its `key` is stable for as long as it is
- * shown, so a UI redraws only the blocks an update names.
+ * A block of the open chat. Updates name blocks by `key`, so a UI redraws
+ * only the blocks an update names. A block keeps its key while it shows,
+ * but for a call that streams in one item with text: its block is keyed
+ * apart once the text begins, and takes the item's key once the item's
+ * node, the call, comes.
  */
 export type Block = { key: string, 
 /**
