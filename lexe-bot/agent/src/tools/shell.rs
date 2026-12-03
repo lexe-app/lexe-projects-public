@@ -1,6 +1,6 @@
 //! `shell`: a bash command, whose output streams as it prints.
 
-use std::time::Duration;
+use std::{fmt::Display, time::Duration};
 
 use async_trait::async_trait;
 use lexe_bot_core::log::{Gate, Mode};
@@ -23,6 +23,13 @@ const MAX_TIMEOUT_SECS: f64 = 2_147_483.647;
 
 pub struct ShellTool;
 
+impl ShellTool {
+    /// The line that ends a non-zero exit's result, which the client reads.
+    fn exited(code: impl Display) -> String {
+        format!("Command exited with code {code}")
+    }
+}
+
 #[derive(Deserialize)]
 struct Input {
     command: String,
@@ -38,7 +45,9 @@ impl Tool for ShellTool {
     fn description(&self) -> &str {
         "Execute a bash command in the home directory. Returns stdout and \
          stderr. Output is truncated to last 2000 lines or 50KB (whichever \
-         is hit first). Optionally provide a timeout in seconds."
+         is hit first). Optionally provide a timeout in seconds. If the \
+         command exits non-zero, the output ends with the line \"Command \
+         exited with code N\"."
     }
 
     fn schema(&self) -> Value {
@@ -112,8 +121,7 @@ impl Tool for ShellTool {
             (Some(ExitStatus::Code(0)), _) if text.is_empty() =>
                 return Ok("(no output)".to_owned()),
             (Some(ExitStatus::Code(0)), _) => return Ok(text),
-            (Some(ExitStatus::Code(code)), _) =>
-                format!("Command exited with code {code}"),
+            (Some(ExitStatus::Code(code)), _) => Self::exited(code),
             (Some(ExitStatus::Killed), Some(secs)) =>
                 format!("Command timed out after {secs} seconds"),
             (Some(ExitStatus::Killed), None) => "Command was killed".to_owned(),
@@ -225,6 +233,12 @@ mod test {
         let input = json!({ "command": "sleep 9", "timeout": -1 });
         let (result, _) = run(&ShellTool, &computer, input);
         assert!(failure(result).starts_with("Invalid timeout"));
+    }
+
+    #[test]
+    fn the_description_gives_the_exit_line() {
+        let line = ShellTool::exited("N");
+        assert!(ShellTool.description().contains(&format!("\"{line}\"")));
     }
 
     #[test]
