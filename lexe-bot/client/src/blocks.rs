@@ -81,22 +81,46 @@ impl AccountState {
         }
     }
 
+    /// Notes that a render of the open chat whole at `now` showed its live
+    /// items as they are.
+    pub fn shown_live(&mut self, now: u64) {
+        let open = self.open;
+        let live = self.live.iter_mut();
+        for live in live.filter(|live| Some(live.chat) == open) {
+            live.shown_whole(now);
+        }
+    }
+
+    /// Whether a live item of the open chat has pieces that the views don't
+    /// show.
+    #[cfg(test)]
+    pub fn behind(&self) -> bool {
+        let live = self.live.iter();
+        live.filter(|live| Some(live.chat) == self.open)
+            .any(LiveItem::behind)
+    }
+
     /// Brings `blocks`, `chat`'s as last rendered, up to date with a delta
-    /// to `field` of its live item `item` that alone changed the state,
-    /// returning the blocks it changed, or none if `chat`'s blocks need
-    /// rendering whole.
+    /// to `field` of its live item `item` that alone changed the state at
+    /// `now`, returning the blocks it changed, or none if `chat`'s blocks
+    /// need rendering whole. A piece that [`LiveItem::renders`] says doesn't
+    /// render changes none.
     pub fn delta_blocks(
         &mut self,
         chat: ChatId,
         item: NodeId,
         field: DeltaField,
+        now: u64,
         blocks: &mut [Block],
     ) -> Option<Vec<Block>> {
         let live = self
             .live
             .iter_mut()
             .find(|l| l.id == item && l.chat == chat)?;
-        live.settle();
+        if !live.renders(field, now) {
+            return Some(Vec::new());
+        }
+        live.render(field, now);
         let live = &*live;
         // Its text and a call both take the item's key, so an item with both
         // has two blocks of one key.
@@ -3169,6 +3193,7 @@ pub(crate) mod test {
             chat(),
             id(3),
             DeltaField::Text,
+            0,
             &mut blocks,
         );
         assert_eq!(changed.map(|blocks| blocks.len()), Some(1));

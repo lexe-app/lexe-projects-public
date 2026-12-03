@@ -386,12 +386,56 @@ pub(crate) struct LiveItem {
     /// may stream a turn's reply before it writes the turn's messages, which
     /// the log had by then.
     pub after: u64,
+    /// Each of [`LiveItem::STREAMED`] as the views last showed it.
+    shown: [Shown; 3],
 }
 
 impl LiveItem {
+    /// The fields that stream text, in the order of `shown`.
+    const STREAMED: [DeltaField; 3] = [
+        DeltaField::Reasoning,
+        DeltaField::Text,
+        DeltaField::ToolInput,
+    ];
+    /// Bounds the length in bytes of a field that renders every piece.
+    pub const EVERY_PIECE_LEN: usize = 16 * 1024;
+    /// Bounds a burst's renders to cost about this many times its length.
+    pub const GROWTH: usize = 64;
+    /// Bounds how long a field shows behind while it streams, in ms.
+    pub const RENDER_WAIT_MS: u64 = 100;
+
     /// Whether it is a call being written: it has a name or some input.
     pub fn is_call(&self) -> bool {
         !self.tool_name.is_empty() || !self.tool_input.is_empty()
+    }
+
+    /// Whether a piece just taken of `field` renders at `now`. Rendering a
+    /// piece parses its field's open block and copies the field whole, so
+    /// every piece renders only up to [`Self::EVERY_PIECE_LEN`]. Past it, one
+    /// renders once the field grew by 1/[`Self::GROWTH`] of its length since
+    /// it last rendered, or [`Self::RENDER_WAIT_MS`] after that render. A
+    /// piece of a field that doesn't stream text always renders.
+    pub fn renders(&self, field: DeltaField, now: u64) -> bool {
+        let Some(i) = Self::shown_index(field) else {
+            return true;
+        };
+        let (len, shown) = (self.len(field), self.shown[i]);
+        len <= Self::EVERY_PIECE_LEN
+            || len.saturating_sub(shown.len) >= len / Self::GROWTH
+            || now >= shown.at + Self::RENDER_WAIT_MS
+    }
+
+    /// Parses `field` for a render of it at `now`, and notes it shown then.
+    pub fn render(&mut self, field: DeltaField, now: u64) {
+        match field {
+            DeltaField::Reasoning => self.reasoning.settle(),
+            DeltaField::Text => self.text.settle(),
+            _ => (),
+        }
+        if let Some(i) = Self::shown_index(field) {
+            let len = self.len(field);
+            self.shown[i] = Shown { len, at: now };
+        }
     }
 
     /// Parses what each field shows, for a render of the whole chat.
@@ -399,6 +443,46 @@ impl LiveItem {
         self.reasoning.settle();
         self.text.settle();
     }
+
+    /// Notes each field shown at `now`, by a render of the whole chat.
+    pub fn shown_whole(&mut self, now: u64) {
+        for field in Self::STREAMED {
+            self.render(field, now);
+        }
+    }
+
+    /// Whether a field has pieces that the views don't show.
+    #[cfg(test)]
+    pub fn behind(&self) -> bool {
+        Self::STREAMED
+            .into_iter()
+            .zip(self.shown)
+            .any(|(field, shown)| self.len(field) != shown.len)
+    }
+
+    /// Where `field` is in `shown`, if it streams text.
+    fn shown_index(field: DeltaField) -> Option<usize> {
+        Self::STREAMED.iter().position(|f| *f == field)
+    }
+
+    /// How long `field` is so far, in bytes.
+    fn len(&self, field: DeltaField) -> usize {
+        match field {
+            DeltaField::Reasoning => self.reasoning.text().len(),
+            DeltaField::Text => self.text.text().len(),
+            DeltaField::ToolInput => self.tool_input.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// A field of a live item as the views last showed it.
+#[derive(Copy, Clone, Debug, Default)]
+struct Shown {
+    /// Its length then, in bytes.
+    len: usize,
+    /// When, in unix milliseconds.
+    at: u64,
 }
 
 /// What changed in an [`AccountState`] since the client last sent the views.
@@ -1053,6 +1137,7 @@ impl AccountState {
                             answered: false,
                             idle_since: None,
                             after: self.model.seq(),
+                            shown: Default::default(),
                         });
                         self.live.last_mut().expect("Just pushed")
                     }

@@ -298,6 +298,12 @@ impl MarkdownStream {
         self.settle();
     }
 
+    /// How many bytes all parses so far have read.
+    #[cfg(test)]
+    pub fn parsed_len(&self) -> usize {
+        self.parsed_len
+    }
+
     /// Ends the text, which is then drawn as [`parse`] draws it, with what is
     /// open at its end left open.
     pub fn finish(&mut self) {
@@ -1637,6 +1643,23 @@ pub(crate) fn text_bytes(blocks: &[MdBlock]) -> usize {
     };
     visit(&mut blocks.to_vec(), on_block, on_inline);
     bytes.get()
+}
+
+/// A reply of at least `len` bytes: lines of prose with marks and links,
+/// `lines` to a paragraph, or all in one paragraph if `None`.
+#[cfg(test)]
+pub(crate) fn prose(len: usize, lines: Option<usize>) -> String {
+    let line = "Some *words* with `code` and a [link](https://a.test).";
+    let mut reply = String::new();
+    for i in 1.. {
+        if reply.len() >= len {
+            break;
+        }
+        reply.push_str(line);
+        let ends = lines.is_some_and(|lines| i % lines == 0);
+        reply.push_str(if ends { "\n\n" } else { "\n" });
+    }
+    reply
 }
 
 /// `url`, if a UI may link to it.
@@ -4192,52 +4215,6 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             let stream = stream(reply, len);
             assert!(stream.whole);
             assert_eq!(stream.blocks(), parse(reply));
-        }
-    }
-
-    /// A reply of at least `len` bytes: lines of prose with marks and links,
-    /// `lines` to a paragraph, or all in one paragraph if `None`.
-    fn prose(len: usize, lines: Option<usize>) -> String {
-        let line = "Some *words* with `code` and a [link](https://a.test).";
-        let mut reply = String::new();
-        for i in 1.. {
-            if reply.len() >= len {
-                break;
-            }
-            reply.push_str(line);
-            let ends = lines.is_some_and(|lines| i % lines == 0);
-            reply.push_str(if ends { "\n\n" } else { "\n" });
-        }
-        reply
-    }
-
-    /// What streaming a reply in 40-byte pieces costs, taking its blocks
-    /// after each piece as a chat does, for a reply of one paragraph and one
-    /// of short paragraphs, each of 50 KiB and of 200 KiB: the bytes parsed,
-    /// the bytes of text in the blocks taken, and the time. Run with
-    /// `--ignored --nocapture` for the numbers.
-    #[test]
-    #[ignore]
-    fn measure_streaming_a_long_reply() {
-        for (kind, lines) in [("one paragraph", None), ("paragraphs", Some(4))]
-        {
-            for kib in [50, 200] {
-                let reply = prose(kib * 1024, lines);
-                let mut stream = MarkdownStream::new();
-                let (mut taken, mut time) = (0, Duration::ZERO);
-                for piece in in_pieces(&reply, 40) {
-                    let start = Instant::now();
-                    stream.push(piece);
-                    let blocks = stream.blocks();
-                    time += start.elapsed();
-                    taken += text_bytes(&blocks);
-                }
-                let parsed = stream.parsed_len;
-                eprintln!(
-                    "{kind}, {kib} KiB: parsed {parsed} B, taken {taken} B, \
-                     {time:?}"
-                );
-            }
         }
     }
 

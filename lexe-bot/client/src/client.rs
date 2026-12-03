@@ -956,6 +956,9 @@ impl State {
                 {
                     self.whole_blocks += views.blocks.len();
                 }
+                if let Some(account) = self.session.account_mut() {
+                    account.state.shown_live(now);
+                }
                 self.sent.diff(views)
             }
         };
@@ -996,8 +999,13 @@ impl State {
         if chat.id != open.to_string() {
             return None;
         }
-        let blocks =
-            state.delta_blocks(open, item, field, &mut self.sent.blocks)?;
+        let blocks = state.delta_blocks(
+            open,
+            item,
+            field,
+            now,
+            &mut self.sent.blocks,
+        )?;
 
         let mut updates = Vec::new();
         let chat = state.chat_view();
@@ -1023,12 +1031,14 @@ impl State {
     }
 
     /// Counts an emit that rendered a delta alone, and checks, unless the
-    /// tests measure in release, that the views as sent are those that
-    /// rendering them whole gives.
+    /// tests measure in release or a live item's field shows behind, that
+    /// the views as sent are those that rendering them whole gives.
     #[cfg(test)]
     fn check_delta(&mut self, now: u64) {
         self.delta_emits += 1;
-        if cfg!(debug_assertions) {
+        let account = self.session.account();
+        let behind = account.is_some_and(|account| account.state.behind());
+        if cfg!(debug_assertions) && !behind {
             let views = self.render(now);
             assert_eq!(self.sent, views, "A delta's views as rendered whole");
         }
@@ -2124,10 +2134,11 @@ mod test {
 
     use super::*;
     use crate::{
+        account::LiveItem,
         blocks::test::{
             Log, asks, chat, device, home, id, keys, other_device, started,
         },
-        markdown,
+        markdown::{self, MarkdownStream, MdBlock},
         view::BlockContent,
     };
 
@@ -2525,15 +2536,17 @@ mod test {
         }
 
         /// Emits, then checks that each subscriber holds what rendering the
-        /// views whole gives.
+        /// views whole gives, unless a live item's field shows behind.
         fn emit(&mut self) {
             self.state.emit(self.now);
-            let views = self.state.render(self.now);
+            let views = (!self.behind()).then(|| self.state.render(self.now));
             for (held, updates) in &mut self.uis {
                 while let Ok(update) = updates.try_recv() {
                     held.apply(update);
                 }
-                assert_eq!(*held, views, "A subscriber's views");
+                if let Some(views) = &views {
+                    assert_eq!(*held, *views, "A subscriber's views");
+                }
             }
             self.now += self.step;
         }
@@ -2700,12 +2713,13 @@ mod test {
     }
 
     /// What a UI is sent: the blocks, the key lists and the chat's headers,
-    /// and the bytes of the calls' inputs in the blocks.
+    /// and the bytes of text and of calls' inputs in the blocks.
     #[derive(Debug, Default)]
     struct Received {
         blocks: usize,
         keys: usize,
         chats: usize,
+        text_bytes: usize,
         input_bytes: usize,
     }
 
@@ -2716,17 +2730,136 @@ mod test {
                     Update::Blocks { keys, blocks, .. } => {
                         self.blocks += blocks.len();
                         self.keys += usize::from(keys.is_some());
-                        let inputs = blocks.iter().map(|b| match &b.content {
-                            BlockContent::ToolCall { input, .. } => input.len(),
-                            _ => 0,
-                        });
-                        self.input_bytes += inputs.sum::<usize>();
+                        for block in blocks {
+                            match &block.content {
+                                BlockContent::Assistant {
+                                    markdown, ..
+                                }
+                                | BlockContent::Reasoning {
+                                    markdown, ..
+                                } =>
+                                    self.text_bytes +=
+                                        markdown::text_bytes(markdown),
+                                BlockContent::ToolCall { input, .. } =>
+                                    self.input_bytes += input.len(),
+                                _ => (),
+                            }
+                        }
                     }
                     Update::Chat { .. } => self.chats += 1,
                     _ => (),
                 }
             }
         }
+
+        /// The bytes of text and input the blocks carried.
+        fn bytes(&self) -> usize {
+            self.text_bytes + self.input_bytes
+        }
+    }
+
+    /// A field of a live item streamed whole: what a UI was sent, the bytes
+    /// parsed, and how long the field was and when at each piece that
+    /// rendered.
+    #[derive(Debug, Default)]
+    struct Streaming {
+        received: Received,
+        parsed: usize,
+        pieces: usize,
+        renders: Vec<(usize, u64)>,
+    }
+
+    impl Harness {
+        /// Streams `text` as `field` of live item `item` in pieces of `len`
+        /// bytes, each [`Self::step`] after the last, a call's name first.
+        fn stream(
+            &mut self,
+            item: NodeId,
+            field: DeltaField,
+            text: &str,
+            len: usize,
+        ) -> Streaming {
+            let mut updates = self.state.subscribe();
+            Received::default().take(&mut updates);
+            if field == DeltaField::ToolInput {
+                let name = DeltaField::ToolName;
+                self.message(delta(chat(), item, name, "write_file"));
+            }
+            let mut streaming = Streaming::default();
+            let mut streamed = 0;
+            for piece in pieces(text, len) {
+                let at = self.now;
+                self.message(delta(chat(), item, field, piece));
+                streamed += piece.len();
+                streaming.pieces += 1;
+                if !self.behind() {
+                    streaming.renders.push((streamed, at));
+                }
+                streaming.received.take(&mut updates);
+            }
+            let state = &self.state.session.account().expect("Ready").state;
+            let live = state.live.iter().find(|live| live.id == item);
+            streaming.parsed = live.map_or(0, |live| {
+                live.text.parsed_len() + live.reasoning.parsed_len()
+            });
+            streaming
+        }
+
+        /// Whether a live item's field shows behind.
+        fn behind(&self) -> bool {
+            let account = self.state.session.account();
+            account.is_some_and(|account| account.state.behind())
+        }
+
+        /// The markdown that the subscriber holds of `item`'s reply.
+        fn reply(&self, item: NodeId) -> Vec<MdBlock> {
+            let key = item.to_string();
+            let blocks = &self.uis[0].0.blocks;
+            let block = blocks.iter().find(|block| block.key == key);
+            match block.map(|block| &block.content) {
+                Some(BlockContent::Assistant { markdown, .. }) =>
+                    markdown.clone(),
+                _ => panic!("No reply of {key}"),
+            }
+        }
+
+        /// Writes 399 finished replies, which with the chat's own make a chat
+        /// of 400 blocks or so, and returns how many it shows.
+        fn lengthen(&mut self) -> usize {
+            let replies = (0..399).map(|_| self.node()).collect::<Vec<_>>();
+            self.update(|log, _| {
+                for node in replies {
+                    let reply = Payload::Assistant {
+                        text: "An earlier reply.".to_owned(),
+                        reasoning: None,
+                        model: ModelId::from("glm-5.3"),
+                        usage: None,
+                    };
+                    log.node_at(node, 0, reply, None);
+                }
+            });
+            self.uis[0].0.blocks.len()
+        }
+    }
+
+    /// `text` in pieces of `len` bytes; it is ASCII.
+    fn pieces(text: &str, len: usize) -> impl Iterator<Item = &str> {
+        let pieces = text.as_bytes().chunks(len);
+        pieces.map(|piece| std::str::from_utf8(piece).expect("ASCII"))
+    }
+
+    /// A call's input of at least `len` bytes.
+    fn long_input(len: usize) -> String {
+        let content = "x".repeat(len);
+        format!(r#"{{"path":"a.md","content":"{content}"}}"#)
+    }
+
+    /// The markdown a stream shows of `text`, which the stream's own tests
+    /// show is the same in pieces of any length.
+    fn streamed(text: &str) -> Vec<MdBlock> {
+        let mut stream = MarkdownStream::new();
+        stream.push(text);
+        stream.blocks()
     }
 
     /// A reply streams in 40-byte pieces, ten a second for 60 s, in a chat of
@@ -2737,19 +2870,7 @@ mod test {
     #[test]
     fn a_stream_in_a_long_chat_makes_only_its_block() {
         let mut harness = Harness::new();
-        let replies = (0..399).map(|_| harness.node()).collect::<Vec<_>>();
-        harness.update(|log, _| {
-            for node in replies {
-                let reply = Payload::Assistant {
-                    text: "An earlier reply.".to_owned(),
-                    reasoning: None,
-                    model: ModelId::from("glm-5.3"),
-                    usage: None,
-                };
-                log.node_at(node, 0, reply, None);
-            }
-        });
-        let blocks = harness.uis[0].0.blocks.len();
+        let blocks = harness.lengthen();
         let mut updates = harness.state.subscribe();
         Received::default().take(&mut updates);
         let mut received = Received::default();
@@ -2768,32 +2889,189 @@ mod test {
         assert_eq!((received.blocks, received.chats), (600, 60));
     }
 
-    /// A call whose input of 50 KiB, then of 200 KiB, streams in 40-byte
-    /// pieces: the bytes of input the client sends a UI. Run with
-    /// `--ignored --nocapture` for the numbers.
+    /// A reply of one paragraph, one of short paragraphs, and a call's input,
+    /// each of 50 KiB and of 200 KiB, stream in 40-byte pieces at once. Past
+    /// [`LiveItem::EVERY_PIECE_LEN`] a piece renders only once its field
+    /// grew by 1/[`LiveItem::GROWTH`], so what a stream parses and sends
+    /// grows about as its length does, not as its square. A render of a
+    /// paragraph whose last mark is open parses it twice, the second time
+    /// closed, so twice as much may be parsed as is sent. Run with
+    /// `--nocapture` for the numbers.
     #[test]
-    #[ignore]
-    fn measure_streaming_a_long_call() {
-        for kib in [50, 200] {
+    fn a_burst_costs_about_its_length() {
+        let cases: [(&str, DeltaField, fn(usize) -> String); 3] = [
+            ("one paragraph", DeltaField::Text, |len| {
+                markdown::prose(len, None)
+            }),
+            ("paragraphs", DeltaField::Text, |len| {
+                markdown::prose(len, Some(4))
+            }),
+            ("call", DeltaField::ToolInput, long_input),
+        ];
+        for (kind, field, text_of) in cases {
+            let costs = [50, 200].map(|kib| {
+                let text = text_of(kib * 1024);
+                let mut harness = Harness::new();
+                harness.step = 0;
+                let item = harness.node();
+                let streaming = harness.stream(item, field, &text, 40);
+                let (len, parsed) = (text.len(), streaming.parsed);
+                let carried = streaming.received.bytes();
+                let renders = streaming.renders.len();
+                eprintln!(
+                    "{kind}, {kib} KiB ({len} B): parsed {parsed} B, carried \
+                     {carried} B, {renders} of {} pieces rendered",
+                    streaming.pieces,
+                );
+                (len, parsed, carried)
+            });
+            let [(_, parsed, carried), (len, parsed_4x, carried_4x)] = costs;
+            assert!(parsed_4x <= 5 * parsed, "{kind}: parsed {parsed_4x}");
+            assert!(carried_4x <= 5 * carried, "{kind}: carried {carried_4x}");
+            assert!(parsed_4x <= 200 * len, "{kind}: parsed {parsed_4x}");
+            assert!(carried_4x <= 100 * len, "{kind}: carried {carried_4x}");
+        }
+    }
+
+    /// A reply and a call's input of 50 KiB stream in 40-byte pieces 10 ms
+    /// apart. Each piece renders up to [`LiveItem::EVERY_PIECE_LEN`]. Past
+    /// it, one renders [`LiveItem::RENDER_WAIT_MS`] after the last render,
+    /// or once its field grew by 1/[`LiveItem::GROWTH`]: so at most one
+    /// each 100 ms, once that growth takes longer than 100 ms to stream.
+    #[test]
+    fn a_stream_in_real_time_renders_each_100_ms() {
+        let wait = LiveItem::RENDER_WAIT_MS;
+        let every = LiveItem::EVERY_PIECE_LEN;
+        let cases = [
+            (DeltaField::Text, markdown::prose(50 * 1024, None)),
+            (DeltaField::ToolInput, long_input(50 * 1024)),
+        ];
+        for (field, text) in cases {
             let mut harness = Harness::new();
-            let mut updates = harness.state.subscribe();
-            Received::default().take(&mut updates);
-            let mut received = Received::default();
+            harness.step = 10;
             let item = harness.node();
-            let name = delta(chat(), item, DeltaField::ToolName, "write_file");
-            harness.message(name);
-            let input = format!(
-                r#"{{"path":"a.md","content":"{}"}}"#,
-                "x".repeat(kib * 1024)
-            );
-            let pieces = input.as_bytes().chunks(40);
-            for piece in pieces.map(|p| std::str::from_utf8(p).unwrap()) {
-                let field = DeltaField::ToolInput;
-                harness.message(delta(chat(), item, field, piece));
-                received.take(&mut updates);
+            let streaming = harness.stream(item, field, &text, 40);
+            let renders = &streaming.renders;
+            let below = renders.iter().filter(|(len, _)| *len <= every);
+            assert_eq!(below.count(), every / 40, "{field:?}");
+
+            let past = renders.iter().filter(|(len, _)| *len > every).count();
+            let pieces = streaming.pieces - every / 40;
+            eprintln!("{field:?}: {past} of {pieces} pieces past it rendered");
+            for pair in renders.windows(2).filter(|pair| pair[1].0 > every) {
+                let [(len, at), (next_len, next_at)] = [pair[0], pair[1]];
+                let grew = next_len - len >= next_len / LiveItem::GROWTH;
+                assert!(next_at >= at + wait || grew, "{field:?} {next_len}");
+                // What streams in the wait, at 40 bytes each 10 ms.
+                if next_len / LiveItem::GROWTH >= 40 * wait as usize / 10 {
+                    assert!(next_at >= at + wait, "{field:?} {next_len}");
+                }
             }
-            let len = input.len();
-            eprintln!("{kib} KiB call: {len} B of input, sent {received:?}");
+        }
+    }
+
+    /// One reply of 40 KiB streams in pieces of several lengths, at once and
+    /// 10 ms apart. Each piece that renders shows what rendering every piece
+    /// shows at its length, and once its item is finished, the reply shows
+    /// as it parses whole.
+    #[test]
+    fn a_stream_that_skips_renders_shows_the_same() {
+        let reply = markdown::prose(40 * 1024, None);
+        for len in [40, 333, 4096] {
+            for step in [0, 10] {
+                let mut harness = Harness::new();
+                harness.step = step;
+                let item = harness.node();
+                let mut streamed = 0;
+                for piece in pieces(&reply, len) {
+                    let field = DeltaField::Text;
+                    harness.message(delta(chat(), item, field, piece));
+                    streamed += piece.len();
+                    if !harness.behind() {
+                        let shown = self::streamed(&reply[..streamed]);
+                        assert_eq!(harness.reply(item), shown, "{streamed}");
+                    }
+                }
+                harness.message(ToClient::Item {
+                    chat: chat(),
+                    node: item,
+                });
+                let parsed = markdown::parse(&reply);
+                assert_eq!(harness.reply(item), parsed, "{len} {step}");
+            }
+        }
+    }
+
+    /// A reply's last piece, past [`LiveItem::EVERY_PIECE_LEN`], doesn't
+    /// render, and nothing follows it. The client has no wait that fires so
+    /// soon, so the UI shows the reply as it last rendered until the views
+    /// next render whole: here, as its item finishes.
+    #[test]
+    fn a_stalled_stream_catches_up_as_its_item_finishes() {
+        let reply = markdown::prose(20 * 1024, None);
+        let mut harness = Harness::new();
+        harness.step = 0;
+        let item = harness.node();
+        let (mut streamed, mut rendered) = (0, 0);
+        for piece in pieces(&reply, 40) {
+            harness.message(delta(chat(), item, DeltaField::Text, piece));
+            streamed += piece.len();
+            if harness.behind() {
+                break;
+            }
+            rendered = streamed;
+        }
+        assert!(rendered < streamed, "{rendered}");
+        let reply = &reply[..streamed];
+        assert_eq!(harness.reply(item), self::streamed(&reply[..rendered]));
+
+        harness.message(ToClient::Item {
+            chat: chat(),
+            node: item,
+        });
+        assert!(!harness.behind());
+        assert_eq!(harness.reply(item), markdown::parse(reply));
+    }
+
+    /// A sentence, then a call whose input of 50 KiB streams in 40-byte
+    /// pieces 10 ms apart, in a chat of 400 blocks. A home sends the call as
+    /// an item of its own, whose pieces render its block alone. In an item
+    /// that had both, the sentence and the call would be two blocks of one
+    /// key, which a UI tells apart by key alone, so each piece that renders
+    /// renders the chat whole: as the input grows, few do. Run with
+    /// `--nocapture` for the counts.
+    #[test]
+    fn a_call_after_a_sentence_renders_as_its_input_grows() {
+        for one_item in [false, true] {
+            let mut harness = Harness::new();
+            let blocks = harness.lengthen();
+            // The subscriber's check applies blocks by key, as a UI does, so
+            // it can't hold two blocks of one key.
+            harness.uis.clear();
+            harness.step = 10;
+            let sentence = harness.node();
+            let call = if one_item { sentence } else { harness.node() };
+            let text = "I'll write the file.\n";
+            harness.message(delta(chat(), sentence, DeltaField::Text, text));
+            let whole_blocks = harness.state.whole_blocks;
+            let input = long_input(50 * 1024);
+            let field = DeltaField::ToolInput;
+            let streaming = harness.stream(call, field, &input, 40);
+            let made = harness.state.whole_blocks - whole_blocks;
+            let (pieces, renders) = (streaming.pieces, streaming.renders.len());
+            let received = &streaming.received;
+            eprintln!(
+                "one item {one_item}: {blocks} blocks, {renders} of {pieces} \
+                 pieces rendered, made {made} whole, sent {received:?}"
+            );
+            match one_item {
+                // Its name renders the views whole, as it adds a block.
+                false => assert!(made <= blocks + 2, "{made}"),
+                true => {
+                    assert!(made <= (renders + 1) * (blocks + 2), "{made}");
+                    assert!(2 * renders < pieces, "{renders} of {pieces}");
+                }
+            }
         }
     }
 
