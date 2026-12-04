@@ -1002,7 +1002,7 @@ password: Secret | null, } | { "kind": "resend_code",
  * As for `enter_code`, for a sign-in: lexe.bot mails it another
  * code only for its password.
  */
-password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
+password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
 /**
  * As typed: case, spaces and dashes don't matter.
  */
@@ -1544,6 +1544,11 @@ flow: Secret,
  * The sign-up's invite, if it has one.
  */
 invite: string | null, 
+/**
+ * The months of the plan that the invite comps the new account: 0
+ * for none.
+ */
+invite_months: number, 
 /**
  * When the last code was mailed. Each works for 10 minutes.
  */

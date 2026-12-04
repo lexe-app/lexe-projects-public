@@ -331,7 +331,7 @@ takes by name, through the same reducers and views as the real client:
 |---|---|
 | `signed_out` | signed out |
 | `signed_in` | signed in, where a wallet's connection is approved 3 s after its flow opens |
-| `invite_required` | signed out, where a `sign_up` without an invite ends `signed_out` with an `invite` error, and one with any invite goes on |
+| `invite_required` | signed out, where a `sign_up` without an invite ends `signed_out` with an `invite` error, and one with any invite goes on, its `awaiting_code` with `invite_months` 1 |
 | `sign_up_unfinished` | signed out with `sign_up_unfinished`: a `sign_up` with any password but `wrong password` finishes it, and `discard_sign_up` forgets it |
 | `code_sign_up` | `awaiting_code` that a `sign_up` mailed to `new@example.com` |
 | `code_sign_in` | `awaiting_code` that a `sign_in` mailed to `user@example.com` |
@@ -423,7 +423,7 @@ the code's parse, the pairing, and the request that connects a pasted wallet.
 | `sign_in` | name: an email or an account number, as typed; password | `session`: working, then `ready`; by email, `awaiting_code` first |
 | `enter_code` | code; password, or null but where `password_needed` asks for it | from `awaiting_code`: working, then as its task goes on, or `awaiting_code` with an error of kind `bad_code`; where the password was asked for, one refused shows as of kind `password` or `bad_login`, still asked for |
 | `resend_code` | password, or null but for a sign-in where `password_needed` asks for it | from `awaiting_code`: another code mailed in the same flow, so that one mailed before still works, a later `mailed_at`, and the error cleared |
-| `resume_code` | task, flow, email, mail_kept, invite, mailed_at, as `awaiting_code` showed them | from `signed_out`: `awaiting_code` again, `password_needed`, as after a reload that lost the step |
+| `resume_code` | task, flow, email, mail_kept, invite, invite_months, mailed_at, as `awaiting_code` showed them | from `signed_out`: `awaiting_code` again, `password_needed`, as after a reload that lost the step |
 | `cancel_code` | | from `awaiting_code`: `signed_out` |
 | `recover` | code, password | as for `sign_in` by number |
 | `recovery_code_saved` | | `session`: `ready` |
@@ -577,7 +577,8 @@ password" by number.
 Any other refusal of a sign-up by email ends `signed_out` as a sign-up's
 refusal does; the form, sent again, mails a new code. Its invite is checked
 before each code is mailed, by `resend_code` too, and again once the code is
-entered.
+entered. Each check says how many months of the plan the invite comps,
+which `awaiting_code` shows as `invite_months`: 0 for none.
 A sign-up whose answer was lost after it went through finishes with its
 password and no code, as lexe.bot answers for the account key first.
 The account's `email` follows lexe.bot's, which each read of the account

@@ -80,6 +80,7 @@ pub enum Intent {
         email: String,
         mail_kept: bool,
         invite: Option<String>,
+        invite_months: u32,
         mailed_at: u64,
     },
     /// Gives up on the code, while the session is `awaiting_code`: it is

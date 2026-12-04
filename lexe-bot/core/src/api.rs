@@ -170,7 +170,7 @@ pub enum SignedPayload {
 }
 
 /// Creates an account for the account key `pk`.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct SignupRequest {
     pub pk: ed25519::PublicKey,
     /// Unix seconds.
@@ -3113,12 +3113,28 @@ impl fmt::Debug for LoginCodeRequest {
     }
 }
 
-/// Redacts the flow, which redeems its code.
+/// Redacts the invite, whose code signs an account up.
+impl fmt::Debug for SignupRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignupRequest")
+            .field("pk", &self.pk)
+            .field("issued_at", &self.issued_at)
+            .field("agent_pk", &self.agent_pk)
+            .field("kdf", &self.kdf)
+            .field("auth_secret", &self.auth_secret)
+            .field("sealed_seed", &self.sealed_seed)
+            .field("email", &self.email)
+            .field("cloud", &self.cloud)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the invite, as for [`SignupRequest`], and the flow, which
+/// redeems its code.
 impl fmt::Debug for SignupCodeRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignupCodeRequest")
             .field("email", &self.email)
-            .field("invite", &self.invite)
             .finish_non_exhaustive()
     }
 }
@@ -3363,6 +3379,11 @@ mod test {
         assert!(matches!(req.verify(NOW), Ok(SignedPayload::Signup(_))));
         assert!(!format!("{payload:?}").contains(&"04".repeat(32)));
         assert!(!format!("{req:?}").contains(&"04".repeat(32)));
+        let invited = SignupRequest {
+            invite: Some("K7QM-2XPA-9RTD-4HNC".to_owned()),
+            ..signup()
+        };
+        assert!(!format!("{invited:?}").contains("K7QM"));
     }
 
     #[test]
@@ -3825,7 +3846,8 @@ mod test {
             &again,
             json!({ "email": "a@b.co", "invite": "invite", "flow": "flow" }),
         );
-        assert!(!format!("{again:?}").contains("flow"));
+        let debug = format!("{again:?}");
+        assert!(!debug.contains("flow") && !debug.contains("invite"));
         let email = EmailRequest {
             email: "a@b.co".to_owned(),
             flow: None,

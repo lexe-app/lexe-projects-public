@@ -178,8 +178,8 @@ pub enum Scenario {
     SignedOut,
     SignedIn,
     /// Signed out, where a sign-up needs an invite: one without fails with
-    /// an `invite` error, while one with any invite goes on. The waiting
-    /// list is open.
+    /// an `invite` error, while one with any invite goes on, and its code
+    /// step says the invite comps a month. The waiting list is open.
     InviteRequired,
     /// Signed out, with a sign-up begun on this device that may have gone
     /// through: `sign_up` with any password but [`WRONG_PASSWORD`] finishes
@@ -672,6 +672,7 @@ struct CodeFlow {
     task: CodeTask,
     email: String,
     invite: Option<String>,
+    invite_months: u32,
     /// When its code was last mailed.
     mailed_at: u64,
     /// Its code expired, so that each is wrong until a new one is mailed.
@@ -694,6 +695,7 @@ impl CodeFlow {
             task,
             email: email.to_owned(),
             invite: None,
+            invite_months: 0,
             mailed_at,
             spent: false,
             resent: false,
@@ -710,6 +712,7 @@ impl CodeFlow {
             error,
             flow: Secret::new(Self::FLOW),
             invite: self.invite.clone(),
+            invite_months: self.invite_months,
             mailed_at: self.mailed_at,
             password_needed: self.password_needed,
         }
@@ -1067,9 +1070,11 @@ impl Ctx {
                 task,
                 email,
                 invite,
+                invite_months,
                 mailed_at,
                 ..
-            } => self.resume_code(task, email, invite, mailed_at),
+            } =>
+                self.resume_code(task, email, invite, invite_months, mailed_at),
             Intent::CancelCode => {
                 self.lock().code = None;
                 self.update(|session| {
@@ -1394,6 +1399,9 @@ impl Ctx {
     /// Mails a code for `task` to `email`, which the session then awaits.
     fn mail_code(&self, task: CodeTask, email: String, invite: Option<String>) {
         let mut flow = CodeFlow::new(task, &email, self.platform.now_ms());
+        if self.scenario == Scenario::InviteRequired && invite.is_some() {
+            flow.invite_months = 1;
+        }
         flow.invite = invite;
         self.await_code(flow);
     }
@@ -1411,6 +1419,7 @@ impl Ctx {
         task: CodeTask,
         email: String,
         invite: Option<String>,
+        invite_months: u32,
         mailed_at: u64,
     ) {
         let signed_out = self.read_state(|state| {
@@ -1421,6 +1430,7 @@ impl Ctx {
         }
         let mut flow = CodeFlow::new(task, &email, mailed_at);
         flow.invite = invite;
+        flow.invite_months = invite_months;
         flow.password_needed = true;
         self.await_code(flow);
     }
@@ -7819,20 +7829,40 @@ mod test {
     }
 
     /// Where an invite is required, a sign-up without one fails as the
-    /// server's refusal does, and one with an invite goes on.
+    /// server's refusal does, and one with an invite goes on: by email, to
+    /// a code step that says the invite comps a month.
     #[tokio::test(start_paused = true)]
     async fn requires_an_invite() {
         let client = client(Scenario::InviteRequired);
         let mut ui = Ui::new(&client);
-        let sign_up = |invite: Option<&str>| Intent::SignUp {
-            password: Secret::new("a long and unusual passphrase"),
-            email: None,
-            invite: invite.map(str::to_owned),
-        };
-        client.dispatch(sign_up(None));
+        let sign_up =
+            |email: Option<&str>, invite: Option<&str>| Intent::SignUp {
+                password: Secret::new("a long and unusual passphrase"),
+                email: email.map(str::to_owned),
+                invite: invite.map(str::to_owned),
+            };
+        client.dispatch(sign_up(None, None));
         ui.until("no invite", signed_out_with(ErrorKind::Invite))
             .await;
-        client.dispatch(sign_up(Some("LEXE-1234")));
+
+        client.dispatch(sign_up(Some(EMAIL), Some("K7QM-2XPA-9RTD-4HNC")));
+        ui.until("a month", |m| {
+            matches!(
+                m.session,
+                Some(SessionView::AwaitingCode {
+                    invite_months: 1,
+                    ..
+                })
+            )
+        })
+        .await;
+        client.dispatch(Intent::CancelCode);
+        ui.until("given up", |m| {
+            matches!(m.session, Some(SessionView::SignedOut { .. }))
+        })
+        .await;
+
+        client.dispatch(sign_up(None, Some("K7QM-2XPA-9RTD-4HNC")));
         ui.until("code", |m| {
             matches!(m.session, Some(SessionView::RecoveryCode { .. }))
         })

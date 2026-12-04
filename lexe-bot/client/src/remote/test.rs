@@ -160,8 +160,10 @@ struct Servers {
     bodies: Vec<Vec<u8>>,
     /// How many requests and sockets the clients made.
     requests: u32,
-    /// The invite a signup needs, if any.
+    /// The invite a signup needs, if any, and the months of the plan it
+    /// comps.
     invite: Option<String>,
+    invite_months: u32,
     /// The flows of mailed codes, by id, and every mail sent, in order: to
     /// whom, and its code, or `None` for a notice that the address is
     /// taken.
@@ -1077,7 +1079,10 @@ impl Servers {
         self.check_invite(request.invite.as_ref())?;
         let email = normalized(&request.email)?;
         let taken = self.email_account(&email).is_some();
-        self.mail(MailPurpose::SignUp, email, taken, request.flow)
+        let mut mailed =
+            self.mail(MailPurpose::SignUp, email, taken, request.flow)?;
+        mailed["invite_months"] = json!(self.invite_months);
+        Ok(mailed)
     }
 
     /// Mails a sign-in code, once the password is the account's.
@@ -9040,6 +9045,7 @@ fn resume_code(w: &Watch) -> Intent {
         mail_kept,
         flow,
         invite,
+        invite_months,
         mailed_at,
         ..
     }) = w.session.clone()
@@ -9052,6 +9058,7 @@ fn resume_code(w: &Watch) -> Intent {
         email,
         mail_kept,
         invite,
+        invite_months,
         mailed_at,
     }
 }
@@ -9924,10 +9931,10 @@ async fn resends_in_the_same_flow() {
 }
 
 /// A sign-up's code step comes back after a reload from what its view
-/// showed, with its invite, asking for the password again, and nothing
-/// goes without it. With the password, a wrong code awaits another, as a
-/// live step does, and the code mailed before the reload makes the
-/// account, after a resend too.
+/// showed, with its invite and the months it comps, asking for the
+/// password again, and nothing goes without it. With the password, a wrong code
+/// awaits another, as a live step does, and the code mailed before the reload
+/// makes the account, after a resend too.
 #[tokio::test]
 async fn resumes_a_sign_up_code_step() {
     const INVITE: &str = "Let me in";
@@ -9935,6 +9942,7 @@ async fn resumes_a_sign_up_code_step() {
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     platform.servers().invite = Some(INVITE.to_owned());
+    platform.servers().invite_months = 2;
     client.dispatch(Intent::SignUp {
         password: Secret::new(PASSWORD),
         email: Some(EMAIL.to_owned()),
@@ -9944,6 +9952,13 @@ async fn resumes_a_sign_up_code_step() {
     watch.until("awaiting", awaiting(task, EMAIL, None)).await;
     let first = platform.servers().code_for(EMAIL);
     let kept = resume_code(&watch);
+    assert!(matches!(
+        kept,
+        Intent::ResumeCode {
+            invite_months: 2,
+            ..
+        }
+    ));
     let (client, mut watch) = reloaded(client, watch, &platform).await;
 
     client.dispatch(kept.clone());

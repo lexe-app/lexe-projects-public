@@ -282,6 +282,7 @@ pub(crate) enum Session {
         error: Option<ErrorView>,
         flow: Secret,
         invite: Option<String>,
+        invite_months: u32,
         mailed_at: u64,
         password_needed: bool,
     },
@@ -1095,6 +1096,7 @@ impl State {
                 error,
                 flow,
                 invite,
+                invite_months,
                 mailed_at,
                 password_needed,
             } => SessionView::AwaitingCode {
@@ -1104,6 +1106,7 @@ impl State {
                 error: error.clone(),
                 flow: flow.clone(),
                 invite: invite.clone(),
+                invite_months: *invite_months,
                 mailed_at: *mailed_at,
                 password_needed: *password_needed,
             },

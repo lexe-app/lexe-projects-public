@@ -13,7 +13,8 @@ use lexe_bot_core::{
         LoginStartResponse, MailedCode, PutHomeRequest, RemoveEmailRequest,
         Renewal, ResetRequest, ResetResponse, ResetStartRequest,
         SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupRequest, SignupResponse, WaitlistJoinRequest,
+        SignupCodeRequest, SignupCodeResponse, SignupRequest, SignupResponse,
+        WaitlistJoinRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -105,6 +106,9 @@ pub(super) struct AwaitingCode {
     mailed: FlowResponse,
     /// When that answer came.
     mailed_at: u64,
+    /// The months of the plan that a sign-up's invite comps, as the server
+    /// last said: 0 for none, as for a sign-in.
+    invite_months: u32,
     attempt: CodeAttempt,
 }
 
@@ -225,6 +229,7 @@ impl Ctx {
                 email,
                 mail_kept,
                 invite,
+                invite_months,
                 mailed_at,
             } => {
                 let mailed = FlowResponse {
@@ -232,7 +237,14 @@ impl Ctx {
                     mail_kept,
                 };
                 let attempt = CodeAttempt::Resumed { task, invite };
-                self.resume_code(email, mailed, mailed_at, attempt).await
+                self.resume_code(
+                    email,
+                    mailed,
+                    mailed_at,
+                    invite_months,
+                    attempt,
+                )
+                .await
             }
             Intent::CancelCode => self.cancel_code(),
             Intent::Unlock { password } => self.unlock(password).await,
@@ -309,15 +321,20 @@ impl Ctx {
                 };
                 let mailed = self
                     .bot
-                    .post::<_, FlowResponse>("/signup/code", &request, None)
+                    .post::<_, SignupCodeResponse>(
+                        "/signup/code",
+                        &request,
+                        None,
+                    )
                     .await;
                 match mailed {
                     Ok(mailed) => self.await_code(
                         AwaitingCode {
                             epoch,
                             email,
-                            mailed,
+                            mailed: mailed.mailed,
                             mailed_at: self.platform.now_ms(),
+                            invite_months: mailed.invite_months,
                             attempt: CodeAttempt::SignUp(Box::new(attempt)),
                         },
                         None,
@@ -740,6 +757,7 @@ impl Ctx {
                 email,
                 mailed,
                 mailed_at: self.platform.now_ms(),
+                invite_months: 0,
                 attempt: CodeAttempt::SignIn {
                     kdf: start.kdf,
                     stretched,
@@ -778,6 +796,7 @@ impl Ctx {
             error,
             flow: Secret::new(awaiting.mailed.flow.clone()),
             invite: awaiting.attempt.invite(),
+            invite_months: awaiting.invite_months,
             mailed_at: awaiting.mailed_at,
             password_needed: matches!(
                 awaiting.attempt,
@@ -820,6 +839,7 @@ impl Ctx {
             email,
             mailed,
             mailed_at,
+            invite_months,
             attempt,
         } = awaiting;
         let entered = MailedCode {
@@ -847,6 +867,7 @@ impl Ctx {
                             email,
                             mailed,
                             mailed_at,
+                            invite_months,
                             attempt,
                         };
                         self.await_code(awaiting, Some(e.view()));
@@ -871,6 +892,7 @@ impl Ctx {
                         email,
                         mailed,
                         mailed_at,
+                        invite_months,
                         attempt,
                     };
                     self.await_code(awaiting, Some(e.sign_in_view(true)));
@@ -951,6 +973,7 @@ impl Ctx {
                 self.bot
                     .post::<_, FlowResponse>("/login/code", &request, None)
                     .await
+                    .map(|mailed| (mailed, 0))
             }
             CodeAttempt::SignUp(_) | CodeAttempt::Resumed { .. } => {
                 let request = SignupCodeRequest {
@@ -959,14 +982,20 @@ impl Ctx {
                     flow,
                 };
                 self.bot
-                    .post::<_, FlowResponse>("/signup/code", &request, None)
+                    .post::<_, SignupCodeResponse>(
+                        "/signup/code",
+                        &request,
+                        None,
+                    )
                     .await
+                    .map(|answer| (answer.mailed, answer.invite_months))
             }
         };
         let error = match mailed {
-            Ok(mailed) => {
+            Ok((mailed, invite_months)) => {
                 awaiting.mailed = mailed;
                 awaiting.mailed_at = self.platform.now_ms();
+                awaiting.invite_months = invite_months;
                 None
             }
             Err(e) => {
@@ -993,6 +1022,7 @@ impl Ctx {
         email: String,
         mailed: FlowResponse,
         mailed_at: u64,
+        invite_months: u32,
         attempt: CodeAttempt,
     ) {
         let signed_out = self
@@ -1006,6 +1036,7 @@ impl Ctx {
             email,
             mailed,
             mailed_at,
+            invite_months,
             attempt,
         };
         self.await_code(awaiting, None);

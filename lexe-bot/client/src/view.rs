@@ -64,6 +64,9 @@ pub enum SessionView {
         flow: Secret,
         /// The sign-up's invite, if it has one.
         invite: Option<String>,
+        /// The months of the plan that the invite comps the new account: 0
+        /// for none.
+        invite_months: u32,
         /// When the last code was mailed. Each works for 10 minutes.
         mailed_at: u64,
         /// The password is asked again, with the code, as after
