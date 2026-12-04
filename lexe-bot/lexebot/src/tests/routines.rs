@@ -7,6 +7,7 @@ use lexe_bot_core::{
     ids::{RoutineId, WriterId},
     log::{
         Body, HomeKind, Mode, Outcome, Routine, RoutineRun, Schedule, Settings,
+        model::Rejection,
     },
 };
 use serde_json::Map;
@@ -586,4 +587,212 @@ async fn an_auto_run_keeps_its_mode() {
     assert_eq!(modes(&after), [Mode::Auto]);
     running.stop().await;
     world.assert_clean().await;
+}
+
+/// A routine whose chat was deleted runs in a new chat, and goes on naming
+/// the deleted chat, as the home writes no routine record. A routine whose
+/// chat is live runs in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_outlives_its_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    world.device.write(&world.backend, settings(false));
+    let replies = ["Noted", "Planned", "Done", "Done", "Done"];
+    let scripts = replies.map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    let (gone, live) = (chat_id(), chat_id());
+    let chats = [(gone, "Notes", "Noted"), (live, "Plans", "Planned")];
+    for (chat, text, reply) in chats {
+        world.new_chat(chat, text);
+        let asked = format!("user: {text}");
+        let said = format!("assistant: {reply}");
+        world.path_is(chat, &[&asked, &said]).await;
+        ended(&world, chat).await;
+    }
+    // Each due at once, once routines run.
+    let posting = |chat, prompt| Routine {
+        chat: Some(chat),
+        ..routine(home, Schedule::At { at: time::now_ms() }, prompt)
+    };
+    let first = posting(gone, "Sum up the notes");
+    let second = posting(gone, "Tidy the notes");
+    let kept = posting(live, "Plan the day");
+    for routine in [&first, &second, &kept] {
+        let re = world.request(None, Request::Routine(routine.clone()));
+        world.answered(re).await;
+    }
+
+    // The home reads the deletion before routines run.
+    world
+        .device
+        .write(&world.backend, Body::Delete { chat: gone });
+    world.read_by(&running).await;
+    work_unattended(&mut world);
+    for routine in [&first, &second] {
+        let prompt = &routine.prompt;
+        let ran = world
+            .until("the run's chat", |model| chat_starting(model, prompt))
+            .await;
+        let asked = format!("user: {prompt}");
+        world.path_is(ran, &[&asked, "assistant: Done"]).await;
+        ended(&world, ran).await;
+    }
+    let planned = [
+        "user: Plans",
+        "assistant: Planned",
+        "user: Plan the day",
+        "assistant: Done",
+    ];
+    world.path_is(live, &planned).await;
+    ended(&world, live).await;
+    running.stop().await;
+
+    let model = world.model();
+    for routine in [&first, &second, &kept] {
+        assert_eq!(model.routine(&routine.id), Some(routine));
+        assert_eq!(routine_records(&world, routine.id), 1);
+    }
+    world.assert_clean().await;
+}
+
+/// Two routines whose chat was deleted while their home was down, one that
+/// came due meanwhile and one due later. The home, started again, runs each
+/// in a new chat, and leaves each as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_whose_chat_went_while_its_home_was_down() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    work_unattended(&mut world);
+    let (running, _) = world.start(vec![vec![say("Noted")]]).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Notes");
+    world
+        .path_is(chat, &["user: Notes", "assistant: Noted"])
+        .await;
+    ended(&world, chat).await;
+    running.stop().await;
+
+    let posting = |at, prompt| Routine {
+        chat: Some(chat),
+        ..routine(home, Schedule::At { at }, prompt)
+    };
+    let missed = posting(time::now_ms(), "Sum up the notes");
+    let later = posting(time::now_ms() + 2_000, "Tidy the notes");
+    let bodies = [&missed, &later].map(|routine| Body::Routine {
+        routine: routine.clone(),
+        re: None,
+    });
+    world.write_as_home(bodies.into());
+    world.device.write(&world.backend, Body::Delete { chat });
+
+    let scripts = ["Done", "Done"].map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    for routine in [&missed, &later] {
+        let prompt = &routine.prompt;
+        let ran = world
+            .until("the run's chat", |model| chat_starting(model, prompt))
+            .await;
+        let asked = format!("user: {prompt}");
+        world.path_is(ran, &[&asked, "assistant: Done"]).await;
+        ended(&world, ran).await;
+    }
+    running.stop().await;
+
+    let model = world.model();
+    for routine in [&missed, &later] {
+        assert_eq!(model.routine(&routine.id), Some(routine));
+        assert_eq!(routine_records(&world, routine.id), 1);
+    }
+    world.assert_clean().await;
+}
+
+/// A routine due before its home has read its chat's deletion is run in
+/// that chat, and the log refuses the run. The home writes it once more, in
+/// a new chat, where it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_refused_for_its_deleted_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    work_unattended(&mut world);
+    let scripts = ["Noted", "Done"].map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Notes");
+    world
+        .path_is(chat, &["user: Notes", "assistant: Noted"])
+        .await;
+    ended(&world, chat).await;
+    // Due once the home no longer reads the log, below.
+    let at = time::now_ms() + 6_000;
+    let soon = Routine {
+        chat: Some(chat),
+        ..routine(home, Schedule::At { at }, "Sum up the notes")
+    };
+    let re = world.request(None, Request::Routine(soon.clone()));
+    world.answered(re).await;
+    world
+        .until("the live log", |_| {
+            (world.backend.calls(Route::Live) > 0).then_some(())
+        })
+        .await;
+
+    // The home reads nothing more of the log on its own. Its live socket
+    // stalls, and the read it reconnects with waits for a second, which
+    // only the run's append makes. Only then is the chat deleted.
+    world.backend.hold_reads(2);
+    world.backend.stall_live();
+    world.backend.wait_reads_left(1).await;
+    world.device.write(&world.backend, Body::Delete { chat });
+
+    let ran = world
+        .until("the run's chat", |model| chat_starting(model, &soon.prompt))
+        .await;
+    world
+        .path_is(ran, &["user: Sum up the notes", "assistant: Done"])
+        .await;
+    ended(&world, ran).await;
+    running.stop().await;
+
+    // The log refused the run in the deleted chat, and took the one in a
+    // new chat, of the same occurrence.
+    let model = world.model();
+    assert!(
+        matches!(model.rejected(), [(_, Rejection::ChatDeleted)]),
+        "{:?}",
+        model.rejected(),
+    );
+    let records = test_utils::records(&world.backend, &world.account);
+    let runs = records
+        .iter()
+        .filter_map(|record| match &record.body {
+            Body::Request {
+                chat,
+                run: Some(run),
+                ..
+            } if run.routine == soon.id => Some((*chat, run.at)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(runs, [(None, at)]);
+    assert_eq!(model.routine(&soon.id), Some(&soon));
+}
+
+/// Waits until no turn of `chat` runs.
+async fn ended(world: &World, chat: ChatId) {
+    world
+        .until("the turn's end", |model| {
+            (!model.running(&chat)).then_some(())
+        })
+        .await;
+}
+
+/// How many `routine` records of routine `id` the log has.
+fn routine_records(world: &World, id: RoutineId) -> usize {
+    test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter(|record| match &record.body {
+            Body::Routine { routine, .. } => routine.id == id,
+            _ => false,
+        })
+        .count()
 }

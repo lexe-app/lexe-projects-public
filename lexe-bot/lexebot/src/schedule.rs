@@ -22,7 +22,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
         Body, Gate, Mode, Request, Routine, RoutineRun, Schedule,
-        model::{Model, PendingRequest},
+        model::{Model, PendingRequest, Rejection},
     },
     text,
 };
@@ -595,11 +595,16 @@ mod helpers {
                 return Err("A schedule this home doesn't know".to_owned()),
         }
         if let Some(chat) = routine.chat
-            && model.chat(&chat).is_none_or(|chat| chat.home != home)
+            && !is_live_chat(model, home, &chat)
         {
             return Err("No such chat on this home".to_owned());
         }
         Ok(())
+    }
+
+    /// Whether `chat` is one of `home`'s chats, and not deleted.
+    fn is_live_chat(model: &Model, home: HomeId, chat: &ChatId) -> bool {
+        model.chat(chat).is_some_and(|chat| chat.home == home)
     }
 
     /// Whether the home may work with nobody present: only once the
@@ -702,35 +707,54 @@ mod helpers {
     }
 
     /// Writes the request that runs `routine`'s occurrence `at`, as the
-    /// home's own.
+    /// home's own: in the routine's chat while that is live, and otherwise
+    /// in a new chat.
     pub(super) async fn fire(
         home: &Home,
         routine: &Routine,
         at: u64,
     ) -> Result<(), AppendError> {
-        let body = Body::Request {
-            home: home.id(),
-            chat: routine.chat,
-            request: run_request(routine),
+        let home_id = home.id();
+        let run = |chat: Option<ChatId>| Body::Request {
+            home: home_id,
+            chat,
+            request: run_request(routine, chat),
             run: Some(RoutineRun {
                 routine: routine.id,
                 at,
             }),
         };
-        home.log.append(vec![body]).await?;
+        let written = home
+            .log
+            .append_if(|model| {
+                let live = |chat: &ChatId| is_live_chat(model, home_id, chat);
+                vec![run(routine.chat.filter(live))]
+            })
+            .await;
+        match written {
+            // The log refuses a run in a chat whose deletion the home hadn't
+            // read yet, so the run is written once more, in a new chat.
+            Err(AppendError::Rejected(Rejection::ChatDeleted)) =>
+                home.log.append(vec![run(None)]).await?,
+            written => written?,
+        };
         Ok(())
     }
 
-    /// The request that runs `routine`: its prompt, as a message in its
-    /// time zone, which only a repeating routine has.
-    pub(super) fn run_request(routine: &Routine) -> Request {
+    /// The request that runs `routine` in `chat`, or else in a new chat:
+    /// its prompt, as a message in its time zone, which only a repeating
+    /// routine has.
+    pub(super) fn run_request(
+        routine: &Routine,
+        chat: Option<ChatId>,
+    ) -> Request {
         let text = routine.prompt.clone();
         let attachments = Vec::new();
         let tz = match &*routine.schedule {
             Schedule::Cron { tz, .. } => Some(tz.clone()),
             Schedule::At { .. } | Schedule::Unknown => None,
         };
-        match routine.chat {
+        match chat {
             Some(_) => Request::Send {
                 text,
                 attachments,
@@ -812,8 +836,10 @@ mod test {
             tz: "Europe/Berlin".to_owned(),
         };
         let once = Schedule::At { at: 1 };
-        let zone = |schedule| match helpers::run_request(&routine(1, schedule))
-        {
+        let zone = |schedule| match helpers::run_request(
+            &routine(1, schedule),
+            None,
+        ) {
             Request::NewChat { tz, .. } => tz,
             request => panic!("Not a new chat: {request:?}"),
         };

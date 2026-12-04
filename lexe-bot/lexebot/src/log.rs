@@ -246,9 +246,12 @@ pub enum AppendError {
     Backend(#[from] BackendError),
     #[error(transparent)]
     TooLong(#[from] TooLong),
-    /// The log has another record with its `n`, or the model rejected it.
+    /// The log has another record with its `n`.
     #[error("The log refused this home's record: {0}")]
     Refused(String),
+    /// The model rejected it.
+    #[error("The log refused this home's record: {0}")]
+    Rejected(Rejection),
     #[error("The home halted: {0}")]
     Halted(String),
     #[error("The home is stopping")]
@@ -584,16 +587,12 @@ impl HomeLog {
 
         // The model must take each, and not another record with its `n`.
         let outcomes = self.outcomes(&awaited, ns.clone()).await?;
-        let refused = hashes.iter().zip(outcomes).find_map(
-            |(hash, outcome)| match outcome {
-                (theirs, _) if theirs != *hash =>
-                    Some("Another record has its number".to_owned()),
-                (_, Err(rejection)) => Some(rejection.to_string()),
-                (_, Ok(())) => None,
-            },
-        );
-        if let Some(why) = refused {
-            return Err(AppendError::Refused(why));
+        for (hash, (theirs, outcome)) in hashes.iter().zip(outcomes) {
+            if theirs != *hash {
+                let why = "Another record has its number".to_owned();
+                return Err(AppendError::Refused(why));
+            }
+            outcome.map_err(AppendError::Rejected)?;
         }
         Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
     }
