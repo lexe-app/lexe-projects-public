@@ -2459,6 +2459,39 @@ async fn what_is_stored_fits_in_a_record() {
     assert_eq!(calls[0]["function"]["arguments"], "{}");
 }
 
+/// A shell result is never cut to fit the log, so its status stays its last
+/// paragraph, where the client reads it. The tool keeps only its output's
+/// last 50KB, which fits in a record even with every byte escaped in JSON.
+#[tokio::test]
+async fn a_shell_result_keeps_its_status() {
+    let calls = [("c1", "shell", &*shell("dump"))];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, tools::builtin(), None);
+    let computer = computer();
+    // Far more than the tool keeps, in lines of characters JSON escapes.
+    let line = format!("{}\n", "\"\\".repeat(512));
+    let stdout = line.repeat(2000).into_bytes();
+    computer.on_exec(move |_| ExecOutput {
+        stdout: stdout.clone(),
+        stderr: Vec::new(),
+        status: ExitStatus::Code(3),
+    });
+    let asked = asked("Dump it");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let path = sink.path(&asked);
+    assert!(path.iter().all(seals));
+
+    let (result, failed) = text_of(&path[3].payload);
+    assert!(failed);
+    let tail = &result[result.len() - 80..];
+    assert!(result.ends_with("\n\nCommand exited with code 3"), "{tail}");
+    assert!(!result.contains("[Cut to fit the log"), "{tail}");
+}
+
 /// A result's text, and whether it is an error.
 fn text_of(payload: &Payload) -> (String, bool) {
     match payload {
