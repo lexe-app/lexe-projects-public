@@ -45,9 +45,11 @@ impl Tool for ShellTool {
     fn description(&self) -> &str {
         "Execute a bash command in the home directory. Returns stdout and \
          stderr. Output is truncated to last 2000 lines or 50KB (whichever \
-         is hit first). Optionally provide a timeout in seconds. If the \
-         command exits non-zero, the output ends with the line \"Command \
-         exited with code N\"."
+         is hit first). Optionally provide a timeout in seconds. The exit \
+         status is reported for you: a command that exits non-zero has the \
+         line \"Command exited with code N\" after its output, and one that \
+         exits 0 has no such line. Never append `echo $?` or anything else \
+         to a command to learn its status."
     }
 
     fn schema(&self) -> Value {
@@ -233,10 +235,22 @@ mod test {
         assert!(failure(result).starts_with("Invalid timeout"));
     }
 
+    /// The description says the exit status is reported, in the line the
+    /// result gives, so that the model adds nothing to a command to learn
+    /// it.
     #[test]
-    fn the_description_gives_the_exit_line() {
+    fn the_description_says_the_status_is_reported() {
         let line = ShellTool::exited("N");
-        assert!(ShellTool.description().contains(&format!("\"{line}\"")));
+        let said = format!(
+            "Execute a bash command in the home directory. Returns stdout and \
+             stderr. Output is truncated to last 2000 lines or 50KB \
+             (whichever is hit first). Optionally provide a timeout in \
+             seconds. The exit status is reported for you: a command that \
+             exits non-zero has the line \"{line}\" after its output, and \
+             one that exits 0 has no such line. Never append `echo $?` or \
+             anything else to a command to learn its status."
+        );
+        assert_eq!(ShellTool.description(), said);
     }
 
     #[test]
