@@ -957,7 +957,7 @@ mod test {
         /// Message `i` of chat `n`: 200 characters from the user, 2,000
         /// from the agent.
         fn text(n: u16, i: usize) -> String {
-            let len = if i % 2 == 0 { 200 } else { 2_000 };
+            let len = if i.is_multiple_of(2) { 200 } else { 2_000 };
             let mut seed = u64::from(n) << 32 | i as u64;
             let mut text = String::with_capacity(len + 16);
             while text.len() < len {

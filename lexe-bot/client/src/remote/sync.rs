@@ -1119,6 +1119,8 @@ mod bench {
             epoch: 0,
             keys: Arc::new(Keys::from_seed_bytes(SEED)),
         }));
+        // A client stores what it takes only while it holds the lease.
+        assert!(ctx.take_lease().await);
         let watch = Watch::start(&platform);
         let start = js_sys::Date::now();
         let mut seq = 0;
@@ -1264,7 +1266,9 @@ mod bench {
             retired: false,
             rest: Map::new(),
         });
-        seal(device(), 0, body, &keys.account);
+        // This device refuses a record of its own that it takes fresh but
+        // never wrote, so the device that made the account wrote this one.
+        seal(WriterId::from_array([3; 16]), 0, body, &keys.account);
 
         let text =
             "A sentence of the kind a chat has, give or take. ".repeat(8);
@@ -1290,6 +1294,7 @@ mod bench {
                             attachments: Vec::new(),
                             author: home.into(),
                             from: None,
+                            tz: None,
                         },
                         _ => Payload::Assistant {
                             text: text.clone(),

@@ -27,8 +27,11 @@ cargo-fmt-check:
 cargo-test *args:
     RUST_LOG="${RUST_LOG:-off}" cargo test {{ args }}
 
-# Check and lint what the web client runs, built for browsers.
-wasm-check: (_wasm "clippy" "-p lexe-bot-core -p lexe-bot-client -p lexe-bot-wasm -- --deny=warnings")
+# Check and lint what the web client runs, built for browsers, and the
+# client's tests and benchmarks there, which `wasm-test` runs.
+wasm-check:
+    just _wasm clippy "-p lexe-bot-core -p lexe-bot-client -p lexe-bot-wasm -- --deny=warnings"
+    just _wasm clippy "-p lexe-bot-client --tests -- --deny=warnings"
 
 # Build the clients' core for browsers into `out_dir`: the wasm module, and the
 # JS bindings and TypeScript types that `wasm-bindgen` makes for it. The CLI
