@@ -2566,7 +2566,24 @@ pub struct InviteRow {
     #[serde(default)]
     pub months: Option<u32>,
     /// The accounts its signups made, oldest first.
-    pub accounts: Vec<InvitedAccount>,
+    pub accounts: Vec<InviteSignup>,
+}
+
+/// An account an invite's signup made, and what it spent at first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InviteSignup {
+    pub account: AccountNumber,
+    /// When it signed up, in unix seconds.
+    pub created_at: u64,
+    /// What its usage was charged in each week from `created_at` begun so
+    /// far, up to [`Self::WEEKS`], in USD micro-dollars.
+    #[serde(default)]
+    pub weekly_spent_micro: Vec<u64>,
+}
+
+impl InviteSignup {
+    /// The weeks from a sign-up whose usage is counted.
+    pub const WEEKS: usize = 4;
 }
 
 /// An account an invite's signup made.
@@ -4844,9 +4861,10 @@ mod test {
         };
         assert_round_trips(&invite, json!({ "code": "secret" }));
         assert!(!format!("{invite:?}").contains("secret"));
-        let invited = InvitedAccount {
+        let invited = InviteSignup {
             account: account(),
             created_at: NOW,
+            weekly_spent_micro: vec![12_500, 0],
         };
         assert_round_trips(
             &InvitesResponse {
@@ -4873,6 +4891,7 @@ mod test {
                     "accounts": [{
                         "account": 1_234_567_894,
                         "created_at": NOW,
+                        "weekly_spent_micro": [12_500, 0],
                     }],
                 }],
             }),
