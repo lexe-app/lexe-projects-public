@@ -12,7 +12,7 @@
 //!
 //! The routes, with the [`Scope`] each takes, and body → response:
 //!
-//! - `POST /v1/signup/code`: [`SignupCodeRequest`] → [`FlowResponse`].
+//! - `POST /v1/signup/code`: [`SignupCodeRequest`] → [`SignupCodeResponse`].
 //! - `POST /v1/signup`, signed: [`SignedRequest`] of [`SignupRequest`] →
 //!   [`SignupResponse`].
 //! - `POST /v1/login/start`: [`LoginStartRequest`] → [`LoginStartResponse`].
@@ -451,6 +451,18 @@ pub struct EmailRequest {
     /// As [`SignupCodeRequest::flow`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
+}
+
+/// `POST /v1/signup/code`'s answer: the mailed code's flow, and what the
+/// invite gives.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SignupCodeResponse {
+    #[serde(flatten)]
+    pub mailed: FlowResponse,
+    /// The months of the plan that the invite comps the account: 0 for
+    /// none, as where signups need no invite, or from an older server.
+    #[serde(default)]
+    pub invite_months: u32,
 }
 
 /// A mailed code's flow, for [`MailedCode::flow`].
@@ -2498,6 +2510,10 @@ pub struct InviteRequest {
     /// How many signups may use it: one if not given.
     #[serde(default)]
     pub uses: InviteUses,
+    /// The months of the plan it comps each account its signups make, 1 to
+    /// [`PlanRequest::MAX_MONTHS`]: none if not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub months: Option<u32>,
 }
 
 /// How many signups may use an invite.
@@ -2546,6 +2562,9 @@ pub struct InviteRow {
     pub used_at: Option<u64>,
     /// How many more signups may use it.
     pub uses_left: InviteUses,
+    /// The months of the plan it comps each account its signups make.
+    #[serde(default)]
+    pub months: Option<u32>,
     /// The accounts its signups made, oldest first.
     pub accounts: Vec<InvitedAccount>,
 }
@@ -3830,6 +3849,19 @@ mod test {
         let old =
             serde_json::from_value::<FlowResponse>(json!({ "flow": "f" }));
         assert!(!old.unwrap().mail_kept);
+        // A sign-up's flow, which an older client reads as any flow.
+        let signup = SignupCodeResponse {
+            mailed: flow,
+            invite_months: 1,
+        };
+        let signup_json =
+            json!({ "flow": "flow", "mail_kept": true, "invite_months": 1 });
+        assert_round_trips(&signup, signup_json.clone());
+        let read = serde_json::from_value::<FlowResponse>(signup_json);
+        assert_eq!(read.unwrap(), signup.mailed);
+        let old = json!({ "flow": "f", "mail_kept": false });
+        let old = serde_json::from_value::<SignupCodeResponse>(old);
+        assert_eq!(old.unwrap().invite_months, 0);
         let code = mailed_code();
         assert_round_trips(
             &code,
@@ -4762,6 +4794,7 @@ mod test {
             &InviteRequest {
                 owner: Some("dev@lexe.app".to_owned()),
                 uses: InviteUses::NoLimit,
+                months: None,
             },
             json!({ "owner": "dev@lexe.app", "uses": "no_limit" }),
         );
@@ -4769,8 +4802,9 @@ mod test {
             &InviteRequest {
                 owner: None,
                 uses: InviteUses::Count(3),
+                months: Some(1),
             },
-            json!({ "owner": null, "uses": { "count": 3 } }),
+            json!({ "owner": null, "uses": { "count": 3 }, "months": 1 }),
         );
         assert_round_trips(
             &PlanRequest {
@@ -4801,6 +4835,7 @@ mod test {
                     revoked_at: None,
                     used_at: Some(NOW),
                     uses_left: InviteUses::Count(0),
+                    months: Some(1),
                     accounts: vec![invited],
                 }],
             },
@@ -4812,6 +4847,7 @@ mod test {
                     "revoked_at": null,
                     "used_at": NOW,
                     "uses_left": { "count": 0 },
+                    "months": 1,
                     "accounts": [{
                         "account": 1_234_567_894,
                         "created_at": NOW,
