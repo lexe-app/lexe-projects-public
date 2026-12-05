@@ -754,8 +754,9 @@ struct FakeHome {
     model: Model,
     /// The requests it took.
     taken: BTreeSet<RecordRef>,
-    /// The chats it works on, one request at a time.
-    busy: BTreeSet<ChatId>,
+    /// The chats it works on, one request at a time, and `None` for the
+    /// requests about no chat, which it also answers one at a time, in order.
+    busy: BTreeSet<Option<ChatId>>,
     /// The chats whose turn `stop` interrupts.
     stopping: BTreeSet<ChatId>,
     /// A cloud home's desktop is awake.
@@ -2094,7 +2095,7 @@ impl Ctx {
             let pending = home.model.pending(&home.id).cloned();
             for pending in pending.collect::<Vec<_>>() {
                 let chat = pending.chat;
-                let busy = chat.is_some_and(|chat| home.busy.contains(&chat));
+                let busy = home.busy.contains(&chat);
                 if home.taken.contains(&pending.re) || busy {
                     continue;
                 }
@@ -2106,7 +2107,7 @@ impl Ctx {
                 if pending.request.is_turn() && awaited.is_some() && !send {
                     continue;
                 }
-                home.busy.extend(chat);
+                home.busy.insert(chat);
                 work.push((home.id, pending));
             }
         }
@@ -2117,9 +2118,7 @@ impl Ctx {
             self.platform.spawn(Box::pin(async move {
                 let chat = pending.chat;
                 ctx.handle(home, pending).await;
-                if let Some(chat) = chat {
-                    ctx.lock().home(home).busy.remove(&chat);
-                }
+                ctx.lock().home(home).busy.remove(&chat);
                 ctx.poke();
             }));
         }
@@ -2740,7 +2739,7 @@ impl Ctx {
         }
         match message {
             ToHome::Watch { chat } => self.watch(&mut world, home, chat),
-            ToHome::Stop { chat } if fake.busy.contains(&chat) => {
+            ToHome::Stop { chat } if fake.busy.contains(&Some(chat)) => {
                 fake.stopping.insert(chat);
             }
             // A turn waiting for an approval has nothing running to stop.
@@ -3189,10 +3188,11 @@ impl Ctx {
     }
 
     /// Runs `routine` now, as `home` does when asked by request `re`: in a
-    /// new chat, as the fake runs every routine.
+    /// new chat, as the fake runs every routine, written with its ack.
     fn run_routine(&self, home: HomeId, re: RecordRef, routine: RoutineId) {
         let mut world = self.lock();
         let found = world.home(home).model.routine(&routine).cloned();
+        let mut bodies = Vec::new();
         let outcome = match found {
             Some(found) if found.home == home && found.enabled => {
                 let request = Request::NewChat {
@@ -3203,13 +3203,12 @@ impl Ctx {
                     tz: None,
                 };
                 let at = self.platform.now_ms();
-                let body = Body::Request {
+                bodies.push(Body::Request {
                     home,
                     chat: None,
                     request,
                     run: Some(RoutineRun { routine, at }),
-                };
-                self.write_locked(&mut world, home.into(), body);
+                });
                 Outcome::Done
             }
             Some(found) if found.home == home => Outcome::Failed {
@@ -3220,7 +3219,8 @@ impl Ctx {
                 message: "No such routine on this home".to_owned(),
             },
         };
-        self.write_locked(&mut world, home.into(), Body::Ack { re, outcome });
+        bodies.push(Body::Ack { re, outcome });
+        self.write_all_locked(&mut world, home.into(), bodies);
     }
 
     /// Runs a turn for a `new_chat`, `send`, `edit` or `regenerate`.
@@ -3658,8 +3658,7 @@ impl Ctx {
     }
 
     /// Writes what `seed` writes, given the time, to the log, and has the
-    /// client read it all in one change, as a device does a stretch of the
-    /// log it syncs at once: how many records it wrote.
+    /// client read it all in one change: how many records it wrote.
     fn seed(&self, seed: impl FnOnce(&mut World, u64)) -> usize {
         let mut world = self.lock();
         let from = world.log.len();
@@ -3667,13 +3666,7 @@ impl Ctx {
         let records = world.log[from..].to_vec();
         drop(world);
         let count = records.len();
-        if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| {
-                for (seq, signed) in (from as u64 + 1..).zip(records) {
-                    let _ = account.state.apply(seq, Some(signed), None, true);
-                }
-            });
-        }
+        self.read_at_once(from, records);
         count
     }
 
@@ -4127,25 +4120,47 @@ impl Ctx {
     }
 
     fn write_locked(&self, world: &mut World, writer: WriterId, body: Body) {
-        let n = world.counts.get(&writer).copied().unwrap_or(0);
-        let record = Record {
-            v: Record::VERSION,
-            epoch: world.epoch,
-            writer,
-            n,
-            at: self.platform.now_ms(),
-            body,
-        };
-        self.append(world, record);
+        self.write_all_locked(world, writer, vec![body]);
+    }
+
+    /// Writes `bodies` as `writer` in one append, which the client reads in
+    /// one change.
+    fn write_all_locked(
+        &self,
+        world: &mut World,
+        writer: WriterId,
+        bodies: Vec<Body>,
+    ) {
+        let from = world.log.len();
+        for body in bodies {
+            let n = world.counts.get(&writer).copied().unwrap_or(0);
+            world.append(Record {
+                v: Record::VERSION,
+                epoch: world.epoch,
+                writer,
+                n,
+                at: self.platform.now_ms(),
+                body,
+            });
+        }
+        self.read_at_once(from, world.log[from..].to_vec());
     }
 
     /// Appends `record` to the log, for the homes and the client.
     fn append(&self, world: &mut World, record: Record) {
-        let seq = world.append(record);
-        let signed = world.log.last().expect("Just appended").clone();
+        let from = world.log.len();
+        world.append(record);
+        self.read_at_once(from, world.log[from..].to_vec());
+    }
+
+    /// Has the client read `records`, the log's from index `from` on, in one
+    /// change, as a device does a stretch of the log it syncs at once.
+    fn read_at_once(&self, from: usize, records: Vec<SignedRecord>) {
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                let _ = account.state.apply(seq, Some(signed), None, true);
+                for (seq, signed) in (from as u64 + 1..).zip(records) {
+                    let _ = account.state.apply(seq, Some(signed), None, true);
+                }
             });
         }
     }
@@ -6163,7 +6178,10 @@ mod test {
 
     use futures_util::StreamExt;
     use lexe_bot_core::log::MAX_ATTACHMENTS;
-    use tokio::{runtime::Handle, time::timeout};
+    use tokio::{
+        runtime::Handle,
+        time::{Instant, timeout},
+    };
 
     use super::*;
     use crate::{
@@ -9058,6 +9076,54 @@ mod test {
                     && !matches!(h.state, HomeState::NoComputer { .. })
             }));
         }
+    }
+
+    /// A routine saved and run by hand while the cloud home sleeps runs once
+    /// the home wakes. A home answers the requests about no chat one at a
+    /// time, in the order they were written, so the save is answered first,
+    /// and the run only after it, with its answer.
+    #[tokio::test(start_paused = true)]
+    async fn runs_a_routine_saved_while_asleep() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.unwrap();
+        assert_eq!(cloud.state, HomeState::Asleep);
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: cloud.id.clone(),
+            schedule: ScheduleView::At {
+                at: 4_000_000_000_000,
+            },
+            prompt: "Water the plants".to_owned(),
+            name: None,
+            chat: None,
+            enabled: true,
+            auto: false,
+        });
+        ui.until("saved", |m| !m.routines.is_empty()).await;
+        let id = ui.mirror.routines[0].id.clone();
+        client.dispatch(Intent::RunRoutine { id });
+        ui.until("asked", |m| m.routines[0].running).await;
+
+        ui.until("save answered", |m| !m.routines[0].pending).await;
+        let saved = Instant::now();
+        // A home writes the run with its answer, so no view shows the
+        // routine run but still running.
+        while ui.mirror.routines[0].running {
+            let next = timeout(Duration::from_secs(600), ui.updates.next());
+            let update = next.await.expect("No answer");
+            ui.apply(update.expect("The client lives"));
+            let routine = &ui.mirror.routines[0];
+            assert!(routine.last_run.is_none() || !routine.running, "Running");
+        }
+        assert!(Instant::now() > saved, "Answered beside the save");
+        let routine = &ui.mirror.routines[0];
+        assert!(routine.last_run.is_some(), "{:?}", ui.errors);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
     }
 
     /// While the user wants unattended wakes, as the fake's does, a routine
