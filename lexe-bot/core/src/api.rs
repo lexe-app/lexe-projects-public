@@ -64,7 +64,8 @@
 //! - `GET /v1/home/connect?home=<id>&state=<hex>` ([`HomeConnectQuery`]),
 //!   agent: → [`ConnectReturn`], or nothing (204) before the provider's
 //!   redirect.
-//! - `GET /v1/connect/return`, public: a provider's redirect → a page.
+//! - `GET /v1/connect/return`, public: a provider's redirect → a redirect to
+//!   `/open`, a page.
 //! - `GET /v1/home/vault?home=<id>` ([`HomeQuery`]), agent: →
 //!   [`VaultResponse`].
 //! - `PUT /v1/home/vault`, agent: [`PutVaultRequest`] → [`Empty`].
