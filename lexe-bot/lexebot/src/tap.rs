@@ -202,6 +202,11 @@ impl Tap {
         &self.models
     }
 
+    /// The cheapest of [`Self::models`], which the server lists first.
+    pub fn cheapest(&self) -> Option<&ModelId> {
+        self.models.first()
+    }
+
     /// Those of [`Self::models`] that see images.
     pub fn sees_images(&self) -> &[ModelId] {
         &self.sees_images

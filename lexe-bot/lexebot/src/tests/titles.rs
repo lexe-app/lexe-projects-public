@@ -1,10 +1,11 @@
-//! A new chat's title, which the chat's model writes once the chat's first
+//! A new chat's title, which the cheapest model writes once the chat's first
 //! turn has run to its end, unless the person renamed the chat first.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
+use lexe_bot_core::api::Provider;
 
 use super::{attachments::helpers, *};
 use crate::{
@@ -249,37 +250,65 @@ async fn a_title_that_doesnt_come_leaves_the_first() {
     running.stop().await;
 }
 
-/// The title's call is counted under the chat's model, as its turns are.
+/// The cheapest model the provider serves, its first, writes each chat's
+/// title, whatever the chat's model: a dearer one, named or the default,
+/// or the cheapest itself. Each call is counted under the cheapest, and
+/// each chat stays on its own model, the default's if it named none.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_titles_usage_counts_under_the_chats_model() {
+async fn the_cheapest_model_writes_each_title() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let titles = [Reply::text("Tomatoes").with_usage(7, 3)];
-    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
-    let chat = chat_id();
+    let glm = ModelId::from("glm-5.3");
     let kimi = ModelId::from("kimi-k3");
-    world.request(
-        None,
-        Request::NewChat {
-            chat,
-            text: "When do I plant tomatoes?".to_owned(),
-            attachments: Vec::new(),
-            model: Some(kimi.clone()),
-            tz: None,
-        },
-    );
-    titled(&world, chat, "Tomatoes").await;
-    assert_eq!(endpoint.asides()[0]["model"], "kimi-k3");
+    let models = vec![glm.clone(), kimi.clone()];
+    world.backend.set_provider(provider(&kimi, models));
+    let titles = [
+        Reply::text("Tomatoes").with_usage(7, 3),
+        Reply::text("Peppers").with_usage(5, 2),
+        Reply::text("Beans").with_usage(4, 1),
+    ];
+    let scripts = vec![answer(), answer(), answer()];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+    let chats = [
+        (None, "Tomatoes?", "Tomatoes"),
+        (Some(kimi.clone()), "Peppers?", "Peppers"),
+        (Some(glm.clone()), "Beans?", "Beans"),
+    ];
+    for (model, text, title) in chats.clone() {
+        let chat = new_chat_on(&mut world, text, model);
+        titled(&world, chat, title).await;
+    }
     running.stop().await;
 
-    let usage = world.backend.usage();
-    let models = usage
-        .iter()
-        .flat_map(|report| &report.models)
-        .map(|(model, usage)| {
-            (model.clone(), usage.input_tokens, usage.output_tokens)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(models, [(kimi, 7, 3)]);
+    let asides = endpoint.asides();
+    let asked = asides.iter().map(|aside| &aside["model"]);
+    assert_eq!(asked.collect::<Vec<_>>(), ["glm-5.3"; 3]);
+    let kept = chat_records(&world)
+        .into_iter()
+        .map(|(title, model, _)| (title, model))
+        .collect::<BTreeMap<_, _>>();
+    let on = [("Tomatoes", &kimi), ("Peppers", &kimi), ("Beans", &glm)];
+    for (title, model) in on {
+        assert_eq!(kept[title].as_ref(), Some(model), "{title}");
+    }
+    assert_eq!(used(&world), BTreeMap::from([(glm, (16, 6))]));
+}
+
+/// A provider that lists no model leaves a title to the chat's model, which
+/// is then the provider's default.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_list_the_chats_model_writes_its_title() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let glm = ModelId::from("glm-5.3");
+    world.backend.set_provider(provider(&glm, Vec::new()));
+    let titles = [Reply::text("Tomatoes").with_usage(7, 3)];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let kimi = Some(ModelId::from("kimi-k3"));
+    let chat = new_chat_on(&mut world, "When do I plant tomatoes?", kimi);
+    titled(&world, chat, "Tomatoes").await;
+    running.stop().await;
+
+    assert_eq!(endpoint.asides()[0]["model"], "glm-5.3");
+    assert_eq!(used(&world), BTreeMap::from([(glm, (7, 3))]));
 }
 
 /// [`TestWiring`], whose tap calls the provider its start names, which
@@ -325,6 +354,48 @@ async fn start(
     let wiring = Tapped(world.wiring(harness));
     let start = world.start_config().await;
     (Running::start(start, &wiring).await.unwrap(), endpoint)
+}
+
+/// What `home/start` gives for a provider of `models`, whose default is
+/// `default`.
+fn provider(default: &ModelId, models: Vec<ModelId>) -> Provider {
+    Provider {
+        key: "fake-provider-key".to_owned(),
+        models,
+        default_model: default.clone(),
+        sees_images: Vec::new(),
+    }
+}
+
+/// Creates a chat on `model`, or on none, whose first message is `text`.
+fn new_chat_on(
+    world: &mut World,
+    text: &str,
+    model: Option<ModelId>,
+) -> ChatId {
+    let chat = chat_id();
+    let request = Request::NewChat {
+        chat,
+        text: text.to_owned(),
+        attachments: Vec::new(),
+        model,
+        tz: None,
+    };
+    world.request(None, request);
+    chat
+}
+
+/// The input and output tokens the home reported, by model.
+fn used(world: &World) -> BTreeMap<ModelId, (u64, u64)> {
+    let mut used = BTreeMap::<ModelId, (u64, u64)>::new();
+    for report in world.backend.usage() {
+        for (model, usage) in report.models {
+            let sum = used.entry(model).or_default();
+            sum.0 += usage.input_tokens;
+            sum.1 += usage.output_tokens;
+        }
+    }
+    used
 }
 
 /// A turn that answers the first message.

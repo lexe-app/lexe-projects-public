@@ -1406,6 +1406,7 @@ impl HomeConfig {
 pub struct Provider {
     /// The home's own capped key. Secret.
     pub key: String,
+    /// The models a chat may choose, cheapest first.
     pub models: Vec<ModelId>,
     /// The model a chat uses unless it or the settings name another.
     pub default_model: ModelId,

@@ -1,6 +1,6 @@
 //! A new chat's title. The home titles a chat by its first message's first
 //! line as it creates it, then once the chat's first turn has run to its
-//! end, has the chat's model write a better title, unless the person
+//! end, has the cheapest model write a better title, unless the person
 //! renamed the chat first.
 
 use std::{sync::Arc, time::Duration};
@@ -56,7 +56,7 @@ pub fn first(text: &str, attachments: &[BlobRef]) -> String {
     }
 }
 
-/// Has the chat's model retitle `chat` in the background, if `opener`,
+/// Has the cheapest model retitle `chat` in the background, if `opener`,
 /// whose turn has just run to its end, created it. A home that stops or
 /// halts first loses the title, and the first stays.
 pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
@@ -131,7 +131,9 @@ fn due<'a>(
 }
 
 /// The request for `chat`'s title: the person's first message, `text`
-/// with `attachments`, and the answer that the chat's path shows.
+/// with `attachments`, and the answer that the chat's path shows. Any
+/// model writes a few words as well, so it goes to the cheapest, whatever
+/// the chat's model, or to the chat's if the provider lists none.
 fn request(
     model: &Model,
     rules: &Rules<'_>,
@@ -166,8 +168,10 @@ fn request(
     }
     let began = cut(&answer, MAX_ANSWER);
     parts.push(format!("The answer began:\n{began}"));
+    let cheapest = rules.tap.cheapest().cloned();
     provider::Request {
-        model: rules.turn_model(model, chat.model.as_ref()),
+        model: cheapest
+            .unwrap_or_else(|| rules.turn_model(model, chat.model.as_ref())),
         messages: vec![
             Message::System {
                 text: INSTRUCTION.to_owned(),
