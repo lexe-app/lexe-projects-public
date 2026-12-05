@@ -736,7 +736,8 @@ What it does not stop:
 A command runs in a session of its own, without a terminal, so it can't
 type into the terminal `lexebot` runs in.
 What it starts in the background keeps running once it exits, in the
-sandbox.
+sandbox, and on a cloud home until its computer sleeps, which stops it for
+good. A cloud home's prompt tells the agent so.
 On its timeout, or when its turn is stopped, its process group is killed,
 and with it all it started but what left the group, as a daemon does.
 That is the same on macOS and Linux, in the sandbox and out of it.

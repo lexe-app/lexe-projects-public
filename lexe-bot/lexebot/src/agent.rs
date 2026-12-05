@@ -93,6 +93,29 @@ pub enum Site {
     Cloud(SocketAddr),
 }
 
+impl Site {
+    /// What a cloud home's agent is told of its computer's sleep, which stops
+    /// the processes it left running. Its times are the backend's and
+    /// lexe.cloud's to change, so it names none.
+    const SLEEP: &str = "Your computer sleeps a few minutes after your work \
+    ends and the user stops writing, and wakes when they write again or a \
+    routine comes due. What you leave running in the background is stopped \
+    by the sleep and doesn't start again, but your files are kept. So finish \
+    within your turn what must be finished, make a routine of what is for \
+    later, and don't tell the user that something keeps running after you \
+    answer.";
+
+    /// What a new chat on a home at this site starts from: `harness`'s
+    /// prompt, with a `computer` section on a cloud home.
+    pub fn prompt(&self, harness: &dyn Agent) -> Prompt {
+        let mut prompt = harness.prompt();
+        if let Self::Cloud(_) = self {
+            AgentHarness::add_section(&mut prompt, "computer", Self::SLEEP);
+        }
+        prompt
+    }
+}
+
 /// A harness, and what `lexebot` asks of one besides turns.
 #[async_trait]
 pub trait Agent: Harness {

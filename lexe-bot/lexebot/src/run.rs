@@ -634,7 +634,7 @@ impl Running {
             Place::Cloud { computer } => Site::Cloud(*computer),
         };
         let harness = wiring.harness(tap.clone(), tools, &site);
-        let prompt = harness.prompt();
+        let prompt = site.prompt(&*harness);
         let (computer, watching) = wiring.computer(&site);
         let watching = watching.map(|watch| tasks.spawn(watch));
         let (sandbox_off, sandbox) = match &site {

@@ -47,7 +47,7 @@ fn settings(on: bool) -> Body {
 }
 
 /// The system prompt `request` sends.
-fn system(request: &Value) -> &str {
+pub(super) fn system(request: &Value) -> &str {
     request["messages"][0]["content"].as_str().unwrap()
 }
 

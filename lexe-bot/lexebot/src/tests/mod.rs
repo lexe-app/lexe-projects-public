@@ -20,6 +20,7 @@ mod memory;
 mod models;
 mod panics;
 mod plans;
+mod prompt;
 mod proxy;
 mod real_model;
 mod refusals;
