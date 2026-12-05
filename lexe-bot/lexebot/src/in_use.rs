@@ -29,7 +29,7 @@ pub struct Busy<'a>(&'a InUse);
 
 impl InUse {
     /// How long after a person's latest act the home stays in use.
-    pub const PERSON_WINDOW: Duration = Duration::from_secs(10 * 60);
+    pub const PERSON_WINDOW: Duration = Duration::from_secs(2 * 60);
     /// How often it reports while it stays in use.
     pub const REPORT_EVERY: Duration = Duration::from_secs(60);
 
@@ -98,7 +98,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn in_use_while_a_turn_runs_or_a_flow_is_open_and_after_a_person_acts() {
+    fn in_use_while_a_turn_runs_or_a_flow_is_open() {
         let in_use = InUse::default();
         let t = Instant::now();
         assert!(!in_use.at(t));
@@ -110,13 +110,23 @@ mod test {
         assert!(in_use.at(t));
         drop(flow);
         assert!(!in_use.at(t));
+    }
+
+    #[test]
+    fn in_use_for_two_minutes_after_a_person_acts() {
+        let in_use = InUse::default();
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
 
         // A late note doesn't move the latest act back.
-        let window = InUse::PERSON_WINDOW;
-        in_use.person_acted(t + Duration::from_secs(60));
+        in_use.person_acted(ms(60_000));
         in_use.person_acted(t);
-        assert!(in_use.at(t + window));
-        assert!(!in_use.at(t + Duration::from_secs(60) + window));
+        assert!(in_use.at(ms(60_000 + 119_999)));
+        assert!(!in_use.at(ms(60_000 + 120_001)));
+
+        // A running turn counts past it.
+        let _turn = in_use.turn();
+        assert!(in_use.at(ms(60_000 + 120_001)));
     }
 
     #[test]

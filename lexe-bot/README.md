@@ -129,9 +129,9 @@ waits at its gate for the user's approval leaves none.
 lexe.cloud doesn't see a home's use, so a cloud home says it is in use,
 `home/busy`, within 10 seconds of coming into use and each minute after,
 and the backend keeps its desktop from sleeping idle meanwhile: while a
-turn runs, but not while one waits at its gate, and for 10 minutes after a
-person acts, a session's `focus`, `typing` or `stop`, or a request a
-device writes.
+turn runs, but not while one waits at its gate, while a connect flow is
+open, and for 2 minutes after a person acts: a request a device writes,
+or a session's `focus`, `typing`, `stop`, connect or file message.
 Watching a chat isn't acting, so an open tab nobody touches keeps no home
 in use; the composer gaining focus again, as when its window does, is.
 Its host's journal is kept in memory, where nobody reads it, so a cloud
