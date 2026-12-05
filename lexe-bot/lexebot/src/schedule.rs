@@ -11,9 +11,12 @@
 //! A cloud home leaves its next alarm with the backend whenever it changes,
 //! and before it stops, so that the backend wakes it then. Unless the
 //! settings allow unattended work, which an account without settings
-//! doesn't, nothing runs, and the tools say so.
+//! doesn't, nothing runs, and the tools say so. A device may also ask the
+//! home to run a routine at once, which it does whatever the settings say.
 
-use std::{collections::BTreeMap, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, iter, str::FromStr, sync::Arc, time::Duration,
+};
 
 use async_trait::async_trait;
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
@@ -21,7 +24,8 @@ use lexe_bot_agent::tools::{self, Tool, ToolContext, ToolError};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
-        Body, Gate, Mode, Request, Routine, RoutineRun, Schedule,
+        Body, Gate, Mode, Outcome, RecordRef, Request, Routine, RoutineRun,
+        Schedule,
         model::{Model, PendingRequest, Rejection},
     },
     text,
@@ -65,6 +69,37 @@ pub fn answer(
         }
         Err(why) => Answers::refused([pending.re], &why),
     }
+}
+
+/// Answers request `re`, a `run_routine` of routine `id`: runs it at once,
+/// as an occurrence now, which answers every ask to run it that waits.
+pub async fn run_now(
+    home: &Home,
+    re: RecordRef,
+    id: RoutineId,
+) -> Result<Answers, AppendError> {
+    let found = home.log.read(|model| model.routine(&id).cloned());
+    let Some(routine) = found.filter(|routine| routine.home == home.id())
+    else {
+        return Ok(Answers::refused([re], "No such routine on this home"));
+    };
+    // Only this lane turns a routine off, so the log won't refuse the run
+    // as disabled.
+    if !routine.enabled {
+        let off = "This routine is off. Turn it on to run it now.";
+        return Ok(Answers::refused([re], off));
+    }
+
+    // The acks went with the run.
+    let answered = helpers::fire(home, &routine, time::now_ms(), Some(re))
+        .await?
+        .into_iter()
+        .map(|re| (re, Outcome::Done))
+        .collect();
+    Ok(Answers {
+        bodies: Vec::new(),
+        answered,
+    })
 }
 
 /// The first occurrence of `routine` after `after`, in unix milliseconds,
@@ -164,7 +199,8 @@ pub async fn run(home: Arc<Home>) {
             tracing::info!("Routine {id} runs");
             let (home, routine, at) = (home.clone(), routine.clone(), run.at);
             firing.spawn(async move {
-                if let Err(error) = helpers::fire(&home, &routine, at).await {
+                let fired = helpers::fire(&home, &routine, at, None).await;
+                if let Err(error) = fired {
                     tracing::warn!("Routine {id} didn't run: {error}");
                 }
             });
@@ -708,12 +744,20 @@ mod helpers {
 
     /// Writes the request that runs `routine`'s occurrence `at`, as the
     /// home's own: in the routine's chat while that is live, and otherwise
-    /// in a new chat.
+    /// in a new chat. Returns the asks to run it that the run answered.
+    ///
+    /// A run by hand, of ask `asked`, acks in the same append every ask of
+    /// the routine that waits, so that asks read together make one run and
+    /// no restart runs them again; once `asked` is answered, it writes
+    /// nothing. The scheduler and the routine lane write at once, and
+    /// neither sees the other's run until the log has it, so a scheduled
+    /// run leaves the routine to the run by hand that an ask waits for.
     pub(super) async fn fire(
         home: &Home,
         routine: &Routine,
         at: u64,
-    ) -> Result<(), AppendError> {
+        asked: Option<RecordRef>,
+    ) -> Result<Vec<RecordRef>, AppendError> {
         let home_id = home.id();
         let run = |chat: Option<ChatId>| Body::Request {
             home: home_id,
@@ -724,21 +768,57 @@ mod helpers {
                 at,
             }),
         };
+        let mut answered = Vec::new();
         let written = home
             .log
             .append_if(|model| {
+                let asks = asks(model, home_id, routine.id);
+                let runs =
+                    asked.map_or(asks.is_empty(), |re| asks.contains(&re));
+                if !runs {
+                    return Vec::new();
+                }
                 let live = |chat: &ChatId| is_live_chat(model, home_id, chat);
-                vec![run(routine.chat.filter(live))]
+                let run = run(routine.chat.filter(live));
+                let acks = asks.iter().map(|&re| Body::Ack {
+                    re,
+                    outcome: Outcome::Done,
+                });
+                let bodies = iter::once(run).chain(acks).collect::<Vec<_>>();
+                answered = asks;
+                bodies
             })
             .await;
+        // Each record applies on its own, so the acks stand whatever the
+        // log says of the run.
         match written {
+            Ok(_) => (),
             // The log refuses a run in a chat whose deletion the home hadn't
             // read yet, so the run is written once more, in a new chat.
-            Err(AppendError::Rejected(Rejection::ChatDeleted)) =>
-                home.log.append(vec![run(None)]).await?,
-            written => written?,
-        };
-        Ok(())
+            Err(AppendError::Rejected(Rejection::ChatDeleted)) => {
+                home.log.append(vec![run(None)]).await?;
+            }
+            Err(AppendError::Rejected(rejection)) => {
+                let id = routine.id;
+                tracing::warn!("Routine {id} didn't run: {rejection}");
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(answered)
+    }
+
+    /// The asks to run routine `id` that `home` hasn't answered. One that
+    /// names a chat is refused, not run.
+    fn asks(model: &Model, home: HomeId, id: RoutineId) -> Vec<RecordRef> {
+        model
+            .pending(&home)
+            .filter(|pending| pending.chat.is_none())
+            .filter(|pending| match &pending.request {
+                Request::RunRoutine { routine } => *routine == id,
+                _ => false,
+            })
+            .map(|pending| pending.re)
+            .collect()
     }
 
     /// The request that runs `routine` in `chat`, or else in a new chat:

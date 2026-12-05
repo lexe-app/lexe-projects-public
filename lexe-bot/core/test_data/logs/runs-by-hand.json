@@ -1,0 +1,88 @@
+{
+  "epoch": 0,
+  "seq": 11,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "e2d5fcea9873fe81b7b9859a12382aa80b0bcaf53fc24492f2f539e57cf06579",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "91919191919191919191919191919191",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Mail",
+      "model": null,
+      "head": null,
+      "nodes": []
+    }
+  ],
+  "pending": [
+    {
+      "seq": 5,
+      "re": {
+        "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "n": 1
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "91919191919191919191919191919191",
+      "request": {
+        "kind": "new_chat",
+        "chat": "91919191919191919191919191919191",
+        "text": "Summarize my mail",
+        "attachments": [],
+        "model": null
+      },
+      "run": {
+        "routine": "91919191919191919191919191919191",
+        "at": 1800000300000
+      },
+      "auto": true,
+      "user_node": null
+    }
+  ],
+  "routines": [
+    {
+      "routine": {
+        "id": "91919191919191919191919191919191",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "Europe/Berlin"
+        },
+        "prompt": "Summarize my mail",
+        "chat": null,
+        "enabled": true,
+        "auto": true,
+        "deleted": false
+      },
+      "last_run": 1800000300000
+    }
+  ],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 6
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 5
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

@@ -48,6 +48,9 @@ The keys are test keys, for these logs alone.
 - `titles`: a chat the home titles after its first turn, with a `chat`
   record that answers nothing: it changes the title, keeps the model a
   change of model set, and leaves a message waiting.
+- `runs-by-hand`: a routine run by hand, answered by its home's run of it
+  and an ack, with no routine record; and one naming a chat, and one of a
+  routine the home doesn't have, each refused by an ack.
 
 ## Adding samples
 

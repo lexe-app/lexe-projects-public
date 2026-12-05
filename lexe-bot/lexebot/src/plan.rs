@@ -304,6 +304,12 @@ pub fn plan(
                 pending,
                 "Nothing waits for this approval",
             )),
+            // A `run_routine` is about no chat, but readers route a kind
+            // added after v1 by the chat its record names.
+            Request::RunRoutine { .. } => Step::Now(helpers::refuse(
+                pending,
+                "Not a request about a chat",
+            )),
             request if request.is_turn() => match opener {
                 Some(opener) if opener.re == pending.re =>
                     turn(model, rules, chat, opener, all, moved, rng),

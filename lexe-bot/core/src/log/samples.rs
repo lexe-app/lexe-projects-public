@@ -666,7 +666,7 @@ mod test {
             "connection",
             "deposit",
         ];
-        pub(super) const REQUESTS: [&str; 11] = [
+        pub(super) const REQUESTS: [&str; 12] = [
             "new_chat",
             "send",
             "set_head",
@@ -677,6 +677,7 @@ mod test {
             "set_model",
             "approve",
             "routine",
+            "run_routine",
             "disconnect",
         ];
         pub(super) const PAYLOADS: [&str; 7] = [
@@ -720,6 +721,7 @@ mod test {
                 Request::SetModel { .. } => "set_model",
                 Request::Approve { .. } => "approve",
                 Request::Routine(_) => "routine",
+                Request::RunRoutine { .. } => "run_routine",
                 Request::Disconnect { .. } => "disconnect",
                 Request::Unknown => "unknown",
             }

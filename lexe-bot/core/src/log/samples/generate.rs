@@ -52,6 +52,7 @@ pub(super) fn logs() -> Vec<Log> {
         signatures_and_epochs(),
         memory(),
         titles(),
+        runs_by_hand(),
     ]
 }
 
@@ -1884,6 +1885,82 @@ fn titles() -> Log {
     let body = log.node(a2, a, Some(u2), assistant("In June."));
     log.write(cloud_home(), body, "The model's answer.");
     log.write(cloud_home(), ack(sent, Outcome::Done), "The turn ends.");
+    log
+}
+
+fn runs_by_hand() -> Log {
+    let mut log = Log::new(
+        "runs-by-hand",
+        "A routine run by hand: a request naming the routine, which its home \
+         answers with a run of its own, as the routine's schedule would.",
+        0x09,
+    );
+    let cloud = log.cloud(cloud_home());
+    let a = chat_id(0x91);
+    let (r, unknown) = (routine_id(0x91), routine_id(0x99));
+    let cron = Schedule::Cron {
+        expr: "0 9 * * *".to_owned(),
+        tz: "Europe/Berlin".to_owned(),
+    };
+    let daily = routine(r, cloud_home(), cron, "Summarize my mail", None, true);
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, Request::Routine(daily.clone())),
+        "A routine.",
+    );
+    let body = Body::Routine {
+        routine: daily,
+        re: Some(asked),
+    };
+    log.write(cloud_home(), body, "The home's routine record answers it.");
+
+    let run_now = Request::RunRoutine { routine: r };
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, run_now.clone()),
+        "The user runs the routine now.",
+    );
+    let at = log.now();
+    log.write(
+        cloud_home(),
+        run(cloud_home(), None, new_chat(a, "Summarize my mail"), r, at),
+        "The home runs it at once, as an occurrence now: the routine's last \
+         run.",
+    );
+    log.write(
+        cloud_home(),
+        ack(asked, Outcome::Done),
+        "With it, the request's ack; the routine's record stays as it was.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), "Mail", None, None),
+        "The home creates the run's chat.",
+    );
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), Some(a), run_now),
+        "One that names a chat: a kind added after v1, which readers route \
+         by its chat as they would a kind they don't know.",
+    );
+    log.write(
+        cloud_home(),
+        ack(asked, failed("Not a request about a chat")),
+        "Its home refuses it.",
+    );
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, Request::RunRoutine { routine: unknown }),
+        "A run of a routine the home doesn't have.",
+    );
+    log.write(
+        cloud_home(),
+        ack(asked, failed("No such routine on this home")),
+        "The home refuses it.",
+    );
     log
 }
 

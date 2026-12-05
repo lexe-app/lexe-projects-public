@@ -608,6 +608,12 @@ pub enum Request {
     /// Creates, changes or deletes a routine: the routine as it should be,
     /// whose `home` is its record's.
     Routine(Routine),
+    /// Runs routine `routine` now, as its schedule would: its home writes
+    /// the run as its own request and acks this. A kind added after v1,
+    /// which names no chat.
+    RunRoutine {
+        routine: RoutineId,
+    },
     /// Disconnects `connection`: its home revokes and forgets its token.
     Disconnect {
         connection: ConnectionId,
@@ -820,7 +826,8 @@ impl SignedRecord {
 impl Request {
     /// Whether its record names a chat: `true` for a kind about one that
     /// exists, `false` for a kind about none or that creates its chat, and
-    /// `None` for a kind this reader doesn't know.
+    /// `None` for a kind added after v1 or one this reader doesn't know,
+    /// which every version's readers route by the chat its record names.
     pub fn names_chat(&self) -> Option<bool> {
         match self {
             Self::Send { .. }
@@ -834,7 +841,7 @@ impl Request {
             | Self::Fork { .. }
             | Self::Routine(_)
             | Self::Disconnect { .. } => Some(false),
-            Self::Unknown => None,
+            Self::RunRoutine { .. } | Self::Unknown => None,
         }
     }
 
@@ -2079,6 +2086,12 @@ mod test {
                 tagged("routine", Value::Object(routine_json())),
             ),
             (
+                Request::RunRoutine {
+                    routine: routine().id,
+                },
+                json!({ "kind": "run_routine", "routine": "08".repeat(16) }),
+            ),
+            (
                 Request::Disconnect {
                     connection: connection_id(),
                 },
@@ -2117,6 +2130,10 @@ mod test {
             ..routine()
         });
         assert_eq!(chat_of(&routine), (Some(false), None));
+        let run = Request::RunRoutine {
+            routine: RoutineId::from_array([8; 16]),
+        };
+        assert_eq!(chat_of(&run), (None, None));
         assert_eq!(chat_of(&Request::Unknown), (None, None));
     }
 

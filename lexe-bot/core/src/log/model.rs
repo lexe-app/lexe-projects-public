@@ -48,7 +48,7 @@
 //!   kind, so one of a kind this reader doesn't know is pending as any other.
 //!   The home is known and not retired, and the chat, if named, is known (by a
 //!   `chat` record or a pending `new_chat` or `fork`), that home's and not
-//!   deleted. Beyond that, a kind about a chat names it and any other kind
+//!   deleted. Beyond that, a kind of v1 about a chat names it and any other
 //!   names none ([`Request::names_chat`]), a `new_chat` or `fork` creates a new
 //!   chat, which it makes requestable, and a `routine`'s home is its record's.
 //! - A request's `run` is a home's, and names an enabled routine of that home

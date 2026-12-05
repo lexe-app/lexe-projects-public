@@ -14,7 +14,7 @@ use super::*;
 use crate::test_utils::Device;
 
 /// How the home answered request `re`, if it did with an ack.
-fn ack(world: &World, re: RecordRef) -> Option<Outcome> {
+pub(super) fn ack(world: &World, re: RecordRef) -> Option<Outcome> {
     let records = test_utils::records(&world.backend, &world.account);
     let acks = records.into_iter().filter_map(|record| match record.body {
         Body::Ack { re: of, outcome } if of == re => Some(outcome),
