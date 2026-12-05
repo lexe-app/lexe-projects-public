@@ -25,13 +25,13 @@
 //! - The agent answers a message with reasoning, a markdown reply, a shell
 //!   command and its output, and a call to write a file that waits for
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
-//!   one, "fail" a turn that fails, "ponder" a thought and no reply, and
-//!   "loop" a turn that runs a command over and over until it stops at its
-//!   bound. One with "footnote" in it gets a reply that cites its sources in
-//!   footnotes, and one with "sources" a reply with a link and a closing list
-//!   of sources. A turn waiting for an approval goes on once it is answered,
-//!   or once a message moves past the call, which then ends not approved.
-//!   `stop` stops a turn, waiting or not.
+//!   one, "fail" a turn that fails, "ponder" a thought and no reply, and "loop"
+//!   a turn that runs a command over and over until it stops at its bound. One
+//!   with "footnote" in it gets a reply that cites its sources in footnotes,
+//!   and one with "sources" a reply with a link and a closing list of sources.
+//!   A turn waiting for an approval goes on once it is answered, or once a
+//!   message moves past the call, which then ends not approved. `stop` stops a
+//!   turn, waiting or not.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
