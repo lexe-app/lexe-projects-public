@@ -1356,7 +1356,7 @@ pub enum TurnOutcome {
     /// `steps` times since the user's last message, the most a turn takes.
     /// The next message goes on from it.
     Steps { steps: u32 },
-    /// It ended done, but showed nothing: no reply, thought or call. A UI
+    /// It ended done, but showed no reply or call: at most a thought. A UI
     /// says "No answer came back." with the way to run it again that a
     /// failure has.
     NoAnswer,

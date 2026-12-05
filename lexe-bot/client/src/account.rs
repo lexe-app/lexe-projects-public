@@ -919,7 +919,7 @@ impl AccountState {
         Err(ErrorView::new(ErrorKind::Other, message))
     }
 
-    /// Notes a turn that ended early or with nothing to show, or a request of
+    /// Notes a turn that ended early or with no answer, or a request of
     /// this device's that was refused, from the ack that answered it.
     fn note_ack(&mut self, answered: PendingRequest, outcome: &Outcome) {
         let PendingRequest {
@@ -943,7 +943,7 @@ impl AccountState {
                 if request.is_turn()
                     && head
                         .flatten()
-                        .is_some_and(|h| self.shows_nothing(h)) =>
+                        .is_some_and(|h| self.answers_nothing(h)) =>
                 TurnOutcome::NoAnswer,
             Outcome::Done | Outcome::Unknown => return,
         };
@@ -969,19 +969,15 @@ impl AccountState {
         }
     }
 
-    /// Whether node `id`, as a turn's last, shows nothing: the turn's
-    /// message, or a reply with neither text nor thought.
-    fn shows_nothing(&self, id: NodeId) -> bool {
+    /// Whether node `id`, as a done turn's last, answers nothing: it is the
+    /// turn's message, or a reply with no text, whatever thought it has.
+    fn answers_nothing(&self, id: NodeId) -> bool {
         let Some(entry) = self.model.node(&id) else {
             return false;
         };
         match &entry.node.payload {
             Payload::User { .. } => true,
-            Payload::Assistant {
-                text, reasoning, ..
-            } =>
-                text.is_empty()
-                    && reasoning.as_deref().is_none_or(str::is_empty),
+            Payload::Assistant { text, .. } => text.is_empty(),
             _ => false,
         }
     }

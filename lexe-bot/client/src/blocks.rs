@@ -581,8 +581,8 @@ impl Renderer<'_> {
     /// failure or of want of credit offers a way on, so it shows only while
     /// nothing follows its head. A stop stays, as a record of why its reply
     /// is short or why a "Continue" follows. A notice of no answer stays too,
-    /// as its turn's one block, while nothing else of the turn shows and no
-    /// other version of the turn follows its message.
+    /// under any thought of its turn, while nothing else of the turn shows
+    /// and no other version of the turn follows its message.
     fn turn_end(&mut self, head: Option<NodeId>, rest: &[&Node]) {
         let Some(ends) = self.state.turn_ends.get(&self.chat) else {
             return;
@@ -595,11 +595,15 @@ impl Renderer<'_> {
         let other_version = rest
             .first()
             .is_some_and(|next| !matches!(next.payload, Payload::User { .. }));
-        // The turn showed a block if its message's isn't the last.
+        // The turn showed a block other than a thought if its message's
+        // isn't the last such.
         let showed = || {
-            self.blocks.last().is_some_and(|block| {
-                !matches!(block.content, BlockContent::User { .. })
-            })
+            self.blocks
+                .iter()
+                .rfind(|b| !matches!(b.content, BlockContent::Reasoning { .. }))
+                .is_some_and(|b| {
+                    !matches!(b.content, BlockContent::User { .. })
+                })
         };
         let outcome = match &end.outcome {
             TurnOutcome::NoAnswer if other_version || showed() => return,
@@ -3000,24 +3004,13 @@ pub(crate) mod test {
     /// it ends, and carries its versions there once regenerated. Unlike a
     /// failure's, it stays once the chat goes on, with a later message after
     /// it, so the UIs offer its Try again only on the chat's last block. A
-    /// turn that shows a block, whether a reply or a call before an empty
-    /// reply, has none, and one that wrote no node loses its notice to a
-    /// version that answers its message.
+    /// turn that shows a reply, or a call before an empty reply, has none,
+    /// and one that wrote no node loses its notice to a version that answers
+    /// its message.
     #[test]
     fn a_turn_done_with_nothing_to_show_says_so() {
         let node = |n: u8| id(n).to_string();
         let end = |re| request_key("end", re);
-        let no_answers = |log: &mut Log| {
-            let blocks = log.blocks().into_iter();
-            let notices = blocks.filter_map(|block| match block.content {
-                BlockContent::TurnEnd {
-                    outcome: TurnOutcome::NoAnswer,
-                    branches,
-                } => Some((block.key, branches)),
-                _ => None,
-            });
-            notices.collect::<Vec<_>>()
-        };
         let mut log = started();
         let sent = ask_turn(&mut log, message("Hi"));
         log.user(id(3), "Hi", sent);
@@ -3064,6 +3057,72 @@ pub(crate) mod test {
         assert_eq!(no_answers(&mut log), kept);
         let mut reloaded = log.reload();
         assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
+    }
+
+    /// A turn done with only a thought has no answer either, and its notice
+    /// shows under the thought, but a reply after the thought answers. A
+    /// turn that showed a call before its thought has no notice, as one with
+    /// an empty reply after a call has none, and a stopped turn that kept
+    /// only a thought ends as stopped.
+    #[test]
+    fn a_turn_done_with_only_a_thought_has_no_answer() {
+        let node = |n: u8| id(n).to_string();
+        let thought = |n: u8| reasoning_key(id(n));
+        let end = |re| request_key("end", re);
+        let mut log = started();
+        let sent = ask_turn(&mut log, message("Hi"));
+        log.user(id(3), "Hi", sent);
+        log.assistant(id(4), "", "Nothing to add");
+        ack(&mut log, sent, Outcome::Done);
+        assert_eq!(log.keys()[2..], [node(3), thought(4), end(sent)]);
+        assert_eq!(no_answers(&mut log), [(end(sent), None)]);
+
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(3) });
+        show_head(&mut log, id(3));
+        log.assistant(id(5), "Hello", "Say hello");
+        ack(&mut log, again, Outcome::Done);
+        assert_eq!(log.keys()[2..], [node(3), thought(5), node(5)]);
+        assert!(no_answers(&mut log).is_empty());
+
+        show_head(&mut log, id(4));
+        let next = ask_turn(&mut log, message("Look"));
+        log.user(id(6), "Look", next);
+        call(&mut log, 7, true);
+        log.assistant(id(9), "", "Found nothing");
+        ack(&mut log, next, Outcome::Done);
+        let last = ask_turn(&mut log, message("And?"));
+        log.user(id(10), "And?", last);
+        log.assistant(id(11), "", "Let me see");
+        ack(&mut log, last, Outcome::Stopped);
+        let shown = [
+            node(3),
+            thought(4),
+            end(sent),
+            node(6),
+            node(7),
+            thought(9),
+            node(10),
+            thought(11),
+            end(last),
+        ];
+        assert_eq!(log.keys()[2..], shown);
+        let versions = Some(of(0, 2, None, Some(5)));
+        assert_eq!(no_answers(&mut log), [(end(sent), versions)]);
+        let mut reloaded = log.reload();
+        assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
+    }
+
+    /// The notices of no answer, by key, with the versions they carry.
+    fn no_answers(log: &mut Log) -> Vec<(String, Option<Branches>)> {
+        let blocks = log.blocks().into_iter();
+        let notices = blocks.filter_map(|block| match block.content {
+            BlockContent::TurnEnd {
+                outcome: TurnOutcome::NoAnswer,
+                branches,
+            } => Some((block.key, branches)),
+            _ => None,
+        });
+        notices.collect()
     }
 
     /// Another device's message shows, not as this device's, and a turn that
@@ -3341,22 +3400,24 @@ pub(crate) mod test {
         assert_eq!(versions(&mut log), edited(Some(1)));
     }
 
-    /// A turn that shows only a thought carries its versions on the thought
-    /// once it is over, and none while it is open, as a reply, a call or an
-    /// end may yet follow the thought. A turn with a reply carries them on
-    /// the reply. A message sent after the thought leaves them on it.
+    /// A turn that shows only a thought carries its versions once it is
+    /// over, and none while it is open, as a reply, a call or an end may yet
+    /// follow the thought: on its end's notice, as a done turn's of no
+    /// answer, or on the thought once no notice shows, as a failed turn's
+    /// once the chat goes on past it. A turn with a reply carries them on
+    /// the reply.
     #[test]
     fn a_thought_alone_carries_its_turns_versions_once_over() {
-        let thought = reasoning_key(id(3));
+        let end = |re| request_key("end", re);
         let mut log = started();
         let again = ask_turn(&mut log, Request::Regenerate { node: id(1) });
         show_head(&mut log, id(1));
         log.assistant(id(3), "", "Nothing to add");
-        assert_eq!(log.keys(), [id(1).to_string(), thought.clone()]);
+        assert_eq!(log.keys(), [id(1).to_string(), reasoning_key(id(3))]);
         assert!(versions(&mut log).is_empty());
         ack(&mut log, again, Outcome::Done);
         let shown = versions(&mut log);
-        assert_eq!(shown, [(thought.clone(), of(1, 2, Some(2), None))]);
+        assert_eq!(shown, [(end(again), of(1, 2, Some(2), None))]);
 
         let third = ask_turn(&mut log, Request::Regenerate { node: id(1) });
         show_head(&mut log, id(1));
@@ -3367,9 +3428,18 @@ pub(crate) mod test {
 
         show_head(&mut log, id(3));
         let shown = versions(&mut log);
-        assert_eq!(shown, [(thought.clone(), of(1, 3, Some(2), Some(4)))]);
-        log.send("More?");
-        assert_eq!(versions(&mut log), [(thought, of(1, 3, None, None))]);
+        assert_eq!(shown, [(end(again), of(1, 3, Some(2), Some(4)))]);
+
+        let fourth = ask_turn(&mut log, Request::Regenerate { node: id(1) });
+        show_head(&mut log, id(1));
+        log.assistant(id(5), "", "Hmm");
+        ack(&mut log, fourth, failed("Down"));
+        let shown = versions(&mut log);
+        assert_eq!(shown, [(end(fourth), of(3, 4, Some(4), None))]);
+        let next = ask_turn(&mut log, message("More?"));
+        log.user(id(6), "More?", next);
+        let shown = versions(&mut log);
+        assert_eq!(shown, [(reasoning_key(id(5)), of(3, 4, None, None))]);
     }
 
     /// Chat `n` on the home, with ten turns of another device's message, a
