@@ -381,6 +381,11 @@ pub enum Intent {
     DeleteRoutine {
         id: String,
     },
+    /// Asks its home to run routine `id` at once, which wakes the home as a
+    /// message does. One that is off is refused.
+    RunRoutine {
+        id: String,
+    },
 
     // --- Connections --- //
     /// Starts connecting the user's mail or calendar, `grants`, at

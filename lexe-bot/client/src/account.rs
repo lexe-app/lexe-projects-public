@@ -608,6 +608,7 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::SetModel { .. } => "the chat's model",
             Request::Approve { .. } => "the approval",
             Request::Routine(_) => "the routine",
+            Request::RunRoutine { .. } => "the routine's run",
             Request::Disconnect { .. } => "the disconnection",
             Request::Unknown => "the request",
         },
@@ -2887,6 +2888,13 @@ impl AccountState {
             .map(|(routine, pending)| (routine.id, (routine, pending)))
             .collect::<BTreeMap<_, _>>();
         let routines = routines.into_values().filter(|(r, _)| !r.deleted);
+        let running = self
+            .unanswered()
+            .filter_map(|asked| match asked.request {
+                Request::RunRoutine { routine } => Some(*routine),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
         let paused = self.routines_paused();
         let view = |(routine, pending): (&Routine, bool)| {
             let done = self.done(routine);
@@ -2909,6 +2917,7 @@ impl AccountState {
                 done,
                 auto: routine.auto,
                 pending,
+                running: running.contains(&routine.id),
                 last_run: self.model.last_run(&routine.id),
                 waiting: self.waiting(routine),
                 missed: self.missed(routine, now),

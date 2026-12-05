@@ -1670,6 +1670,19 @@ impl Account {
                 };
                 (routine.home, None, Request::Routine(routine))
             }
+            Intent::RunRoutine { id } => {
+                let routine = state.routine(&id)?;
+                // The log takes no run of a routine that is off.
+                if !routine.enabled {
+                    let error =
+                        "This routine is off. Turn it on to run it now.";
+                    return Err(ErrorView::new(ErrorKind::Other, error));
+                }
+                let request = Request::RunRoutine {
+                    routine: routine.id,
+                };
+                (routine.home, None, request)
+            }
             Intent::Connect {
                 home,
                 provider,
@@ -1746,7 +1759,8 @@ impl Account {
             | Request::Fork { .. }
             | Request::Rename { .. }
             | Request::SetModel { .. }
-            | Request::Approve { .. } =>
+            | Request::Approve { .. }
+            | Request::RunRoutine { .. } =>
                 Some(Effect::Ready { home, make: true }),
             Request::Disconnect { .. } =>
                 Some(Effect::Ready { home, make: false }),

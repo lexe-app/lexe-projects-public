@@ -78,7 +78,7 @@ use lexe_bot_core::{
     },
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
-        ModelId, NodeId, WriterId,
+        ModelId, NodeId, RoutineId, WriterId,
     },
     keys::{BotSeed, HomeKey},
     log::{
@@ -3180,10 +3180,47 @@ impl Ctx {
                 let re = Some(re);
                 self.write(home, Body::Routine { routine, re });
             }
+            Request::RunRoutine { routine } =>
+                self.run_routine(home, re, routine),
             Request::Disconnect { connection } =>
                 self.disconnect(home, Some(re), connection),
             Request::Unknown => (),
         }
+    }
+
+    /// Runs `routine` now, as `home` does when asked by request `re`: in a
+    /// new chat, as the fake runs every routine.
+    fn run_routine(&self, home: HomeId, re: RecordRef, routine: RoutineId) {
+        let mut world = self.lock();
+        let found = world.home(home).model.routine(&routine).cloned();
+        let outcome = match found {
+            Some(found) if found.home == home && found.enabled => {
+                let request = Request::NewChat {
+                    chat: world.next_id(),
+                    text: found.prompt,
+                    attachments: Vec::new(),
+                    model: None,
+                    tz: None,
+                };
+                let at = self.platform.now_ms();
+                let body = Body::Request {
+                    home,
+                    chat: None,
+                    request,
+                    run: Some(RoutineRun { routine, at }),
+                };
+                self.write_locked(&mut world, home.into(), body);
+                Outcome::Done
+            }
+            Some(found) if found.home == home => Outcome::Failed {
+                message: "This routine is off. Turn it on to run it now."
+                    .to_owned(),
+            },
+            _ => Outcome::Failed {
+                message: "No such routine on this home".to_owned(),
+            },
+        };
+        self.write_locked(&mut world, home.into(), Body::Ack { re, outcome });
     }
 
     /// Runs a turn for a `new_chat`, `send`, `edit` or `regenerate`.

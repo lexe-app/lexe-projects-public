@@ -513,6 +513,9 @@ pub struct RoutineView {
     pub auto: bool,
     /// Changed by this or another device, and not yet by its home.
     pub pending: bool,
+    /// Asked to run now, by this or another device, and not yet run by its
+    /// home.
+    pub running: bool,
     /// When it last ran, in unix milliseconds.
     pub last_run: Option<u64>,
     /// Its run, while it waits for the user to answer an approval.

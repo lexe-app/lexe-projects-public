@@ -6466,6 +6466,74 @@ async fn saving_a_routine_wakes_its_home() {
     servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
 }
 
+/// A run by hand asks the routine's home for it and wakes the home, as a
+/// message does, with unattended wakes off; its row reads `running` until
+/// the home answers. A run of a routine that is off is refused unsent.
+#[tokio::test]
+async fn running_a_routine_by_hand_wakes_its_home() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let routine = |byte, enabled| Routine {
+        id: RoutineId::from_array([byte; 16]),
+        home,
+        schedule: Schedule::At {
+            at: 4_000_000_000_000,
+        }
+        .into(),
+        prompt: "Water the plants".to_owned(),
+        name: None,
+        chat: None,
+        enabled,
+        auto: false,
+        deleted: false,
+        rest: Map::new(),
+    };
+    let (on, off) = (routine(1, true), routine(2, false));
+    for routine in [&on, &off] {
+        let routine = routine.clone();
+        let body = Body::Routine { routine, re: None };
+        writer.write(&mut platform.servers(), home.into(), body);
+    }
+    watch.until("the routines", |w| w.routines.len() == 2).await;
+
+    client.dispatch(Intent::RunRoutine {
+        id: off.id.to_string(),
+    });
+    watch.until("the refusal", |w| !w.errors.is_empty()).await;
+    let off_words = "This routine is off. Turn it on to run it now.";
+    assert_eq!(watch.errors[0].message, off_words);
+    assert_eq!(platform.servers().wakes, 0);
+
+    // In the order of their ids.
+    let running =
+        |w: &Watch| w.routines.iter().map(|r| r.running).collect::<Vec<_>>();
+    client.dispatch(Intent::RunRoutine {
+        id: on.id.to_string(),
+    });
+    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+    watch
+        .until("running", |w| running(w) == [true, false])
+        .await;
+    let pending = writer
+        .read(&platform.servers())
+        .pending(&home)
+        .cloned()
+        .collect::<Vec<_>>();
+    let [asked] = &pending[..] else {
+        panic!("{pending:?}");
+    };
+    let run_on = Request::RunRoutine { routine: on.id };
+    assert_eq!((asked.chat, &asked.request), (None, &run_on));
+
+    let ack = Body::Ack {
+        re: asked.re,
+        outcome: Outcome::Done,
+    };
+    writer.write(&mut platform.servers(), home.into(), ack);
+    watch.until("run", |w| running(w) == [false, false]).await;
+}
+
 /// The answer a turn waits for wakes the asleep cloud home, which takes it
 /// from the log once up.
 #[tokio::test]
