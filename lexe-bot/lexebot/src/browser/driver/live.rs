@@ -1468,14 +1468,14 @@ impl Hand {
     /// open a picker: a window of the browser's own, which no picture shows
     /// and which would wait there unseen. Answers whether it did. The keys
     /// then choose, as they do for `browser_choose`.
-    async fn focus_picker(&mut self, cdp: &Cdp, (x, y): (f64, f64)) -> bool {
+    async fn focus_picker(&mut self, cdp: &Cdp, point: (f64, f64)) -> bool {
         self.picker = false;
-        let at = dom::GetNodeForLocation {
-            x: x as i64,
-            y: y as i64,
-            include_user_agent_shadow_dom: false,
-            ignore_pointer_events_none: false,
+        let Some(metrics) = self.ask(cdp, &page::GetLayoutMetrics {}).await
+        else {
+            return false;
         };
+        let at =
+            dom::GetNodeForLocation::at(point, &metrics.css_visual_viewport);
         let Some(at) = self.ask(cdp, &at).await else {
             return false;
         };

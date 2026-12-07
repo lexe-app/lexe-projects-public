@@ -1576,9 +1576,37 @@ mod helpers {
         blank.contains(&url)
     }
 
+    /// The points of a thing at which a click is tried, given its `quads`
+    /// in a viewport of `viewport`'s size: the middle of each of its first 4
+    /// quads with an area, then 4 more of the first, each halfway from its
+    /// middle to a corner. The corners are first brought into the viewport,
+    /// so that each point shows.
+    pub(super) fn points(
+        quads: &[Vec<f64>],
+        viewport: &page::LayoutViewport,
+    ) -> Vec<(f64, f64)> {
+        let bounds = [viewport.client_width, viewport.client_height];
+        let shown = quads.iter().take(4).map(|quad| {
+            let corners = quad.iter().zip(bounds.iter().cycle());
+            let corners = corners.map(|(&at, &bound)| at.max(0.0).min(bound));
+            corners.collect::<Vec<_>>()
+        });
+        let shown = shown.filter_map(|quad| Some((middle(&quad)?, quad)));
+        let shown = shown.collect::<Vec<_>>();
+
+        let Some(((x, y), first)) = shown.first() else {
+            return Vec::new();
+        };
+        let toward = first
+            .chunks_exact(2)
+            .map(|corner| ((x + corner[0]) / 2.0, (y + corner[1]) / 2.0));
+        let middles = shown.iter().map(|(point, _)| *point);
+        middles.chain(toward).collect()
+    }
+
     /// The middle of `quad`, its four corners' x and y in turn, unless it
     /// has no area to click.
-    pub(super) fn middle(quad: &[f64]) -> Option<(f64, f64)> {
+    fn middle(quad: &[f64]) -> Option<(f64, f64)> {
         let &[x1, y1, x2, y2, x3, y3, x4, y4] = quad else {
             return None;
         };

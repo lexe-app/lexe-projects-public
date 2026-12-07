@@ -1,9 +1,9 @@
-//! Acts on a page as a person's hand would. A click is the mouse's, at the
-//! middle of the thing once scrolled into view, and only if a click there
-//! reaches it. Typing is the keyboard's, as its input method types, so the
-//! page's own code sees it as typed. A choice from a list is made with the
-//! list's keys, and a file goes in through the file chooser a click opens.
-//! No script runs in the page.
+//! Acts on a page as a person's hand would. A click is the mouse's, once the
+//! thing is scrolled into view, at the first of a few of its points, its
+//! middle first, where a click reaches it. Typing is the keyboard's, as its
+//! input method types, so the page's own code sees it as typed. A choice
+//! from a list is made with the list's keys, and a file goes in through the
+//! file chooser a click opens. No script runs in the page.
 //!
 //! Each act then waits for what it set off: a page it loads, or a tab it
 //! opens, as `browser_open` waits, or else for the requests it made to be
@@ -110,6 +110,26 @@ struct Wait<'a> {
     loader: &'a page::LoaderId,
 }
 
+/// What a click at a point of a thing would reach.
+enum Hit {
+    /// The thing, or something in it.
+    It,
+    /// Something that holds it, so the point is not on it.
+    Around,
+    /// Something else, which covers it, named.
+    Over(String),
+}
+
+/// A frame of another process, as its tab shows it.
+struct Remote {
+    /// Its `iframe`, in the tab's document.
+    owner: BackendNodeId,
+    /// Where its viewport is in the tab's.
+    offset: (f64, f64),
+    /// Where the tab's viewport begins in its document.
+    shown: page::VisualViewport,
+}
+
 impl Key {
     /// The keys `browser_key` presses.
     pub const ALL: [Self; 15] = [
@@ -199,6 +219,11 @@ impl Open {
     /// What a thing that shows nowhere says.
     const UNSHOWN: &str = "That thing doesn't show on the page now, so it \
                            can't be acted on: read the page again.";
+    /// What a thing says whose points a click would all miss, landing on
+    /// what holds it.
+    const UNREACHED: &str = "Could not find a point of it to click, so it \
+                             wasn't clicked. browser_key may reach it with \
+                             Tab, then Enter.";
 
     /// Does `act` in `target`'s tab, `chat`'s, then waits for what it set
     /// off.
@@ -336,7 +361,7 @@ impl Open {
     }
 
     /// Clicks `node` of `session`'s frame of `tab`, with the mouse, at its
-    /// middle.
+    /// [`Self::point`].
     async fn click(
         cdp: &Arc<Cdp>,
         tab: &Tab,
@@ -366,8 +391,10 @@ impl Open {
     }
 
     /// Where a click on `node` of `session`'s frame lands, in `tab`'s
-    /// viewport: its middle, once scrolled into view. Fails if a click there
-    /// would reach something else, which covers it, saying what.
+    /// viewport: once it is scrolled into view, the first of its points
+    /// ([`helpers::points`]) where a click reaches it. Fails if none does,
+    /// saying what covers it at the first point something does, or else
+    /// that each point would land on what holds it, or off the page.
     async fn point(
         cdp: &Cdp,
         tab: &Tab,
@@ -384,66 +411,90 @@ impl Open {
             backend_node_id: node,
         };
         let quads = cdp.call(on, &quads).await.map_err(|_| unshown())?;
-        let (x, y) = quads
-            .quads
-            .iter()
-            .find_map(|quad| helpers::middle(quad))
-            .ok_or_else(unshown)?;
-
-        let at = dom::GetNodeForLocation {
-            x: x.round() as i64,
-            y: y.round() as i64,
-            include_user_agent_shadow_dom: false,
-            ignore_pointer_events_none: false,
-        };
-        let hit = cdp.call(on, &at).await.map_err(|_| unshown())?;
-        let hit = hit.backend_node_id;
-        if hit != node {
-            Self::check_hit(cdp, session, node, hit).await?;
+        let metrics = cdp.call(on, &page::GetLayoutMetrics {}).await;
+        let metrics = metrics.map_err(|_| unshown())?;
+        let points =
+            helpers::points(&quads.quads, &metrics.css_layout_viewport);
+        if points.is_empty() {
+            return Err(unshown());
         }
-
-        // A frame of another process has a viewport of its own, at its
-        // `iframe`'s content box.
-        let (dx, dy) = match *session == tab.session {
-            true => (0.0, 0.0),
-            false => Self::offset(cdp, tab, session).await?,
+        let remote = match *session == tab.session {
+            true => None,
+            false => Some(Remote::of(cdp, tab, session).await?),
         };
-        Ok((x + dx, y + dy))
+        let (dx, dy) = remote.as_ref().map_or((0.0, 0.0), |it| it.offset);
+
+        let (mut around, mut around_owner, mut over) = (None, None, None);
+        for (x, y) in points {
+            let shown = &metrics.css_visual_viewport;
+            let hit = Self::hit(cdp, session, node, (x, y), shown, &mut around);
+            let mut hit = hit.await;
+            let in_tab = (x + dx, y + dy);
+            // A frame of another process knows nothing of what its tab shows
+            // over it, so the tab's own hit test must find the frame's
+            // `iframe` at the point too.
+            if let Some(Hit::It) = hit
+                && let Some(remote) = &remote
+            {
+                let (owner, shown) = (remote.owner, &remote.shown);
+                let hit_in_tab = Self::hit(
+                    cdp,
+                    &tab.session,
+                    owner,
+                    in_tab,
+                    shown,
+                    &mut around_owner,
+                );
+                hit = hit_in_tab.await;
+            }
+            match hit {
+                Some(Hit::It) => return Ok(in_tab),
+                Some(Hit::Around) | None => (),
+                Some(Hit::Over(it)) => {
+                    over.get_or_insert(it);
+                }
+            }
+        }
+        Err(match over {
+            Some(over) => helpers::refusal(
+                "Something else shows where a click on it would land, so it \
+                 wasn't clicked: over_it says what. Close or act on that \
+                 first.",
+                &[("over_it", &over)],
+            ),
+            None => ToolError::Failed(Self::UNREACHED.to_owned()),
+        })
     }
 
-    /// Checks that `hit`, what a click on `node` would reach, is in it, as
-    /// its text is, or fails saying what `hit` is.
-    async fn check_hit(
+    /// What a click at `point` of `session`'s viewport, which begins at
+    /// `shown` in its document, would reach is to `node`, or `None` if no
+    /// node is there, as off the page. `around` keeps `node`'s ancestors
+    /// once a call has fetched them.
+    async fn hit(
         cdp: &Cdp,
         session: &SessionId,
         node: BackendNodeId,
-        hit: BackendNodeId,
-    ) -> Result<(), ToolError> {
-        let tree = accessibility::GetPartialAxTree {
-            backend_node_id: hit,
-            fetch_relatives: true,
-        };
-        let nodes = match cdp.call(Some(session), &tree).await {
-            Ok(tree) => tree.nodes,
-            Err(_) => Vec::new(),
-        };
-        let by_id = nodes.iter().map(|ax| (ax.node_id.as_str(), ax));
-        let by_id = by_id.collect::<HashMap<_, _>>();
-        // `hit`'s node, then its ancestors, each at most once.
-        let mut chain = Vec::new();
-        let mut at =
-            nodes.iter().find(|ax| ax.backend_dom_node_id == Some(hit));
-        while let Some(ax) = at
-            && chain.len() < nodes.len()
-        {
-            chain.push(ax);
-            at = ax
-                .parent_id
-                .as_deref()
-                .and_then(|id| by_id.get(id).copied());
+        point: (f64, f64),
+        shown: &page::VisualViewport,
+        around: &mut Option<HashSet<BackendNodeId>>,
+    ) -> Option<Hit> {
+        let at = dom::GetNodeForLocation::at(point, shown);
+        let hit = cdp.call(Some(session), &at).await.ok()?.backend_node_id;
+        if hit == node {
+            return Some(Hit::It);
         }
+        let chain = Self::chain(cdp, session, hit).await;
         if chain.iter().any(|ax| ax.backend_dom_node_id == Some(node)) {
-            return Ok(());
+            return Some(Hit::It);
+        }
+        if around.is_none() {
+            let chain = Self::chain(cdp, session, node).await;
+            let ancestors = chain.iter().skip(1);
+            let ancestors = ancestors.filter_map(|ax| ax.backend_dom_node_id);
+            *around = Some(ancestors.collect());
+        }
+        if around.as_ref().is_some_and(|around| around.contains(&hit)) {
+            return Some(Hit::Around);
         }
 
         let named = chain.iter().find(|ax| {
@@ -458,38 +509,39 @@ impl Open {
         let over = named.map_or("something without a name".to_owned(), |ax| {
             Text::label(ax)
         });
-        Err(helpers::refusal(
-            "Something else shows where a click on it would land, so it \
-             wasn't clicked: over_it says what. Close or act on that \
-             first.",
-            &[("over_it", &over)],
-        ))
+        Some(Hit::Over(over))
     }
 
-    /// Where the viewport of `session`, a frame of another process of
-    /// `tab`, is in the tab's.
-    async fn offset(
+    /// `node`'s accessibility node, then its ancestors, each at most once,
+    /// with those the tree ignores.
+    async fn chain(
         cdp: &Cdp,
-        tab: &Tab,
         session: &SessionId,
-    ) -> Result<(f64, f64), ToolError> {
-        let unshown = || ToolError::Failed(Self::UNSHOWN.to_owned());
-        let target = tab.frames.lock().unwrap().get(session).cloned();
-        let target = target.ok_or_else(unshown)?;
-        let on = Some(&tab.session);
-        // Its main frame's id is its target's.
-        let owner = dom::GetFrameOwner {
-            frame_id: page::FrameId(target.0),
+        node: BackendNodeId,
+    ) -> Vec<AxNode> {
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: node,
+            fetch_relatives: true,
         };
-        let owner = cdp.call(on, &owner).await.map_err(|_| unshown())?;
-        let model = dom::GetBoxModel {
-            backend_node_id: owner.backend_node_id,
+        let nodes = match cdp.call(Some(session), &tree).await {
+            Ok(tree) => tree.nodes,
+            Err(_) => Vec::new(),
         };
-        let model = cdp.call(on, &model).await.map_err(|_| unshown())?;
-        match model.model.content.as_slice() {
-            [x, y, ..] => Ok((*x, *y)),
-            _ => Err(unshown()),
+        let by_id = nodes.iter().map(|ax| (ax.node_id.as_str(), ax));
+        let by_id = by_id.collect::<HashMap<_, _>>();
+        let mut chain = Vec::new();
+        let mut at =
+            nodes.iter().find(|ax| ax.backend_dom_node_id == Some(node));
+        while let Some(ax) = at
+            && chain.len() < nodes.len()
+        {
+            chain.push(ax.clone());
+            at = ax
+                .parent_id
+                .as_deref()
+                .and_then(|id| by_id.get(id).copied());
         }
+        chain
     }
 
     /// Replaces what `thing` holds with `text`, as typed, then presses
@@ -846,6 +898,41 @@ impl Thing {
             true => Ok(()),
             false => Err(helpers::refusal(why, &[("thing", &self.label)])),
         }
+    }
+}
+
+impl Remote {
+    /// `session`'s frame, a frame of another process of `tab`.
+    async fn of(
+        cdp: &Cdp,
+        tab: &Tab,
+        session: &SessionId,
+    ) -> Result<Self, ToolError> {
+        let unshown = || ToolError::Failed(Open::UNSHOWN.to_owned());
+        let target = tab.frames.lock().unwrap().get(session).cloned();
+        let target = target.ok_or_else(unshown)?;
+        let on = Some(&tab.session);
+        // Its main frame's id is its target's.
+        let owner = dom::GetFrameOwner {
+            frame_id: page::FrameId(target.0),
+        };
+        let owner = cdp.call(on, &owner).await.map_err(|_| unshown())?;
+        let owner = owner.backend_node_id;
+        let model = dom::GetBoxModel {
+            backend_node_id: owner,
+        };
+        let model = cdp.call(on, &model).await.map_err(|_| unshown())?;
+        // Its viewport is at its `iframe`'s content box.
+        let &[x, y, ..] = model.model.content.as_slice() else {
+            return Err(unshown());
+        };
+        let metrics = cdp.call(on, &page::GetLayoutMetrics {}).await;
+        let shown = metrics.map_err(|_| unshown())?.css_visual_viewport;
+        Ok(Self {
+            owner,
+            offset: (x, y),
+            shown,
+        })
     }
 }
 

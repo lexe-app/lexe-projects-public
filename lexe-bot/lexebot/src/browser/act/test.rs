@@ -21,6 +21,12 @@ use crate::browser::{
 
 /// Another page of the shop.
 const NEXT: &str = "https://example.com/next";
+/// A long page of the shop.
+const LONG: &str = "https://example.com/long";
+/// A page of the shop with a frame of another site ([`framed`]).
+const FRAMED: &str = "https://example.com/framed";
+/// The page of that frame ([`far`]).
+const FAR: &str = "https://example.net/far";
 
 /// The browser tools, which share a driver, and their computer's fake
 /// browser, which shows [`shop`] at [`URL`] and [`next`] at [`NEXT`].
@@ -72,6 +78,18 @@ impl Rig {
     async fn open(&self, thing: &str) -> String {
         let opened = self.call("browser_open", json!({ "url": URL })).await;
         reference(&opened.unwrap(), thing)
+    }
+
+    /// Opens [`framed`] in chat 1, and answers the reference of its frame's
+    /// link, which goes to [`NEXT`].
+    async fn open_framed(&self) -> String {
+        self.browser.serve(FRAMED, framed());
+        self.browser.serve(FAR, far());
+        self.browser.serve_remote(FRAMED, 5, FAR);
+        self.browser
+            .on_click(2, vec![Reaction::Go(NEXT.to_owned())]);
+        let opened = self.call("browser_open", json!({ "url": FRAMED })).await;
+        reference(&opened.unwrap(), "link \"Far link\"")
     }
 
     /// Whether the browser was sent `method`.
@@ -136,6 +154,45 @@ fn next() -> Site {
     ];
     Site {
         title: "Next".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+/// A long page, with a link far down it, on row 40.
+fn long() -> Site {
+    let nodes = vec![
+        node(1, "RootWebArea", "Long", &[2, 40]),
+        node(2, "heading", "Long", &[]),
+        node(40, "link", "Far below", &[]),
+    ];
+    Site {
+        title: "Long".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+/// A page whose element 5 holds a frame of another process, which shows
+/// [`far`], and whose element 9 is a banner.
+fn framed() -> Site {
+    let nodes = vec![
+        node(1, "RootWebArea", "Framed", &[5, 9]),
+        node(5, "Iframe", "", &[]),
+        node(9, "dialog", "Banner", &[]),
+    ];
+    Site {
+        title: "Framed".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+/// The page of [`framed`]'s frame, whose link is element 2.
+fn far() -> Site {
+    let nodes = vec![
+        node(1, "RootWebArea", "Far", &[2]),
+        node(2, "link", "Far link", &[]),
+    ];
+    Site {
+        title: "Far".to_owned(),
         nodes: Value::Array(nodes),
     }
 }
@@ -317,7 +374,7 @@ async fn the_tabs_are_bounded() {
 async fn a_covered_thing_isnt_clicked() {
     let rig = Rig::new();
     let button = rig.open("button \"Add to cart\"").await;
-    rig.browser.cover(3, 10);
+    rig.browser.cover(3, 10, 0..100);
 
     let input = json!({ "ref": button, "element": "Add to cart" });
     let why = refusal(rig.call("browser_click", input).await);
@@ -325,6 +382,94 @@ async fn a_covered_thing_isnt_clicked() {
     assert_eq!(why["thing"], Value::Null);
     let error = why["error"].as_str().unwrap();
     assert!(error.starts_with("Something else shows where"), "{error}");
+    assert!(!rig.was_sent("Input.dispatchMouseEvent"));
+}
+
+#[tokio::test]
+async fn a_thing_far_down_is_clicked_where_it_shows() {
+    let rig = Rig::new();
+    rig.browser.serve(LONG, long());
+    let opened = rig.call("browser_open", json!({ "url": LONG })).await;
+    let link = reference(&opened.unwrap(), "link \"Far below\"");
+    rig.browser
+        .on_click(40, vec![Reaction::Go(NEXT.to_owned())]);
+
+    // The link's row, 800 down, shows 200 down the viewport once scrolled.
+    let input = json!({ "ref": link, "element": "the Far below link" });
+    let answer = rig.call("browser_click", input).await.unwrap();
+    assert_eq!(answer["title"], json!({ "untrusted": "Next" }));
+    let pressed = rig.browser.sent("Input.dispatchMouseEvent");
+    assert_eq!(pressed.last().unwrap()["params"]["y"], json!(200.0));
+}
+
+#[tokio::test]
+async fn a_thing_hollow_at_its_middle_is_clicked_beside_it() {
+    let rig = Rig::new();
+    let link = rig.open("link \"Next page\"").await;
+    rig.browser.on_click(7, vec![Reaction::Go(NEXT.to_owned())]);
+    rig.browser.hollow(7, 40..60);
+
+    let input = json!({ "ref": link, "element": "the Next page link" });
+    let answer = rig.call("browser_click", input).await.unwrap();
+    assert_eq!(answer["title"], json!({ "untrusted": "Next" }));
+    let pressed = rig.browser.sent("Input.dispatchMouseEvent");
+    assert_eq!(pressed.last().unwrap()["params"]["x"], json!(25.0));
+}
+
+#[tokio::test]
+async fn a_thing_covered_at_its_middle_is_clicked_beside_it() {
+    let rig = Rig::new();
+    let link = rig.open("link \"Next page\"").await;
+    rig.browser.on_click(7, vec![Reaction::Go(NEXT.to_owned())]);
+    rig.browser.cover(7, 10, 40..60);
+
+    let input = json!({ "ref": link, "element": "the Next page link" });
+    let answer = rig.call("browser_click", input).await.unwrap();
+    assert_eq!(answer["title"], json!({ "untrusted": "Next" }));
+    let pressed = rig.browser.sent("Input.dispatchMouseEvent");
+    assert_eq!(pressed.last().unwrap()["params"]["x"], json!(25.0));
+}
+
+#[tokio::test]
+async fn a_thing_in_a_frame_under_its_tabs_banner_isnt_clicked() {
+    let rig = Rig::new();
+    let link = rig.open_framed().await;
+    // The frame shows from 100 down the tab, so its link, 40 down the
+    // frame, shows on the tab's row 7.
+    rig.browser.cover(7, 9, 0..100);
+
+    let input = json!({ "ref": link, "element": "the Far link" });
+    let why = refusal(rig.call("browser_click", input).await);
+    assert_eq!(why["over_it"], json!({ "untrusted": "dialog \"Banner\"" }));
+    assert!(!rig.was_sent("Input.dispatchMouseEvent"));
+}
+
+#[tokio::test]
+async fn a_thing_in_a_frame_is_clicked_beside_its_tabs_banner() {
+    let rig = Rig::new();
+    let link = rig.open_framed().await;
+    rig.browser.cover(7, 9, 0..60);
+
+    let input = json!({ "ref": link, "element": "the Far link" });
+    let answer = rig.call("browser_click", input).await.unwrap();
+    assert_eq!(answer["title"], json!({ "untrusted": "Next" }));
+    let pressed = rig.browser.sent("Input.dispatchMouseEvent");
+    let pressed = &pressed.last().unwrap()["params"];
+    assert_eq!(
+        (&pressed["x"], &pressed["y"]),
+        (&json!(75.0), &json!(142.5))
+    );
+}
+
+#[tokio::test]
+async fn a_thing_no_click_reaches_isnt_clicked() {
+    let rig = Rig::new();
+    let link = rig.open("link \"Next page\"").await;
+    rig.browser.hollow(7, 0..100);
+
+    let input = json!({ "ref": link, "element": "the Next page link" });
+    let why = rig.call("browser_click", input).await.unwrap_err();
+    assert!(why.starts_with("Could not find a point of it"), "{why}");
     assert!(!rig.was_sent("Input.dispatchMouseEvent"));
 }
 
@@ -855,6 +1000,38 @@ async fn a_real_browser_acts_as_a_person() {
     let bought = act("browser_click", &buy, json!({})).await.unwrap();
     assert!(text(&bought, "changed").contains("Bought"), "{bought}");
 
+    // Links the page scrolls to show: just below the fold of a page a
+    // little taller than the viewport, far down a long page, and far down
+    // long frames far down a long page, of this site and of another, whose
+    // links mark their frame.
+    let links = [
+        ("/example", "Learn more", "title", "Next"),
+        ("/long", "Far below", "title", "Next"),
+        ("/framed", "Near link", "changed", "Clicked Near link"),
+        ("/framed", "Far link", "changed", "Clicked Far link"),
+    ];
+    for (path, name, field, shows) in links {
+        let page = open(path).await;
+        let link = reference(&page, &format!("link \"{name}\""));
+        let clicked = act("browser_click", &link, json!({})).await.unwrap();
+        assert!(text(&clicked, field).contains(shows), "{clicked}");
+    }
+
+    // A link of another site's frame, under a banner of its page, is named
+    // rather than clicked, and the banner isn't clicked either.
+    let bannered = open("/far-banner").await;
+    let link = reference(&bannered, "link \"Top link\"");
+    let refused = act("browser_click", &link, json!({})).await.unwrap_err();
+    assert!(refused.contains("Top banner"), "{refused}");
+    let read = call("browser_read", json!({})).await.unwrap();
+    assert!(!text(&read, "text").contains("pressed"), "{read}");
+
+    // A button far down under a banner is named rather than clicked.
+    let covered = open("/covered-far").await;
+    let buy = reference(&covered, "button \"Buy\"");
+    let refused = act("browser_click", &buy, json!({})).await.unwrap_err();
+    assert!(refused.contains("Cookie banner"), "{refused}");
+
     // A link that opens a tab, which becomes the chat's.
     let links = open("/links").await;
     let next = reference(&links, "[Next in a new tab]");
@@ -956,6 +1133,47 @@ async fn serve_pages() -> (String, Arc<Notify>) {
                    <button onclick='banner.remove()' \
                    style='position:absolute;bottom:0'>Accept cookies\
                    </button></div>";
+    // A page like the example domain's, a little taller than the viewport,
+    // with its link just below the fold.
+    let example = "<!doctype html><html lang=en><head><title>Example \
+                   Domain</title><meta name=viewport \
+                   content=\"width=device-width, initial-scale=1\">\
+                   <style>body{background:#eee;width:60vw;\
+                   margin:calc(100vh - 60px) auto 15vh;\
+                   font-family:system-ui,sans-serif}h1{font-size:1.5em}\
+                   div{opacity:0.8}a:link,a:visited{color:#348}</style>\
+                   <body><div><h1>Example Domain</h1><p>This domain is for \
+                   use in documentation examples without needing \
+                   permission. Avoid use in operations.<p><a href=/next>\
+                   Learn more</a></div></body></html>";
+    let filler = "<p>Filler.</p>".repeat(120);
+    let long = format!(
+        "<title>Long</title>{filler}<a href=/next>Far below</a>{filler}"
+    );
+    let long_frame = |name: &str| {
+        format!(
+            "<title>{name}</title>{filler}<a href=#clicked \
+             onclick=\"document.body.append('Clicked {name}')\">{name}</a>\
+             {filler}"
+        )
+    };
+    let framed = format!(
+        "<title>Framed</title>{filler}<iframe src=/near-long></iframe>\
+         <iframe src={other}/far-long></iframe>{filler}"
+    );
+    let covered_far = format!("{filler}{covered}");
+    // A frame of another site at the top of its page, whose link a banner
+    // of the page covers.
+    let far_banner = format!(
+        "<title>Banner</title><iframe src={other}/top-link></iframe>\
+         <div role=dialog aria-label='Top banner' \
+         onclick=\"document.body.append('Banner pressed')\" \
+         style='position:fixed;inset:0 0 auto;height:120px;z-index:1;\
+         background:#eee'></div>"
+    );
+    let top_link = "<title>Top</title><a href=#top \
+                    onclick=\"document.body.append('Link pressed')\">Top \
+                    link</a>";
     let links = "<title>Links</title><a href=/next target=_blank>Next in a \
                  new tab</a> <a href=/download>Notes</a>\
                  <button onclick=\"for (let i = 0; i < 8; i++) { \
@@ -1004,6 +1222,14 @@ async fn serve_pages() -> (String, Arc<Notify>) {
             }),
         )
         .route("/covered", get(Html(covered)))
+        .route("/covered-far", get(Html(covered_far)))
+        .route("/far-banner", get(Html(far_banner)))
+        .route("/top-link", get(Html(top_link)))
+        .route("/example", get(Html(example)))
+        .route("/long", get(Html(long)))
+        .route("/framed", get(Html(framed)))
+        .route("/near-long", get(Html(long_frame("Near link"))))
+        .route("/far-long", get(Html(long_frame("Far link"))))
         .route("/links", get(Html(links)))
         .route(
             "/next",

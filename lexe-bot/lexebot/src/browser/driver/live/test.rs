@@ -726,6 +726,39 @@ async fn a_persons_press_on_a_list_focuses_it() {
     assert_eq!(keyed(), 4);
 }
 
+#[tokio::test]
+async fn a_persons_press_on_a_list_far_down_focuses_it() {
+    let rig = Rig::new().await;
+    let list = "https://example.com/list";
+    let nodes = vec![
+        node(1, "RootWebArea", "List", &[2, 40]),
+        node(2, "button", "Buy", &[]),
+        node(40, "combobox", "Pick", &[]),
+    ];
+    let site = Site {
+        title: "List".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    rig.browser.serve(list, site);
+    let url = Url::parse(list).unwrap();
+    let say = &mut |_: &str| ();
+    let opened = rig.driver.open(&*rig.computer, chat(1), &url, say).await;
+    opened.unwrap();
+    rig.control(1, true);
+
+    // The list's row, 800 down, shows 200 down the viewport.
+    rig.browser.scroll(&rig.tab(), 605);
+    let left = PointerButton::Left;
+    let press = vec![
+        pointer(PointerAct::Down, left, 50, 200),
+        pointer(PointerAct::Up, left, 50, 200),
+    ];
+    rig.input(1, press).await;
+    assert_eq!(rig.sent("Input.dispatchMouseEvent").len(), 0);
+    let focused = rig.sent("DOM.focus");
+    assert_eq!(focused.last().unwrap()["backendNodeId"], 40);
+}
+
 #[test]
 fn keys_map_as_a_keyboard_does() {
     let mapped = |key: &str, code: &str, typing: bool| {
@@ -898,6 +931,25 @@ async fn a_real_browser_is_seen_and_handled() {
     assert_eq!(seen[0].title, "Still");
     real.control(1, false);
     assert_eq!(real.read(1).await[0], "Still");
+
+    // A press on a list far down a page, which shows it scrolled,
+    // focuses it too.
+    real.open(1, "/far-list").await;
+    let windows = Real::windows();
+    real.control(1, true);
+    real.input(Real::click(Real::ROWS[5])).await;
+    real.input(tap(" ", "Space")).await;
+    real.input(tap("ArrowDown", "ArrowDown")).await;
+    settle().await;
+    let opened = Real::windows().difference(&windows).count();
+    println!("far select: opened {opened} windows");
+    assert_eq!(opened, 0);
+    real.control(1, false);
+    let lines = real.read(1).await;
+    assert!(
+        lines.iter().any(|line| line.contains("Picked Two")),
+        "{lines:?}"
+    );
 
     // Two chats watched at once: each stream brings its tab to the front.
     real.open(1, "/clock").await;
@@ -1086,9 +1138,19 @@ impl Real {
              onchange=\"said.textContent = 'Picked ' + this.value\">\
              <option>One<option>Two</select>"
         );
+        // A list 2000 pixels down, on row 6 once the page has scrolled.
+        let far = 2000 + 5 * 60 + 10;
+        let far_list = format!(
+            "<title>Far list</title>{rows}<div style=\"height: 4000px\">\
+             </div><p id=said>Quiet</p><select aria-label=Pick class=row \
+             style=\"top: {far}px\" onchange=\"said.textContent = \
+             'Picked ' + this.value\"><option>One<option>Two</select>\
+             <script>scrollTo(0, 2000)</script>"
+        );
         let attachment = [(header::CONTENT_DISPOSITION, "attachment")];
         let router = Router::new()
             .route("/clock", get(Html(clock)))
+            .route("/far-list", get(Html(far_list)))
             .route("/still", get(Html(still)))
             .route("/noise", get(Html(noise)))
             .route("/form", get(Html(form)))

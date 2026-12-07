@@ -1033,6 +1033,7 @@ pub mod page {
     #[serde(rename_all = "camelCase")]
     pub struct LayoutMetrics {
         pub css_layout_viewport: LayoutViewport,
+        pub css_visual_viewport: VisualViewport,
     }
 
     /// The viewport, in CSS pixels.
@@ -1041,6 +1042,15 @@ pub mod page {
     pub struct LayoutViewport {
         pub client_width: f64,
         pub client_height: f64,
+    }
+
+    /// Where the part of the page that shows begins in the document, in CSS
+    /// pixels.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct VisualViewport {
+        pub page_x: f64,
+        pub page_y: f64,
     }
 
     impl Command for GetLayoutMetrics {
@@ -1063,7 +1073,10 @@ pub mod page {
 
 /// The `DOM` domain, for what the accessibility tree leaves out.
 pub mod dom {
-    use super::{page::FrameId, *};
+    use super::{
+        page::{self, FrameId},
+        *,
+    };
 
     /// A node's id, which stays its own while its document lives.
     #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -1178,6 +1191,20 @@ pub mod dom {
         pub y: i64,
         pub include_user_agent_shadow_dom: bool,
         pub ignore_pointer_events_none: bool,
+    }
+
+    impl GetNodeForLocation {
+        /// What a click at `(x, y)` of the viewport would reach. The hit
+        /// test takes a point of the document, so `shown`, where the
+        /// viewport's part of it begins, is added.
+        pub fn at((x, y): (f64, f64), shown: &page::VisualViewport) -> Self {
+            Self {
+                x: (x + shown.page_x).round() as i64,
+                y: (y + shown.page_y).round() as i64,
+                include_user_agent_shadow_dom: false,
+                ignore_pointer_events_none: false,
+            }
+        }
     }
 
     #[derive(Debug, Deserialize)]

@@ -11,6 +11,7 @@
 use std::{
     collections::HashMap,
     mem,
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
@@ -100,13 +101,18 @@ struct Fake {
     /// The frames of the page at each address, each by the element that
     /// holds it, with its tree's nodes.
     frames: HashMap<String, Vec<(i64, Value)>>,
+    /// The frame of another process of the page at each address, by the
+    /// element that holds it, with its page's address.
+    remotes: HashMap<String, (i64, String)>,
     /// The elements that are password fields.
     passwords: Vec<i64>,
     /// What a click on each element does, and a press of each key.
     clicks: HashMap<i64, Vec<Reaction>>,
     keys: HashMap<String, Vec<Reaction>>,
-    /// The element over each element that covers it.
-    covers: HashMap<i64, i64>,
+    /// The element over each element that covers it, and the xs it covers.
+    covers: HashMap<i64, (i64, Range<i64>)>,
+    /// The xs of each element at which a click lands on what holds it.
+    hollows: HashMap<i64, Range<i64>>,
     /// The addresses whose pages open an alert as they load, saying what.
     alerts: HashMap<String, String>,
     focused: Option<i64>,
@@ -170,6 +176,11 @@ struct Tab {
     /// The addresses it went to, and which of them it shows.
     history: Vec<String>,
     at: usize,
+    /// How far down its page shows: the y of the document at the top of
+    /// its viewport.
+    scroll: i64,
+    /// How far down its page's frame of another process shows its own.
+    remote_scroll: i64,
 }
 
 impl FakeBrowser {
@@ -208,6 +219,16 @@ impl FakeBrowser {
         let mut fake = self.0.lock().unwrap();
         let frames = fake.frames.entry(url.to_owned()).or_default();
         frames.push((owner, nodes));
+    }
+
+    /// Has the page at `url` hold a frame of another process, in its element
+    /// `owner`, which shows the page at `frame_url`. The frame shows from
+    /// that element's row down, as large as a viewport, and the tab's
+    /// session attaches to it as the page loads.
+    pub fn serve_remote(&self, url: &str, owner: i64, frame_url: &str) {
+        let mut fake = self.0.lock().unwrap();
+        let remote = (owner, frame_url.to_owned());
+        fake.remotes.insert(url.to_owned(), remote);
     }
 
     /// Has `url` be a download.
@@ -252,9 +273,22 @@ impl FakeBrowser {
         fake.keys.insert(key.to_owned(), reactions);
     }
 
-    /// Has element `over` cover element `id`.
-    pub fn cover(&self, id: i64, over: i64) {
-        self.0.lock().unwrap().covers.insert(id, over);
+    /// Has element `over` cover element `id` at an x of `xs`.
+    pub fn cover(&self, id: i64, over: i64, xs: Range<i64>) {
+        self.0.lock().unwrap().covers.insert(id, (over, xs));
+    }
+
+    /// Has a click on element `id` at an x of `xs` land on what holds it, as
+    /// on a gap of its painted box.
+    pub fn hollow(&self, id: i64, xs: Range<i64>) {
+        self.0.lock().unwrap().hollows.insert(id, xs);
+    }
+
+    /// Scrolls tab `target`'s page to show it from `y` down.
+    pub fn scroll(&self, target: &str, y: i64) {
+        let mut fake = self.0.lock().unwrap();
+        let tab = fake.tabs.iter_mut().find(|tab| tab.target == target);
+        tab.unwrap().scroll = y;
     }
 
     /// Has the page at `url` open an alert saying `message` as it loads.
@@ -557,6 +591,8 @@ impl Fake {
             arrival: Arrival::Loaded,
             history: vec![url.to_owned()],
             at: 0,
+            scroll: 0,
+            remote_scroll: 0,
         });
         target
     }
@@ -580,9 +616,46 @@ impl Fake {
         session.strip_prefix("s-")?.split('~').next()
     }
 
-    /// The nodes of the page in `session`'s tab.
+    /// The session of the frame of another process of `target`'s tab, which
+    /// is also its target's id.
+    fn remote_session(target: &str) -> String {
+        format!("r-{target}")
+    }
+
+    /// The frame of another process of the page in `session`'s tab: its
+    /// session, and the element that holds it.
+    fn remote_in(&mut self, session: &str) -> Option<(String, i64)> {
+        let tab = self.tab_mut(session)?;
+        let frame = Self::remote_session(&tab.target);
+        let url = tab.url.clone();
+        let &(owner, _) = self.remotes.get(&url)?;
+        Some((frame, owner))
+    }
+
+    /// The tab `session` is attached to, and whether to its frame of another
+    /// process ([`Self::remote_session`]) rather than to its page.
+    fn attached(&mut self, session: &str) -> Option<(&mut Tab, bool)> {
+        let (target, remote) = match session.strip_prefix("r-") {
+            Some(target) => (target, true),
+            None => (Self::target_of(session)?, false),
+        };
+        let tab = self.tabs.iter_mut().find(|tab| tab.target == target)?;
+        Some((tab, remote))
+    }
+
+    /// The address of the page `session` shows.
+    fn url_in(&mut self, session: &str) -> Option<String> {
+        let (tab, remote) = self.attached(session)?;
+        let url = tab.url.clone();
+        match remote {
+            true => self.remotes.get(&url).map(|(_, url)| url.clone()),
+            false => Some(url),
+        }
+    }
+
+    /// The nodes of the page `session` shows.
     fn nodes(&mut self, session: &str) -> Option<&mut Vec<Value>> {
-        let url = self.tab_mut(session)?.url.clone();
+        let url = self.url_in(session)?;
         self.sites.get_mut(&url)?.nodes.as_array_mut()
     }
 
@@ -691,9 +764,14 @@ impl Fake {
                 let (width, height) = FakeBrowser::VIEWPORT;
                 let viewport = json!({
                     "clientWidth": width, "clientHeight": height,
-                    "pageX": 0, "pageY": 0,
+                    "pageX": 0, "pageY": self.scroll(session),
                 });
-                result(json!({ "cssLayoutViewport": viewport }))
+                let mut shown = viewport.clone();
+                shown["scale"] = json!(1);
+                result(json!({
+                    "cssLayoutViewport": viewport,
+                    "cssVisualViewport": shown,
+                }))
             }
             "Page.navigate" =>
                 return (self.navigate(id, session, params), false),
@@ -750,8 +828,9 @@ impl Fake {
             }
             "Accessibility.getFullAXTree" => {
                 let tab = self.tab_mut(session);
-                let tab = tab.filter(|tab| tab.arrival == Arrival::Loaded);
-                let url = tab.map(|tab| tab.url.clone());
+                let loaded =
+                    tab.is_none_or(|tab| tab.arrival == Arrival::Loaded);
+                let url = self.url_in(session).filter(|_| loaded);
                 let nodes =
                     url.and_then(|url| match params["frameId"].as_str() {
                         Some(id) =>
@@ -780,12 +859,30 @@ impl Fake {
             "DOM.getFrameOwner" => {
                 let url = self.tab_mut(session).map(|tab| tab.url.clone());
                 let id = params["frameId"].as_str().unwrap_or_default();
-                match url.and_then(|url| self.frame(&url, id)) {
-                    Some((owner, _)) =>
-                        result(json!({ "backendNodeId": owner })),
+                let owner = match self.remote_in(session) {
+                    Some((frame, owner)) if frame == id => Some(owner),
+                    _ => url
+                        .and_then(|url| self.frame(&url, id))
+                        .map(|&(owner, _)| owner),
+                };
+                match owner {
+                    Some(owner) => result(json!({ "backendNodeId": owner })),
                     None => error("Frame with the given id was not found."),
                 }
             }
+            // Only the element of a frame of another process has a box here.
+            "DOM.getBoxModel" => match self.remote_in(session) {
+                Some((_, owner)) if owner == node_id => {
+                    let (width, height) = FakeBrowser::VIEWPORT;
+                    let (width, height) = (f64::from(width), f64::from(height));
+                    let top = (20 * owner - self.scroll(session)) as f64;
+                    let bottom = top + height;
+                    let content =
+                        [0.0, top, width, top, width, bottom, 0.0, bottom];
+                    result(json!({ "model": { "content": content } }))
+                }
+                _ => error("Could not compute box model."),
+            },
             "DOM.describeNode" => {
                 let attributes = match self.passwords.contains(&node_id) {
                     true => json!([
@@ -813,21 +910,37 @@ impl Fake {
             "DOM.scrollIntoViewIfNeeded" | "DOM.getContentQuads" => {
                 let found = self
                     .nodes(session)
-                    .and_then(|nodes| Self::node(nodes, node_id));
+                    .is_some_and(|nodes| Self::node(nodes, node_id).is_some());
+                // Each element is a row 10 high, its top 20 times its id
+                // down the page, which scrolls a row out of view to show it
+                // in the viewport's middle.
+                let top = 20 * node_id;
+                let scroll = self.scroll(session);
                 match (found, method) {
-                    (None, _) => error("No node with given id found"),
-                    (Some(_), "DOM.getContentQuads") => {
-                        let (top, x) = (20.0 * node_id as f64, 100.0);
+                    (false, _) => error("No node with given id found"),
+                    (true, "DOM.getContentQuads") => {
+                        let (top, x) = ((top - scroll) as f64, 100.0);
                         let quad =
                             [0.0, top, x, top, x, top + 10.0, 0.0, top + 10.0];
                         result(json!({ "quads": [quad] }))
                     }
-                    (Some(_), _) => result(json!({})),
+                    (true, _) => {
+                        let height = i64::from(FakeBrowser::VIEWPORT.1);
+                        let shown = scroll..scroll + height - 10;
+                        if let Some(scroll) = self.scroll_mut(session)
+                            && !shown.contains(&top)
+                        {
+                            *scroll = (top + 5 - height / 2).max(0);
+                        }
+                        result(json!({}))
+                    }
                 }
             }
             "DOM.getNodeForLocation" => {
+                let x = params["x"].as_i64().unwrap_or_default();
                 let y = params["y"].as_i64().unwrap_or_default();
-                result(json!({ "backendNodeId": self.at(y), "frameId": "f" }))
+                let hit = self.at(session, x, y);
+                result(json!({ "backendNodeId": hit, "frameId": "f" }))
             }
             "DOM.focus" => {
                 self.focused = Some(node_id);
@@ -848,8 +961,18 @@ impl Fake {
                 if kind != "mouseReleased" {
                     return (vec![result(json!({}))], false);
                 }
+                let x = params["x"].as_f64().unwrap_or_default();
                 let y = params["y"].as_f64().unwrap_or_default();
-                let clicked = self.at(y.round() as i64);
+                let (x, y) = (x.round() as i64, y.round() as i64);
+                let y = y + self.scroll(session);
+                let mut clicked = self.at(session, x, y);
+                // A press on a frame of another process lands in its page.
+                if let Some((frame, owner)) = self.remote_in(session)
+                    && clicked == owner
+                {
+                    let y = y - 20 * owner + self.scroll(&frame);
+                    clicked = self.at(&frame, x, y);
+                }
                 self.focused = Some(clicked);
                 let reactions = self.clicks.get(&clicked).cloned();
                 let reactions = reactions.unwrap_or_default();
@@ -967,10 +1090,46 @@ impl Fake {
         self.frames.get(url)?.get(index.parse::<usize>().ok()?)
     }
 
-    /// The element a click at `y` down the page lands on.
-    fn at(&self, y: i64) -> i64 {
-        let row = (y - 5) / 20;
-        self.covers.get(&row).copied().unwrap_or(row)
+    /// The element a click at `(x, y)` of the document `session` shows
+    /// lands on: what covers the row there at x, or else the element of a
+    /// frame of another process that shows there, or else the row's, but at
+    /// its hollow xs what holds it.
+    fn at(&mut self, session: &str, x: i64, y: i64) -> i64 {
+        let row = y.div_euclid(20);
+        if let Some((over, xs)) = self.covers.get(&row)
+            && xs.contains(&x)
+        {
+            return *over;
+        }
+        let (width, height) = FakeBrowser::VIEWPORT;
+        if let Some((_, owner)) = self.remote_in(session)
+            && (0..i64::from(width)).contains(&x)
+            && (20 * owner..20 * owner + i64::from(height)).contains(&y)
+        {
+            return owner;
+        }
+        if !self.hollows.get(&row).is_some_and(|xs| xs.contains(&x)) {
+            return row;
+        }
+        let nodes = self.nodes(session).map(|nodes| &*nodes);
+        let chain = nodes.map(|nodes| Self::partial(nodes, row, true));
+        let holder = chain.as_ref().and_then(|chain| chain.get(1));
+        holder
+            .and_then(|holder| holder["backendDOMNodeId"].as_i64())
+            .unwrap_or(row)
+    }
+
+    /// How far down the page `session` shows.
+    fn scroll(&mut self, session: &str) -> i64 {
+        self.scroll_mut(session).map_or(0, |scroll| *scroll)
+    }
+
+    fn scroll_mut(&mut self, session: &str) -> Option<&mut i64> {
+        let (tab, remote) = self.attached(session)?;
+        Some(match remote {
+            true => &mut tab.remote_scroll,
+            false => &mut tab.scroll,
+        })
     }
 
     /// Element `id`'s node in `nodes`.
@@ -1175,6 +1334,8 @@ impl Fake {
         tab.url = url.to_owned();
         tab.loader = loader.clone();
         tab.arrival = Arrival::Loaded;
+        tab.scroll = 0;
+        tab.remote_scroll = 0;
         if new {
             tab.history.truncate(tab.at + 1);
             tab.history.push(url.to_owned());
@@ -1189,6 +1350,21 @@ impl Fake {
             })
         };
         let mut sent = vec![event("Page.frameStartedLoading")];
+        if let Some((_, frame_url)) = self.remotes.get(url) {
+            let remote = Self::remote_session(&frame);
+            let info = json!({
+                "targetId": remote, "type": "iframe", "title": "",
+                "url": frame_url,
+            });
+            sent.push(json!({
+                "method": "Target.attachedToTarget",
+                "sessionId": session,
+                "params": {
+                    "sessionId": remote, "targetInfo": info,
+                    "waitingForDebugger": false,
+                },
+            }));
+        }
         sent.extend(Self::loading(session, &frame, &loader));
         sent.push(event("Page.frameStoppedLoading"));
         sent
