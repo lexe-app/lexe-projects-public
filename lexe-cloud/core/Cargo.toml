@@ -2,7 +2,7 @@
 name = "lexe-cloud-core"
 description = "lexe.cloud: types shared by the host, the verifier and the control plane"
 edition = "2024"
-version = "0.0.0"
+version = { workspace = true }
 publish = false
 
 [dependencies]

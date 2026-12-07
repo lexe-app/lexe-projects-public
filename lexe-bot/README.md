@@ -4,10 +4,10 @@ lexe.bot is an AI agent with its own computer, whose data only its user sees.
 Its daemon, `lexebot`, runs on a lexe.cloud host or on the user's own machine.
 What the user's devices and `lexebot` share is sealed under keys only the user
 holds, and signed by whichever of them wrote it.
-This workspace is the code that runs in those places, public so that anyone
+This directory is the code that runs in those places, public so that anyone
 can check what it does with their data.
 
-## Guide to this workspace
+## Guide to this directory
 
 - `core/`: `lexe-bot-core`, the types `lexebot` and the clients share: keys,
   signed and sealed records, the chat log and the API.
@@ -20,13 +20,13 @@ can check what it does with their data.
   keys, sync and the agent session. `client/README.md` is for a UI's author.
 - `wasm/`: `lexe-bot-wasm`, the client for browsers, through wasm-bindgen.
 
-The crates are a Cargo workspace of their own, which uses lexe.cloud's crates
-(`../lexe-cloud/`) by path.
+The crates are in the repository's one Cargo workspace (`../Cargo.toml`), with
+lexe.cloud's (`../lexe-cloud/`), some of which they use.
 From this directory, with `rustup`, Nix, `jq` and, for `wasm-smoke`, Node:
 
 ```sh
 just ai-rust-ci                  # check, format, docs, clippy, and wasm32
-just cargo-test --workspace      # the tests
+just cargo-test                  # the tests
 just wasm-build <dir>            # the browser client's module and bindings
 just wasm-smoke                  # drive the fake client through a chat in Node
 just wasm-bench                  # time reading 100,000 records in wasm

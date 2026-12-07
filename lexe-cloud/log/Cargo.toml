@@ -2,7 +2,7 @@
 name = "lexe-cloud-log"
 description = "lexe.cloud: publish the release log and gather witness cosignatures"
 edition = "2024"
-version = "0.0.0"
+version = { workspace = true }
 publish = false
 
 [[bin]]

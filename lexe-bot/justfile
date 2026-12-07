@@ -1,4 +1,8 @@
-# lexe.bot public workspace. Recipes run in this directory.
+# lexe.bot's crates in the public workspace (`..`). Recipes run in this
+# directory.
+
+# The recipes check these crates alone, so that lexe.cloud's never fail them.
+crates := "-p lexe-bot-agent -p lexe-bot-client -p lexe-bot-core -p lexe-bot-wasm -p lexebot"
 
 # Local Rust CI for AIs to quickly check their work.
 ai-rust-ci:
@@ -10,22 +14,22 @@ ai-rust-ci:
     just wasm-check
 
 cargo-check *args:
-    cargo check --workspace --all-targets {{ args }}
+    cargo check {{ crates }} --all-targets {{ args }}
 
 cargo-clippy *args:
-    cargo clippy --workspace --all-targets {{ args }} -- --deny=warnings
+    cargo clippy {{ crates }} --all-targets {{ args }} -- --deny=warnings
 
 cargo-doc *args:
-    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc --workspace --document-private-items {{ args }}
+    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc {{ crates }} --document-private-items {{ args }}
 
 cargo-fmt:
-    rustup run nightly-2025-10-16 cargo fmt --all
+    rustup run nightly-2025-10-16 cargo fmt {{ crates }}
 
 cargo-fmt-check:
-    rustup run nightly-2025-10-16 cargo fmt --all -- --check
+    rustup run nightly-2025-10-16 cargo fmt {{ crates }} -- --check
 
 cargo-test *args:
-    RUST_LOG="${RUST_LOG:-off}" cargo test {{ args }}
+    RUST_LOG="${RUST_LOG:-off}" cargo test {{ crates }} {{ args }}
 
 # Check and lint what the web client runs, built for browsers, and the
 # client's tests and benchmarks there, which `wasm-test` runs.
@@ -35,14 +39,14 @@ wasm-check:
 
 # Build the clients' core for browsers into `out_dir`: the wasm module, and the
 # JS bindings and TypeScript types that `wasm-bindgen` makes for it. The CLI
-# must be the `wasm-bindgen` version that Cargo.toml pins.
+# must be the `wasm-bindgen` version that `../Cargo.toml` pins.
 wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
     #!/usr/bin/env bash
     set -euo pipefail
     nixpkgs="github:NixOS/nixpkgs/$(jq -r .nodes.nixpkgs.locked.rev ../lexe-cloud/flake.lock)"
     nix shell "$nixpkgs#wasm-bindgen-cli_0_2_126" -c wasm-bindgen \
         --target web --out-dir "{{ out_dir }}" \
-        "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/lexe_bot_wasm.wasm"
+        "${CARGO_TARGET_DIR:-../target}/wasm32-unknown-unknown/release/lexe_bot_wasm.wasm"
     # Smaller, with the features the Rust toolchain emits for wasm32.
     module="{{ out_dir }}/lexe_bot_wasm_bg.wasm"
     nix shell "$nixpkgs#binaryen" -c wasm-opt -Os \
@@ -51,8 +55,8 @@ wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
         --enable-sign-ext "$module" -o "$module"
 
 # Build the wasm, then drive the fake through a chat and a file from Node.
-wasm-smoke: (wasm-build "target/wasm-smoke")
-    node wasm/smoke.mjs target/wasm-smoke
+wasm-smoke: (wasm-build "../target/wasm-smoke")
+    node wasm/smoke.mjs ../target/wasm-smoke
 
 # Run the client's wasm32 tests in Node. With `WASM_BINDGEN_USE_BROWSER=1` and
 # `NO_HEADLESS=1`, the runner serves them to a browser instead.

@@ -2,7 +2,7 @@
 name = "lexe-bot-client"
 description = "lexe.bot: the clients' core, under the web client and the app"
 edition = "2024"
-version.workspace = true
+version = "0.0.1"
 publish = false
 
 [features]

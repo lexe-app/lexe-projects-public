@@ -1,4 +1,5 @@
-# The monorepo's `public/clippy.toml` rules that apply to this workspace.
+# The workspace's clippy.toml, plus the monorepo's `public/clippy.toml` rules
+# that apply to lexe.cloud's crates. Clippy reads only the nearest file.
 disallowed-methods = [
     { path = "rustls::ClientConfig::builder",                        reason = "Use client_config_builder()" },
     { path = "rustls::ServerConfig::builder",                        reason = "Use server_config_builder()" },

@@ -1,4 +1,8 @@
-# lexe.cloud public workspace. Recipes run in this directory.
+# lexe.cloud's crates in the public workspace (`..`). Recipes run in this
+# directory.
+
+# The recipes check these crates alone, so that lexe.bot's never fail them.
+crates := "-p lexe-cloud-attest -p lexe-cloud-client -p lexe-cloud-core -p lexe-cloud-hostd -p lexe-cloud-log -p lexe-cloud-wasm"
 
 # Local Rust CI for AIs to quickly check their work.
 ai-rust-ci:
@@ -8,22 +12,22 @@ ai-rust-ci:
     just cargo-clippy
 
 cargo-check *args:
-    cargo check --workspace --all-targets {{ args }}
+    cargo check {{ crates }} --all-targets {{ args }}
 
 cargo-clippy *args:
-    cargo clippy --workspace --all-targets {{ args }} -- --deny=warnings
+    cargo clippy {{ crates }} --all-targets {{ args }} -- --deny=warnings
 
 cargo-doc *args:
-    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc --workspace --document-private-items {{ args }}
+    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc {{ crates }} --document-private-items {{ args }}
 
 cargo-fmt:
-    rustup run nightly-2025-10-16 cargo fmt --all
+    rustup run nightly-2025-10-16 cargo fmt {{ crates }}
 
 cargo-fmt-check:
-    rustup run nightly-2025-10-16 cargo fmt --all -- --check
+    rustup run nightly-2025-10-16 cargo fmt {{ crates }} -- --check
 
 cargo-test *args:
-    RUST_LOG="${RUST_LOG:-off}" cargo test {{ args }}
+    RUST_LOG="${RUST_LOG:-off}" cargo test {{ crates }} {{ args }}
 
 # Build the verifier for browsers into `out_dir`: the wasm module and the JS
 # bindings `wasm-bindgen` makes for it. The tools come from the flake's
@@ -43,4 +47,4 @@ wasm-build out_dir:
         cargo build --release --target wasm32-unknown-unknown -p lexe-cloud-wasm
     nix shell "$nixpkgs#wasm-bindgen-cli_0_2_126" -c wasm-bindgen \
         --target web --out-dir "{{ out_dir }}" \
-        "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/lexe_cloud_wasm.wasm"
+        "${CARGO_TARGET_DIR:-../target}/wasm32-unknown-unknown/release/lexe_cloud_wasm.wasm"

@@ -1,15 +1,28 @@
-# The public lexe.bot workspace: the agent's daemon and everything it shares
-# with the clients. Separate from the private workspace at the repo root, as
-# public/lexe-cloud is, so that it builds from these sources and this
-# lockfile alone.
+# The public workspace: lexe.bot's and lexe.cloud's crates, everything that
+# runs inside a host image or verifies one. Separate from Lexe's private
+# workspace, so that the image builds from these sources and this lockfile
+# alone.
 [workspace]
-members = ["agent", "client", "core", "lexebot", "wasm"]
+members = [
+    "lexe-bot/agent",
+    "lexe-bot/client",
+    "lexe-bot/core",
+    "lexe-bot/lexebot",
+    "lexe-bot/wasm",
+    "lexe-cloud/attest",
+    "lexe-cloud/client",
+    "lexe-cloud/core",
+    "lexe-cloud/hostd",
+    "lexe-cloud/log",
+    "lexe-cloud/wasm",
+]
 resolver = "2"
 
-# lexe.bot's version, which every crate here takes. The app and the web client
-# carry the same number, as `just lexe-bot version-check` checks.
+# This is just a default version which can be inherited by workspace members
+# that don't actually need semver versioning. Crates that require versioning
+# will specify their version in their Cargo.toml as usual.
 [workspace.package]
-version = "0.0.1"
+version = "0.0.0"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -21,9 +34,14 @@ axum = { version = "0.8", default-features = false, features = [
     "query",
     "tokio",
 ] }
+# `-no-provider`: rustls with ring rather than aws-lc-rs, which is C.
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 base64 = "0.23"
+chrono = { version = "0.4", default-features = false }
 clap = { version = "4", features = ["derive"] }
-# The TD quote's collateral, which the relay serves for a cloud home's host.
+# Offline verifier only: no collateral fetcher (`report` pulls aws-lc) and the
+# pure-Rust crypto backend, so it builds for wasm32. lexe.bot's relay serves
+# the TD quote's collateral for a cloud home's host.
 dcap-qvl = { version = "0.7.1", default-features = false, features = [
     "default-x509",
     "rustcrypto",
@@ -36,12 +54,7 @@ futures-channel = "0.3"
 futures-core = "0.3"
 futures-executor = "0.3"
 futures-util = { version = "0.3", default-features = false }
-# Time zones from the bundled database, so that routines fire alike on
-# every machine.
-jiff = { version = "0.2", default-features = false, features = [
-    "std",
-    "tzdb-bundle-always",
-] }
+hex = "0.4"
 # The images a message shows the model: their sizes, and those to scale,
 # decoded and made JPEGs. Only the formats the model takes.
 image = { version = "0.25", default-features = false, features = [
@@ -50,22 +63,36 @@ image = { version = "0.25", default-features = false, features = [
     "png",
     "webp",
 ] }
+# Time zones from the bundled database, so that routines fire alike on
+# every machine.
+jiff = { version = "0.2", default-features = false, features = [
+    "std",
+    "tzdb-bundle-always",
+] }
 js-sys = "0.3"
 lexe-byte-array = "0.1.27"
-lexe-cloud-core = { path = "../lexe-cloud/core" }
+lexe-cloud-core = { path = "lexe-cloud/core" }
 lexe-crypto = "0.1.27"
 lexe-hex = "0.1.27"
+lexe-logger = "0.1.27"
 lexe-serde = "0.1.27"
 lexe-sha256 = "0.1.27"
 lexe-std = "0.1.27"
+lexe-tls-core = "0.1.27"
+lexe-tokio = "0.1.27"
 libc = "0.2"
+percent-encoding = "2"
 proptest = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
+rand = "0.8"
 # Test certificates, as hostd makes them.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+# TLS is opt-in per crate: hostd talks plain HTTP to IMDS.
 reqwest = { version = "0.12", default-features = false }
 ring = "0.17"
 rpassword = "7"
+# 0.9 is the latest stable release; it uses the `digest` 0.10 generation.
+rsa = { version = "0.9", default-features = false, features = ["std"] }
 # Native SQLite, built from source, for the app's replica. The app builds the
 # client in the root workspace, where sqlx links SQLite too. Only one crate
 # may link it, so keep libsqlite3-sys at the version sqlx takes there.
@@ -77,12 +104,13 @@ rustls = { version = "0.23", default-features = false, features = [
     "std",
 ] }
 secrecy = "0.8"
-semver = "1"
 # The macOS keychain, without the TLS it also offers.
 security-framework = { version = "3", default-features = false }
+semver = "1"
 serde = { version = "1" }
 serde_json = "1"
 serde_with = { version = "3", default-features = false, features = ["macros"] }
+sha2 = { version = "0.10", features = ["oid"] }
 # The Noise handshake without `std`, which would pull in getrandom: the
 # session takes its randomness from the caller.
 snow = { version = "0.10", default-features = false, features = [
@@ -97,7 +125,9 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1" }
+# axum's WebSocket implementation, as a client in tests.
 tokio-tungstenite = { version = "0.29", default-features = false }
+tower = { version = "0.5" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
     "ansi",
@@ -113,11 +143,16 @@ unicode-normalization = { version = "0.1", default-features = false }
 # Exactly the version that the app's bindings are generated with.
 uniffi = { version = "=0.31.2", default-features = false }
 # Exactly the version of the `wasm-bindgen` CLI that builds the bindings
-# (`just wasm-build`), from the nixpkgs public/lexe-cloud's flake pins.
+# (`just wasm-build`), from the nixpkgs lexe-cloud's flake pins.
 wasm-bindgen = "=0.2.126"
 wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3"
 web-sys = "0.3"
+# rustls' certificate verifier, for the client's own `ServerCertVerifier`s.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = [
+    "ring",
+    "std",
+] }
 webpki-roots = "1"
 x509-cert = { version = "0.3", default-features = false }
 zxcvbn = "3"

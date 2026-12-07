@@ -2,7 +2,7 @@
 name = "lexe-cloud-attest"
 description = "lexe.cloud: verify that a host is a TEE in a known cloud running a trusted image"
 edition = "2024"
-version = "0.0.0"
+version = { workspace = true }
 publish = false
 
 [[bin]]

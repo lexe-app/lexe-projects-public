@@ -9,12 +9,12 @@ The types a UI sees are plain data: `src/intent.rs`, `src/update.rs` and
 `src/view.rs` define them, and their docs say what each intent does and what
 each view holds. `../wasm/src/types.ts` declares them in TypeScript.
 
-From the workspace (`..`):
+From lexe.bot's directory (`..`):
 
 ```sh
-just cargo-doc --no-deps      # the docs, into target/doc/, the fake's too
+just cargo-doc --no-deps      # the docs, into ../target/doc/, the fake's too
 just ai-rust-ci               # check, format, docs and clippy, wasm32 too
-just cargo-test --workspace   # the tests, this crate's among them
+just cargo-test               # the tests, this crate's among them
 just wasm-test                # its tests built for wasm32, in Node
 ```
 

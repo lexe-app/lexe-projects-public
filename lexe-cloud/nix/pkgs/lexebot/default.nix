@@ -1,7 +1,6 @@
-# `lexebot`, lexe.bot's home daemon, from lexe.bot's public Cargo workspace
-# beside this one (`../lexe-bot`), whose crates depend on this workspace's
-# `attest` and `core`. One binary: the image runs it as the tenant service
-# `lexe-bot` (`lexebot run`) and as each tenant's tool server
+# `lexebot`, lexe.bot's home daemon, from the public Cargo workspace
+# (`../workspace-src.nix`). One binary: the image runs it as the tenant
+# service `lexe-bot` (`lexebot run`) and as each tenant's tool server
 # (`lexebot computer`).
 #
 # Beside it is `tinfoil-proxy`, the image's own derivation, which a machine
@@ -13,7 +12,6 @@
   rustPlatform,
 }:
 let
-  public = ../../../..;
   tinfoil-proxy = callPackage ../tinfoil-proxy { };
   proxyVersion = tinfoil-proxy.version;
   proxySource = builtins.toFile "tinfoil-proxy.SOURCE" ''
@@ -30,23 +28,8 @@ rustPlatform.buildRustPackage {
   pname = "lexebot";
   version = "0.0.0";
 
-  src = lib.fileset.toSource {
-    root = public;
-    fileset = lib.fileset.unions [
-      (public + "/lexe-bot/Cargo.toml")
-      (public + "/lexe-bot/Cargo.lock")
-      (public + "/lexe-bot/agent")
-      (public + "/lexe-bot/client")
-      (public + "/lexe-bot/core")
-      (public + "/lexe-bot/lexebot")
-      (public + "/lexe-bot/wasm")
-      (public + "/lexe-cloud/Cargo.toml")
-      (public + "/lexe-cloud/attest")
-      (public + "/lexe-cloud/core")
-    ];
-  };
-  sourceRoot = "source/lexe-bot";
-  cargoLock.lockFile = public + "/lexe-bot/Cargo.lock";
+  src = callPackage ../workspace-src.nix { };
+  cargoLock.lockFile = ../../../../Cargo.lock;
   cargoBuildFlags = [
     "--package=lexebot"
     "--bin=lexebot"

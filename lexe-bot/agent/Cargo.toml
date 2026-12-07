@@ -2,7 +2,7 @@
 name = "lexe-bot-agent"
 description = "lexe.bot: the harness, its tools, the model provider and the computers"
 edition = "2024"
-version.workspace = true
+version = "0.0.1"
 publish = false
 
 [features]

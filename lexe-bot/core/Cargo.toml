@@ -2,7 +2,7 @@
 name = "lexe-bot-core"
 description = "lexe.bot: types shared by lexebot, its clients and the backend"
 edition = "2024"
-version.workspace = true
+version = "0.0.1"
 publish = false
 
 [features]

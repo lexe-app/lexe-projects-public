@@ -2,7 +2,7 @@
 name = "lexe-cloud-client"
 description = "lexe.cloud: verify a host, then provision tenants onto it"
 edition = "2024"
-version = "0.0.0"
+version = { workspace = true }
 publish = false
 
 [[bin]]

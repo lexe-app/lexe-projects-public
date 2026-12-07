@@ -57,8 +57,9 @@ image, provisions tenants and answers clients.
 - `flake.nix`: builds the host, its measured image and the image's
   manifest.
 
-The crates form a Cargo workspace with its own lockfile, so that the image
-builds from this repository alone.
+The crates are in the repository's one Cargo workspace (`../Cargo.toml`)
+with lexe.bot's, under its own lockfile, so that the image builds from this
+repository alone.
 
 ## Verify a host
 
@@ -117,8 +118,8 @@ its log policy is committed, and `-debug` builds staging's debug image,
 which adds operator SSH and which no log trusts.
 
 `lexebot`, lexe.bot's agent in the image, is built from `../lexe-bot`, so
-the flake's source is the repository root, both workspaces. `path:` copies
-the directory as is: new files need not be committed, but a Cargo
+the flake's source is the repository root, the whole workspace. `path:`
+copies the directory as is: new files need not be committed, but a Cargo
 `target/` in it is copied too, so build with `CARGO_TARGET_DIR` elsewhere.
 
 To check that a build is reproducible, rebuild it in place; `--rebuild`
@@ -183,9 +184,9 @@ cargo run -p lexe-cloud-log -- revocations site > revocations.json
 ## Development
 
 From this directory, `just ai-rust-ci` runs `cargo check`, rustfmt (on
-`nightly-2025-10-16`), rustdoc and clippy, and `just cargo-test` the
-tests. `just wasm-build <dir>` builds the web client's verifier. On
-x86_64-linux, from the repository's root,
+`nightly-2025-10-16`), rustdoc and clippy on lexe.cloud's crates, and
+`just cargo-test` their tests. `just wasm-build <dir>` builds the web
+client's verifier. On x86_64-linux, from the repository's root,
 `nix flake check 'path:.?dir=lexe-cloud'` builds the host and runs the
 flake's checks, VM tests and formatting among them.
 

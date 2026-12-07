@@ -2,7 +2,7 @@
 name = "lexe-cloud-wasm"
 description = "lexe.cloud: the verifier, built for the web client"
 edition = "2024"
-version = "0.0.0"
+version = { workspace = true }
 publish = false
 
 [lib]
