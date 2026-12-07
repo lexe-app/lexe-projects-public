@@ -373,14 +373,19 @@ in
         print(host.succeed(f"{run} systemd-analyze critical-chain --no-pager multi-user.target"))
 
 
+    # Waits, for up to `timeout` s, until the slot's desktop shows a window
+    # that xdotool's search `match` finds, searching anew each second: a
+    # window can go away while xdotool asks about it, failing the search.
+    def wait_for_window(slot, match, timeout):
+        host.wait_until_succeeds(f"{slot.desktop} ${xdotool} search --onlyvisible {match}", timeout=timeout)
+
+
     # The agent's notification shows on the desktop, sent from outside the
     # session as its tools would, and no service of the session's bus has
     # failed for want of the display.
     def notify(slot):
         host.succeed(f"{slot.desktop} notify-send lexe.cloud 'A notification'")
-        host.succeed(
-            f"{slot.desktop} timeout 30 ${xdotool} search --sync --onlyvisible --class xfce4-notifyd"
-        )
+        wait_for_window(slot, "--class xfce4-notifyd", 30)
         journal = host.succeed(f"{slot.run} journalctl -b --no-pager")
         assert "cannot open display" not in journal
 
@@ -391,9 +396,7 @@ in
     # while it runs, until it quits.
     def open_brave(slot):
         host.succeed(f"{slot.desktop} ${xdotool} key XF86WWW")
-        host.succeed(
-            f"{slot.desktop} timeout 120 ${xdotool} search --sync --onlyvisible --class brave-browser"
-        )
+        wait_for_window(slot, "--class brave-browser", 120)
         cgroup = host.succeed(f"{slot.run} sh -c 'cat /proc/$(pgrep -o -x brave)/cgroup'").strip()
         assert re.fullmatch(r"0::/user\.slice/.*/user@1000\.service/app\.slice/app-.+\.scope", cgroup), cgroup
         print(f"Brave runs in {cgroup}")
@@ -405,9 +408,7 @@ in
     def open_page(slot):
         host.succeed(f"{slot.agent} sh -c 'echo \"<title>{page_title}</title>\" > {page}'")
         host.succeed(f"{slot.desktop} brave file://{page}")
-        host.succeed(
-            f"{slot.desktop} timeout 60 ${xdotool} search --sync --onlyvisible --name '{page_title}'"
-        )
+        wait_for_window(slot, f"--name '{page_title}'", 60)
         host.wait_until_succeeds(f"{slot.agent} sh -c 'grep -aq {page} {brave_profile}/Sessions/*'")
 
 
@@ -416,9 +417,7 @@ in
     # next boot sees how it quit this time.
     def brave_restored(slot):
         host.succeed(f"{slot.desktop} ${xdotool} key XF86WWW")
-        host.succeed(
-            f"{slot.desktop} timeout 120 ${xdotool} search --sync --onlyvisible --name '{page_title}'"
-        )
+        wait_for_window(slot, f"--name '{page_title}'", 120)
         host.wait_until_succeeds(f"{slot.agent} {brave_exit} | grep -qx Crashed")
 
 
