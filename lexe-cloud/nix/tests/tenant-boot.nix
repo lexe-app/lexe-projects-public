@@ -11,11 +11,13 @@
 # its desktop, that Brave, opened in it, quits cleanly at the stop
 # although it runs outside the desktop's unit, and shows its page again
 # when opened at the next boot, though its lock then names another
-# computer, that the stop needs no SIGKILL, and that it kills, 5 s in, the
-# agent's programs that ignore SIGTERM; and prints how long each step
-# took, the CPU the start used, the container's boot as its systemd saw
-# it, and the program each stop waited for longest, or what it killed and
-# what that was doing.
+# computer, that the stop needs no SIGKILL, even with the agent's xfconfd,
+# which the desktop's panel calls as it exits, stopped first, and that it
+# kills the agent's programs that ignore SIGTERM: the session's 5 s in, and
+# the user manager's services 2 s after; and prints how long each step
+# took, the CPU the start used, the container's boot as its systemd saw it,
+# and the program and the service each stop waited for longest, or what it
+# killed and what that was doing.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -131,12 +133,15 @@ let
   '';
 
   # Once container `$1`'s desktop stop script has run 4.5 s, prints each
-  # program still in the session, as the script finds them, with its
-  # threads' kernel stacks, then their backtraces: what a program the stop
-  # kills was waiting for. It waits for the script without forking, so as
-  # not to slow the stop. A backtrace stops its program for up to about a
-  # second in a slow VM, so that one about to exit could pass the kill at
-  # 5 s for it: hence only of those still running 4.5 s in.
+  # of the session's programs still running, as the script finds them,
+  # with its threads' kernel stacks, then their backtraces: what a program
+  # the stop kills was waiting for. It waits for the script without
+  # forking, so as not to slow the stop. A backtrace stops its program for
+  # up to about a second in a slow VM, so that one about to exit could
+  # pass the kill at 5 s for it: hence only of those still running 4.5 s
+  # in. It leaves the user manager's services alone: a program may be
+  # waiting for one, which the script asks only once the session's
+  # programs are gone.
   stuck = pkgs.writeShellScript "lexe-cloud-stuck-programs" ''
     PATH=${lib.makeBinPath [ pkgs.coreutils ]}:$PATH
     shopt -s nullglob
@@ -162,11 +167,7 @@ let
     read -r now _ < /proc/uptime
     echo "== $now s since boot"
     left=()
-    for procs in "$unit/cgroup.procs" "$manager"/*.slice/{,*.slice/}*/cgroup.procs; do
-      case $procs in
-        */dbus-broker.service/* | */pipewire.service/* | \
-          */pipewire-pulse.service/* | */wireplumber.service/*) continue ;;
-      esac
+    for procs in "$unit/cgroup.procs" "$manager"/*.slice/{,*.slice/}*.scope/cgroup.procs; do
       mapfile -t pids < "$procs" || continue
       for pid in "''${pids[@]}"; do
         read -r comm < "/proc/$pid/comm" || continue
@@ -540,8 +541,9 @@ in
 
 
     # Two programs of the agent's that ignore SIGTERM, where the desktop's
-    # stop looks for its programs: one in the desktop's unit and one in a
-    # unit of the agent's user manager.
+    # stop looks for its programs: one in the desktop's unit, which it asks
+    # with the session's programs, and one in a service of the agent's user
+    # manager, which it asks after them.
     def start_stubborn(slot):
         host.succeed(
             f"{slot.run} ${stubbornInDesktop}",
@@ -569,7 +571,7 @@ in
     # cgroup, and when the stop script asked it to stop (`term`), it took
     # that signal (`took`; a fatal SIGTERM is taken as SIGKILL), the script
     # killed it (`kill`) and its last thread exited (`exit`), in s from the
-    # script's start.
+    # script's start; and when the script ended.
     def stop_programs(samples, trace):
         seen = {}
         for line in samples.splitlines():
@@ -626,21 +628,27 @@ in
                     exit=since(exited),
                 )
             )
-        return programs
+        ended = max(t for t, tid, _, e, _ in events if e == "sched_process_exit" and tid == script)
+        return programs, since(ended)
 
 
-    # Stops it within its unit's TimeoutStopSec, 15 s, and so without
+    # Stops it within its unit's TimeoutStopSec, 17 s, and so without
     # killing it, as hostd does as the tenant sleeps, and closes its
     # volumes. With programs that ignore SIGTERM (`stubborn`), the desktop's
-    # stop kills them 5 to 10 s after it began, as the boot's journal says:
-    # 5 s after its script starts, which can be 2.5 s late on a VM without
-    # KVM.
+    # stop kills the session's 5 to 10 s after it began, as the boot's
+    # journal says: 5 s after its script starts, which can be 2.5 s late on
+    # a VM without KVM; and the user manager's services 2 s after that.
+    # With `xfconfd_stopped`, it first stops the agent's xfconfd, which
+    # keeps Xfce's settings: the desktop's panel, asking it as it exits
+    # whether its settings are locked, starts it again, as the test checks,
+    # and the stop must leave it to answer.
     #
-    # Prints the program the desktop's stop waited for longest. Without
+    # Prints the program of the session, and the service of the user
+    # manager, that the desktop's stop waited for longest. Without
     # `stubborn`, fails if the stop killed any program, naming each, after
-    # printing what the stop did to each and what those still running
-    # 4.5 s into its script were doing.
-    def sleep(n, slot, stubborn=False):
+    # printing what the stop did to each and what the session's programs
+    # still running 4.5 s into its script were doing.
+    def sleep(n, slot, stubborn=False, xfconfd_stopped=False):
         host.succeed(
             "${traceStart}",
             "systemd-run --collect --unit=lexe-cloud-sample-desktop"
@@ -648,6 +656,8 @@ in
             "systemd-run --collect --unit=lexe-cloud-stuck-programs"
             f" -p StandardOutput=truncate:/run/stuck-{n} ${stuck} {slot.name}",
         )
+        if xfconfd_stopped:
+            host.succeed(f"{slot.desktop} systemctl --user stop xfconfd.service")
         stopped = timed(f"systemctl stop {slot.unit}")
         print(f"boot {n}: stop {stopped} ms")
         result = host.succeed(f"systemctl show -P Result {slot.unit}").strip()
@@ -656,16 +666,27 @@ in
         for unit in ["lexe-cloud-sample-desktop", "lexe-cloud-stuck-programs"]:
             host.wait_until_fails(f"systemctl is-active --quiet {unit}")
         trace = host.succeed("echo 0 > /sys/kernel/tracing/tracing_on && cat /sys/kernel/tracing/trace")
-        programs = stop_programs(host.succeed(f"cat /run/samples-{n}"), trace)
+        programs, ended = stop_programs(host.succeed(f"cat /run/samples-{n}"), trace)
 
         def named(p):
             return f"{p['comm']} ({p['pid']}, {p['cgroup']}), asked at {p['term']} s, exited at {p['exit']} s"
 
+        def last(ps):
+            return named(max(ps, key=lambda p: p["exit"] or 0))
+
+        # The session's programs, which the stop asks first, and the user
+        # manager's services, which it asks once those are gone.
         asked = [p for p in programs if p["term"] is not None]
-        last = max(asked, key=lambda p: p["exit"] or 0)
+        services = [p for p in asked if p["cgroup"].startswith("user@") and p["cgroup"].endswith(".service")]
+        session = [p for p in asked if p not in services]
+        assert session, "The desktop's stop asked no program of the session"
+        assert services, "The desktop's stop asked no service of the user manager"
         print(
-            f"boot {n}: of the {len(asked)} programs the desktop's stop asked to stop, in s from its"
-            f" script's start, the last to exit: {named(last)}"
+            f"boot {n}: the desktop's stop, in s from its script's start:"
+            f" of the session's {len(session)} programs, the last to exit: {last(session)};"
+            f" of the user manager's {len(services)} services, asked from"
+            f" {min(p['term'] for p in services)} s, the last to exit: {last(services)};"
+            f" its script ended at {ended} s"
         )
         killed = [p for p in programs if p["kill"] is not None]
         if killed and not stubborn:
@@ -674,10 +695,12 @@ in
                 print(*p.values())
             print(host.succeed(f"cat /run/stuck-{n}"))
         assert stubborn or not killed, f"The desktop's stop killed {', '.join(map(named, killed))}"
+        if xfconfd_stopped:
+            assert any(p["comm"] == "xfconfd" for p in services), "Nothing started xfconfd again"
         if stubborn:
             journal = host.succeed(
                 f"journalctl -D {slot.root}/var/log/journal --boot=-0 --no-pager -o short-monotonic"
-                " --grep 'lexe.cloud desktop|Killing the session|status=9/KILL'"
+                " --grep 'lexe.cloud desktop|Killing the|status=9/KILL'"
             )
             print(journal)
 
@@ -687,11 +710,15 @@ in
                 assert line, f"Not in the journal: {message}"
                 return float(line[1 : line.index("]")])
 
-            killed = at("Killing the session's programs still running after 5 s") - at(
-                "Stopping lexe.cloud desktop"
+            first = at("Killing the session's programs still running after 5 s")
+            second = at("Killing the user manager's services still running 2 s after the session")
+            killed = first - at("Stopping lexe.cloud desktop")
+            print(
+                f"boot {n}: killed the session's programs {killed:.2f} s into the desktop's stop,"
+                f" and the user manager's services {second - first:.2f} s after"
             )
-            print(f"boot {n}: killed {killed:.2f} s into the desktop's stop")
             assert 5 <= killed < 10, killed
+            assert 2 <= second - first < 4, second - first
             # The user manager saw its program killed.
             assert "status=9/KILL" in journal
         slot.close()
@@ -702,12 +729,12 @@ in
     slot1 = Slot("slot1", "10.231.2.2")
     slot2 = Slot("slot2", "10.231.3.2")
 
-    with subtest("a tenant boots on new volumes"):
+    with subtest("a tenant boots on new volumes, and stops with its xfconfd stopped first"):
         boot(1, slot1)
         notify(slot1)
         open_brave(slot1)
         open_page(slot1)
-        sleep(1, slot1)
+        sleep(1, slot1, xfconfd_stopped=True)
 
     with subtest("and again on the same ones, Brave's lock naming another computer"):
         boot(2, slot1, brave_elsewhere=True)

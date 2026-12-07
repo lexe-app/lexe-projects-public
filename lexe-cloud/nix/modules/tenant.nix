@@ -48,29 +48,42 @@ let
   # starts next time as after a crash. On the agent's user bus, some of the
   # programs run in the user manager rather than the unit: Brave moves
   # itself into a scope there, and the bus starts services there, such as
-  # xfce4-notifyd and xfconfd. Each program gets one SIGTERM, and a SIGCONT
-  # in case it is stopped, then 5 s from the script's start to exit before
-  # SIGKILL; systemd stops Xvnc after. The user manager, its bus and the
-  # sound outlive the unit.
+  # xfce4-notifyd and xfconfd.
+  #
+  # It asks the session's programs first, the unit's and the scopes', and
+  # the user manager's services once those are gone: a program may call a
+  # service as it exits and wait for the answer, as xfce4-panel asks
+  # xfconfd whether its settings are locked. So each service is there to
+  # answer, or the bus starts it for the call, and xfconfd saves the
+  # settings once its last client has gone. Each gets one SIGTERM, and a
+  # SIGCONT in case it is stopped, then has until SIGKILL to exit: a
+  # program 5 s from the script's start, a service 2 s from when the
+  # session's programs are gone. systemd stops Xvnc after. The user
+  # manager, its bus and the sound outlive the unit.
   stopSession = pkgs.writeShellScript "lexe-cloud-desktop-stop" ''
     shopt -s nullglob
-    # 5 s from now, in µs, by bash's own clock, which takes no fork to read.
-    deadline=$((''${EPOCHREALTIME//[!0-9]/} + 5000000))
+    # Now, in µs, by bash's own clock, which takes no fork to read.
+    began=''${EPOCHREALTIME//[!0-9]/}
     read -r cgroup < /proc/self/cgroup
     unit=/sys/fs/cgroup''${cgroup#0::}
     manager=/sys/fs/cgroup/user.slice/user-${toString uid}.slice/user@${toString uid}.service
 
-    # The unit's processes but Xvnc, the main script and this one, and those
-    # of the user manager's units, in its slices, but the bus's and the
-    # sound's.
+    # The processes of set `$1`: `session`, the unit's but Xvnc's, the main
+    # script's and this one's, and those of the user manager's scopes, in
+    # its slices; `services`, those of its services there but the bus's
+    # and the sound's.
     programs() {
-      local procs pid pids comm
-      for procs in "$unit/cgroup.procs" "$manager"/*.slice/{,*.slice/}*/cgroup.procs; do
-        case $procs in
-          */dbus-broker.service/* | */pipewire.service/* | \
-            */pipewire-pulse.service/* | */wireplumber.service/*) continue ;;
+      local dir pid pids comm
+      case $1 in
+        session) set -- "$unit" "$manager"/*.slice/{,*.slice/}*.scope ;;
+        services) set -- "$manager"/*.slice/{,*.slice/}*.service ;;
+      esac
+      for dir; do
+        case $dir in
+          */dbus-broker.service | */pipewire.service | \
+            */pipewire-pulse.service | */wireplumber.service) continue ;;
         esac
-        mapfile -t pids < "$procs"
+        mapfile -t pids < "$dir/cgroup.procs" || continue
         for pid in "''${pids[@]}"; do
           case $pid in "$$" | "$BASHPID" | "$MAINPID") continue ;; esac
           read -r comm < "/proc/$pid/comm" || continue
@@ -83,21 +96,32 @@ let
     # forked `sleep` can take longer than its wait in a slow VM.
     exec {pause}<> <(:)
 
-    # Each is asked once, as are those that start meanwhile.
-    declare -A asked
-    while pids=$(programs); [[ -n $pids ]]; do
-      if ((''${EPOCHREALTIME//[!0-9]/} >= deadline)); then
-        echo "Killing the session's programs still running after 5 s"
-        kill -KILL $pids 2>/dev/null
-        break
-      fi
-      for pid in $pids; do
-        [[ -v asked[$pid] ]] && continue
-        asked[$pid]=1
-        kill -TERM "$pid" && kill -CONT "$pid"
-      done 2>/dev/null
-      read -rt 0.1 -u "$pause"
-    done
+    # Asks each program of set `$1` to stop, once, as those that start
+    # meanwhile, until none is left; at `$2`, in µs, says `$3` and kills
+    # what is left.
+    stop() {
+      local -A asked
+      local pids pid
+      while pids=$(programs "$1"); [[ -n $pids ]]; do
+        if ((''${EPOCHREALTIME//[!0-9]/} >= $2)); then
+          echo "$3"
+          # shellcheck disable=SC2086
+          kill -KILL $pids 2>/dev/null
+          return
+        fi
+        for pid in $pids; do
+          [[ -v asked[$pid] ]] && continue
+          asked[$pid]=1
+          kill -TERM "$pid" && kill -CONT "$pid"
+        done 2>/dev/null
+        read -rt 0.1 -u "$pause"
+      done
+    }
+
+    stop session $((began + 5000000)) \
+      "Killing the session's programs still running after 5 s"
+    stop services $((''${EPOCHREALTIME//[!0-9]/} + 2000000)) \
+      "Killing the user manager's services still running 2 s after the session"
     exit 0
   '';
 

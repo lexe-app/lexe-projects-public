@@ -323,10 +323,12 @@ A tenant that fails at any step keeps its slot, `failed` with why, until
 it sleeps or is provisioned again, and nothing it started keeps running.
 Sleeping a tenant stops its service and then its container, and ends its
 wait for its disk. The container's desktop asks its programs to quit while
-its display is still up, those in the agent's user manager too (Brave, in
-a scope of its own, and the services the session's bus starts), and kills
-any still running 5 seconds later; the host kills a container still
-stopping after 15 seconds. A request for a tenant that another request is
+its display is still up, Brave too, in a scope of the agent's user
+manager, and kills any still running 5 seconds later. Only once they are
+gone does it ask the user manager's services, such as those the session's
+bus starts, which a program may call as it quits, and it kills any still
+running 2 seconds later. The host kills a container still stopping after
+17 seconds. A request for a tenant that another request is
 provisioning waits until that one ends, and then goes on as if it had come
 then; with the same `H` and `wait: "claimed"`, it is answered at once.
 
@@ -352,14 +354,20 @@ traffic shaping in place, its tool server and desktop listening, the
 agent's files uid 1000 on disk and its agent able to sudo, and that the
 stop needs no SIGKILL. The first time, it also checks that a notification
 the agent sends shows on its desktop, and opens a page in Brave, opened
-as a user opens it, so that Brave moves itself out of the desktop's unit.
-The next two times, it checks that Brave quit at the stop as a session
-ends, not as it crashes; the second time, also that Brave, opened again,
-shows that page again, though the lock Brave left in the home was first
-pointed at another computer. It prints how long each step took, the CPU
-the start used, and the container's boot as its systemd saw it. Its VM
-has no KVM and runs several times slower than a host, so the times are
-for comparing with each other.
+as a user opens it, so that Brave moves itself out of the desktop's unit;
+and it stops the agent's xfconfd just before the stop, so that the
+desktop's panel, which calls it as it quits, starts it again. The next
+two times, it checks that Brave quit at the stop as a session ends, not
+as it crashes; the second time, also that Brave, opened again, shows that
+page again, though the lock Brave left in the home was first pointed at
+another computer. The third time, it starts two programs of the agent's
+that ignore SIGTERM, one in the desktop's unit and one a service of the
+agent's user manager, and checks that the stop kills the first 5 seconds
+in and the second 2 seconds after. It prints how long each step took,
+the CPU the start used, the container's boot as its systemd saw it, and
+what each stop waited for longest, or what it killed and what that was
+doing. Its VM has no KVM and runs several times slower than a host, so
+the times are for comparing with each other.
 
 ## Storage
 
