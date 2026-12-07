@@ -1,9 +1,9 @@
 //! Acts on a page as a person's hand would. A click is the mouse's, once the
-//! thing is scrolled into view, at the first of a few of its points, its
-//! middle first, where a click reaches it. Typing is the keyboard's, as its
-//! input method types, so the page's own code sees it as typed. A choice
-//! from a list is made with the list's keys, and a file goes in through the
-//! file chooser a click opens. No script runs in the page.
+//! thing is scrolled into view and drawn there, at the first of a few of its
+//! points, its middle first, where a click reaches it. Typing is the
+//! keyboard's, as its input method types, so the page's own code sees it as
+//! typed. A choice from a list is made with the list's keys, and a file goes
+//! in through the file chooser a click opens. No script runs in the page.
 //!
 //! Each act then waits for what it set off: a page it loads, or a tab it
 //! opens, as `browser_open` waits, or else for the requests it made to be
@@ -247,6 +247,9 @@ impl Open {
     /// How long each event of a press and its release may wait for its
     /// answer.
     const INPUT: Duration = Duration::from_secs(5);
+    /// The longest a click waits for its tab to be drawn anew
+    /// ([`Self::drawn`]).
+    const DRAWN: Duration = Duration::from_millis(300);
     /// What a reference whose thing went says.
     const GONE: &str = "That thing is no longer on the page: read the page \
                         again for what is there now.";
@@ -434,10 +437,11 @@ impl Open {
     }
 
     /// Where a click on `node` of `session`'s frame lands, in `tab`'s
-    /// viewport: once it is scrolled into view, the first of its points
-    /// ([`helpers::points`]) where a click reaches it. Fails if none does,
-    /// saying what covers it at the first point something does, or else
-    /// that each point would land on what holds it, or off the page.
+    /// viewport: once it is scrolled into view and [`Self::drawn`], the
+    /// first of its points ([`helpers::points`]) where a click reaches it.
+    /// Fails if none does, saying what covers it at the first point
+    /// something does, or else that each point would land on what holds it,
+    /// or off the page.
     async fn point(
         cdp: &Cdp,
         tab: &Tab,
@@ -450,6 +454,7 @@ impl Open {
             backend_node_id: node,
         };
         cdp.call(on, &scroll).await.map_err(|_| unshown())?;
+        Self::drawn(cdp, tab).await;
         let quads = dom::GetContentQuads {
             backend_node_id: node,
         };
@@ -507,6 +512,24 @@ impl Open {
             ),
             None => ToolError::Failed(Self::UNREACHED.to_owned()),
         })
+    }
+
+    /// Waits until the browser has drawn `tab` anew, for [`Self::DRAWN`] at
+    /// most. The browser sends a press to the frame that its last drawn
+    /// picture shows at the point, so right after a scroll a press may go
+    /// where the thing was. The browser takes a picture of a tab only once
+    /// it has drawn it anew, so taking one, unread, waits for that. A page's
+    /// code can hold up its drawing, so at the bound the click goes on
+    /// regardless.
+    async fn drawn(cdp: &Cdp, tab: &Tab) {
+        // The cheapest picture.
+        let picture = page::CaptureScreenshot {
+            format: "jpeg",
+            optimize_for_speed: true,
+            quality: 1,
+        };
+        let drawn = cdp.call(Some(&tab.session), &picture);
+        let _ = time::timeout(Self::DRAWN, drawn).await;
     }
 
     /// What a click at `point` of `session`'s viewport, which begins at

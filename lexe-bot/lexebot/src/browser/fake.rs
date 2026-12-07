@@ -130,6 +130,9 @@ struct Fake {
     /// Whether a mouse button's press or a key's down is left unanswered,
     /// as by a page busy in its handler.
     holding_presses: bool,
+    /// Whether it never draws its pages anew, so that a picture of one goes
+    /// unanswered.
+    undrawn: bool,
     /// The kind of each input event it was sent, in order.
     inputs: Vec<String>,
     /// What it does with a download: `allowAndName` saves it, and any
@@ -398,6 +401,12 @@ impl FakeBrowser {
     /// page busy in its handler.
     pub fn hold_presses(&self) {
         self.0.lock().unwrap().holding_presses = true;
+    }
+
+    /// Makes it never draw its pages anew, as for a page whose code holds up
+    /// its drawing.
+    pub fn never_draw(&self) {
+        self.0.lock().unwrap().undrawn = true;
     }
 
     /// The kind of each input event it was sent, in order.
@@ -1061,7 +1070,11 @@ impl Fake {
                 self.behavior = behavior.to_owned();
                 result(json!({}))
             }
+            "Page.captureScreenshot" if self.undrawn => {
+                return (Vec::new(), false);
+            }
             "Network.enable"
+            | "Page.captureScreenshot"
             | "Page.enable"
             | "Target.activateTarget"
             | "Target.setAutoAttach"

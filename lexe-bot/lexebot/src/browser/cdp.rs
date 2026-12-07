@@ -783,6 +783,20 @@ pub mod page {
     #[serde(transparent)]
     pub struct LoaderId(pub String);
 
+    /// `Page.captureScreenshot`, which answers once the page is drawn anew.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CaptureScreenshot {
+        pub format: &'static str,
+        pub optimize_for_speed: bool,
+        pub quality: u8,
+    }
+
+    impl Command for CaptureScreenshot {
+        const METHOD: &'static str = "Page.captureScreenshot";
+        type Returns = Empty;
+    }
+
     /// `Page.enable`.
     #[derive(Serialize)]
     pub struct Enable {}

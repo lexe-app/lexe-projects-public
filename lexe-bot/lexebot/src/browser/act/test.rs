@@ -20,6 +20,7 @@ use tokio::{net::TcpListener, sync::Notify, time};
 use super::*;
 use crate::{
     browser::{
+        cdp::Cdp,
         fake::{FakeBrowser, Reaction, Site},
         test::{URL, node, run_in},
     },
@@ -500,6 +501,24 @@ async fn a_thing_in_a_frame_is_clicked_beside_its_tabs_banner() {
         (&pressed["x"], &pressed["y"]),
         (&json!(75.0), &json!(142.5))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_never_drawn_is_still_clicked() {
+    let rig = Rig::new();
+    let link = rig.open_framed().await;
+    rig.browser.never_draw();
+
+    // The click waits for its tab to be drawn anew, which it never is, for
+    // its bound of 300 ms, well short of a call's own timeout.
+    let started = time::Instant::now();
+    let input = json!({ "ref": link, "element": "the Far link" });
+    let answer = rig.call("browser_click", input).await.unwrap();
+    assert_eq!(answer["title"], json!({ "untrusted": "Next" }));
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    assert!(waited < Cdp::TIMEOUT, "{waited:?}");
+    assert_eq!(rig.browser.sent("Page.captureScreenshot").len(), 1);
 }
 
 #[tokio::test]
@@ -1234,12 +1253,13 @@ async fn a_real_browser_acts_as_a_person() {
     // Links the page scrolls to show: just below the fold of a page a
     // little taller than the viewport, far down a long page, and far down
     // long frames far down a long page, of this site and of another, whose
-    // links mark their frame.
+    // links mark their frame or open the next page in the whole tab.
     let links = [
         ("/example", "Learn more", "title", "Next"),
         ("/long", "Far below", "title", "Next"),
         ("/framed", "Near link", "changed", "Clicked Near link"),
         ("/framed", "Far link", "changed", "Clicked Far link"),
+        ("/framed-away", "Far away", "title", "Next"),
     ];
     for (path, name, field, shows) in links {
         let page = open(path).await;
@@ -1392,6 +1412,14 @@ async fn serve_pages() -> (String, Arc<Notify>) {
         "<title>Framed</title>{filler}<iframe src=/near-long></iframe>\
          <iframe src={other}/far-long></iframe>{filler}"
     );
+    let framed_away = format!(
+        "<title>Framed away</title>{filler}\
+         <iframe src={other}/far-away></iframe>{filler}"
+    );
+    let far_away = format!(
+        "<title>Far away</title>{filler}<a href=/next target=_top>Far \
+         away</a>{filler}"
+    );
     let covered_far = format!("{filler}{covered}");
     // A frame of another site at the top of its page, whose link a banner
     // of the page covers.
@@ -1461,6 +1489,8 @@ async fn serve_pages() -> (String, Arc<Notify>) {
         .route("/framed", get(Html(framed)))
         .route("/near-long", get(Html(long_frame("Near link"))))
         .route("/far-long", get(Html(long_frame("Far link"))))
+        .route("/framed-away", get(Html(framed_away)))
+        .route("/far-away", get(Html(far_away)))
         .route("/links", get(Html(links)))
         .route(
             "/next",
