@@ -10,7 +10,9 @@
 //! - A device asks for each picture ([`Driver::frame`]), and for the next only
 //!   once it has the last, so nothing queues up for a slow one. A tab's
 //!   [`Stream`] runs while devices ask: the browser's screencast, which sends a
-//!   picture as the page paints, paced to [`Live::GAP`].
+//!   picture as the page paints, paced to [`Live::GAP`]. An ask for a chat with
+//!   no tab yet waits while a call of the chat's is under way ([`Calling`]),
+//!   which may give it one.
 //! - A person takes control of a tab by their device's word, and gives it back
 //!   ([`Driver::control`]); it lapses [`Live::LAPSE`] after its take or their
 //!   last input. Their input goes to the tab in order ([`Hand`]), and what they
@@ -94,6 +96,9 @@ struct LiveState {
     allowances: HashMap<ClientId, Allowance>,
     /// How many calls of each chat wait for control of its tab to end.
     waiting: HashMap<Chat, usize>,
+    /// How many calls of each chat are under way, running or waiting their
+    /// turn.
+    calling: HashMap<Chat, usize>,
     /// The chats whose tab a person's input reached since a call last
     /// used it.
     touched: HashSet<Chat>,
@@ -170,12 +175,20 @@ struct Waiting<'a> {
     chat: Chat,
 }
 
+/// A call of a chat's, counted in from its start to its end.
+pub(super) struct Calling {
+    live: Arc<Live>,
+    chat: Chat,
+}
+
 /// Why an ask is answered without a picture.
 enum Unseen {
     /// None came in time: `same`.
     Late,
     /// No call published a browser that is open.
     NotOpen,
+    /// The chat has no tab, which a call of its under way may give it.
+    NoTabYet,
     /// None can come, as the words say: `closed`.
     Closed(&'static str),
 }
@@ -271,7 +284,7 @@ impl Driver {
 
         let picture = match pictured {
             Ok(picture) => Some(picture),
-            Err(Unseen::Late | Unseen::NotOpen) => None,
+            Err(Unseen::Late | Unseen::NotOpen | Unseen::NoTabYet) => None,
             Err(Unseen::Closed(why)) => return closed(why),
         };
         let view = self.view_state(client, chat).await;
@@ -389,6 +402,12 @@ impl Driver {
             published.as_mut().enable();
             match self.live.view(chat, width) {
                 Err(Unseen::NotOpen) => (),
+                // The call publishes the chat's tab, or ends without one.
+                Err(Unseen::NoTabYet) => tokio::select! {
+                    () = published => continue,
+                    () = time::sleep_until(deadline) =>
+                        return Err(Unseen::Late),
+                },
                 viewed => return viewed,
             }
 
@@ -673,7 +692,12 @@ impl Live {
             return Ok(view.pictures.subscribe());
         }
         let cdp = state.cdp().ok_or(Unseen::NotOpen)?;
-        let target = target.ok_or(Unseen::Closed(Self::NO_PAGE))?;
+        let Some(target) = target else {
+            return Err(match state.calling.contains_key(&chat) {
+                true => Unseen::NoTabYet,
+                false => Unseen::Closed(Self::NO_PAGE),
+            });
+        };
         let id = state.next();
         let (pictures, receiver) = watch::channel(None);
         let view = View {
@@ -942,6 +966,16 @@ impl LiveState {
         let mut held = self.controls.keys().copied();
         held.find(|chat| self.tabs.get(chat) == Some(target))
     }
+
+    /// Counts one of `chat`'s out of `counts`, which keeps no zero.
+    fn count_out(counts: &mut HashMap<Chat, usize>, chat: Chat) {
+        if let Entry::Occupied(mut count) = counts.entry(chat) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
+    }
 }
 
 impl Control {
@@ -997,13 +1031,25 @@ impl<'a> Waiting<'a> {
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        let mut state = self.live.lock();
-        if let Entry::Occupied(mut count) = state.waiting.entry(self.chat) {
-            *count.get_mut() -= 1;
-            if *count.get() == 0 {
-                count.remove();
-            }
+        LiveState::count_out(&mut self.live.lock().waiting, self.chat);
+    }
+}
+
+impl Calling {
+    pub(super) fn new(live: &Arc<Live>, chat: Chat) -> Self {
+        *live.lock().calling.entry(chat).or_default() += 1;
+        Self {
+            live: live.clone(),
+            chat,
         }
+    }
+}
+
+impl Drop for Calling {
+    /// Wakes the asks that waited for the chat's tab.
+    fn drop(&mut self) {
+        LiveState::count_out(&mut self.live.lock().calling, self.chat);
+        self.live.changed.notify_waiters();
     }
 }
 

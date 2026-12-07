@@ -572,6 +572,67 @@ async fn an_ask_while_a_call_holds_the_browser_is_answered() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_ask_during_a_chats_first_open_waits_for_its_tab() {
+    let rig = Rig::new().await;
+    let computer = rig.computer.clone() as Arc<dyn Computer>;
+    let frame = || rig.driver.frame(computer.clone(), 1, chat(2), None, 640);
+    // Chat 2's first open waits its turn while another call holds the
+    // browser, then opens the chat's tab.
+    let held = rig.driver.state.clone().lock_owned().await;
+    let url = Url::parse(HELP).unwrap();
+    let opening = async {
+        let say = &mut |_: &str| ();
+        rig.driver.open(&*rig.computer, chat(2), &url, say).await
+    };
+    let releasing = async {
+        time::sleep(Duration::from_secs(1)).await;
+        drop(held);
+    };
+    let (opened, framed, ()) = tokio::join!(opening, frame(), releasing);
+    opened.unwrap();
+    assert!(matches!(framed, BrowserFrameOutcome::Frame { .. }));
+
+    let BrowserFrameOutcome::Frame { view, .. } = frame().await else {
+        panic!("No picture");
+    };
+    assert_eq!(view.title, "Help");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
+    let rig = Rig::new().await;
+    let computer = rig.computer.clone() as Arc<dyn Computer>;
+    let frame = || rig.driver.frame(computer.clone(), 1, chat(2), None, 640);
+    // Chat 2's first call, a read of the tab it doesn't have, waits its turn
+    // past the ask's bound.
+    let held = rig.driver.state.clone().lock_owned().await;
+    let reading = async {
+        let say = &mut |_: &str| ();
+        rig.driver.read(&*rig.computer, chat(2), say).await
+    };
+    let asking = async {
+        let asked = Instant::now();
+        let same = frame().await;
+        assert!(asked.elapsed() >= Live::WAIT);
+        drop(held);
+        same
+    };
+    let (read, same) = tokio::join!(reading, asking);
+    assert!(read.is_err());
+    let view =
+        BrowserViewState::new(None, "", BrowserControlState::None, false);
+    assert_eq!(same, BrowserFrameOutcome::Same { view });
+
+    // With no call of the chat's under way, an ask is closed at once.
+    let asked = Instant::now();
+    let closed = BrowserFrameOutcome::Closed {
+        why: Live::NO_PAGE.to_owned(),
+    };
+    assert_eq!(frame().await, closed);
+    assert!(asked.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
 async fn references_go_stale_after_input() {
     let rig = Rig::new().await;
     let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;

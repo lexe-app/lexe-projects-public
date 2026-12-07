@@ -54,7 +54,7 @@ use tokio::{
 use self::{
     act::Act,
     download::{Downloading, Taking},
-    live::Live,
+    live::{Calling, Live},
 };
 use super::{
     cdp::{
@@ -301,6 +301,8 @@ struct Endpoint {
 struct Using {
     state: OwnedMutexGuard<State>,
     shared: Arc<AsyncMutex<State>>,
+    /// The call's count in the live view, for a call of a chat's.
+    calling: Option<Calling>,
 }
 
 impl Driver {
@@ -565,14 +567,10 @@ impl Driver {
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, ToolError> {
-        loop {
-            self.live.until_free(chat, say).await;
-            let using = self.using(computer, say).await?;
-            // A person may have taken control while the call waited.
-            if self.live.is_free(chat) {
-                return Ok(using);
-            }
-        }
+        let calling = Calling::new(&self.live, chat);
+        let mut using = self.using_free(computer, chat, say).await?;
+        using.calling = Some(calling);
+        Ok(using)
     }
 
     /// The browser for one call of `chat`'s that switches to or closes tab
@@ -585,16 +583,36 @@ impl Driver {
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Using, TargetId), ToolError> {
+        let calling = Calling::new(&self.live, chat);
         loop {
-            let mut using = self.using_for(computer, chat, say).await?;
+            let mut using = self.using_free(computer, chat, say).await?;
             let open = using.open();
             open.chat_tab(chat).await?;
             let target = open.numbered(number)?;
             if self.live.take_tab(chat, &target) {
+                using.calling = Some(calling);
                 return Ok((using, target));
             }
             drop(using);
             self.live.until_tab_free(&target, say).await;
+        }
+    }
+
+    /// The browser, attached or started, once no person holds control of
+    /// `chat`'s tab.
+    async fn using_free(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Using, ToolError> {
+        loop {
+            self.live.until_free(chat, say).await;
+            let using = self.using(computer, say).await?;
+            // A person may have taken control while the call waited.
+            if self.live.is_free(chat) {
+                return Ok(using);
+            }
         }
     }
 
@@ -650,6 +668,7 @@ impl Driver {
         Ok(Using {
             state,
             shared: self.state.clone(),
+            calling: None,
         })
     }
 
