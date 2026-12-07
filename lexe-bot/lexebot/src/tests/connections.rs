@@ -1493,6 +1493,268 @@ async fn without_a_provider_an_offer_says_so() {
     running.stop().await;
 }
 
+/// The model's replies: an offer of a connection, `input`, then `after`.
+fn offering_as(input: &str, after: &str) -> [Reply; 2] {
+    let offer = [("o1", "offer_connection", input)];
+    [Reply::calls("", &offer), Reply::text(after)]
+}
+
+/// With mail connected at Google, an offer of Microsoft shows its card
+/// all the same, and only a Microsoft connection settles it: not another
+/// Google account connected after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_of_a_provider_waits_for_it() {
+    let google = FakeGoogle::start().await;
+    // Only its client: the test writes the Microsoft connection itself.
+    let microsoft = FakeMicrosoft::start().await;
+    let clients = ConnectClients {
+        google: Some(google.client.clone()),
+        microsoft: Some(microsoft.client.clone()),
+    };
+    let mut world = world_of(clients, &google.url).await;
+    let input = "{\"kind\": \"mail\", \"provider\": \"microsoft\"}";
+    let endpoint =
+        ScriptedEndpoint::start(offering_as(input, "Connected")).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::new(&running);
+    let providers =
+        vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
+    client
+        .connections(ConnectionsState::Ready { providers })
+        .await;
+    google.consent(give(ada()));
+    connected(client.connect(&[Grant::Mail]).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    world.path_is(chat, &OFFERED).await;
+    google.consent(give(bob()));
+    connected(client.connect(&[Grant::Mail]).await);
+    world.path_is(chat, &OFFERED).await;
+    running.stop().await;
+
+    // Connected at Microsoft while the home was down.
+    let carol = carol();
+    let entry = OAuthEntry {
+        connection: ConnectionId::from_rng(&mut SysRng::new()),
+        provider: ConnectionProvider::Microsoft,
+        subject: carol.id.clone(),
+        refresh_token: "M.carol".to_owned(),
+        scopes: vec!["Mail.ReadWrite".to_owned()],
+        rest: Default::default(),
+    };
+    let record = Body::Connection {
+        connection: Connection {
+            id: entry.connection,
+            home: world.home,
+            provider: ConnectionProvider::Microsoft,
+            address: carol.address.clone(),
+            grants: vec![Grant::Mail],
+            state: ConnectionState::Connected,
+        },
+        re: None,
+    };
+    let (version, mut vault) = world.vault();
+    vault.entries.push(VaultEntry::OAuth(entry));
+    world.set_vault(version + 1, &vault);
+    world.write_as_home(vec![record]);
+    let running = world.start_agent(&endpoint).await;
+    let result =
+        "result o1: {\"connected\":\"carol@outlook.com\",\"grants\":\"mail\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(chat, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// With mail connected, an offer of another account shows its card, and
+/// the account connected after it settles it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_of_another_account_waits_for_one() {
+    let (mut world, google) = world().await;
+    let input = "{\"kind\": \"mail\", \"another\": true}";
+    let endpoint =
+        ScriptedEndpoint::start(offering_as(input, "Connected")).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::ready(&running).await;
+    google.consent(give(ada()));
+    connected(client.connect(&[Grant::Mail]).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    world.path_is(chat, &OFFERED).await;
+    google.consent(give(bob()));
+    connected(client.connect(&[Grant::Mail]).await);
+    let result =
+        "result o1: {\"connected\":\"bob@example.com\",\"grants\":\"mail\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(chat, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// An offer of a broken connection's account has the flow suggest that
+/// account at Google's page, and its connection settles it; an offer that
+/// names no account suggests none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_of_an_account_suggests_it() {
+    let (mut world, google) = world().await;
+    let mend = "{\"kind\": \"mail\", \"account\": \" Ada@Example.com\"}";
+    let replies = offering("Connected")
+        .into_iter()
+        .chain(offering_as(mend, "Mended"));
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::ready(&running).await;
+
+    let first = chat_id();
+    world.new_chat(first, "Read my mail");
+    world.path_is(first, &OFFERED).await;
+    google.consent(give(ada()));
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let result =
+        "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(first, &expected).await;
+    assert_eq!(google.hints(), [None]);
+
+    // Google refuses Ada's grant.
+    google.revoke_account(&ada().subject);
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    connections.access_token(&id).await.unwrap_err();
+    world.connection(id, is_broken).await;
+
+    let second = chat_id();
+    world.new_chat(second, "Read my mail");
+    world.path_is(second, &OFFERED).await;
+    google.consent(give(ada()));
+    assert_eq!(connected(client.connect(&[Grant::Mail]).await), id);
+    let hint = Some("ada@example.com".to_owned());
+    assert_eq!(google.hints(), [None, hint]);
+    let expected = offered(&["allowed", result, "assistant: Mended"]);
+    world.path_is(second, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// An offer of an account waits for that account's provider: once the
+/// account is gone, a Microsoft account at its address doesn't settle an
+/// offer of a Google one, and another Google account does, its result
+/// noting that the account named is no longer connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_of_an_account_waits_for_its_provider() {
+    let google = FakeGoogle::start().await;
+    // Only its client: the test writes the Microsoft connection itself.
+    let microsoft = FakeMicrosoft::start().await;
+    let clients = ConnectClients {
+        google: Some(google.client.clone()),
+        microsoft: Some(microsoft.client.clone()),
+    };
+    let mut world = world_of(clients, &google.url).await;
+    let input = "{\"kind\": \"mail\", \"account\": \"ada@example.com\"}";
+    let endpoint =
+        ScriptedEndpoint::start(offering_as(input, "Connected")).await;
+    let providers =
+        || vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::new(&running);
+    let ready = ConnectionsState::Ready {
+        providers: providers(),
+    };
+    client.connections(ready).await;
+    google.consent(give(ada()));
+    let ada = connected(client.connect(&[Grant::Mail]).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    world.path_is(chat, &OFFERED).await;
+    world.disconnect(ada);
+    world
+        .connection(ada, ConnectionState::is_disconnected)
+        .await;
+    running.stop().await;
+
+    // Ada at Microsoft, connected while the home was down.
+    let entry = OAuthEntry {
+        connection: ConnectionId::from_rng(&mut SysRng::new()),
+        provider: ConnectionProvider::Microsoft,
+        subject: "00000000-0000-0000-0000-00000000ada0".to_owned(),
+        refresh_token: "M.ada".to_owned(),
+        scopes: vec!["Mail.ReadWrite".to_owned()],
+        rest: Default::default(),
+    };
+    let record = Body::Connection {
+        connection: Connection {
+            id: entry.connection,
+            home: world.home,
+            provider: ConnectionProvider::Microsoft,
+            address: "ada@example.com".to_owned(),
+            grants: vec![Grant::Mail],
+            state: ConnectionState::Connected,
+        },
+        re: None,
+    };
+    let (version, mut vault) = world.vault();
+    vault.entries.push(VaultEntry::OAuth(entry));
+    world.set_vault(version + 1, &vault);
+    world.write_as_home(vec![record]);
+
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::new(&running);
+    let ready = ConnectionsState::Ready {
+        providers: providers(),
+    };
+    client.connections(ready).await;
+    google.consent(give(bob()));
+    connected(client.connect(&[Grant::Mail]).await);
+    let result = "result o1: {\"connected\":\"bob@example.com\",\
+                  \"grants\":\"mail\",\"note\":\"The user connected \
+                  bob@example.com rather than ada@example.com, which this \
+                  home no longer connects\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(chat, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Another account at its provider settles an offer of a broken account,
+/// and its result notes that the account named is still broken, as it
+/// stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_account_settles_an_offer_of_a_broken_one() {
+    let (mut world, google) = world().await;
+    let mend = "{\"kind\": \"mail\", \"account\": \"ada@example.com\"}";
+    let endpoint =
+        ScriptedEndpoint::start(offering_as(mend, "Connected")).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut client = Client::ready(&running).await;
+    google.consent(give(ada()));
+    let id = connected(client.connect(&[Grant::Mail]).await);
+
+    // Google refuses Ada's grant.
+    google.revoke_account(&ada().subject);
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    connections.access_token(&id).await.unwrap_err();
+    world.connection(id, is_broken).await;
+
+    let chat = chat_id();
+    world.new_chat(chat, "Read my mail");
+    world.path_is(chat, &OFFERED).await;
+    google.consent(give(bob()));
+    connected(client.connect(&[Grant::Mail]).await);
+    let result = "result o1: {\"connected\":\"bob@example.com\",\
+                  \"grants\":\"mail\",\"note\":\"The user connected \
+                  bob@example.com rather than ada@example.com, which is \
+                  still broken\"}";
+    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    world.path_is(chat, &expected).await;
+    world.connection(id, is_broken).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 // --- Disconnecting by the agent --- //
 
 /// The model's replies: a `disconnect_account` call for `account`, then
@@ -2221,7 +2483,13 @@ impl OAuthProvider for PanickingGoogle {
         None
     }
 
-    fn authorize_url(&self, _: &[Grant], _: &str, _: &str) -> String {
+    fn authorize_url(
+        &self,
+        _: &[Grant],
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> String {
         panic!("A sign-in panicked, as the test asked");
     }
 

@@ -16,10 +16,11 @@ use lexe_bot_agent::{
     tools::{self as agent_tools, Tool, ToolContext, ToolError, truncate},
 };
 use lexe_bot_core::{
-    ids::{ChatId, HomeId},
+    ids::{ChatId, HomeId, NodeId},
     log::{
         Connection, ConnectionProvider, ConnectionState, Gate, Grant, Mode,
-        Payload, Request, SendMode, model::Model,
+        Payload, Request, SendMode,
+        model::{Chat, Model},
     },
 };
 use lexe_sha256::sha256;
@@ -76,9 +77,11 @@ const GUIDELINES: &[&str] = &[
      no.",
     "Never ask the user for a password, a code or a token: a connection is \
      made at the provider's own page, through offer_connection.",
-    "The user disconnects an account under Settings, Connections, or has you \
-     do it with disconnect_account. Never send the user to the provider's \
-     own account settings to disconnect an account or to connect it again.",
+    "A broken connection works again once the user connects that account \
+     again: offer it with offer_connection, its address as `account`. The \
+     user disconnects an account under Settings, Connections, or has you do \
+     it with disconnect_account. Never send the user to the provider's own \
+     account settings to mend an account or to disconnect it.",
     "To read a mail's attachment, save it with save_attachment and open it \
      with a program on the computer. If no program there can read it, tell \
      the user plainly what is missing; never guess what it holds.",
@@ -120,6 +123,13 @@ struct DeleteEvent(Arc<Reach>);
 #[derive(Deserialize)]
 struct OfferInput {
     kind: Grant,
+    /// The provider to connect, of those the home connects.
+    provider: Option<ConnectionProvider>,
+    /// A connection's address, to connect that account again.
+    account: Option<String>,
+    /// One more account, though one grants the kind already.
+    #[serde(default)]
+    another: bool,
 }
 
 #[derive(Deserialize)]
@@ -350,18 +360,26 @@ impl ListConnections {
     fn list(&self) -> String {
         let connections = self.0.source.connections();
         let connections = connections.iter().map(|connection| {
-            json!({
+            let mut shown = json!({
                 "id": connection.id,
                 "provider": connection.provider,
                 "address": connection.address,
                 "grants": connection.grants,
                 "state": connection.state,
-            })
+            });
+            if let ConnectionState::Broken { .. } = connection.state {
+                shown["mend"] = json!(
+                    "Offer it again: offer_connection with its address as \
+                     `account`"
+                );
+            }
+            shown
         });
         let mut list =
             json!({ "connections": connections.collect::<Vec<_>>() });
-        if let Some(why) = self.0.source.unavailable() {
-            list["unavailable"] = json!(why);
+        match self.0.source.unavailable() {
+            Some(why) => list["unavailable"] = json!(why),
+            None => list["providers"] = json!(self.0.source.providers()),
         }
         list.to_string()
     }
@@ -374,8 +392,9 @@ impl Tool for ListConnections {
     }
 
     fn description(&self) -> &str {
-        "List the user's connected mail and calendar accounts: each one's \
-         id, provider, address, what it grants and whether it works."
+        "List the user's connected mail and calendar accounts, each one's \
+         id, provider, address, what it grants and whether it works, and the \
+         providers this home connects."
     }
 
     fn schema(&self) -> Value {
@@ -407,43 +426,173 @@ impl Tool for ListConnections {
     }
 }
 
+impl OfferInput {
+    /// Whether it names what to connect, so that its card shows though a
+    /// connection grants the kind already.
+    fn names(&self) -> bool {
+        self.provider.is_some() || self.account.is_some() || self.another
+    }
+
+    /// Whether `connection` gives what it offers: working, it grants the
+    /// kind, and at the provider named, or at that of `named`, the
+    /// connection its `account` named when it was called. Another account
+    /// there settles it as well as `named`'s.
+    fn fits(
+        &self,
+        connection: &Connection,
+        named: Option<&Connection>,
+    ) -> bool {
+        let provider = named.map(|named| named.provider).or(self.provider);
+        connection.state == ConnectionState::Connected
+            && connection.grants.contains(&self.kind)
+            && provider.is_none_or(|p| p == connection.provider)
+    }
+
+    /// The connection of `home` its `account` named when the log wrote the
+    /// call, at record `seq`, though it may have ended since.
+    fn named_at<'a>(
+        &self,
+        model: &'a Model,
+        home: HomeId,
+        seq: u64,
+    ) -> Option<&'a Connection> {
+        let account = self.account.as_deref()?;
+        let mut then = model.connections_at(home, seq);
+        then.find(|connection| helpers::is_at(connection, account))
+    }
+}
+
 impl OfferConnection {
     const NAME: &str = "offer_connection";
 
     /// What `input` offers to connect, if it is something to connect.
-    fn kind(input: &str) -> Option<Grant> {
+    fn parse(input: &str) -> Option<OfferInput> {
         let input = serde_json::from_str::<OfferInput>(input).ok()?;
-        (input.kind != Grant::Unknown).then_some(input.kind)
+        (input.kind != Grant::Unknown).then_some(input)
     }
 
-    /// The home's working connection that grants `kind`, if any.
-    fn granting(&self, kind: Grant) -> Option<Connection> {
-        self.0.source.connections().into_iter().find(|connection| {
-            connection.state == ConnectionState::Connected
-                && connection.grants.contains(&kind)
+    /// Why the home can't show `offer`'s card, if it can't: it connects
+    /// nothing, or the offer names what it can't connect.
+    fn refusal(&self, offer: &OfferInput) -> Option<String> {
+        let source = &self.0.source;
+        let kind = helpers::kind(offer.kind);
+        if let Some(why) = source.unavailable() {
+            return Some(format!(
+                "Nothing connects the user's {kind} on this home: {why}"
+            ));
+        }
+        let mut provider = offer.provider;
+        if let Some(account) = &offer.account {
+            let connection = match self.0.named(account) {
+                Ok(connection) => connection,
+                Err(why) => return Some(why),
+            };
+            if offer.another {
+                return Some(
+                    "`account` connects that account again and `another` one \
+                     more: name one or the other"
+                        .to_owned(),
+                );
+            }
+            let at = connection.provider;
+            if provider.is_some_and(|provider| provider != at) {
+                let (address, at) = (connection.address, helpers::provider(at));
+                return Some(format!(
+                    "{address} is connected through {at}: leave `provider` \
+                     out"
+                ));
+            }
+            provider = Some(at);
+        }
+        let providers = source.providers();
+        let provider = provider.filter(|p| !providers.contains(p))?;
+        let names = providers.iter().map(|p| helpers::provider(*p));
+        let names = names.collect::<Vec<_>>().join(", ");
+        Some(match provider {
+            ConnectionProvider::Unknown => format!(
+                "This home doesn't connect that provider: it connects {names}"
+            ),
+            provider => format!(
+                "This home doesn't connect {}: it connects {names}",
+                helpers::provider(provider)
+            ),
         })
     }
 
-    /// Says what grants the kind `input` asks for, once approved, or at
-    /// once if something did already.
-    fn offer(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<OfferInput>(input)?;
-        let kind = helpers::kind(input.kind);
-        if input.kind == Grant::Unknown {
+    /// The home's connections that give what `offer` offers, where `named`
+    /// is the connection its `account` named.
+    fn fitting(
+        &self,
+        offer: &OfferInput,
+        named: Option<&Connection>,
+    ) -> Vec<Connection> {
+        let connections = self.0.source.connections().into_iter();
+        connections.filter(|c| offer.fits(c, named)).collect()
+    }
+
+    /// Says which connection gives what `input` offers: once approved, with
+    /// what the call `bound`, the one connected since its card showed; else
+    /// one that gave it already, and how to show a card all the same.
+    fn offer(
+        &self,
+        input: Value,
+        bound: Option<&Value>,
+    ) -> Result<String, String> {
+        let approved = bound.is_some();
+        // A call that an older home planned bound nothing.
+        let named = bound
+            .and_then(|bound| bound.get("named"))
+            .and_then(|named| Connection::deserialize(named).ok());
+        let offer = helpers::input::<OfferInput>(input)?;
+        if offer.kind == Grant::Unknown {
             return Err("`kind` is mail or calendar".to_owned());
         }
-        if let Some(connection) = self.granting(input.kind) {
-            let address = connection.address;
-            return Ok(
-                json!({ "connected": address, "grants": kind }).to_string()
+        if let Some(why) = self.refusal(&offer) {
+            return Err(why);
+        }
+        let kind = helpers::kind(offer.kind);
+        let source = &self.0.source;
+        let mut fitting = self.fitting(&offer, named.as_ref()).into_iter();
+        // The home approves an offer once a connection that fits it is
+        // connected after the call, so the latest such connection settled
+        // it.
+        let connection = match approved {
+            true => fitting.max_by_key(|c| source.connected_at(&c.id)),
+            false => fitting.next(),
+        };
+        let Some(connection) = connection else {
+            return Err(format!("Nothing grants the user's {kind} yet"));
+        };
+        let mut answer =
+            json!({ "connected": connection.address, "grants": kind });
+        if let Some(named) = named.filter(|named| named.id != connection.id) {
+            answer["note"] = json!(self.instead(&named, &connection));
+        }
+        if !approved {
+            answer["providers"] = json!(source.providers());
+            answer["note"] = json!(
+                "This account grants it already, so no card was shown. To \
+                 show one all the same, name `provider` for one of \
+                 `providers`, `account` to connect a connected account again, \
+                 or `another` for one more account."
             );
         }
-        Err(match self.0.source.unavailable() {
-            Some(why) => format!(
-                "Nothing connects the user's {kind} on this home: {why}"
-            ),
-            None => format!("Nothing grants the user's {kind} yet"),
-        })
+        Ok(answer.to_string())
+    }
+
+    /// What the answer notes when `connected` settled an offer that named
+    /// another account, `named`: that `named` is as it was, so that nobody
+    /// takes it for mended.
+    fn instead(&self, named: &Connection, connected: &Connection) -> String {
+        let mut connections = self.0.source.connections().into_iter();
+        let now = connections.find(|c| c.id == named.id).map(|c| c.state);
+        let was = match now {
+            Some(ConnectionState::Connected) => "which is as it was",
+            Some(ConnectionState::Broken { .. }) => "which is still broken",
+            _ => "which this home no longer connects",
+        };
+        let (connected, named) = (&connected.address, &named.address);
+        format!("The user connected {connected} rather than {named}, {was}")
     }
 }
 
@@ -458,7 +607,10 @@ impl Tool for OfferConnection {
          one that isn't connected or the user asks whether you can reach it. \
          The user sees a card to connect it, or to decline. If they connect \
          it, the result says which account it is; if they decline, they chose \
-         not to for now, so don't offer again unless they ask."
+         not to for now, so don't offer again unless they ask. While a \
+         working connection grants the kind, it answers with that one and \
+         shows no card, unless you name what to connect: a `provider`, an \
+         `account` to connect again, or `another` account."
     }
 
     fn schema(&self) -> Value {
@@ -466,6 +618,25 @@ impl Tool for OfferConnection {
             "type": "object",
             "properties": {
                 "kind": { "type": "string", "enum": ["mail", "calendar"] },
+                "provider": {
+                    "type": "string",
+                    "enum": ["google", "microsoft"],
+                    "description": "The provider to connect, of those \
+                                    list_connections says this home \
+                                    connects; any of them if omitted.",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "A connection's address, as \
+                                    list_connections shows it, to connect \
+                                    that account again: to mend it, or to \
+                                    have it grant `kind` too.",
+                },
+                "another": {
+                    "type": "boolean",
+                    "description": "True to connect one more account, \
+                                    though one grants `kind` already.",
+                },
             },
             "required": ["kind"],
         })
@@ -479,12 +650,15 @@ impl Tool for OfferConnection {
         GUIDELINES
     }
 
-    /// The card asks in every mode, unless something grants the kind
-    /// already, or the home connects nothing, which the result says.
+    /// The card asks in every mode, unless the offer names nothing and a
+    /// connection grants the kind already, or the home can't show the
+    /// card, which the result says.
     fn gate(&self, _: Mode, input: &Value) -> Option<Gate> {
-        let kind = Self::kind(&input.to_string())?;
-        let open = self.granting(kind).is_none()
-            && self.0.source.unavailable().is_none();
+        let offer = Self::parse(&input.to_string())?;
+        if self.refusal(&offer).is_some() {
+            return None;
+        }
+        let open = offer.names() || self.fitting(&offer, None).is_empty();
         open.then_some(Gate::Approval)
     }
 
@@ -492,50 +666,104 @@ impl Tool for OfferConnection {
         self.0.source.ready().await
     }
 
+    /// An offer that names an `account` binds the connection it names, so
+    /// that the run knows it though it ends while the card waits.
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+    ) -> Result<Value, ToolError> {
+        let offer = Self::parse(&input.to_string());
+        let named = offer
+            .and_then(|offer| offer.account)
+            .and_then(|account| self.0.named(&account).ok());
+        Ok(named.map_or(Value::Null, |named| json!({ "named": named })))
+    }
+
+    /// An approved call runs once a connection settled its card; a call
+    /// that didn't ask runs at once.
     async fn run(
         &self,
         input: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.offer(input).map_err(ToolError::Failed)
+        self.offer(input, cx.bound()).map_err(ToolError::Failed)
     }
 }
 
-/// The approval home `home` writes about `chat`, as its own request, if the
-/// chat waits at an `offer_connection` call for a kind that one of the
-/// home's working connections now grants: step 5 of the SPEC's flow. It
-/// follows from the log alone, so a home that restarts while a chat waits
-/// still writes it.
-pub(crate) fn offer_approval(
+/// The `offer_connection` call that `chat` waits at, if it does: its node,
+/// the sequence number the log wrote it at, and what it offers.
+fn waiting_offer(
     model: &Model,
-    home: &HomeId,
-    chat: ChatId,
-) -> Option<Request> {
-    let path = model.path(&chat);
-    let head = path.last()?;
+    chat: &Chat,
+) -> Option<(NodeId, u64, OfferInput)> {
+    let head = model.node(&chat.head?)?;
     let Payload::ToolCall {
         name,
         input,
         gate: Some(Gate::Approval),
         ..
-    } = &head.payload
+    } = &head.node.payload
     else {
         return None;
     };
     if name != OfferConnection::NAME {
         return None;
     }
-    let kind = OfferConnection::kind(input)?;
-    let granted = model.connections().any(|connection| {
+    let offer = OfferConnection::parse(input)?;
+    Some((head.node.id, head.seq, offer))
+}
+
+/// The approval home `home` writes about `chat`, as its own request, if the
+/// chat waits at an `offer_connection` call that a connection of the home's
+/// fits, connected after the call was written: step 5 of the SPEC's flow.
+/// It follows from the log alone, so a home that restarts while a chat
+/// waits still writes it.
+pub(crate) fn offer_approval(
+    model: &Model,
+    home: &HomeId,
+    chat: ChatId,
+) -> Option<Request> {
+    let (call, shown, offer) = waiting_offer(model, model.chat(&chat)?)?;
+    let named = offer.named_at(model, *home, shown);
+    let settled = model.connections().any(|connection| {
+        let connected = model.connected_at(&connection.id);
         connection.home == *home
-            && connection.state == ConnectionState::Connected
-            && connection.grants.contains(&kind)
+            && offer.fits(connection, named)
+            && connected.is_some_and(|connected| connected > shown)
     });
-    granted.then_some(Request::Approve {
-        call: head.id,
+    settled.then_some(Request::Approve {
+        call,
         allow: true,
         sig: None,
     })
+}
+
+/// The account that `provider`'s page suggests to a flow for `grants`: the
+/// connection there that the home's waiting offers name, if they name that
+/// one alone. Only a connection's address, never one a model chose.
+pub(crate) fn offer_hint(
+    model: &Model,
+    home: &HomeId,
+    provider: ConnectionProvider,
+    grants: &[Grant],
+) -> Option<String> {
+    let named = |chat: &Chat| {
+        let (_, _, offer) = waiting_offer(model, chat)?;
+        let account = offer.account.filter(|_| grants.contains(&offer.kind))?;
+        model.connections().find(|connection| {
+            connection.home == *home
+                && connection.provider == provider
+                && !connection.state.is_disconnected()
+                && helpers::is_at(connection, &account)
+        })
+    };
+    let chats = model.chats().filter(|chat| chat.home == *home);
+    let mut named = chats.filter_map(named);
+    let first = named.next()?;
+    named
+        .all(|other| other.id == first.id)
+        .then(|| first.address.clone())
 }
 
 impl DisconnectAccount {
@@ -2260,8 +2488,8 @@ mod helpers {
         let kind = kind(grant);
         format!(
             "The connection to {address} is broken, so it grants the user's \
-             {kind} no more: offer one with offer_connection, which connects \
-             it again"
+             {kind} no more: offer it again with offer_connection, its address \
+             as `account`"
         )
     }
 

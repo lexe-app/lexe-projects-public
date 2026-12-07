@@ -87,9 +87,9 @@ use lexe_crypto::ed25519;
 use crate::{
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
-        Body, Connection, Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload,
-        Prompt, Record, RecordRef, Request, Routine, RoutineRun, Settings,
-        SignedRecord, UserSecret,
+        Body, Connection, ConnectionState, Deposit, Home, MAX_MEMORY_LEN,
+        Memory, Node, Payload, Prompt, Record, RecordRef, Request, Routine,
+        RoutineRun, Settings, SignedRecord, UserSecret,
     },
 };
 
@@ -121,6 +121,12 @@ pub struct Model {
     prompts: BTreeMap<HomeId, Prompt>,
     memories: BTreeMap<HomeId, MemoryEntry>,
     connections: BTreeMap<ConnectionId, Connection>,
+    /// The sequence number of the record that last wrote each connection
+    /// connected, as only a flow does.
+    connected_at: BTreeMap<ConnectionId, u64>,
+    /// The sequence numbers of the record that first wrote each connection
+    /// and of the one that disconnected it, if any.
+    lifetimes: BTreeMap<ConnectionId, (u64, Option<u64>)>,
     /// Each home's secrets, by name, deleted ones included.
     secrets: BTreeMap<(HomeId, String), UserSecret>,
     /// Every request routed, by its name.
@@ -385,6 +391,8 @@ impl Model {
             prompts: BTreeMap::new(),
             memories: BTreeMap::new(),
             connections: BTreeMap::new(),
+            connected_at: BTreeMap::new(),
+            lifetimes: BTreeMap::new(),
             secrets: BTreeMap::new(),
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -633,6 +641,14 @@ impl Model {
                     disconnected: connection.state.is_disconnected(),
                 };
                 let answered = self.answer(seq, home, re, None, answer);
+                if connection.state == ConnectionState::Connected {
+                    self.connected_at.insert(connection.id, seq);
+                }
+                let (_, ended) =
+                    self.lifetimes.entry(connection.id).or_insert((seq, None));
+                if connection.state.is_disconnected() {
+                    *ended = Some(seq);
+                }
                 self.connections.insert(connection.id, connection);
                 answered
             }
@@ -1167,6 +1183,28 @@ impl Model {
     /// Every connection, disconnected ones included.
     pub fn connections(&self) -> impl Iterator<Item = &Connection> {
         self.connections.values()
+    }
+
+    /// The sequence number of the record that last wrote connection `id`
+    /// connected: when a flow last connected it.
+    pub fn connected_at(&self, id: &ConnectionId) -> Option<u64> {
+        self.connected_at.get(id).copied()
+    }
+
+    /// `home`'s connections as the log's record `seq` found them: written
+    /// before it and not disconnected yet, each as it is now.
+    pub fn connections_at(
+        &self,
+        home: HomeId,
+        seq: u64,
+    ) -> impl Iterator<Item = &Connection> {
+        self.connections().filter(move |connection| {
+            let lifetime = self.lifetimes.get(&connection.id);
+            connection.home == home
+                && lifetime.is_some_and(|(first, ended)| {
+                    *first < seq && ended.is_none_or(|ended| ended > seq)
+                })
+        })
     }
 
     /// `home`'s secret `name` as its latest record says, deleted or not.
@@ -2140,11 +2178,19 @@ mod test {
         assert_eq!(rejection, Rejection::NotItsHome);
 
         log.ok(home(), mine(connected(), None));
+        let made = log.model.seq();
+        assert_eq!(log.model.connected_at(&id), Some(made));
         let broken = ConnectionState::Broken {
             why: "Google refused its token".to_owned(),
         };
         log.ok(home(), mine(broken.clone(), None));
         assert_eq!(log.model.connection(&id).unwrap().state, broken);
+        assert_eq!(log.model.connected_at(&id), Some(made));
+        log.ok(home(), mine(connected(), None));
+        let again = log.model.seq();
+        assert!(again > made);
+        assert_eq!(log.model.connected_at(&id), Some(again));
+        log.ok(home(), mine(broken.clone(), None));
         let theirs = connection_body(other_home(), 1, connected(), None);
         let rejection = log.rejects(other_home(), theirs);
         assert_eq!(rejection, Rejection::HomeChanged);
@@ -2171,6 +2217,20 @@ mod test {
         log.ok(home(), mine(gone.clone(), Some(disconnect)));
         assert_eq!(pending(&log.model, home()), []);
         assert_eq!(log.model.connection(&id).unwrap().state, gone);
+
+        // It stood from its first record until the one that disconnected
+        // it; the connection written disconnected never stood.
+        let ended = log.model.seq();
+        let stood = |seq| {
+            let at = log.model.connections_at(home(), seq);
+            at.map(|connection| connection.id).collect::<Vec<_>>()
+        };
+        assert_eq!(stood(made), []);
+        assert_eq!(stood(made + 1), [id]);
+        assert_eq!(stood(ended - 1), [id]);
+        assert_eq!(stood(ended), []);
+        let other = log.model.connections_at(other_home(), ended - 1);
+        assert_eq!(other.count(), 0);
 
         // Disconnected is final.
         for state in [connected(), gone] {

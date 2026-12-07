@@ -22,6 +22,9 @@ pub struct FakeConnections {
     /// Why the home connects nothing, if it doesn't.
     unavailable: Mutex<Option<String>>,
     send_mode: Mutex<SendMode>,
+    providers: Mutex<Vec<ConnectionProvider>>,
+    /// When each connection was added, in order.
+    connected_at: Mutex<BTreeMap<ConnectionId, u64>>,
 }
 
 impl FakeConnections {
@@ -33,7 +36,17 @@ impl FakeConnections {
             invalidated: Mutex::new(Vec::new()),
             unavailable: Mutex::new(None),
             send_mode: Mutex::new(SendMode::Ask),
+            providers: Mutex::new(vec![
+                ConnectionProvider::Google,
+                ConnectionProvider::Microsoft,
+            ]),
+            connected_at: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Has the home connect `providers` alone.
+    pub fn set_providers(&self, providers: &[ConnectionProvider]) {
+        *self.providers.lock().unwrap() = providers.to_vec();
     }
 
     /// Sets the account's `send` setting.
@@ -56,6 +69,9 @@ impl FakeConnections {
             .lock()
             .unwrap()
             .insert(connection.id, vec![token]);
+        let mut connected_at = self.connected_at.lock().unwrap();
+        let at = connected_at.values().max().map_or(1, |at| at + 1);
+        connected_at.insert(connection.id, at);
         self.connections.lock().unwrap().push(connection);
     }
 
@@ -78,6 +94,14 @@ impl ConnectionSource for FakeConnections {
         let connections = self.connections.lock().unwrap();
         let live = connections.iter().filter(|c| !c.state.is_disconnected());
         live.cloned().collect()
+    }
+
+    fn connected_at(&self, connection: &ConnectionId) -> Option<u64> {
+        self.connected_at.lock().unwrap().get(connection).copied()
+    }
+
+    fn providers(&self) -> Vec<ConnectionProvider> {
+        self.providers.lock().unwrap().clone()
     }
 
     async fn ready(&self) {}

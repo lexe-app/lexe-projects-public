@@ -110,6 +110,8 @@ struct Inner {
     redemptions: usize,
     refreshes: usize,
     revocations: usize,
+    /// Each authorization's `login_hint`, in order.
+    hints: Vec<Option<String>>,
     /// Each account's address, by subject.
     addresses: BTreeMap<String, String>,
     /// Each account's mail, by subject.
@@ -263,6 +265,11 @@ impl FakeGoogle {
     /// How many revocations it answered.
     pub fn revocations(&self) -> usize {
         self.state.inner.lock().unwrap().revocations
+    }
+
+    /// Each authorization's `login_hint`, in order.
+    pub fn hints(&self) -> Vec<Option<String>> {
+        self.state.inner.lock().unwrap().hints.clone()
     }
 
     /// A new access token for `account`, as a refresh would give.
@@ -463,6 +470,7 @@ async fn authorize(
     };
 
     let mut inner = fake.inner.lock().unwrap();
+    inner.hints.push(param("login_hint").map(str::to_owned));
     let Some(consent) = inner.consent.clone() else {
         return refused("the test gave no consent");
     };

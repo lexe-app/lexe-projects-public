@@ -77,6 +77,13 @@ pub trait ConnectionSource: Send + Sync {
     /// The home's connections that the log doesn't show disconnected.
     fn connections(&self) -> Vec<Connection>;
 
+    /// The sequence number of the log's record that last wrote `connection`
+    /// connected: when a flow last connected it.
+    fn connected_at(&self, connection: &ConnectionId) -> Option<u64>;
+
+    /// The providers the home connects, as its devices offer them.
+    fn providers(&self) -> Vec<ConnectionProvider>;
+
     /// Waits for the home's connections to start: for the log's check, then
     /// a bounded time. Until they have, [`Self::access_token`] says they are
     /// starting.
@@ -277,12 +284,14 @@ pub trait OAuthProvider: Send + Sync {
     fn api_base(&self, grant: Grant) -> Option<&str>;
 
     /// The URL that asks the user for `grants`, in the flow of `state`,
-    /// whose verifier's S256 challenge is `challenge`.
+    /// whose verifier's S256 challenge is `challenge`, suggesting the
+    /// account at `hint` if any.
     fn authorize_url(
         &self,
         grants: &[Grant],
         state: &str,
         challenge: &str,
+        hint: Option<&str>,
     ) -> String;
 
     /// Redeems `code` with `verifier`.
@@ -1233,6 +1242,14 @@ impl ConnectionSource for Connections {
             });
             mine.cloned().collect()
         })
+    }
+
+    fn connected_at(&self, id: &ConnectionId) -> Option<u64> {
+        self.log.read(|model| model.connected_at(id))
+    }
+
+    fn providers(&self) -> Vec<ConnectionProvider> {
+        self.providers.iter().map(|p| p.provider()).collect()
     }
 
     async fn ready(&self) {

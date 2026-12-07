@@ -19,7 +19,7 @@ use lexe_hex::hex;
 use lexe_sha256::sha256;
 use tokio::task::AbortHandle;
 
-use super::ConnectionSource;
+use super::{ConnectionSource, tools};
 use crate::{
     backend::{BackendError, Unreachable},
     home::Home,
@@ -181,7 +181,12 @@ async fn connect(
             });
         }
     };
-    let url = provider.authorize_url(&grants, &state, &challenge);
+    // A waiting offer to connect an account again suggests it.
+    let hint = home.log.read(|model| {
+        tools::offer_hint(model, &home.id(), provider.provider(), &grants)
+    });
+    let url =
+        provider.authorize_url(&grants, &state, &challenge, hint.as_deref());
     let open = ToClient::ConnectOpen {
         flow,
         url: ConnectUrl::new(url),

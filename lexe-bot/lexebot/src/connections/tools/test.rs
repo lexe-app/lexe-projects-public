@@ -747,8 +747,8 @@ async fn a_broken_connection_is_not_called() {
 
         let why = world.run("search_mail", json!({})).await.unwrap_err();
         let expected = "The connection to ada@example.com is broken, so it \
-                        grants the user's mail no more: offer one with \
-                        offer_connection, which connects it again";
+                        grants the user's mail no more: offer it again with \
+                        offer_connection, its address as `account`";
         assert_eq!(why, expected);
         assert!(world.calls().is_empty());
     }
@@ -767,8 +767,8 @@ async fn a_refused_token_says_the_connection_is_broken() {
 
     let input = json!({ "id": "m1", "attachment": 1, "path": "plan.pdf" });
     let expected = "The connection to ada@example.com is broken, so it \
-                    grants the user's mail no more: offer one with \
-                    offer_connection, which connects it again";
+                    grants the user's mail no more: offer it again with \
+                    offer_connection, its address as `account`";
     for name in ["search_mail", "save_attachment"] {
         let why = world.run(name, input.clone()).await.unwrap_err();
         assert_eq!(why, expected, "{name}");
@@ -888,13 +888,20 @@ async fn an_offer_asks_unless_connected() {
         .unwrap_err();
     assert_eq!(why, "Nothing grants the user's mail yet");
 
+    // Unasked, it names the connection and how to ask all the same.
     let ada = world.connect(&ada(), &[Grant::Mail], MAIL);
     assert_eq!(offer.gate(Mode::Ask, &mail), None);
-    let connected = world.run("offer_connection", mail.clone()).await.unwrap();
-    assert_eq!(
-        connected,
-        json!({ "connected": "ada@example.com", "grants": "mail" })
-    );
+    let mut connected =
+        world.run("offer_connection", mail.clone()).await.unwrap();
+    let note = connected["note"].take();
+    assert!(note.as_str().unwrap().contains("`another`"), "{note}");
+    let unasked = json!({
+        "connected": "ada@example.com",
+        "grants": "mail",
+        "providers": ["google", "microsoft"],
+        "note": null,
+    });
+    assert_eq!(connected, unasked);
     assert_eq!(offer.gate(Mode::Ask, &calendar), Some(Gate::Approval));
 
     // A broken connection is connected again by the card.
@@ -919,6 +926,94 @@ async fn an_offer_asks_unless_connected() {
     assert_eq!(
         why,
         format!("Nothing connects the user's mail on this home: {machine}")
+    );
+}
+
+/// An offer that names a provider, an account or another account shows its
+/// card though a connection grants the kind; one that names what the home
+/// can't connect, or what can't go together, shows none and says why.
+#[tokio::test]
+async fn an_offer_that_names_what_to_connect_asks() {
+    let world = World::new().await;
+    world.connect(&ada(), &[Grant::Mail], MAIL);
+    world
+        .connections
+        .set_providers(&[ConnectionProvider::Google]);
+    let offer = world.tool("offer_connection");
+    let asks = [
+        json!({ "kind": "mail", "provider": "google" }),
+        json!({ "kind": "mail", "account": " ADA@example.com" }),
+        json!({ "kind": "mail", "another": true }),
+        json!({
+            "kind": "calendar",
+            "account": "ada@example.com",
+            "provider": "google",
+        }),
+    ];
+    for input in asks {
+        let gate = offer.gate(Mode::Auto, &input);
+        assert_eq!(gate, Some(Gate::Approval), "{input}");
+    }
+
+    let refused = [
+        (
+            json!({ "kind": "mail", "provider": "microsoft" }),
+            "This home doesn't connect Microsoft: it connects Google",
+        ),
+        (
+            json!({ "kind": "mail", "provider": "dropbox" }),
+            "This home doesn't connect that provider: it connects Google",
+        ),
+        (
+            json!({ "kind": "mail", "account": "bob@example.com" }),
+            "No connection of this home is at bob@example.com: \
+             list_connections shows those it has",
+        ),
+        (
+            json!({
+                "kind": "mail",
+                "account": "ada@example.com",
+                "another": true,
+            }),
+            "`account` connects that account again and `another` one more: \
+             name one or the other",
+        ),
+        (
+            json!({
+                "kind": "mail",
+                "account": "ada@example.com",
+                "provider": "microsoft",
+            }),
+            "ada@example.com is connected through Google: leave `provider` \
+             out",
+        ),
+    ];
+    for (input, why) in refused {
+        assert_eq!(offer.gate(Mode::Auto, &input), None, "{input}");
+        let error = world.run("offer_connection", input).await.unwrap_err();
+        assert_eq!(error, why);
+    }
+}
+
+/// `list_connections` answers the providers the home connects, and says
+/// how a broken connection is mended.
+#[tokio::test]
+async fn the_list_says_how_to_mend() {
+    let world = World::new().await;
+    let ada = world.connection(&ada(), &[Grant::Mail]);
+    let broken = Connection {
+        state: ConnectionState::Broken {
+            why: "Refused".to_owned(),
+        },
+        ..ada
+    };
+    world.connections.add(broken, Ok("ya29.x".to_owned()));
+    let list = world.run("list_connections", json!({})).await.unwrap();
+    assert_eq!(list["providers"], json!(["google", "microsoft"]));
+    let mend = &list["connections"][0]["mend"];
+    assert_eq!(
+        mend,
+        "Offer it again: offer_connection with its address as `account`"
     );
 }
 
