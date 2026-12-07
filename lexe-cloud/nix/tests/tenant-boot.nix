@@ -13,8 +13,9 @@
 # when opened at the next boot, though its lock then names another
 # computer, that the stop needs no SIGKILL, and that it kills, 5 s in, the
 # agent's programs that ignore SIGTERM; and prints how long each step
-# took, the CPU the start used, and the container's boot as its systemd
-# saw it.
+# took, the CPU the start used, the container's boot as its systemd saw
+# it, and the program each stop waited for longest, or what it killed and
+# what that was doing.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -103,6 +104,113 @@ let
     echo $$ > /sys/fs/cgroup/system.slice/lexe-cloud-desktop.service/cgroup.procs
     ${lib.getExe' pkgs.util-linux "setpriv"} --reuid=agent --regid=agent --init-groups \
       ${stubborn} </dev/null >/dev/null 2>&1 &
+  '';
+
+  # Lists, every 100 ms until container `$1` stops, the programs where its
+  # desktop's stop looks for them: in the desktop's unit and the agent's
+  # user manager. Each as `<s since boot> <pid> <cgroup> <comm>`, the
+  # cgroup as the container sees it.
+  sampler = pkgs.writeShellScript "lexe-cloud-sample-desktop" ''
+    shopt -s globstar nullglob
+    root=/sys/fs/cgroup$(systemctl show -P ControlGroup "container@$1.service")/payload
+    manager=$root/user.slice/user-1000.slice/user@1000.service
+    exec {pause}<> <(:)
+    while [[ -d $root ]]; do
+      read -r now _ < /proc/uptime
+      for procs in "$root"/system.slice/lexe-cloud-desktop.service/cgroup.procs \
+        "$manager"/**/cgroup.procs; do
+        mapfile -t pids < "$procs" || continue
+        cgroup=''${procs#"$root"/}
+        cgroup=''${cgroup%/cgroup.procs}
+        for pid in "''${pids[@]}"; do
+          read -r comm < "/proc/$pid/comm" && echo "$now $pid $cgroup $comm"
+        done
+      done 2>/dev/null
+      read -rt 0.1 -u "$pause"
+    done
+  '';
+
+  # Once container `$1`'s desktop stop script has run 4.5 s, prints each
+  # program still in the session, as the script finds them, with its
+  # threads' kernel stacks, then their backtraces: what a program the stop
+  # kills was waiting for. It waits for the script without forking, so as
+  # not to slow the stop. A backtrace stops its program for up to about a
+  # second in a slow VM, so that one about to exit could pass the kill at
+  # 5 s for it: hence only of those still running 4.5 s in.
+  stuck = pkgs.writeShellScript "lexe-cloud-stuck-programs" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils ]}:$PATH
+    shopt -s nullglob
+    root=/sys/fs/cgroup$(systemctl show -P ControlGroup "container@$1.service")/payload
+    unit=$root/system.slice/lexe-cloud-desktop.service
+    manager=$root/user.slice/user-1000.slice/user@1000.service
+    exec {pause}<> <(:)
+    # The script's file name, after its interpreter on its command line.
+    script=
+    while [[ -z $script && -d $unit ]]; do
+      mapfile -t pids < "$unit/cgroup.procs"
+      for pid in "''${pids[@]}"; do
+        args=()
+        mapfile -d "" args < "/proc/$pid/cmdline"
+        [[ ''${args[1]-} == /*-lexe-cloud-desktop-stop ]] && script=''${args[1]##*/}
+      done 2>/dev/null
+      read -rt 0.1 -u "$pause"
+    done
+    [[ -n $script ]] || exit 0
+    # Its comm, which its turns share.
+    turn=''${script:0:15}
+    sleep 4.5
+    read -r now _ < /proc/uptime
+    echo "== $now s since boot"
+    left=()
+    for procs in "$unit/cgroup.procs" "$manager"/*.slice/{,*.slice/}*/cgroup.procs; do
+      case $procs in
+        */dbus-broker.service/* | */pipewire.service/* | \
+          */pipewire-pulse.service/* | */wireplumber.service/*) continue ;;
+      esac
+      mapfile -t pids < "$procs" || continue
+      for pid in "''${pids[@]}"; do
+        read -r comm < "/proc/$pid/comm" || continue
+        [[ $comm == Xvnc || $comm == "$turn" || $comm == lexe-cloud-desk ]] && continue
+        left+=("$pid")
+        echo "== $pid $comm ''${procs#"$root"/}"
+        for task in /proc/$pid/task/*; do
+          read -r thread < "$task/comm"
+          mapfile -t frames < "$task/stack"
+          echo "-- ''${task##*/} $thread"
+          printf '%s\n' "''${frames[@]}"
+        done
+      done
+    done 2>/dev/null
+
+    # Their backtraces, all at once: each takes up to 1 s in a slow VM.
+    traces=$(mktemp -d)
+    for pid in "''${left[@]}"; do
+      timeout 10 ${lib.getExe' pkgs.elfutils "eu-stack"} -p "$pid" > "$traces/$pid" 2>&1 &
+    done
+    wait
+    read -r now _ < /proc/uptime
+    cat "$traces"/*
+    echo "== $now s since boot, the backtraces taken"
+    rm -r "$traces"
+  '';
+
+  # Traces every SIGTERM and SIGKILL as it is sent and as it is taken, and
+  # every exec and exit, by the clock /proc/uptime reads, each with its
+  # task's process.
+  traceStart = pkgs.writeShellScript "lexe-cloud-trace-start" ''
+    set -e
+    cd /sys/kernel/tracing
+    echo 0 > tracing_on
+    echo boot > trace_clock
+    echo 1 > options/record-tgid
+    for event in signal/signal_generate signal/signal_deliver; do
+      echo 'sig == 9 || sig == 15' > "events/$event/filter"
+      echo 1 > "events/$event/enable"
+    done
+    echo 1 > events/sched/sched_process_exec/enable
+    echo 1 > events/sched/sched_process_exit/enable
+    echo > trace
+    echo 1 > tracing_on
   '';
 
   # Opens the LUKS2 file `$1` as `$2` with key file `$3`, and mounts it at
@@ -450,17 +558,122 @@ in
         ), in_manager
 
 
+    # The value of `name` in a trace event's fields.
+    def field(fields, name):
+        match = re.search(rf"\b{name}=(\S+)", fields)
+        return match and match.group(1)
+
+
+    # What the desktop's stop did to each program of its session, from the
+    # sampler's samples and the kernel's trace: for each, its pid, comm and
+    # cgroup, and when the stop script asked it to stop (`term`), it took
+    # that signal (`took`; a fatal SIGTERM is taken as SIGKILL), the script
+    # killed it (`kill`) and its last thread exited (`exit`), in s from the
+    # script's start.
+    def stop_programs(samples, trace):
+        seen = {}
+        for line in samples.splitlines():
+            _, pid, cgroup, comm = line.split(" ", 3)
+            seen[pid] = (comm, cgroup.replace("user.slice/user-1000.slice/", ""))
+        # Each as `(s since boot, tid, pid, event, fields)`.
+        events = []
+        for line in trace.splitlines():
+            match = re.fullmatch(r"\s*.*-(\d+)\s+\(\s*([\d-]+)\)\s+\[\d+\]\s+\S+\s+([\d.]+): (\w+): (.*)", line)
+            if match:
+                tid, pid, t, event, fields = match.groups()
+                events.append((float(t), tid, tid if "-" in pid else pid, event, fields))
+        script, began, path = next(
+            (
+                (field(f, "pid"), t, field(f, "filename"))
+                for t, _, _, e, f in events
+                if e == "sched_process_exec" and field(f, "filename").endswith("-lexe-cloud-desktop-stop")
+            ),
+            (None, 0, ""),
+        )
+        assert script, "The trace has no desktop stop script"
+        # Its comm, which its turns, its subshells, share.
+        turn = path.rsplit("/", 1)[1][:15]
+
+        def since(t):
+            return None if t is None else round(t - began, 2)
+
+        programs = []
+        for pid, (comm, cgroup) in seen.items():
+            if comm == turn:
+                continue
+            sent = [
+                (t, field(f, "sig"))
+                for t, _, sender, e, f in events
+                if e == "signal_generate" and sender == script and field(f, "pid") == pid
+            ]
+            term = min((t for t, sig in sent if sig == "15"), default=None)
+            kill = min((t for t, sig in sent if sig == "9"), default=None)
+            took = min(
+                (t for t, _, p, e, _ in events if e == "signal_deliver" and p == pid and term and t >= term),
+                default=None,
+            )
+            exits = [(t, tid) for t, tid, p, e, _ in events if e == "sched_process_exit" and p == pid]
+            # Its last thread's exit, once its main thread has exited too.
+            exited = max(t for t, _ in exits) if any(tid == pid for _, tid in exits) else None
+            programs.append(
+                dict(
+                    pid=pid,
+                    comm=comm,
+                    cgroup=cgroup,
+                    term=since(term),
+                    took=since(took),
+                    kill=since(kill),
+                    exit=since(exited),
+                )
+            )
+        return programs
+
+
     # Stops it within its unit's TimeoutStopSec, 15 s, and so without
     # killing it, as hostd does as the tenant sleeps, and closes its
     # volumes. With programs that ignore SIGTERM (`stubborn`), the desktop's
     # stop kills them 5 to 10 s after it began, as the boot's journal says:
     # 5 s after its script starts, which can be 2.5 s late on a VM without
     # KVM.
+    #
+    # Prints the program the desktop's stop waited for longest. Without
+    # `stubborn`, fails if the stop killed any program, naming each, after
+    # printing what the stop did to each and what those still running
+    # 4.5 s into its script were doing.
     def sleep(n, slot, stubborn=False):
+        host.succeed(
+            "${traceStart}",
+            "systemd-run --collect --unit=lexe-cloud-sample-desktop"
+            f" -p StandardOutput=truncate:/run/samples-{n} ${sampler} {slot.name}",
+            "systemd-run --collect --unit=lexe-cloud-stuck-programs"
+            f" -p StandardOutput=truncate:/run/stuck-{n} ${stuck} {slot.name}",
+        )
         stopped = timed(f"systemctl stop {slot.unit}")
         print(f"boot {n}: stop {stopped} ms")
         result = host.succeed(f"systemctl show -P Result {slot.unit}").strip()
         assert result == "success", f"{slot.unit} stopped with {result}"
+
+        for unit in ["lexe-cloud-sample-desktop", "lexe-cloud-stuck-programs"]:
+            host.wait_until_fails(f"systemctl is-active --quiet {unit}")
+        trace = host.succeed("echo 0 > /sys/kernel/tracing/tracing_on && cat /sys/kernel/tracing/trace")
+        programs = stop_programs(host.succeed(f"cat /run/samples-{n}"), trace)
+
+        def named(p):
+            return f"{p['comm']} ({p['pid']}, {p['cgroup']}), asked at {p['term']} s, exited at {p['exit']} s"
+
+        asked = [p for p in programs if p["term"] is not None]
+        last = max(asked, key=lambda p: p["exit"] or 0)
+        print(
+            f"boot {n}: of the {len(asked)} programs the desktop's stop asked to stop, in s from its"
+            f" script's start, the last to exit: {named(last)}"
+        )
+        killed = [p for p in programs if p["kill"] is not None]
+        if killed and not stubborn:
+            print("pid comm cgroup term took kill exit, in s from the stop script's start:")
+            for p in programs:
+                print(*p.values())
+            print(host.succeed(f"cat /run/stuck-{n}"))
+        assert stubborn or not killed, f"The desktop's stop killed {', '.join(map(named, killed))}"
         if stubborn:
             journal = host.succeed(
                 f"journalctl -D {slot.root}/var/log/journal --boot=-0 --no-pager -o short-monotonic"
