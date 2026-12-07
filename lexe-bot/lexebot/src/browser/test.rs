@@ -345,6 +345,25 @@ async fn a_frame_past_the_bound_alone_is_left_out() {
     assert_eq!(answer["text"]["untrusted"], left_out);
 }
 
+/// A frame past the read's bound that ends the browser's connection leaves
+/// the frames after it unread, each a line that says so, and the next call
+/// connects again.
+#[tokio::test]
+async fn frames_after_a_lost_connection_say_so() {
+    let (open, read, browser, computer) = tools_reading(MAX_READ);
+    serve_frames(&browser, &[&"Quokkas smile. ".repeat(700), "Quokkas."]);
+
+    let input = json!({ "url": URL });
+    let answer = run(&open, &*computer, input).await.0.unwrap();
+    let lines = "frame \"Frame 0\"\n  This frame is too large to read.\n\
+                 frame \"Frame 1\"\n  This frame could not be read.";
+    assert_eq!(answer["text"]["untrusted"], lines);
+
+    let answer = run(&read, &*computer, json!({})).await.0.unwrap();
+    assert_eq!(answer["text"]["untrusted"], lines);
+    assert_eq!(browser.starts(), 1);
+}
+
 /// A page whose main frame alone is past the read's bound isn't read.
 #[tokio::test]
 async fn a_page_past_the_bound_fails() {

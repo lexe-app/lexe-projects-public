@@ -431,8 +431,9 @@ impl Open {
     /// The page in the tab: its main frame, its frames of the same process,
     /// at any depth, and its frames of other processes, with theirs. Each
     /// frame's tree is made lines before the next is fetched, and the trees
-    /// come to [`Config::max_read`] bytes at most: a frame past it shows as
-    /// a line that says so, and a main frame past it fails the read.
+    /// come to [`Config::max_read`] bytes at most: a frame past it, or left
+    /// unread as the connection ended, shows as a line that says so, and a
+    /// main frame past it fails the read.
     async fn read(&mut self, loading: bool) -> Result<Loaded, ToolError> {
         let failed = helpers::failed;
         let tab = &mut self.tab;
@@ -482,6 +483,9 @@ impl Open {
             .into_iter()
             .map(|(session, target)| (session, None, page::FrameId(target.0)));
         others.extend(processes);
+        // Their `iframe`s first, so that a frame left unread, as after one
+        // too large ended the connection, still shows under its own.
+        let mut owned = Vec::new();
         for (session, id, in_tab) in
             others.into_iter().take(Self::MAX_FRAMES - 1)
         {
@@ -491,6 +495,9 @@ impl Open {
                 continue;
             };
             let owner = (tab.session.clone(), owner.backend_node_id);
+            owned.push((session, id, owner));
+        }
+        for (session, id, owner) in owned {
             let frame =
                 Self::frame(&self.cdp, &session, id, Some(owner.clone()), left);
             match frame.await {
@@ -500,7 +507,8 @@ impl Open {
                 }
                 Err(CdpError::TooLarge(_)) =>
                     frames.push(FrameText::too_large(owner)),
-                Err(_) => (),
+                Err(CdpError::Refused { .. }) => (),
+                Err(_) => frames.push(FrameText::unread(owner)),
             }
         }
 

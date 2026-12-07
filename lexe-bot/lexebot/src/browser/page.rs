@@ -232,6 +232,8 @@ impl Text {
 impl FrameText {
     /// What a frame too large to read shows.
     const TOO_LARGE: &str = "This frame is too large to read.";
+    /// What a frame that couldn't be read shows.
+    const UNREAD: &str = "This frame could not be read.";
 
     /// `frame`'s lines, of a page at `url`, with references from `refs`,
     /// which keeps the frame's password fields.
@@ -265,9 +267,19 @@ impl FrameText {
 
     /// The line of a frame too large to read, held by `owner`.
     pub fn too_large(owner: (SessionId, BackendNodeId)) -> Self {
+        Self::noted(owner, Self::TOO_LARGE)
+    }
+
+    /// The line of a frame that couldn't be read, held by `owner`.
+    pub fn unread(owner: (SessionId, BackendNodeId)) -> Self {
+        Self::noted(owner, Self::UNREAD)
+    }
+
+    /// A frame held by `owner`, as a line that says `note`.
+    fn noted(owner: (SessionId, BackendNodeId), note: &str) -> Self {
         let line = Line {
             depth: 0,
-            text: Self::TOO_LARGE.to_owned(),
+            text: note.to_owned(),
             kind: LineKind::Text { links: Vec::new() },
         };
         Self {
