@@ -204,7 +204,11 @@ call: string, home: string,
 /**
  * What it offers to connect: the call's `kind`.
  */
-grant: Grant, state: OfferState, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
+grant: Grant, state: OfferState, } | { "kind": "question", 
+/**
+ * The call's node.
+ */
+call: string, question: string, options: Array<string>, state: QuestionState, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
 /**
  * JSON text.
  */
@@ -1337,6 +1341,11 @@ size: number,
  * Each module, row by row from the top left: whether it is dark.
  */
 dark: Array<boolean>, };
+
+/**
+ * Where a question is, tagged by its `kind`.
+ */
+export type QuestionState = { "kind": "waiting" } | { "kind": "answered", picked: number | null, };
 
 /**
  * Whether an account's plan renews, and until when it is paid for.

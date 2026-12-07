@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    question::Question,
     session::DeltaField,
 };
 
@@ -25,7 +26,8 @@ use crate::{
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OfferState, OutputPart, RunView, ToolStatus, ToolTitle, TurnOutcome,
+        OfferState, OutputPart, QuestionState, RunView, ToolStatus, ToolTitle,
+        TurnOutcome,
     },
 };
 
@@ -432,6 +434,12 @@ impl Renderer<'_> {
         {
             return self.push(node.id.to_string(), Some(node.at), offer);
         }
+        if name == Question::TOOL
+            && let Some((_, false)) = result
+            && let Some(question) = self.question(node, input, rest)
+        {
+            return self.push(node.id.to_string(), Some(node.at), question);
+        }
 
         let status = match (allowed, result, gate) {
             (Some(false), ..) => ToolStatus::Denied,
@@ -543,6 +551,53 @@ impl Renderer<'_> {
             grant: connections::helpers::grant_view(grant)?,
             state,
         })
+    }
+
+    /// An `ask_user` call's card, if the tool takes its `input`. The first
+    /// message after it in `rest` answers it, or else one sent and not yet
+    /// written.
+    fn question(
+        &self,
+        node: &Node,
+        input: &str,
+        rest: &[&Node],
+    ) -> Option<BlockContent> {
+        let Question { question, options } = Question::parse(input).ok()?;
+        let answer = rest
+            .iter()
+            .find_map(|later| match &later.payload {
+                Payload::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .or_else(|| self.pending_text());
+        let state = match answer {
+            None => QuestionState::Waiting,
+            Some(text) => {
+                let picked = options.iter().position(|option| option == text);
+                let picked = picked.and_then(|at| u32::try_from(at).ok());
+                QuestionState::Answered { picked }
+            }
+        };
+        Some(BlockContent::Question {
+            call: node.id.to_string(),
+            question,
+            options,
+            state,
+        })
+    }
+
+    /// The text of the first message sent to the chat whose user node isn't
+    /// written yet.
+    fn pending_text(&self) -> Option<&str> {
+        self.state
+            .unanswered()
+            .find_map(|asked| match asked.request {
+                Request::Send { text, .. }
+                    if asked.chat == Some(self.chat)
+                        && asked.user_node.is_none() =>
+                    Some(text.as_str()),
+                _ => None,
+            })
     }
 
     /// The chat's turn requests whose user node isn't written yet.
@@ -1445,6 +1500,128 @@ pub(crate) mod test {
             let plain = blocks.iter().find(|b| b.key == node.to_string());
             let plain = plain.map(|block| &block.content);
             assert!(matches!(plain, Some(BlockContent::ToolCall { .. })));
+        }
+    }
+
+    impl Log {
+        /// Writes `ask_user` call `n` with `input`, and its result as node
+        /// `n + 1`, failed or not, if there is one.
+        fn ask(&mut self, n: u8, input: &str, failed: Option<bool>) {
+            let call = Payload::ToolCall {
+                call: format!("call_{n}"),
+                name: "ask_user".to_owned(),
+                input: input.to_owned(),
+                gate: None,
+                reason: None,
+            };
+            self.node(id(n), call, None);
+            let Some(is_error) = failed else { return };
+            let result = Payload::ToolResult {
+                call: format!("call_{n}"),
+                output: vec![Part::Text {
+                    text: "Asked.".to_owned(),
+                }],
+                is_error,
+            };
+            self.node(id(n + 1), result, None);
+        }
+
+        /// The block of node `node`.
+        fn block(&mut self, node: NodeId) -> Option<BlockContent> {
+            let key = node.to_string();
+            let block = self.blocks().into_iter().find(|b| b.key == key);
+            block.map(|block| block.content)
+        }
+    }
+
+    fn ask_input(question: &str, options: &[&str]) -> String {
+        serde_json::json!({ "question": question, "options": options })
+            .to_string()
+    }
+
+    /// The card of question `call`, cleaned, in `state`.
+    fn question_card(call: u8, state: QuestionState) -> BlockContent {
+        BlockContent::Question {
+            call: id(call).to_string(),
+            question: "Which size?".to_owned(),
+            options: vec!["Small".to_owned(), "Large".to_owned()],
+            state,
+        }
+    }
+
+    /// An `ask_user` call that ran shows as a card of its question and
+    /// options, cleaned. It waits until a message follows it, sent or in
+    /// the chat, which answers it with an option's text or other words, as
+    /// on the branch shown.
+    #[test]
+    fn a_question_shows_as_a_card() {
+        let input = ask_input("Which\n size?\u{202E}", &["Small", "Large"]);
+        let asked = || {
+            let mut log = started();
+            log.ask(3, &input, Some(false));
+            log
+        };
+        let mut log = asked();
+        let waiting = question_card(3, QuestionState::Waiting);
+        assert_eq!(log.block(id(3)), Some(waiting));
+        let picked = |picked| QuestionState::Answered { picked };
+        log.send("Small");
+        assert_eq!(log.block(id(3)), Some(question_card(3, picked(Some(0)))));
+
+        let mut log = asked();
+        let re = ask_turn(&mut log, message("Large"));
+        log.user(id(5), "Large", re);
+        assert_eq!(log.block(id(3)), Some(question_card(3, picked(Some(1)))));
+
+        // An edit of the answer is another branch.
+        show_head(&mut log, id(4));
+        let re = ask_turn(&mut log, message("Medium, if there is one"));
+        log.user(id(6), "Medium, if there is one", re);
+        assert_eq!(log.block(id(3)), Some(question_card(3, picked(None))));
+        show_head(&mut log, id(5));
+        assert_eq!(log.block(id(3)), Some(question_card(3, picked(Some(1)))));
+    }
+
+    /// A question's input reads as its tool takes it: of a field given
+    /// twice, for one, the last counts.
+    #[test]
+    fn a_question_reads_as_its_tool_takes_it() {
+        let input = concat!(
+            r#"{"question":"Which?","question":"Which size?","#,
+            r#""options":["Small","Large"]}"#,
+        );
+        let mut log = started();
+        log.ask(3, input, Some(false));
+        let waiting = question_card(3, QuestionState::Waiting);
+        assert_eq!(log.block(id(3)), Some(waiting));
+    }
+
+    /// A question shows as a plain call while it is written or runs, and
+    /// once it failed, or if the tool wouldn't take its input.
+    #[test]
+    fn a_question_that_cant_show_is_a_plain_call() {
+        let good = ask_input("Which size?", &["Small", "Large"]);
+        let long = "a".repeat(81);
+        let inputs = [
+            (good.clone(), None),
+            (good, Some(true)),
+            (ask_input("Which size?", &["Small"]), Some(false)),
+            (ask_input("Which size?", &["Small", &long]), Some(false)),
+            (ask_input("Which size?", &["Small", "small"]), Some(false)),
+            ("{\"question\":".to_owned(), Some(false)),
+        ];
+        for (input, failed) in inputs {
+            let mut log = started();
+            log.ask(3, &input, failed);
+            let block = log.block(id(3));
+            let Some(BlockContent::ToolCall { title, .. }) = block else {
+                panic!("A plain call: {input}, {failed:?}, {block:?}");
+            };
+            let action = match failed {
+                Some(false) => "Asked",
+                _ => "Asking",
+            };
+            assert_eq!(title.action, action);
         }
     }
 

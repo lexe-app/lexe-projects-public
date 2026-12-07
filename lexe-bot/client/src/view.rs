@@ -1189,6 +1189,19 @@ pub enum BlockContent {
         grant: Grant,
         state: OfferState,
     },
+    /// The agent asks the user to choose, by an `ask_user` call that ran: a
+    /// card of the question, as plain text, and a button for each option,
+    /// which sends the option's text as a message. The core cleans both, and
+    /// shows at most 6 options. A call whose input the tool wouldn't take
+    /// shows as a plain `ToolCall` instead, as does one being written or
+    /// run, or one that failed.
+    Question {
+        /// The call's node.
+        call: String,
+        question: String,
+        options: Vec<String>,
+        state: QuestionState,
+    },
     /// Compaction: stands for everything before it.
     Summary {
         node: String,
@@ -1341,6 +1354,19 @@ pub enum OfferState {
     Declined,
     /// The user sent a message instead, which the turn took.
     MovedOn,
+}
+
+/// Where a question is, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QuestionState {
+    /// No message follows it on the branch shown.
+    Waiting,
+    /// A message follows it, in the chat or on its way. `picked` is the
+    /// index of the option its text equals, if any.
+    Answered { picked: Option<u32> },
 }
 
 /// How a turn ended early, or with no answer, tagged by its `kind`.

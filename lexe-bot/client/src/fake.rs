@@ -35,6 +35,9 @@
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
+//! - A message with "choose" in it gets a question of a shirt's size, an
+//!   `ask_user` call that ends the turn; a message that is just one of the
+//!   sizes gets a short reply.
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
@@ -88,6 +91,7 @@ use lexe_bot_core::{
         Routine, RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
+    question::Question,
     release::{Commit, Release},
     session::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
@@ -3384,6 +3388,10 @@ impl Ctx {
             self.ponder(home, chat).await
         } else if words.contains("remember") {
             self.remember(home, chat, text).await
+        } else if words.contains("choose") {
+            self.ask(home, chat).await
+        } else if let Some(size) = script::shirt_size(text) {
+            self.say(home, chat, &format!("{size} it is.")).await
         } else if let Some(kind) = script::wants(&words) {
             self.offer(home, chat, kind).await
         } else {
@@ -3777,6 +3785,22 @@ impl Ctx {
         self.write(home, Body::Memory(Memory { home, text, rest }));
         self.tool_result(home, chat, &call, &output, false).await?;
         self.say(home, chat, script::REMEMBERED_REPLY).await
+    }
+
+    /// Asks which size of shirt the user wants, which ends the turn.
+    async fn ask(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        self.assistant(home, chat, None, script::ASK_REPLY).await?;
+        let input = script::question();
+        let call = self
+            .tool_call(home, chat, Question::TOOL, &input, None)
+            .await?;
+        self.tool_result(home, chat, &call, script::ASKED, false)
+            .await?;
+        Ok(Some(Outcome::Done))
     }
 
     /// A reply, a shell command, and a call that waits for approval.
@@ -5843,6 +5867,27 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     /// past.
     pub(super) const NOT_APPROVED: &str =
         "Not run: the user sent a message instead of approving it.";
+
+    pub(super) const ASK_REPLY: &str = "I'll order the blue shirt.";
+
+    /// The sizes the fake asks to choose from.
+    const SHIRT_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+
+    /// An `ask_user` call's input, of which size of shirt.
+    pub(super) fn question() -> String {
+        json!({ "question": "Which size?", "options": SHIRT_SIZES }).to_string()
+    }
+
+    /// What a home's `ask_user` says once it asked.
+    pub(super) const ASKED: &str =
+        "Asked. The user's answer comes as their next message.";
+
+    /// The shirt size that message `text` is, if it is just one.
+    pub(super) fn shirt_size(text: &str) -> Option<&'static str> {
+        SHIRT_SIZES
+            .into_iter()
+            .find(|size| size.eq_ignore_ascii_case(text.trim()))
+    }
 
     pub(super) const MOVED_ON_REPLY: &str = "Okay, leaving that. (The fake \
                                              agent says this to any message \

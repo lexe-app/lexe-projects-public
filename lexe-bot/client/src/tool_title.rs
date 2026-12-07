@@ -114,6 +114,7 @@ impl ToolTitle {
             ),
             "delete_routine" =>
                 (words("Deleting a routine", "Deleted a routine"), None),
+            "ask_user" => (words("Asking", "Asked"), arg("question")),
             name => {
                 let mut gist = GIST.into_iter().filter_map(arg);
                 (name, gist.find(|value| !value.is_empty()))
@@ -392,6 +393,7 @@ mod test {
     create_routine -: Setting up a routine | Set up a routine
     list_routines -: Checking your routines | Checked your routines
     delete_routine -: Deleting a routine | Deleted a routine
+    ask_user question: Asking | Asked
     ";
 
     /// The action and detail of a call of `name` with `input` at `status`.
