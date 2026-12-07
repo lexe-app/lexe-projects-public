@@ -521,6 +521,12 @@ impl Backend for Remote {
                     ctx.files_deadline(home, request, wait).await
                 })
             }
+            Effect::SecretDeadline { home, request } => {
+                let ctx = ctx.clone();
+                Box::pin(
+                    async move { ctx.secret_deadline(home, request).await },
+                )
+            }
             Effect::ModelQuiet { chat, count } => {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.model_quiet(chat, count).await })

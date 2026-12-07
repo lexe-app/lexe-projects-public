@@ -97,7 +97,8 @@ use lexe_bot_core::{
         BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
         Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
         Memory, Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
-        Routine, RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
+        Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
+        SignedRecord, Usage, UserSecret,
         model::{Model, PendingRequest},
     },
     order::Order,
@@ -105,9 +106,11 @@ use lexe_bot_core::{
     products::Products,
     question::Question,
     release::{Commit, Release},
+    secret::{self, Refusal},
     session::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
-        DeltaField, DiskUse, Run, RunState, SandboxState, ToClient, ToHome,
+        DeltaField, DiskUse, Run, RunState, SandboxState, SecretOutcome,
+        ToClient, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -404,6 +407,12 @@ pub enum Scenario {
     /// says nothing for 25 s, then answers as usual, so that its chat shows
     /// `model_quiet` for the last 5 s.
     ModelQuiet,
+    /// Signed in, with the cloud home asleep and keeping two secrets, so
+    /// that a change of them wakes it.
+    SecretsKept,
+    /// Signed in, with the cloud home asleep and keeping as many secrets as
+    /// it may, so that it refuses one more once it wakes.
+    SecretsFull,
 }
 
 impl FromStr for Scenario {
@@ -485,6 +494,9 @@ impl Client {
                 plan.renews_by = None;
             }
             Scenario::RoutineWaits => world.routine_waits(now),
+            Scenario::SecretsKept => world.secrets_kept(now, 2),
+            Scenario::SecretsFull =>
+                world.secrets_kept(now, secret::MAX_SECRETS),
             Scenario::RoutineMissed => world.routine_missed(now),
             Scenario::ComputerDeleted => {
                 let paid_until = now / 1000 - 48 * day;
@@ -912,7 +924,8 @@ impl Backend for FakeBackend {
             Effect::Disconnect =>
                 Box::pin(async move { ctx.disconnect_wallet().await }),
             // The fake's homes answer every request.
-            Effect::FilesDeadline { .. } => return,
+            Effect::FilesDeadline { .. } | Effect::SecretDeadline { .. } =>
+                return,
             Effect::ModelQuiet { chat, count } =>
                 Box::pin(async move { ctx.model_quiet(chat, count).await }),
             Effect::Search { n } =>
@@ -1840,7 +1853,9 @@ impl Ctx {
             | Scenario::HomeUnreachable
             | Scenario::DiskThirdUsed
             | Scenario::DiskAlmostFull
-            | Scenario::ModelQuiet => {
+            | Scenario::ModelQuiet
+            | Scenario::SecretsKept
+            | Scenario::SecretsFull => {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
@@ -1985,7 +2000,9 @@ impl Ctx {
             | Scenario::HomeHalted
             | Scenario::DiskThirdUsed
             | Scenario::DiskAlmostFull
-            | Scenario::ModelQuiet => (),
+            | Scenario::ModelQuiet
+            | Scenario::SecretsKept
+            | Scenario::SecretsFull => (),
             Scenario::ConnectionFlowOpen => {
                 let flows = world.homes.values();
                 let flows =
@@ -2700,13 +2717,13 @@ impl Ctx {
     /// Opens this device's session with `home`: it is online, says what it
     /// can connect, answers a start over, watches the open chat, starts the
     /// flow this device started while it was out of reach, and answers what
-    /// it asks of its files.
+    /// it asks of its files and the change of its secrets.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
-        let (open, start, files, start_over) = self
+        let (open, start, files, secret, start_over) = self
             .client
             .upgrade()
             .and_then(|client| {
@@ -2719,8 +2736,9 @@ impl Ctx {
                         .filter(|chat| state.chat_home(chat) == Some(home));
                     let start = state.home_flow_start(home);
                     let files = state.files_to_send(home);
+                    let secret = state.secret_to_send(home);
                     let start_over = state.starting_over.contains_key(&home);
-                    opened = Some((open, start, files, start_over));
+                    opened = Some((open, start, files, secret, start_over));
                 });
                 opened
             })
@@ -2743,6 +2761,9 @@ impl Ctx {
         }
         for (_, message) in files {
             self.answer_files(&mut world, home, message);
+        }
+        if let Some((_, message)) = secret {
+            self.answer_secret(&mut world, home, message);
         }
     }
 
@@ -2784,6 +2805,8 @@ impl Ctx {
             | ToHome::RenameFile { .. }
             | ToHome::RemoveFile { .. } =>
                 self.answer_files(&mut world, home, message),
+            ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. } =>
+                self.answer_secret(&mut world, home, message),
             ToHome::StartOver => self.start_over(&mut world, home),
             ToHome::Update => {
                 let ctx = self.clone();
@@ -2792,6 +2815,63 @@ impl Ctx {
             }
             _ => (),
         }
+    }
+
+    /// Answers this device's change of `home`'s secrets as `lexebot` does:
+    /// a cloud home records it, though the fake keeps no value, unless it
+    /// would keep more than it may, and a machine home refuses it.
+    fn answer_secret(&self, world: &mut World, home: HomeId, message: ToHome) {
+        let (request, change) = match message {
+            ToHome::PutSecret {
+                request,
+                name,
+                uses,
+                sites,
+                ..
+            } => (
+                request,
+                UserSecret {
+                    home,
+                    name,
+                    uses,
+                    sites,
+                },
+            ),
+            ToHome::DeleteSecret { request, name } => (
+                request,
+                UserSecret {
+                    home,
+                    name,
+                    uses: Vec::new(),
+                    sites: Vec::new(),
+                },
+            ),
+            _ => return,
+        };
+        let model = &world.home(home).model;
+        let full = !change.is_deleted()
+            && model
+                .secret(&home, &change.name)
+                .is_none_or(UserSecret::is_deleted)
+            && model.secrets(&home).count() >= secret::MAX_SECRETS;
+        let outcome = match world.home(home).kind {
+            HomeKind::Cloud if full => {
+                let max = secret::MAX_SECRETS;
+                let why = format!(
+                    "This home keeps at most {max} secrets; delete one first"
+                );
+                SecretOutcome::Refused(Refusal::whole(why))
+            }
+            HomeKind::Cloud => {
+                self.write_locked(world, home.into(), Body::Secret(change));
+                SecretOutcome::Done
+            }
+            _ => {
+                let why = "Only lexe.bot's cloud home keeps secrets";
+                SecretOutcome::Refused(Refusal::whole(why))
+            }
+        };
+        self.send(world, home, ToClient::SecretChanged { request, outcome });
     }
 
     /// Answers this device's `start_over` of `home` as `lexebot` does: a
@@ -4763,6 +4843,37 @@ impl World {
         });
     }
 
+    /// The cloud home keeps `count` secrets from a day before `now`: one for
+    /// requests, one for programs, and the rest, from `key-03`, for
+    /// programs.
+    fn secrets_kept(&mut self, now: u64, count: usize) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let named = [
+            (
+                "weather-key".to_owned(),
+                SecretUse::Request,
+                vec!["api.weather.example"],
+            ),
+            ("deploy-key".to_owned(), SecretUse::Program, vec![]),
+        ];
+        let rest = (3..=count)
+            .map(|n| (format!("key-{n:02}"), SecretUse::Program, vec![]));
+        for (name, used, sites) in named.into_iter().take(count).chain(rest) {
+            let secret = UserSecret {
+                home: cloud,
+                name,
+                uses: vec![used],
+                sites: sites.into_iter().map(str::to_owned).collect(),
+            };
+            self.write(
+                cloud.into(),
+                now - 24 * 60 * 60 * 1000,
+                Body::Secret(secret),
+            );
+        }
+    }
+
     /// The cloud home, awake, with its session open and its computer ready.
     fn wake_cloud(&mut self) -> HomeId {
         let cloud = self.homes.values_mut().find(|h| h.kind == HomeKind::Cloud);
@@ -6573,6 +6684,7 @@ mod test {
     use crate::{
         client::Updates,
         platform::native::NativePlatform,
+        secrets::{SecretChangeState, SecretUseView},
         update::Update,
         view::{
             AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
@@ -8137,6 +8249,72 @@ mod test {
         ui.until("the first page again", loaded(50)).await;
     }
 
+    /// The cloud home lists the secrets it keeps while it sleeps. A put
+    /// wakes it and shows done, and the list has it; a delete leaves the
+    /// others.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_and_deletes_secrets() {
+        let client = client(Scenario::SecretsKept);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| cloud_connect(m).expect("Seeded").clone();
+        let names = |m: &Mirror| {
+            let kept = cloud(m).secrets.kept.into_iter();
+            kept.map(|secret| secret.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&ui.mirror), ["deploy-key", "weather-key"]);
+        let home = cloud(&ui.mirror).id;
+
+        client.dispatch(Intent::PutSecret {
+            home: home.clone(),
+            name: "mail-key".to_owned(),
+            value: Secret::new("a value of the user's"),
+            uses: vec![SecretUseView::Request],
+            sites: "api.mail.example".to_owned(),
+        });
+        let done = |m: &Mirror| {
+            let change = cloud(m).secrets.change;
+            change.is_some_and(|change| change.state == SecretChangeState::Done)
+        };
+        ui.until("done", done).await;
+        let all = ["deploy-key", "mail-key", "weather-key"];
+        ui.until("listed", |m| names(m) == all).await;
+
+        let name = "weather-key".to_owned();
+        client.dispatch(Intent::DeleteSecret { home, name });
+        let left = ["deploy-key", "mail-key"];
+        ui.until("deleted", |m| names(m) == left).await;
+    }
+
+    /// A cloud home keeping as many secrets as it may refuses one more once
+    /// it wakes, and keeps the list as it was.
+    #[tokio::test(start_paused = true)]
+    async fn a_full_home_refuses_one_more_secret() {
+        let client = client(Scenario::SecretsFull);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| cloud_connect(m).expect("Seeded").clone();
+        let kept = cloud(&ui.mirror).secrets.kept.len();
+        assert_eq!(kept, secret::MAX_SECRETS);
+
+        client.dispatch(Intent::PutSecret {
+            home: cloud(&ui.mirror).id,
+            name: "mail-key".to_owned(),
+            value: Secret::new("a value of the user's"),
+            uses: vec![SecretUseView::Program],
+            sites: String::new(),
+        });
+        let why = "This home keeps at most 50 secrets; delete one first";
+        let refused = SecretChangeState::Failed {
+            field: None,
+            why: why.to_owned(),
+        };
+        let shown = |m: &Mirror| cloud(m).secrets.change.map(|c| c.state);
+        ui.until("refused", |m| shown(m) == Some(refused.clone()))
+            .await;
+        assert_eq!(cloud(&ui.mirror).secrets.kept.len(), kept);
+    }
+
     /// The fake serves a log of any epoch: the client and the homes read
     /// what is written in it.
     #[test]
@@ -8236,6 +8414,8 @@ mod test {
             ("disk_third_used", Scenario::DiskThirdUsed),
             ("disk_almost_full", Scenario::DiskAlmostFull),
             ("model_quiet", Scenario::ModelQuiet),
+            ("secrets_kept", Scenario::SecretsKept),
+            ("secrets_full", Scenario::SecretsFull),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

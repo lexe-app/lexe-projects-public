@@ -8,9 +8,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::view::{
-    ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
-    NwcWallet, PayMethod, ScheduleView, SendMode,
+use crate::{
+    secrets::SecretUseView,
+    view::{
+        ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
+        NwcWallet, PayMethod, ScheduleView, SendMode,
+    },
 };
 
 /// Something the user did, tagged by its `kind`. Ids are those the views
@@ -424,6 +427,31 @@ pub enum Intent {
     },
     /// Closes the file that `home`'s `files.file` shows.
     CloseFile {
+        home: String,
+    },
+
+    // --- Secrets --- //
+    /// Asks cloud home `home` to keep secret `name` with `value`, for
+    /// `uses`, with `sites`, one per line, for the `request` use: in the
+    /// place of any secret of that name. Its `secrets.change` shows how it
+    /// goes; a home asleep wakes for it. This device holds `value` only
+    /// until it is sent.
+    PutSecret {
+        home: String,
+        name: String,
+        value: Secret,
+        uses: Vec<SecretUseView>,
+        sites: String,
+    },
+    /// Asks cloud home `home` to delete secret `name`, as `put_secret` asks
+    /// to keep one.
+    DeleteSecret {
+        home: String,
+        name: String,
+    },
+    /// Forgets the change that `home`'s `secrets.change` shows, which, if it
+    /// is still to be sent, is then never sent.
+    DismissSecretChange {
         home: String,
     },
 }

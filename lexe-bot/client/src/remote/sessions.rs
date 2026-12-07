@@ -792,6 +792,20 @@ impl Ctx {
                                 }));
                             }
                         }
+                        // A change of the home's secrets asked while it was
+                        // out of reach.
+                        if opened
+                            && let Some(Some((request, message))) = self
+                                .update_account(|a| {
+                                    a.state.secret_to_send(home)
+                                })
+                        {
+                            let _ = session.send(&message);
+                            let ctx = self.clone();
+                            self.spawn_task(Box::pin(async move {
+                                ctx.secret_deadline(home, request).await
+                            }));
+                        }
                     }
                 }
                 Input::Socket(SocketMessage::Text(text))
@@ -901,6 +915,15 @@ impl Ctx {
         self.platform.sleep(wait).await;
         self.update_account(|account| {
             account.state.files_unanswered(home, request);
+        });
+    }
+
+    /// Fails `home`'s change of its secrets `request` if it is still
+    /// unanswered after [`files::ANSWER_WAIT`].
+    pub(super) async fn secret_deadline(&self, home: HomeId, request: u64) {
+        self.platform.sleep(files::ANSWER_WAIT).await;
+        self.update_account(|account| {
+            account.state.secret_unanswered(home, request);
         });
     }
 

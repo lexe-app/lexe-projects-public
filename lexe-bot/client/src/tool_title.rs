@@ -69,6 +69,8 @@ impl ToolTitle {
                 arg("query"),
             ),
             "read_page" => (words("Reading", "Read"), arg("url").map(host)),
+            "secret_request" =>
+                (words("Calling", "Called"), arg("url").map(host)),
             "browser_open" =>
                 (words("Opening", "Opened"), arg("url").map(host)),
             // A blank `find` reads the page, as the tool takes it.
@@ -550,9 +552,10 @@ mod test {
         }
     }
 
-    /// A page read or opened shows its host, or its address unless it has
-    /// one; a read of the browser's page without words to find, that it
-    /// reads; an `edit_memory` that leaves nothing new, what it forgot.
+    /// A page read or opened, or a site called with a secret, shows its
+    /// host, or its address unless it has one; a read of the browser's page
+    /// without words to find, that it reads; an `edit_memory` that leaves
+    /// nothing new, what it forgot.
     #[test]
     fn a_title_reads_some_arguments_closer() {
         let done = ToolStatus::Done;
@@ -568,6 +571,10 @@ mod test {
         let input = r#"{"url":"https://me@Example.com/a"}"#;
         let opened = ("Opened".to_owned(), Some("Example.com".to_owned()));
         assert_eq!(shown("browser_open", input, done), opened);
+        let input = r#"{"secret":"stripe-key",
+            "url":"https://api.stripe.com/v1/charges?key={{secret}}"}"#;
+        let called = ("Called".to_owned(), Some("api.stripe.com".to_owned()));
+        assert_eq!(shown("secret_request", input, done), called);
         let given = r#"{"url":"javascript://example.com/%0Aalert(1)"}"#;
         let (_, detail) = shown("browser_open", given, done);
         assert_eq!(

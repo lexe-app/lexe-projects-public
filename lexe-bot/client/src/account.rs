@@ -51,6 +51,7 @@ use crate::{
     live_output::LiveOutput,
     markdown::{MarkdownStream, MdBlock},
     search::Search,
+    secrets::SecretChanges,
     update::Update,
     view::{
         AllowanceView, ApprovalMode, AttachmentView, CanView, ChatSummary,
@@ -285,6 +286,8 @@ pub(crate) struct AccountState {
     pub last_disconnected: BTreeMap<HomeId, ConnectionId>,
     /// What this device browses on each home's computer.
     pub files: Files,
+    /// The change this device asked of each cloud home's secrets.
+    pub secret_changes: SecretChanges,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
     /// A turn ended for want of credit, so the credit is to be read again.
@@ -718,6 +721,7 @@ impl AccountState {
             connect_flows: BTreeMap::new(),
             last_disconnected: BTreeMap::new(),
             files: Files::default(),
+            secret_changes: SecretChanges::default(),
             credit_history: None,
             credit_spent: false,
             homes_heard: BTreeSet::new(),
@@ -1250,7 +1254,8 @@ impl AccountState {
                 let error = ErrorView::new(ErrorKind::Other, why);
                 self.once.push(Update::Error { error });
             }
-            ToClient::SecretChanged { .. } => (),
+            ToClient::SecretChanged { request, outcome } =>
+                self.secret_changed(home, request, outcome),
             ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
@@ -1335,6 +1340,7 @@ impl AccountState {
     /// shows connecting in the same update, never online.
     pub fn session_ended(&mut self, home: HomeId) {
         self.files_session_ended(home);
+        self.secrets_session_ended(home);
         self.unheard.remove(&home);
         self.connectable.remove(&home);
         self.updates.remove(&home);
@@ -3019,6 +3025,7 @@ impl AccountState {
                     connect: self.home_connect_view(home.home),
                     files: self.home_files_view(home.home),
                     memory: self.memory_view(&home.home),
+                    secrets: self.home_secrets_view(home.home),
                 })
             })
             .collect()

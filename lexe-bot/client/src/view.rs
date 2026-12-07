@@ -21,7 +21,7 @@ use ts_rs::TS;
 
 use crate::{
     credit, files::HomeFilesView, intent::Secret, markdown::MdBlock,
-    picture::Kind,
+    picture::Kind, secrets::HomeSecretsView,
 };
 
 // --- Session --- //
@@ -1628,6 +1628,8 @@ pub struct HomeView {
     /// What its agent keeps about the user, which a new chat on it starts
     /// with.
     pub memory: MemoryView,
+    /// The secrets its agent may use by name, which only a cloud home keeps.
+    pub secrets: HomeSecretsView,
 }
 
 /// What a home's agent keeps about the user from one chat for the next:

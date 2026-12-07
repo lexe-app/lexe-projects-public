@@ -38,6 +38,7 @@ pub mod markdown;
 pub mod password;
 pub mod platform;
 pub mod qr;
+pub mod secrets;
 pub mod update;
 pub mod view;
 

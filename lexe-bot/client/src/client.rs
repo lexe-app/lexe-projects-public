@@ -161,6 +161,12 @@ pub(crate) enum Effect {
         request: u64,
         wait: Duration,
     },
+    /// Fails `home`'s change of its secrets `request` if it is still
+    /// unanswered after [`ANSWER_WAIT`](crate::files::ANSWER_WAIT).
+    SecretDeadline {
+        home: HomeId,
+        request: u64,
+    },
     /// Waits out count `count` of the quiet of `chat`'s run, which then
     /// shows: [`AccountState::quiet_left`] says how long.
     ModelQuiet {
@@ -1724,6 +1730,24 @@ impl Account {
             }
             Intent::CloseFile { home } => {
                 state.close_file(state.known_home(&home)?);
+                return Ok(Vec::new());
+            }
+            Intent::PutSecret {
+                home,
+                name,
+                value,
+                uses,
+                sites,
+            } => {
+                let home = state.known_home(&home)?;
+                return state.put_secret(home, name, value, uses, &sites);
+            }
+            Intent::DeleteSecret { home, name } => {
+                let home = state.known_home(&home)?;
+                return state.delete_secret(home, name);
+            }
+            Intent::DismissSecretChange { home } => {
+                state.dismiss_secret_change(state.known_home(&home)?);
                 return Ok(Vec::new());
             }
             Intent::Disconnect { home, connection } => {

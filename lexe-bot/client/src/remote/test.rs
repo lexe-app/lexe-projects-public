@@ -149,6 +149,7 @@ mod refused;
 mod secrets;
 mod taken;
 mod update;
+mod user_secrets;
 
 // --- The fake servers --- //
 
