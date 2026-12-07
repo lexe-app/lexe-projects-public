@@ -42,6 +42,11 @@
 //!   three made-up pictures of mugs, kept as blobs. With "broken" in it too,
 //!   the third's blob is a PNG whose header claims 30,000 by 30,000 pixels, as
 //!   a home that lies might send, which no device draws.
+//! - A message with "product" in it gets a `show_products` call of four made-up
+//!   mugs, three with pictures kept as blobs, then a reply that says which it
+//!   would take. One with "my order" gets a `show_order` call of an order of
+//!   two mugs, at the stage its words name ("ordered", "shipped", "out for
+//!   delivery", "delivered", "delayed" or "cancelled"), else out for delivery.
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
@@ -95,7 +100,9 @@ use lexe_bot_core::{
         Routine, RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
+    order::Order,
     pictures::Pictures,
+    products::Products,
     question::Question,
     release::{Commit, Release},
     session::{
@@ -3402,6 +3409,10 @@ impl Ctx {
         } else if words.contains("picture") {
             let broken = words.contains("broken");
             self.show_pictures(home, chat, broken).await
+        } else if words.contains("product") {
+            self.show_products(home, chat).await
+        } else if words.contains("my order") {
+            self.show_order(home, chat, &words).await
         } else if words.contains("choose") {
             self.ask(home, chat).await
         } else if let Some(size) = script::shirt_size(text) {
@@ -3851,6 +3862,49 @@ impl Ctx {
             .await?;
         self.run(home, chat, RunState::Thinking);
         self.say(home, chat, script::PICTURES_REPLY).await
+    }
+
+    /// Shows four mugs as products, three with pictures, then replies.
+    async fn show_products(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let input = script::products();
+        let call = self
+            .tool_call(home, chat, Products::TOOL, &input, None)
+            .await?;
+        self.run(home, chat, RunState::Tool);
+        let pictured = script::PRODUCTS.iter().zip(1..);
+        let blobs = pictured.filter_map(|(product, n)| {
+            Some(self.keep(File {
+                name: format!("picture-{n}.png"),
+                media_type: "image/png".to_owned(),
+                data: script::png(product.color?),
+            }))
+        });
+        let blobs = blobs.collect::<Vec<_>>();
+        let output = script::PRODUCTS_SHOWN;
+        self.tool_result_with(home, chat, &call, output, blobs, false)
+            .await?;
+        self.run(home, chat, RunState::Thinking);
+        self.say(home, chat, script::PRODUCTS_REPLY).await
+    }
+
+    /// Shows an order of two mugs at the stage `words` name, then replies.
+    async fn show_order(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        words: &str,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let input = script::order(words);
+        let call = self
+            .tool_call(home, chat, Order::TOOL, &input, None)
+            .await?;
+        self.tool_result(home, chat, &call, script::ORDER_SHOWN, false)
+            .await?;
+        self.say(home, chat, script::ORDER_REPLY).await
     }
 
     /// A reply, a shell command, and a call that waits for approval.
@@ -5985,6 +6039,108 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const PICTURES_REPLY: &str =
         "Here are three mugs. The blue one is the largest.";
 
+    /// A product the fake shows, with the color of its picture if it has
+    /// one.
+    pub(super) struct Product {
+        pub name: &'static str,
+        pub price: &'static str,
+        pub shop: &'static str,
+        pub note: &'static str,
+        pub color: Option<[u8; 3]>,
+    }
+
+    /// The products the fake shows: the last with a name long enough to
+    /// wrap.
+    pub(super) const PRODUCTS: [Product; 4] = [
+        Product {
+            name: "Blue enamel mug, 350 ml",
+            price: "$18.00",
+            shop: "Mug Shop",
+            note: "Enamel on steel, so it won't break if dropped",
+            color: Some([40, 90, 170]),
+        },
+        Product {
+            name: "Green stoneware mug, 400 ml",
+            price: "$24.50",
+            shop: "Clay & Co",
+            note: "Made by hand; each glaze differs",
+            color: Some([60, 130, 80]),
+        },
+        Product {
+            name: "Red ceramic mug, 300 ml",
+            price: "$12.00",
+            shop: "Mug Shop",
+            note: "The cheapest, and dishwasher safe",
+            color: None,
+        },
+        Product {
+            name: "Speckled stoneware camping mug with a lid and a wide \
+                   handle, 500 ml",
+            price: "€29.90",
+            shop: "Outdoor Goods Europe",
+            note: "Keeps a drink warm for an hour",
+            color: Some([120, 110, 100]),
+        },
+    ];
+
+    /// A `show_products` call's input, of [`PRODUCTS`].
+    pub(super) fn products() -> String {
+        let products = PRODUCTS.iter().zip(1..).map(|(product, n)| {
+            let picture = product
+                .color
+                .map(|_| format!("https://shop.example/mugs/{n}.jpg"));
+            json!({
+                "name": product.name,
+                "link": format!("https://shop.example/mugs/{n}"),
+                "price": product.price,
+                "shop": product.shop,
+                "note": product.note,
+                "picture": picture,
+            })
+        });
+        json!({ "products": products.collect::<Vec<_>>() }).to_string()
+    }
+
+    /// What a home's `show_products` says once it showed the pictures of
+    /// [`PRODUCTS`].
+    pub(super) const PRODUCTS_SHOWN: &str = r#"{"shown":[1,2,4]}"#;
+
+    pub(super) const PRODUCTS_REPLY: &str = "I would take the blue one: it costs less than the stoneware, and \
+         won't break if dropped.";
+
+    /// A `show_order` call's input: an order of two mugs, at the stage
+    /// `words` name, else out for delivery.
+    pub(super) fn order(words: &str) -> String {
+        let stages = [
+            "ordered",
+            "shipped",
+            "out for delivery",
+            "delivered",
+            "delayed",
+            "cancelled",
+        ];
+        let stage = stages.into_iter().find(|stage| words.contains(stage));
+        let stage = stage.unwrap_or("out for delivery").replace(' ', "_");
+        json!({
+            "shop": "Mug Shop",
+            "stage": stage,
+            "items": [PRODUCTS[0].name, PRODUCTS[2].name],
+            "number": "MS-10482",
+            "total": "$30.00",
+            "placed": "Dec 3",
+            "carrier": "UPS",
+            "tracking": "1Z999AA10123456784",
+            "arrives": "Today by 8 pm",
+            "link": "https://shop.example/orders/10482",
+        })
+        .to_string()
+    }
+
+    /// What a home's `show_order` says.
+    pub(super) const ORDER_SHOWN: &str = "The user sees the order's card.";
+
+    pub(super) const ORDER_REPLY: &str = "That is where it stands now.";
+
     /// A made-up picture of a mug: a square PNG of a disc of `color` on a
     /// light background, darker at its foot. Its deflate blocks are
     /// stored, so nothing compresses it.
@@ -6424,12 +6580,12 @@ mod test {
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
             DeletionState, DepositView, DrawnFrom, ErrorView, HomeUpdate,
             HomeView, MemoryAuthor, MissedView, ModelView, NotKeptReason,
-            NwcWallet, OfferState, PayMethod, PaymentState, PaymentView,
-            PictureView, PlanAction, PlanRenewal, PlanState, PortalView,
-            RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
-            SearchView, SendMode, SendView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
-            WhyOut,
+            NwcWallet, OfferState, OrderStage, OrderView, PayMethod,
+            PaymentState, PaymentView, PictureView, PlanAction, PlanRenewal,
+            PlanState, PortalView, ProductView, RenewsBy, RoutineView, RunView,
+            SandboxView, ScheduleView, SearchView, SendMode, SendView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
+            WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -9668,9 +9824,12 @@ mod test {
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 
-    /// The fake, and the pictures it shows for a message of `text` in a new
-    /// chat, once it has replied.
-    async fn pictures_for(text: &str) -> (Client, Vec<PictureView>) {
+    /// The fake, and what `card` finds of the blocks it shows for a message
+    /// of `text` in a new chat, once it has replied.
+    async fn card_for<T>(
+        text: &str,
+        card: impl Fn(&BlockContent) -> Option<T>,
+    ) -> (Client, T) {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
@@ -9694,16 +9853,76 @@ mod test {
                 && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
         })
         .await;
-        let shown =
-            ui.mirror
-                .blocks
-                .iter()
-                .find_map(|block| match &block.content {
-                    BlockContent::Pictures { pictures, .. } =>
-                        Some(pictures.clone()),
-                    _ => None,
-                });
-        (client, shown.expect("A card of pictures"))
+        let shown = ui.mirror.blocks.iter().find_map(|b| card(&b.content));
+        (client, shown.expect("A card"))
+    }
+
+    /// The fake, and the pictures it shows for a message of `text` in a new
+    /// chat, once it has replied.
+    async fn pictures_for(text: &str) -> (Client, Vec<PictureView>) {
+        card_for(text, |content| match content {
+            BlockContent::Pictures { pictures, .. } => Some(pictures.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// A message about products gets a card of each, with its label, its
+    /// link and the picture shown of it, if any, which downloads whole as
+    /// a picture, then a reply.
+    #[tokio::test(start_paused = true)]
+    async fn shows_products() {
+        let (client, shown) =
+            card_for("Show me some products", |content| match content {
+                BlockContent::Products { products, .. } =>
+                    Some(products.clone()),
+                _ => None,
+            })
+            .await;
+        let names = shown.iter().map(|p| p.name.as_str());
+        assert!(names.eq(script::PRODUCTS.iter().map(|p| p.name)));
+        let ProductView {
+            link, price, shop, ..
+        } = &shown[0];
+        assert_eq!(link, "https://shop.example/mugs/1");
+        assert_eq!(price.as_deref(), Some("$18.00"));
+        assert_eq!(shop.as_deref(), Some("Mug Shop"));
+        let pictured = shown.iter().map(|p| p.picture.is_some());
+        assert!(pictured.eq([true, true, false, true]));
+        for file in shown.into_iter().filter_map(|p| p.picture) {
+            let data = client.picture(file).await.unwrap();
+            assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+    }
+
+    /// A message about an order gets its card, at the stage the message
+    /// names, else out for delivery.
+    #[tokio::test(start_paused = true)]
+    async fn shows_an_order() {
+        let order_for = |text: &'static str| {
+            card_for(text, |content| match content {
+                BlockContent::Order { order, .. } => Some(order.clone()),
+                _ => None,
+            })
+        };
+        let (_, order) = order_for("Where is my order?").await;
+        let OrderView {
+            shop,
+            stage,
+            items,
+            tracking,
+            link,
+            ..
+        } = &order;
+        assert_eq!(
+            (shop.as_str(), *stage),
+            ("Mug Shop", OrderStage::OutForDelivery)
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(tracking.as_deref(), Some("1Z999AA10123456784"));
+        assert_eq!(link.as_deref(), Some("https://shop.example/orders/10482"));
+        let (_, order) = order_for("Is my order delayed?").await;
+        assert_eq!(order.stage, OrderStage::Delayed);
     }
 
     /// A message about pictures gets three, captioned, the first linked,

@@ -8,7 +8,9 @@ use std::fmt;
 use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
     log::{self, BlobRef},
+    order::{Order, Stage},
     pictures::Picture,
+    products::Product,
     seal::MAX_BLOB_DATA_LEN,
     session::DiskUse,
     text,
@@ -1216,6 +1218,28 @@ pub enum BlockContent {
         call: String,
         pictures: Vec<PictureView>,
     },
+    /// The agent shows the user products, by a `show_products` call that
+    /// ran: a card of each, in order, with its picture if the call showed
+    /// one. The core cleans each, and shows at most 6. A call whose input
+    /// the tool wouldn't take, whose result doesn't pair a blob with each
+    /// picture it says it showed, or with a picture a device doesn't draw,
+    /// shows as a plain `ToolCall` instead, as does one being written or
+    /// run, and one that failed.
+    Products {
+        /// The call's node.
+        call: String,
+        products: Vec<ProductView>,
+    },
+    /// The agent shows the user an order, by a `show_order` call that ran:
+    /// a card of where it stood when the call was made. The core cleans it,
+    /// with at most 6 items. A call whose input the tool wouldn't take shows
+    /// as a plain `ToolCall` instead, as does one being written or run, and
+    /// one that failed.
+    Order {
+        /// The call's node.
+        call: String,
+        order: OrderView,
+    },
     /// Compaction: stands for everything before it.
     Summary {
         node: String,
@@ -1281,13 +1305,129 @@ impl PictureView {
 
     /// `picture`, shown as `blob`, if a device draws it.
     pub(crate) fn of(picture: &Picture, blob: &BlobRef) -> Option<Self> {
-        let drawn =
-            Kind::of(&blob.media_type).is_some() && blob.size <= Self::MAX_SIZE;
-        drawn.then(|| Self {
-            file: AttachmentView::of(blob),
+        Some(Self {
+            file: Self::file(blob)?,
             caption: picture.caption.clone(),
             link: picture.link.clone(),
         })
+    }
+
+    /// `blob` as a picture's file, if a device draws it.
+    pub(crate) fn file(blob: &BlobRef) -> Option<AttachmentView> {
+        let drawn =
+            Kind::of(&blob.media_type).is_some() && blob.size <= Self::MAX_SIZE;
+        drawn.then(|| AttachmentView::of(blob))
+    }
+}
+
+/// A product a `show_products` call showed. Each text is a label.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ProductView {
+    pub name: String,
+    /// Its own page's address, which a tap on its card opens as a reply's
+    /// link does.
+    pub link: String,
+    /// As its page shows it, with its currency.
+    pub price: Option<String>,
+    pub shop: Option<String>,
+    /// The one fact that sets it apart.
+    pub note: Option<String>,
+    /// Its picture, as a [`PictureView`]'s file, if the call showed one.
+    pub picture: Option<AttachmentView>,
+}
+
+impl ProductView {
+    /// `product`, shown with `blob` as its picture, if a device draws it.
+    pub(crate) fn of(
+        product: &Product,
+        blob: Option<&BlobRef>,
+    ) -> Option<Self> {
+        let picture = match blob {
+            Some(blob) => Some(PictureView::file(blob)?),
+            None => None,
+        };
+        Some(Self {
+            name: product.name.clone(),
+            link: product.link.clone(),
+            price: product.price.clone(),
+            shop: product.shop.clone(),
+            note: product.note.clone(),
+            picture,
+        })
+    }
+}
+
+/// An order a `show_order` call showed, as it stood then. Each text is a
+/// label, as the shop words it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct OrderView {
+    pub shop: String,
+    pub stage: OrderStage,
+    /// What was ordered, at most 6.
+    pub items: Vec<String>,
+    /// Its number at the shop.
+    pub number: Option<String>,
+    /// As the shop shows it, with its currency.
+    pub total: Option<String>,
+    /// When it was placed.
+    pub placed: Option<String>,
+    pub carrier: Option<String>,
+    /// The carrier's tracking number, which a UI shows as text that can be
+    /// selected and copied.
+    pub tracking: Option<String>,
+    /// When it arrives, or arrived.
+    pub arrives: Option<String>,
+    /// The order's page or its tracking page, which the card's link opens
+    /// as a reply's link does.
+    pub link: Option<String>,
+}
+
+impl From<Order> for OrderView {
+    fn from(order: Order) -> Self {
+        Self {
+            shop: order.shop,
+            stage: OrderStage::from(order.stage),
+            items: order.items,
+            number: order.number,
+            total: order.total,
+            placed: order.placed,
+            carrier: order.carrier,
+            tracking: order.tracking,
+            arrives: order.arrives,
+            link: order.link,
+        }
+    }
+}
+
+/// Where an order stands. A UI shows the first four as steps of a row,
+/// those up to the stage reached marked, and says the last two in words.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStage {
+    Ordered,
+    Shipped,
+    OutForDelivery,
+    Delivered,
+    Delayed,
+    Cancelled,
+}
+
+impl From<Stage> for OrderStage {
+    fn from(stage: Stage) -> Self {
+        match stage {
+            Stage::Ordered => Self::Ordered,
+            Stage::Shipped => Self::Shipped,
+            Stage::OutForDelivery => Self::OutForDelivery,
+            Stage::Delivered => Self::Delivered,
+            Stage::Delayed => Self::Delayed,
+            Stage::Cancelled => Self::Cancelled,
+        }
     }
 }
 

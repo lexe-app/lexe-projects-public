@@ -16,7 +16,9 @@ use std::collections::HashMap;
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    order::Order,
     pictures::Pictures,
+    products::Products,
     question::Question,
     session::DeltaField,
 };
@@ -27,8 +29,8 @@ use crate::{
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OfferState, OutputPart, PictureView, QuestionState, RunView,
-        ToolStatus, ToolTitle, TurnOutcome,
+        OfferState, OrderView, OutputPart, PictureView, ProductView,
+        QuestionState, RunView, ToolStatus, ToolTitle, TurnOutcome,
     },
 };
 
@@ -446,6 +448,22 @@ impl Renderer<'_> {
             && let Some(pictures) = pictures(node, input, output)
         {
             return self.push(node.id.to_string(), Some(node.at), pictures);
+        }
+        if name == Products::TOOL
+            && let Some((output, false)) = result
+            && let Some(products) = products(node, input, output)
+        {
+            return self.push(node.id.to_string(), Some(node.at), products);
+        }
+        if name == Order::TOOL
+            && let Some((_, false)) = result
+            && let Ok(order) = Order::parse(input)
+        {
+            let order = BlockContent::Order {
+                call: node.id.to_string(),
+                order: OrderView::from(order),
+            };
+            return self.push(node.id.to_string(), Some(node.at), order);
         }
 
         let status = match (allowed, result, gate) {
@@ -914,6 +932,22 @@ fn pictures(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
     })
 }
 
+/// A `show_products` call's card, if the tool takes its `input`, and its
+/// `output` pairs a blob with each picture it says it showed, each one a
+/// device draws.
+fn products(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
+    let products = Products::parse(input).ok()?;
+    let products = products
+        .pair(output)?
+        .into_iter()
+        .map(|(product, blob)| ProductView::of(product, blob))
+        .collect::<Option<Vec<_>>>()?;
+    Some(BlockContent::Products {
+        call: node.id.to_string(),
+        products,
+    })
+}
+
 /// The result of the provider's call `call` in `rest`, the path after its
 /// node, before any later call that reuses the id: its output, and whether
 /// it failed.
@@ -1038,8 +1072,8 @@ pub(crate) mod test {
         keys::Keys,
         update::Update,
         view::{
-            self, ErrorKind, ErrorView, HomeState, RoutineRef, RunView,
-            TurnOutcome, WakeStep,
+            self, ErrorKind, ErrorView, HomeState, OrderStage, RoutineRef,
+            RunView, TurnOutcome, WakeStep,
         },
     };
 
@@ -1658,9 +1692,22 @@ pub(crate) mod test {
             input: &str,
             result: Option<(&str, &[BlobRef], bool)>,
         ) {
+            self.call(n, Pictures::TOOL, input, result);
+        }
+
+        /// Writes call `n` of tool `name` with `input`, and its result as
+        /// node `n + 1`, of the text `said` and `blobs`, failed or not, if
+        /// there is one.
+        fn call(
+            &mut self,
+            n: u8,
+            name: &str,
+            input: &str,
+            result: Option<(&str, &[BlobRef], bool)>,
+        ) {
             let call = Payload::ToolCall {
                 call: format!("call_{n}"),
-                name: "show_pictures".to_owned(),
+                name: name.to_owned(),
                 input: input.to_owned(),
                 gate: None,
                 reason: None,
@@ -1796,6 +1843,181 @@ pub(crate) mod test {
                 _ => "Showing pictures",
             };
             assert_eq!(title.action, action);
+        }
+    }
+
+    /// Three products to show: the first with its picture and every label,
+    /// to be cleaned, the second without a picture, the third with one.
+    fn products_input() -> String {
+        serde_json::json!({ "products": [
+            {
+                "name": " Blue\n mug \u{202E}",
+                "link": "https://shop.example/blue",
+                "price": "$18.00",
+                "shop": "Mug\u{200F} Shop",
+                "note": "Won't break",
+                "picture": "https://cdn.example/1.jpg",
+            },
+            { "name": "Green mug", "link": "https://shop.example/green" },
+            {
+                "name": "Red mug",
+                "link": "https://shop.example/red",
+                "picture": "https://cdn.example/3.png",
+            },
+        ] })
+        .to_string()
+    }
+
+    /// A `show_products` call shows as a card of each product, in order,
+    /// cleaned, each with the blob of its picture if the result shows it: a
+    /// JPEG or a PNG of at most 1 MiB. A product without a picture, or
+    /// whose picture wasn't shown, has none.
+    #[test]
+    fn products_show_as_cards() {
+        let said = r#"{"shown":[1],"not_shown":[{"picture":3,"why":"no"}]}"#;
+        let blobs = [picture_blob(1, "image/jpeg", PictureView::MAX_SIZE)];
+        let mut log = started();
+        log.call(
+            3,
+            Products::TOOL,
+            &products_input(),
+            Some((said, &blobs, false)),
+        );
+        let product = |name: &str, link: &str| ProductView {
+            name: name.to_owned(),
+            link: format!("https://shop.example/{link}"),
+            price: None,
+            shop: None,
+            note: None,
+            picture: None,
+        };
+        let expected = BlockContent::Products {
+            call: id(3).to_string(),
+            products: vec![
+                ProductView {
+                    price: Some("$18.00".to_owned()),
+                    shop: Some("Mug Shop".to_owned()),
+                    note: Some("Won't break".to_owned()),
+                    picture: Some(AttachmentView::of(&blobs[0])),
+                    ..product("Blue mug", "blue")
+                },
+                product("Green mug", "green"),
+                product("Red mug", "red"),
+            ],
+        };
+        assert_eq!(log.block(id(3)), Some(expected));
+
+        // Products whose pictures all failed show without them.
+        let none = r#"{"shown":[],"not_shown":[{"picture":1,"why":"no"}]}"#;
+        let mut log = started();
+        log.call(
+            3,
+            Products::TOOL,
+            &products_input(),
+            Some((none, &[], false)),
+        );
+        let Some(BlockContent::Products { products, .. }) = log.block(id(3))
+        else {
+            panic!("A card of products");
+        };
+        assert!(products.iter().all(|p| p.picture.is_none()));
+    }
+
+    /// A `show_products` call shows as a plain call while it is written or
+    /// runs, once it failed, and if the tool wouldn't take its input, its
+    /// result doesn't pair a blob with each picture it says it showed, or a
+    /// device wouldn't draw one of them.
+    #[test]
+    fn products_that_cant_show_are_a_plain_call() {
+        let good = products_input();
+        let shown = r#"{"shown":[1]}"#;
+        let jpeg = |size| [picture_blob(1, "image/jpeg", size)];
+        let gif = [picture_blob(1, "image/gif", 1000)];
+        let over = PictureView::MAX_SIZE + 1;
+        let bad_link =
+            good.replace("https://shop.example/green", "javascript:x");
+        let cases = [
+            (good.clone(), None),
+            (good.clone(), Some((shown, &jpeg(1)[..], true))),
+            (good.clone(), Some((shown, &jpeg(over)[..], false))),
+            (good.clone(), Some((shown, &gif[..], false))),
+            (good.clone(), Some((shown, &[][..], false))),
+            (
+                good.clone(),
+                Some((r#"{"shown":[2]}"#, &jpeg(1)[..], false)),
+            ),
+            (
+                good.clone(),
+                Some((r#"{"shown":[4]}"#, &jpeg(1)[..], false)),
+            ),
+            (good.clone(), Some(("Shown.", &[][..], false))),
+            (bad_link, Some((shown, &jpeg(1)[..], false))),
+            (
+                r#"{"products":[]}"#.to_owned(),
+                Some((r#"{"shown":[]}"#, &[][..], false)),
+            ),
+        ];
+        for (input, result) in cases {
+            let mut log = started();
+            log.call(3, Products::TOOL, &input, result);
+            let block = log.block(id(3));
+            let Some(BlockContent::ToolCall { title, .. }) = block else {
+                panic!("A plain call: {input}, {result:?}, {block:?}");
+            };
+            let action = match result {
+                Some((_, _, false)) => "Showed products",
+                _ => "Showing products",
+            };
+            assert_eq!(title.action, action);
+        }
+    }
+
+    /// A `show_order` call that ran shows as a card of the order, cleaned;
+    /// it shows as a plain call while it is written or runs, once it
+    /// failed, and if the tool wouldn't take its input.
+    #[test]
+    fn an_order_shows_as_a_card() {
+        let input = serde_json::json!({
+            "shop": "Mug\u{202E} Shop",
+            "stage": "out_for_delivery",
+            "items": ["Blue mug", " Red\nmug "],
+            "tracking": "1Z999",
+            "link": "https://shop.example/orders/1",
+        })
+        .to_string();
+        let said = "The user sees the order's card.";
+        let mut log = started();
+        log.call(3, Order::TOOL, &input, Some((said, &[], false)));
+        let expected = BlockContent::Order {
+            call: id(3).to_string(),
+            order: OrderView {
+                shop: "Mug Shop".to_owned(),
+                stage: OrderStage::OutForDelivery,
+                items: vec!["Blue mug".to_owned(), "Red mug".to_owned()],
+                number: None,
+                total: None,
+                placed: None,
+                carrier: None,
+                tracking: Some("1Z999".to_owned()),
+                arrives: None,
+                link: Some("https://shop.example/orders/1".to_owned()),
+            },
+        };
+        assert_eq!(log.block(id(3)), Some(expected));
+
+        let returned = input.replace("out_for_delivery", "returned");
+        let cases = [
+            (input.clone(), None),
+            (input, Some((said, &[][..], true))),
+            (returned, Some((said, &[][..], false))),
+        ];
+        for (input, result) in cases {
+            let mut log = started();
+            log.call(3, Order::TOOL, &input, result);
+            let block = log.block(id(3));
+            let Some(BlockContent::ToolCall { .. }) = block else {
+                panic!("A plain call: {input}, {result:?}, {block:?}");
+            };
         }
     }
 

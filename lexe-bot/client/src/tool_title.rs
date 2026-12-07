@@ -134,6 +134,10 @@ impl ToolTitle {
             ),
             "show_pictures" =>
                 (words("Showing pictures", "Showed pictures"), None),
+            "show_products" =>
+                (words("Showing products", "Showed products"), None),
+            "show_order" =>
+                (words("Showing an order", "Showed an order"), None),
             name => {
                 let mut gist = GIST.into_iter().filter_map(arg);
                 (name, gist.find(|value| !value.is_empty()))
@@ -415,6 +419,9 @@ mod test {
     list_routines -: Checking your routines | Checked your routines
     delete_routine -: Deleting a routine | Deleted a routine
     ask_user question: Asking | Asked
+    show_pictures -: Showing pictures | Showed pictures
+    show_products -: Showing products | Showed products
+    show_order -: Showing an order | Showed an order
     ";
 
     /// The action and detail of a call of `name` with `input` at `status`.

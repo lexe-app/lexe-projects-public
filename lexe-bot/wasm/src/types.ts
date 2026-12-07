@@ -212,7 +212,15 @@ call: string, question: string, options: Array<string>, state: QuestionState, } 
 /**
  * The call's node.
  */
-call: string, pictures: Array<PictureView>, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
+call: string, pictures: Array<PictureView>, } | { "kind": "products", 
+/**
+ * The call's node.
+ */
+call: string, products: Array<ProductView>, } | { "kind": "order", 
+/**
+ * The call's node.
+ */
+call: string, order: OrderView, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
 /**
  * JSON text.
  */
@@ -1219,6 +1227,48 @@ top_up_max_cents: number, top_up_max: string,
 lexe_read_only: boolean, };
 
 /**
+ * Where an order stands. A UI shows the first four as steps of a row,
+ * those up to the stage reached marked, and says the last two in words.
+ */
+export type OrderStage = "ordered" | "shipped" | "out_for_delivery" | "delivered" | "delayed" | "cancelled";
+
+/**
+ * An order a `show_order` call showed, as it stood then. Each text is a
+ * label, as the shop words it.
+ */
+export type OrderView = { shop: string, stage: OrderStage, 
+/**
+ * What was ordered, at most 6.
+ */
+items: Array<string>, 
+/**
+ * Its number at the shop.
+ */
+number: string | null, 
+/**
+ * As the shop shows it, with its currency.
+ */
+total: string | null, 
+/**
+ * When it was placed.
+ */
+placed: string | null, carrier: string | null, 
+/**
+ * The carrier's tracking number, which a UI shows as text that can be
+ * selected and copied.
+ */
+tracking: string | null, 
+/**
+ * When it arrives, or arrived.
+ */
+arrives: string | null, 
+/**
+ * The order's page or its tracking page, which the card's link opens
+ * as a reply's link does.
+ */
+link: string | null, };
+
+/**
  * A piece of a tool's output, tagged by its `kind`.
  */
 export type OutputPart = { "kind": "text", text: string, } | { "kind": "file", file: AttachmentView, };
@@ -1349,6 +1399,28 @@ comeback: ComebackView | null, };
  * Stripe's page for the card and the renewal, tagged by its `kind`.
  */
 export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * A product a `show_products` call showed. Each text is a label.
+ */
+export type ProductView = { name: string, 
+/**
+ * Its own page's address, which a tap on its card opens as a reply's
+ * link does.
+ */
+link: string, 
+/**
+ * As its page shows it, with its currency.
+ */
+price: string | null, shop: string | null, 
+/**
+ * The one fact that sets it apart.
+ */
+note: string | null, 
+/**
+ * Its picture, as a [`PictureView`]'s file, if the call showed one.
+ */
+picture: AttachmentView | null, };
 
 /**
  * A QR code's modules, without the quiet zone: the UI leaves a margin of 4
