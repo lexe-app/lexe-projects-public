@@ -1,7 +1,7 @@
-# lexe.bot's home (`README.md`, "lexe.bot's home"): `lexebot`, built from
-# `../lexe-bot`, as the tenant service `lexe-bot` on the host (`lexebot run`)
-# and as each tenant's tool server (`lexebot computer`), and the proxies on
-# the host that its model calls and web searches leave through.
+# lexe.bot's home: `lexebot`, built from `../lexe-bot`, as the tenant service
+# `lexe-bot` on the host (`lexebot run`) and as each tenant's tool server
+# (`lexebot computer`), and the proxies on the host that its model calls and
+# web searches leave through.
 { lib, pkgs, ... }:
 let
   lexePkgs = import ../pkgs { inherit pkgs; };

@@ -394,7 +394,10 @@ in
             # systemd's notify socket.
             # Abstract sockets belong to the network namespace, which it
             # shares with the host to reach the internet, so the host's stay
-            # reachable (`README.md`, "Tenant services").
+            # reachable. On the image the only one is systemd-udevd's, which
+            # ignores any sender but its own workers. A network namespace of
+            # the service's own, with a veth and the tenants' egress policy,
+            # would close this.
             TemporaryFileSystem = [
               "/run"
               "/nix/var"
