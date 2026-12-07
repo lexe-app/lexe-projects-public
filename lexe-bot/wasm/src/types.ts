@@ -1695,14 +1695,15 @@ export type SecretFieldView = "name" | "value" | "uses" | "sites";
 /**
  * Where the agent may use a secret's value.
  */
-export type SecretUseView = "request" | "program" | "unknown";
+export type SecretUseView = "request" | "program" | "page" | "unknown";
 
 /**
  * A secret a home keeps, as the log names it: never its value.
  */
 export type SecretView = { name: string, uses: Array<SecretUseView>, 
 /**
- * The sites that a request with it may reach, for the `request` use.
+ * Its sites, for the `request` and `page` uses: those a request with
+ * it may reach, and whose pages it may be typed into.
  */
 sites: Array<string>, };
 

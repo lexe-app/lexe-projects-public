@@ -49,7 +49,8 @@ pub struct HomeSecretsView {
 pub struct SecretView {
     pub name: String,
     pub uses: Vec<SecretUseView>,
-    /// The sites that a request with it may reach, for the `request` use.
+    /// Its sites, for the `request` and `page` uses: those a request with
+    /// it may reach, and whose pages it may be typed into.
     pub sites: Vec<String>,
 }
 
@@ -63,6 +64,8 @@ pub enum SecretUseView {
     Request,
     /// In the environment of a program on the computer.
     Program,
+    /// Typed into a page of its sites, which lexe.bot does for the agent.
+    Page,
     /// A use this version doesn't know.
     Unknown,
 }
@@ -132,7 +135,7 @@ impl AccountState {
     // --- Intents --- //
 
     /// Asks cloud home `home` to keep secret `name` with `value`, for
-    /// `uses`, with `sites`, one per line, for the `request` use: in the
+    /// `uses`, with `sites`, one per line, for `request` and `page`: in the
     /// place of the change it shows, and of any secret of that name. What
     /// this device can check fails at once, and sends nothing.
     pub fn put_secret(
@@ -145,7 +148,7 @@ impl AccountState {
     ) -> Result<Vec<Effect>, ErrorView> {
         self.keeps_secrets(home)?;
         let uses = uses.into_iter().map(helpers::wire_use).collect::<Vec<_>>();
-        let sites = match uses.contains(&SecretUse::Request) {
+        let sites = match uses.iter().any(|used| used.has_sites()) {
             true => helpers::sites(sites),
             false => Vec::new(),
         };
@@ -380,7 +383,8 @@ mod helpers {
         let uses = secret.uses.iter().map(|used| match used {
             SecretUse::Request => SecretUseView::Request,
             SecretUse::Program => SecretUseView::Program,
-            SecretUse::Page | SecretUse::Unknown => SecretUseView::Unknown,
+            SecretUse::Page => SecretUseView::Page,
+            SecretUse::Unknown => SecretUseView::Unknown,
         });
         SecretView {
             name: secret.name.clone(),
@@ -393,6 +397,7 @@ mod helpers {
         match used {
             SecretUseView::Request => SecretUse::Request,
             SecretUseView::Program => SecretUse::Program,
+            SecretUseView::Page => SecretUse::Page,
             SecretUseView::Unknown => SecretUse::Unknown,
         }
     }

@@ -415,8 +415,9 @@ pub enum Scenario {
     /// says nothing for 25 s, then answers as usual, so that its chat shows
     /// `model_quiet` for the last 5 s.
     ModelQuiet,
-    /// Signed in, with the cloud home asleep and keeping two secrets, so
-    /// that a change of them wakes it.
+    /// Signed in, with the cloud home asleep and keeping three secrets, so
+    /// that a change of them wakes it, and a chat whose agent typed one
+    /// into a page.
     SecretsKept,
     /// Signed in, with the cloud home asleep and keeping as many secrets as
     /// it may, so that it refuses one more once it wakes.
@@ -508,7 +509,10 @@ impl Client {
                 plan.renews_by = None;
             }
             Scenario::RoutineWaits => world.routine_waits(now),
-            Scenario::SecretsKept => world.secrets_kept(now, 2),
+            Scenario::SecretsKept => {
+                world.secrets_kept(now, 3);
+                world.secret_typed(now);
+            }
             Scenario::SecretsFull =>
                 world.secrets_kept(now, secret::MAX_SECRETS),
             Scenario::RoutineMissed => world.routine_missed(now),
@@ -4966,8 +4970,8 @@ impl World {
     }
 
     /// The cloud home keeps `count` secrets from a day before `now`: one for
-    /// requests, one for programs, and the rest, from `key-03`, for
-    /// programs.
+    /// requests, one for programs, one for pages, and the rest, from
+    /// `key-04`, for programs.
     fn secrets_kept(&mut self, now: u64, count: usize) {
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
@@ -4978,8 +4982,13 @@ impl World {
                 vec!["api.weather.example"],
             ),
             ("deploy-key".to_owned(), SecretUse::Program, vec![]),
+            (
+                "shop-password".to_owned(),
+                SecretUse::Page,
+                vec!["accounts.shop.example"],
+            ),
         ];
-        let rest = (3..=count)
+        let rest = (named.len() + 1..=count)
             .map(|n| (format!("key-{n:02}"), SecretUse::Program, vec![]));
         for (name, used, sites) in named.into_iter().take(count).chain(rest) {
             let secret = UserSecret {
@@ -5059,6 +5068,24 @@ impl World {
         seed.assistant(None, script::OFFER_MAIL_REPLY);
         let input = json!({ "kind": Grant::Mail }).to_string();
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
+    }
+
+    /// A chat on the cloud home from an hour before `now` whose agent typed
+    /// the user's `shop-password` into the shop's sign-in page.
+    fn secret_typed(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let device = self.device;
+        let mut seed = Seeder::new(self, cloud, now - 60 * 60 * 1000);
+        seed.new_chat(device, script::SIGN_IN_ASK, "Signing in to the shop");
+        seed.assistant(None, script::SIGN_IN_REPLY);
+        let input = script::sign_in();
+        let open = seed.tool_call("browser_open", &input, None, None);
+        seed.tool_result(&open, script::SIGN_IN_OPENED, false);
+        let input = script::typed_secret();
+        let typed = seed.tool_call("browser_type", &input, None, None);
+        seed.tool_result(&typed, script::SECRET_TYPED, false);
+        seed.ack(Outcome::Done);
     }
 
     /// A chat on `home` from a few minutes before `now` whose agent opened
@@ -6267,6 +6294,34 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
 
     pub(super) const SHOP_OPENED: &str = "Opened shop.example: Sign in · Shop";
 
+    pub(super) const SIGN_IN_ASK: &str = "Sign in to the shop for me";
+
+    pub(super) const SIGN_IN_REPLY: &str =
+        "I'll type your shop-password into the shop's sign-in page.";
+
+    /// A `browser_open` call's input, of the shop's own sign-in site.
+    pub(super) fn sign_in() -> String {
+        json!({ "url": "https://accounts.shop.example/sign-in" }).to_string()
+    }
+
+    pub(super) const SIGN_IN_OPENED: &str =
+        "Opened accounts.shop.example: Sign in · Shop";
+
+    /// A `browser_type` call's input, which types the user's secret
+    /// `shop-password` by its name into the shop's sign-in page.
+    pub(super) fn typed_secret() -> String {
+        json!({
+            "ref": "e4",
+            "element": "Password",
+            "secret": "shop-password",
+            "site": "accounts.shop.example",
+        })
+        .to_string()
+    }
+
+    pub(super) const SECRET_TYPED: &str =
+        "Typed into Password: the secret shop-password, which you don't see.";
+
     /// A `browser_hand_over` call's input, of the shop's sign-in.
     pub(super) fn hand_over() -> String {
         json!({ "task": "Sign in to shop.example" }).to_string()
@@ -6871,7 +6926,7 @@ mod test {
     use crate::{
         client::Updates,
         platform::native::NativePlatform,
-        secrets::{SecretChangeState, SecretUseView},
+        secrets::{SecretChangeState, SecretUseView, SecretView},
         update::Update,
         view::{
             AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
@@ -8450,7 +8505,8 @@ mod test {
             let kept = cloud(m).secrets.kept.into_iter();
             kept.map(|secret| secret.name).collect::<Vec<_>>()
         };
-        assert_eq!(names(&ui.mirror), ["deploy-key", "weather-key"]);
+        let kept = ["deploy-key", "shop-password", "weather-key"];
+        assert_eq!(names(&ui.mirror), kept);
         let home = cloud(&ui.mirror).id;
 
         client.dispatch(Intent::PutSecret {
@@ -8465,13 +8521,45 @@ mod test {
             change.is_some_and(|change| change.state == SecretChangeState::Done)
         };
         ui.until("done", done).await;
-        let all = ["deploy-key", "mail-key", "weather-key"];
+        let all = ["deploy-key", "mail-key", "shop-password", "weather-key"];
         ui.until("listed", |m| names(m) == all).await;
 
         let name = "weather-key".to_owned();
         client.dispatch(Intent::DeleteSecret { home, name });
-        let left = ["deploy-key", "mail-key"];
+        let left = ["deploy-key", "mail-key", "shop-password"];
         ui.until("deleted", |m| names(m) == left).await;
+    }
+
+    /// A secret for pages lists its use, and a put of one goes with its
+    /// sites.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_secret_goes_with_its_sites() {
+        let client = client(Scenario::SecretsKept);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| cloud_connect(m).expect("Seeded").clone();
+        let kept = |m: &Mirror, name: &str| {
+            let mut kept = cloud(m).secrets.kept.into_iter();
+            kept.find(|secret| secret.name == name)
+        };
+        let page = |name: &str, site: &str| SecretView {
+            name: name.to_owned(),
+            uses: vec![SecretUseView::Page],
+            sites: vec![site.to_owned()],
+        };
+        let shop = page("shop-password", "accounts.shop.example");
+        assert_eq!(kept(&ui.mirror, "shop-password"), Some(shop));
+
+        client.dispatch(Intent::PutSecret {
+            home: cloud(&ui.mirror).id,
+            name: "bank-password".to_owned(),
+            value: Secret::new("a value of the user's"),
+            uses: vec![SecretUseView::Page],
+            sites: "Login.Bank.example\n".to_owned(),
+        });
+        let bank = page("bank-password", "login.bank.example");
+        ui.until("listed", |m| kept(m, "bank-password") == Some(bank.clone()))
+            .await;
     }
 
     /// A cloud home keeping as many secrets as it may refuses one more once

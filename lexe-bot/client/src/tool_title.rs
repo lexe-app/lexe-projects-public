@@ -84,7 +84,14 @@ impl ToolTitle {
             "browser_read" =>
                 (words("Reading the page", "Read the page"), None),
             "browser_click" => (words("Clicking", "Clicked"), arg("element")),
-            // What it types is never shown, as it may be a password.
+            // What it types is never shown, as it may be a password, nor
+            // the name of a secret it types. A secret's call shows the
+            // site the home holds it to, not the model's word for the
+            // field.
+            "browser_type" if has("secret") => (
+                words("Typing a secret into", "Typed a secret into"),
+                arg("site").and_then(bare_host),
+            ),
             "browser_type" =>
                 (words("Typing into", "Typed into"), arg("element")),
             "browser_choose" => (words("Choosing", "Chose"), arg("option")),
@@ -191,8 +198,8 @@ fn clipped(text: &str) -> String {
 }
 
 /// The host of `url`, with its port if it gives one, as written, if `url` is
-/// an `http` or `https` address whose host is plausible: not empty, and an
-/// IPv6 address's brackets closed. Otherwise `url` itself.
+/// an `http` or `https` address whose host is [`plausible`]. Otherwise `url`
+/// itself.
 fn host(url: &str) -> &str {
     let url = url.trim();
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -205,15 +212,27 @@ fn host(url: &str) -> &str {
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let plausible = match host.strip_prefix('[') {
+    if web && plausible(host) { host } else { url }
+}
+
+/// `text` if it is a host alone, with its port if it gives one, and
+/// [`plausible`]: without a path, a query, a user name or a space.
+fn bare_host(text: &str) -> Option<&str> {
+    let more = |c: char| c.is_whitespace() || "/?#\\@".contains(c);
+    (!text.contains(more) && plausible(text)).then_some(text)
+}
+
+/// Whether `host`, with its port if it gives one, is plausible: not empty,
+/// and an IPv6 address's brackets closed.
+fn plausible(host: &str) -> bool {
+    match host.strip_prefix('[') {
         Some(ipv6) =>
             ipv6.ends_with(']')
                 || ipv6.rsplit_once("]:").is_some_and(|(_, port)| {
                     !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
                 }),
         None => !host.is_empty(),
-    };
-    if web && plausible { host } else { url }
+    }
 }
 
 /// The members of `input`, a JSON object, by name, each with its value if
@@ -497,8 +516,8 @@ mod test {
 
     /// An act in the browser shows the model's words for what it acts on,
     /// without the marks that would make them read as other words, and
-    /// never what it types. An upload shows its file's name, and a call of
-    /// `browser_tabs` what it does with the tabs.
+    /// never what it types, nor a secret's name. An upload shows its file's
+    /// name, and a call of `browser_tabs` what it does with the tabs.
     #[test]
     fn a_browser_title_shows_what_it_acts_on() {
         let done = ToolStatus::Done;
@@ -512,6 +531,29 @@ mod test {
             let (action, detail) = shown("browser_type", input, status);
             assert_eq!((action.as_str(), detail), ("Typing into", None));
         }
+
+        // A secret's call shows its site, never its field nor its name;
+        // a site that is no host alone, nothing.
+        let input = r#"{"ref":"e3","element":"Password","secret":"shop-pw",
+            "site":"accounts.shop.example"}"#;
+        let site = Some("accounts.shop.example".to_owned());
+        let typed = ("Typed a secret into".to_owned(), site.clone());
+        assert_eq!(shown("browser_type", input, done), typed);
+        let (action, detail) =
+            shown("browser_type", input, ToolStatus::Running);
+        assert_eq!((action.as_str(), detail), ("Typing a secret into", site));
+        let sites = ["", "a.example/x", "me@a.example", "a.example b", "[::1"];
+        for site in sites {
+            let input = serde_json::json!({
+                "element": "Password", "secret": "pw", "site": site,
+            });
+            let typed = ("Typed a secret into".to_owned(), None);
+            let title = shown("browser_type", &input.to_string(), done);
+            assert_eq!(title, typed, "{site}");
+        }
+        let input = r#"{"element":"Password","secret":"pw"}"#;
+        let typed = ("Typed a secret into".to_owned(), None);
+        assert_eq!(shown("browser_type", input, done), typed);
 
         let input = r#"{"ref":"e4","path":"~/photos/quokka.jpg"}"#;
         let uploaded = ("Uploaded".to_owned(), Some("quokka.jpg".to_owned()));
