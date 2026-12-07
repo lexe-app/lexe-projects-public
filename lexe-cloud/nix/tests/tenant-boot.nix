@@ -3,16 +3,18 @@
 # a LUKS2 file here, made, opened and mounted as hostd does
 # (`hostd/src/storage.rs`), then its container's unit, which boots as far
 # as it does without its home; then its home, another, brought into the
-# running container by a unit sandboxed as hostd is. Checks that nothing
-# needing the home runs before it arrives, that the start leaves the slot's
-# routing in place and what the tenant serves listening, that the home
-# keeps the agent's files as uid 1000 on disk in another slot too, that a
-# notification shows on its desktop, that Brave, opened in it, quits
-# cleanly at the stop although it runs outside the desktop's unit, and
-# shows its page again when opened at the next boot, that the stop needs
-# no SIGKILL, and that it kills, 5 s in, the agent's programs that ignore
-# SIGTERM; and prints how long each step took, the CPU the start used, and
-# the container's boot as its systemd saw it.
+# running container by a unit sandboxed as hostd is. Checks that the
+# computer is `desktop` in every slot, that nothing needing the home runs
+# before it arrives, that the start leaves the slot's routing in place and
+# what the tenant serves listening, that the home keeps the agent's files
+# as uid 1000 on disk in another slot too, that a notification shows on
+# its desktop, that Brave, opened in it, quits cleanly at the stop
+# although it runs outside the desktop's unit, and shows its page again
+# when opened at the next boot, though its lock then names another
+# computer, that the stop needs no SIGKILL, and that it kills, 5 s in, the
+# agent's programs that ignore SIGTERM; and prints how long each step
+# took, the CPU the start used, and the container's boot as its systemd
+# saw it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -189,7 +191,9 @@ in
         return ", ".join(output.splitlines())
 
 
-    brave_profile = "/home/agent/.config/BraveSoftware/Brave-Browser/Default"
+    # Brave's directory in the home, and its profile's in the container.
+    brave_dir = ".config/BraveSoftware/Brave-Browser"
+    brave_profile = f"/home/agent/{brave_dir}/Default"
     # How Brave last exited, as its next start reads it.
     brave_exit = f"jq -r .profile.exit_type {brave_profile}/Preferences"
     # A page of the agent's, and its title, which Brave's window shows.
@@ -260,15 +264,30 @@ in
                 )
 
 
+    # Brave left its profile lock as it quit, a link naming this computer,
+    # `desktop`, and its process. Points it at another computer, as in a
+    # home from when each desktop was named after its slot.
+    def lock_brave_elsewhere(slot):
+        lock = f"{slot.home}/{brave_dir}/SingletonLock"
+        held = host.succeed(f"readlink {lock}").strip()
+        assert re.fullmatch(r"desktop-\d+", held), held
+        host.succeed(f"ln -sfn slot9-1 {lock}", f"chown -h 1000:1000 {lock}")
+
+
     # Starts the container as hostd does: on its root, as far as it boots
-    # without its home, then brings its home in. Once its tool server and
+    # without its home, then brings its home in, its Brave lock first
+    # pointed elsewhere if `brave_elsewhere`. Once its tool server and
     # desktop listen, the slot routes to the tenant and shapes its traffic.
     # The agent is as `tenant.nix` declares it.
-    def boot(n, slot):
+    def boot(n, slot, brave_elsewhere=False):
         run = slot.run
         slot.open(n, "root")
         started = timed(f"systemctl start {slot.unit}")
         cpu_booted = int(host.succeed(f"systemctl show -P CPUUsageNSec {slot.unit}")) // 1_000_000
+
+        # The computer is `desktop` in every slot, before the home arrives.
+        hostname = host.succeed(f"{run} hostname").strip()
+        assert hostname == "desktop", hostname
 
         # Nothing that needs the home runs yet, and what root writes there
         # lands on the root, to be hidden once the home is in.
@@ -289,6 +308,8 @@ in
         slot.open(n, "home")
         home = slot.home
         host.succeed(f"chown 1000:1000 {home}", f"chmod 700 {home}")
+        if brave_elsewhere:
+            lock_brave_elsewhere(slot)
         arrived = time.monotonic()
         brought = timed(f"systemctl start lexe-cloud-bring-in@{slot.name}")
         status, ports = host.execute(f"timeout 60 ${waitPorts} {slot.address} 3300 5901")
@@ -476,8 +497,8 @@ in
         open_page(slot1)
         sleep(1, slot1)
 
-    with subtest("and again on the same ones"):
-        boot(2, slot1)
+    with subtest("and again on the same ones, Brave's lock naming another computer"):
+        boot(2, slot1, brave_elsewhere=True)
         brave_quit(slot1)
         brave_restored(slot1)
         sleep(2, slot1)

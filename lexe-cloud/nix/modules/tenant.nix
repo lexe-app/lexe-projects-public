@@ -167,10 +167,17 @@ in
     # The home moves to where the root kept a mountpoint, hiding whatever
     # was written there before. The container's systemd made every mount
     # shared, and the kernel moves none from under a shared one.
+    # Then Brave's profile lock goes: no program of the home runs anywhere
+    # yet, so it is stale, but Brave refuses the profile while it names
+    # another computer, as in a home from when each desktop was named after
+    # its slot. Not at the desktop's start, which restarts while Brave may
+    # run. As the agent, whose home it is; a failure holds up only Brave.
     script = ''
       mkdir -p /home/agent
       ${lib.getExe' pkgs.util-linux "mount"} --make-slave /run/host/incoming
       ${lib.getExe' pkgs.util-linux "mount"} --move /run/host/incoming/home /home/agent
+      ${lib.getExe' pkgs.util-linux "setpriv"} --reuid=${toString uid} --regid=${toString uid} --clear-groups \
+        rm -f /home/agent/.config/BraveSoftware/Brave-Browser/Singleton{Lock,Cookie,Socket} || true
     '';
   };
   # The users are made by userborn as the container boots, not by
@@ -178,6 +185,12 @@ in
   # check's VM, against userborn's 0.4 to 0.9 s. It makes no /etc/subuid,
   # whose ranges, from uid 100000, the container's 65536 uids can't map.
   services.userborn.enable = true;
+
+  # Every desktop is the computer `desktop`, not named after its slot as
+  # nspawn and NixOS's containers name it: a home wakes in whichever slot
+  # is free, and programs that tie their state to the computer's name, as
+  # Brave does its profile's lock, must find the same computer each time.
+  networking.hostName = "desktop";
 
   # eth0's static address comes from the host, and so does the nameserver
   # resolved uses: the host's resolver, at the gateway.
