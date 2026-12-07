@@ -18,6 +18,7 @@ use super::{
 use crate::backend::Backend;
 
 pub mod calendar;
+pub mod drive;
 pub mod gmail;
 
 mod api;
@@ -41,6 +42,9 @@ pub struct Endpoints {
     gmail: String,
     /// Calendar's API, before its paths (`/calendar/v3/...`).
     calendar: String,
+    /// Drive's API, before its paths (`/drive/v3/...`, and
+    /// `/upload/drive/v3/...` for an upload).
+    drive: String,
     /// What an ID token's `iss` may be.
     issuers: Vec<String>,
 }
@@ -64,6 +68,7 @@ impl Endpoints {
             revoke: "https://oauth2.googleapis.com/revoke".to_owned(),
             gmail: "https://gmail.googleapis.com".to_owned(),
             calendar: "https://www.googleapis.com".to_owned(),
+            drive: "https://www.googleapis.com".to_owned(),
             issuers: vec![
                 "https://accounts.google.com".to_owned(),
                 "accounts.google.com".to_owned(),
@@ -83,6 +88,7 @@ impl Endpoints {
             revoke: format!("{base}/revoke"),
             gmail: base.clone(),
             calendar: base.clone(),
+            drive: base.clone(),
             issuers: vec![base],
         })
     }
@@ -99,6 +105,11 @@ impl Google {
     const CALENDAR: &[&str] = &[
         "https://www.googleapis.com/auth/calendar.events",
         "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    ];
+    /// Every file read, and only lexe.bot's own written.
+    const FILES: &[&str] = &[
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file",
     ];
 
     /// Google with `client`, redirecting to `redirect_uri`, at `endpoints`.
@@ -168,7 +179,8 @@ impl OAuthProvider for Google {
         match grant {
             Grant::Mail => Self::MAIL,
             Grant::Calendar => Self::CALENDAR,
-            Grant::Files | Grant::Unknown => &[],
+            Grant::Files => Self::FILES,
+            Grant::Unknown => &[],
         }
     }
 
@@ -176,7 +188,8 @@ impl OAuthProvider for Google {
         match grant {
             Grant::Mail => Some(&self.endpoints.gmail),
             Grant::Calendar => Some(&self.endpoints.calendar),
-            Grant::Files | Grant::Unknown => None,
+            Grant::Files => Some(&self.endpoints.drive),
+            Grant::Unknown => None,
         }
     }
 

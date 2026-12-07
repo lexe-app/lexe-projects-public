@@ -21,6 +21,7 @@
 //! their entries in the same way.
 
 pub mod calendar;
+pub mod drive;
 pub mod dropbox;
 pub mod flow;
 pub mod google;

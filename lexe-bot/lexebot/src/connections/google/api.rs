@@ -1,8 +1,10 @@
 //! What Google's APIs answer in their error bodies, after Google's pages
 //! on them for Gmail
-//! (<https://developers.google.com/workspace/gmail/api/guides/handle-errors>)
-//! and Calendar
-//! (<https://developers.google.com/workspace/calendar/api/guides/errors>).
+//! (<https://developers.google.com/workspace/gmail/api/guides/handle-errors>),
+//! Calendar
+//! (<https://developers.google.com/workspace/calendar/api/guides/errors>)
+//! and Drive
+//! (<https://developers.google.com/workspace/drive/api/guides/handle-errors>).
 
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -12,7 +14,7 @@ use crate::connections::{
     api::{Api, Refused, Service},
 };
 
-/// Gmail's and Calendar's APIs.
+/// Gmail's, Calendar's and Drive's APIs.
 pub(super) struct GoogleApis;
 
 /// Google's error: `{ error: { code, message, status, errors, details } }`.
@@ -72,6 +74,16 @@ impl Service for GoogleApis {
                 "{address}'s organisation doesn't let lexe.bot use its {kind}"
             )));
         }
-        None
+        let why = if any(&["exportSizeLimitExceeded"]) {
+            "Google exports at most 10 MB of a document, and this one is \
+             larger"
+        } else if any(&["cannotDownloadFile", "fileNotDownloadable"]) {
+            "Google doesn't let this account download the file"
+        } else if any(&["storageQuotaExceeded"]) {
+            "The Drive is full, so Google added nothing"
+        } else {
+            return None;
+        };
+        Some(ApiError::Refused(why.to_owned()))
     }
 }

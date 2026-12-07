@@ -51,8 +51,8 @@ pub(super) struct Refused<'a> {
 
 /// How a call ended that the provider may have acted on.
 enum Reply {
-    /// A 2xx, and its body.
-    Body(Vec<u8>),
+    /// A 2xx, its body, and the `Location` it named, if any.
+    Body(Vec<u8>, Option<String>),
     /// A 2xx whose body is too long to read.
     Unread,
     /// No whole answer came, as `why` says for a read.
@@ -92,9 +92,21 @@ impl<S: Service> Api<S> {
         grant: Grant,
         http: reqwest::Client,
     ) -> Result<Self, ApiError> {
+        Self::at(source, connection, grant, http, |base| base.to_owned())
+    }
+
+    /// `connection`'s calls for `grant` to the API at `base` of where its
+    /// API for `grant` is, such as another host of the provider's.
+    pub(super) fn at(
+        source: Arc<dyn ConnectionSource>,
+        connection: Connection,
+        grant: Grant,
+        http: reqwest::Client,
+        base: impl FnOnce(&str) -> String,
+    ) -> Result<Self, ApiError> {
         let base = source
             .api_base(connection.provider, grant)
-            .and_then(|base| Url::parse(&base).ok())
+            .and_then(|api| Url::parse(&base(&api)).ok())
             .ok_or_else(|| {
                 let name = S::NAME;
                 ApiError::Refused(format!("This home can't reach {name}"))
@@ -131,7 +143,7 @@ impl<S: Service> Api<S> {
         max_body: usize,
     ) -> Result<T, ApiError> {
         let url = self.url(path, query)?;
-        let reply = self.call(Method::GET, url, None, max_body).await?;
+        let reply = self.call(Method::GET, url, &[], None, max_body).await?;
         Self::read(reply)
     }
 
@@ -142,7 +154,8 @@ impl<S: Service> Api<S> {
         link: &str,
     ) -> Result<T, ApiError> {
         let url = self.link(link, self.base.as_str())?;
-        let reply = self.call(Method::GET, url, None, Self::MAX_BODY).await?;
+        let max = Self::MAX_BODY;
+        let reply = self.call(Method::GET, url, &[], None, max).await?;
         Self::read(reply)
     }
 
@@ -155,8 +168,26 @@ impl<S: Service> Api<S> {
         max_body: usize,
     ) -> Result<Vec<u8>, ApiError> {
         let url = self.url(path, query)?;
-        let reply = self.call(Method::GET, url, None, max_body).await?;
+        let reply = self.call(Method::GET, url, &[], None, max_body).await?;
         Self::content(reply)
+    }
+
+    /// Calls `path` with `query` and `headers` by `method` for its content
+    /// as it came: `None` for content of more than `max_body` bytes, which
+    /// is left unread.
+    pub(super) async fn content_up_to(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        max_body: usize,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let url = self.url(path, query)?;
+        match self.call(method, url, headers, None, max_body).await? {
+            Reply::Unread => Ok(None),
+            reply => Self::content(reply).map(Some),
+        }
     }
 
     /// Sends `body` to `path` with `query`, by `method`: a write.
@@ -169,27 +200,87 @@ impl<S: Service> Api<S> {
     ) -> Result<Wrote<T>, ApiError> {
         let body = helpers::json(body);
         let body = ("application/json", body.as_slice());
-        self.write_bytes(method, path, query, body).await
+        self.write_bytes(method, path, query, &[], body).await
     }
 
-    /// Sends `body`, its media type and its bytes, to `path` with `query`,
-    /// by `method`: a write, such as an upload.
+    /// Sends `body`, its media type and its bytes, to `path` with `query`
+    /// and `headers`, by `method`: a write, such as an upload.
     pub(super) async fn write_bytes<T: DeserializeOwned>(
         &self,
         method: Method,
         path: &[&str],
         query: &[(&str, &str)],
+        headers: &[(&str, &str)],
         body: (&str, &[u8]),
     ) -> Result<Wrote<T>, ApiError> {
         let url = self.url(path, query)?;
         let max = Self::MAX_BODY;
-        let reply = self.call(method, url, Some(body), max).await?;
-        Ok(match reply {
-            Reply::Body(body) =>
+        let reply = self.call(method, url, headers, Some(body), max).await?;
+        Ok(Self::wrote(reply))
+    }
+
+    /// Opens a resumable upload: POSTs `metadata` to `path` with `query`
+    /// and `headers`, for the session's URL, which the answer's `Location`
+    /// names. That URL carries the session's own authority, so it must be
+    /// under `path`'s own URL, as [`helpers::under`] says, and is never
+    /// logged nor shown.
+    pub(super) async fn session(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        metadata: &Value,
+    ) -> Result<Url, ApiError> {
+        let url = self.url(path, query)?;
+        let own = self.url(path, &[])?;
+        let body = helpers::json(metadata);
+        let body = Some(("application/json; charset=UTF-8", body.as_slice()));
+        let max = Self::MAX_BODY;
+        let reply = self.call(Method::POST, url, headers, body, max).await?;
+        let location = match reply {
+            Reply::Body(_, location) => location,
+            Reply::Unread => None,
+            Reply::Unanswered(why) => return Err(ApiError::Later(why)),
+        };
+        let session = location.and_then(|link| helpers::under(&link, &own));
+        session.ok_or_else(|| {
+            let name = S::NAME;
+            ApiError::Refused(format!(
+                "{name} answered no upload address of its own, so nothing \
+                 was sent"
+            ))
+        })
+    }
+
+    /// PUTs `data`, the whole file, to `session`, the URL that
+    /// [`Self::session`] opened, for what the upload made. The URL carries
+    /// its own authority, so no token goes with it.
+    pub(super) async fn finish<T: DeserializeOwned>(
+        &self,
+        session: Url,
+        data: &[u8],
+    ) -> Result<Wrote<T>, ApiError> {
+        let body = Some(("application/octet-stream", data));
+        let request = self.request(Method::PUT, session, &[], body);
+        match self.answer(request, Self::MAX_BODY).await? {
+            Some(reply) => Ok(Self::wrote(reply)),
+            None => {
+                let name = S::NAME;
+                Err(ApiError::Refused(format!(
+                    "{name} refused the upload: its session ended"
+                )))
+            }
+        }
+    }
+
+    /// A write's `reply`: what it made, if the reply says it whole.
+    fn wrote<T: DeserializeOwned>(reply: Reply) -> Wrote<T> {
+        match reply {
+            Reply::Body(body, _) =>
                 serde_json::from_slice(&body).map_or(Wrote::Unread, Wrote::Done),
             Reply::Unread => Wrote::Unread,
             Reply::Unanswered(_) => Wrote::Unanswered,
-        })
+        }
     }
 
     /// PUTs `data` to `link`, an upload's URL that the API answered, as
@@ -209,10 +300,10 @@ impl<S: Service> Api<S> {
         };
         let body = Some(("application/octet-stream", data));
         let request = self
-            .request(Method::PUT, url, body)
+            .request(Method::PUT, url, &[], body)
             .header(header::CONTENT_RANGE, range);
         match self.answer(request, Self::MAX_BODY).await? {
-            Some(Reply::Body(_) | Reply::Unread) => Ok(Wrote::Done(())),
+            Some(Reply::Body(..) | Reply::Unread) => Ok(Wrote::Done(())),
             Some(Reply::Unanswered(_)) => Ok(Wrote::Unanswered),
             None => {
                 let name = S::NAME;
@@ -235,9 +326,10 @@ impl<S: Service> Api<S> {
         let url = self.url(path, query)?;
         let body = body.map(helpers::json);
         let body = body.as_deref().map(|body| ("application/json", body));
-        let reply = self.call(method, url, body, Self::MAX_BODY).await?;
+        let max = Self::MAX_BODY;
+        let reply = self.call(method, url, &[], body, max).await?;
         Ok(match reply {
-            Reply::Body(_) | Reply::Unread => Wrote::Done(()),
+            Reply::Body(..) | Reply::Unread => Wrote::Done(()),
             Reply::Unanswered(_) => Wrote::Unanswered,
         })
     }
@@ -285,7 +377,7 @@ impl<S: Service> Api<S> {
     fn content(reply: Reply) -> Result<Vec<u8>, ApiError> {
         let name = S::NAME;
         match reply {
-            Reply::Body(body) => Ok(body),
+            Reply::Body(body, _) => Ok(body),
             Reply::Unread => Err(ApiError::Refused(format!(
                 "{name}'s answer is too long to read"
             ))),
@@ -293,14 +385,16 @@ impl<S: Service> Api<S> {
         }
     }
 
-    /// Calls `url` by `method`, with `body`, its media type and its bytes,
-    /// if any, for an answer of at most `max_body` bytes. A 401 forgets the
-    /// token and tries once more with a fresh one. An error is a call that
-    /// never left, or that the provider refused, so nothing happened.
+    /// Calls `url` by `method`, with `headers`, and `body`, its media type
+    /// and its bytes, if any, for an answer of at most `max_body` bytes. A
+    /// 401 forgets the token and tries once more with a fresh one. An error
+    /// is a call that never left, or that the provider refused, so nothing
+    /// happened.
     async fn call(
         &self,
         method: Method,
         url: Url,
+        headers: &[(&str, &str)],
         body: Option<(&str, &[u8])>,
         max_body: usize,
     ) -> Result<Reply, ApiError> {
@@ -308,7 +402,7 @@ impl<S: Service> Api<S> {
         for _ in 0..2 {
             let token = self.source.access_token(id).await?;
             let request = self
-                .request(method.clone(), url.clone(), body)
+                .request(method.clone(), url.clone(), headers, body)
                 .bearer_auth(token.expose());
             match self.answer(request, max_body).await? {
                 Some(reply) => return Ok(reply),
@@ -323,11 +417,12 @@ impl<S: Service> Api<S> {
     }
 
     /// A call of `url` by `method`, with `body`, its media type and its
-    /// bytes, if any, and the headers every call sends.
+    /// bytes, if any, and `headers` besides those every call sends.
     fn request(
         &self,
         method: Method,
         url: Url,
+        headers: &[(&str, &str)],
         body: Option<(&str, &[u8])>,
     ) -> RequestBuilder {
         let sent = body.map_or(0, |(_, data)| data.len());
@@ -337,7 +432,7 @@ impl<S: Service> Api<S> {
             .http
             .request(method.clone(), url)
             .timeout(Duration::from_secs(timeout));
-        for (header, value) in S::HEADERS {
+        for (header, value) in S::HEADERS.iter().chain(headers) {
             request = request.header(*header, *value);
         }
         match body {
@@ -382,6 +477,9 @@ impl<S: Service> Api<S> {
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(Self::limited(helpers::retry_after(&response)));
         }
+        let location = response.headers().get(header::LOCATION);
+        let location = location.and_then(|value| value.to_str().ok());
+        let location = location.map(str::to_owned);
         let body = match Backend::body(response, max_body).await {
             Ok(body) => body,
             Err(BackendError::TooLong { .. }) if status.is_success() =>
@@ -392,7 +490,8 @@ impl<S: Service> Api<S> {
         };
         match status {
             StatusCode::UNAUTHORIZED => Ok(None),
-            status if status.is_success() => Ok(Some(Reply::Body(body))),
+            status if status.is_success() =>
+                Ok(Some(Reply::Body(body, location))),
             status => Err(self.refusal(status, &body)),
         }
     }
@@ -443,6 +542,7 @@ impl Refused<'_> {
     pub(super) fn kind(&self) -> &'static str {
         match self.grant {
             Grant::Mail => "mail",
+            Grant::Files => "files",
             _ => "calendar",
         }
     }
@@ -460,6 +560,16 @@ impl Refused<'_> {
 
 mod helpers {
     use super::*;
+
+    /// `link` parsed, if it is `own` or under it: the same scheme, host
+    /// and port, no user, and `own`'s path, with a query or more of the
+    /// path after it.
+    pub(super) fn under(link: &str, own: &Url) -> Option<Url> {
+        let url = Url::parse(link).ok()?;
+        let rest = url.as_str().strip_prefix(own.as_str())?;
+        let under = rest.is_empty() || rest.starts_with(['?', '/']);
+        under.then_some(url)
+    }
 
     /// `body` as a call sends it.
     pub(super) fn json(body: &Value) -> Vec<u8> {

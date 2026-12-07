@@ -1035,7 +1035,8 @@ impl ConnectionProvider {
     /// What a connection at the provider can grant.
     pub fn grants(self) -> &'static [Grant] {
         match self {
-            Self::Google | Self::Microsoft => &[Grant::Mail, Grant::Calendar],
+            Self::Google => &[Grant::Mail, Grant::Calendar, Grant::Files],
+            Self::Microsoft => &[Grant::Mail, Grant::Calendar],
             Self::Dropbox => &[Grant::Files],
             Self::Unknown => &[],
         }

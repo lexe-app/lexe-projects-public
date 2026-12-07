@@ -185,7 +185,7 @@ impl Gmail {
         let media_type = format!("multipart/related; boundary=\"{boundary}\"");
         let body = (media_type.as_str(), body.as_bytes());
         self.api
-            .write_bytes(Method::POST, &path, &query, body)
+            .write_bytes(Method::POST, &path, &query, &[], body)
             .await
     }
 

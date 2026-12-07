@@ -1,13 +1,14 @@
 //! A fake of Google, in process: its OAuth, after Google's "Using OAuth 2.0
 //! for Web Server Applications" and its OpenID Connect page, and the part
-//! of Gmail ([`gmail`]) and Calendar ([`calendar`]) that `lexebot` calls.
-//! Authorization redirects at once as the test's consent says; the token
-//! endpoint takes a code with PKCE (S256) or a refresh token, with the
-//! client's secret checked strictly; revocation ends every grant of the
-//! account's at once. Gmail and Calendar check the bearer token and its
-//! scopes, answering Google's own 401 and 403, and fail the next write as
-//! a test says ([`WriteFailure`]). Its routes are under `/google`, Google's
-//! paths after it, as a config's `connect_url` puts them.
+//! of Gmail ([`gmail`]), Calendar ([`calendar`]) and Drive ([`drive`])
+//! that `lexebot` calls. Authorization redirects at once as the test's
+//! consent says; the token endpoint takes a code with PKCE (S256) or a
+//! refresh token, with the client's secret checked strictly; revocation
+//! ends every grant of the account's at once. The APIs check the bearer
+//! token and its scopes, answering Google's own 401 and 403, and fail the
+//! next write as a test says ([`WriteFailure`]). Its routes are under
+//! `/google`, Google's paths after it, as a config's `connect_url` puts
+//! them.
 
 #![allow(clippy::result_large_err)] // A handler's error is its answer
 
@@ -39,6 +40,7 @@ use self::{calendar::FakeCalendar, gmail::FakeMailbox};
 use crate::time;
 
 pub mod calendar;
+pub mod drive;
 pub mod gmail;
 
 /// The fake, serving until dropped.
@@ -118,7 +120,10 @@ struct Inner {
     mailboxes: BTreeMap<String, FakeMailbox>,
     /// Each account's calendars, by subject.
     calendars: BTreeMap<String, FakeCalendar>,
-    /// Each call to Gmail or Calendar: its method and path.
+    /// Each account's Drive, by subject.
+    drives: BTreeMap<String, drive::FakeDrive>,
+    drive_uploads: drive::Uploads,
+    /// Each call to an API: its method and path.
     calls: Vec<String>,
     /// How the next write to Gmail or Calendar fails, if it does.
     failing_write: Option<WriteFailure>,
@@ -159,6 +164,7 @@ impl FakeGoogle {
             .merge(
                 gmail::routes()
                     .merge(calendar::routes())
+                    .merge(drive::routes())
                     .layer(middleware::from_fn_with_state(state.clone(), fail)),
             )
             .with_state(state.clone());
