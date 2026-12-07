@@ -5,7 +5,8 @@
 # (`lexebot computer`).
 #
 # Beside it is `tinfoil-proxy`, the image's own derivation, which a machine
-# home runs to check the model's enclave, with its licences and source.
+# home runs to check the model's enclave, with its licences, source and
+# patch.
 {
   callPackage,
   lib,
@@ -16,9 +17,10 @@ let
   tinfoil-proxy = callPackage ../tinfoil-proxy { };
   proxyVersion = tinfoil-proxy.version;
   proxySource = builtins.toFile "tinfoil-proxy.SOURCE" ''
-    tinfoil-proxy ${proxyVersion}, unmodified, built from
+    tinfoil-proxy ${proxyVersion}, built from
     https://github.com/tinfoilsh/tinfoil-proxy at tag v${proxyVersion},
-    commit ${tinfoil-proxy.src.rev}, with the Go modules its go.sum pins.
+    commit ${tinfoil-proxy.src.rev}, with the Go modules its go.sum pins,
+    and tinfoil-proxy.patch, which refuses requests from web pages.
     tinfoil-proxy.LICENSE holds its licence, Apache-2.0, then each module's.
     Its verifier, github.com/tinfoilsh/tinfoil-go/verifier, is
     AGPL-3.0-or-later.
@@ -56,6 +58,7 @@ rustPlatform.buildRustPackage {
   postInstall = ''
     ln -s ${lib.getExe tinfoil-proxy} $out/bin/tinfoil-proxy
     cp ${proxySource} $out/bin/tinfoil-proxy.SOURCE
+    cp ${../tinfoil-proxy/refuse-web-pages.patch} $out/bin/tinfoil-proxy.patch
     modules=${tinfoil-proxy.goModules}
     {
       cat ${tinfoil-proxy.src}/LICENSE

@@ -1,0 +1,90 @@
+Refuse every request a web page could make, and read no .env
+
+A browser on the same machine reaches the proxy's port, and the proxy
+served any page. Outside every other layer, it now refuses, with a 403 and
+a fixed text, any request with an Origin or a Sec-Fetch-Site header, or
+whose Host is not its port on 127.0.0.1, localhost or [::1]. Programs send
+neither header.
+
+It no longer reads a .env file from its working directory or a parent of
+it, which could hand it a default key: its settings come from its flags and
+its environment only.
+
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -88,9 +88,6 @@
+     }
+ 
+     pub fn load() -> Self {
+-        // Load from .env file if it exists
+-        let _ = dotenvy::dotenv();
+-
+         Config::parse()
+     }
+ 
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,4 +1,13 @@
++use axum::{
++    extract::{Request, State},
++    http::{header, StatusCode},
++    middleware::{self, Next},
++    response::{IntoResponse, Response},
++    ServiceExt,
++};
+ use maple_proxy::{create_app, Config};
++use std::sync::Arc;
++use tower::Layer;
+ use tracing::{info, Level};
+ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+ 
+@@ -38,6 +47,9 @@
+     }
+ 
+     let listener = tokio::net::TcpListener::bind(config.socket_addr()?).await?;
++    let port = listener.local_addr()?.port();
++    let hosts = Arc::new(["127.0.0.1", "localhost", "[::1]"].map(|name| format!("{name}:{port}")));
++    let app = middleware::from_fn_with_state(hosts, refuse_web_pages).layer(app);
+ 
+     info!("🚀 Maple Proxy Server started successfully!");
+     info!("📋 Available endpoints:");
+@@ -60,7 +72,38 @@
+     info!("     -d '{{\"model\": \"gpt-4\", \"messages\": [{{\"role\": \"user\", \"content\": \"Hello!\"}}]}}'");
+     info!("     /v1/chat/completions");
+ 
+-    axum::serve(listener, app).await?;
++    axum::serve(listener, ServiceExt::<Request>::into_make_service(app)).await?;
+ 
+     Ok(())
++}
++
++/// All a refused request gets back.
++const WEB_PAGE_REFUSAL: &str = "not for web pages\n";
++
++/// Refuses, before anything else, every request a web page could make: one
++/// whose `Host` is not this listener's on loopback, as after DNS rebinding,
++/// and one with `Origin` or `Sec-Fetch-Site`, one of which a current browser
++/// adds to every request a page makes to loopback. Programs on the machine
++/// send neither, and are served. Nothing of a refused request is logged.
++async fn refuse_web_pages(
++    State(hosts): State<Arc<[String; 3]>>,
++    request: Request,
++    next: Next,
++) -> Response {
++    let headers = request.headers();
++    let host_allowed = headers
++        .get(header::HOST)
++        .and_then(|host| host.to_str().ok())
++        .is_some_and(|host| {
++            hosts
++                .iter()
++                .any(|allowed| host.eq_ignore_ascii_case(allowed))
++        });
++    if !host_allowed
++        || headers.contains_key(header::ORIGIN)
++        || headers.contains_key("sec-fetch-site")
++    {
++        return (StatusCode::FORBIDDEN, WEB_PAGE_REFUSAL).into_response();
++    }
++    next.run(request).await
+ }

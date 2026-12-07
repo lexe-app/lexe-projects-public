@@ -10,6 +10,19 @@
 # the tenant's home at ~/env/sensitive.sh (TINFOIL_API_KEY, optionally
 # MAPLE_API_KEY), and the router idles until the Tinfoil key is there.
 # Paseo and MCP wiring from the dotfiles are left out.
+#
+# A browser in the same desktop reaches these three ports, and a web page
+# must get nothing done there. So each refuses, before anything else, a
+# request with `Sec-Fetch-Site`, which a current browser adds to every
+# request a page makes to a loopback address; with `Origin`, which a browser
+# adds to a page's requests but its plain GETs and HEADs; or whose `Host` is
+# not its own port on loopback, as when a page reaches it under a name of
+# its own (DNS rebinding). It answers 403 with a fixed text, and logs
+# nothing of the request. The proxies do so by a patch
+# (`refuse-web-pages.patch` beside each package), the router by a preload
+# (`claude-code-router-guard.js`). What runs as `agent` sends none of these
+# and stays trusted: Claude Code through `claude-confidential`, and a `ccr`
+# the person starts by hand, whose server is guarded all the same.
 { lib, pkgs, ... }:
 let
   lexePkgs = import ../pkgs { inherit pkgs; };
@@ -45,11 +58,25 @@ let
     }
   );
 
+  # The image's `ccr`, nixpkgs' as built, under the guard however it is
+  # started: the preload goes in through `NODE_OPTIONS`, which what it
+  # starts, such as `ccr code`'s server, inherits. Named as nixpkgs' is, for
+  # `warm-store.nix`.
+  router = pkgs.symlinkJoin {
+    name = "claude-code-router-${pkgs.claude-code-router.version}";
+    paths = [ pkgs.claude-code-router ];
+    nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+    postBuild = ''
+      wrapProgram $out/bin/ccr \
+        --set NODE_OPTIONS "--require=${./claude-code-router-guard.js}"
+    '';
+  };
+
   # Without the Tinfoil key the router would serve unauthenticated, so
   # idle instead.
   routerStart = pkgs.writeShellApplication {
     name = "claude-code-router-start";
-    runtimeInputs = [ pkgs.claude-code-router ];
+    runtimeInputs = [ router ];
     text = ''
       # shellcheck disable=SC1091
       [ -f "${envFile}" ] && . "${envFile}"
@@ -58,7 +85,8 @@ let
         exit 0
       fi
       export MAPLE_API_KEY="''${MAPLE_API_KEY:-}"
-      # Nix-owned, so `ccr model` / `ccr ui` edits won't stick.
+      # Nix-owned, so `ccr model` / `ccr ui` edits won't stick, and under
+      # the guard `ccr ui`'s page doesn't load in the desktop at all.
       mkdir -p ~/.claude-code-router
       ln -sfn ${routerConfig} ~/.claude-code-router/config.json
       # ccr idles if its pid file names a live process, even one from a
@@ -131,7 +159,7 @@ in
 {
   environment.systemPackages = [
     lexePkgs.claude-code
-    pkgs.claude-code-router
+    router
     wrapper
   ];
 

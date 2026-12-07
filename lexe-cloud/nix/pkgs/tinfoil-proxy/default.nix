@@ -29,6 +29,14 @@ buildGoModule {
     inherit (source) rev hash;
   };
 
+  # The proxy here serves programs, never a browser, and a browser on the
+  # same machine reaches its port. So it refuses any request with `Origin`
+  # or `Sec-Fetch-Site`, one of which a current browser adds to every
+  # request a page makes to a loopback address, with the 403 it now gives a
+  # Host other than its port on loopback. Its tests, changed to hold this,
+  # run in the build.
+  patches = [ ./refuse-web-pages.patch ];
+
   # The menu-bar app under app/ is Electron and not part of the Go build.
   subPackages = [ "." ];
 

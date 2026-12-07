@@ -36,6 +36,13 @@ rustPlatform.buildRustPackage {
   };
   sourceRoot = "source/proxy";
 
+  # As tinfoil-proxy's: the proxy here serves programs, never a browser, so
+  # it refuses, before anything else, any request with `Origin` or
+  # `Sec-Fetch-Site`, or whose Host is not its port on loopback. And it
+  # reads no `.env` from its working directory or above, which could give it
+  # a default key.
+  patches = [ ./refuse-web-pages.patch ];
+
   passthru.updateScript = ./update.sh;
 
   meta = {

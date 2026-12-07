@@ -353,6 +353,12 @@
         tenant-egress = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
         );
+        # The lexe.bot profile's three ports refuse what a web page could send
+        # them, and serve a program as before, on a VM
+        # (`nix/tests/lexe-bot-ports.nix`).
+        lexe-bot-ports = pkgs.testers.runNixOSTest (
+          import ./nix/tests/lexe-bot-ports.nix { lexeBotModule = self.nixosModules.lexe-bot; }
+        );
         # The measured image's key service holds at most 4,096 deposits, for
         # 30 days each, and releases by its environment's log: each
         # environment's policy names that log, takes no debug image and no

@@ -67,6 +67,8 @@ directory alone. `just lexe-cloud public ai-rust-ci` from the repo root checks i
   as hostd does, on a VM (see "Provisioning").
   `nix/tests/tenant-egress.nix`: what a tenant reaches through its host,
   on VMs, by the probes of `nix/tests/egress-probes.sh` (see "Tenants").
+  `nix/tests/lexe-bot-ports.nix`: the lexe.bot profile's ports refuse what
+  a web page could send them, on a VM (see "lexe.bot's home").
 
 ## Build
 
@@ -665,6 +667,27 @@ unit, which sees of `/run` only its credentials and those two sockets.
 Every tenant still has the lexe.bot profile, `nix/modules/lexe-bot.nix`, its
 own proxies and Claude Code inside the container, which `flake.nix` imports
 into each tenant; `lexebot` uses none of it.
+
+A browser in the desktop reaches the profile's ports, tinfoil-proxy's 3301,
+maple-proxy's 3302 and claude-code-router's 3456, and a web page must get
+nothing done there. So each refuses, before anything else, a request with
+`Sec-Fetch-Site`, which a current browser adds to every request a page
+makes to a loopback address; with `Origin`, which a browser adds to a
+page's requests but its plain GETs and HEADs; or whose `Host` is not its own
+port on loopback, as when a page reaches it under a name of its own (DNS
+rebinding). It answers 403 with a fixed text, and logs nothing of the
+request. The proxies do so by a patch, `refuse-web-pages.patch` beside each
+package (maple-proxy's also stops it reading a `.env`), the router by a
+preload, `nix/modules/claude-code-router-guard.js`, which the image's `ccr`
+loads, so `ccr ui`'s page doesn't load in the desktop. What runs as `agent`
+sends none of these and is served: Claude Code, and a `ccr` the person
+starts by hand, whose server is guarded all the same. The host's two
+proxies are the same patched `tinfoil-proxy`, and `lexebot`'s requests to
+them carry neither header and the loopback's `Host`.
+`checks.x86_64-linux.lexe-bot-ports` runs the profile on a VM with no
+network and made-up keys: on each port, what a page could send gets the
+403, and what Claude Code, the router or `curl` sends gets the program's
+own answer; and the `ccr` on the agent's PATH sets the preload.
 
 ## Desktop sessions
 

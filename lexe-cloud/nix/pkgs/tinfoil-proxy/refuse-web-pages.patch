@@ -1,0 +1,157 @@
+Refuse every request a web page could make
+
+A browser on the same machine reaches the proxy's port, and the proxy
+served any page that sent the right Host. It now also refuses, with a 403
+and a fixed text, any request with an Origin or a Sec-Fetch-Site header, and
+answers a Host it doesn't know with the same. Programs send neither header.
+
+--- a/main.go
++++ b/main.go
+@@ -48,8 +48,8 @@
+ 	rootCmd.Flags().StringVarP(&listenAddr, "bind", "b", defaultListenAddr, "Address to bind to")
+ 	rootCmd.Flags().StringVar(&logFormat, "log-format", "text", "Log format: text or json")
+ 	rootCmd.Flags().StringSliceVar(&allowedHostnames, "allowed-host", nil, "Additional Host header hostname to allow (values without a port also match portless Host headers)")
+-	rootCmd.Flags().StringSliceVar(&deprecatedAllowedOrigins, "allowed-origin", nil, "Deprecated; all Origin header values are allowed")
+-	_ = rootCmd.Flags().MarkDeprecated("allowed-origin", "all Origin header values are allowed by default")
++	rootCmd.Flags().StringSliceVar(&deprecatedAllowedOrigins, "allowed-origin", nil, "Deprecated and ignored; a request with an Origin header is refused")
++	_ = rootCmd.Flags().MarkDeprecated("allowed-origin", "a request with an Origin header is refused")
+ 	rootCmd.Flags().StringVar(&userCacheSecret, userCacheSecretFlag, "", "Prompt-cache scoping secret added to forwarded requests (empty is unset; default: generated and persisted)")
+ 	rootCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Verbose output")
+ 	rootCmd.Flags().BoolVarP(&trace, "trace", "t", false, "Trace output")
+--- a/proxy.go
++++ b/proxy.go
+@@ -593,11 +593,22 @@
+ 	return ip != nil && ip.IsUnspecified()
+ }
+ 
++// webPageRefusal is all a refused request gets back.
++const webPageRefusal = "not for web pages"
++
++// localOnlyGuard refuses, before anything else, every request a web page
++// could make: one whose Host is not the listener's, as after DNS rebinding,
++// and one with Origin or Sec-Fetch-Site, one of which a current browser adds
++// to every request a page makes to loopback. Programs on the machine send
++// neither, and are served. Nothing of a refused request is logged.
+ func localOnlyGuard(addr string, next http.Handler) http.Handler {
+ 	hosts := allowedHosts(addr)
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if _, ok := hosts[strings.ToLower(r.Host)]; !ok {
+-			http.Error(w, "invalid Host header", http.StatusBadRequest)
++		_, hostAllowed := hosts[strings.ToLower(r.Host)]
++		_, hasOrigin := r.Header["Origin"]
++		_, hasFetchSite := r.Header["Sec-Fetch-Site"]
++		if !hostAllowed || hasOrigin || hasFetchSite {
++			http.Error(w, webPageRefusal, http.StatusForbidden)
+ 			return
+ 		}
+ 		next.ServeHTTP(w, r)
+--- a/proxy_test.go
++++ b/proxy_test.go
+@@ -332,8 +332,8 @@
+ 
+ 	guard.ServeHTTP(rec, req)
+ 
+-	if rec.Code != http.StatusBadRequest {
+-		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
+ 	}
+ }
+ 
+@@ -347,8 +347,8 @@
+ 
+ 	guard.ServeHTTP(rec, req)
+ 
+-	if rec.Code != http.StatusBadRequest {
+-		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
+ 	}
+ }
+ 
+@@ -366,8 +366,8 @@
+ 
+ 	guard.ServeHTTP(rec, req)
+ 
+-	if rec.Code != http.StatusBadRequest {
+-		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
+ 	}
+ }
+ 
+@@ -402,8 +402,8 @@
+ 
+ 	guard.ServeHTTP(rec, req)
+ 
+-	if rec.Code != http.StatusBadRequest {
+-		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
+ 	}
+ }
+ 
+@@ -417,21 +417,20 @@
+ 
+ 	guard.ServeHTTP(rec, req)
+ 
+-	if rec.Code != http.StatusBadRequest {
+-		t.Fatalf("expected %d, got %d", http.StatusBadRequest, rec.Code)
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
+ 	}
+ }
+ 
+-func TestLocalOnlyGuardAllowsArbitraryOrigin(t *testing.T) {
+-	for _, origin := range []string{"tauri://localhost", "https://evil.test"} {
+-		t.Run(origin, func(t *testing.T) {
++func TestLocalOnlyGuardAllowsLoopbackHosts(t *testing.T) {
++	for _, host := range []string{"127.0.0.1:3301", "localhost:3301", "[::1]:3301"} {
++		t.Run(host, func(t *testing.T) {
+ 			nextCalled := false
+ 			guard := localOnlyGuard("127.0.0.1:3301", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 				nextCalled = true
+ 				w.WriteHeader(http.StatusNoContent)
+ 			}))
+-			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3301/v1", nil)
+-			req.Header.Set("Origin", origin)
++			req := httptest.NewRequest(http.MethodGet, "http://"+host+"/v1", nil)
+ 			rec := httptest.NewRecorder()
+ 
+ 			guard.ServeHTTP(rec, req)
+@@ -441,6 +440,35 @@
+ 			}
+ 			if !nextCalled {
+ 				t.Fatal("expected next handler to be called")
++			}
++		})
++	}
++}
++
++func TestLocalOnlyGuardRefusesWebPageHeaders(t *testing.T) {
++	headers := []struct{ name, value string }{
++		{"Origin", "null"},
++		{"Origin", "https://evil.test"},
++		{"Origin", "tauri://localhost"},
++		{"Sec-Fetch-Site", "cross-site"},
++		{"Sec-Fetch-Site", "same-origin"},
++	}
++	for _, header := range headers {
++		t.Run(header.name+"="+header.value, func(t *testing.T) {
++			guard := localOnlyGuard("127.0.0.1:3301", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				t.Fatal("next handler should not be called")
++			}))
++			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3301/v1/chat/completions", nil)
++			req.Header.Set(header.name, header.value)
++			rec := httptest.NewRecorder()
++
++			guard.ServeHTTP(rec, req)
++
++			if rec.Code != http.StatusForbidden {
++				t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
++			}
++			if body := rec.Body.String(); body != webPageRefusal+"\n" {
++				t.Fatalf("expected %q, got %q", webPageRefusal+"\n", body)
+ 			}
+ 		})
+ 	}
