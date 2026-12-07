@@ -92,73 +92,80 @@ impl Pictures {
     }
 
     /// The pictures that a call's result, `output`, shows, in order, each
-    /// with its blob; or none unless the result pairs them with these: its
-    /// text, first, says which ([`Shown`]), at least one, each once and in
-    /// order, and a blob follows for each, and nothing else.
+    /// with its blob; or none unless [`Shown::pair`] pairs at least one.
     pub fn pair<'a>(
         &'a self,
         output: &'a [Part],
     ) -> Option<Vec<(&'a Picture, &'a BlobRef)>> {
+        let paired = Shown::pair(output, |at| at < self.0.len())?;
+        let pictures = paired.into_iter().map(|(at, blob)| (&self.0[at], blob));
+        Some(pictures.collect::<Vec<_>>()).filter(|p| !p.is_empty())
+    }
+
+    /// `text`, an address in a call's input, trimmed, or none if it is
+    /// empty; or why it isn't a [`text::web_link`] of at most
+    /// [`Self::MAX_ADDRESS_CHARS`], `what` naming it.
+    pub(crate) fn address(
+        text: Option<&str>,
+        what: &str,
+    ) -> Result<Option<String>, String> {
+        let max = Self::MAX_ADDRESS_CHARS;
+        match text.map(str::trim).filter(|text| !text.is_empty()) {
+            None => Ok(None),
+            Some(text)
+                if text.chars().count() <= max && text::web_link(text) =>
+                Ok(Some(text.to_owned())),
+            Some(_) => Err(format!(
+                "{what} isn't an http or https address of at most {max} \
+                 characters."
+            )),
+        }
+    }
+}
+
+impl Shown {
+    /// The places, from 0, that a call's result, `output`, shows pictures
+    /// of, in order, each with its blob; or none unless its text, first,
+    /// says which ([`Shown`]), each once and in order and one that
+    /// `pictured` says the call gave a picture, and a blob follows for
+    /// each, and nothing else.
+    pub fn pair(
+        output: &[Part],
+        pictured: impl Fn(usize) -> bool,
+    ) -> Option<Vec<(usize, &BlobRef)>> {
         let [Part::Text { text }, blobs @ ..] = output else {
             return None;
         };
-        let Shown { shown, .. } = serde_json::from_str(text).ok()?;
+        let Self { shown, .. } = serde_json::from_str(text).ok()?;
         let in_order = shown.windows(2).all(|pair| pair[0] < pair[1]);
-        if shown.is_empty() || !in_order || shown.len() != blobs.len() {
+        if !in_order || shown.len() != blobs.len() {
             return None;
         }
-        let blobs = blobs.iter().map(|part| match part {
-            Part::Blob { blob } => Some(blob),
-            _ => None,
+        let paired = shown.iter().zip(blobs).map(|(n, part)| {
+            let at = n.checked_sub(1).filter(|at| pictured(*at))?;
+            match part {
+                Part::Blob { blob } => Some((at, blob)),
+                _ => None,
+            }
         });
-        let pictures = shown.iter().map(|n| self.0.get(n.checked_sub(1)?));
-        pictures
-            .zip(blobs)
-            .map(|(p, blob)| Some((p?, blob?)))
-            .collect()
+        paired.collect()
     }
 }
 
 impl Picture {
     /// `input`, the `n`th picture, cleaned; or why it can't be.
     fn clean(input: InputPicture, n: usize) -> Result<Self, String> {
-        // An address given, trimmed, unless it is empty.
-        let address = |text: Option<String>, field: &str| {
-            let text = text.as_deref().map(str::trim);
-            match text.filter(|text| !text.is_empty()) {
-                None => Ok(None),
-                Some(text) if helpers::is_address(text) =>
-                    Ok(Some(text.to_owned())),
-                Some(_) => Err(helpers::not_address(n, field)),
-            }
-        };
-        let url = address(Some(input.url), "url")?
-            .ok_or_else(|| format!("Picture {n} has no url."))?;
-        let link = address(input.link, "link")?;
+        let url =
+            Pictures::address(Some(&input.url), &format!("Picture {n}'s url"))?
+                .ok_or_else(|| format!("Picture {n} has no url."))?;
+        let link = Pictures::address(
+            input.link.as_deref(),
+            &format!("Picture {n}'s link"),
+        )?;
         let caption = input.caption.as_deref().and_then(|caption| {
             text::cut_label(caption, Pictures::MAX_CAPTION_CHARS)
         });
         Ok(Self { url, caption, link })
-    }
-}
-
-mod helpers {
-    use super::*;
-
-    /// Whether `text` is a [`text::web_link`] of at most
-    /// [`Pictures::MAX_ADDRESS_CHARS`].
-    pub(super) fn is_address(text: &str) -> bool {
-        text.chars().count() <= Pictures::MAX_ADDRESS_CHARS
-            && text::web_link(text)
-    }
-
-    /// Why the `n`th picture's `field` isn't an address.
-    pub(super) fn not_address(n: usize, field: &str) -> String {
-        let max = Pictures::MAX_ADDRESS_CHARS;
-        format!(
-            "Picture {n}'s {field} isn't an http or https address of at \
-             most {max} characters."
-        )
     }
 }
 

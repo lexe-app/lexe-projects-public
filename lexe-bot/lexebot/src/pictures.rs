@@ -1,9 +1,10 @@
-//! The pictures the agent shows the user: `show_pictures` fetches each with
-//! curl on the computer, as `read_page` fetches a page, cleans it in this
-//! process, and keeps it as a blob of the log, which the user's devices
-//! download and open. So a device loads nothing from the site, and nothing
-//! of a file as fetched reaches one: a picture is decoded and made anew, at
-//! most [`Cleaned::MAX_EDGE`] pixels on its longest edge and
+//! The pictures the agent shows the user, by `show_pictures` and with the
+//! products of `show_products`: a [`Keeper`] fetches each with curl on the
+//! computer, as `read_page` fetches a page, cleans it in this process, and
+//! keeps it as a blob of the log, which the user's devices download and
+//! open. So a device loads nothing from the site, and nothing of a file as
+//! fetched reaches one: a picture is decoded and made anew, at most
+//! [`Cleaned::MAX_EDGE`] pixels on its longest edge and
 //! [`Cleaned::MAX_BYTES`], a JPEG, or a PNG if it has transparency.
 //!
 //! What a site or the computer sends may be anything, so each step is
@@ -35,7 +36,7 @@ use lexe_bot_core::{
     api::BotErrorKind,
     ids::BlobHash,
     log::{BlobRef, Gate, Mode},
-    pictures::{NotShown, Picture, Pictures, Shown},
+    pictures::{NotShown, Pictures, Shown},
 };
 use lexe_sha256::sha256;
 use reqwest::Url;
@@ -49,19 +50,24 @@ use crate::{
 };
 
 #[cfg(test)]
-mod test;
+pub(crate) mod test;
 
 /// The most of a picture fetched, in bytes.
 pub const MAX_FETCH: usize = 8 << 20;
 
-/// `show_pictures`, which keeps its pictures as blobs of `log`, uploaded to
-/// `backend`.
-pub fn tool(log: Arc<HomeLog>, backend: Arc<Backend>) -> Arc<dyn Tool> {
-    Arc::new(ShowPictures::new(log, backend))
+/// `show_pictures`, which keeps its pictures with `keeper`.
+pub fn tool(keeper: Arc<Keeper>) -> Arc<dyn Tool> {
+    Arc::new(ShowPictures { keeper })
 }
 
 /// Shows the user pictures from the web.
 pub(crate) struct ShowPictures {
+    keeper: Arc<Keeper>,
+}
+
+/// Keeps pictures from the web as blobs of a log, for the tools that show
+/// them, which share one, so that one picture is cleaned at a time.
+pub struct Keeper {
     log: Arc<HomeLog>,
     backend: Arc<Backend>,
     /// Held while a picture is cleaned, so that one is at a time: a decode
@@ -107,7 +113,7 @@ pub(crate) enum Unshown {
     NoCurl(String),
     #[error("the computer is unavailable")]
     Unavailable,
-    #[error("it took longer than {} seconds", ShowPictures::FETCH_SECS)]
+    #[error("it took longer than {} seconds", Keeper::FETCH_SECS)]
     FetchTimedOut,
     #[error("it couldn't be fetched: {0}")]
     Unfetched(String),
@@ -123,23 +129,17 @@ pub(crate) enum Unshown {
     Damaged,
     #[error("it is over {} KiB even made smaller", Cleaned::MAX_BYTES >> 10)]
     TooDetailed,
-    #[error(
-        "it took longer than {} seconds to prepare",
-        ShowPictures::CLEAN_SECS
-    )]
+    #[error("it took longer than {} seconds to prepare", Keeper::CLEAN_SECS)]
     CleanTimedOut,
     #[error("the account's storage is full")]
     StorageFull,
-    #[error(
-        "it took longer than {} seconds to store",
-        ShowPictures::UPLOAD_SECS
-    )]
+    #[error("it took longer than {} seconds to store", Keeper::UPLOAD_SECS)]
     UploadTimedOut,
     #[error("it couldn't be kept: {0}")]
     Unkept(String),
 }
 
-impl ShowPictures {
+impl Keeper {
     /// How long a call's fetches may take in all, side by side.
     const FETCH_SECS: u64 = 20;
     /// How long a picture fetched may take to be cleaned, its wait for its
@@ -151,51 +151,40 @@ impl ShowPictures {
     const MAX_KEPT: usize = 64;
     const ACCEPT: &str = "Accept: image/jpeg,image/png,image/webp,image/gif,\
                           image/*;q=0.8,*/*;q=0.5";
-    const DESCRIPTION: &str = "Show the user pictures, by their http or \
-        https addresses: 1 to 6, each with a caption that says what it is, \
-        and a link to its page if it has one. The user sees, in a row, those \
-        that could be fetched; you don't see them. The result says which \
-        were shown, by their places from 1, and why any weren't.";
-    const GUIDELINES: &[&str] = &[
-        "Show pictures with show_pictures when seeing a thing helps the user \
-         choose it or recognise it, such as products to compare. Take a \
-         picture's address only from a page read in this chat (read_page's \
-         `picture`), never from memory.",
-        "You don't see the pictures you show, so say nothing of how one \
-         looks beyond what its page says, and speak only of those the \
-         result says were shown.",
-    ];
 
-    fn new(log: Arc<HomeLog>, backend: Arc<Backend>) -> Self {
-        Self {
+    /// A keeper of pictures as blobs of `log`, uploaded to `backend`.
+    pub fn new(log: Arc<HomeLog>, backend: Arc<Backend>) -> Arc<Self> {
+        Arc::new(Self {
             log,
             backend,
             cleaning: Arc::new(Semaphore::new(1)),
             memo: Mutex::default(),
-        }
+        })
     }
 
-    /// Shows `pictures`, side by side: what the model reads of them, with a
-    /// blob for each shown, in order.
-    async fn show_all(
+    /// Shows `pictures`, each a place in its call, from 1, and an address,
+    /// side by side: what the model reads of them, with a blob for each
+    /// shown, in order. Fails if the computer is unavailable to any fetch.
+    pub(crate) async fn show_all<'a>(
         &self,
         computer: &dyn Computer,
-        pictures: &Pictures,
+        pictures: impl IntoIterator<Item = (usize, &'a str)>,
     ) -> Result<(Shown, Vec<BlobRef>), ToolError> {
         let deadline = Instant::now() + Duration::from_secs(Self::FETCH_SECS);
-        let shown = pictures
-            .0
-            .iter()
-            .zip(1..)
-            .map(|(picture, n)| self.show(computer, picture, n, deadline));
+        let shown = pictures.into_iter().map(|(n, url)| async move {
+            (n, self.show(computer, url, n, deadline).await)
+        });
         let shown = future::join_all(shown).await;
-        if shown.contains(&Err(Unshown::Unavailable)) {
+        if shown
+            .iter()
+            .any(|(_, shown)| *shown == Err(Unshown::Unavailable))
+        {
             return Err(ComputerError::Unavailable.into());
         }
 
         let mut said = Shown::default();
         let mut blobs = Vec::new();
-        for (n, shown) in (1..).zip(shown) {
+        for (n, shown) in shown {
             match shown {
                 Ok(blob) => {
                     said.shown.push(n);
@@ -210,17 +199,17 @@ impl ShowPictures {
         Ok((said, blobs))
     }
 
-    /// Fetches `picture`, the call's `n`th, by `deadline`, then cleans and
-    /// keeps it: its blob.
+    /// Fetches the picture at `url`, its call's `n`th, by `deadline`, then
+    /// cleans and keeps it: its blob.
     async fn show(
         &self,
         computer: &dyn Computer,
-        picture: &Picture,
+        url: &str,
         n: usize,
         deadline: Instant,
     ) -> Result<BlobRef, Unshown> {
-        let url = Url::parse(&picture.url)
-            .map_err(|e| Unshown::Unfetched(e.to_string()))?;
+        let url =
+            Url::parse(url).map_err(|e| Unshown::Unfetched(e.to_string()))?;
         let fetch = helpers::fetch(computer, &url);
         let data = tokio::time::timeout_at(deadline, fetch)
             .await
@@ -286,6 +275,23 @@ impl ShowPictures {
         .boxed()
         .shared()
     }
+}
+
+impl ShowPictures {
+    const DESCRIPTION: &str = "Show the user pictures, by their http or \
+        https addresses: 1 to 6, each with a caption that says what it is, \
+        and a link to its page if it has one. The user sees, in a row, those \
+        that could be fetched; you don't see them. The result says which \
+        were shown, by their places from 1, and why any weren't.";
+    const GUIDELINES: &[&str] = &[
+        "Show pictures with show_pictures when seeing a thing helps the user \
+         choose it or recognise it; products to compare go on show_products' \
+         cards. Take a picture's address only from a page read in this chat \
+         (read_page's `picture`), never from memory.",
+        "You don't see the pictures you show, so say nothing of how one \
+         looks beyond what its page says, and speak only of those the \
+         result says were shown.",
+    ];
 }
 
 #[async_trait]
@@ -363,7 +369,9 @@ impl Tool for ShowPictures {
         let pictures =
             Pictures::from_value(input).map_err(ToolError::Failed)?;
         let computer = cx.computer().await?;
-        let (shown, blobs) = self.show_all(computer, &pictures).await?;
+        let pictures = pictures.0.iter().zip(1..);
+        let pictures = pictures.map(|(picture, n)| (n, picture.url.as_str()));
+        let (shown, blobs) = self.keeper.show_all(computer, pictures).await?;
         let said = serde_json::to_string(&shown).expect("Serializes");
         if blobs.is_empty() {
             return Err(ToolError::Failed(said));
@@ -482,9 +490,9 @@ mod helpers {
         url: &Url,
     ) -> Result<Vec<u8>, Unshown> {
         let curl = Curl {
-            accept: ShowPictures::ACCEPT,
+            accept: Keeper::ACCEPT,
             max_bytes: MAX_FETCH,
-            max_secs: ShowPictures::FETCH_SECS,
+            max_secs: Keeper::FETCH_SECS,
         };
         let stream = match computer.exec(curl.exec(url)).await {
             Ok(stream) => stream,

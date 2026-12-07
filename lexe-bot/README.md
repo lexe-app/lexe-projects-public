@@ -24,7 +24,8 @@ The private side (control plane, web client, app, docs) is in
     a `Tool` trait that `lexebot` implements for its own: mail and calendar,
     routines, memory, skills (`read_skill`), the web (`web_search`,
     `read_page`), `show_pictures`, which shows the user pictures of the web,
-    and a cloud home's browser (`browser_open`, `browser_read`);
+    `show_products` and `show_order`, which show products and an order as
+    cards, and a cloud home's browser (`browser_open`, `browser_read`);
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 
@@ -239,7 +240,8 @@ It starts in one of two ways:
   Nothing `lexebot` was given in confidence is in their environment, and its
   file tools and `search` refuse the places the sandbox protects.
   While the sandbox is off, every call that runs a program, `search`,
-  `read_page` and `show_pictures` as well as `shell`, asks for approval
+  `read_page`, `show_pictures` and `show_products` as well as `shell`, asks
+  for approval
   on a machine, even in `auto` mode, as `lexebot status` says; a cloud
   home's commands run in the tenant's container, and ask as the mode says.
 

@@ -30,7 +30,7 @@ const JPEG: &[u8] = b"\xff\xd8\xff";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// A picture of `width` by `height`: of noise if `noisy`, else of `color`.
-fn picture(
+pub(crate) fn picture(
     width: u32,
     height: u32,
     noisy: bool,
@@ -52,7 +52,7 @@ fn picture(
 }
 
 /// `image`'s file in `format`, without alpha for a JPEG.
-fn file(image: &DynamicImage, format: ImageFormat) -> Vec<u8> {
+pub(crate) fn file(image: &DynamicImage, format: ImageFormat) -> Vec<u8> {
     let image = match format {
         ImageFormat::Jpeg => DynamicImage::from(image.to_rgb8()),
         _ => image.clone(),
@@ -205,14 +205,15 @@ fn what_isnt_a_picture_says_why() {
 
 /// A home's log on the fake backend, whose blobs a device opens with
 /// [`World::key`].
-struct World {
-    fake: FakeBackend,
+pub(crate) struct World {
+    pub fake: FakeBackend,
+    pub keeper: Arc<Keeper>,
     tool: ShowPictures,
     key: LogKey,
 }
 
 impl World {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let fake = FakeBackend::start().await;
         let account = Account::new();
         let agent = account.agent_secret().derive_agent_key_pair();
@@ -226,36 +227,50 @@ impl World {
             None,
             Limits::default(),
         );
+        let keeper = Keeper::new(log, backend);
         Self {
             fake,
-            tool: ShowPictures::new(log, backend),
+            keeper: keeper.clone(),
+            tool: ShowPictures { keeper },
             key: account.log_key(),
         }
     }
 
-    /// Runs a call with `input` on `computer`: its result, and the blobs
-    /// it gave.
+    /// Runs a `show_pictures` call with `input` on `computer`: its result,
+    /// and the blobs it gave.
     async fn show(
         &self,
         computer: &MemoryComputer,
         input: Value,
     ) -> (Result<String, ToolError>, Vec<BlobRef>) {
+        Self::run(&self.tool, computer, input, false).await
+    }
+
+    /// Runs a call of `tool` with `input` on `computer`, in a turn nobody
+    /// attends if `unattended`: its result, and the blobs it gave.
+    pub(crate) async fn run(
+        tool: &dyn Tool,
+        computer: &MemoryComputer,
+        input: Value,
+        unattended: bool,
+    ) -> (Result<String, ToolError>, Vec<BlobRef>) {
         let mut sink = RecordingSink::default();
         let item = NodeId::from_array([1; 16]);
-        let mut cx = ToolContext::new(computer, &mut sink, item);
-        let result = self.tool.run(input, &mut cx).await;
+        let mut cx = ToolContext::new(computer, &mut sink, item)
+            .with_unattended(unattended);
+        let result = tool.run(input, &mut cx).await;
         (result, cx.given().to_vec())
     }
 
     /// The file a device opens of `blob`.
-    fn open(&self, blob: &BlobRef) -> Vec<u8> {
+    pub(crate) fn open(&self, blob: &BlobRef) -> Vec<u8> {
         let sealed = self.fake.blob(&blob.hash).expect("Uploaded");
         self.key.open_blob(&blob.hash, &sealed).unwrap()
     }
 }
 
 /// What the fake curl answers for an address.
-struct Answer {
+pub(crate) struct Answer {
     exit: i32,
     error: &'static str,
     code: u16,
@@ -264,7 +279,7 @@ struct Answer {
 }
 
 impl Answer {
-    fn ok(content_type: &'static str, body: Vec<u8>) -> Self {
+    pub(crate) fn ok(content_type: &'static str, body: Vec<u8>) -> Self {
         Self {
             exit: 0,
             error: "",
@@ -274,7 +289,7 @@ impl Answer {
         }
     }
 
-    fn code(code: u16) -> Self {
+    pub(crate) fn code(code: u16) -> Self {
         Self {
             code,
             ..Self::ok("text/html", b"<p>No</p>".to_vec())
@@ -282,7 +297,7 @@ impl Answer {
     }
 
     /// A computer whose curl answers each address as `answer` says.
-    fn computer(
+    pub(crate) fn computer(
         answer: impl Fn(&str) -> Answer + Send + 'static,
     ) -> MemoryComputer {
         let computer = MemoryComputer::new(ComputerState::Ready);
@@ -386,7 +401,7 @@ async fn every_picture_is_shown() {
         ["--max-redirs", "10"],
         ["--max-time", "20"],
         ["--max-filesize", "8388608"],
-        ["--header", ShowPictures::ACCEPT],
+        ["--header", Keeper::ACCEPT],
     ] {
         assert!(pairs.contains(&&pair[..]), "{pair:?}");
     }
@@ -547,7 +562,7 @@ async fn cleaning_and_uploading_are_bounded() {
     };
 
     // Another picture's clean holds the turn.
-    let turn = world.tool.cleaning.clone().acquire_owned().await.unwrap();
+    let turn = world.keeper.cleaning.clone().acquire_owned().await.unwrap();
     let start = Instant::now();
     let (result, _) = world.show(&computer, input(&urls)).await;
     assert_eq!(start.elapsed(), Duration::from_secs(10));

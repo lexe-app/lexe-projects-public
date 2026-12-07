@@ -25,6 +25,7 @@ pub mod agent;
 mod agent_memory;
 mod backend;
 mod browser;
+mod cards;
 pub mod cli;
 pub mod connections;
 mod cron;

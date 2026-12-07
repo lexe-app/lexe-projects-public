@@ -37,7 +37,7 @@ use crate::{
     backend::{
         self, Backend, BackendError, Backoff, Gone, StartFunding, Unreachable,
     },
-    browser,
+    browser, cards,
     connections::{self, ConnectionSource, Connections},
     files::{InFlight, Uploads},
     home::Home,
@@ -49,7 +49,7 @@ use crate::{
     login::{self, Locked},
     mark::Marks,
     pairing::Pairing,
-    pictures,
+    pictures::{self, Keeper},
     proxy::{Proxied, Proxy},
     relay, schedule,
     secrets::Secrets,
@@ -626,12 +626,14 @@ impl Running {
         // Only a cloud home's computer has a browser for the agent.
         let cloud = matches!(place, Place::Cloud { .. });
         let browser = cloud.then(browser::tools).unwrap_or_default();
+        let keeper = Keeper::new(log.clone(), backend.clone());
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(web::tools(search, cloud))
-            .chain([pictures::tool(log.clone(), backend.clone())])
+            .chain([pictures::tool(keeper.clone())])
+            .chain(cards::tools(keeper))
             .chain(browser)
             .chain(skills::tools())
             .collect();
