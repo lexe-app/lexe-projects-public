@@ -4,7 +4,7 @@
 //! come, so that the title says what the call acts on as soon as that
 //! argument is whole.
 
-use lexe_bot_core::text;
+use lexe_bot_core::{skills, text};
 use serde_json::{Map, Value};
 
 use crate::view::{ToolStatus, ToolTitle, one_line};
@@ -115,6 +115,11 @@ impl ToolTitle {
             "delete_routine" =>
                 (words("Deleting a routine", "Deleted a routine"), None),
             "ask_user" => (words("Asking", "Asked"), arg("question")),
+            // The name is the model's, so only a built-in skill's shows.
+            "read_skill" => (
+                words("Reading a skill", "Read a skill"),
+                arg("name").filter(|name| skills::NAMES.contains(name)),
+            ),
             name => {
                 let mut gist = GIST.into_iter().filter_map(arg);
                 (name, gist.find(|value| !value.is_empty()))
@@ -434,6 +439,33 @@ mod test {
             }
             let expected = (done_words.to_owned(), detail);
             assert_eq!(shown(name, &input, ToolStatus::Done), expected);
+        }
+    }
+
+    /// A skill read shows the skill's name only as a built-in skill's is
+    /// written: not another name, nor one with a direction mark in it.
+    #[test]
+    fn a_skill_read_shows_only_a_known_name() {
+        let read = |name: &str, status| {
+            let input = serde_json::json!({ "name": name }).to_string();
+            shown("read_skill", &input, status)
+        };
+        let shopping = Some("shopping".to_owned());
+        let reading = ("Reading a skill".to_owned(), shopping.clone());
+        assert_eq!(read("shopping", ToolStatus::Running), reading);
+        let input = r#"{"name":"shopping""#;
+        assert_eq!(shown("read_skill", input, ToolStatus::Writing), reading);
+        let done = ToolStatus::Done;
+        assert_eq!(
+            read("shopping", done),
+            ("Read a skill".to_owned(), shopping)
+        );
+
+        let others =
+            ["cooking", "Shopping", " shopping", "", "shop\u{202E}ping"];
+        for name in others {
+            let none = ("Read a skill".to_owned(), None);
+            assert_eq!(read(name, done), none, "{name:?}");
         }
     }
 
