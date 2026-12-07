@@ -112,6 +112,8 @@ impl ToolTitle {
                 words("Checking your connections", "Checked your connections"),
                 None,
             ),
+            "disconnect_account" =>
+                (words("Disconnecting", "Disconnected"), arg("account")),
             "search_mail" => (
                 words("Searching your mail", "Searched your mail"),
                 arg("text"),
@@ -432,6 +434,7 @@ mod test {
     remember note: Remembering: | Remembered:
     edit_memory -: Changing its memory | Changed its memory
     list_connections -: Checking your connections | Checked your connections
+    disconnect_account account: Disconnecting | Disconnected
     search_mail text: Searching your mail | Searched your mail
     read_mail -: Reading a mail | Read a mail
     save_attachment path: Saving an attachment | Saved an attachment

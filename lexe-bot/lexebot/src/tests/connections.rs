@@ -1493,6 +1493,156 @@ async fn without_a_provider_an_offer_says_so() {
     running.stop().await;
 }
 
+// --- Disconnecting by the agent --- //
+
+/// The model's replies: a `disconnect_account` call for `account`, then
+/// "Done".
+fn disconnecting(account: &str) -> [Reply; 2] {
+    let input = json!({ "account": account }).to_string();
+    let call = [("d1", "disconnect_account", input.as_str())];
+    [Reply::calls("", &call), Reply::text("Done")]
+}
+
+/// The agent disconnects a Google account as a device's Disconnect does:
+/// Google revokes the grant, the vault drops it, and the result names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_disconnects_a_google_account() {
+    let (mut world, google) = world().await;
+    world.device.write(&world.backend, sends(SendMode::Ask));
+    let endpoint =
+        ScriptedEndpoint::start(disconnecting(" Ada@Example.com")).await;
+    let running = world.start_agent(&endpoint).await;
+    google.consent(give(ada()));
+    let id =
+        connected(Client::ready(&running).await.connect(&[Grant::Mail]).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Disconnect Ada");
+    let result = "result d1: {\"disconnected\":\"ada@example.com\"}";
+    let expected = [
+        "user: Disconnect Ada",
+        "assistant: ",
+        "call d1",
+        result,
+        "assistant: Done",
+    ];
+    world.path_is(chat, &expected).await;
+    let revoked = ConnectionState::Disconnected { revoked: true };
+    assert_eq!(world.model().connection(&id).unwrap().state, revoked);
+    assert_eq!(google.revocations(), 1);
+    assert_eq!(world.vault().1.entries.len(), 0);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Microsoft can't be told, so the result says what the account's row
+/// under Settings, Connections says.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_disconnects_a_microsoft_account() {
+    let (mut world, microsoft) = microsoft_world().await;
+    world.device.write(&world.backend, sends(SendMode::Ask));
+    let endpoint =
+        ScriptedEndpoint::start(disconnecting("carol@outlook.com")).await;
+    let running = world.start_agent(&endpoint).await;
+    microsoft.consent(MicrosoftConsent::Give(carol()));
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+    let id = connected(client.connect(&[Grant::Mail]).await);
+    let token = entries(&world.vault().1)[0].refresh_token.clone();
+
+    let chat = chat_id();
+    world.new_chat(chat, "Disconnect Carol");
+    let result = "result d1: {\"disconnected\":\"carol@outlook.com\",\
+                  \"note\":\"This home forgot the account, but Microsoft \
+                  wasn't told, so it may still list lexe.bot among the apps \
+                  that reach the account. Its row under Settings, \
+                  Connections says so, and where to remove lexe.bot.\"}";
+    let expected = [
+        "user: Disconnect Carol",
+        "assistant: ",
+        "call d1",
+        result,
+        "assistant: Done",
+    ];
+    world.path_is(chat, &expected).await;
+    let unrevoked = ConnectionState::Disconnected { revoked: false };
+    assert_eq!(world.model().connection(&id).unwrap().state, unrevoked);
+    assert!(microsoft.is_live(&token));
+    assert_eq!(world.vault().1.entries.len(), 0);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// An address that is no connection's disconnects nothing, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_disconnects_only_a_connection() {
+    let (mut world, google) = world().await;
+    world.device.write(&world.backend, sends(SendMode::Ask));
+    let endpoint =
+        ScriptedEndpoint::start(disconnecting("bob@example.com")).await;
+    let running = world.start_agent(&endpoint).await;
+    google.consent(give(ada()));
+    let id =
+        connected(Client::ready(&running).await.connect(&[Grant::Mail]).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Disconnect Bob");
+    let why = "error d1: No connection of this home is at bob@example.com: \
+               list_connections shows those it has";
+    let expected = [
+        "user: Disconnect Bob",
+        "assistant: ",
+        "call d1",
+        why,
+        "assistant: Done",
+    ];
+    world.path_is(chat, &expected).await;
+    let state = world.model().connection(&id).unwrap().state.clone();
+    assert_eq!(state, ConnectionState::Connected);
+    assert_eq!(google.revocations(), 0);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// In `ask` mode a disconnect waits for the user's approval, as a change
+/// of the user's own things does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_asks_to_disconnect_in_ask_mode() {
+    let (mut world, google) = world().await;
+    world
+        .device
+        .write(&world.backend, settings(Mode::Ask, SendMode::Ask));
+    let endpoint =
+        ScriptedEndpoint::start(disconnecting("ada@example.com")).await;
+    let running = world.start_agent(&endpoint).await;
+    google.consent(give(ada()));
+    let id =
+        connected(Client::ready(&running).await.connect(&[Grant::Mail]).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Disconnect Ada");
+    let asked = ["user: Disconnect Ada", "assistant: ", "call d1 (gated)"];
+    world.path_is(chat, &asked).await;
+    let model = world.model();
+    assert_eq!(gate_of(&model, &chat, "d1"), (Some(Gate::Approval), None));
+    assert_eq!(
+        model.connection(&id).unwrap().state,
+        ConnectionState::Connected
+    );
+
+    let call = head(&model, &chat).unwrap();
+    world.approve(chat, call, true);
+    let result = "result d1: {\"disconnected\":\"ada@example.com\"}";
+    let expected = asked
+        .into_iter()
+        .chain(["allowed", result, "assistant: Done"])
+        .collect::<Vec<_>>();
+    world.path_is(chat, &expected).await;
+    assert_eq!(google.revocations(), 1);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 // --- Sending without asking --- //
 
 /// A `send_mail` call to Bob.
@@ -1615,9 +1765,14 @@ async fn a_send_turned_off_mid_turn_asks_next() {
 
 /// Settings in `auto` mode with `send` as given.
 fn sends(send: SendMode) -> Body {
+    settings(Mode::Auto, send)
+}
+
+/// Settings in `mode` with `send` as given.
+fn settings(mode: Mode, send: SendMode) -> Body {
     Body::Settings(Settings {
         model: None,
-        mode: Mode::Auto.into(),
+        mode: mode.into(),
         send: send.into(),
         unattended: false,
         wallet_budget: None,

@@ -93,6 +93,13 @@ pub trait ConnectionSource: Send + Sync {
     /// that the next is refreshed.
     fn invalidate(&self, connection: &ConnectionId);
 
+    /// Disconnects `connection` as the user's device does, returning
+    /// whether the provider revoked its token, or why nothing changed.
+    async fn disconnect(
+        &self,
+        connection: &ConnectionId,
+    ) -> Result<bool, String>;
+
     /// Where `provider`'s API for `grant` is: its real host, or a fake's
     /// under the config's `connect_url`. `None` for a provider this home
     /// doesn't connect.
@@ -716,23 +723,40 @@ impl Connections {
         self.started.send_replace(true);
     }
 
-    /// Answers request `re`, a `disconnect` of connection `id`: revokes its
-    /// token if the vault has it and the provider can, drops it from the
-    /// vault, and writes it `disconnected`. Waits for the vault's first
-    /// read.
+    /// Answers request `re`, a `disconnect` of connection `id`, by
+    /// [`Self::end`].
     pub(crate) async fn disconnect(
         &self,
         re: RecordRef,
         id: ConnectionId,
     ) -> Result<Answers, AppendError> {
+        Ok(match self.end(id, Some(re)).await? {
+            Ok(_) => Answers {
+                bodies: Vec::new(),
+                answered: vec![(re, Outcome::Done)],
+            },
+            Err(why) => Answers::refused([re], why),
+        })
+    }
+
+    /// Disconnects connection `id`, answering request `re` if one asked:
+    /// revokes its token if the vault has it and the provider can, drops it
+    /// from the vault, and writes it `disconnected`. Waits for the vault's
+    /// first read. Returns whether the provider revoked the token, or why
+    /// nothing changed.
+    async fn end(
+        &self,
+        id: ConnectionId,
+        re: Option<RecordRef>,
+    ) -> Result<Result<bool, &'static str>, AppendError> {
         let connection = self.log.read(|model| model.connection(&id).cloned());
         let connection = match connection {
             Some(connection) if connection.home != self.home =>
-                return Ok(Answers::refused([re], "Another home's connection")),
+                return Ok(Err("Another home's connection")),
             Some(connection) if connection.state.is_disconnected() =>
-                return Ok(Answers::refused([re], "Already disconnected")),
+                return Ok(Err("Already disconnected")),
             Some(connection) => connection,
-            None => return Ok(Answers::refused([re], "No such connection")),
+            None => return Ok(Err("No such connection")),
         };
         self.until_started().await;
         let mut held = self.vault.lock().await;
@@ -759,14 +783,11 @@ impl Connections {
         }
         self.tokens.lock().unwrap().remove(&id);
 
-        let body = helpers::disconnected(connection, revoked, Some(re));
+        let body = helpers::disconnected(connection, revoked, re);
         self.log.append(vec![body]).await?;
         self.restart_if_none_left(&mut held);
         self.show(&held);
-        Ok(Answers {
-            bodies: Vec::new(),
-            answered: vec![(re, Outcome::Done)],
-        })
+        Ok(Ok(revoked))
     }
 
     /// Cancels flow `flow`, if it is open.
@@ -1261,6 +1282,13 @@ impl ConnectionSource for Connections {
 
     fn invalidate(&self, id: &ConnectionId) {
         self.tokens.lock().unwrap().remove(id);
+    }
+
+    async fn disconnect(&self, id: &ConnectionId) -> Result<bool, String> {
+        match self.end(*id, None).await {
+            Ok(ended) => ended.map_err(str::to_owned),
+            Err(e) => Err(format!("Saving the disconnect failed: {e}")),
+        }
     }
 
     fn api_base(

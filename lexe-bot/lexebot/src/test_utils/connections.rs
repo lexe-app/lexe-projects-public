@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 use async_trait::async_trait;
 use lexe_bot_core::{
     ids::ConnectionId,
-    log::{Connection, ConnectionProvider, Grant, SendMode},
+    log::{Connection, ConnectionProvider, ConnectionState, Grant, SendMode},
 };
 
 use crate::connections::{AccessToken, ConnectionSource, TokenError};
@@ -100,6 +100,19 @@ impl ConnectionSource for FakeConnections {
             let _ = tokens.remove(0);
         }
         self.invalidated.lock().unwrap().push(*connection);
+    }
+
+    /// Revokes as the real providers do: Google can, Microsoft can't.
+    async fn disconnect(&self, id: &ConnectionId) -> Result<bool, String> {
+        let mut connections = self.connections.lock().unwrap();
+        let connection = connections.iter_mut().find(|c| c.id == *id);
+        let connection = connection.ok_or("No such connection")?;
+        if connection.state.is_disconnected() {
+            return Err("Already disconnected".to_owned());
+        }
+        let revoked = connection.provider != ConnectionProvider::Microsoft;
+        connection.state = ConnectionState::Disconnected { revoked };
+        Ok(revoked)
     }
 
     fn api_base(&self, _: ConnectionProvider, _: Grant) -> Option<String> {

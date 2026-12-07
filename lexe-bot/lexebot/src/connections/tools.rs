@@ -50,6 +50,7 @@ pub fn tools(source: Arc<dyn ConnectionSource>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ListConnections(reach.clone())),
         Arc::new(OfferConnection(reach.clone())),
+        Arc::new(DisconnectAccount(reach.clone())),
         Arc::new(SearchMail(reach.clone())),
         Arc::new(ReadMail(reach.clone())),
         Arc::new(SaveAttachment(reach.clone())),
@@ -75,6 +76,9 @@ const GUIDELINES: &[&str] = &[
      no.",
     "Never ask the user for a password, a code or a token: a connection is \
      made at the provider's own page, through offer_connection.",
+    "The user disconnects an account under Settings, Connections, or has you \
+     do it with disconnect_account. Never send the user to the provider's \
+     own account settings to disconnect an account or to connect it again.",
     "To read a mail's attachment, save it with save_attachment and open it \
      with a program on the computer. If no program there can read it, tell \
      the user plainly what is missing; never guess what it holds.",
@@ -96,6 +100,7 @@ struct Reach {
 
 struct ListConnections(Arc<Reach>);
 struct OfferConnection(Arc<Reach>);
+struct DisconnectAccount(Arc<Reach>);
 struct SearchMail(Arc<Reach>);
 struct ReadMail(Arc<Reach>);
 /// Saves a mail's attachment to the computer, as it came. The home holds the
@@ -120,6 +125,11 @@ struct OfferInput {
 #[derive(Deserialize)]
 struct AccountInput {
     account: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DisconnectInput {
+    account: String,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +286,19 @@ impl Reach {
             ResolveError::Broken { address } =>
                 helpers::broken(grant, &address),
             e => e.to_string(),
+        })
+    }
+
+    /// The home's connection at `account`, an address, working or broken.
+    fn named(&self, account: &str) -> Result<Connection, String> {
+        let mut connections = self.source.connections().into_iter();
+        let named = connections.find(|c| helpers::is_at(c, account));
+        named.ok_or_else(|| {
+            let account = account.trim();
+            format!(
+                "No connection of this home is at {account}: \
+                 list_connections shows those it has"
+            )
         })
     }
 
@@ -513,6 +536,86 @@ pub(crate) fn offer_approval(
         allow: true,
         sig: None,
     })
+}
+
+impl DisconnectAccount {
+    /// Disconnects the account `input` names, and says so.
+    async fn disconnect(&self, input: Value) -> Result<String, String> {
+        let input = helpers::input::<DisconnectInput>(input)?;
+        let connection = self.0.named(&input.account)?;
+        let revoked = self.0.source.disconnect(&connection.id).await?;
+        let mut answer = json!({ "disconnected": connection.address });
+        if !revoked {
+            let at = helpers::provider(connection.provider);
+            answer["note"] = json!(format!(
+                "This home forgot the account, but {at} wasn't told, so it \
+                 may still list lexe.bot among the apps that reach the \
+                 account. Its row under Settings, Connections says so, and \
+                 where to remove lexe.bot."
+            ));
+        }
+        Ok(answer.to_string())
+    }
+}
+
+#[async_trait]
+impl Tool for DisconnectAccount {
+    fn name(&self) -> &str {
+        "disconnect_account"
+    }
+
+    fn description(&self) -> &str {
+        "Disconnect one of the user's connected accounts, when they ask, as \
+         Disconnect under Settings, Connections does: the home forgets the \
+         account's tokens, and has the provider revoke them where it can. \
+         Google's revocation ends the account's connection on every lexe.bot \
+         home of the user's. To mend a broken connection, offer that account \
+         again instead."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string",
+                    "description": "The account's address, as \
+                                    list_connections shows it.",
+                },
+            },
+            "required": ["account"],
+        })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Disconnect one of the user's connected accounts")
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        GUIDELINES
+    }
+
+    /// Only the user's own connection changes, so it asks as `write` does.
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        helpers::changes(mode)
+    }
+
+    /// A revocation can't be taken back, so a stop waits for the record.
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    async fn ready(&self) {
+        self.0.source.ready().await
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.disconnect(input).await.map_err(ToolError::Failed)
+    }
 }
 
 // --- Mail --- //
@@ -2160,6 +2263,21 @@ mod helpers {
              {kind} no more: offer one with offer_connection, which connects \
              it again"
         )
+    }
+
+    /// Whether `connection` is at `account`, an address as the model wrote
+    /// it.
+    pub(super) fn is_at(connection: &Connection, account: &str) -> bool {
+        connection.address.eq_ignore_ascii_case(account.trim())
+    }
+
+    /// The provider's name, as the user knows it.
+    pub(super) fn provider(provider: ConnectionProvider) -> &'static str {
+        match provider {
+            ConnectionProvider::Google => "Google",
+            ConnectionProvider::Microsoft => "Microsoft",
+            ConnectionProvider::Unknown => "its provider",
+        }
     }
 
     /// The words for what `grant` gives.

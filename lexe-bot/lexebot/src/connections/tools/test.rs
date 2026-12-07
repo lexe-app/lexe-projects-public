@@ -583,6 +583,7 @@ fn each_gate_follows_its_input() {
     let cases = [
         ("list_connections", json!({}), None, None),
         ("offer_connection", mail, ask, ask),
+        ("disconnect_account", json!({ "account": "a" }), ask, None),
         (
             "offer_connection",
             json!({ "kind": "contacts" }),
@@ -641,7 +642,13 @@ fn irreversible_tools_arent_cancelled() {
         .collect::<Vec<_>>();
     assert_eq!(
         kept,
-        ["send_mail", "create_event", "update_event", "delete_event"]
+        [
+            "disconnect_account",
+            "send_mail",
+            "create_event",
+            "update_event",
+            "delete_event"
+        ]
     );
 }
 
