@@ -68,6 +68,18 @@ impl ToolTitle {
                 arg("query"),
             ),
             "read_page" => (words("Reading", "Read"), arg("url").map(host)),
+            "browser_open" =>
+                (words("Opening", "Opened"), arg("url").map(host)),
+            // A blank `find` reads the page, as the tool takes it.
+            "browser_read"
+                if arg("find")
+                    .is_some_and(|find| !clipped(find).is_empty()) =>
+                (
+                    words("Searching the page for", "Searched the page for"),
+                    arg("find"),
+                ),
+            "browser_read" =>
+                (words("Reading the page", "Read the page"), None),
             "remember" => (words("Remembering:", "Remembered:"), arg("note")),
             "edit_memory"
                 if done
@@ -382,6 +394,8 @@ mod test {
     search pattern: Searching files for | Searched files for
     shell command: Running | Ran
     web_search query: Searching the web for | Searched the web for
+    browser_open url: Opening | Opened
+    browser_read find: Searching the page for | Searched the page for
     remember note: Remembering: | Remembered:
     edit_memory -: Changing its memory | Changed its memory
     list_connections -: Checking your connections | Checked your connections
@@ -469,8 +483,9 @@ mod test {
         }
     }
 
-    /// A page read shows its host, or its address unless it has one; an
-    /// `edit_memory` that leaves nothing new, what it forgot.
+    /// A page read or opened shows its host, or its address unless it has
+    /// one; a read of the browser's page without words to find, that it
+    /// reads; an `edit_memory` that leaves nothing new, what it forgot.
     #[test]
     fn a_title_reads_some_arguments_closer() {
         let done = ToolStatus::Done;
@@ -483,6 +498,19 @@ mod test {
             read("https://me@Example.com:8080/a?b#c"),
             host("Example.com:8080")
         );
+        let input = r#"{"url":"https://me@Example.com/a"}"#;
+        let opened = ("Opened".to_owned(), Some("Example.com".to_owned()));
+        assert_eq!(shown("browser_open", input, done), opened);
+        let given = r#"{"url":"javascript://example.com/%0Aalert(1)"}"#;
+        let (_, detail) = shown("browser_open", given, done);
+        assert_eq!(
+            detail.as_deref(),
+            Some("javascript://example.com/%0Aalert(1)")
+        );
+        let page = ("Read the page".to_owned(), None);
+        for input in [r#"{"from":3}"#, r#"{"find":" \n "}"#] {
+            assert_eq!(shown("browser_read", input, done), page, "{input}");
+        }
         assert_eq!(read(" http://a.b\\c"), host("a.b"));
         assert_eq!(
             read("https://good.example@evil.example/"),
