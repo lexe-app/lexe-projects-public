@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod connections;
+pub mod dropbox;
 pub mod google;
 pub mod mail;
 pub mod microsoft;

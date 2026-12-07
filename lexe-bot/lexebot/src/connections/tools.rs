@@ -28,7 +28,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ApiError, ConnectionSource, Moment, ResolveError, TokenError, Wrote,
+    ApiError, ConnectionSource, Moment, ResolveError, SignIn, TokenError,
+    Wrote,
     calendar::{
         Attendee, Calendar, Event, EventChange, EventQuery, EventTime,
         NewEvent, Response,
@@ -773,21 +774,48 @@ pub(crate) fn offer_approval(
     })
 }
 
-/// The account that `provider`'s page suggests to a flow for `grants`: the
-/// connection there that the home's waiting offers name, if they name that
-/// one alone. Only a connection's address, never one a model chose.
-pub(crate) fn offer_hint(
+/// How `provider`'s page has the user sign in for a flow for `grants`. It
+/// suggests the connection there that the home's waiting offers name, if
+/// they name that one alone: only a connection's address, never one a
+/// model chose. It signs in afresh if a waiting offer wants another
+/// account there, or the home has a working connection there already.
+pub(crate) fn offer_sign_in(
     model: &Model,
     home: &HomeId,
     provider: ConnectionProvider,
     grants: &[Grant],
-) -> Option<String> {
+) -> SignIn {
     let connections = helpers::live(model, home);
+    let chats = model.chats().filter(|chat| chat.home == *home);
+    let mut offers = chats.filter_map(|chat| waiting_offer(model, chat));
+    let another = offers.any(|(_, _, offer)| {
+        offer.another
+            && grants.contains(&offer.kind)
+            && offer.provider.is_none_or(|p| p == provider)
+    });
+    let connected = connections.iter().any(|connection| {
+        connection.provider == provider
+            && connection.state == ConnectionState::Connected
+    });
+    SignIn {
+        hint: offer_hint(model, &connections, home, provider, grants),
+        afresh: another || connected,
+    }
+}
+
+/// The address `provider`'s page suggests, as [`offer_sign_in`] says.
+fn offer_hint(
+    model: &Model,
+    connections: &[Connection],
+    home: &HomeId,
+    provider: ConnectionProvider,
+    grants: &[Grant],
+) -> Option<String> {
     let named = |chat: &Chat| {
         let (_, _, offer) = waiting_offer(model, chat)?;
         let account = offer.account.filter(|_| grants.contains(&offer.kind))?;
         let kind = Some(offer.kind);
-        let named = Connection::named(&connections, &account, kind).ok()?;
+        let named = Connection::named(connections, &account, kind).ok()?;
         (named.provider == provider).then_some(named)
     };
     let chats = model.chats().filter(|chat| chat.home == *home);

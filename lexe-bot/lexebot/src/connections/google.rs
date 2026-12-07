@@ -12,7 +12,7 @@ use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 
 use super::{
-    Access, OAuthError, OAuthProvider, Redeemed, Refreshed,
+    Access, OAuthError, OAuthProvider, Redeemed, Refreshed, SignIn,
     oauth::{self, Tokens},
 };
 use crate::backend::Backend;
@@ -188,7 +188,7 @@ impl OAuthProvider for Google {
         grants: &[Grant],
         state: &str,
         challenge: &str,
-        hint: Option<&str>,
+        sign_in: &SignIn,
     ) -> String {
         let scopes = grants.iter().flat_map(|grant| self.scopes(*grant));
         let scope = Self::IDENTITY
@@ -209,7 +209,7 @@ impl OAuthProvider for Google {
             .append_pair("state", state)
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", "S256");
-        if let Some(hint) = hint {
+        if let Some(hint) = &sign_in.hint {
             url.query_pairs_mut().append_pair("login_hint", hint);
         }
         url.into()
@@ -342,8 +342,9 @@ mod test {
         let verifier = "a".repeat(43);
         let challenge = sha256::digest(verifier.as_bytes());
         let challenge = URL_SAFE_NO_PAD.encode(challenge.as_slice());
+        let any = SignIn::default();
         let url =
-            google.authorize_url(&[Grant::Mail], "state", &challenge, None);
+            google.authorize_url(&[Grant::Mail], "state", &challenge, &any);
         let redirect = FakeGoogle::sign_in(&url).await;
         let (_, code) = redirect
             .query_pairs()

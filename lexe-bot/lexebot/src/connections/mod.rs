@@ -21,6 +21,7 @@
 //! their entries in the same way.
 
 pub mod calendar;
+pub mod dropbox;
 pub mod flow;
 pub mod google;
 pub mod mail;
@@ -60,7 +61,7 @@ use lexe_crypto::rng::SysRng;
 use secrecy::{ExposeSecret, Secret};
 use tokio::sync::watch;
 
-use self::{google::Google, microsoft::Microsoft};
+use self::{dropbox::Dropbox, google::Google, microsoft::Microsoft};
 use crate::{
     backend::{Backend, BackendError, Backoff, Unreachable},
     home::Home,
@@ -264,6 +265,17 @@ pub struct Moment {
     pub offset: Offset,
 }
 
+/// How a flow's authorization URL has the user sign in, where the provider
+/// can be told.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SignIn {
+    /// The address of the account to suggest.
+    pub hint: Option<String>,
+    /// Whether whoever is signed in at the provider's site signs in again:
+    /// one more account is wanted, or one there is connected already.
+    pub afresh: bool,
+}
+
 /// A provider's OAuth, as a home's connections use it.
 #[async_trait]
 pub trait OAuthProvider: Send + Sync {
@@ -276,14 +288,14 @@ pub trait OAuthProvider: Send + Sync {
     fn api_base(&self, grant: Grant) -> Option<&str>;
 
     /// The URL that asks the user for `grants`, in the flow of `state`,
-    /// whose verifier's S256 challenge is `challenge`, suggesting the
-    /// account at `hint` if any.
+    /// whose verifier's S256 challenge is `challenge`, signing in as
+    /// `sign_in` asks where the provider can.
     fn authorize_url(
         &self,
         grants: &[Grant],
         state: &str,
         challenge: &str,
-        hint: Option<&str>,
+        sign_in: &SignIn,
     ) -> String;
 
     /// Redeems `code` with `verifier`.
@@ -511,8 +523,19 @@ pub fn providers(
             microsoft::Endpoints::real,
         )
     {
+        let redirect_uri = redirect_uri.clone();
         let microsoft = Microsoft::new(client.clone(), redirect_uri, endpoints);
         providers.push(Arc::new(microsoft));
+    }
+    if let Some(client) = &clients.dropbox
+        && let Some(endpoints) = helpers::endpoints(
+            config,
+            dropbox::Endpoints::fake,
+            dropbox::Endpoints::real,
+        )
+    {
+        let dropbox = Dropbox::new(client.clone(), redirect_uri, endpoints);
+        providers.push(Arc::new(dropbox));
     }
     providers
 }

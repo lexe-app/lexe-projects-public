@@ -20,7 +20,7 @@ use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 
 use super::{
-    Access, OAuthError, OAuthProvider, Redeemed, Refreshed,
+    Access, OAuthError, OAuthProvider, Redeemed, Refreshed, SignIn,
     oauth::{self, Tokens},
 };
 
@@ -234,7 +234,7 @@ impl OAuthProvider for Microsoft {
         grants: &[Grant],
         state: &str,
         challenge: &str,
-        hint: Option<&str>,
+        sign_in: &SignIn,
     ) -> String {
         let scopes = grants.iter().flat_map(|grant| self.scopes(*grant));
         let scope = Self::IDENTITY
@@ -254,7 +254,7 @@ impl OAuthProvider for Microsoft {
             .append_pair("state", state)
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", "S256");
-        if let Some(hint) = hint {
+        if let Some(hint) = &sign_in.hint {
             url.query_pairs_mut().append_pair("login_hint", hint);
         }
         url.into()
@@ -377,7 +377,8 @@ mod test {
         let verifier = "a".repeat(43);
         let challenge = sha256::digest(verifier.as_bytes());
         let challenge = URL_SAFE_NO_PAD.encode(challenge.as_slice());
-        let url = microsoft.authorize_url(grants, "state", &challenge, None);
+        let any = SignIn::default();
+        let url = microsoft.authorize_url(grants, "state", &challenge, &any);
         let redirect = FakeMicrosoft::sign_in(&url).await;
         let query = redirect.query_pairs().into_owned();
         let query = query.collect::<BTreeMap<_, _>>();
@@ -394,7 +395,8 @@ mod test {
         };
         let microsoft = microsoft(client, Endpoints::real());
         let grants = [Grant::Mail, Grant::Calendar];
-        let url = microsoft.authorize_url(&grants, "state", "challenge", None);
+        let any = SignIn::default();
+        let url = microsoft.authorize_url(&grants, "state", "challenge", &any);
         let url = Url::parse(&url).unwrap();
         let authorize =
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
@@ -420,22 +422,33 @@ mod test {
     }
 
     /// A hint adds the account it suggests as `login_hint`, and nothing
-    /// else to what the URL asks.
+    /// else to what the URL asks; Microsoft's page has the user pick the
+    /// account each time, so a sign-in afresh adds nothing.
     #[test]
     fn a_hint_suggests_the_account() {
         let client = MicrosoftClient {
             client_id: "ours".to_owned(),
         };
         let microsoft = microsoft(client, Endpoints::real());
-        let query = |hint| {
-            let url = microsoft.authorize_url(&[Grant::Mail], "s", "c", hint);
+        let query = |sign_in| {
+            let url =
+                microsoft.authorize_url(&[Grant::Mail], "s", "c", &sign_in);
             let url = Url::parse(&url).unwrap();
             url.query_pairs().into_owned().collect::<BTreeMap<_, _>>()
         };
-        let mut expected = query(None);
+        let mut expected = query(SignIn::default());
+        let afresh = SignIn {
+            hint: None,
+            afresh: true,
+        };
+        assert_eq!(query(afresh), expected);
         let hint = "ada@outlook.com".to_owned();
         expected.insert("login_hint".to_owned(), hint.clone());
-        assert_eq!(query(Some(&hint)), expected);
+        let hinted = SignIn {
+            hint: Some(hint),
+            afresh: false,
+        };
+        assert_eq!(query(hinted), expected);
     }
 
     /// A code redeems once, with its verifier, for the personal account its
@@ -638,7 +651,8 @@ mod test {
         fake.consent(Consent::Refuse("access_denied"));
         let endpoints = Endpoints::fake(&fake.url).unwrap();
         let microsoft = microsoft(fake.client.clone(), endpoints);
-        let url = microsoft.authorize_url(&[Grant::Mail], "state", "c", None);
+        let any = SignIn::default();
+        let url = microsoft.authorize_url(&[Grant::Mail], "state", "c", &any);
         let redirect = FakeMicrosoft::sign_in(&url).await;
         let query = redirect.query_pairs().into_owned();
         let query = query.collect::<BTreeMap<_, _>>();

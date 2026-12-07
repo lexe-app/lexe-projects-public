@@ -148,8 +148,11 @@ async fn connect(
         }
         unique
     });
-    if grants.is_empty() || grants.contains(&Grant::Unknown) {
-        return failed("Choose mail, calendar, or both");
+    let offered = provider.provider().grants();
+    if grants.is_empty() || grants.iter().any(|g| !offered.contains(g)) {
+        let offered = offered.iter().map(|grant| yours(*grant));
+        let offered = offered.collect::<Vec<_>>().join(", ");
+        return failed(&format!("Choose what to connect: {offered}"));
     }
     // A flow begun before the connections started, as by the press that
     // woke the home, waits for the start as a tool does.
@@ -181,12 +184,10 @@ async fn connect(
             });
         }
     };
-    // A waiting offer to connect an account again suggests it.
-    let hint = home.log.read(|model| {
-        tools::offer_hint(model, &home.id(), provider.provider(), &grants)
+    let sign_in = home.log.read(|model| {
+        tools::offer_sign_in(model, &home.id(), provider.provider(), &grants)
     });
-    let url =
-        provider.authorize_url(&grants, &state, &challenge, hint.as_deref());
+    let url = provider.authorize_url(&grants, &state, &challenge, &sign_in);
     let open = ToClient::ConnectOpen {
         flow,
         url: ConnectUrl::new(url),
@@ -231,8 +232,9 @@ async fn connect(
     home.secrets.add(&redeemed.refresh_token);
     home.secrets.add(redeemed.access.token.expose());
     // What the token grants, which a second grant's adds to.
-    let granted = [Grant::Mail, Grant::Calendar]
-        .into_iter()
+    let granted = offered
+        .iter()
+        .copied()
         .filter(|grant| {
             let given =
                 |scope: &&str| redeemed.scopes.iter().any(|s| s == scope);
@@ -242,10 +244,7 @@ async fn connect(
     let ungiven = grants
         .iter()
         .filter(|grant| !granted.contains(grant))
-        .map(|grant| match grant {
-            Grant::Mail => "your mail",
-            _ => "your calendar",
-        })
+        .map(|grant| yours(*grant))
         .collect::<Vec<_>>();
     if !ungiven.is_empty() {
         return failed(&provider.ungranted_why(&ungiven.join(" and ")));
@@ -279,6 +278,16 @@ fn halted(home: &Home) -> Option<ConnectOutcome> {
 }
 
 /// How a flow that fails for `why` ends.
+/// `grant` in the user's words.
+fn yours(grant: Grant) -> &'static str {
+    match grant {
+        Grant::Mail => "your mail",
+        Grant::Calendar => "your calendar",
+        Grant::Files => "your files",
+        Grant::Unknown => "what this app doesn't know",
+    }
+}
+
 fn failed(why: &str) -> Option<ConnectOutcome> {
     Some(ConnectOutcome::Failed {
         why: why.to_owned(),

@@ -1,6 +1,6 @@
-//! Connecting Google and Microsoft: the vault, squared with the log at each
-//! start; disconnecting; access tokens; and the flow, against the fake
-//! backend and the fakes of Google's and Microsoft's OAuth.
+//! Connecting Google, Microsoft and Dropbox: the vault, squared with the
+//! log at each start; disconnecting; access tokens; and the flow, against
+//! the fake backend and the fakes of the providers' OAuth.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,7 +36,7 @@ use crate::{
     agent::{Site, Watch, Wiring},
     connections::{
         ConnectionSource, Connections, OAuthError, OAuthProvider, Redeemed,
-        Refreshed, TokenError,
+        Refreshed, SignIn, TokenError,
     },
     home::Home,
     log::{AppendError, HomeLog},
@@ -45,6 +45,7 @@ use crate::{
     test_utils::{
         Lines,
         backend::Route,
+        dropbox::{DropboxAccount, DropboxConsent, FakeDropbox},
         google::{Consent, FakeGoogle, GoogleAccount},
         mail::FakeMail,
         microsoft::{
@@ -936,6 +937,152 @@ async fn a_refused_microsoft_sign_in_says_why() {
     };
     assert!(why.contains("organisation must approve"), "{why}");
     assert_eq!(world.model().connections().count(), 0);
+    running.stop().await;
+}
+
+// --- Dropbox --- //
+
+/// A flow connects Dropbox: it asks, as a public client with PKCE, for
+/// offline access and the files' scopes, hinting at no account, and keeps
+/// the account by its id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_connects_dropbox() {
+    let (world, dropbox) = dropbox_world().await;
+    dropbox.consent(DropboxConsent::Allow {
+        account: eve(),
+        unticked: Vec::new(),
+    });
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Dropbox).await;
+
+    let (flow, url) = client.open(&[Grant::Files]).await;
+    let url = Url::parse(&url).unwrap();
+    let authorize = format!("{}/dropbox/oauth2/authorize", dropbox.url);
+    assert_eq!(url.as_str().split('?').next(), Some(authorize.as_str()));
+    let query = url.query_pairs().into_owned().collect::<BTreeMap<_, _>>();
+    let redirect_uri = format!("{}/v1/connect/return", world.backend.url);
+    assert_eq!(query["client_id"], dropbox.client.client_id);
+    assert_eq!(query["redirect_uri"], redirect_uri);
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["token_access_type"], "offline");
+    assert!(!query.contains_key("login_hint"));
+    let scopes = query["scope"].split(' ').collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from([
+        "account_info.read",
+        "files.metadata.read",
+        "files.content.read",
+        "files.content.write",
+    ]);
+    assert_eq!(scopes, expected);
+
+    browse(url.as_str()).await;
+    let id = connected(client.ended(flow).await);
+    let connection = world.connection(id, |_| true).await;
+    assert_eq!(connection.provider, ConnectionProvider::Dropbox);
+    assert_eq!(connection.address, "eve@example.com");
+    assert_eq!(connection.grants, [Grant::Files]);
+    let (_, vault) = world.vault();
+    let [entry] = entries(&vault)[..] else {
+        panic!("Not one entry")
+    };
+    assert_eq!(entry.subject, eve().id);
+    let token = running.home.connections.access_token(&id).await.unwrap();
+    for secret in [entry.refresh_token.as_str(), token.expose()] {
+        assert_eq!(running.home.secrets.scrub(secret), "[secret]");
+    }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Dropbox grants files alone, so a flow there for mail opens nothing. A
+/// sign-in that leaves a scope out, or says no, connects nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropbox_connects_files_alone() {
+    let (world, dropbox) = dropbox_world().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Dropbox).await;
+    let failed = |outcome: ConnectOutcome| match outcome {
+        ConnectOutcome::Failed { why } => why,
+        outcome => panic!("Not failed: {outcome:?}"),
+    };
+
+    let flow = client.begin(&[Grant::Mail]);
+    let why = failed(client.ended(flow).await);
+    assert_eq!(why, "Choose what to connect: your files");
+    assert!(dropbox.authorizations().is_empty());
+
+    let unticked = vec!["files.content.write".to_owned()];
+    let account = eve();
+    dropbox.consent(DropboxConsent::Allow { account, unticked });
+    let why = failed(client.connect(&[Grant::Files]).await);
+    assert!(why.contains("lacks a permission it needs"), "{why}");
+
+    dropbox.consent(DropboxConsent::Deny);
+    let why = failed(client.connect(&[Grant::Files]).await);
+    assert_eq!(why, "You said no at Dropbox, so nothing was connected");
+    assert_eq!(world.model().connections().count(), 0);
+    running.stop().await;
+}
+
+/// Dropbox takes no hint of the account, so a sign-in while a Dropbox
+/// account is connected has whoever is signed in at its site sign in
+/// again, and the first doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_dropbox_sign_in_starts_afresh() {
+    let (world, dropbox) = dropbox_world().await;
+    dropbox.consent(DropboxConsent::Allow {
+        account: eve(),
+        unticked: Vec::new(),
+    });
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Dropbox).await;
+    connected(client.connect(&[Grant::Files]).await);
+    connected(client.connect(&[Grant::Files]).await);
+    let afresh = dropbox
+        .authorizations()
+        .into_iter()
+        .map(|query| query.get("force_reauthentication").cloned());
+    let afresh = afresh.collect::<Vec<_>>();
+    assert_eq!(afresh, [None, Some("true".to_owned())]);
+    running.stop().await;
+}
+
+/// A Dropbox token refreshes with the refresh token it has, which lasts.
+/// A disconnect revokes the grant, so the connection is written revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropbox_disconnect_revokes_the_grant() {
+    let (mut world, dropbox) = dropbox_world().await;
+    dropbox.consent(DropboxConsent::Allow {
+        account: eve(),
+        unticked: Vec::new(),
+    });
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Dropbox).await;
+    let id = connected(client.connect(&[Grant::Files]).await);
+    let token = entries(&world.vault().1)[0].refresh_token.clone();
+
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    let access = connections.access_token(&id).await.unwrap();
+    assert!(dropbox.is_live(access.expose()));
+    let (version, vault) = world.vault();
+    assert_eq!(version, 1);
+    assert_eq!(entries(&vault)[0].refresh_token, token);
+
+    let re = world.disconnect(id);
+    world.answered(re).await;
+    let connection =
+        world.connection(id, ConnectionState::is_disconnected).await;
+    let revoked = ConnectionState::Disconnected { revoked: true };
+    assert_eq!(connection.state, revoked);
+    assert_eq!(dropbox.revocations(), 1);
+    assert!(!dropbox.is_live(&token));
+    assert!(!dropbox.is_live(access.expose()));
+    assert_eq!(world.vault().1.entries.len(), 0);
     running.stop().await;
 }
 
@@ -2145,6 +2292,18 @@ async fn microsoft_world() -> (World, FakeMicrosoft) {
     (world, microsoft)
 }
 
+/// The same, for Dropbox alone.
+async fn dropbox_world() -> (World, FakeDropbox) {
+    let dropbox = FakeDropbox::start().await;
+    let clients = ConnectClients {
+        google: None,
+        microsoft: None,
+        dropbox: Some(dropbox.client.clone()),
+    };
+    let world = world_of(clients, &dropbox.url).await;
+    (world, dropbox)
+}
+
 /// A cloud home's world, whose backend gives `clients`, and whose config's
 /// `connect_url` is `connect_url`.
 async fn world_of(clients: ConnectClients, connect_url: &str) -> World {
@@ -2183,6 +2342,13 @@ fn dan() -> MicrosoftAccount {
     let tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47";
     let id = "9f4880d8-80ba-4c40-97bc-f7a23c703084";
     MicrosoftAccount::work(tenant, id, "dan@contoso.example")
+}
+
+fn eve() -> DropboxAccount {
+    DropboxAccount::new(
+        "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc",
+        "eve@example.com",
+    )
 }
 
 /// Signs in as `account`, ticking every scope.
@@ -2531,7 +2697,7 @@ impl OAuthProvider for PanickingGoogle {
         _: &[Grant],
         _: &str,
         _: &str,
-        _: Option<&str>,
+        _: &SignIn,
     ) -> String {
         panic!("A sign-in panicked, as the test asked");
     }
