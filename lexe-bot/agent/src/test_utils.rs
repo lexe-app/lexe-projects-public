@@ -544,6 +544,8 @@ struct Memory {
     lose_exits: bool,
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
+    /// Which commands send no events and never end.
+    hangs: Option<HangHandler>,
     on_read: Option<ReadHandler>,
     connector: Option<ConnectHandler>,
     disk: Option<Disk>,
@@ -554,6 +556,7 @@ struct Memory {
 }
 
 type ExecHandler = Box<dyn Fn(&Exec) -> ExecOutput + Send>;
+type HangHandler = Box<dyn Fn(&Exec) -> bool + Send>;
 type ReadHandler = Box<dyn FnMut(Option<&Range<u64>>, &mut Vec<u8>) + Send>;
 type ConnectHandler =
     Box<dyn Fn(u16) -> Result<Connection, ComputerError> + Send>;
@@ -582,6 +585,7 @@ impl MemoryComputer {
             lose_exits: false,
             execs: Vec::new(),
             handler: None,
+            hangs: None,
             on_read: None,
             connector: None,
             disk: None,
@@ -687,6 +691,12 @@ impl MemoryComputer {
     pub fn lose_exits(&self, lose: bool) {
         self.0.lock().unwrap().lose_exits = lose;
     }
+
+    /// Has each command that `hangs` says hangs send nothing, and never
+    /// end.
+    pub fn hang_execs(&self, hangs: impl Fn(&Exec) -> bool + Send + 'static) {
+        self.0.lock().unwrap().hangs = Some(Box::new(hangs));
+    }
 }
 
 #[async_trait]
@@ -732,7 +742,11 @@ impl Computer for MemoryComputer {
                 status: ExitStatus::Code(0),
             },
         };
+        let hangs = memory.hangs.as_ref().is_some_and(|hangs| hangs(&cmd));
         memory.execs.push(cmd);
+        if hangs {
+            return Ok(ExecStream::new(futures_util::stream::pending()));
+        }
         let mut events = VecDeque::from([
             ExecEvent::Stdout(output.stdout),
             ExecEvent::Stderr(output.stderr),

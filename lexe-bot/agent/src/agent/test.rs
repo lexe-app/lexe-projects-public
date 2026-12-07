@@ -1828,6 +1828,85 @@ async fn a_call_knows_whether_anybody_attends() {
     }
 }
 
+/// A tool that gives a blob back, then succeeds or fails as its input says.
+struct Gives;
+
+impl Gives {
+    fn blob() -> BlobRef {
+        BlobRef {
+            hash: BlobHash::from_array([7; 32]),
+            name: Some("picture-1.jpg".to_owned()),
+            media_type: "image/jpeg".to_owned(),
+            size: 1234,
+            rest: Map::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for Gives {
+    fn name(&self) -> &str {
+        "gives"
+    }
+
+    fn description(&self) -> &str {
+        "Gives a blob back"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        cx.give(Self::blob());
+        match input["fail"].as_bool() {
+            Some(true) => Err(ToolError::Failed("Failed".to_owned())),
+            _ => Ok("Given".to_owned()),
+        }
+    }
+}
+
+/// The blobs a call gives come after its text in its result, which the
+/// model reads as a line for each; a call that fails gives none.
+#[tokio::test]
+async fn a_call_gives_blobs_after_its_text() {
+    let calls = [("g1", "gives", "{}"), ("g2", "gives", r#"{"fail":true}"#)];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(Gives)], None);
+    let turn = turn(&harness, asked("Give"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let given = Payload::ToolResult {
+        call: "g1".to_owned(),
+        output: vec![
+            Part::Text {
+                text: "Given".to_owned(),
+            },
+            Part::Blob {
+                blob: Gives::blob(),
+            },
+        ],
+        is_error: false,
+    };
+    let payloads = payloads(&sink);
+    assert_eq!(payloads[2], given);
+    assert_eq!(payloads[4], result("g2", "Failed", true));
+    let requests = endpoint.requests();
+    let read = &requests[1]["messages"][3]["content"];
+    let line = "Given\n[Attached: picture-1.jpg (image/jpeg, 1234 bytes)]";
+    assert_eq!(read, line);
+}
+
 /// A response that reads `a.txt`.
 fn reading() -> Reply {
     Reply::calls("", &[("c1", "read", &*read("a.txt"))])

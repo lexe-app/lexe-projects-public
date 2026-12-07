@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_core::{
     ids::NodeId,
-    log::{Gate, GateReason, Mode},
+    log::{BlobRef, Gate, GateReason, Mode},
     session::DeltaField,
 };
 use serde::de::DeserializeOwned;
@@ -119,6 +119,8 @@ pub struct ToolContext<'a> {
     /// What the call did that can't be taken back, as `(what, detail)`, in
     /// order.
     effects: Vec<(String, Value)>,
+    /// What the call gives back after its text, in order.
+    blobs: Vec<BlobRef>,
 }
 
 /// Why a call failed.
@@ -147,6 +149,7 @@ impl<'a> ToolContext<'a> {
             time_zone: None,
             bound: None,
             effects: Vec::new(),
+            blobs: Vec::new(),
         }
     }
 
@@ -214,9 +217,20 @@ impl<'a> ToolContext<'a> {
         self.effects.push((what, detail));
     }
 
-    /// The effects the call recorded, in order.
-    pub(crate) fn into_effects(self) -> Vec<(String, Value)> {
-        self.effects
+    /// Gives `blob` back with the call's result, after its text: a file the
+    /// user sees, such as a picture. A call that fails gives none.
+    pub fn give(&mut self, blob: BlobRef) {
+        self.blobs.push(blob);
+    }
+
+    /// The blobs the call has given, in order.
+    pub fn given(&self) -> &[BlobRef] {
+        &self.blobs
+    }
+
+    /// The effects the call recorded and the blobs it gave, in order.
+    pub(crate) fn into_parts(self) -> (Vec<(String, Value)>, Vec<BlobRef>) {
+        (self.effects, self.blobs)
     }
 }
 

@@ -28,7 +28,7 @@ use lexe_bot_core::{
         UsageReport, VaultResponse,
     },
     ids::{BlobHash, HomeId},
-    seal::{MAX_BLOB_LEN, MAX_RECORD_LEN},
+    seal::{MAX_BLOB_LEN, MAX_RECORD_LEN, SealedBlob},
     vault::MAX_VAULT_LEN,
     version::{self, Software},
 };
@@ -711,6 +711,45 @@ impl Backend {
             result = self.blob_once(&path, timeout).await;
         }
         result
+    }
+
+    /// Uploads `sealed`, in [`Self::TIMEOUT`] and as long again as its body
+    /// takes at [`Self::BLOB_RATE`]. The backend checks that its hash names
+    /// it, and keeps one blob of a hash. A token refused as expired is
+    /// replaced once.
+    pub async fn put_blob(
+        &self,
+        sealed: &SealedBlob,
+    ) -> Result<(), BackendError> {
+        let len = sealed.data.len() as u64;
+        let timeout =
+            Self::TIMEOUT + Duration::from_secs(len.div_ceil(Self::BLOB_RATE));
+        let path = format!("/v1/blob/{}", sealed.hash);
+        let mut result = self.put_blob_once(&path, sealed, timeout).await;
+        if let Err(BackendError::Api {
+            status: StatusCode::UNAUTHORIZED,
+            ..
+        }) = result
+        {
+            self.sign_in.lock().await.token = None;
+            result = self.put_blob_once(&path, sealed, timeout).await;
+        }
+        result
+    }
+
+    async fn put_blob_once(
+        &self,
+        path: &str,
+        sealed: &SealedBlob,
+        timeout: Duration,
+    ) -> Result<(), BackendError> {
+        let token = self.token().await?;
+        let base = &self.url;
+        let request = self.http.put(format!("{base}{path}"));
+        let request = request.bearer_auth(token).timeout(timeout);
+        let response = request.body(sealed.data.clone()).send().await?;
+        let parsed = Self::parse::<serde_json::Value>(response, Self::MAX_BODY);
+        self.noted(parsed.await).map(drop)
     }
 
     async fn blob_once(

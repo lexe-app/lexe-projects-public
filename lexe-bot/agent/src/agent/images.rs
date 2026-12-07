@@ -14,6 +14,9 @@
 //! - An image that isn't shown keeps its line, which says why in a few words,
 //!   so a turn never fails for an image.
 //! - Decoding and scaling run off the async threads. The file is only read.
+//!
+//! [`decode`] is the check of a file's bytes, for any image made from bytes
+//! that may be anything.
 
 use std::{
     collections::{BTreeMap, VecDeque, btree_map},
@@ -49,7 +52,7 @@ const MAX_SENT: usize = 1 << 20;
 /// The largest file read.
 const MAX_FILE: u64 = 20 << 20;
 /// The most pixels decoded.
-const MAX_DECODE: u64 = 32_000_000;
+pub const MAX_DECODE: u64 = 32_000_000;
 /// The most images a message shows.
 const PER_MESSAGE: usize = 8;
 /// The most images a request carries.
@@ -91,6 +94,46 @@ pub(super) struct Prepared {
     pub image: Image,
     pub width: u32,
     pub height: u32,
+}
+
+/// Why bytes don't [`decode`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Undecoded {
+    /// They aren't a GIF, JPEG, PNG or WebP image.
+    NotImage,
+    /// The image's header says it is over [`MAX_DECODE`] pixels.
+    TooManyPixels,
+    Damaged,
+}
+
+/// `data` decoded, with the format its bytes show, whatever its label says:
+/// a GIF, JPEG, PNG or WebP image whose header says it is at most
+/// [`MAX_DECODE`] pixels, decoded within what that many may take. An
+/// animation decodes to its first frame.
+pub fn decode(data: &[u8]) -> Result<(ImageFormat, DynamicImage), Undecoded> {
+    let format = match image::guess_format(data) {
+        Ok(
+            format @ (ImageFormat::Gif
+            | ImageFormat::Jpeg
+            | ImageFormat::Png
+            | ImageFormat::WebP),
+        ) => format,
+        _ => return Err(Undecoded::NotImage),
+    };
+    let reader = || ImageReader::with_format(Cursor::new(data), format);
+
+    // The size its header gives, before anything is decoded.
+    let mut header = reader();
+    header.no_limits();
+    let dimensions = header.into_dimensions();
+    let (width, height) = dimensions.map_err(|_| Undecoded::Damaged)?;
+    if u64::from(width) * u64::from(height) > MAX_DECODE {
+        return Err(Undecoded::TooManyPixels);
+    }
+    let mut decoder = reader();
+    decoder.limits(helpers::limits());
+    let decoded = decoder.decode().map_err(|_| Undecoded::Damaged)?;
+    Ok((format, decoded))
 }
 
 /// Why an image isn't shown, as its line says.
@@ -180,6 +223,16 @@ impl Prepared {
     fn tokens(&self) -> u64 {
         let pixels = u64::from(self.width) * u64::from(self.height);
         pixels.div_ceil(PIXELS_PER_TOKEN)
+    }
+}
+
+impl From<Undecoded> for NotShown {
+    fn from(undecoded: Undecoded) -> Self {
+        match undecoded {
+            Undecoded::NotImage => Self::NotImage,
+            Undecoded::TooManyPixels => Self::TooManyPixels,
+            Undecoded::Damaged => Self::Damaged,
+        }
     }
 }
 
@@ -351,31 +404,9 @@ mod helpers {
     /// `data`, a file's bytes, as a request sends it: as it is if it is
     /// within the bounds, else scaled to fit them and made a JPEG.
     pub(super) fn prepare(data: Vec<u8>) -> Result<Prepared, NotShown> {
-        let format = match image::guess_format(&data) {
-            Ok(
-                format @ (ImageFormat::Gif
-                | ImageFormat::Jpeg
-                | ImageFormat::Png
-                | ImageFormat::WebP),
-            ) => format,
-            _ => return Err(NotShown::NotImage),
-        };
-        let reader =
-            || ImageReader::with_format(Cursor::new(&data[..]), format);
-
-        // The size its header gives, before anything is decoded.
-        let mut header = reader();
-        header.no_limits();
-        let dimensions = header.into_dimensions();
-        let (width, height) = dimensions.map_err(|_| NotShown::Damaged)?;
-        if u64::from(width) * u64::from(height) > MAX_DECODE {
-            return Err(NotShown::TooManyPixels);
-        }
         // Decoded even when sent as it is, so that a damaged file isn't sent.
-        let mut decoder = reader();
-        decoder.limits(limits());
-        let decoded = decoder.decode().map_err(|_| NotShown::Damaged)?;
-
+        let (format, decoded) = decode(&data)?;
+        let (width, height) = (decoded.width(), decoded.height());
         let (fit_width, fit_height) = fit(width, height);
         if (fit_width, fit_height) == (width, height) && data.len() <= MAX_SENT
         {
@@ -413,7 +444,7 @@ mod helpers {
 
     /// What a decode may allocate: eight bytes, 16-bit RGBA, for each pixel
     /// it may decode.
-    fn limits() -> Limits {
+    pub(super) fn limits() -> Limits {
         let mut limits = Limits::default();
         limits.max_alloc = Some(MAX_DECODE * 8);
         limits

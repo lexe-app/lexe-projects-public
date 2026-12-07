@@ -1,5 +1,5 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
-//! a home uses: auth, the log and its blobs' downloads, `home/start`, the
+//! a home uses: auth, the log and its blobs, `home/start`, the
 //! alarm, usage, the start's timings, the relay's two ends, the connect
 //! flows and the vault; the providers' return route; and those
 //! `lexebot login` uses: the password's two steps and `PUT /v1/homes`. It
@@ -48,11 +48,13 @@ use lexe_bot_core::{
     keys::{KdfParams, SealedSeed},
     version,
 };
+use lexe_byte_array::ByteArray;
 use lexe_crypto::{
     ed25519,
     rng::{RngExt, SysRng},
 };
 use lexe_hex::hex;
+use lexe_sha256::sha256;
 use tokio::{
     net::TcpListener,
     sync::{mpsc, watch},
@@ -219,6 +221,11 @@ struct Fake {
     blob_reads: AtomicUsize,
     /// How many reads of a blob to refuse, as a spent read budget does.
     refuse_blob_reads: AtomicUsize,
+    /// How many uploads of a blob came.
+    blob_puts: AtomicUsize,
+    /// While uploads of a blob are held, how many more must come before
+    /// they all go on.
+    blob_put_hold: watch::Sender<Option<usize>>,
 }
 
 /// How the fake refuses an account that was deleted or reset.
@@ -364,6 +371,8 @@ impl FakeBackend {
             blobs: Mutex::default(),
             blob_reads: AtomicUsize::new(0),
             refuse_blob_reads: AtomicUsize::new(0),
+            blob_puts: AtomicUsize::new(0),
+            blob_put_hold: watch::channel(None).0,
         });
         let router = Router::new()
             .route("/v1/auth", post(auth))
@@ -386,7 +395,7 @@ impl FakeBackend {
             .route("/v1/home/connect", post(open_flow).get(flow_return))
             .route("/v1/connect/return", get(connect_return))
             .route("/v1/home/vault", get(vault).put(put_vault))
-            .route("/v1/blob/{hash}", get(blob))
+            .route("/v1/blob/{hash}", get(blob).put(upload_blob))
             .with_state(state.clone())
             .layer(middleware::from_fn_with_state(state.clone(), gone));
         let listener = TcpListener::bind(addr).await.expect("Binds");
@@ -462,6 +471,28 @@ impl FakeBackend {
     pub fn put_blob(&self, hash: BlobHash, sealed: Vec<u8>) {
         let mut blobs = self.state.blobs.lock().unwrap();
         blobs.insert(hash.to_string(), sealed);
+    }
+
+    /// The sealed blob named `hash`, if it has one.
+    pub fn blob(&self, hash: &BlobHash) -> Option<Vec<u8>> {
+        self.state
+            .blobs
+            .lock()
+            .unwrap()
+            .get(&hash.to_string())
+            .cloned()
+    }
+
+    /// How many uploads of a blob came.
+    pub fn blob_puts(&self) -> usize {
+        self.state.blob_puts.load(Ordering::SeqCst)
+    }
+
+    /// Holds each upload of a blob until `puts` have come, counting from
+    /// now, then keeps them all and holds no more.
+    pub fn hold_blob_puts(&self, puts: usize) {
+        let puts = Some(puts).filter(|puts| *puts > 0);
+        self.state.blob_put_hold.send_replace(puts);
     }
 
     /// How many reads of a blob came.
@@ -1240,13 +1271,7 @@ async fn read(
         fake.refused_reads.send_modify(|refused| *refused += 1);
         return error(status, kind);
     }
-    // While reads are held, one waits until enough have come.
-    fake.read_hold.send_modify(|hold| {
-        *hold = hold
-            .map(|left| left.saturating_sub(1))
-            .filter(|left| *left > 0);
-    });
-    let _ = fake.read_hold.subscribe().wait_for(Option::is_none).await;
+    wait_hold(&fake.read_hold).await;
     let late = usize::from(take(&fake.misread));
     let page = fake.read_page.load(Ordering::SeqCst);
     fake.answered_reads.lock().unwrap().push(query.after);
@@ -1766,6 +1791,37 @@ async fn blob(
         }
         None => error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
     }
+}
+
+/// Keeps a blob, whose hash must name it, as the backend checks.
+async fn upload_blob(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    fake.blob_puts.fetch_add(1, Ordering::SeqCst);
+    wait_hold(&fake.blob_put_hold).await;
+    let named = BlobHash::from_array(sha256::digest(&body).to_array());
+    if hash != named.to_string() {
+        return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
+    }
+    fake.blobs.lock().unwrap().insert(hash, body.to_vec());
+    Json(Empty {}).into_response()
+}
+
+/// While `hold` holds requests, waits until as many more as it says have
+/// come, counting this one.
+async fn wait_hold(hold: &watch::Sender<Option<usize>>) {
+    hold.send_modify(|hold| {
+        *hold = hold
+            .map(|left| left.saturating_sub(1))
+            .filter(|left| *left > 0);
+    });
+    let _ = hold.subscribe().wait_for(Option::is_none).await;
 }
 
 /// Keeps the vault's next version, and only that.

@@ -2204,6 +2204,7 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
+ "image",
  "jiff",
  "lexe-bot-agent",
  "lexe-bot-core",

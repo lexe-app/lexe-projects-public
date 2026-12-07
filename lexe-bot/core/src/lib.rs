@@ -30,6 +30,7 @@ pub mod ids;
 pub mod keys;
 pub mod log;
 pub mod mark;
+pub mod pictures;
 pub mod question;
 pub mod release;
 pub mod seal;

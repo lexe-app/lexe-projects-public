@@ -63,7 +63,7 @@ use crate::{
 mod compact;
 mod fit;
 mod history;
-mod images;
+pub mod images;
 #[cfg(test)]
 mod test;
 
@@ -678,7 +678,7 @@ impl Run<'_> {
         }
 
         let item = self.out.begin();
-        let (outcome, effects) = {
+        let (outcome, (effects, blobs)) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
                 .with_unattended(self.unattended)
                 .with_time_zone(history::time_zone(&self.items));
@@ -691,7 +691,7 @@ impl Run<'_> {
                 // A stop waits for it, and ends the turn after it.
                 false => Some(run.await),
             };
-            (outcome, cx.into_effects())
+            (outcome, cx.into_parts())
         };
         let (text, ended) = match outcome {
             None => {
@@ -717,7 +717,12 @@ impl Run<'_> {
             }
             Some(Err(ToolError::Computer(e))) => (e.to_string(), Ended::Failed),
         };
-        self.result(Some(item), call, &text, ended).await?;
+        let blobs = match ended {
+            Ended::Ran | Ended::EndsTurn => blobs,
+            Ended::Failed | Ended::Halted => Vec::new(),
+        };
+        self.result_with(Some(item), call, &text, blobs, ended)
+            .await?;
         self.effects(effects).await?;
         Ok(None)
     }
@@ -1039,12 +1044,27 @@ impl Run<'_> {
         text: &str,
         ended: Ended,
     ) -> Result<(), HarnessError> {
+        self.result_with(item, call, text, Vec::new(), ended).await
+    }
+
+    /// Stores `call`'s result as [`Self::result`] does, with `blobs` after
+    /// its text.
+    async fn result_with(
+        &mut self,
+        item: Option<NodeId>,
+        call: &Call,
+        text: &str,
+        blobs: Vec<BlobRef>,
+        ended: Ended,
+    ) -> Result<(), HarnessError> {
         let item = item.unwrap_or_else(|| self.out.begin());
+        let text = Part::Text {
+            text: fit::safe(text.to_owned()),
+        };
+        let blobs = blobs.into_iter().map(|blob| Part::Blob { blob });
         let payload = Payload::ToolResult {
             call: call.id.clone(),
-            output: vec![Part::Text {
-                text: fit::safe(text.to_owned()),
-            }],
+            output: [text].into_iter().chain(blobs).collect(),
             is_error: matches!(ended, Ended::Failed | Ended::Halted),
         };
         let entry = match ended {

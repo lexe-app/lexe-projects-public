@@ -1,5 +1,6 @@
 //! Labels, such as a chat's title, a routine's name or a tool call's
-//! detail, and the characters that can make one read as other than it is.
+//! detail, and the characters that can make one read as other than it is;
+//! and links that open the host they show.
 
 /// `text` as a label of at most `max` characters: on one line, each run of
 /// white space one space, without control characters or those that
@@ -14,6 +15,27 @@ pub fn label(text: &str, max: usize) -> Option<String> {
         None => line,
     };
     (!line.is_empty()).then_some(line)
+}
+
+/// Whether `url` is an `http` or `https` address that opens the host it
+/// shows. Browsers skip any `/` and `\` after the scheme, then take what
+/// comes before an `@` as userinfo and a `\` as the path's start. Either
+/// makes the host opened other than the one shown, as
+/// `https://bank.example@evil.example` opens `evil.example`. They first
+/// drop every tab and line break, but this check reads the text as
+/// written, so an address with one is refused.
+pub fn web_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let web = ["http", "https"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web));
+    let authority = rest.trim_start_matches(['/', '\\']);
+    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+    let misleads = authority[..end].contains(['@', '\\'])
+        || url.contains(['\t', '\n', '\r']);
+    web && !misleads
 }
 
 /// Whether `c` can make a label read as other than it is: a bidirectional
@@ -51,6 +73,27 @@ mod test {
         assert_eq!(label("語".repeat(12).as_str()), Some("語".repeat(10)));
         assert_eq!(label("👩\u{200D}🌾").as_deref(), Some("👩\u{200D}🌾"));
         assert_eq!(label(" \n\u{200B} "), None);
+    }
+
+    #[test]
+    fn web_links() {
+        for url in [
+            "https://shop.example/a?b=1#c",
+            "HTTP://shop.example",
+            "https://shop.example/@me",
+        ] {
+            assert!(web_link(url), "{url}");
+        }
+        for url in [
+            "mailto:a@b.example",
+            "javascript:alert(1)",
+            "shop.example",
+            "https://bank.example@evil.example/",
+            "https:\\\\evil.example\\bank.example",
+            "https://shop.example/\tx",
+        ] {
+            assert!(!web_link(url), "{url}");
+        }
     }
 
     #[test]

@@ -43,7 +43,7 @@ use lexe_bot_core::{
         model::{Model, NotApplied, Rejection},
     },
     mark::Mark,
-    seal::{LogKey, OpenError, TooLong},
+    seal::{LogKey, OpenError, SealedBlob, TooLong},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -388,6 +388,11 @@ impl HomeLog {
         sealed: &[u8],
     ) -> Result<Vec<u8>, OpenError> {
         self.key.open_blob(hash, sealed)
+    }
+
+    /// `data` sealed as a blob of the log, under its key, if it fits.
+    pub fn seal_blob(&self, data: &[u8]) -> Result<SealedBlob, TooLong> {
+        self.key.seal_blob(&mut SysRng::new(), data)
     }
 
     /// The last sequence number applied, which changes as records arrive.

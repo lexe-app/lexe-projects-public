@@ -49,6 +49,7 @@ use crate::{
     login::{self, Locked},
     mark::Marks,
     pairing::Pairing,
+    pictures,
     proxy::{Proxied, Proxy},
     relay, schedule,
     secrets::Secrets,
@@ -630,6 +631,7 @@ impl Running {
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(web::tools(search, cloud))
+            .chain([pictures::tool(log.clone(), backend.clone())])
             .chain(browser)
             .chain(skills::tools())
             .collect();

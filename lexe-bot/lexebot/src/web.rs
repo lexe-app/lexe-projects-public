@@ -103,7 +103,12 @@ impl ReadPage {
             })?;
 
         let computer = cx.computer().await?;
-        let stream = match computer.exec(Self::curl(&url)).await {
+        let curl = Curl {
+            accept: Self::ACCEPT,
+            max_bytes: Self::MAX_PAGE,
+            max_secs: Self::MAX_SECS,
+        };
+        let stream = match computer.exec(curl.exec(&url)).await {
             Ok(stream) => stream,
             Err(ComputerError::Unavailable) =>
                 return Err(ComputerError::Unavailable.into()),
@@ -114,7 +119,9 @@ impl ReadPage {
                      user can install it."
                 ))),
         };
-        let fetched = Fetched::read(stream).await.map_err(ToolError::Failed)?;
+        let fetched = Fetched::read(stream, Self::MAX_PAGE)
+            .await
+            .map_err(ToolError::Failed)?;
         let no_text = match self.browser {
             true => Self::NO_TEXT_BROWSER,
             false => Self::NO_TEXT,
@@ -123,15 +130,28 @@ impl ReadPage {
             .page(&url, input.from, no_text)
             .map_err(ToolError::Failed)
     }
+}
 
+/// How curl fetches an address on the computer, for `read_page` and for a
+/// picture alike.
+pub(crate) struct Curl {
+    /// The `Accept` header, whole.
+    pub accept: &'static str,
+    /// The most bytes of the answer read.
+    pub max_bytes: usize,
+    /// How long the fetch may take, redirects included, in seconds.
+    pub max_secs: u64,
+}
+
+impl Curl {
     /// The command that fetches `url`: curl, following at most
-    /// [`Self::MAX_REDIRECTS`] redirects, each to an http or https address,
-    /// and stopping at [`Self::MAX_PAGE`] bytes or [`Self::MAX_SECS`].
-    /// `--disable`, first, skips the user's `.curlrc`.
-    fn curl(url: &Url) -> Exec {
-        let redirects = Self::MAX_REDIRECTS.to_string();
-        let secs = Self::MAX_SECS.to_string();
-        let page = Self::MAX_PAGE.to_string();
+    /// [`ReadPage::MAX_REDIRECTS`] redirects, each to an http or https
+    /// address, and stopping at `max_bytes` or `max_secs`. `--disable`,
+    /// first, skips the user's `.curlrc`.
+    pub(crate) fn exec(&self, url: &Url) -> Exec {
+        let redirects = ReadPage::MAX_REDIRECTS.to_string();
+        let secs = self.max_secs.to_string();
+        let max_bytes = self.max_bytes.to_string();
         let argv = [
             "curl",
             "--disable",
@@ -147,21 +167,21 @@ impl ReadPage {
             "--max-time",
             &secs,
             "--max-filesize",
-            &page,
+            &max_bytes,
             "--compressed",
             "--user-agent",
-            Self::USER_AGENT,
+            ReadPage::USER_AGENT,
             "--header",
-            Self::ACCEPT,
+            self.accept,
             "--write-out",
-            Self::WRITE_OUT,
+            ReadPage::WRITE_OUT,
             "--url",
             url.as_str(),
         ];
         Exec {
             argv: argv.map(str::to_owned).into(),
             // Beyond curl's own limit, for a curl that hangs.
-            timeout: Some(Duration::from_secs(Self::MAX_SECS + 10)),
+            timeout: Some(Duration::from_secs(self.max_secs + 10)),
             ..Exec::default()
         }
     }
@@ -226,12 +246,12 @@ impl Tool for ReadPage {
     }
 }
 
-/// What curl fetched of a page.
-struct Fetched {
-    /// The page, up to [`ReadPage::MAX_PAGE`] bytes of it.
-    body: Vec<u8>,
-    /// Whether the page was longer.
-    too_long: bool,
+/// What curl fetched.
+pub(crate) struct Fetched {
+    /// The answer, up to the most read of it.
+    pub body: Vec<u8>,
+    /// Whether the answer was longer.
+    pub too_long: bool,
     status: ExitStatus,
     /// curl's error, if any.
     error: String,
@@ -239,8 +259,21 @@ struct Fetched {
     facts: Option<Facts>,
 }
 
+/// Why a fetch has no answer to read.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Unanswered {
+    /// Over its time.
+    TimedOut,
+    /// curl failed, as its error says, or with its exit code.
+    Failed(String),
+    /// curl didn't say what it fetched.
+    NoFacts,
+    /// The site answered with this status, of 400 or more.
+    Refused(u16),
+}
+
 /// What curl wrote of a fetch ([`ReadPage::WRITE_OUT`]).
-struct Facts {
+pub(crate) struct Facts {
     /// The status of the last answer, 0 without one.
     code: u16,
     redirects: u32,
@@ -260,17 +293,23 @@ enum Kind {
 }
 
 impl Fetched {
-    /// Reads `stream` to its end. Past [`ReadPage::MAX_PAGE`] bytes, which a
-    /// curl too old to stop at `--max-filesize` without a length may send,
-    /// the page is dropped. Past [`ReadPage::MAX_STDERR`] bytes of standard
-    /// error, the facts at its end are lost, so the fetch fails.
-    async fn read(mut stream: ExecStream) -> Result<Self, String> {
+    /// curl's exit code for a file over `--max-filesize`.
+    const TOO_LONG: ExitStatus = ExitStatus::Code(63);
+
+    /// Reads `stream` to its end. Past `max` bytes, which a curl too old to
+    /// stop at `--max-filesize` without a length may send, the answer is
+    /// dropped. Past [`ReadPage::MAX_STDERR`] bytes of standard error, the
+    /// facts at its end are lost, so the fetch fails.
+    pub(crate) async fn read(
+        mut stream: ExecStream,
+        max: usize,
+    ) -> Result<Self, String> {
         let (mut body, mut stderr) = (Vec::new(), Vec::new());
         let (mut too_long, mut stderr_too_long) = (false, false);
         let status = loop {
             match stream.next().await {
                 Some(ExecEvent::Stdout(data)) => {
-                    too_long |= body.len() + data.len() > ReadPage::MAX_PAGE;
+                    too_long |= body.len() + data.len() > max;
                     if !too_long {
                         body.extend(data);
                     }
@@ -308,6 +347,34 @@ impl Fetched {
         })
     }
 
+    /// What curl wrote of the fetch, if it ended with an answer under 400,
+    /// whole or cut at the most read; else why not.
+    pub(crate) fn answered(&self) -> Result<&Facts, Unanswered> {
+        // curl's exit code for its timeout.
+        const TIMED_OUT: ExitStatus = ExitStatus::Code(28);
+        match self.status {
+            ExitStatus::Code(0) | Self::TOO_LONG => (),
+            TIMED_OUT | ExitStatus::Killed => return Err(Unanswered::TimedOut),
+            ExitStatus::Code(code) => {
+                let error = match self.error.as_str() {
+                    "" => format!("curl exited {code}"),
+                    error => error.to_owned(),
+                };
+                return Err(Unanswered::Failed(error));
+            }
+        }
+        let facts = self.facts.as_ref().ok_or(Unanswered::NoFacts)?;
+        match facts.code {
+            400.. => Err(Unanswered::Refused(facts.code)),
+            _ => Ok(facts),
+        }
+    }
+
+    /// Whether the answer was longer than the most read.
+    pub(crate) fn cut(&self) -> bool {
+        self.too_long || self.status == Self::TOO_LONG
+    }
+
     /// The page at `url` as the model reads it, from its line `from` on, or
     /// why it can't be read: `no_text` if it shows none.
     fn page(
@@ -316,35 +383,21 @@ impl Fetched {
         from: Option<f64>,
         no_text: &str,
     ) -> Result<String, String> {
-        // curl's exit codes for a file over `--max-filesize`, and for its
-        // timeout.
-        const TOO_LONG: ExitStatus = ExitStatus::Code(63);
-        const TIMED_OUT: ExitStatus = ExitStatus::Code(28);
         let max_secs = ReadPage::MAX_SECS;
-        match self.status {
-            ExitStatus::Code(0) | TOO_LONG => (),
-            TIMED_OUT | ExitStatus::Killed =>
-                return Err(format!(
+        let facts =
+            self.answered().map_err(|why| match why {
+                Unanswered::TimedOut => format!(
                     "The page took longer than {max_secs} seconds to fetch"
-                )),
-            ExitStatus::Code(code) => {
-                let error = match self.error.as_str() {
-                    "" => format!("curl exited {code}"),
-                    error => error.to_owned(),
-                };
-                return Err(format!("Couldn't fetch the page: {error}"));
-            }
-        }
-        let facts = self.facts.ok_or("curl didn't say what it fetched")?;
-        if facts.code >= 400 {
-            let status = StatusCode::from_u16(facts.code).ok();
-            let reason = status.and_then(|status| status.canonical_reason());
-            let code = facts.code;
-            let reason = reason.map_or(String::new(), |r| format!(" {r}"));
-            return Err(format!("The site answered {code}{reason}"));
-        }
+                ),
+                Unanswered::Failed(error) =>
+                    format!("Couldn't fetch the page: {error}"),
+                Unanswered::NoFacts =>
+                    "curl didn't say what it fetched".to_owned(),
+                Unanswered::Refused(code) => Unanswered::refused(code),
+            })?;
 
         let mut read = json!({ "url": untrusted::short(&facts.url) });
+        let base = Url::parse(&facts.url).unwrap_or_else(|_| url.clone());
         if facts.redirects > 0 {
             read["redirects"] = json!(facts.redirects);
         }
@@ -358,7 +411,7 @@ impl Fetched {
             read["unread"] = json!(ReadPage::UNREAD);
             return Ok(read.to_string());
         }
-        if self.too_long || self.status == TOO_LONG {
+        if self.cut() {
             let max_mib = ReadPage::MAX_PAGE >> 20;
             return Err(format!(
                 "The page is larger than {max_mib} MiB, more than read_page \
@@ -368,11 +421,7 @@ impl Fetched {
 
         let text = String::from_utf8_lossy(&self.body);
         let page = match kind {
-            Kind::Html => {
-                let base =
-                    Url::parse(&facts.url).unwrap_or_else(|_| url.clone());
-                html::page(&text, &base)
-            }
+            Kind::Html => html::page(&text, &base),
             _ => html::Page {
                 title: None,
                 picture: None,
@@ -391,6 +440,16 @@ impl Fetched {
         }
         helpers::add_lines(&mut read, &page.text, from)?;
         Ok(read.to_string())
+    }
+}
+
+impl Unanswered {
+    /// What a site's answer of status `code` says.
+    pub(crate) fn refused(code: u16) -> String {
+        let status = StatusCode::from_u16(code).ok();
+        let reason = status.and_then(|status| status.canonical_reason());
+        let reason = reason.map_or(String::new(), |r| format!(" {r}"));
+        format!("The site answered {code}{reason}")
     }
 }
 

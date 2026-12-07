@@ -41,6 +41,7 @@ pub mod login;
 mod mark;
 mod memory;
 mod pairing;
+mod pictures;
 mod plan;
 pub mod proxy;
 mod relay;
