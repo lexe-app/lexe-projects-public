@@ -271,10 +271,10 @@ A model `lexebot` knows answers in up to 16k tokens, and its chats compact at
 A machine home whose provider is Tinfoil's, `https://inference.tinfoil.sh/v1`,
 which `lexebot login` names unless given another, checks the enclave that
 serves the model before a turn reaches it, as a cloud home's host does.
-It runs Tinfoil's `tinfoil-proxy`, unchanged and of the version lexe.cloud's
-image pins, as a child process with an empty environment, so a machine that
-reaches the internet only through an HTTP proxy can't use a Tinfoil home
-yet.
+It runs Tinfoil's `tinfoil-proxy`, of the version lexe.cloud's image pins
+and patched only to refuse requests from web pages, as a child process with
+an empty environment, so a machine that reaches the internet only through an
+HTTP proxy can't use a Tinfoil home yet.
 The proxy checks the enclave's hardware evidence, that its code is
 Tinfoil's signed release, and that the TLS key it answers with is the
 attested one; then it listens on a loopback port of its own choosing, and

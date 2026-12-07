@@ -1,8 +1,9 @@
-//! A machine home's `tinfoil-proxy`: Tinfoil's own program, unchanged, which
-//! checks the enclave that serves the model before a turn reaches it. It
-//! checks the enclave's hardware evidence, that its code is Tinfoil's signed
-//! release, and that the TLS key it answers with is the attested one, then
-//! listens on loopback and passes each request on, sealed to the enclave.
+//! A machine home's `tinfoil-proxy`: Tinfoil's own program, patched only to
+//! refuse requests from web pages, which checks the enclave that serves the
+//! model before a turn reaches it. It checks the enclave's hardware
+//! evidence, that its code is Tinfoil's signed release, and that the TLS key
+//! it answers with is the attested one, then listens on loopback and passes
+//! each request on, sealed to the enclave.
 //!
 //! A home whose provider is Tinfoil's runs it as a child process, and sends
 //! every turn through it, none until it has checked the enclave and said it
