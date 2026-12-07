@@ -5,13 +5,15 @@ use lexe_bot_agent::test_utils::endpoint::Reply;
 
 use super::{
     memory::{set_memory, system, with_memory},
+    user_secrets::with_no_secrets,
     *,
 };
 
 /// A new chat on any home lists the skills after its harness's rules. A
 /// cloud home's computer sleeps, which stops what the agent left running,
 /// and a machine doesn't, so a cloud home's then says so, and a machine
-/// home's doesn't. The memory comes after both.
+/// home's doesn't. The memory comes after both, and on a cloud home,
+/// the `<secrets>` section last.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_sleep() {
     let skills = "Skills are your own methods for tasks that need more than \
@@ -33,7 +35,7 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_sleep() {
 
     let (sent, harness) = first_system(HomeKind::Cloud).await;
     let expected = format!("{harness}{skills}{computer}");
-    assert_eq!(sent, with_memory(&expected, "Likes tea"));
+    assert_eq!(sent, with_no_secrets(&with_memory(&expected, "Likes tea")));
     let (sent, harness) = first_system(HomeKind::Machine).await;
     assert_eq!(
         sent,

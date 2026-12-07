@@ -31,15 +31,15 @@
 //! [`RemoteComputer`]: crate::computer::remote::RemoteComputer
 //! [`serve`]: crate::computer::server::serve
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{fmt, io, path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{
     computer::{
-        ComputerError, DirEntry, Disk, EntryKind, Exec, ExecEvent, ExitStatus,
-        MAX_WRITE,
+        ComputerError, DirEntry, Disk, EntryKind, EnvNames, Exec, ExecEvent,
+        ExitStatus, MAX_WRITE,
     },
     json,
 };
@@ -77,7 +77,7 @@ pub(super) enum Call {
     Exec {
         argv: Vec<String>,
         cwd: Option<PathBuf>,
-        env: Vec<(String, String)>,
+        env: Env,
         #[serde(with = "lexe_serde::base64_or_bytes")]
         stdin: Vec<u8>,
         timeout_ms: Option<u64>,
@@ -186,12 +186,23 @@ pub(super) enum Error {
     Other { message: String },
 }
 
+/// A command's environment, whose `Debug` leaves out the values.
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Env(pub Vec<(String, String)>);
+
+impl fmt::Debug for Env {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&EnvNames(&self.0), f)
+    }
+}
+
 impl From<Exec> for Call {
     fn from(exec: Exec) -> Self {
         Self::Exec {
             argv: exec.argv,
             cwd: exec.cwd,
-            env: exec.env,
+            env: Env(exec.env),
             stdin: exec.stdin,
             timeout_ms: exec.timeout.map(|timeout| {
                 u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
@@ -425,7 +436,7 @@ mod test {
         let call = Call::Exec {
             argv: vec!["cat".to_owned()],
             cwd: None,
-            env: Vec::new(),
+            env: Env::default(),
             stdin: vec![0, 1, 2],
             timeout_ms: Some(5),
         };

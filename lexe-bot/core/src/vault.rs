@@ -186,7 +186,8 @@ impl Vault {
             };
             let uses = entry.uses.iter().map(|used| **used);
             if !uses.eq(kept.uses.iter().copied()) {
-                entry.uses = kept.uses.iter().map(|used| (*used).into()).collect();
+                entry.uses =
+                    kept.uses.iter().map(|used| (*used).into()).collect();
                 changed = true;
             }
             if entry.sites != kept.sites {
@@ -302,7 +303,9 @@ impl<'de> Deserialize<'de> for VaultEntry {
             Some(Value::Object(fields))
         };
         let oauth = of_kind(Self::OAUTH)
-            .and_then(|fields| serde_json::from_value::<OAuthEntry>(fields).ok())
+            .and_then(|fields| {
+                serde_json::from_value::<OAuthEntry>(fields).ok()
+            })
             .filter(|entry| entry.provider != ConnectionProvider::Unknown)
             .map(Self::OAuth);
         let secret = || {
@@ -734,7 +737,11 @@ mod test {
             retired: false,
             rest: Map::new(),
         };
-        apply(&account, WriterId::from_array([0xd0; 16]), Body::Home(record));
+        apply(
+            &account,
+            WriterId::from_array([0xd0; 16]),
+            Body::Home(record),
+        );
         let (request, program) = (SecretUse::Request, SecretUse::Program);
         let records = [
             ("kept", vec![request], vec!["a.com"]),

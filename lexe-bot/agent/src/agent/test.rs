@@ -155,6 +155,7 @@ fn turn(harness: &AgentHarness, path: Vec<Node>, mode: Mode) -> Turn {
         model: ModelId::from(MODEL),
         mode,
         unattended: false,
+        sections: Vec::new(),
     }
 }
 
@@ -884,6 +885,7 @@ async fn a_question_fails_in_an_unattended_run() {
     let harness = harness(&endpoint);
     let turn = Turn {
         unattended: true,
+        sections: Vec::new(),
         ..turn(&harness, asked("Order a shirt"), Mode::Auto)
     };
     let sink = RecordingSink::default();
@@ -1646,8 +1648,15 @@ fn a_chat_pinned_before_images_gets_the_new_rule() {
         };
         let model = ModelId::from(MODEL);
         let none = Shown::default();
-        let request =
-            helpers::request(&[], &prompt, &model, None, MAX_TOKENS, &none);
+        let request = helpers::request(
+            &[],
+            &prompt,
+            &[],
+            &model,
+            None,
+            MAX_TOKENS,
+            &none,
+        );
         request.messages[0].clone()
     };
     let now = AgentHarness::IMAGE_RULE;
@@ -1808,6 +1817,7 @@ async fn a_call_knows_whether_anybody_attends() {
         let asked = asked("Who is there?");
         let turn = Turn {
             unattended,
+            sections: Vec::new(),
             ..turn(&harness, asked.clone(), Mode::Auto)
         };
         let sink = RecordingSink::default();
@@ -1984,6 +1994,7 @@ async fn a_looping_model_is_stopped_after_a_turns_most_responses() {
         let computer = computer();
         let turn_from = |path: &[Node]| Turn {
             unattended,
+            sections: Vec::new(),
             ..turn(&harness, path.to_vec(), Mode::Auto)
         };
         let stopped = |end: Result<TurnEnd, HarnessError>| {
@@ -2050,6 +2061,7 @@ async fn a_turn_that_answers_in_its_last_response_is_done() {
         let harness = harness(&endpoint);
         let turn = Turn {
             unattended,
+            sections: Vec::new(),
             ..turn(&harness, asked("Go"), Mode::Auto)
         };
         let sink = RecordingSink::default();

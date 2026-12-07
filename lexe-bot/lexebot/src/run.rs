@@ -58,6 +58,7 @@ use crate::{
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
+    user_secrets::{self, SecretSource},
     web::{
         self,
         search::{Server, WebSearch},
@@ -623,9 +624,15 @@ impl Running {
             WebSearch::new(server, Arc::new(move || tap.key()))
         });
         let source = connections.clone() as Arc<dyn ConnectionSource>;
-        // Only a cloud home's computer has a browser for the agent.
+        // Only a cloud home's computer has a browser for the agent, and only
+        // a cloud home keeps the user's secrets.
         let cloud = matches!(place, Place::Cloud { .. });
         let browser = cloud.then(browser::tools).unwrap_or_default();
+        let kept = connections.clone() as Arc<dyn SecretSource>;
+        let user_secrets = cloud
+            .then(|| user_secrets::tools(kept, wiring.sites()))
+            .into_iter()
+            .flatten();
         let keeper = Keeper::new(log.clone(), backend.clone());
         let tools = connections::tools::tools(source)
             .into_iter()
@@ -635,6 +642,7 @@ impl Running {
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
             .chain(browser)
+            .chain(user_secrets)
             .chain(skills::tools())
             .collect();
         let site = match &place {

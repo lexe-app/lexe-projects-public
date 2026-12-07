@@ -2,10 +2,12 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
+use futures_util::FutureExt;
 use lexe_bot_agent::{computer::Computer, harness::Turn};
 use lexe_bot_core::{
     api::HomeConfig,
@@ -15,7 +17,8 @@ use lexe_bot_core::{
         Body, Mode, Prompt, RecordRef, Request, SendMode,
         model::{Model, PendingRequest},
     },
-    session::{ToClient, ToHome},
+    secret::Refusal,
+    session::{SecretOutcome, ToClient, ToHome},
 };
 use tokio::sync::{mpsc, watch};
 
@@ -38,6 +41,7 @@ use crate::{
     tap::Tap,
     timings::StartClock,
     update::{NotDownloaded, Update},
+    user_secrets,
 };
 
 /// A running home. See the crate docs.
@@ -101,6 +105,8 @@ impl Home {
         "This home hasn't halted, so it has nothing to start over";
     /// Why a home refuses to update.
     pub const NO_UPDATE: &str = "No update is ready";
+    /// Why a machine home refuses a secret.
+    pub const NO_SECRETS: &str = "Only lexe.bot's cloud home keeps secrets";
 
     pub fn id(&self) -> HomeId {
         self.config.home
@@ -270,6 +276,7 @@ impl Home {
             model: Rules::of(self).turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),
+            sections: user_secrets::sections(model, &self.id()),
         }
     }
 
@@ -342,6 +349,8 @@ impl Home {
                 | ToHome::MakeFolder { .. }
                 | ToHome::RenameFile { .. }
                 | ToHome::RemoveFile { .. }
+                | ToHome::PutSecret { .. }
+                | ToHome::DeleteSecret { .. }
                 | ToHome::StartOver
                 | ToHome::Update
         );
@@ -402,7 +411,20 @@ impl Home {
             ToHome::Update => self.switch_release(client),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
-            ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. } => (),
+            ToHome::PutSecret {
+                request,
+                name,
+                value,
+                uses,
+                sites,
+            } =>
+                self.change_secret(client, request, |connections| async move {
+                    connections.put_secret(name, value, uses, sites).await
+                }),
+            ToHome::DeleteSecret { request, name } =>
+                self.change_secret(client, request, |connections| async move {
+                    connections.delete_secret(name).await
+                }),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
@@ -414,6 +436,41 @@ impl Home {
     pub fn disconnect(self: &Arc<Self>, client: ClientId) {
         self.hub.disconnect(client);
         files::client_gone(self, client);
+    }
+
+    /// Answers `client`'s `request` to change a secret with what `change`
+    /// gives, served off the task that reads its session, which the vault's
+    /// first read may hold up. A machine home keeps no secrets.
+    fn change_secret<F>(
+        self: &Arc<Self>,
+        client: ClientId,
+        request: u64,
+        change: impl FnOnce(Arc<Connections>) -> F,
+    ) where
+        F: Future<Output = SecretOutcome> + Send + 'static,
+    {
+        let answer =
+            move |outcome| ToClient::SecretChanged { request, outcome };
+        let refused =
+            |why: &str| SecretOutcome::Refused(Refusal::whole(why.to_owned()));
+        if !matches!(self.place, Place::Cloud { .. }) {
+            let outcome = refused(Self::NO_SECRETS);
+            self.hub.send_to(client, answer(outcome));
+            return;
+        }
+        let changed =
+            AssertUnwindSafe(change(self.connections.clone())).catch_unwind();
+        let home = self.clone();
+        tokio::spawn(async move {
+            let outcome = tokio::select! {
+                changed = changed => changed.unwrap_or_else(|_| {
+                    home.end_if_poisoned();
+                    refused("The home failed to change the secret")
+                }),
+                () = home.stopped() => return,
+            };
+            home.hub.send_to(client, answer(outcome));
+        });
     }
 
     /// Starts the halted home over, as `client` asks, or tells it why not:

@@ -19,8 +19,8 @@
 //!   home, and pairing.
 //! - [`skills`]: the names of the agent's built-in skills.
 //! - [`text`]: the characters that can make a label read as other than it is.
-//! - [`vault`]: the secrets of a home's connections and the user's, sealed
-//!   for the backend.
+//! - [`vault`]: the secrets of a home's connections and the user's, sealed for
+//!   the backend.
 //! - [`version`]: lexe.bot's version, and what each of its programs says it is.
 
 // The account detail's JSON snapshot nests deeper than `json!` may by default.

@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::computer::{
     Computer, Connection, Exec,
-    protocol::{self, Call, Reply},
+    protocol::{self, Call, Env, Reply},
 };
 
 /// Serves `computer` on `listener`, one call per connection, until
@@ -54,7 +54,7 @@ async fn answer(
         Call::Exec {
             argv,
             cwd,
-            env,
+            env: Env(env),
             stdin,
             timeout_ms,
         } => {

@@ -99,6 +99,7 @@ impl Tool for ShellTool {
         };
         let exec = Exec {
             argv: vec!["bash".to_owned(), "-c".to_owned(), command],
+            env: cx.env().to_vec(),
             timeout: duration,
             ..Exec::default()
         };
@@ -198,13 +199,14 @@ impl Output {
 mod test {
     use std::path::Path;
 
+    use futures_executor::block_on;
     use lexe_bot_core::{ids::NodeId, session::ComputerState};
     use lexe_byte_array::ByteArray;
 
     use super::*;
     use crate::{
         computer::local::LocalComputer,
-        test_utils::{ExecOutput, MemoryComputer},
+        test_utils::{ExecOutput, MemoryComputer, RecordingSink},
         tools::test::{failure, run},
     };
 
@@ -233,6 +235,29 @@ mod test {
         let input = json!({ "command": "sleep 9", "timeout": -1 });
         let (result, _) = run(&ShellTool, &computer, input);
         assert!(failure(result).starts_with("Invalid timeout"));
+    }
+
+    /// What a tool that wraps `shell` sets in the environment goes to that
+    /// call's command alone, and its `Debug` shows the names alone.
+    #[test]
+    fn a_calls_environment_goes_to_its_command() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        computer.on_exec(|_| output("", ExitStatus::Code(0)));
+        let mut sink = RecordingSink::default();
+        let item = NodeId::from_array([9; 16]);
+        let env = vec![("STRIPE_KEY".to_owned(), "sk_test_4eC39H".to_owned())];
+        let mut cx = ToolContext::new(&computer, &mut sink, item);
+        cx.set_env(env.clone());
+        let input = json!({ "command": "true" });
+        block_on(ShellTool.run(input.clone(), &mut cx)).unwrap();
+        run(&ShellTool, &computer, input).0.unwrap();
+
+        let execs = computer.execs();
+        assert_eq!(execs[0].env, env);
+        assert_eq!(execs[1].env, []);
+        let shown = format!("{:?}", execs[0]);
+        assert!(shown.contains(r#"env: ["STRIPE_KEY"]"#), "{shown}");
+        assert!(!shown.contains("sk_test"), "{shown}");
     }
 
     /// The description says the exit status is reported, in the line the

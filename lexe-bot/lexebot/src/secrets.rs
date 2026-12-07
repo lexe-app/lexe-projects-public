@@ -12,7 +12,10 @@
 use std::{borrow::Cow, ops::Range, sync::RwLock};
 
 use lexe_bot_agent::provider::{Message, Request};
-use lexe_bot_core::log::{Part, Payload};
+use lexe_bot_core::{
+    log::{Part, Payload},
+    secret,
+};
 use serde_json::Value;
 
 /// The secrets, in lowercase.
@@ -48,8 +51,25 @@ impl Secrets {
     /// Adds `value`, as when a device pairs.
     pub fn add(&self, value: &str) {
         if value.len() >= Self::MIN_LEN {
-            let mut values = self.0.write().unwrap();
-            values.push(value.to_ascii_lowercase());
+            self.push(value);
+        }
+    }
+
+    /// Adds `value`, a secret that the user keeps on the home (SPEC section
+    /// 14), which is scrubbed though shorter than [`Self::MIN_LEN`], as the
+    /// user chose it: from [`secret::MIN_VALUE_CHARS`] characters.
+    pub fn add_user(&self, value: &str) {
+        if value.chars().count() >= secret::MIN_VALUE_CHARS {
+            self.push(value);
+        }
+    }
+
+    /// Adds `value`, unless it has it, as when the vault is read again.
+    fn push(&self, value: &str) {
+        let value = value.to_ascii_lowercase();
+        let mut values = self.0.write().unwrap();
+        if !values.contains(&value) {
+            values.push(value);
         }
     }
 
@@ -211,6 +231,18 @@ mod test {
         let a = "ab".repeat(32);
         let provider = "sk-Provider-Key-1234".to_owned();
         Secrets::new([a, provider, "short".to_owned()])
+    }
+
+    /// A secret of the user's is scrubbed from 8 characters, where the
+    /// home's own are from 16.
+    #[test]
+    fn a_users_secret_is_scrubbed_from_8_characters() {
+        let secrets = secrets();
+        secrets.add("pass1234");
+        secrets.add_user("1234567");
+        assert_eq!(secrets.scrub("pass1234, 1234567"), "pass1234, 1234567");
+        secrets.add_user("pass1234");
+        assert_eq!(secrets.scrub("PASS1234, 1234567"), "[secret], 1234567");
     }
 
     /// Each secret goes, in any case and wherever it is, and nothing else.

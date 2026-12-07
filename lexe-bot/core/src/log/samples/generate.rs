@@ -2236,7 +2236,12 @@ fn routine(
     }
 }
 
-fn secret(home: HomeId, name: &str, uses: &[SecretUse], sites: &[&str]) -> Body {
+fn secret(
+    home: HomeId,
+    name: &str,
+    uses: &[SecretUse],
+    sites: &[&str],
+) -> Body {
     Body::Secret(UserSecret {
         home,
         name: name.to_owned(),

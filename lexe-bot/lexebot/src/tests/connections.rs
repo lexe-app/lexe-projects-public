@@ -1931,12 +1931,12 @@ impl<'a> Client<'a> {
 }
 
 impl World {
-    fn vault_key(&self) -> VaultKey {
+    pub(super) fn vault_key(&self) -> VaultKey {
         VaultKey::derive(&self.account.agent_secret(), &self.home)
     }
 
     /// The home's vault, opened, and its version.
-    fn vault(&self) -> (u64, Vault) {
+    pub(super) fn vault(&self) -> (u64, Vault) {
         let VaultResponse { version, sealed } = self.backend.vault(&self.home);
         let vault = match sealed {
             Some(SealedVault(sealed)) =>
@@ -1947,7 +1947,7 @@ impl World {
     }
 
     /// Writes `vault` as the vault's version `version`, behind the home.
-    fn set_vault(&self, version: u64, vault: &Vault) {
+    pub(super) fn set_vault(&self, version: u64, vault: &Vault) {
         let sealed = self.vault_key().seal(&mut SysRng::new(), version, vault);
         let vault = VaultResponse {
             version,

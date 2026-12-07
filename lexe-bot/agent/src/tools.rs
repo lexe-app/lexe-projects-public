@@ -117,6 +117,8 @@ pub struct ToolContext<'a> {
     unattended: bool,
     time_zone: Option<String>,
     bound: Option<Value>,
+    /// Set in the environment of the programs the call runs.
+    env: Vec<(String, String)>,
     /// What the call did that can't be taken back, as `(what, detail)`, in
     /// order.
     effects: Vec<(String, Value)>,
@@ -150,6 +152,7 @@ impl<'a> ToolContext<'a> {
             unattended: false,
             time_zone: None,
             bound: None,
+            env: Vec::new(),
             effects: Vec::new(),
             blobs: Vec::new(),
         }
@@ -201,6 +204,17 @@ impl<'a> ToolContext<'a> {
     /// more, as one that a harness older than [`Tool::bind`] asked.
     pub fn bound(&self) -> Option<&Value> {
         self.bound.as_ref()
+    }
+
+    /// Sets `env` in the environment of the programs the call runs, on top
+    /// of the computer's, as a tool that wraps another gives it.
+    pub fn set_env(&mut self, env: Vec<(String, String)>) {
+        self.env = env;
+    }
+
+    /// What [`Self::set_env`] set.
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
     }
 
     /// The computer, once it is ready.

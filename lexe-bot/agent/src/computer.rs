@@ -5,7 +5,7 @@
 //! no tool doesn't wait for it to start.
 
 use std::{
-    future,
+    fmt, future,
     ops::Range,
     path::{Path, PathBuf},
     pin::Pin,
@@ -107,7 +107,7 @@ pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
 
 /// A command to run.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct Exec {
     /// The program and its arguments, as for `execve`: a shell command is
     /// `["sh", "-c", command]`.
@@ -121,6 +121,10 @@ pub struct Exec {
     /// Killed after this long.
     pub timeout: Option<Duration>,
 }
+
+/// An environment as a `Debug` shows it: the names alone, as a value may be
+/// a secret.
+pub(crate) struct EnvNames<'a>(pub &'a [(String, String)]);
 
 /// A running command's output, then its exit. Nothing follows the exit.
 pub struct ExecStream(Pin<Box<dyn Stream<Item = ExecEvent> + Send>>);
@@ -189,6 +193,26 @@ pub enum ComputerError {
     NotEmpty(PathBuf),
     #[error("{0}")]
     Other(String),
+}
+
+impl fmt::Debug for Exec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Exec")
+            .field("argv", &self.argv)
+            .field("cwd", &self.cwd)
+            .field("env", &EnvNames(&self.env))
+            .field("stdin", &self.stdin)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+impl fmt::Debug for EnvNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
 }
 
 impl ExecStream {

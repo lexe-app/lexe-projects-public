@@ -1,5 +1,6 @@
 //! Stand-ins for tests, and for running `lexebot` alone: a fake backend, a
-//! fake of Google's OAuth, one of Tinfoil's search server ([`search`]),
+//! fake of Google's OAuth, one of Tinfoil's search server ([`search`]), a
+//! site that `secret_request` reaches in place of every site ([`site`]),
 //! connections a test sets, an account with a device that writes as a user
 //! would, and the wiring that gives a home the agent crate's scripted
 //! harness and in-memory computer; and a reader of the mail it writes
@@ -12,6 +13,7 @@ pub mod mail;
 pub mod microsoft;
 pub mod mime;
 pub mod search;
+pub mod site;
 
 use std::{
     env, fs, io,
@@ -29,7 +31,7 @@ use lexe_bot_agent::{
         openai::OpenAi,
     },
     test_utils::ScriptedHarness,
-    tools::{self, Tool},
+    tools::Tool,
 };
 use lexe_bot_core::{
     api::{self, HomeConfig, SealedRecord},
@@ -55,6 +57,7 @@ use crate::{
     start::MachineFiles,
     tap::{Connect, Tap},
     title,
+    user_secrets::Reach,
 };
 
 /// The account of a test: its keys, all from a fixed seed.
@@ -482,7 +485,7 @@ impl Wiring for EndpointWiring {
         _: &Site,
     ) -> Arc<dyn Agent> {
         let provider = Arc::new(OpenAi::new(&self.url, None));
-        let tools = tools.into_iter().chain(tools::builtin()).collect();
+        let tools = agent::with_builtin(tools).collect();
         let models = agent::models(&[], &[]);
         Arc::new(AgentHarness::new(provider, tools, models))
     }
@@ -497,6 +500,8 @@ impl Wiring for EndpointWiring {
 /// computer of the test's.
 pub struct TapWiring {
     pub computer: Arc<dyn Computer>,
+    /// Where `secret_request` reaches the sites.
+    pub sites: Reach,
 }
 
 #[async_trait]
@@ -515,13 +520,17 @@ impl Wiring for TapWiring {
         tools: Vec<Arc<dyn Tool>>,
         _: &Site,
     ) -> Arc<dyn Agent> {
-        let tools = tools.into_iter().chain(tools::builtin()).collect();
+        let tools = agent::with_builtin(tools).collect();
         let models = agent::models(tap.models(), tap.sees_images());
         Arc::new(AgentHarness::new(tap, tools, models))
     }
 
     fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
         (self.computer.clone(), None)
+    }
+
+    fn sites(&self) -> Reach {
+        self.sites.clone()
     }
 }
 

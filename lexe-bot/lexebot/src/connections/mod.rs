@@ -16,6 +16,9 @@
 //! A connection's vault entry is written before its record, so that a
 //! crash between the two leaves an entry that the log doesn't show, which
 //! the next start revokes and drops.
+//!
+//! The vault keeps the user's secrets too (`kept`), whose records follow
+//! their entries in the same way.
 
 pub mod calendar;
 pub mod flow;
@@ -25,6 +28,7 @@ pub mod microsoft;
 pub mod tools;
 
 mod api;
+mod kept;
 mod mime;
 mod oauth;
 
@@ -574,8 +578,9 @@ impl Connections {
             || self.flows.is_poisoned()
     }
 
-    /// Learns the tokens of the vault that `read` holds, read at the home's
-    /// start, so that a turn before [`Self::start`] sends none of them out.
+    /// Learns the tokens and the user's secrets of the vault that `read`
+    /// holds, read at the home's start, so that a turn before
+    /// [`Self::start`] sends none of them out.
     /// It changes no connection. The read comes before the log is checked,
     /// but a vault that the check would reject only widens the scrub, which
     /// is harmless. If the read failed, the tokens stay unknown until the
@@ -624,9 +629,11 @@ impl Connections {
     /// Reads the vault and squares it with the log: revokes and drops each
     /// entry the log doesn't show, or shows disconnected, then writes
     /// `disconnected` for each live connection of a known provider whose
-    /// entry the vault lacks. A model behind the log would drop live
-    /// connections, so this runs once, after the start's catch-up. Tries
-    /// the backend until it answers.
+    /// entry the vault lacks. Squares the user's secrets as well
+    /// ([`Vault::square_secrets`]), writing each that the vault lacks
+    /// deleted. A model behind the log would drop live connections and
+    /// secrets, so this runs once, after the start's catch-up. Tries the
+    /// backend until it answers.
     pub(crate) async fn start(&self) {
         let mut held = self.vault.lock().await;
         if !matches!(*held, VaultState::Unread) {
@@ -642,34 +649,38 @@ impl Connections {
 
         // Google revokes per account, so an entry whose account another
         // entry still holds isn't revoked.
-        let (pruned, unheld) = match &mut *held {
+        let (changed, unheld) = match &mut *held {
             VaultState::Open { vault, .. } => {
-                let pruned =
-                    self.log.read(|model| vault.prune(model, &self.home));
+                let (pruned, squared) = self.log.read(|model| {
+                    let pruned = vault.prune(model, &self.home);
+                    (pruned, vault.square_secrets(model, &self.home))
+                });
                 let unheld = pruned.iter().filter(|entry| {
                     let (provider, subject) = (entry.provider, &entry.subject);
                     let mut held = helpers::entries(vault);
                     !held.any(|e| helpers::is_account(e, provider, subject))
                 });
-                (!pruned.is_empty(), unheld.cloned().collect::<Vec<_>>())
+                let unheld = unheld.cloned().collect::<Vec<_>>();
+                (!pruned.is_empty() || squared, unheld)
             }
             _ => (false, Vec::new()),
         };
         for entry in &unheld {
             self.revoke(entry).await;
         }
-        if pruned {
-            let prune = |vault: &mut Vault| {
+        if changed {
+            let square = |vault: &mut Vault| {
                 self.log.read(|model| {
                     let _ = vault.prune(model, &self.home);
+                    vault.square_secrets(model, &self.home);
                 });
             };
-            if let Err(e) = self.write(&mut held, prune).await {
-                tracing::warn!("Failed to save the pruned vault: {e}");
+            if let Err(e) = self.write(&mut held, square).await {
+                tracing::warn!("Failed to save the squared vault: {e}");
             }
         }
         if let VaultState::Open { vault, .. } = &*held {
-            let lost = self.log.read(|model| {
+            let (lost, lost_secrets) = self.log.read(|model| {
                 let mine = model.connections().filter(|connection| {
                     connection.home == self.home
                         && !connection.state.is_disconnected()
@@ -679,16 +690,23 @@ impl Connections {
                     !helpers::entries(vault)
                         .any(|e| e.connection == connection.id)
                 });
-                lost.cloned().collect::<Vec<_>>()
+                let lost_secrets = model.secrets(&self.home).filter(|kept| {
+                    !vault.secrets().any(|entry| entry.name == kept.name)
+                });
+                (
+                    lost.cloned().collect::<Vec<_>>(),
+                    lost_secrets.cloned().collect::<Vec<_>>(),
+                )
             });
-            let bodies = lost
+            let disconnected = lost.into_iter().map(|connection| {
+                helpers::disconnected(connection, false, None)
+            });
+            let deleted = lost_secrets
                 .into_iter()
-                .map(|connection| {
-                    helpers::disconnected(connection, false, None)
-                })
-                .collect::<Vec<_>>();
+                .map(|kept| kept::deleted(self.home, kept.name));
+            let bodies = disconnected.chain(deleted).collect::<Vec<_>>();
             if let Err(e) = self.log.append(bodies).await {
-                tracing::warn!("Failed to disconnect lost connections: {e}");
+                tracing::warn!("Failed to record what the vault lost: {e}");
             }
         }
         self.restart_if_none_left(&mut held);
@@ -944,11 +962,14 @@ impl Connections {
         }
     }
 
-    /// Learns `vault`'s tokens as secrets, which nothing the home sends out
-    /// carries.
+    /// Learns `vault`'s tokens and the user's secrets in it as secrets,
+    /// which nothing the home sends out carries.
     fn learn(&self, vault: &Vault) {
         for entry in helpers::entries(vault) {
             self.secrets.add(&entry.refresh_token);
+        }
+        for entry in vault.secrets() {
+            self.secrets.add_user(&entry.value);
         }
     }
 
@@ -1035,19 +1056,20 @@ impl Connections {
     }
 
     /// Starts a new vault over an unreadable one once the log shows none of
-    /// the home's connections left.
+    /// the home's connections or secrets left.
     fn restart_if_none_left(&self, held: &mut VaultState) {
         let VaultState::Unreadable { version, .. } = *held else {
             return;
         };
         let left = self.log.read(|model| {
-            model.connections().any(|connection| {
+            let connected = model.connections().any(|connection| {
                 connection.home == self.home
                     && !connection.state.is_disconnected()
-            })
+            });
+            connected || model.secrets(&self.home).next().is_some()
         });
         if !left {
-            tracing::info!("No connection is left; starting a new vault");
+            tracing::info!("Nothing is left in the vault; starting a new one");
             *held = VaultState::Open {
                 version,
                 vault: Vault::default(),

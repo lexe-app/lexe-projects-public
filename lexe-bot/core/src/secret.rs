@@ -251,7 +251,10 @@ mod test {
         assert_eq!(field(&[request], &[]), SecretField::Sites);
         assert_eq!(field(&[request], &eleven), SecretField::Sites);
         assert_eq!(field(&[program], &one), SecretField::Sites);
-        assert_eq!(field(&[request], &sites(&["10.0.0.1"])), SecretField::Sites);
+        assert_eq!(
+            field(&[request], &sites(&["10.0.0.1"])),
+            SecretField::Sites
+        );
 
         let refused = check("Key", "12345678", &[program], &[]).unwrap_err();
         assert_eq!(refused.field, Some(SecretField::Name));

@@ -25,9 +25,11 @@ The private side (control plane, web client, app, docs) is in
     routines, memory, skills (`read_skill`), the web (`web_search`,
     `read_page`), `show_pictures`, which shows the user pictures of the web,
     `show_products` and `show_order`, which show products and an order as
-    cards, and a cloud home's browser (`browser_open`, `browser_read`,
+    cards, a cloud home's browser (`browser_open`, `browser_read`,
     `browser_tabs`, and the acts `browser_click`, `browser_type`,
-    `browser_choose`, `browser_key`, `browser_back` and `browser_upload`);
+    `browser_choose`, `browser_key`, `browser_back` and `browser_upload`),
+    and the user's secrets on a cloud home (`secret_request`, and `shell`
+    with `secrets`);
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 
@@ -248,9 +250,9 @@ It starts in one of two ways:
   home's commands run in the tenant's container, and ask as the mode says.
 
 Nothing a home holds in confidence leaves it: the agent secret, the home
-key and the keys derived from them, the provider's key and the paired
-devices' keys are each replaced with a marker in every node it stores or
-streams, and in every request to the model.
+key and the keys derived from them, the provider's key, the paired
+devices' keys and the user's secrets are each replaced with a marker in
+every node it stores or streams, and in every request to the model.
 That, with the guards above, stops what an ungated tool, an accident or a
 naive injection would carry out, and the sandbox keeps a command from
 reading those secrets to encode them; where it is off, a command run with

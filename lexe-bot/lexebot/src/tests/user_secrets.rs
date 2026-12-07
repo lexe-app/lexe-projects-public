@@ -1,0 +1,460 @@
+//! The user's secrets on a cloud home: kept, replaced and deleted as a
+//! client asks, squared with the log at the start, scrubbed from 8
+//! characters, and used by the agent by name.
+
+use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_bot_core::{
+    log::{Routine, Schedule, SecretUse, UserSecret},
+    secret::{Refusal, SecretField},
+    session::{SecretOutcome, SecretValue, ToHome},
+    vault::{SecretEntry, Vault, VaultEntry},
+};
+use serde_json::{Map, json};
+
+use super::{memory::system, routines, *};
+use crate::{home::Home, test_utils::site::FakeSite, time};
+
+/// A secret's value, made up.
+const VALUE: &str = "sk_test_4eC39HqLyjWDarjtT1zdp7dc";
+/// Another, which replaces it.
+const OTHER: &str = "rk_test_51Hx2PqLyjWDarjtT1zd";
+/// A value as short as one may be.
+const SHORT: &str = "pa55word";
+
+const REQUEST: SecretUse = SecretUse::Request;
+const PROGRAM: SecretUse = SecretUse::Program;
+
+/// A secret is kept, replaced and deleted as a client asks: the vault holds
+/// its value, and the record that follows names it, its uses and its
+/// sites, never the value. A put that breaks a rule changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_is_kept_replaced_and_deleted() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::new(&running);
+    let home = world.home;
+    let recorded = || world.model().secret(&home, "stripe-key").cloned();
+    let kept = || {
+        let (version, vault) = world.vault();
+        let entries = vault.secrets().map(|entry| {
+            (entry.name.clone(), entry.value.clone(), entry.sites.clone())
+        });
+        (version, entries.collect::<Vec<_>>())
+    };
+    let named = |sites: &[&str]| {
+        sites
+            .iter()
+            .map(|site| site.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let sites = ["api.stripe.com"];
+    let put = client.put("stripe-key", VALUE, &[REQUEST], &sites).await;
+    assert_eq!(put, SecretOutcome::Done);
+    let entry = ("stripe-key".to_owned(), VALUE.to_owned(), named(&sites));
+    assert_eq!(kept(), (1, vec![entry]));
+    let secret = UserSecret {
+        home,
+        name: "stripe-key".to_owned(),
+        uses: vec![REQUEST],
+        sites: named(&sites),
+    };
+    assert_eq!(recorded(), Some(secret.clone()));
+
+    // Its value, uses and sites, replaced.
+    let put = client.put("stripe-key", OTHER, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+    let entry = ("stripe-key".to_owned(), OTHER.to_owned(), Vec::new());
+    assert_eq!(kept(), (2, vec![entry]));
+    let replaced = UserSecret {
+        uses: vec![PROGRAM],
+        sites: Vec::new(),
+        ..secret
+    };
+    assert_eq!(recorded(), Some(replaced));
+
+    let field = |outcome| match outcome {
+        SecretOutcome::Refused(refusal) => refusal.field,
+        outcome => panic!("{outcome:?}"),
+    };
+    let refused = client.put("Stripe", VALUE, &[PROGRAM], &[]).await;
+    assert_eq!(field(refused), Some(SecretField::Name));
+    let refused = client.put("other-key", VALUE, &[REQUEST], &[]).await;
+    assert_eq!(field(refused), Some(SecretField::Sites));
+    let refused = client.put("other-key", "1234567", &[PROGRAM], &[]).await;
+    assert_eq!(field(refused), Some(SecretField::Value));
+    assert_eq!(kept().0, 2);
+
+    assert_eq!(client.delete("stripe-key").await, SecretOutcome::Done);
+    assert_eq!(kept(), (3, Vec::new()));
+    assert!(recorded().unwrap().is_deleted());
+    let gone = Refusal::whole("No secret is named stripe-key");
+    let deleted = client.delete("stripe-key").await;
+    assert_eq!(deleted, SecretOutcome::Refused(gone));
+
+    let records = test_utils::records(&world.backend, &world.account);
+    let secrets = records.iter().filter(|r| matches!(r.body, Body::Secret(_)));
+    assert_eq!(secrets.count(), 3);
+    let shown = format!("{records:?}");
+    assert!(!shown.contains(VALUE) && !shown.contains(OTHER));
+    running.stop().await;
+}
+
+/// A put that another writer came before reads the vault again, and keeps
+/// what it puts and what the other wrote, which it doesn't know.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflicting_put_reads_the_vault_again() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::new(&running);
+    let put = client.put("stripe-key", VALUE, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    // Another writer's next version, with an entry this one doesn't know.
+    let (_, mut vault) = world.vault();
+    let unknown = json!({ "kind": "app_password", "address": "a@b.c" });
+    vault.entries.push(VaultEntry::Unknown(unknown.clone()));
+    world.set_vault(2, &vault);
+
+    let put = client.put("deploy-key", OTHER, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+    let (version, vault) = world.vault();
+    assert_eq!(version, 3);
+    let names = vault.secrets().map(|entry| entry.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["stripe-key", "deploy-key"]);
+    assert!(vault.entries.contains(&VaultEntry::Unknown(unknown)));
+    running.stop().await;
+}
+
+/// At its start the home squares the vault with the log: a secret whose
+/// value the vault lost is written deleted, and an entry the log doesn't
+/// show kept is dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_squares_the_vault_with_the_log() {
+    let world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let record = |name: &str| {
+        Body::Secret(UserSecret {
+            home,
+            name: name.to_owned(),
+            uses: vec![PROGRAM],
+            sites: Vec::new(),
+        })
+    };
+    world.write_as_home(vec![record("lost-key"), record("stripe-key")]);
+    let entry = |name: &str, value: &str| {
+        VaultEntry::Secret(SecretEntry {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            uses: vec![PROGRAM.into()],
+            sites: Vec::new(),
+            rest: Map::new(),
+        })
+    };
+    let entries = vec![entry("stripe-key", VALUE), entry("stale-key", OTHER)];
+    let vault = Vault {
+        entries,
+        rest: Map::new(),
+    };
+    world.set_vault(1, &vault);
+
+    let (running, _) = world.start(Vec::new()).await;
+    world
+        .until("the lost secret deleted", |model| {
+            let lost = model.secret(&home, "lost-key")?;
+            lost.is_deleted().then_some(())
+        })
+        .await;
+    let (version, vault) = world.vault();
+    assert_eq!(version, 2);
+    let names = vault.secrets().map(|entry| entry.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["stripe-key"]);
+    let model = world.model();
+    let kept = model.secrets(&home).map(|secret| secret.name.as_str());
+    assert_eq!(kept.collect::<Vec<_>>(), ["stripe-key"]);
+    running.stop().await;
+}
+
+/// A machine home keeps no secrets, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_home_keeps_no_secrets() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::new(&running);
+    let refused = SecretOutcome::Refused(Refusal::whole(Home::NO_SECRETS));
+    let put = client.put("stripe-key", VALUE, &[PROGRAM], &[]).await;
+    assert_eq!(put, refused);
+    assert_eq!(client.delete("stripe-key").await, refused);
+    running.stop().await;
+}
+
+/// A secret that `shell` names is in that one command's environment, and a
+/// value as short as 8 characters is scrubbed from what the command prints,
+/// from what the model writes, and from the model's requests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_programs_secret_is_scrubbed() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.computer.on_exec(|exec: &Exec| {
+        let token = exec.env.iter().find(|(name, _)| name == "SHORT_PASS");
+        let token = token.map_or("none", |(_, value)| value.as_str());
+        ExecOutput {
+            stdout: format!("token: {token}").into_bytes(),
+            stderr: Vec::new(),
+            status: ExitStatus::Code(0),
+        }
+    });
+    let named = r#"{"command": "./login", "secrets": ["short-pass"]}"#;
+    let unnamed = r#"{"command": "./login"}"#;
+    let replies = [
+        Reply::calls("", &[("c1", "shell", named)]),
+        Reply::calls("", &[("c2", "shell", unnamed)]),
+        Reply::text(&format!("It printed {SHORT}")),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+    let mut client = Client::new(&running);
+    let put = client.put("short-pass", SHORT, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Log in");
+    let expected = [
+        "user: Log in",
+        "assistant: ",
+        "call c1",
+        "result c1: token: [secret]",
+        "assistant: ",
+        "call c2",
+        "result c2: token: none",
+        "assistant: It printed [secret]",
+    ];
+    world.path_is(chat, &expected).await;
+    let requests = endpoint.requests();
+    assert_eq!(requests.len(), 3);
+    let asked = format!("{requests:?}");
+    assert!(asked.contains("token: [secret]"), "{asked}");
+    let records = test_utils::records(&world.backend, &world.account);
+    for shown in [asked, format!("{records:?}")] {
+        assert!(!shown.contains(SHORT), "{shown}");
+    }
+    running.stop().await;
+}
+
+/// `secret_request` sends the value to the secret's site, and an answer
+/// that echoes it reaches the chat and the model as `[secret]`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_sends_the_value_and_its_echo_is_scrubbed() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let site = FakeSite::start().await;
+    let replies = [Reply::calls("", &[CHARGE]), Reply::text("Charged")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let reach = Reach::Local(site.addr);
+    let running = world.start_reaching(&endpoint, reach).await;
+    let mut client = Client::new(&running);
+    let put = client.put("stripe-key", VALUE, &[REQUEST], &[SITE]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Charge it");
+    let shown = world
+        .until("the answer", |model| {
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Charged").then_some(shown)
+        })
+        .await;
+    assert_scrubbed(&shown);
+    assert_eq!(site.got(), [format!("Bearer {VALUE}")]);
+    let requests = endpoint.requests();
+    let asked = format!("{requests:?}");
+    assert!(asked.contains("You sent Bearer [secret]"), "{asked}");
+    let records = test_utils::records(&world.backend, &world.account);
+    for shown in [asked, format!("{records:?}")] {
+        assert!(!shown.contains(VALUE), "{shown}");
+    }
+    running.stop().await;
+}
+
+/// A routine's run uses a secret as a chat does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routines_run_uses_a_secret() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let site = FakeSite::start().await;
+    let replies = [Reply::calls("", &[CHARGE]), Reply::text("Charged")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let reach = Reach::Local(site.addr);
+    let running = world.start_reaching(&endpoint, reach).await;
+    let mut client = Client::new(&running);
+    let put = client.put("stripe-key", VALUE, &[REQUEST], &[SITE]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let at = time::now_ms() + 3_600_000;
+    let charge = Routine {
+        auto: true,
+        ..routines::routine(world.home, Schedule::At { at }, "Charge it")
+    };
+    let re = world.request(None, Request::Routine(charge.clone()));
+    world.answered(re).await;
+    let run = Request::RunRoutine { routine: charge.id };
+    let re = world.request(None, run);
+    world.answered(re).await;
+    let shown = world
+        .until("the run's answer", |model| {
+            let chat = routines::chat_starting(model, "Charge it")?;
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Charged").then_some(shown)
+        })
+        .await;
+    assert_scrubbed(&shown);
+    assert_eq!(site.got(), [format!("Bearer {VALUE}")]);
+    running.stop().await;
+}
+
+/// Each request of a turn on a cloud home lists the secrets that the log
+/// shows, with their uses and sites and never a value, so that one added
+/// during a chat reaches its next turn. A machine home's lists none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_learns_of_each_secret() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let replies = [Reply::text("Hello"), Reply::text("Noted")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+    let mut client = Client::new(&running);
+    let sites = [SITE, "files.stripe.com"];
+    let put = client
+        .put("stripe-key", VALUE, &[REQUEST, PROGRAM], &sites)
+        .await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Hi");
+    let hello = ["user: Hi", "assistant: Hello"];
+    world.path_is(chat, &hello).await;
+    let put = client.put("deploy-key", OTHER, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+    world.send(chat, "I added one");
+    let noted = ["user: I added one", "assistant: Noted"];
+    world.path_is(chat, &[hello, noted].concat()).await;
+
+    let requests = endpoint.requests();
+    let stripe = "- stripe-key: for requests to api.stripe.com, \
+                  files.stripe.com; programs";
+    let deploy = "- deploy-key: for programs";
+    let first = system(&requests[0]);
+    let rules = "<secrets>\nThe user keeps secrets here: keys, tokens and \
+                 passwords, each under a name.";
+    assert!(first.contains(rules), "{first}");
+    let listed = format!("The user's secrets:\n{stripe}\n</secrets>");
+    assert!(first.ends_with(&listed), "{first}");
+    let second = system(&requests[1]);
+    let listed = format!("The user's secrets:\n{deploy}\n{stripe}\n</secrets>");
+    assert!(second.ends_with(&listed), "{second}");
+    let asked = format!("{requests:?}");
+    assert!(!asked.contains(VALUE) && !asked.contains(OTHER));
+    running.stop().await;
+
+    let mut world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start([Reply::text("Hello")]).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Hi");
+    world.path_is(chat, &hello).await;
+    assert!(!system(&endpoint.requests()[0]).contains("<secrets>"));
+    running.stop().await;
+}
+
+// --- Helpers --- //
+
+/// `system` as a cloud home that keeps no secrets sends it.
+pub(super) fn with_no_secrets(system: &str) -> String {
+    let none = crate::user_secrets::section(std::iter::empty());
+    format!("{system}\n\n<secrets>\n{none}\n</secrets>")
+}
+
+/// The site of [`CHARGE`].
+const SITE: &str = "api.stripe.com";
+
+/// A call of `secret_request` with `stripe-key` in a header.
+const CHARGE: (&str, &str, &str) = (
+    "r1",
+    "secret_request",
+    r#"{"secret": "stripe-key", "url": "https://api.stripe.com/v1/charges",
+        "method": "POST", "headers": {"Authorization": "Bearer {{secret}}"}}"#,
+);
+
+/// A device in the home's session, which changes its secrets.
+struct Client<'a> {
+    running: &'a Running,
+    id: ClientId,
+    rx: mpsc::Receiver<(ClientId, Outbound)>,
+    /// The last request's number.
+    request: u64,
+}
+
+impl<'a> Client<'a> {
+    fn new(running: &'a Running) -> Self {
+        let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let id = running.home.hub.connect(tx);
+        Self {
+            running,
+            id,
+            rx,
+            request: 0,
+        }
+    }
+
+    /// Puts secret `name` of `value`, for `uses`, with `sites`.
+    async fn put(
+        &mut self,
+        name: &str,
+        value: &str,
+        uses: &[SecretUse],
+        sites: &[&str],
+    ) -> SecretOutcome {
+        self.request += 1;
+        let put = ToHome::PutSecret {
+            request: self.request,
+            name: name.to_owned(),
+            value: SecretValue::new(value.to_owned()),
+            uses: uses.to_vec(),
+            sites: sites.iter().map(|site| site.to_string()).collect(),
+        };
+        self.change(put).await
+    }
+
+    async fn delete(&mut self, name: &str) -> SecretOutcome {
+        self.request += 1;
+        let request = self.request;
+        let name = name.to_owned();
+        self.change(ToHome::DeleteSecret { request, name }).await
+    }
+
+    /// Sends `message`, and waits for its answer.
+    async fn change(&mut self, message: ToHome) -> SecretOutcome {
+        let request = self.request;
+        self.running.home.take(self.id, message);
+        let wait = async {
+            loop {
+                let (_, outbound) = self.rx.recv().await.expect("Connected");
+                if let Outbound::Session(ToClient::SecretChanged {
+                    request: answered,
+                    outcome,
+                }) = outbound
+                    && answered == request
+                {
+                    return outcome;
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait)
+            .await
+            .expect("Timed out waiting for the secret's answer")
+    }
+}
+
+/// Fails unless the path `shown` has [`CHARGE`]'s result, which a
+/// [`FakeSite`] echoes, scrubbed.
+fn assert_scrubbed(shown: &[String]) {
+    let result = shown.iter().find(|node| node.starts_with("result r1: "));
+    let result = result.unwrap_or_else(|| panic!("{shown:?}"));
+    assert!(result.contains("You sent Bearer [secret]"), "{result}");
+}

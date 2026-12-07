@@ -104,6 +104,10 @@ pub struct Turn {
     /// tool may refuse what only the user should have it do
     /// ([`ToolContext::unattended`](crate::tools::ToolContext::unattended)).
     pub unattended: bool,
+    /// Sections that each request of the turn adds to the end of the
+    /// prompt the chat runs on, as `(name, content)`: what may change while
+    /// a chat goes on, which the prompt it pinned can't hold.
+    pub sections: Vec<(String, String)>,
 }
 
 /// How a turn ended.

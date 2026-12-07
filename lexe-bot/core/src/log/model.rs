@@ -23,8 +23,8 @@
 //!   one is rejected. A device may write any `request`, and a home only one
 //!   whose record names itself.
 //! - A chat's `chat`, `node` and `head` records are its home's, and a
-//!   routine's, a connection's and a secret's are its home's: another
-//!   writer's are rejected. A home is a writer some `home` record named.
+//!   routine's, a connection's and a secret's are its home's: another writer's
+//!   are rejected. A home is a writer some `home` record named.
 //! - A home's `memory` is a device's or that home's: another home's is
 //!   rejected, as is one for a home unknown or retired. A text longer than
 //!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
@@ -88,8 +88,8 @@ use crate::{
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Connection, Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload,
-        Prompt, Record, RecordRef, Request, Routine, RoutineRun,
-        Settings, SignedRecord, UserSecret,
+        Prompt, Record, RecordRef, Request, Routine, RoutineRun, Settings,
+        SignedRecord, UserSecret,
     },
 };
 

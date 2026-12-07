@@ -35,6 +35,7 @@ mod timings;
 mod titles;
 mod unreliable;
 mod update;
+mod user_secrets;
 mod versions;
 
 use std::{
@@ -74,6 +75,7 @@ use crate::{
         self, Account, Device, EndpointWiring, TapWiring, TestWiring,
         backend::{Epochs, FakeBackend},
     },
+    user_secrets::Reach,
     vault::VaultKind,
 };
 
@@ -198,10 +200,20 @@ impl World {
     /// model is `endpoint` through the home's tap, as `lexebot run`'s is.
     /// The endpoint sets title requests aside.
     async fn start_tapped(&mut self, endpoint: &ScriptedEndpoint) -> Running {
+        self.start_reaching(endpoint, Reach::Public).await
+    }
+
+    /// The same, with `secret_request` reaching the sites as `sites` says.
+    async fn start_reaching(
+        &mut self,
+        endpoint: &ScriptedEndpoint,
+        sites: Reach,
+    ) -> Running {
         endpoint.set_aside(test_utils::is_title);
         self.account.provider_url = endpoint.url().to_owned();
         let wiring = TapWiring {
             computer: self.computer.clone(),
+            sites,
         };
         Running::start(self.start_config().await, &wiring)
             .await

@@ -272,6 +272,7 @@ impl World {
         start.search = search.map(Search::Proxy);
         let wiring = TapWiring {
             computer: self.computer.clone(),
+            sites: Reach::Public,
         };
         Running::start(start, &wiring).await.unwrap()
     }
@@ -643,6 +644,7 @@ async fn other_homes_run_no_proxy() {
         assert_eq!(start.tinfoil_proxy, None);
         let wiring = TapWiring {
             computer: world.computer.clone(),
+            sites: Reach::Public,
         };
         let running = Running::start(start, &wiring).await.unwrap();
         assert!(running.home.proxy.is_none());

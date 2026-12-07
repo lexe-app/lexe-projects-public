@@ -210,8 +210,7 @@ impl AgentHarness {
     /// Adds `content` to the end of `prompt`'s system prompt, under `name`,
     /// as [`Self::prompt`] lays out its sections.
     pub fn add_section(prompt: &mut Prompt, name: &str, content: &str) {
-        let section = format!("\n\n<{name}>\n{content}\n</{name}>");
-        prompt.system.push_str(&section);
+        helpers::add_section(&mut prompt.system, name, content);
     }
 
     /// The model request that `turn`'s next step on `computer` makes, which
@@ -232,6 +231,7 @@ impl AgentHarness {
         Ok(helpers::request(
             &items,
             prompt,
+            &turn.sections,
             &turn.model,
             helpers::chat(&turn.path).map(|chat| chat.to_string()),
             config.max_tokens,
@@ -305,6 +305,7 @@ impl Harness for AgentHarness {
             unattended: turn.unattended,
             pin_prompt: prompt.is_none(),
             prompt: prompt.unwrap_or(turn.prompt),
+            sections: turn.sections,
             chat: helpers::chat(&turn.path),
             items,
             call_items: Vec::new(),
@@ -354,6 +355,8 @@ struct Run<'a> {
     unattended: bool,
     /// The prompt the chat runs on.
     prompt: Prompt,
+    /// [`Turn::sections`].
+    sections: Vec<(String, String)>,
     /// Whether the next assistant node carries the prompt, as nothing on
     /// the path does yet.
     pin_prompt: bool,
@@ -781,6 +784,7 @@ impl Run<'_> {
             let request = helpers::request(
                 &self.items,
                 &self.prompt,
+                &self.sections,
                 &self.model,
                 self.chat.map(|chat| chat.to_string()),
                 self.config.max_tokens,
@@ -1102,10 +1106,11 @@ mod helpers {
     use super::*;
 
     /// The request for the model's next message after `items`, with the
-    /// images `shown` shows.
+    /// images `shown` shows, on `prompt` with `sections` after it.
     pub(super) fn request(
         items: &[Item],
         prompt: &Prompt,
+        sections: &[(String, String)],
         model: &ModelId,
         cache_key: Option<String>,
         max_tokens: u32,
@@ -1113,7 +1118,10 @@ mod helpers {
     ) -> Request {
         let (blind, rule) =
             (AgentHarness::BLIND_RULE, AgentHarness::IMAGE_RULE);
-        let system = prompt.system.replace(blind, rule);
+        let mut system = prompt.system.replace(blind, rule);
+        for (name, content) in sections {
+            add_section(&mut system, name, content);
+        }
         Request {
             model: model.clone(),
             messages: history::messages(items, system, shown),
@@ -1123,6 +1131,11 @@ mod helpers {
             cache_secret: None,
             params: Map::new(),
         }
+    }
+
+    /// Adds `content` to the end of `system`, under `name`.
+    pub(super) fn add_section(system: &mut String, name: &str, content: &str) {
+        system.push_str(&format!("\n\n<{name}>\n{content}\n</{name}>"));
     }
 
     /// The chat `path` is of, by its root, which the chat's forks share.

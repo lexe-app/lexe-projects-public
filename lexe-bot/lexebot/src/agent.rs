@@ -43,6 +43,7 @@ use crate::{
     sandbox::{Machine, Walls},
     skills,
     tap::{Connect, Tap},
+    user_secrets::Reach,
 };
 
 /// How `lexebot` builds the agent's parts, once it knows what `home/start`
@@ -58,7 +59,9 @@ pub trait Wiring: Send + Sync {
     async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls;
 
     /// The harness of a home at `site`, calling the model through `tap`,
-    /// with `tools` ahead of its own, so that the prompt opens with them.
+    /// with `tools` ahead of its own, so that the prompt opens with them,
+    /// but where one has the name of one of its own, which it replaces
+    /// ([`with_builtin`]).
     fn harness(
         &self,
         tap: Arc<Tap>,
@@ -79,6 +82,11 @@ pub trait Wiring: Send + Sync {
         clients: &api::ConnectClients,
     ) -> Vec<Arc<dyn OAuthProvider>> {
         connections::providers(config, clients)
+    }
+
+    /// Where `secret_request` reaches the sites.
+    fn sites(&self) -> Reach {
+        Reach::Public
     }
 }
 
@@ -176,7 +184,7 @@ impl Wiring for RealWiring {
         site: &Site,
     ) -> Arc<dyn Agent> {
         let models = models(tap.models(), tap.sees_images());
-        let tools = tools.into_iter().chain(tools::builtin());
+        let tools = with_builtin(tools);
         let tools = match site {
             Site::Machine(walls) => machine_tools(&self.home, walls, tools),
             Site::Cloud(_) => tools.collect(),
@@ -197,6 +205,27 @@ impl Wiring for RealWiring {
             }
         }
     }
+
+    fn sites(&self) -> Reach {
+        Reach::from_env()
+    }
+}
+
+/// `tools`, then the agent crate's own, but where one of `tools` has the
+/// name of one of its own, which it replaces in its place.
+pub fn with_builtin(
+    tools: Vec<Arc<dyn Tool>>,
+) -> impl Iterator<Item = Arc<dyn Tool>> {
+    let builtin = tools::builtin();
+    let replaces = |tool: &Arc<dyn Tool>| {
+        builtin.iter().any(|own| own.name() == tool.name())
+    };
+    let (replacing, tools) = tools.into_iter().partition::<Vec<_>, _>(replaces);
+    let builtin = builtin.into_iter().map(move |own| {
+        let replacing = replacing.iter().find(|tool| tool.name() == own.name());
+        replacing.cloned().unwrap_or(own)
+    });
+    tools.into_iter().chain(builtin)
 }
 
 /// `tools` as a machine home within `walls` has them, its relative paths
@@ -926,6 +955,7 @@ mod test {
                 model: ModelId::from("glm-5-3"),
                 mode,
                 unattended: false,
+                sections: Vec::new(),
             };
             let computer = MemoryComputer::new(ComputerState::Ready);
             let mut sink = RecordingSink::default();

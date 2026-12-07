@@ -451,6 +451,7 @@ async fn turn(
         model: ModelId::from("glm-5-3"),
         mode,
         unattended: false,
+        sections: Vec::new(),
     };
     let (mut ctl, handle) = TurnControl::new();
     if let Some(approval) = approval {

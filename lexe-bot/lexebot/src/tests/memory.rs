@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     routines::{chat_starting, routine, work_unattended},
+    user_secrets::with_no_secrets,
     *,
 };
 use crate::time;
@@ -77,8 +78,8 @@ async fn a_chat_keeps_the_memory_it_started_with() {
     let endpoint = ScriptedEndpoint::start(replies).await;
     let running = world.start_agent(&endpoint).await;
     let base = running.home.prompt.system.clone();
-    let tea = with_memory(&base, "Likes tea");
-    let coffee = with_memory(&base, "Likes coffee");
+    let tea = with_no_secrets(&with_memory(&base, "Likes tea"));
+    let coffee = with_no_secrets(&with_memory(&base, "Likes coffee"));
 
     let chat = chat_id();
     let re = world.new_chat(chat, "hi");
@@ -134,8 +135,9 @@ async fn no_memory_leaves_the_prompt_as_it_was() {
 
     let requests = endpoint.requests();
     let systems = requests.iter().map(system).collect::<Vec<_>>();
-    let tea = with_memory(&base, "Likes tea");
-    assert_eq!(systems, [&base, &base, &base, &tea]);
+    let none = with_no_secrets(&base);
+    let tea = with_no_secrets(&with_memory(&base, "Likes tea"));
+    assert_eq!(systems, [&none, &none, &none, &tea]);
     let declared = requests.iter().map(tools).collect::<Vec<_>>();
     assert!(declared[0].contains(&"remember"), "{:?}", declared[0]);
     assert!(declared[0].contains(&"edit_memory"), "{:?}", declared[0]);
@@ -240,7 +242,8 @@ async fn the_tools_refuse_in_a_routines_run() {
         .await;
 
     let requests = endpoint.requests();
-    assert_eq!(system(&requests[0]), with_memory(&base, "Likes tea"));
+    let tea = with_no_secrets(&with_memory(&base, "Likes tea"));
+    assert_eq!(system(&requests[0]), tea);
     let refused = "Memory can't be changed in an unattended run. Keep notes \
                    for later runs in a file.";
     assert_eq!(last(&requests[1]), refused);

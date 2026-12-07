@@ -65,6 +65,7 @@ mod title;
 mod untrusted;
 mod update;
 mod uploads;
+pub mod user_secrets;
 pub mod vault;
 mod web;
 

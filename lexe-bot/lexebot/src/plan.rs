@@ -37,7 +37,10 @@ use lexe_bot_core::{
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
-use crate::{agent_memory, home::Home, log::HeadMove, tap::Tap, time, title};
+use crate::{
+    agent_memory, home::Home, log::HeadMove, tap::Tap, time, title,
+    user_secrets,
+};
 
 /// What a chat's lane may need besides the model.
 pub struct Rules<'a> {
@@ -174,6 +177,7 @@ impl TurnPlan {
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
+            sections: user_secrets::sections(model, &rules.home),
         }
     }
 }
