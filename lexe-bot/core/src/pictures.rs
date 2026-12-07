@@ -21,7 +21,7 @@ pub struct Pictures(pub Vec<Picture>);
 pub struct Picture {
     /// Its `http` or `https` address.
     pub url: String,
-    /// What it shows, as a [`text::label`].
+    /// What it shows, as a [`text::cut_label`].
     pub caption: Option<String>,
     /// The page a tap on it opens, a [`text::web_link`].
     pub link: Option<String>,
@@ -78,7 +78,7 @@ impl Pictures {
 
     /// The pictures that a call's `input` asks to show, cleaned; or why it
     /// asks none, in words the model can act on. An empty caption or link
-    /// is none.
+    /// is none, and a caption over [`Self::MAX_CAPTION_CHARS`] is cut.
     pub fn from_value(input: Value) -> Result<Self, String> {
         let input = serde_json::from_value::<Input>(input)
             .map_err(|e| format!("Invalid arguments: {e}"))?;
@@ -135,16 +135,9 @@ impl Picture {
         let url = address(Some(input.url), "url")?
             .ok_or_else(|| format!("Picture {n} has no url."))?;
         let link = address(input.link, "link")?;
-
-        let max = Pictures::MAX_CAPTION_CHARS;
-        let caption = input.caption.as_deref();
-        let caption =
-            caption.and_then(|caption| text::label(caption, usize::MAX));
-        if caption.as_ref().is_some_and(|c| c.chars().count() > max) {
-            return Err(format!(
-                "Picture {n}'s caption is over {max} characters."
-            ));
-        }
+        let caption = input.caption.as_deref().and_then(|caption| {
+            text::cut_label(caption, Pictures::MAX_CAPTION_CHARS)
+        });
         Ok(Self { url, caption, link })
     }
 }
@@ -189,10 +182,11 @@ mod test {
         }
     }
 
-    /// Each picture is cleaned: a caption as a label, an empty caption or
-    /// link as none, and each address trimmed.
+    /// Each picture is cleaned: a caption as a label, cut if it is long, an
+    /// empty caption or link as none, and each address trimmed.
     #[test]
     fn pictures_are_cleaned() {
+        let long = format!("{} mug", "Very ".repeat(16));
         let input = json!({ "pictures": [
             {
                 "url": " https://shop.example/mug.jpg ",
@@ -201,7 +195,9 @@ mod test {
             },
             { "url": "http://shop.example/cup.png", "caption": " ", "link": "" },
             { "url": "https://shop.example/a.webp", "caption": null },
+            { "url": "https://shop.example/b.png", "caption": long },
         ] });
+        let cut = format!("{}Very…", "Very ".repeat(15));
         let expected = Pictures(vec![
             picture(
                 "https://shop.example/mug.jpg",
@@ -210,7 +206,9 @@ mod test {
             ),
             picture("http://shop.example/cup.png", None, None),
             picture("https://shop.example/a.webp", None, None),
+            picture("https://shop.example/b.png", Some(&cut), None),
         ]);
+        assert_eq!(cut.chars().count(), 80);
         assert_eq!(Pictures::parse(&input.to_string()), Ok(expected));
     }
 
@@ -248,13 +246,6 @@ mod test {
             (one(json!({ "url": long })), not("url")),
             (link("https://bank.example@evil.example/"), not("link")),
             (link("mailto:a@shop.example"), not("link")),
-            (
-                one(json!({
-                    "url": "https://shop.example/a.jpg",
-                    "caption": "c".repeat(81),
-                })),
-                "Picture 1's caption is over 80 characters.".to_owned(),
-            ),
         ];
         for (input, why) in cases {
             assert_eq!(

@@ -17,6 +17,17 @@ pub fn label(text: &str, max: usize) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+/// `text` as a [`label`], cut if it is over `max` characters to end in "…"
+/// within `max`. `None` if nothing is left.
+pub fn cut_label(text: &str, max: usize) -> Option<String> {
+    let line = label(text, usize::MAX)?;
+    if line.chars().count() <= max {
+        return Some(line);
+    }
+    let kept = label(&line, max.saturating_sub(1)).unwrap_or_default();
+    Some(kept + "…")
+}
+
 /// Whether `url` is an `http` or `https` address that opens the host it
 /// shows. Browsers skip any `/` and `\` after the scheme, then take what
 /// comes before an `@` as userinfo and a `\` as the path's start. Either
@@ -73,6 +84,16 @@ mod test {
         assert_eq!(label("語".repeat(12).as_str()), Some("語".repeat(10)));
         assert_eq!(label("👩\u{200D}🌾").as_deref(), Some("👩\u{200D}🌾"));
         assert_eq!(label(" \n\u{200B} "), None);
+    }
+
+    #[test]
+    fn cut_labels() {
+        let cut = |text: &str| cut_label(text, 10);
+        assert_eq!(cut(" Water\nthem ").as_deref(), Some("Water them"));
+        assert_eq!(cut("Water the plants").as_deref(), Some("Water the…"));
+        assert_eq!(cut("Watering a lot").as_deref(), Some("Watering…"));
+        assert_eq!(cut("語".repeat(12).as_str()), Some("語".repeat(9) + "…"));
+        assert_eq!(cut(" \u{200B} "), None);
     }
 
     #[test]
