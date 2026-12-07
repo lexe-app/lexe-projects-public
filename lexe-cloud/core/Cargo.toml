@@ -24,7 +24,7 @@ dcap-qvl = { workspace = true }
 # ECDSA P-256, which checks hostd's signatures (`HostSig`).
 ring = { workspace = true }
 secrecy = { workspace = true }
-semver = { workspace = true }
+semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 serde_with = { workspace = true, features = ["alloc"] }

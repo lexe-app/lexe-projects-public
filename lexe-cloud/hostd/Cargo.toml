@@ -22,18 +22,18 @@ lexe-tokio = { workspace = true, features = ["ctrlc"] }
 # --- WORKSPACE --- #
 
 anyhow = { workspace = true }
-axum = { workspace = true, features = ["ws"] }
+axum = { workspace = true, default-features = true, features = ["ws"] }
 axum-server = { workspace = true }
 base64 = { workspace = true }
 clap = { workspace = true }
-der = { workspace = true }
+der = { workspace = true, features = ["pem"] }
 rcgen = { workspace = true }
 # IMDS is plain HTTP on a link-local address, so no TLS.
 reqwest = { workspace = true, features = ["json"] }
 ring = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
-semver = { workspace = true }
+semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
@@ -52,7 +52,7 @@ tokio = { workspace = true, features = [
 # `/attest`'s load shedding, as lexe-api's `LayerConfig` stack.
 tower = { workspace = true, features = ["buffer", "limit", "load-shed"] }
 tracing = { workspace = true }
-x509-cert = { workspace = true }
+x509-cert = { workspace = true, features = ["pem"] }
 
 [dev-dependencies]
 

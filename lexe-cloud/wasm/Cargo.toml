@@ -22,13 +22,13 @@ lexe-sha256 = { workspace = true }
 # --- WORKSPACE --- #
 
 dcap-qvl = { workspace = true }
-der = { workspace = true }
+der = { workspace = true, features = ["pem"] }
 secrecy = { workspace = true }
-semver = { workspace = true }
+semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-x509-cert = { workspace = true }
+x509-cert = { workspace = true, features = ["pem"] }
 
 # --- WASM --- #
 

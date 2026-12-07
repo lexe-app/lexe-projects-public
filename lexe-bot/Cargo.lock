@@ -1969,7 +1969,7 @@ name = "lexe-bot-agent"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-channel",
  "futures-core",
  "futures-executor",
@@ -2200,7 +2200,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "flate2",
  "futures-util",
