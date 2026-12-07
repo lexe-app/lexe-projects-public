@@ -26,10 +26,11 @@ The private side (control plane, web client, app, docs) is in
     `read_page`), `show_pictures`, which shows the user pictures of the web,
     `show_products` and `show_order`, which show products and an order as
     cards, a cloud home's browser (`browser_open`, `browser_read`,
-    `browser_tabs`, and the acts `browser_click`, `browser_type`,
-    `browser_choose`, `browser_key`, `browser_back` and `browser_upload`),
-    and the user's secrets on a cloud home (`secret_request`, and `shell`
-    with `secrets`);
+    `browser_tabs`, the acts `browser_click`, `browser_type`,
+    `browser_choose`, `browser_key`, `browser_back` and `browser_upload`,
+    and `browser_hand_over`, which hands the page to the user for a sign-in
+    and ends the turn), and the user's secrets on a cloud home
+    (`secret_request`, and `shell` with `secrets`);
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 

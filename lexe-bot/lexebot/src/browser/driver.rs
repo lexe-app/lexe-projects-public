@@ -363,6 +363,19 @@ impl Driver {
         }
     }
 
+    /// Whether `chat` has a tab, which it brings to the front, starting the
+    /// browser as a call does. Unlike the calls, it doesn't wait for a
+    /// person who holds the tab's control.
+    pub async fn has_tab(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<bool, ToolError> {
+        let mut using = self.using(computer, say).await?;
+        Ok(using.open().chat_tab(chat).await?.is_some())
+    }
+
     /// Whether a panic poisoned the state the live view shares.
     pub fn is_poisoned(&self) -> bool {
         self.live.is_poisoned()

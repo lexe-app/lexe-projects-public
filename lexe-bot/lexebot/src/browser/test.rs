@@ -151,6 +151,46 @@ pub(super) async fn run_in(
     (answer, shown.collect())
 }
 
+/// `browser_hand_over` ends the turn with the chat's page in front, and
+/// fails in a chat without one, in a turn nobody attends, and for a task
+/// out of bounds.
+#[tokio::test]
+async fn hand_over_needs_a_page_and_a_person() {
+    let (open, _, browser, computer) = tools();
+    browser.serve(URL, page(&["They smile."]));
+    let hand_over = BrowserHandOver(open.0.clone());
+    assert!(hand_over.ends_turn());
+    let chat = Some(NodeId::from_array([1; 16]));
+    let run = async |input: Value, unattended: bool| {
+        let mut sink = RecordingSink::default();
+        let item = NodeId::from_array([1; 16]);
+        let cx = ToolContext::new(&*computer, &mut sink, item);
+        let mut cx = cx.with_chat(chat).with_unattended(unattended);
+        match hand_over.run(input, &mut cx).await {
+            Ok(answer) => Ok(answer),
+            Err(ToolError::Failed(why)) => Err(why),
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let task = json!({ "task": "Sign in to example.com" });
+
+    let no_page = Err(BrowserHandOver::NO_PAGE.to_owned());
+    assert_eq!(run(task.clone(), false).await, no_page);
+
+    let opened = run_in(chat, &open, &*computer, json!({ "url": URL })).await;
+    opened.0.unwrap();
+    let fronted = browser.sent("Target.activateTarget").len();
+    let handed = Ok(BrowserHandOver::HANDED_OVER.to_owned());
+    assert_eq!(run(task.clone(), false).await, handed);
+    assert!(browser.sent("Target.activateTarget").len() > fronted);
+
+    let unattended = Err(BrowserHandOver::UNATTENDED.to_owned());
+    assert_eq!(run(task, true).await, unattended);
+    let long = json!({ "task": "a".repeat(HandOver::MAX_TASK_CHARS + 1) });
+    let too_long = Err("The task is over 80 characters.".to_owned());
+    assert_eq!(run(long, false).await, too_long);
+}
+
 /// `browser_open` answers the page's address, title and top, framed, and
 /// shows what it does: that it opens the page, and that it starts the
 /// browser the first time.

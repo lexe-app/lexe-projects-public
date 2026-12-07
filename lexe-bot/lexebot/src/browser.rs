@@ -1,13 +1,15 @@
 //! The agent's browser tools, on a cloud home's computer, in Brave or
 //! another Chromium on its desktop: `browser_open` goes to a page,
 //! `browser_read` reads it as text ([`page`]), the tools of [`act`] act on
-//! it as a person's hand would, and `browser_tabs` lists the tabs, of which
-//! each chat uses its own. The driver ([`driver`]) drives the browser over
-//! its DevTools protocol ([`cdp`]). An act asks for approval as `shell`
-//! does; opening, reading, going back and the tabs don't. What a page says
-//! reaches the model only framed ([`untrusted`]). A person of the account
-//! may watch a chat's tab and take its mouse and keys, as [`frame`],
-//! [`control`] and [`input`] answer their device.
+//! it as a person's hand would, `browser_tabs` lists the tabs, of which
+//! each chat uses its own, and `browser_hand_over` hands the page to the
+//! user for a step only they can take, ending the turn. The driver
+//! ([`driver`]) drives the browser over its DevTools protocol ([`cdp`]).
+//! An act asks for approval as `shell` does; opening, reading, going back
+//! and the tabs don't. What a page says reaches the model only framed
+//! ([`untrusted`]). A person of the account may watch a chat's tab and
+//! take its mouse and keys, as [`frame`], [`control`] and [`input`] answer
+//! their device.
 
 use std::{panic::AssertUnwindSafe, sync::Arc};
 
@@ -15,6 +17,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
 use lexe_bot_core::{
+    browser::HandOver,
     ids::{ChatId, NodeId},
     log::{Gate, Mode},
     session::{
@@ -151,9 +154,10 @@ const GUIDELINES: &[&str] = &[
      the references, as [e3], come from it. An act answers what it changed \
      on the page, so read again only for what it didn't show. For reading \
      alone, read_page and web_search are quicker.",
-    "At a sign-in, a prompt for a code or a test of whether you are human, \
-     stop and tell the user. Never ask for a password or a code in chat, \
-     and never guess one.",
+    "When a page needs the user themself, as a sign-in, a prompt for a \
+     code, a test of whether you are human or a payment detail, hand it to \
+     them with browser_hand_over. Never ask for a password or a code in \
+     chat, and never guess one.",
     "The user may be watching your browser, and may take its mouse and \
      keys, so a page can change between your calls.",
     "Before an act that spends money, sends anything to others or can't be \
@@ -168,6 +172,10 @@ struct BrowserRead(Arc<Driver>);
 
 /// Lists the browser's tabs, or makes one the chat's, or closes one.
 struct BrowserTabs(Arc<Driver>);
+
+/// Hands the page in the chat's tab to the user, for a step only they can
+/// take, and ends the turn, as `ask_user` does.
+struct BrowserHandOver(Arc<Driver>);
 
 #[derive(Deserialize)]
 struct OpenInput {
@@ -472,6 +480,89 @@ impl Tool for BrowserTabs {
     }
 }
 
+impl BrowserHandOver {
+    /// What a call that handed the page over says.
+    const HANDED_OVER: &str = "Handed over. The user's answer comes as their \
+                               next message: read the page again before you \
+                               go on.";
+    /// Why a call fails in a chat without a page.
+    const NO_PAGE: &str = "This chat has no page in the browser: open it \
+                           with browser_open first, then hand it over.";
+    /// Why a call fails in a turn nobody attends.
+    const UNATTENDED: &str = "Nobody can take the browser in an unattended \
+                              run. Say in your reply what the user needs to \
+                              do in it.";
+}
+
+#[async_trait]
+impl Tool for BrowserHandOver {
+    fn name(&self) -> &str {
+        HandOver::TOOL
+    }
+
+    fn description(&self) -> &str {
+        "Hand the page in your browser to the user, for a step only they can \
+         take: a sign-in, a code, a test of whether they are human, or a \
+         payment detail. Open the page first. They see the task with a \
+         button that opens your browser for them, and answer \"Done\" or \"I \
+         couldn't\". Your turn ends with this call, and their answer comes \
+         as their next message: read the page again before you go on."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "description": "What the user should do, as plain text \
+                                    of at most 80 characters, as \"Sign in \
+                                    to example.com\".",
+                },
+            },
+            "required": ["task"],
+        })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Hand the page to the user for a step only they can take")
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        GUIDELINES
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    fn runs_programs(&self) -> bool {
+        true
+    }
+
+    fn ends_turn(&self) -> bool {
+        true
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        if cx.unattended() {
+            return Err(ToolError::Failed(Self::UNATTENDED.to_owned()));
+        }
+        HandOver::from_value(input).map_err(ToolError::Failed)?;
+        let chat = cx.chat();
+        let computer = cx.computer().await?;
+        let mut say = |text: &str| cx.output(text);
+        match self.0.has_tab(computer, chat, &mut say).await? {
+            true => Ok(Self::HANDED_OVER.to_owned()),
+            false => Err(ToolError::Failed(Self::NO_PAGE.to_owned())),
+        }
+    }
+}
+
 mod helpers {
     use super::*;
 
@@ -486,6 +577,7 @@ mod helpers {
             Arc::new(BrowserOpen(driver.clone())) as Arc<dyn Tool>,
             Arc::new(BrowserRead(driver.clone())),
             Arc::new(BrowserTabs(driver.clone())),
+            Arc::new(BrowserHandOver(driver.clone())),
         ];
         let acts = BrowserAct::all(driver).into_iter();
         tools.extend(acts.map(|act| Arc::new(act) as Arc<dyn Tool>));

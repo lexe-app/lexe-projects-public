@@ -719,7 +719,11 @@ fn acts_ask_as_shell_does() {
     for tool in &rig.tools {
         let changes = !matches!(
             tool.name(),
-            "browser_open" | "browser_read" | "browser_tabs" | "browser_back"
+            "browser_open"
+                | "browser_read"
+                | "browser_tabs"
+                | "browser_back"
+                | "browser_hand_over"
         );
         for mode in [Mode::Ask, Mode::Auto, Mode::Unknown] {
             let asks = changes && mode != Mode::Auto;
