@@ -10,7 +10,7 @@
 //! done and the page to be quiet for [`Wait::QUIET`]; never longer than
 //! `browser_open`'s [`Driver::LOAD`].
 
-use std::iter;
+use std::{borrow::Cow, iter};
 
 use super::*;
 use crate::browser::cdp::{
@@ -357,6 +357,9 @@ impl Open {
                 button,
                 buttons,
                 click_count,
+                modifiers: 0,
+                delta_x: None,
+                delta_y: None,
             }
         });
         Self::send_input(cdp, &tab.session, Vec::from(events)).await
@@ -723,15 +726,17 @@ impl Open {
                 Some(_) => KeyEventKind::KeyDown,
                 None => KeyEventKind::RawKeyDown,
             },
-            key: stroke.key,
-            code: stroke.code,
+            key: stroke.key.into(),
+            code: stroke.code.into(),
             windows_virtual_key_code: stroke.code_number,
-            text: stroke.text,
+            text: stroke.text.map(Cow::Borrowed),
             modifiers: stroke.modifiers,
             commands: stroke.commands,
         };
         let up = input::DispatchKeyEvent {
             kind: KeyEventKind::KeyUp,
+            key: down.key.clone(),
+            code: down.code.clone(),
             text: None,
             commands: &[],
             ..down

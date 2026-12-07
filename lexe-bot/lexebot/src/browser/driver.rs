@@ -18,7 +18,8 @@
 //! - A page's dialogs are answered as they open ([`Tab::track`]), its requests
 //!   for a permission refused without a window, and its downloads saved in the
 //!   Downloads folder, within bounds ([`download`]).
-//! - A person may watch a chat's tab, beside the calls ([`live`]).
+//! - A person may watch a chat's tab and take its control, beside the calls
+//!   ([`live`]), and the chat's calls wait while they hold it.
 //! - The driver writes no file, only renames and removes downloads, so a
 //!   computer that sleeps leaves nothing of it half written. The browser keeps
 //!   its own stores safe.
@@ -221,6 +222,7 @@ struct Open {
 /// tabs keep their targets while it runs.
 #[derive(Default)]
 struct Chats {
+    /// Each chat's tab, which is no other chat's ([`Chats::give`]).
     in_use: HashMap<Chat, TargetId>,
     /// Each tab's number and when a call last used it, by target.
     known: HashMap<TargetId, Known>,
@@ -377,7 +379,7 @@ impl Driver {
         url: &Url,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Outcome, ToolError> {
-        let mut using = self.using(computer, say).await?;
+        let mut using = self.using_for(computer, chat, say).await?;
         let open = using.open();
         let target = match open.chat_tab(chat).await? {
             Some(target) => target,
@@ -394,7 +396,7 @@ impl Driver {
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Loaded, Happened), ToolError> {
-        let mut using = self.using(computer, say).await?;
+        let mut using = self.using_for(computer, chat, say).await?;
         let open = using.open();
         let target = open.chat_tab(chat).await?;
         let target = target.ok_or_else(helpers::no_tab)?;
@@ -414,7 +416,7 @@ impl Driver {
         if let Act::Upload { path, .. } = &mut act {
             *path = Self::file(computer, path).await?;
         }
-        let mut using = self.using(computer, say).await?;
+        let mut using = self.using_for(computer, chat, say).await?;
         let open = using.open();
         let target = open.chat_tab(chat).await?;
         let target = target.ok_or_else(helpers::no_tab)?;
@@ -429,13 +431,14 @@ impl Driver {
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Vec<Listed>, ToolError> {
-        let mut using = self.using(computer, say).await?;
+        let mut using = self.using_for(computer, chat, say).await?;
         let open = using.open();
         open.chat_tab(chat).await?;
         open.listed(chat).await
     }
 
-    /// Makes tab `number` `chat`'s tab in use, and reads its page.
+    /// Makes tab `number` `chat`'s tab in use, and no other chat's, and
+    /// reads its page.
     pub async fn switch(
         &self,
         computer: &dyn Computer,
@@ -443,11 +446,10 @@ impl Driver {
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Loaded, Happened), ToolError> {
-        let mut using = self.using(computer, say).await?;
+        let (mut using, target) =
+            self.using_numbered(computer, chat, number, say).await?;
         let open = using.open();
-        open.chat_tab(chat).await?;
-        let target = open.numbered(number)?;
-        open.chats.in_use.insert(chat, target.clone());
+        open.chats.give(chat, target.clone());
         open.use_tab(&target).await?;
         let loading = open.arrive(&target).await?;
         open.look(&target, loading).await
@@ -461,10 +463,9 @@ impl Driver {
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Vec<Listed>, ToolError> {
-        let mut using = self.using(computer, say).await?;
+        let (mut using, target) =
+            self.using_numbered(computer, chat, number, say).await?;
         let open = using.open();
-        open.chat_tab(chat).await?;
-        let target = open.numbered(number)?;
         open.close_tab(&target).await;
         open.listed(chat).await
     }
@@ -482,6 +483,47 @@ impl Driver {
                 let why = "There is no file at that path on your computer.";
                 ToolError::Failed(why.to_owned())
             })
+    }
+
+    /// The browser, attached or started, for one call of `chat`'s, once no
+    /// person holds control of its tab.
+    async fn using_for(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Using, ToolError> {
+        loop {
+            self.live.until_free(chat, say).await;
+            let using = self.using(computer, say).await?;
+            // A person may have taken control while the call waited.
+            if self.live.is_free(chat) {
+                return Ok(using);
+            }
+        }
+    }
+
+    /// The browser for one call of `chat`'s that switches to or closes tab
+    /// `number`, once no person holds control of the tab as any chat's, and
+    /// the tab, which no other chat has from then on.
+    async fn using_numbered(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        number: u32,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(Using, TargetId), ToolError> {
+        loop {
+            let mut using = self.using_for(computer, chat, say).await?;
+            let open = using.open();
+            open.chat_tab(chat).await?;
+            let target = open.numbered(number)?;
+            if self.live.take_tab(chat, &target) {
+                return Ok((using, target));
+            }
+            drop(using);
+            self.live.until_tab_free(&target, say).await;
+        }
     }
 
     /// The browser, attached or started, for one call.
@@ -521,6 +563,11 @@ impl Driver {
                 }
             }
             state.open = Some(open);
+        }
+        if let Some(open) = &mut state.open {
+            for (chat, target) in self.live.take_opened(&open.cdp) {
+                open.chats.give(chat, target);
+            }
         }
         Ok(Using {
             state,
@@ -702,6 +749,9 @@ impl Open {
             return Ok(None);
         };
         self.use_tab(&target).await?;
+        if self.live.take_touched(chat) {
+            self.tab(&target)?.refs.stale();
+        }
         Ok(Some(target))
     }
 
@@ -844,7 +894,8 @@ impl Open {
     }
 
     /// Closes the tabs unused longest, those no call has used first, until
-    /// there are [`Driver::MAX_TABS`] at most, but for `keep`.
+    /// there are [`Driver::MAX_TABS`] at most, but for `keep` and those a
+    /// person holds control of.
     async fn bound(
         &mut self,
         keep: Option<&TargetId>,
@@ -856,7 +907,10 @@ impl Open {
         }
         let mut unused = tabs
             .into_iter()
-            .filter(|(_, info)| Some(&info.target_id) != keep)
+            .filter(|(_, info)| {
+                let target = &info.target_id;
+                Some(target) != keep && !self.live.is_held(target)
+            })
             .map(|(number, info)| {
                 let used = self.chats.known.get(&info.target_id);
                 (used.and_then(|known| known.used), number, info.target_id)
@@ -1241,6 +1295,14 @@ impl Open {
                 return Ok(true);
             }
         }
+    }
+}
+
+impl Chats {
+    /// Makes `target` `chat`'s tab, and no other chat's.
+    fn give(&mut self, chat: Chat, target: TargetId) {
+        self.in_use.retain(|_, used| *used != target);
+        self.in_use.insert(chat, target);
     }
 }
 

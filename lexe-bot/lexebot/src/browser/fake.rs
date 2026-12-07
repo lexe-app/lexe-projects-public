@@ -365,6 +365,14 @@ impl FakeBrowser {
         self.0.lock().unwrap().heavy = true;
     }
 
+    /// Closes tab `target`, as a person would.
+    pub fn close_tab(&self, target: &str) {
+        let mut fake = self.0.lock().unwrap();
+        fake.tabs.retain(|tab| tab.target != target);
+        let destroyed = Fake::destroyed(target);
+        fake.push(vec![destroyed]);
+    }
+
     /// Starts it as a person would, without the driver.
     pub fn run(&self) -> u16 {
         self.0.lock().unwrap().start()
@@ -678,6 +686,14 @@ impl Fake {
                     }
                 }
                 return (sent, false);
+            }
+            "Page.getLayoutMetrics" => {
+                let (width, height) = FakeBrowser::VIEWPORT;
+                let viewport = json!({
+                    "clientWidth": width, "clientHeight": height,
+                    "pageX": 0, "pageY": 0,
+                });
+                result(json!({ "cssLayoutViewport": viewport }))
             }
             "Page.navigate" =>
                 return (self.navigate(id, session, params), false),

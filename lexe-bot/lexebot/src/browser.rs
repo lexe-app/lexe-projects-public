@@ -6,7 +6,8 @@
 //! its DevTools protocol ([`cdp`]). An act asks for approval as `shell`
 //! does; opening, reading, going back and the tabs don't. What a page says
 //! reaches the model only framed ([`untrusted`]). A person of the account
-//! may watch a chat's tab, as [`frame`] answers their device.
+//! may watch a chat's tab and take its mouse and keys, as [`frame`],
+//! [`control`] and [`input`] answer their device.
 
 use std::{panic::AssertUnwindSafe, sync::Arc};
 
@@ -16,7 +17,9 @@ use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Gate, Mode},
-    session::{BrowserFrameOutcome, ToClient},
+    session::{
+        BrowserControlOutcome, BrowserFrameOutcome, BrowserInput, ToClient,
+    },
 };
 use reqwest::Url;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -42,7 +45,7 @@ mod page;
 mod test;
 
 /// The browser of a cloud home's computer, which the agent's tools drive and
-/// a person of the account may watch.
+/// a person of the account may watch and take.
 pub struct Browser(Arc<Driver>);
 
 impl Browser {
@@ -98,7 +101,42 @@ pub fn frame(
     });
 }
 
-/// Forgets `client`, which has gone: its asks for pictures.
+/// Answers `client`'s `browser_control` `request`, which takes control of
+/// `chat`'s tab or gives it back.
+pub fn control(
+    home: &Home,
+    client: ClientId,
+    request: u64,
+    chat: ChatId,
+    take: bool,
+) {
+    let outcome = match &home.browser {
+        Some(Browser(driver)) =>
+            driver.control(client, helpers::root(home, chat), take),
+        None => BrowserControlOutcome::Refused {
+            why: helpers::NO_BROWSER.to_owned(),
+        },
+    };
+    home.hub
+        .send_to(client, ToClient::BrowserControl { request, outcome });
+}
+
+/// Takes `client`'s input to `chat`'s tab.
+pub fn input(
+    home: &Home,
+    client: ClientId,
+    chat: ChatId,
+    events: Vec<BrowserInput>,
+) {
+    if let Some(Browser(driver)) = &home.browser
+        && let Some(root) = helpers::root(home, chat)
+    {
+        driver.input(client, root, events);
+    }
+}
+
+/// Forgets `client`, which has gone: its asks for pictures, and its
+/// control.
 pub fn client_gone(home: &Home, client: ClientId) {
     if let Some(Browser(driver)) = &home.browser {
         driver.client_gone(client);
@@ -116,6 +154,8 @@ const GUIDELINES: &[&str] = &[
     "At a sign-in, a prompt for a code or a test of whether you are human, \
      stop and tell the user. Never ask for a password or a code in chat, \
      and never guess one.",
+    "The user may be watching your browser, and may take its mouse and \
+     keys, so a page can change between your calls.",
     "Before an act that spends money, sends anything to others or can't be \
      undone, say what it will do and get the user's yes first.",
 ];

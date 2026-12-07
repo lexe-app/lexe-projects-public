@@ -1,6 +1,8 @@
-use std::{collections::BTreeSet, env, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet, env, fs, path::Path, process, time::Duration,
+};
 
-use axum::{Router, response::Html, routing::get};
+use axum::{Router, http::header, response::Html, routing::get};
 use lexe_bot_agent::{
     computer::{local::LocalComputer, remote::RemoteComputer, server},
     test_utils::MemoryComputer,
@@ -14,13 +16,16 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::browser::{
     cdp::Command,
-    driver::Config,
-    fake::{FakeBrowser, Site},
+    driver::{Config, act::Act},
+    fake::{FakeBrowser, Reaction, Site},
+    page::View,
     test::node,
 };
 
 const URL: &str = "https://example.com/";
 const HELP: &str = "https://example.com/help";
+/// The row of the page's button, of element 2, as the fake lays it out.
+const BUTTON_Y: i32 = 45;
 
 /// A driver of a fake browser in which chat 1 shows [`URL`].
 struct Rig {
@@ -76,10 +81,36 @@ impl Rig {
         }
     }
 
+    /// Chat 1's view for `client`, without waiting for a picture.
+    async fn view(&self, client: ClientId) -> BrowserViewState {
+        self.driver.view_state(client, chat(1)).await
+    }
+
+    fn control(&self, client: ClientId, take: bool) -> BrowserControlOutcome {
+        self.driver.control(client, chat(1), take)
+    }
+
+    /// Sends `events` from `client` to chat 1's tab, and lets them land.
+    async fn input(&self, client: ClientId, events: Vec<BrowserInput>) {
+        self.driver.input(client, chat(1).unwrap(), events);
+        settle().await;
+    }
+
     /// Chat 1's tab, by its target.
     fn tab(&self) -> String {
-        let state = self.driver.live.lock();
-        state.tabs[&chat(1)].0.clone()
+        self.driver.live.tab(chat(1)).unwrap().0
+    }
+
+    /// Each input command the browser was sent of `method`, in a session
+    /// other than the driver's, with its params.
+    fn sent(&self, method: &str) -> Vec<Value> {
+        let sent = self.browser.sent(method).into_iter();
+        let ours = sent.filter(|command| {
+            command["sessionId"]
+                .as_str()
+                .is_some_and(|s| s.contains('~'))
+        });
+        ours.map(|command| command["params"].clone()).collect()
     }
 }
 
@@ -255,6 +286,280 @@ async fn a_second_ask_replaces_the_first() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn control_moves_between_devices_and_ends() {
+    let rig = Rig::new().await;
+    let refused = BrowserControlOutcome::Refused {
+        why: Live::NO_PAGE.to_owned(),
+    };
+    assert_eq!(rig.driver.control(1, chat(2), true), refused);
+
+    assert_eq!(rig.control(1, true), BrowserControlOutcome::Done);
+    assert_eq!(rig.view(1).await.control, BrowserControlState::Mine);
+    assert_eq!(rig.view(2).await.control, BrowserControlState::Other);
+
+    // A take moves it, and releases what the other device held.
+    rig.input(1, vec![key(KeyAct::Down, "Shift", "ShiftLeft")])
+        .await;
+    assert_eq!(rig.control(2, true), BrowserControlOutcome::Done);
+    settle().await;
+    assert_eq!(rig.view(1).await.control, BrowserControlState::Other);
+    let keys = rig.sent("Input.dispatchKeyEvent");
+    let kinds = keys.iter().map(|key| json!([key["type"], key["key"]]));
+    let kinds = kinds.collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [json!(["rawKeyDown", "Shift"]), json!(["keyUp", "Shift"])]
+    );
+
+    // It ends on a give back, a disconnect, or once it lapses, which
+    // releases what was held.
+    assert_eq!(rig.control(2, false), BrowserControlOutcome::Done);
+    assert_eq!(rig.view(2).await.control, BrowserControlState::None);
+    rig.control(2, true);
+    rig.driver.client_gone(2);
+    assert_eq!(rig.view(2).await.control, BrowserControlState::None);
+
+    rig.control(1, true);
+    let down = pointer(PointerAct::Down, PointerButton::Left, 50, BUTTON_Y);
+    rig.input(1, vec![down]).await;
+    time::sleep(Live::LAPSE - Duration::from_secs(5)).await;
+    assert_eq!(rig.view(1).await.control, BrowserControlState::Mine);
+    time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(rig.view(1).await.control, BrowserControlState::None);
+    let mouse = rig.sent("Input.dispatchMouseEvent");
+    assert_eq!(mouse.last().unwrap()["type"], "mouseReleased");
+    let detached = rig.browser.sent("Target.detachFromTarget");
+    assert!(!detached.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_agent_waits_while_a_person_holds_control() {
+    let rig = Rig::new().await;
+    rig.control(1, true);
+
+    let reading = |said: Arc<Mutex<String>>| {
+        let (driver, computer) = (rig.driver.clone(), rig.computer.clone());
+        tokio::spawn(async move {
+            let mut say = |text: &str| said.lock().unwrap().push_str(text);
+            let read = driver.read(&*computer, chat(1), &mut say).await;
+            read.map(|(loaded, _)| loaded.title).map_err(drop)
+        })
+    };
+    let said = Arc::<Mutex<String>>::default();
+    let read = reading(said.clone());
+    settle().await;
+    assert!(!read.is_finished());
+    assert_eq!(*said.lock().unwrap(), format!("{WAITING}\n"));
+    assert!(rig.view(1).await.waiting);
+
+    rig.control(1, false);
+    assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
+    assert!(!rig.view(1).await.waiting);
+
+    // A Stop ends the wait.
+    rig.control(1, true);
+    let read = reading(Arc::default());
+    settle().await;
+    assert!(rig.view(1).await.waiting);
+    read.abort();
+    let _ = read.await;
+    assert!(!rig.view(1).await.waiting);
+}
+
+/// A tab is one chat's at most, so one person holds its control: another
+/// chat's switch to it waits for them, then takes it from its chat.
+#[tokio::test(start_paused = true)]
+async fn a_switch_to_a_held_tab_waits_then_takes_it() {
+    let rig = Rig::new().await;
+    let tabs = rig.driver.tabs(&*rig.computer, chat(1), &mut |_| ()).await;
+    let tabs = tabs.unwrap();
+    let number = tabs.iter().find(|tab| tab.url == URL).unwrap().number;
+    rig.control(1, true);
+
+    let (driver, computer) = (rig.driver.clone(), rig.computer.clone());
+    let switching = tokio::spawn(async move {
+        let switched = driver
+            .switch(&*computer, chat(2), number, &mut |_| ())
+            .await;
+        switched.map(|(loaded, _)| loaded.title).map_err(drop)
+    });
+    settle().await;
+    assert!(!switching.is_finished());
+    assert!(rig.view(1).await.waiting);
+
+    rig.control(1, false);
+    assert_eq!(switching.await.unwrap(), Ok("Example".to_owned()));
+    let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;
+    let why = read.err().unwrap().to_string();
+    assert!(why.contains(Driver::NO_TAB), "{why}");
+
+    // Its chat now has no tab, so only the switching chat's person takes it.
+    let refused = BrowserControlOutcome::Refused {
+        why: Live::NO_PAGE.to_owned(),
+    };
+    assert_eq!(rig.control(1, true), refused);
+    let taken = rig.driver.control(2, chat(2), true);
+    assert_eq!(taken, BrowserControlOutcome::Done);
+    assert_eq!(rig.driver.live.lock().controls.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_goes_to_the_tab_in_order() {
+    let rig = Rig::new().await;
+    // Only the device that holds control sends input.
+    rig.input(1, vec![key(KeyAct::Down, "a", "KeyA")]).await;
+    rig.control(1, true);
+    rig.input(2, vec![key(KeyAct::Down, "a", "KeyA")]).await;
+    assert!(rig.sent("Input.dispatchKeyEvent").is_empty());
+
+    let left = PointerButton::Left;
+    rig.input(
+        1,
+        vec![
+            pointer(PointerAct::Move, left, 50, BUTTON_Y),
+            pointer(PointerAct::Down, left, 50, BUTTON_Y),
+            pointer(PointerAct::Up, left, 50, BUTTON_Y),
+            // The right button would open the browser's own menu.
+            pointer(PointerAct::Down, PointerButton::Right, 50, BUTTON_Y),
+            // An up of a button not down, and a point past the viewport.
+            pointer(PointerAct::Up, PointerButton::Middle, 50, BUTTON_Y),
+            pointer(PointerAct::Move, left, 9000, -5),
+            BrowserInput::Wheel {
+                x: 10,
+                y: 10,
+                dx: 0,
+                dy: 50_000,
+            },
+        ],
+    )
+    .await;
+    let mouse = rig.sent("Input.dispatchMouseEvent");
+    let fields = ["type", "x", "y", "button", "buttons", "clickCount"];
+    let shown = mouse.iter().map(|event| {
+        Value::Array(fields.map(|field| event[field].clone()).to_vec())
+    });
+    let shown = shown.collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        [
+            json!(["mouseMoved", 50.0, 45.0, "none", 0, 0]),
+            json!(["mousePressed", 50.0, 45.0, "left", 1, 1]),
+            json!(["mouseReleased", 50.0, 45.0, "left", 0, 1]),
+            json!(["mouseMoved", 640.0, 0.0, "none", 0, 0]),
+            json!(["mouseWheel", 10.0, 10.0, "none", 0, 0]),
+        ]
+    );
+    let wheel = mouse.last().unwrap();
+    assert_eq!(
+        json!([wheel["deltaX"], wheel["deltaY"]]),
+        json!([0.0, 10_000.0])
+    );
+
+    rig.input(
+        1,
+        vec![
+            key(KeyAct::Down, "a", "KeyA"),
+            key(KeyAct::Up, "a", "KeyA"),
+            key(KeyAct::Down, "Enter", "Enter"),
+            key(KeyAct::Up, "Enter", "Enter"),
+            BrowserInput::Key {
+                act: KeyAct::Down,
+                key: "c".to_owned(),
+                code: "KeyC".to_owned(),
+                ctrl: true,
+                shift: false,
+                alt: false,
+                meta: false,
+            },
+            // Neither a named key nor a character.
+            key(KeyAct::Down, "Dead", "Quote"),
+            BrowserInput::Text {
+                text: "héllo".to_owned(),
+            },
+        ],
+    )
+    .await;
+    let keys = rig.sent("Input.dispatchKeyEvent");
+    let fields = [
+        "type",
+        "key",
+        "code",
+        "windowsVirtualKeyCode",
+        "text",
+        "modifiers",
+    ];
+    let shown = keys.iter().map(|event| {
+        Value::Array(fields.map(|field| event[field].clone()).to_vec())
+    });
+    let shown = shown.collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        [
+            json!(["keyDown", "a", "KeyA", 65, "a", 0]),
+            json!(["keyUp", "a", "KeyA", 65, null, 0]),
+            json!(["keyDown", "Enter", "Enter", 13, "\r", 0]),
+            json!(["keyUp", "Enter", "Enter", 13, null, 0]),
+            json!(["rawKeyDown", "c", "KeyC", 67, null, 2]),
+        ]
+    );
+    let text = rig.sent("Input.insertText");
+    assert_eq!(text, [json!({ "text": "héllo" })]);
+
+    // A message's events past the most are dropped.
+    let moves = (0..100).map(|x| pointer(PointerAct::Move, left, x, 0));
+    rig.input(1, moves.collect()).await;
+    let mouse = rig.sent("Input.dispatchMouseEvent");
+    assert_eq!(mouse.len(), 5 + BrowserInput::MAX_EVENTS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_is_bounded() {
+    let rig = Rig::new().await;
+    rig.control(1, true);
+    let left = PointerButton::Left;
+    let mut events = vec![
+        BrowserInput::Text {
+            text: "a".repeat(BrowserInput::MAX_TEXT_CHARS + 1),
+        },
+        BrowserInput::Text {
+            text: String::new(),
+        },
+        BrowserInput::Pointer {
+            act: PointerAct::Down,
+            x: 50,
+            y: BUTTON_Y,
+            button: left,
+            clicks: 200,
+        },
+        BrowserInput::Unknown,
+    ];
+    // More keys held at once than the most.
+    let letters = ('a'..='z').map(|letter| {
+        let code = format!("Key{}", letter.to_ascii_uppercase());
+        key(KeyAct::Down, &letter.to_string(), &code)
+    });
+    events.extend(letters);
+    rig.input(1, events).await;
+    assert!(rig.sent("Input.insertText").is_empty());
+    let mouse = rig.sent("Input.dispatchMouseEvent");
+    assert_eq!(mouse[0]["clickCount"], 3);
+    let keys = rig.sent("Input.dispatchKeyEvent");
+    assert_eq!(keys.len(), Hand::MAX_KEYS);
+
+    // A device's input goes no faster than its rate.
+    let moves = || {
+        let moves = (0..64).map(|x| pointer(PointerAct::Move, left, x, 0));
+        moves.collect::<Vec<_>>()
+    };
+    for _ in 0..10 {
+        rig.driver.input(1, chat(1).unwrap(), moves());
+    }
+    settle().await;
+    let moved = rig.sent("Input.dispatchMouseEvent").len() - 1;
+    assert_eq!(moved, Live::INPUT_RATE as usize);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_ask_while_a_call_holds_the_browser_is_answered() {
     let rig = Rig::new().await;
     // As a call that waits on a slow page holds it.
@@ -264,6 +569,205 @@ async fn an_ask_while_a_call_holds_the_browser_is_answered() {
     assert!(asked.elapsed() < Duration::from_secs(1));
     assert_eq!(framed.view.title, "Example");
     drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn references_go_stale_after_input() {
+    let rig = Rig::new().await;
+    let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;
+    let button = reference(&read.unwrap().0.text.view(View::Full), "Buy");
+    let click = || Act::Click {
+        reference: button.clone(),
+    };
+    rig.control(1, true);
+    let moved = pointer(PointerAct::Move, PointerButton::Left, 1, 1);
+    rig.input(1, vec![moved]).await;
+    rig.control(1, false);
+
+    let computer = &*rig.computer;
+    let act = rig
+        .driver
+        .act(computer, chat(1), click(), &mut |_| ())
+        .await;
+    let Err(error) = act else {
+        panic!("Acted on a stale reference");
+    };
+    assert!(error.to_string().contains("changed"), "{error}");
+
+    // A read makes them good again.
+    rig.driver
+        .read(&*rig.computer, chat(1), &mut |_| ())
+        .await
+        .unwrap();
+    let act = rig
+        .driver
+        .act(computer, chat(1), click(), &mut |_| ())
+        .await;
+    act.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_persons_click_does_as_the_agents_does() {
+    let rig = Rig::new().await;
+    let tab = rig.tab();
+    let click = || {
+        let left = PointerButton::Left;
+        vec![
+            pointer(PointerAct::Down, left, 50, BUTTON_Y),
+            pointer(PointerAct::Up, left, 50, BUTTON_Y),
+        ]
+    };
+    rig.control(1, true);
+    settle().await;
+    // The file chooser is caught in the hand's session, so no window opens.
+    let caught = rig.browser.sent("Page.setInterceptFileChooserDialog");
+    let caught = caught.last().unwrap();
+    assert!(caught["sessionId"].as_str().unwrap().contains('~'));
+    assert_eq!(caught["params"]["enabled"], true);
+
+    // A dialog is answered, and a download canceled, as between calls.
+    let dialog = Reaction::Dialog("alert".to_owned(), "Hello".to_owned());
+    let download = Reaction::Download("report.pdf".to_owned());
+    rig.browser.on_click(2, vec![dialog, download]);
+    rig.input(1, click()).await;
+    assert_eq!(rig.sent("Page.handleJavaScriptDialog").len(), 1);
+    assert_eq!(rig.browser.download_behavior(), "deny");
+    assert_eq!(rig.browser.canceled().len(), 1);
+
+    // A new tab is the chat's: the view and the hand follow it.
+    rig.browser
+        .on_click(2, vec![Reaction::NewTab(HELP.to_owned())]);
+    rig.input(1, click()).await;
+    let opened = rig.tab();
+    assert_ne!(opened, tab);
+    let framed = rig.picture(1, None).await;
+    assert_eq!(framed.view.title, "Help");
+    let on_opened = |command: &Value| {
+        let session = command["sessionId"].as_str().unwrap();
+        session.split('~').next() == Some(&format!("s-{opened}"))
+    };
+    let started = rig.browser.sent("Page.startScreencast");
+    assert!(on_opened(started.last().unwrap()));
+    rig.input(1, vec![key(KeyAct::Down, "a", "KeyA")]).await;
+    let keys = rig.browser.sent("Input.dispatchKeyEvent");
+    assert!(on_opened(keys.last().unwrap()));
+
+    // Once it closes, the chat is back on the tab that opened it.
+    rig.browser.close_tab(opened.as_str());
+    settle().await;
+    assert_eq!(rig.tab(), tab);
+
+    // The agent's next call takes the tab a click opened as the chat's.
+    rig.input(1, click()).await;
+    assert_ne!(rig.tab(), tab);
+    rig.control(1, false);
+    let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;
+    assert_eq!(read.unwrap().0.title, "Help");
+}
+
+/// A press on a list focuses it rather than opening it: its list would be
+/// a window of the browser's own, which no picture shows. While it has the
+/// focus, the keys that would open it are dropped, and the others choose.
+#[tokio::test(start_paused = true)]
+async fn a_persons_press_on_a_list_focuses_it() {
+    let rig = Rig::new().await;
+    let list = "https://example.com/list";
+    let nodes = vec![
+        node(1, "RootWebArea", "List", &[2, 3]),
+        node(2, "combobox", "Pick", &[]),
+        node(3, "button", "Buy", &[]),
+    ];
+    let site = Site {
+        title: "List".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    rig.browser.serve(list, site);
+    let url = Url::parse(list).unwrap();
+    let say = &mut |_: &str| ();
+    let opened = rig.driver.open(&*rig.computer, chat(1), &url, say).await;
+    opened.unwrap();
+    rig.control(1, true);
+    let press = |y| {
+        let left = PointerButton::Left;
+        vec![
+            pointer(PointerAct::Down, left, 50, y),
+            pointer(PointerAct::Up, left, 50, y),
+        ]
+    };
+    let tap = |name: &str, code: &str| {
+        vec![key(KeyAct::Down, name, code), key(KeyAct::Up, name, code)]
+    };
+    let pressed = || rig.sent("Input.dispatchMouseEvent").len();
+    let keyed = || rig.sent("Input.dispatchKeyEvent").len();
+
+    // The list, element 2, is focused, not pressed.
+    rig.input(1, press(BUTTON_Y)).await;
+    assert_eq!(pressed(), 0);
+    let focused = rig.sent("DOM.focus");
+    assert_eq!(focused.last().unwrap()["backendNodeId"], 2);
+
+    // Space, Enter, F4 and Alt with an arrow would open it; an arrow alone
+    // chooses.
+    let mut alt_down = key(KeyAct::Down, "ArrowDown", "ArrowDown");
+    if let BrowserInput::Key { alt, .. } = &mut alt_down {
+        *alt = true;
+    }
+    let openers = [tap(" ", "Space"), tap("Enter", "Enter"), tap("F4", "F4")];
+    rig.input(1, [openers.concat(), vec![alt_down]].concat())
+        .await;
+    assert_eq!(keyed(), 0);
+    rig.input(1, tap("ArrowDown", "ArrowDown")).await;
+    assert_eq!(keyed(), 2);
+
+    // A press elsewhere is pressed, and then Space goes on.
+    rig.input(1, press(BUTTON_Y + 20)).await;
+    assert_eq!(pressed(), 2);
+    rig.input(1, tap(" ", "Space")).await;
+    assert_eq!(keyed(), 4);
+}
+
+#[test]
+fn keys_map_as_a_keyboard_does() {
+    let mapped = |key: &str, code: &str, typing: bool| {
+        Key::new(key, code, typing)
+            .map(|key| (key.key, key.code, key.number, key.text))
+    };
+    let typed = |key: &'static str,
+                 code: &'static str,
+                 number: u32,
+                 text: Option<&'static str>| {
+        Some((
+            Cow::Borrowed(key),
+            Cow::Borrowed(code),
+            number,
+            text.map(Cow::Borrowed),
+        ))
+    };
+    assert_eq!(mapped("a", "KeyA", true), typed("a", "KeyA", 65, Some("a")));
+    assert_eq!(mapped("A", "KeyA", true), typed("A", "KeyA", 65, Some("A")));
+    assert_eq!(mapped("a", "KeyA", false), typed("a", "KeyA", 65, None));
+    assert_eq!(
+        mapped("1", "Numpad1", true),
+        typed("1", "Numpad1", 97, Some("1"))
+    );
+    assert_eq!(
+        mapped(";", "Semicolon", true),
+        typed(";", "Semicolon", 186, Some(";"))
+    );
+    assert_eq!(mapped("é", "", true), typed("é", "", 0, Some("é")));
+    // A code the table doesn't know is left out.
+    assert_eq!(mapped("q", "Nonsense", true), typed("q", "", 81, Some("q")));
+    assert_eq!(
+        mapped("Enter", "NumpadEnter", true),
+        typed("Enter", "NumpadEnter", 13, Some("\r"))
+    );
+    assert_eq!(
+        mapped("ArrowUp", "ArrowUp", true),
+        typed("ArrowUp", "ArrowUp", 38, None)
+    );
+    assert_eq!(mapped("Dead", "Quote", true), None);
+    assert_eq!(mapped("\u{7f}", "Delete", true), None);
+    assert_eq!(mapped("", "", true), None);
 }
 
 /// The live view of a real browser, on pages served here: what devices are
@@ -320,6 +824,81 @@ async fn a_real_browser_is_seen_and_handled() {
     assert!(framed.clone().all(|seen| seen.len <= max_len));
     assert!(framed.clone().count() >= 3, "{seen:?}");
 
+    // A person's click and typing land in a form.
+    real.open(1, "/form").await;
+    assert_eq!(real.control(1, true), BrowserControlOutcome::Done);
+    let typed = vec![
+        BrowserInput::Text {
+            text: "Quokk".to_owned(),
+        },
+        key(KeyAct::Down, "a", "KeyA"),
+        key(KeyAct::Up, "a", "KeyA"),
+    ];
+    real.input(Real::click(Real::ROWS[0])).await;
+    real.input(typed).await;
+    real.input(Real::click(Real::ROWS[1])).await;
+    real.control(1, false);
+    let lines = real.read(1).await;
+    assert!(
+        lines.iter().any(|line| line.contains("Sent Quokka")),
+        "{lines:?}"
+    );
+
+    // A person's click on a file chooser, a dialog and a download opens no
+    // window, and the page goes on.
+    real.open(1, "/links").await;
+    let windows = Real::windows();
+    real.control(1, true);
+    real.input(Real::click(Real::ROWS[3])).await;
+    real.input(Real::click(Real::ROWS[1])).await;
+    real.input(Real::click(Real::ROWS[2])).await;
+    settle().await;
+    let now = Real::windows();
+    let opened = now.difference(&windows).collect::<Vec<_>>();
+    let before = windows.len();
+    println!("windows: {before} before, then opened {opened:?}");
+    real.control(1, false);
+    let lines = real.read(1).await;
+    assert!(
+        lines.iter().any(|line| line.contains("Alerted")),
+        "{lines:?}"
+    );
+    let downloads = home.path().join("Downloads");
+    let downloaded = fs::read_dir(&downloads).into_iter().flatten();
+    assert_eq!(downloaded.count(), 0);
+
+    // A press on a list focuses it, and opens no window, nor does Space;
+    // an arrow then chooses.
+    let windows = Real::windows();
+    real.control(1, true);
+    real.input(Real::click(Real::ROWS[5])).await;
+    let tap = |name: &str, code: &str| {
+        vec![key(KeyAct::Down, name, code), key(KeyAct::Up, name, code)]
+    };
+    real.input(tap(" ", "Space")).await;
+    real.input(tap("ArrowDown", "ArrowDown")).await;
+    settle().await;
+    let opened = Real::windows().difference(&windows).count();
+    println!("select: opened {opened} windows");
+    assert_eq!(opened, 0);
+    real.control(1, false);
+    let lines = real.read(1).await;
+    assert!(
+        lines.iter().any(|line| line.contains("Picked Two")),
+        "{lines:?}"
+    );
+
+    // A tab a person's click opens is the chat's, and the view follows it.
+    let tab = real.driver.live.tab(chat(1));
+    real.control(1, true);
+    real.input(Real::click(Real::ROWS[0])).await;
+    settle().await;
+    assert_ne!(real.driver.live.tab(chat(1)), tab);
+    let seen = real.watch(1, 1, 640, Duration::ZERO).await;
+    assert_eq!(seen[0].title, "Still");
+    real.control(1, false);
+    assert_eq!(real.read(1).await[0], "Still");
+
     // Two chats watched at once: each stream brings its tab to the front.
     real.open(1, "/clock").await;
     real.open(2, "/clock").await;
@@ -373,9 +952,49 @@ fn page(title: &str) -> Site {
     }
 }
 
+fn pointer(
+    act: PointerAct,
+    button: PointerButton,
+    x: i32,
+    y: i32,
+) -> BrowserInput {
+    BrowserInput::Pointer {
+        act,
+        x,
+        y,
+        button,
+        clicks: 1,
+    }
+}
+
+fn key(act: KeyAct, key: &str, code: &str) -> BrowserInput {
+    BrowserInput::Key {
+        act,
+        key: key.to_owned(),
+        code: code.to_owned(),
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+    }
+}
+
+/// The reference of the line of `lines` that holds `thing`.
+fn reference(lines: &[String], thing: &str) -> String {
+    let line = lines.iter().find(|line| line.contains(thing)).unwrap();
+    let (_, rest) = line.split_once("[").unwrap();
+    let (reference, _) = rest.split_once(']').unwrap();
+    reference.to_owned()
+}
+
 fn jpeg_size(jpeg: &[u8]) -> (u32, u32) {
     let reader = ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg);
     reader.into_dimensions().unwrap()
+}
+
+/// Lets what was sent land.
+async fn settle() {
+    time::sleep(Duration::from_secs(1)).await;
 }
 
 /// A driver of a real browser, on a computer here, with [`Real::site`].
@@ -409,6 +1028,9 @@ impl Command for CreateWindow {
 }
 
 impl Real {
+    /// The middle of each row of [`Real::serve`]'s pages, in CSS pixels.
+    const ROWS: [i32; 6] = [30, 90, 150, 210, 270, 330];
+
     /// A real browser's driver, on a computer whose home is `home`.
     async fn new(home: &Path) -> Self {
         let site = Self::serve().await;
@@ -426,6 +1048,14 @@ impl Real {
 
     /// Serves the test's pages, and answers their site.
     async fn serve() -> String {
+        // Each control fills a row, 300 by 40 pixels, of [`Self::ROWS`].
+        let rows = "<style>body { margin: 0; font: 20px sans-serif } \
+                    .row { position: absolute; left: 10px; width: 300px; \
+                    height: 40px }</style>";
+        let row = |n: usize| {
+            let top = n * 60 + 10;
+            format!("class=row style=\"top: {top}px\"")
+        };
         let clock = "<title>Clock</title><p id=t></p><script>\
                      setInterval(() => t.textContent = Date.now(), 50)\
                      </script>";
@@ -440,10 +1070,30 @@ impl Real {
                      u[i] = (Math.random() * 0x1000000) | 0xff000000; \
                      x.putImageData(d, 0, 0); requestAnimationFrame(draw) } \
                      draw()</script>";
+        let [first, second, third, fourth, fifth, sixth] =
+            [0, 1, 2, 3, 4, 5].map(row);
+        let form = format!(
+            "<title>Form</title>{rows}<input id=who aria-label=Name {first}>\
+             <button {second} onclick=\"out.textContent = 'Sent ' + \
+             who.value\">Send</button><p id=out {third}>Waiting</p>"
+        );
+        let links = format!(
+            "<title>Links</title>{rows}<a href=/still target=_blank {first}>\
+             New tab</a><button {second} onclick=\"alert('Hi'); \
+             said.textContent = 'Alerted'\">Alert</button><a href=/file \
+             {third}>Notes</a><input type=file aria-label=File {fourth}>\
+             <p id=said {fifth}>Quiet</p><select aria-label=Pick {sixth} \
+             onchange=\"said.textContent = 'Picked ' + this.value\">\
+             <option>One<option>Two</select>"
+        );
+        let attachment = [(header::CONTENT_DISPOSITION, "attachment")];
         let router = Router::new()
             .route("/clock", get(Html(clock)))
             .route("/still", get(Html(still)))
             .route("/noise", get(Html(noise)))
+            .route("/form", get(Html(form)))
+            .route("/links", get(Html(links)))
+            .route("/file", get((attachment, "Notes.")))
             .route(
                 "/slow",
                 get(|| async {
@@ -466,6 +1116,26 @@ impl Real {
             .open(computer, chat(n), &url, say)
             .await
             .unwrap();
+    }
+
+    /// Chat `n`'s page as lines: its title, then its text.
+    async fn read(&self, n: u8) -> Vec<String> {
+        let computer = &*self.computer;
+        let say = &mut |_: &str| ();
+        let read = self.driver.read(computer, chat(n), say).await;
+        let (loaded, _) = read.unwrap();
+        let lines = loaded.text.view(View::Full);
+        [loaded.title].into_iter().chain(lines).collect()
+    }
+
+    fn control(&self, client: ClientId, take: bool) -> BrowserControlOutcome {
+        self.driver.control(client, chat(1), take)
+    }
+
+    /// Sends `events` from device 1 to chat 1's tab, and lets them land.
+    async fn input(&self, events: Vec<BrowserInput>) {
+        self.driver.input(1, chat(1).unwrap(), events);
+        settle().await;
     }
 
     /// Asks for chat `n`'s pictures as device `client` for `length`, and
@@ -536,5 +1206,28 @@ impl Real {
              {least:?}..{most:?} bytes, sized {sizes:?}, viewports \
              {viewports:?}, titled {titles:?}"
         );
+    }
+
+    /// Clicks with the left button at the middle of a row.
+    fn click(y: i32) -> Vec<BrowserInput> {
+        let left = PointerButton::Left;
+        vec![
+            pointer(PointerAct::Down, left, 100, y),
+            pointer(PointerAct::Up, left, 100, y),
+        ]
+    }
+
+    /// The display's windows, by `xwininfo`, each as its line, or none
+    /// where it can't run.
+    fn windows() -> BTreeSet<String> {
+        let display = env::var(Config::DISPLAY_VAR);
+        let display = display.unwrap_or_else(|_| Config::DISPLAY.to_owned());
+        let args = ["-root", "-tree", "-display", &display];
+        let listed = process::Command::new("xwininfo").args(args).output();
+        let listed = listed.map(|listed| listed.stdout).unwrap_or_default();
+        let listed = String::from_utf8_lossy(&listed);
+        let windows = listed.lines().map(str::trim);
+        let windows = windows.filter(|line| line.starts_with("0x"));
+        windows.map(str::to_owned).collect()
     }
 }

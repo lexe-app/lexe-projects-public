@@ -8,6 +8,7 @@
 //! [`Command`] and an event as an [`Event`], in a module for each domain.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{
         Arc, Mutex, Weak,
@@ -1024,6 +1025,29 @@ pub mod page {
         type Returns = Empty;
     }
 
+    /// `Page.getLayoutMetrics`.
+    #[derive(Serialize)]
+    pub struct GetLayoutMetrics {}
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LayoutMetrics {
+        pub css_layout_viewport: LayoutViewport,
+    }
+
+    /// The viewport, in CSS pixels.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LayoutViewport {
+        pub client_width: f64,
+        pub client_height: f64,
+    }
+
+    impl Command for GetLayoutMetrics {
+        const METHOD: &'static str = "Page.getLayoutMetrics";
+        type Returns = LayoutMetrics;
+    }
+
     /// `Page.fileChooserOpened`.
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1207,11 +1231,20 @@ pub mod input {
         pub kind: MouseEventKind,
         pub x: f64,
         pub y: f64,
-        /// `left`, or `none` for a move.
+        /// `left`, `middle` or `right`, or `none` for a move.
         pub button: &'static str,
-        /// The buttons held, as a bit for each: 1 for the left.
+        /// The buttons held, as a bit for each: 1 for the left, 2 the
+        /// right, 4 the middle.
         pub buttons: u32,
         pub click_count: u32,
+        /// The keys held, as [`DispatchKeyEvent::modifiers`].
+        #[serde(skip_serializing_if = "is_zero")]
+        pub modifiers: u32,
+        /// How far a wheel turned, in CSS pixels.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub delta_x: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub delta_y: Option<f64>,
     }
 
     #[derive(Copy, Clone, Debug, Serialize)]
@@ -1222,6 +1255,8 @@ pub mod input {
         Pressed,
         #[serde(rename = "mouseReleased")]
         Released,
+        #[serde(rename = "mouseWheel")]
+        Wheel,
     }
 
     impl Command for DispatchMouseEvent {
@@ -1235,13 +1270,14 @@ pub mod input {
     pub struct DispatchKeyEvent {
         #[serde(rename = "type")]
         pub kind: KeyEventKind,
-        pub key: &'static str,
-        pub code: &'static str,
+        pub key: Cow<'static, str>,
+        pub code: Cow<'static, str>,
         pub windows_virtual_key_code: u32,
         /// What it types, if it types something.
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub text: Option<&'static str>,
-        /// The keys held, as a bit for each: 2 for Control, 8 for Shift.
+        pub text: Option<Cow<'static, str>>,
+        /// The keys held, as a bit for each: 1 for Alt, 2 Control, 4 Meta,
+        /// 8 Shift.
         pub modifiers: u32,
         /// Editing commands to run, as `selectAll`.
         #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -1273,6 +1309,10 @@ pub mod input {
     impl Command for InsertText {
         const METHOD: &'static str = "Input.insertText";
         type Returns = Empty;
+    }
+
+    fn is_zero(n: &u32) -> bool {
+        *n == 0
     }
 }
 

@@ -358,6 +358,8 @@ impl Home {
                 | ToHome::StartOver
                 | ToHome::Update
                 | ToHome::BrowserFrame { .. }
+                | ToHome::BrowserControl { .. }
+                | ToHome::BrowserInput { .. }
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -420,6 +422,13 @@ impl Home {
                 after,
                 max_width,
             } => browser::frame(self, client, request, chat, after, max_width),
+            ToHome::BrowserControl {
+                request,
+                chat,
+                take,
+            } => browser::control(self, client, request, chat, take),
+            ToHome::BrowserInput { chat, events } =>
+                browser::input(self, client, chat, events),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::PutSecret {
@@ -439,8 +448,6 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::BrowserControl { .. }
-            | ToHome::BrowserInput { .. }
             | ToHome::Unknown => (),
         }
     }

@@ -78,6 +78,9 @@ pub struct Refs {
     /// The fields seen as password fields. A page may make one plain, to
     /// show what was typed, so a field stays one while its document lives.
     passwords: HashSet<(SessionId, BackendNodeId)>,
+    /// Whether the page changed in a way they don't follow, as by a
+    /// person's input, since the page was last read.
+    stale: bool,
 }
 
 struct Line {
@@ -336,6 +339,7 @@ impl Refs {
     /// Forgets the references unless they are of `document`, the main
     /// frame's.
     pub fn keep_for(&mut self, document: &LoaderId) {
+        self.stale = false;
         if !self.is_of(document) {
             self.document = Some(document.clone());
             self.by_node.clear();
@@ -349,6 +353,11 @@ impl Refs {
         self.document.as_ref() == Some(document)
     }
 
+    /// Makes them stale until the page is read again.
+    pub fn stale(&mut self) {
+        self.stale = true;
+    }
+
     /// The node `reference`, as `e3`, is of, while the main frame's
     /// document is still `document`.
     pub fn node(
@@ -356,7 +365,7 @@ impl Refs {
         document: &LoaderId,
         reference: &str,
     ) -> Result<&(SessionId, BackendNodeId), String> {
-        if !self.is_of(document) {
+        if self.stale || !self.is_of(document) {
             return Err(Self::STALE.to_owned());
         }
         reference
