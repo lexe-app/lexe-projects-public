@@ -42,6 +42,7 @@ impl ToolTitle {
             let found = args.iter().rfind(|(name, _)| name == key);
             found.and_then(|(_, value)| value.as_deref())
         };
+        let has = |key: &str| args.iter().any(|(name, _)| name == key);
         let done = status == ToolStatus::Done;
         let words = |working, finished| if done { finished } else { working };
 
@@ -80,6 +81,22 @@ impl ToolTitle {
                 ),
             "browser_read" =>
                 (words("Reading the page", "Read the page"), None),
+            "browser_click" => (words("Clicking", "Clicked"), arg("element")),
+            // What it types is never shown, as it may be a password.
+            "browser_type" =>
+                (words("Typing into", "Typed into"), arg("element")),
+            "browser_choose" => (words("Choosing", "Chose"), arg("option")),
+            "browser_key" => (words("Pressing", "Pressed"), arg("key")),
+            "browser_back" => (words("Going back", "Went back"), None),
+            "browser_upload" => (
+                words("Uploading", "Uploaded"),
+                arg("path").map(|path| path.rsplit('/').next().unwrap_or(path)),
+            ),
+            "browser_tabs" if has("switch") =>
+                (words("Switching tabs", "Switched tabs"), None),
+            "browser_tabs" if has("close") =>
+                (words("Closing a tab", "Closed a tab"), None),
+            "browser_tabs" => (words("Listing tabs", "Listed tabs"), None),
             "remember" => (words("Remembering:", "Remembered:"), arg("note")),
             "edit_memory"
                 if done
@@ -402,6 +419,12 @@ mod test {
     web_search query: Searching the web for | Searched the web for
     browser_open url: Opening | Opened
     browser_read find: Searching the page for | Searched the page for
+    browser_click element: Clicking | Clicked
+    browser_type element: Typing into | Typed into
+    browser_choose option: Choosing | Chose
+    browser_key key: Pressing | Pressed
+    browser_back -: Going back | Went back
+    browser_upload path: Uploading | Uploaded
     remember note: Remembering: | Remembered:
     edit_memory -: Changing its memory | Changed its memory
     list_connections -: Checking your connections | Checked your connections
@@ -462,6 +485,41 @@ mod test {
             }
             let expected = (done_words.to_owned(), detail);
             assert_eq!(shown(name, &input, ToolStatus::Done), expected);
+        }
+    }
+
+    /// An act in the browser shows the model's words for what it acts on,
+    /// without the marks that would make them read as other words, and
+    /// never what it types. An upload shows its file's name, and a call of
+    /// `browser_tabs` what it does with the tabs.
+    #[test]
+    fn a_browser_title_shows_what_it_acts_on() {
+        let done = ToolStatus::Done;
+        let input = r#"{"ref":"e3","element":"\u202egnp.exe","text":"pw"}"#;
+        let typed = ("Typed into".to_owned(), Some("gnp.exe".to_owned()));
+        assert_eq!(shown("browser_type", input, done), typed);
+        let input = r#"{"ref":"e3","text":"hunter2","enter":true}"#;
+        let typed = ("Typed into".to_owned(), None);
+        assert_eq!(shown("browser_type", input, done), typed);
+        for status in [ToolStatus::Writing, ToolStatus::Running] {
+            let (action, detail) = shown("browser_type", input, status);
+            assert_eq!((action.as_str(), detail), ("Typing into", None));
+        }
+
+        let input = r#"{"ref":"e4","path":"~/photos/quokka.jpg"}"#;
+        let uploaded = ("Uploaded".to_owned(), Some("quokka.jpg".to_owned()));
+        assert_eq!(shown("browser_upload", input, done), uploaded);
+
+        let tabs = [
+            ("{}", "Listing tabs", "Listed tabs"),
+            (r#"{"switch":2}"#, "Switching tabs", "Switched tabs"),
+            (r#"{"close":2}"#, "Closing a tab", "Closed a tab"),
+        ];
+        for (input, working, finished) in tabs {
+            let running = shown("browser_tabs", input, ToolStatus::Running);
+            assert_eq!(running, (working.to_owned(), None));
+            let listed = shown("browser_tabs", input, done);
+            assert_eq!(listed, (finished.to_owned(), None));
         }
     }
 
