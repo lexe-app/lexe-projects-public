@@ -1,7 +1,8 @@
-//! The tools the model calls. `lexebot` adds its own to the ones here, which
-//! act on the [`Computer`]: `read`, `shell`, `edit`, `write`, `search` and
-//! `list`. Their descriptions, schemas and output limits are Pi's, which
-//! models have been tuned against (see `THIRD-PARTY.md`).
+//! The tools the model calls. `lexebot` adds its own to the ones here: those
+//! that act on the [`Computer`], `read`, `shell`, `edit`, `write`, `search`
+//! and `list`, whose descriptions, schemas and output limits are Pi's, which
+//! models have been tuned against (see `THIRD-PARTY.md`); and `ask_user`,
+//! which asks the user to choose.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -20,6 +21,7 @@ use crate::{
     harness::TurnSink,
 };
 
+pub mod ask;
 pub mod edit;
 pub mod list;
 pub mod read;
@@ -61,6 +63,13 @@ pub trait Tool: Send + Sync {
     /// Whether a call runs a program on the computer, which no check of
     /// the paths it is given can see into.
     fn runs_programs(&self) -> bool {
+        false
+    }
+
+    /// Whether a call that runs to its end ends the turn, as a question to
+    /// the user does: once the response's other calls have run, the model
+    /// isn't called again until the user sends a message.
+    fn ends_turn(&self) -> bool {
         false
     }
 
@@ -220,6 +229,7 @@ pub fn builtin() -> Vec<Arc<dyn Tool>> {
         Arc::new(write::WriteTool),
         Arc::new(search::SearchTool),
         Arc::new(list::ListTool),
+        Arc::new(ask::AskTool),
     ]
 }
 
@@ -338,7 +348,10 @@ mod test {
     fn the_builtin_tools_are_declared_and_gated() {
         let tools = builtin();
         let names = tools.iter().map(|tool| tool.name()).collect::<Vec<_>>();
-        assert_eq!(names, ["read", "shell", "edit", "write", "search", "list"]);
+        let all = [
+            "read", "shell", "edit", "write", "search", "list", "ask_user",
+        ];
+        assert_eq!(names, all);
         for tool in &tools {
             let declaration = declaration(&**tool);
             assert_eq!(declaration["function"]["name"], tool.name());
@@ -347,6 +360,8 @@ mod test {
             let changes = ["shell", "edit", "write"].contains(&tool.name());
             let runs = ["shell", "search"].contains(&tool.name());
             assert_eq!(tool.runs_programs(), runs, "{}", tool.name());
+            let ends = tool.name() == "ask_user";
+            assert_eq!(tool.ends_turn(), ends, "{}", tool.name());
             let input = json!({});
             assert_eq!(tool.gate(Mode::Auto, &input), None);
             for mode in [Mode::Ask, Mode::Unknown] {

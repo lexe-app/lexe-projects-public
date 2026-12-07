@@ -33,6 +33,7 @@ use crate::{
         ExecOutput, Inbox, MemoryComputer, RecordingSink, SinkEvent,
         endpoint::{Reply, ScriptedEndpoint},
     },
+    tools::ask::AskTool,
     uploads,
 };
 
@@ -759,6 +760,146 @@ async fn a_turn_from_a_reply_ends_or_runs_its_calls() {
     );
 }
 
+/// An `ask_user` call's input.
+fn ask(question: &str, options: &[&str]) -> String {
+    json!({ "question": question, "options": options }).to_string()
+}
+
+/// A question ends the turn: the model isn't called again, even by a
+/// harness that runs the turn again from its nodes. The user's answer
+/// starts the next turn, which reads the call, its result and the answer.
+#[tokio::test]
+async fn a_question_ends_the_turn() {
+    let size = ask("Which size?", &["Small", "Large"]);
+    let calls = [("c1", "ask_user", &*size)];
+    let replies = [Reply::calls("For the shirt:", &calls), Reply::text("No")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let asked = asked("Order a shirt");
+    let first = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(endpoint.requests().len(), 1);
+    assert_eq!(
+        payloads(&sink),
+        [
+            assistant("For the shirt:"),
+            call("c1", "ask_user", &size, None),
+            result("c1", AskTool::ASKED, false),
+        ]
+    );
+
+    let endpoint = ScriptedEndpoint::start([Reply::text("No")]).await;
+    let harness = self::harness(&endpoint);
+    let path = sink.path(&asked);
+    let again = turn(&harness, path.clone(), Mode::Ask);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, again, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert!(after.events.is_empty());
+    assert!(endpoint.requests().is_empty());
+
+    let endpoint = ScriptedEndpoint::start([Reply::text("Small it is")]).await;
+    let harness = self::harness(&endpoint);
+    let answered = asked_after(&path, 0xb0, "Small");
+    let next = turn(&harness, answered, Mode::Ask);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, next, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&after), [assistant("Small it is")]);
+    assert_eq!(
+        messages(&endpoint, 0)[1..],
+        [
+            calling("For the shirt:", &calls),
+            tool_message("c1", AskTool::ASKED),
+            json!({ "role": "user", "content": format!("Small{SENT}") }),
+        ]
+    );
+}
+
+/// A question the tool can't take fails, and the turn goes on. One asked
+/// with other calls ends the turn once they have run, and a second question
+/// in the response doesn't run.
+#[tokio::test]
+async fn a_question_ends_the_turn_once_its_batch_has_run() {
+    let bad = ask("Which size?", &["Small"]);
+    let calls = [("c1", "ask_user", &*bad)];
+    let replies = [Reply::calls("", &calls), Reply::text("In words, then")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let first = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(endpoint.requests().len(), 2);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("c1", "ask_user", &bad, None),
+            result("c1", "Give 2 to 6 options.", true),
+            assistant("In words, then"),
+        ]
+    );
+
+    let (size, colour) = (
+        ask("Which size?", &["Small", "Large"]),
+        ask("Which colour?", &["Red", "Blue"]),
+    );
+    let calls = [
+        ("c1", "ask_user", &*size),
+        ("c2", "read", &*read("a.txt")),
+        ("c3", "ask_user", &*colour),
+    ];
+    let replies = [Reply::calls("", &calls), Reply::text("No")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = self::harness(&endpoint);
+    let first = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(endpoint.requests().len(), 1);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("c1", "ask_user", &size, None),
+            result("c1", AskTool::ASKED, false),
+            call("c2", "read", &read("a.txt"), None),
+            result("c2", "A", false),
+            call("c3", "ask_user", &colour, None),
+            result("c3", reason::ENDS_TURN, true),
+        ]
+    );
+}
+
+/// Nobody answers a question in a run nobody attends, so the call fails,
+/// and the turn goes on.
+#[tokio::test]
+async fn a_question_fails_in_an_unattended_run() {
+    let size = ask("Which size?", &["Small", "Large"]);
+    let calls = [("c1", "ask_user", &*size)];
+    let replies = [Reply::calls("", &calls), Reply::text("Large, then")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let turn = Turn {
+        unattended: true,
+        ..turn(&harness, asked("Order a shirt"), Mode::Auto)
+    };
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(endpoint.requests().len(), 2);
+    assert_eq!(
+        payloads(&sink)[1..],
+        [
+            call("c1", "ask_user", &size, None),
+            result("c1", AskTool::UNATTENDED, true),
+            assistant("Large, then"),
+        ]
+    );
+}
+
 /// A tool that runs until it is dropped.
 struct Hang(AtomicBool);
 
@@ -1466,7 +1607,7 @@ fn the_prompt_lists_the_tools_and_their_rules() {
             .system
             .ends_with("</rules>\n\n<memory>\nLikes tea\n</memory>")
     );
-    assert_eq!(prompt.tools.len(), 6);
+    assert_eq!(prompt.tools.len(), 7);
     assert_eq!(prompt.tools[0]["function"]["name"], "read");
 
     // The request for a prefill is the next one a turn would make.

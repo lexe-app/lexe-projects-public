@@ -397,6 +397,10 @@ impl Tool for AlwaysAsk {
         self.0.cancellable()
     }
 
+    fn ends_turn(&self) -> bool {
+        self.0.ends_turn()
+    }
+
     async fn ready(&self) {
         self.0.ready().await
     }
@@ -515,6 +519,10 @@ impl Tool for GuardedSearch {
 
     fn cancellable(&self) -> bool {
         self.search.cancellable()
+    }
+
+    fn ends_turn(&self) -> bool {
+        self.search.ends_turn()
     }
 
     async fn ready(&self) {

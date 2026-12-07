@@ -64,8 +64,11 @@ pub trait Harness: Send + Sync {
     /// storing the reply and before answering the turn's request, is read
     /// by the harness's own entry on the reply. If the reply made no tool
     /// calls, the turn is done, and `run` returns [`TurnEnd::Done`] without
-    /// calling the model. Otherwise, the turn goes on with the reply's calls
-    /// that aren't stored.
+    /// calling the model. So is a path whose reply's calls have all run, one
+    /// of which ended the turn
+    /// ([`Tool::ends_turn`](crate::tools::Tool::ends_turn)), as its result's
+    /// entry says. Otherwise, the turn goes on with the reply's calls that
+    /// aren't stored.
     ///
     /// The model reads a user message's attachments on the computer, so
     /// `out` puts them there first ([`TurnSink::attach`]): those of the
@@ -106,7 +109,8 @@ pub struct Turn {
 /// How a turn ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TurnEnd {
-    /// The model answered and stopped.
+    /// The model answered and stopped, or a call ended the turn, as a
+    /// question to the user does.
     Done,
     /// [`TurnControl`] stopped it.
     Stopped,

@@ -19,9 +19,10 @@ The private side (control plane, web client, app, docs) is in
   its tools act on), and their implementations:
   - `AgentHarness`, a loop of our own over an OpenAI-style chat completions
     endpoint, which runs each turn from the chat's path in the log alone;
-  - the tools it calls (`read`, `shell`, `edit`, `write`, `search`, `list`),
-    behind a `Tool` trait that `lexebot` implements for its own: mail and
-    calendar, routines, memory, and the web (`web_search`, `read_page`);
+  - the tools it calls (`read`, `shell`, `edit`, `write`, `search`, `list`,
+    and `ask_user`, which asks the user to choose and ends the turn), behind
+    a `Tool` trait that `lexebot` implements for its own: mail and calendar,
+    routines, memory, and the web (`web_search`, `read_page`);
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 

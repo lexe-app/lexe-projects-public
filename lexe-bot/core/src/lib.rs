@@ -9,6 +9,8 @@
 //!   home's key.
 //! - [`log`]: the signed records of an account's log, and the model they build.
 //! - [`mark`]: how far a cloud home read the log, signed for its computer.
+//! - [`question`]: a question the agent asks the user with answers to choose
+//!   from.
 //! - [`release`]: which release of `lexebot` a build is, and the signed
 //!   manifest of each deployment's latest.
 //! - [`seal`]: sealing records and blobs under the log key.
@@ -27,6 +29,7 @@ pub mod ids;
 pub mod keys;
 pub mod log;
 pub mod mark;
+pub mod question;
 pub mod release;
 pub mod seal;
 pub mod session;

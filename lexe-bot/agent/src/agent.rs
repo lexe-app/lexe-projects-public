@@ -12,6 +12,11 @@
 //!   stopped, or finds the computer unavailable, or once the user sends a
 //!   message, the response's calls after it don't run. Each gets a result that
 //!   says so, and the model plans again.
+//! - A call of a tool that ends the turn ([`Tool::ends_turn`]), as a question
+//!   to the user, ends it once the response's calls have run, unless the user
+//!   sent a message among them: the model isn't called again until the next
+//!   message. Its result's entry says so, so a restart ends it too. A second
+//!   such call in the response doesn't run.
 //! - A response makes at most `AgentHarness::MAX_CALLS` calls, and only those
 //!   stream, each as an item of its own, which bounds the items a response
 //!   keeps open at once. Those after them don't run. Each gets a result that
@@ -332,6 +337,8 @@ impl Harness for AgentHarness {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Ended {
     Ran,
+    /// Ran, and ends the turn once the response's calls have run.
+    EndsTurn,
     Failed,
     /// Failed, and the response's calls after it don't run.
     Halted,
@@ -534,6 +541,10 @@ impl Run<'_> {
             Err(why) =>
                 return self.skip(index, &call, &why, Ended::Failed).await,
         };
+        if tool.ends_turn() && history::ends_turn(&self.items) {
+            let why = reason::ENDS_TURN;
+            return self.skip(index, &call, why, Ended::Failed).await;
+        }
 
         // A gate may read what the tool waits for, as an offer's reads the
         // connections, so the wait comes first.
@@ -689,6 +700,7 @@ impl Run<'_> {
                 self.effects(effects).await?;
                 return self.stop().await.map(Some);
             }
+            Some(Ok(text)) if tool.ends_turn() => (text, Ended::EndsTurn),
             Some(Ok(text)) => (text, Ended::Ran),
             Some(Err(ToolError::Failed(text))) => (text, Ended::Failed),
             Some(Err(ToolError::Computer(ComputerError::Unavailable))) => {
@@ -1033,9 +1045,13 @@ impl Run<'_> {
             output: vec![Part::Text {
                 text: fit::safe(text.to_owned()),
             }],
-            is_error: ended != Ended::Ran,
+            is_error: matches!(ended, Ended::Failed | Ended::Halted),
         };
-        let entry = (ended == Ended::Halted).then(Entry::halt);
+        let entry = match ended {
+            Ended::Halted => Some(Entry::halt()),
+            Ended::EndsTurn => Some(Entry::end_turn()),
+            Ended::Ran | Ended::Failed => None,
+        };
         self.finish(item, payload, entry).await
     }
 }
@@ -1056,6 +1072,8 @@ mod reason {
         "Not run: the user sent a message instead of approving it.";
     pub(super) const MESSAGE: &str =
         "Not run: the user sent a message before it ran.";
+    pub(super) const ENDS_TURN: &str = "Not run: a call before it in this \
+        response ends the turn. Ask one question at a time.";
 }
 
 mod helpers {

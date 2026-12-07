@@ -66,6 +66,10 @@ pub(super) struct Entry {
     /// On a result: its response's calls after it are not run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub halt: bool,
+    /// On a result: its call ends the turn, once the response's other calls
+    /// have run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ends_turn: bool,
     /// On a gated call: what its approval binds besides its input, as
     /// `Tool::bind` read it.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -179,6 +183,14 @@ impl Entry {
             ..Self::default()
         }
     }
+
+    /// A result's entry, which ends the turn.
+    pub(super) fn end_turn() -> Self {
+        Self {
+            ends_turn: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl From<&ToolCall> for Call {
@@ -285,16 +297,47 @@ pub(super) fn prompt(items: &[Item]) -> Option<&Prompt> {
         .find_map(|item| item.entry.as_ref()?.prompt.as_ref())
 }
 
-/// Whether the path ends in an answer: the model's message, with no calls.
+/// Whether the path ends in an answer: the model's message with no calls,
+/// or one whose calls have all run, one of them ending the turn. Only
+/// effects may follow the message, or its calls' nodes.
 pub(super) fn answered(items: &[Item]) -> bool {
-    let last = items.iter().rev().find(|item| {
-        !matches!(item.payload, Payload::Effect { .. } | Payload::Unknown)
-    });
-    matches!(
-        last,
-        Some(Item { payload: Payload::Assistant { .. }, entry, .. })
-            if entry.as_ref().is_none_or(|entry| entry.calls.is_empty())
-    )
+    let Some(at) = helpers::last_response(items) else {
+        return false;
+    };
+    let quiet = |item: &Item| {
+        matches!(item.payload, Payload::Effect { .. } | Payload::Unknown)
+    };
+    let of_calls = |item: &Item| {
+        matches!(
+            item.payload,
+            Payload::ToolCall { .. }
+                | Payload::Approval { .. }
+                | Payload::ToolResult { .. }
+        )
+    };
+    let after = &items[at + 1..];
+    let calls = items[at]
+        .entry
+        .as_ref()
+        .map_or(0, |entry| entry.calls.len());
+    match calls {
+        0 => after.iter().all(quiet),
+        _ =>
+            after.iter().all(|item| quiet(item) || of_calls(item))
+                && open_batch(items).is_none()
+                && ends_turn(items),
+    }
+}
+
+/// Whether a call of the path's last response ends the turn, as its
+/// result says.
+pub(super) fn ends_turn(items: &[Item]) -> bool {
+    let Some(at) = helpers::last_response(items) else {
+        return false;
+    };
+    items[at + 1..]
+        .iter()
+        .any(|item| item.entry.as_ref().is_some_and(|entry| entry.ends_turn))
 }
 
 /// The time zone of the path's latest user message that keeps one.
@@ -392,9 +435,7 @@ pub(super) fn since_summary(items: &[Item]) -> &[Item] {
 
 /// The response whose calls the path hasn't all finished, if there is one.
 pub(super) fn open_batch(items: &[Item]) -> Option<Batch> {
-    let at = items
-        .iter()
-        .rposition(|item| matches!(item.payload, Payload::Assistant { .. }))?;
+    let at = helpers::last_response(items)?;
     let entry = items[at].entry.as_ref()?;
     let mut batch = Batch {
         calls: entry
@@ -645,6 +686,13 @@ pub(super) fn context_tokens(
 
 mod helpers {
     use super::*;
+
+    /// The index of the path's last response, the model's message.
+    pub(super) fn last_response(items: &[Item]) -> Option<usize> {
+        items
+            .iter()
+            .rposition(|item| matches!(item.payload, Payload::Assistant { .. }))
+    }
 
     /// The index of the item after the last summary: where the model's context
     /// starts.
@@ -952,6 +1000,30 @@ mod test {
         assert_eq!((b.node, b.done), (Some((items[5].id, None)), false));
         assert_eq!(batch.next(), None);
         assert!(!answered(&items[..6]));
+    }
+
+    /// A call whose result ends the turn answers the path once the
+    /// response's other calls have run, unless a message came among them.
+    #[test]
+    fn a_call_that_ends_the_turn_answers_once_its_batch_is_done() {
+        let items = [
+            item(1, user("Order a shirt"), None),
+            item(2, assistant("Which size?"), calls(&["a", "b"])),
+            item(3, call_node("a", None), None),
+            item(4, result("a", "Asked"), Some(Entry::end_turn())),
+            item(5, call_node("b", None), None),
+            item(6, result("b", "B"), None),
+            item(7, user("Small"), None),
+        ];
+        assert!(ends_turn(&items[..4]) && !answered(&items[..4]));
+        assert!(!answered(&items[..5]));
+        assert!(answered(&items[..6]));
+        assert!(!answered(&items));
+        assert!(!ends_turn(&items[..3]) && !ends_turn(&items[..1]));
+
+        let mut ran = items[..6].to_vec();
+        ran[3].entry = None;
+        assert!(!ends_turn(&ran) && !answered(&ran));
     }
 
     /// Calls are matched to their nodes by place, so that two calls with one
