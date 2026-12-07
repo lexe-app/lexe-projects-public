@@ -4,7 +4,8 @@
 use std::{
     net::{IpAddr, SocketAddr},
     str::FromStr,
-    sync::Mutex,
+    sync::{Mutex, mpsc},
+    time::Duration,
 };
 
 use axum::{
@@ -157,9 +158,19 @@ async fn run(
     computer: &dyn Computer,
     input: Value,
 ) -> Result<String, String> {
+    run_in(tool, computer, None, input).await
+}
+
+/// Runs `tool` with `input` on `computer` in `chat`, as [`run`] does.
+async fn run_in(
+    tool: &dyn Tool,
+    computer: &dyn Computer,
+    chat: Option<NodeId>,
+    input: Value,
+) -> Result<String, String> {
     let mut sink = RecordingSink::default();
     let item = NodeId::from_array([1; 16]);
-    let mut cx = ToolContext::new(computer, &mut sink, item);
+    let mut cx = ToolContext::new(computer, &mut sink, item).with_chat(chat);
     match tool.run(input, &mut cx).await {
         Ok(result) => Ok(result),
         Err(ToolError::Failed(why)) => Err(why),
@@ -335,6 +346,90 @@ async fn a_request_goes_only_where_its_secret_may() {
     most["body"] = "x".repeat(256 << 10).into();
     assert_eq!(request(&site, most).await.unwrap()["status"], 201);
     assert_eq!(site.got().len(), 1);
+}
+
+/// A home sends at most 60 requests in any minute, so one more is refused,
+/// in words that say when to try again, and isn't sent.
+#[tokio::test(start_paused = true)]
+async fn a_home_sends_at_most_60_requests_a_minute() {
+    let _still = helpers::still();
+    let site = Site::start().await;
+    let tool = secret_request(Reach::Local(site.addr));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    for _ in 0..60 {
+        run(&tool, &computer, helpers::charge()).await.unwrap();
+    }
+    assert_eq!(site.got().len(), 60);
+
+    let refused = run(&tool, &computer, helpers::charge()).await;
+    assert_eq!(refused, Err(helpers::too_many(60)));
+    assert_eq!(site.got().len(), 60);
+}
+
+/// A request goes again once the oldest counted is a minute old. Until
+/// then, the wait is rounded up to whole seconds.
+#[tokio::test(start_paused = true)]
+async fn a_request_goes_again_once_a_minute_passes() {
+    let _still = helpers::still();
+    let site = Site::start().await;
+    let tool = secret_request(Reach::Local(site.addr));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let charge = || run(&tool, &computer, helpers::charge());
+    for _ in 0..60 {
+        charge().await.unwrap();
+    }
+
+    tokio::time::advance(Duration::from_millis(59_500)).await;
+    assert_eq!(charge().await, Err(helpers::too_many(1)));
+    tokio::time::advance(Duration::from_millis(500)).await;
+    charge().await.unwrap();
+    assert_eq!(site.got().len(), 61);
+}
+
+/// A request refused before it is sent doesn't count, so 60 requests go
+/// after 60 such refusals.
+#[tokio::test(start_paused = true)]
+async fn a_refused_request_does_not_count() {
+    let _still = helpers::still();
+    let site = Site::start().await;
+    let tool = secret_request(Reach::Local(site.addr));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let refused = [
+        // No secret by that name.
+        json!({ "secret": "nope", "url": "https://a.com/{{secret}}" }),
+        // A host that isn't one of the secret's sites.
+        json!({ "secret": "stripe-key", "url": "https://a.com/{{secret}}" }),
+        // No `{{secret}}` anywhere.
+        json!({ "secret": "stripe-key", "url": "https://api.stripe.com/v1" }),
+    ];
+    for input in refused.iter().cycle().take(60) {
+        let refused = run(&tool, &computer, input.clone()).await;
+        assert!(refused.is_err(), "{input}");
+    }
+    for _ in 0..60 {
+        run(&tool, &computer, helpers::charge()).await.unwrap();
+    }
+    assert_eq!(site.got().len(), 60);
+}
+
+/// The count is the home's, so two chats' requests add up.
+#[tokio::test(start_paused = true)]
+async fn a_homes_chats_share_its_count() {
+    let _still = helpers::still();
+    let site = Site::start().await;
+    let tool = secret_request(Reach::Local(site.addr));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let chats = [2, 3].map(|byte| Some(NodeId::from_array([byte; 16])));
+    for chat in chats.into_iter().cycle().take(60) {
+        run_in(&tool, &computer, chat, helpers::charge())
+            .await
+            .unwrap();
+    }
+    for chat in chats {
+        let refused = run_in(&tool, &computer, chat, helpers::charge()).await;
+        assert_eq!(refused, Err(helpers::too_many(60)));
+    }
+    assert_eq!(site.got().len(), 60);
 }
 
 /// A redirect is answered as it is, its `Location` framed, and isn't
@@ -607,6 +702,34 @@ fn each_secret_is_listed_with_its_uses() {
 
 mod helpers {
     use super::*;
+
+    /// A request that goes: `stripe-key` in a header, to one of its sites.
+    pub(super) fn charge() -> Value {
+        json!({
+            "secret": "stripe-key",
+            "url": "https://api.stripe.com/v1/charges",
+            "headers": { "Authorization": "Bearer {{secret}}" },
+        })
+    }
+
+    /// The refusal of a request past the home's bound, which says to try
+    /// again in `secs`.
+    pub(super) fn too_many(secs: u64) -> String {
+        format!(
+            "Too many requests with secrets in the last minute. Try again in \
+             {secs} seconds."
+        )
+    }
+
+    /// With time paused, whenever the runtime would wait, here on the test's
+    /// server, tokio moves the clock to the next timer, the request's own
+    /// timeout. A running blocking task stops that, so while the result
+    /// lives, time moves only by `tokio::time::advance`.
+    pub(super) fn still() -> mpsc::Sender<()> {
+        let (held, ended) = mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || ended.recv());
+        held
+    }
 
     /// Fails unless `text` holds no secret's value, as it is or encoded.
     pub(super) fn holds_no_value(text: &str) {

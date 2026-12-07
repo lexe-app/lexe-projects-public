@@ -10,10 +10,11 @@
 //! with the value in it, a header's value or the body.
 
 use std::{
+    collections::VecDeque,
     error::Error,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -29,6 +30,7 @@ use reqwest::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use super::{Kept, Reach, SecretSource};
 use crate::untrusted;
@@ -37,6 +39,9 @@ use crate::untrusted;
 pub(super) struct SecretRequest {
     source: Arc<dyn SecretSource>,
     http: reqwest::Client,
+    /// When the requests of the last [`Self::WINDOW`] were sent, the oldest
+    /// first.
+    sent: Mutex<VecDeque<Instant>>,
     /// A test's server, in place of every site.
     #[cfg(any(test, feature = "test-utils"))]
     local: Option<std::net::SocketAddr>,
@@ -100,6 +105,10 @@ impl SecretRequest {
     /// The most of an answer's body read, in bytes.
     const MAX_READ: usize = 1 << 20;
     const TIMEOUT: Duration = Duration::from_secs(30);
+    /// The most requests sent in any [`Self::WINDOW`]. A home builds one
+    /// [`SecretRequest`], so its chats and routines share this bound.
+    const MAX_SENT: usize = 60;
+    const WINDOW: Duration = Duration::from_secs(60);
     const DESCRIPTION: &str = "Make an HTTPS request with one of the \
         user's secrets, by its name: lexe.bot puts its value in place of \
         {{secret}} in the URL's path or query, a header's value or the \
@@ -122,6 +131,7 @@ impl SecretRequest {
         Self {
             source,
             http: builder.build().expect("A client builds"),
+            sent: Mutex::default(),
             #[cfg(any(test, feature = "test-utils"))]
             local: match reach {
                 Reach::Public => None,
@@ -231,6 +241,26 @@ impl SecretRequest {
             headers: map,
             body,
         })
+    }
+
+    /// Counts a request about to be sent, or refuses it, saying when to try
+    /// again, if [`Self::MAX_SENT`] were sent in the last [`Self::WINDOW`].
+    fn count(&self) -> Result<(), String> {
+        let now = Instant::now();
+        let mut sent = self.sent.lock().unwrap();
+        sent.retain(|&at| now - at < Self::WINDOW);
+        if sent.len() < Self::MAX_SENT {
+            sent.push_back(now);
+            return Ok(());
+        }
+
+        // The wait until the oldest leaves the window, in seconds rounded up.
+        let wait = sent[0] + Self::WINDOW - now;
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        Err(format!(
+            "Too many requests with secrets in the last minute. Try again \
+             in {secs} seconds."
+        ))
     }
 
     /// Sends `ready`, and reads the answer, its body to [`Self::MAX_READ`].
@@ -360,6 +390,7 @@ impl Tool for SecretRequest {
         let kept = self.source.secret(&input.secret).await;
         let kept = kept.map_err(ToolError::Failed)?;
         let ready = Self::ready(input, &kept).map_err(ToolError::Failed)?;
+        self.count().map_err(ToolError::Failed)?;
         let answer = self.send(ready).await.map_err(ToolError::Failed)?;
         Ok(answer.shown().to_string())
     }
