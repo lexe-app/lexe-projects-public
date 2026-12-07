@@ -5,7 +5,7 @@
 
 use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectionId, HomeId},
-    log::{self, Connection, HomeKind, Request},
+    log::{self, Connection, HomeKind, Request, model::Model},
     session::{ConnectOutcome, ConnectionsState, ToHome},
 };
 use lexe_crypto::rng::SysRng;
@@ -142,20 +142,46 @@ impl AccountState {
 
     // --- Views --- //
 
-    /// A connection of `home` that grants `grant`: one not disconnected, if
-    /// any.
-    pub fn granting(
+    /// The connection of `home` that gives what `offer`, called at the log's
+    /// record `shown`, offers, as its home counts it: a working one. Once
+    /// `allowed`, the latest of those connected after the call, as the home
+    /// answers an offer that a connection settled.
+    pub(crate) fn offered_by(
         &self,
         home: HomeId,
-        grant: log::Grant,
+        offer: &helpers::Offer,
+        shown: Option<u64>,
+        allowed: bool,
     ) -> Option<&Connection> {
-        let granting = || {
-            self.model
-                .connections()
-                .filter(move |c| c.home == home && c.grants.contains(&grant))
+        let named =
+            shown.and_then(|shown| offer.named_at(&self.model, home, shown));
+        let mut fitting = self
+            .model
+            .connections()
+            .filter(|c| c.home == home && offer.fits(c, named));
+        let Some(since) = shown.filter(|_| allowed) else {
+            return fitting.next();
         };
-        let live = granting().find(|c| !c.state.is_disconnected());
-        live.or_else(|| granting().next())
+        let connected = fitting.filter_map(|c| {
+            let at = self.model.connected_at(&c.id)?;
+            (at > since).then_some((at, c))
+        });
+        connected.max_by_key(|(at, _)| *at).map(|(_, c)| c)
+    }
+
+    /// The provider whose button alone `offer`'s card shows, if it names
+    /// one: its `provider`, or that of the connection of `home` its
+    /// `account` named when called, at the log's record `shown`.
+    pub(crate) fn offered_provider(
+        &self,
+        home: HomeId,
+        offer: &helpers::Offer,
+        shown: Option<u64>,
+    ) -> Option<log::ConnectionProvider> {
+        offer.provider.or_else(|| {
+            let named = offer.named_at(&self.model, home, shown?)?;
+            Some(named.provider)
+        })
     }
 
     /// `home`'s connections, by address: each not disconnected, and the one
@@ -328,15 +354,48 @@ pub(crate) mod helpers {
     /// calendar, which shows as a card.
     pub(crate) const OFFER_CONNECTION: &str = "offer_connection";
 
-    /// What an `offer_connection` call's `input` offers to connect.
-    pub(crate) fn offered(input: &str) -> Option<log::Grant> {
-        #[derive(Deserialize)]
-        struct Input {
-            kind: log::Grant,
+    /// What an `offer_connection` call offers to connect: its `kind`, and
+    /// the provider and the account it names, if any.
+    #[derive(Deserialize)]
+    pub(crate) struct Offer {
+        #[serde(rename = "kind")]
+        pub grant: log::Grant,
+        pub provider: Option<log::ConnectionProvider>,
+        pub account: Option<String>,
+    }
+
+    impl Offer {
+        /// Whether `connection` gives it, as its home counts it: working,
+        /// it grants the kind, and at the provider named, or at that of
+        /// `named`, the connection its `account` named when called.
+        pub(crate) fn fits(
+            &self,
+            connection: &Connection,
+            named: Option<&Connection>,
+        ) -> bool {
+            let provider = named.map(|named| named.provider).or(self.provider);
+            connection.state == log::ConnectionState::Connected
+                && connection.grants.contains(&self.grant)
+                && provider.is_none_or(|p| p == connection.provider)
         }
-        serde_json::from_str::<Input>(input)
-            .ok()
-            .map(|input| input.kind)
+
+        /// The connection of `home` its `account` named when called, at the
+        /// log's record `shown`, though it may have ended since.
+        pub(crate) fn named_at<'a>(
+            &self,
+            model: &'a Model,
+            home: HomeId,
+            shown: u64,
+        ) -> Option<&'a Connection> {
+            let account = self.account.as_deref()?.trim();
+            let mut then = model.connections_at(home, shown);
+            then.find(|c| c.address.trim().eq_ignore_ascii_case(account))
+        }
+    }
+
+    /// What an `offer_connection` call's `input` offers to connect.
+    pub(crate) fn offered(input: &str) -> Option<Offer> {
+        serde_json::from_str(input).ok()
     }
 
     /// Whether `a` and `b` are to the same account, as far as the log says.
@@ -395,7 +454,7 @@ pub(crate) mod helpers {
         Some(url.to_owned())
     }
 
-    pub(super) fn provider_view(
+    pub(crate) fn provider_view(
         provider: log::ConnectionProvider,
     ) -> ConnectionProvider {
         match provider {

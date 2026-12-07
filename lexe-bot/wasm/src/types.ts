@@ -209,7 +209,12 @@ call: string, home: string,
 /**
  * What it offers to connect: the call's `kind`.
  */
-grant: Grant, state: OfferState, } | { "kind": "question", 
+grant: Grant, 
+/**
+ * The provider whose button alone it shows, if the call names one
+ * or an account there; else it shows every provider's.
+ */
+provider: ConnectionProvider | null, state: OfferState, } | { "kind": "question", 
 /**
  * The call's node.
  */

@@ -1196,6 +1196,9 @@ pub enum BlockContent {
         home: String,
         /// What it offers to connect: the call's `kind`.
         grant: Grant,
+        /// The provider whose button alone it shows, if the call names one
+        /// or an account there; else it shows every provider's.
+        provider: Option<ConnectionProvider>,
         state: OfferState,
     },
     /// The agent asks the user to choose, by an `ask_user` call that ran: a

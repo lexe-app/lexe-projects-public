@@ -466,7 +466,7 @@ impl Renderer<'_> {
                 node,
                 input,
                 allowed,
-                result.is_some(),
+                result,
                 gate.map(|(gate, _)| gate),
             )
         {
@@ -582,29 +582,37 @@ impl Renderer<'_> {
     }
 
     /// An `offer_connection` call's card, from its `input`, whether its
-    /// approval `allowed` it, and whether it has a result: none if its input
-    /// names no grant this version knows, or if it went ahead though its
-    /// home has no connection that grants it.
+    /// approval `allowed` it, and its result if it has one: none if its
+    /// input names no grant this version knows, or if it went ahead though
+    /// no connection of its home gives what it offers.
     fn offer(
         &self,
         node: &Node,
         input: &str,
         allowed: Option<bool>,
-        has_result: bool,
+        result: Option<(&[Part], bool)>,
         gate: Option<Gate>,
     ) -> Option<BlockContent> {
-        let grant = connections::helpers::offered(input)?;
+        let offer = connections::helpers::offered(input)?;
         let home = self.state.chat_home(&self.chat)?;
-        let connected = || {
-            let address = self.state.granting(home, grant)?.address.clone();
+        let shown = self.state.model.node(&node.id).map(|entry| entry.seq);
+        // The account its result names, else the one its home answers
+        // with: once allowed, the latest connected after the call.
+        let connected = |allowed: bool| {
+            let address = result.and_then(connected_to).or_else(|| {
+                let connection =
+                    self.state.offered_by(home, &offer, shown, allowed)?;
+                Some(connection.address.clone())
+            })?;
             Some(OfferState::Connected { address })
         };
-        // An offer goes ahead without waiting while a connection grants
+        // An offer goes ahead without waiting while a connection gives
         // what it offers already. One that waits has a result without an
         // approval only once a message moves past it.
-        let state = match (allowed, has_result, gate) {
+        let state = match (allowed, result.is_some(), gate) {
             (Some(false), ..) => OfferState::Declined,
-            (Some(true), ..) | (None, _, None) => connected()?,
+            (Some(true), ..) => connected(true)?,
+            (None, _, None) => connected(false)?,
             (None, true, Some(_)) => OfferState::MovedOn,
             (None, false, Some(_)) =>
                 match self.state.answering(&self.chat, node.id) {
@@ -612,10 +620,12 @@ impl Renderer<'_> {
                     _ => OfferState::Waiting,
                 },
         };
+        let provider = self.state.offered_provider(home, &offer, shown);
         Some(BlockContent::Offer {
             call: node.id.to_string(),
             home: home.to_string(),
-            grant: connections::helpers::grant_view(grant)?,
+            grant: connections::helpers::grant_view(offer.grant)?,
+            provider: provider.map(connections::helpers::provider_view),
             state,
         })
     }
@@ -1020,6 +1030,17 @@ fn products(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
 /// The result of the provider's call `call` in `rest`, the path after its
 /// node, before any later call that reuses the id: its output, and whether
 /// it failed.
+/// The address an `offer_connection` call's `result` names connected, if
+/// it ran and did.
+fn connected_to((output, is_error): (&[Part], bool)) -> Option<String> {
+    let text = output.iter().find_map(|part| match part {
+        Part::Text { text } if !is_error => Some(text),
+        _ => None,
+    })?;
+    let answer = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    Some(answer.get("connected")?.as_str()?.to_owned())
+}
+
 pub(crate) fn result<'a>(
     call: &str,
     rest: &[&'a Node],
@@ -1540,14 +1561,48 @@ pub(crate) mod test {
 
         /// Writes an `offer_connection` call, `node`, offering `kind`.
         fn offer(&mut self, node: NodeId, kind: &str, gate: Option<Gate>) {
+            self.offer_of(node, &format!(r#"{{"kind":"{kind}"}}"#), gate);
+        }
+
+        /// Writes an `offer_connection` call, `node`, with `input`.
+        fn offer_of(&mut self, node: NodeId, input: &str, gate: Option<Gate>) {
             let payload = Payload::ToolCall {
                 call: format!("call_{node}"),
                 name: "offer_connection".to_owned(),
-                input: format!(r#"{{"kind":"{kind}"}}"#),
+                input: input.to_owned(),
                 gate,
                 reason: None,
             };
             self.node(node, payload, None);
+        }
+
+        /// Writes the home's approval of offer `call`, as node `node`.
+        fn settle(&mut self, call: NodeId, node: NodeId) {
+            let approve = Request::Approve {
+                call,
+                allow: true,
+                sig: None,
+            };
+            let re = self.write(home().into(), asks(Some(chat()), approve));
+            let approval = Payload::Approval {
+                call,
+                allow: true,
+                sig: None,
+            };
+            self.node(node, approval, Some(re));
+        }
+
+        /// The provider whose button alone offer `node`'s card shows.
+        fn offered_provider(
+            &mut self,
+            node: NodeId,
+        ) -> Option<view::ConnectionProvider> {
+            let key = node.to_string();
+            let block = self.blocks().into_iter().find(|b| b.key == key);
+            match block.map(|block| block.content) {
+                Some(BlockContent::Offer { provider, .. }) => provider,
+                _ => panic!("A card"),
+            }
         }
 
         /// The block of the call `node`, as an offer's state if it is one.
@@ -1636,6 +1691,88 @@ pub(crate) mod test {
             let plain = plain.map(|block| &block.content);
             assert!(matches!(plain, Some(BlockContent::ToolCall { .. })));
         }
+    }
+
+    /// An offer that names a provider, or an account there, shows that
+    /// provider's button alone, the account's though it ended while the
+    /// offer waits. "Connected" names the connection that settled it, made
+    /// after it at that provider, or the one its result names; a broken
+    /// connection gives nothing.
+    #[test]
+    fn an_offer_names_what_it_connects() {
+        let mut log = started();
+        let google = ConnectionProvider::Google;
+        let ada = "ada@example.com";
+        log.connect(connection(home(), 1, google, ada, vec![Grant::Mail]));
+        let cases = [
+            (r#"{"kind":"mail"}"#, None),
+            (
+                r#"{"kind":"mail","provider":"microsoft"}"#,
+                Some(view::ConnectionProvider::Microsoft),
+            ),
+            (
+                r#"{"kind":"mail","account":" ADA@example.com"}"#,
+                Some(view::ConnectionProvider::Google),
+            ),
+        ];
+        for (n, (input, provider)) in (3..).zip(cases) {
+            log.offer_of(id(n), input, Some(Gate::Approval));
+            assert_eq!(log.offered_provider(id(n)), provider, "{input}");
+        }
+
+        // Ada was there before the offer, and Bob connected after it.
+        let mut log = started();
+        log.connect(connection(home(), 1, google, ada, vec![Grant::Mail]));
+        let another = r#"{"kind":"mail","another":true}"#;
+        log.offer_of(id(3), another, Some(Gate::Approval));
+        let bob = "bob@example.com";
+        log.connect(connection(home(), 2, google, bob, vec![Grant::Mail]));
+        log.settle(id(3), id(4));
+        let connected = |address: &str| {
+            Some(OfferState::Connected {
+                address: address.to_owned(),
+            })
+        };
+        assert_eq!(log.offer_state(id(3)), connected(bob));
+        let text = r#"{"connected":"carol@outlook.com","grants":"mail"}"#;
+        let result = Payload::ToolResult {
+            call: format!("call_{}", id(3)),
+            output: vec![Part::Text {
+                text: text.to_owned(),
+            }],
+            is_error: false,
+        };
+        log.node(id(5), result, None);
+        assert_eq!(log.offer_state(id(3)), connected("carol@outlook.com"));
+
+        // Ada at Google is named, then disconnected; Ada at Microsoft
+        // doesn't settle the offer, and Bob at Google does.
+        let mut log = started();
+        log.connect(connection(home(), 1, google, ada, vec![Grant::Mail]));
+        let mend = r#"{"kind":"mail","account":"ada@example.com"}"#;
+        log.offer_of(id(3), mend, Some(Gate::Approval));
+        log.connect(Connection {
+            state: ConnectionState::Disconnected { revoked: true },
+            ..connection(home(), 1, google, ada, vec![Grant::Mail])
+        });
+        let microsoft = ConnectionProvider::Microsoft;
+        log.connect(connection(home(), 2, microsoft, ada, vec![Grant::Mail]));
+        let named = Some(view::ConnectionProvider::Google);
+        assert_eq!(log.offered_provider(id(3)), named);
+        log.connect(connection(home(), 3, google, bob, vec![Grant::Mail]));
+        log.settle(id(3), id(4));
+        assert_eq!(log.offer_state(id(3)), connected(bob));
+
+        let mut log = started();
+        let broken = Connection {
+            state: ConnectionState::Broken {
+                why: "Google refused the grant".to_owned(),
+            },
+            ..connection(home(), 1, google, ada, vec![Grant::Mail])
+        };
+        log.connect(broken);
+        log.offer(id(3), "mail", None);
+        assert_eq!(log.offer_state(id(3)), None);
     }
 
     impl Log {

@@ -3159,7 +3159,7 @@ impl Ctx {
         }
         connection.state = ConnectionState::Connected;
         let id = connection.id;
-        let granted = connection.grants.clone();
+        let settling = connection.clone();
         let body = Body::Connection {
             connection,
             re: None,
@@ -3167,14 +3167,22 @@ impl Ctx {
         self.write_locked(&mut world, home.into(), body);
 
         let model = &world.home(home).model;
+        let fits = |call: &Node, input: &str| {
+            let Some(offer) = offered(input) else {
+                return false;
+            };
+            let shown = model.node(&call.id).map(|entry| entry.seq);
+            let named =
+                shown.and_then(|shown| offer.named_at(model, home, shown));
+            offer.fits(&settling, named)
+        };
         let offers = model
             .chats()
             .filter(|chat| chat.home == home)
             .filter_map(|chat| Some((chat.id, model.awaited(&chat.id)?)))
             .filter(|(_, call)| match &call.payload {
                 Payload::ToolCall { name, input, .. } =>
-                    name == OFFER_CONNECTION
-                        && offered(input).is_some_and(|g| granted.contains(&g)),
+                    name == OFFER_CONNECTION && fits(call, input),
                 _ => false,
             })
             .map(|(chat, call)| (chat, call.id))
