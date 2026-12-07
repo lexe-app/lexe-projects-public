@@ -460,6 +460,28 @@ async fn a_redirect_is_followed_and_counted() {
     assert_eq!(read["text"], json!({ "untrusted": text }));
 }
 
+/// A page's picture comes after its title, framed, resolved against where
+/// the page ended up; a page that names none has no such field.
+#[tokio::test]
+async fn a_page_names_its_picture() {
+    let html = "<html><head><title>Quokka</title>\
+        <meta property=\"og:image\" content=\"/q.jpg\"></head>\
+        <body><p>Smiling.</p></body></html>";
+    let answer = Answer {
+        url: "https://example.org/moved/",
+        ..Answer::page("text/html", html)
+    };
+    let read = answer.read(json!({ "url": URL })).await.unwrap();
+    let keys = read.as_object().unwrap().keys().collect::<Vec<_>>();
+    assert_eq!(keys, ["url", "title", "picture", "text", "lines"]);
+    let picture = json!({ "untrusted": "https://example.org/q.jpg" });
+    assert_eq!(read["picture"], picture);
+
+    let plain = Answer::page("text/html", "<p>No picture</p>");
+    let read = plain.read(json!({ "url": URL })).await.unwrap();
+    assert_eq!(read.get("picture"), None);
+}
+
 /// A PDF, an image or a file of no type, however large, isn't read: the
 /// tool says what it is and how the shell can download it.
 #[tokio::test]

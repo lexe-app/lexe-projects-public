@@ -175,10 +175,11 @@ impl Tool for ReadPage {
 
     fn description(&self) -> &str {
         "Read a web page as text, by its http or https address: its address \
-         after any redirects, its title, and its text, each link followed by \
-         its address. Output is truncated to 2000 lines or 50KB (whichever \
-         is hit first); continue with from. A PDF, an image or another file \
-         isn't read: the tool says what it is."
+         after any redirects, its title, the address of the picture it \
+         declares its own if it declares one, and its text, each link \
+         followed by its address. Output is truncated to 2000 lines or 50KB \
+         (whichever is hit first); continue with from. A PDF, an image or \
+         another file isn't read: the tool says what it is."
     }
 
     fn schema(&self) -> Value {
@@ -374,11 +375,15 @@ impl Fetched {
             }
             _ => html::Page {
                 title: None,
+                picture: None,
                 text: text.into_owned(),
             },
         };
         if let Some(title) = &page.title {
             read["title"] = untrusted::short(title);
+        }
+        if let Some(picture) = &page.picture {
+            read["picture"] = json!({ "untrusted": picture });
         }
         if page.text.trim().is_empty() {
             read["empty"] = json!(no_text);
