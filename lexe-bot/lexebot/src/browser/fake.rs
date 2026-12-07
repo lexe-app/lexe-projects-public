@@ -4,14 +4,19 @@
 //!
 //! Its pages are laid out in rows: the thing whose element is `n` shows
 //! from `20n` to `20n + 10` down the page, so a click lands on the element
-//! of its row, unless another covers it ([`FakeBrowser::cover`]).
+//! of its row, unless another covers it ([`FakeBrowser::cover`]). A tab
+//! paints after input and a navigation, which sends its screencasts a
+//! frame.
 
 use std::{
     collections::HashMap,
+    mem,
     sync::{Arc, Mutex},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
 use lexe_bot_agent::{
     computer::{ComputerError, Connection, Exec, ExitStatus},
     test_utils::{ExecOutput, MemoryComputer},
@@ -127,9 +132,31 @@ struct Fake {
     /// The files removed, by path.
     removed: Vec<String>,
     methods: Vec<String>,
+    /// Every command it was sent, whole.
+    commands: Vec<Value>,
+    /// How many sessions each tab was attached in since it started. The
+    /// first's is `s-{target}`, as tests name it, and each later one's
+    /// `s-{target}~{n}`.
+    attaches: HashMap<String, usize>,
+    /// The screencasts, by session.
+    screencasts: HashMap<String, Screencast>,
+    /// How many screencast frames it has sent, which numbers them.
+    frames_sent: i64,
+    /// Whether its frames are too large, as a busy page's are.
+    heavy: bool,
     connections: Vec<JoinHandle<()>>,
     /// Sends each connection events of its own, as a page does.
     pushes: Vec<UnboundedSender<Value>>,
+}
+
+/// A screencast of a [`FakeBrowser`]'s tab.
+struct Screencast {
+    quality: u64,
+    max_width: u32,
+    /// Whether a frame waits for its acknowledgement, and whether the tab
+    /// painted since it was sent.
+    unacked: bool,
+    painted: bool,
 }
 
 /// A tab of a [`FakeBrowser`].
@@ -153,6 +180,8 @@ impl FakeBrowser {
     pub const PASSWORD: &str = "hunter2";
     /// Where the files it downloads go.
     pub const DOWNLOADS: &str = "/home/agent/Downloads";
+    /// Each tab's viewport, in CSS pixels, and the widest frame of it.
+    pub const VIEWPORT: (u32, u32) = (640, 400);
 
     /// A browser on a ready computer, which runs it.
     pub fn on_computer() -> (Self, Arc<MemoryComputer>) {
@@ -313,6 +342,29 @@ impl FakeBrowser {
         self.0.lock().unwrap().inputs.clone()
     }
 
+    /// Each command of `method` it was sent, whole, in order.
+    pub fn sent(&self, method: &str) -> Vec<Value> {
+        let fake = self.0.lock().unwrap();
+        let sent = fake
+            .commands
+            .iter()
+            .filter(|command| command["method"].as_str() == Some(method));
+        sent.cloned().collect()
+    }
+
+    /// Has tab `target`'s page paint, as its script would.
+    pub fn paint(&self, target: &str) {
+        let mut fake = self.0.lock().unwrap();
+        let frames = fake.paint(target);
+        fake.push(frames);
+    }
+
+    /// Makes each frame too large but at the least quality and a width of
+    /// 480 or less, as a busy page's might be ([`Fake::cast_frame`]).
+    pub fn make_heavy(&self) {
+        self.0.lock().unwrap().heavy = true;
+    }
+
     /// Starts it as a person would, without the driver.
     pub fn run(&self) -> u16 {
         self.0.lock().unwrap().start()
@@ -469,6 +521,7 @@ impl Fake {
         let port = FakeBrowser::FIRST_PORT + self.starts as u16;
         self.starts += 1;
         self.port = Some(port);
+        self.attaches.clear();
         // Its tabs, restored, or a new tab's.
         if self.tabs.is_empty() {
             self.open_tab("chrome://newtab/");
@@ -478,6 +531,7 @@ impl Fake {
 
     fn stop(&mut self) {
         self.port = None;
+        self.screencasts.clear();
         self.pushes.clear();
         for connection in self.connections.drain(..) {
             connection.abort();
@@ -509,8 +563,13 @@ impl Fake {
     }
 
     fn tab_mut(&mut self, session: &str) -> Option<&mut Tab> {
-        let target = session.strip_prefix("s-")?;
+        let target = Self::target_of(session)?;
         self.tabs.iter_mut().find(|tab| tab.target == target)
+    }
+
+    /// The target of the tab `session` is attached to.
+    fn target_of(session: &str) -> Option<&str> {
+        session.strip_prefix("s-")?.split('~').next()
     }
 
     /// The nodes of the page in `session`'s tab.
@@ -519,8 +578,24 @@ impl Fake {
         self.sites.get_mut(&url)?.nodes.as_array_mut()
     }
 
-    /// What it sends for `command`, and whether it then closes.
+    /// What it sends for `command`, and whether it then closes. The tab
+    /// paints after input and a navigation.
     fn answer(&mut self, command: &Value) -> (Vec<Value>, bool) {
+        self.commands.push(command.clone());
+        let (mut sent, closing) = self.respond(command);
+        let method = command["method"].as_str().unwrap_or_default();
+        let session = command["sessionId"].as_str().unwrap_or_default();
+        let painting =
+            method.starts_with("Input.") || method.starts_with("Page.navigate");
+        if let Some(target) = Self::target_of(session).filter(|_| painting) {
+            sent.extend(self.paint(target));
+        }
+        (sent, closing)
+    }
+
+    /// What it sends for `command`, but for paints, and whether it then
+    /// closes.
+    fn respond(&mut self, command: &Value) -> (Vec<Value>, bool) {
         let id = command["id"].clone();
         let method = command["method"].as_str().unwrap_or_default();
         let params = &command["params"];
@@ -558,11 +633,51 @@ impl Fake {
             "Target.closeTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
                 self.tabs.retain(|tab| tab.target != target);
-                result(json!({ "success": true }))
+                let closed = result(json!({ "success": true }));
+                return (vec![closed, Self::destroyed(target)], false);
             }
             "Target.attachToTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
-                result(json!({ "sessionId": format!("s-{target}") }))
+                let attaches = self.attaches.entry(target.to_owned());
+                let n = attaches.or_default();
+                *n += 1;
+                let session = match *n {
+                    1 => format!("s-{target}"),
+                    n => format!("s-{target}~{n}"),
+                };
+                result(json!({ "sessionId": session }))
+            }
+            "Target.detachFromTarget" => {
+                let session = params["sessionId"].as_str().unwrap_or_default();
+                self.screencasts.remove(session);
+                result(json!({}))
+            }
+            "Page.startScreencast" => {
+                let screencast = Screencast {
+                    quality: params["quality"].as_u64().unwrap_or(100),
+                    max_width: params["maxWidth"].as_u64().unwrap_or(u64::MAX)
+                        as u32,
+                    unacked: false,
+                    painted: false,
+                };
+                self.screencasts.insert(session.to_owned(), screencast);
+                let mut sent = vec![result(json!({}))];
+                sent.extend(self.cast_frame(session));
+                return (sent, false);
+            }
+            "Page.stopScreencast" => {
+                self.screencasts.remove(session);
+                result(json!({}))
+            }
+            "Page.screencastFrameAck" => {
+                let mut sent = vec![result(json!({}))];
+                if let Some(screencast) = self.screencasts.get_mut(session) {
+                    screencast.unacked = false;
+                    if mem::take(&mut screencast.painted) {
+                        sent.extend(self.cast_frame(session));
+                    }
+                }
+                return (sent, false);
             }
             "Page.navigate" =>
                 return (self.navigate(id, session, params), false),
@@ -991,7 +1106,8 @@ impl Fake {
                 }
                 Reaction::Go(url) => self.go(session, &url, true),
                 Reaction::NewTab(url) => {
-                    let opener = session.trim_start_matches("s-").to_owned();
+                    let opener = Self::target_of(session).unwrap_or_default();
+                    let opener = opener.to_owned();
                     self.open_tab(&url);
                     let mut info = self.info(self.tabs.last().unwrap());
                     info["openerId"] = json!(opener);
@@ -1100,6 +1216,64 @@ impl Fake {
         ]
     }
 
+    /// What `target`'s tab sends as it paints: a frame to each screencast
+    /// of it that has acknowledged the last, or else one once it does.
+    fn paint(&mut self, target: &str) -> Vec<Value> {
+        let sessions = self
+            .screencasts
+            .keys()
+            .filter(|session| Self::target_of(session) == Some(target));
+        let sessions = sessions.cloned().collect::<Vec<_>>();
+        let mut sent = Vec::new();
+        for session in sessions {
+            let screencast = self.screencasts.get_mut(&session).unwrap();
+            match screencast.unacked {
+                true => screencast.painted = true,
+                false => sent.extend(self.cast_frame(&session)),
+            }
+        }
+        sent
+    }
+
+    /// A frame of `session`'s screencast: a JPEG of the viewport, as wide
+    /// as the screencast takes. A heavy one has as many bytes past its
+    /// picture as `4 * width * (quality + 100)`, so that only one at
+    /// quality 15 and 480 wide fits in a frame of the live view.
+    fn cast_frame(&mut self, session: &str) -> Option<Value> {
+        let screencast = self.screencasts.get_mut(session)?;
+        screencast.unacked = true;
+        let (width, height) = FakeBrowser::VIEWPORT;
+        let shown = screencast.max_width.min(width);
+        let mut jpeg = helpers::jpeg(shown, shown * height / width);
+        if self.heavy {
+            let quality = screencast.quality as usize;
+            jpeg.resize(4 * shown as usize * (quality + 100), 0);
+        }
+        self.frames_sent += 1;
+        Some(json!({
+            "method": "Page.screencastFrame",
+            "sessionId": session,
+            "params": {
+                "data": STANDARD.encode(jpeg),
+                "metadata": {
+                    "deviceWidth": width, "deviceHeight": height,
+                    "offsetTop": 0, "pageScaleFactor": 1,
+                    "scrollOffsetX": 0, "scrollOffsetY": 0,
+                    "timestamp": 1.0,
+                },
+                "sessionId": self.frames_sent,
+            },
+        }))
+    }
+
+    /// The event of `target`'s tab closing.
+    fn destroyed(target: &str) -> Value {
+        json!({
+            "method": "Target.targetDestroyed",
+            "params": { "targetId": target },
+        })
+    }
+
     /// The event of a dialog of `kind` that says `message`.
     fn dialog(session: &str, kind: &str, message: &str) -> Value {
         json!({
@@ -1191,5 +1365,27 @@ impl Fake {
         }
         sent.extend(steps);
         sent
+    }
+}
+
+mod helpers {
+    use super::*;
+
+    /// A grey JPEG of `width` by `height`, made once for each size.
+    pub(super) fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        static MADE: Mutex<Vec<((u32, u32), Vec<u8>)>> = Mutex::new(Vec::new());
+        let mut made = MADE.lock().unwrap();
+        if let Some((_, jpeg)) =
+            made.iter().find(|(size, _)| *size == (width, height))
+        {
+            return jpeg.clone();
+        }
+        let pixels = vec![128; width as usize * height as usize * 3];
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 50)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        made.push(((width, height), jpeg.clone()));
+        jpeg
     }
 }

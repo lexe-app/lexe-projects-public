@@ -18,6 +18,7 @@
 //! - A page's dialogs are answered as they open ([`Tab::track`]), its requests
 //!   for a permission refused without a window, and its downloads saved in the
 //!   Downloads folder, within bounds ([`download`]).
+//! - A person may watch a chat's tab, beside the calls ([`live`]).
 //! - The driver writes no file, only renames and removes downloads, so a
 //!   computer that sleeps leaves nothing of it half written. The browser keeps
 //!   its own stores safe.
@@ -46,6 +47,7 @@ use tokio::{
 use self::{
     act::Act,
     download::{Downloading, Taking},
+    live::Live,
 };
 use super::{
     cdp::{
@@ -60,6 +62,7 @@ use crate::untrusted;
 
 pub mod act;
 mod download;
+mod live;
 #[cfg(test)]
 mod test;
 
@@ -67,6 +70,7 @@ mod test;
 pub struct Driver {
     config: Config,
     state: Arc<AsyncMutex<State>>,
+    live: Arc<Live>,
 }
 
 /// What starts the browser, and how much of a page a read takes.
@@ -210,6 +214,7 @@ struct Open {
     downloading: Downloading,
     /// [`Config::max_read`].
     max_read: usize,
+    live: Arc<Live>,
 }
 
 /// Which tab each chat uses, kept across connections to one browser, whose
@@ -259,7 +264,8 @@ struct Endpoint {
     path: String,
 }
 
-/// The driver's state while a call uses it. Its end arms the idle close.
+/// The driver's state while a call uses it. Its end publishes the tabs to
+/// the live view, and arms the idle close.
 struct Using {
     state: OwnedMutexGuard<State>,
     shared: Arc<AsyncMutex<State>>,
@@ -351,7 +357,13 @@ impl Driver {
         Self {
             config,
             state: Arc::default(),
+            live: Arc::default(),
         }
+    }
+
+    /// Whether a panic poisoned the state the live view shares.
+    pub fn is_poisoned(&self) -> bool {
+        self.live.is_poisoned()
     }
 
     /// Goes to `url` in `chat`'s tab, opening one if it has none, and waits
@@ -478,7 +490,17 @@ impl Driver {
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, ToolError> {
-        let mut state = self.state.clone().lock_owned().await;
+        let state = self.state.clone().lock_owned().await;
+        self.using_locked(state, computer, say).await
+    }
+
+    /// The browser, attached or started, with the driver's lock, `state`.
+    async fn using_locked(
+        &self,
+        mut state: OwnedMutexGuard<State>,
+        computer: &dyn Computer,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Using, ToolError> {
         if let Some(closer) = state.closer.take() {
             closer.abort();
         }
@@ -513,16 +535,19 @@ impl Driver {
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Open, bool), ToolError> {
-        let max_read = self.config.max_read;
+        let connect = async |endpoint: &Endpoint| {
+            let (max_read, live) = (self.config.max_read, self.live.clone());
+            Open::connect(computer, endpoint, max_read, live).await
+        };
         if let Some(endpoint) = Endpoint::read(computer).await
-            && let Ok(open) = Open::connect(computer, &endpoint, max_read).await
+            && let Ok(open) = connect(&endpoint).await
         {
             return Ok((open, true));
         }
 
         say("Starting the browser\n");
         let endpoint = self.start(computer).await?;
-        let open = Open::connect(computer, &endpoint, max_read).await;
+        let open = connect(&endpoint).await;
         let open = open.map_err(|e| {
             let why = format!("The browser started, but didn't answer: {e}");
             ToolError::Failed(why)
@@ -569,10 +594,18 @@ impl Driver {
         }
     }
 
-    /// Closes the browser once [`Self::IDLE`] has passed, unless a call
-    /// takes it first.
-    async fn close_when_idle(state: Arc<AsyncMutex<State>>) {
-        time::sleep(Self::IDLE).await;
+    /// Closes the browser once [`Self::IDLE`] has passed since the last
+    /// call and the live view's last use, unless a call takes it first.
+    async fn close_when_idle(state: Arc<AsyncMutex<State>>, live: Arc<Live>) {
+        let mut idle = Instant::now() + Self::IDLE;
+        loop {
+            time::sleep_until(idle).await;
+            match live.used() {
+                Some(used) if used + Self::IDLE > idle =>
+                    idle = used + Self::IDLE,
+                _ => break,
+            }
+        }
         let mut state = state.lock().await;
         if let Some(open) = state.open.take() {
             // As a person closes it, which saves its session.
@@ -623,6 +656,7 @@ impl Open {
         computer: &dyn Computer,
         endpoint: &Endpoint,
         max_read: usize,
+        live: Arc<Live>,
     ) -> Result<Self, String> {
         let port = endpoint.port;
         let stream = computer.connect(port).await.map_err(|e| e.to_string())?;
@@ -645,6 +679,7 @@ impl Open {
             chats: Chats::default(),
             downloading,
             max_read,
+            live,
         })
     }
 
@@ -799,7 +834,13 @@ impl Open {
             target_id: target.clone(),
         };
         let _ = self.cdp.call(None, &front).await;
+        self.publish();
         Ok(())
+    }
+
+    /// Publishes the tab each chat uses to the live view.
+    fn publish(&self) {
+        self.live.publish(&self.cdp, &self.chats.in_use);
     }
 
     /// Closes the tabs unused longest, those no call has used first, until
@@ -1393,8 +1434,10 @@ impl Using {
 
 impl Drop for Using {
     fn drop(&mut self) {
-        if self.state.open.is_some() {
-            let closer = Driver::close_when_idle(self.shared.clone());
+        if let Some(open) = &self.state.open {
+            open.publish();
+            let closer =
+                Driver::close_when_idle(self.shared.clone(), open.live.clone());
             self.state.closer = Some(tokio::spawn(closer));
         }
     }

@@ -26,6 +26,7 @@ use crate::{
     agent::Agent,
     agent_memory,
     backend::Backend,
+    browser::{self, Browser},
     connections::{Connections, flow},
     files::{self, InFlight, Piece, Uploads},
     hub::{ClientId, Hub},
@@ -53,6 +54,8 @@ pub struct Home {
     pub hub: Hub,
     pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
+    /// A cloud home's browser for the agent; `None` on a machine.
+    pub browser: Option<Browser>,
     /// A cloud home's mark on its computer; `None` on a machine.
     pub marks: Option<Marks>,
     pub tap: Arc<Tap>,
@@ -244,6 +247,7 @@ impl Home {
             || self.uploads.is_poisoned()
             || self.in_use.is_poisoned()
             || self.secrets.is_poisoned()
+            || self.browser.as_ref().is_some_and(Browser::is_poisoned)
     }
 
     /// Resolves once a client asks the halted home to start over.
@@ -353,6 +357,7 @@ impl Home {
                 | ToHome::DeleteSecret { .. }
                 | ToHome::StartOver
                 | ToHome::Update
+                | ToHome::BrowserFrame { .. }
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -409,6 +414,12 @@ impl Home {
             } => files::remove(self, client, request, path, recursive),
             ToHome::StartOver => self.start_over(client),
             ToHome::Update => self.switch_release(client),
+            ToHome::BrowserFrame {
+                request,
+                chat,
+                after,
+                max_width,
+            } => browser::frame(self, client, request, chat, after, max_width),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::PutSecret {
@@ -428,17 +439,18 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::BrowserFrame { .. }
             | ToHome::BrowserControl { .. }
             | ToHome::BrowserInput { .. }
             | ToHome::Unknown => (),
         }
     }
 
-    /// Forgets `client`, which has gone, and stops its uploads.
+    /// Forgets `client`, which has gone, stops its uploads, and ends its
+    /// view of the browser.
     pub fn disconnect(self: &Arc<Self>, client: ClientId) {
         self.hub.disconnect(client);
         files::client_gone(self, client);
+        browser::client_gone(self, client);
     }
 
     /// Answers `client`'s `request` to change a secret with what `change`

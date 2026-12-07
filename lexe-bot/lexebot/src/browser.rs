@@ -5,13 +5,19 @@
 //! each chat uses its own. The driver ([`driver`]) drives the browser over
 //! its DevTools protocol ([`cdp`]). An act asks for approval as `shell`
 //! does; opening, reading, going back and the tabs don't. What a page says
-//! reaches the model only framed ([`untrusted`]).
+//! reaches the model only framed ([`untrusted`]). A person of the account
+//! may watch a chat's tab, as [`frame`] answers their device.
 
-use std::sync::Arc;
+use std::{panic::AssertUnwindSafe, sync::Arc};
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
-use lexe_bot_core::log::{Gate, Mode};
+use lexe_bot_core::{
+    ids::{ChatId, NodeId},
+    log::{Gate, Mode},
+    session::{BrowserFrameOutcome, ToClient},
+};
 use reqwest::Url;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -24,7 +30,7 @@ use self::{
     },
     page::View,
 };
-use crate::untrusted;
+use crate::{files, home::Home, hub::ClientId, untrusted};
 
 mod act;
 mod cdp;
@@ -35,9 +41,68 @@ mod page;
 #[cfg(test)]
 mod test;
 
-/// The browser tools of a cloud home, which share its one browser.
-pub fn tools() -> Vec<Arc<dyn Tool>> {
-    helpers::tools(Config::from_env())
+/// The browser of a cloud home's computer, which the agent's tools drive and
+/// a person of the account may watch.
+pub struct Browser(Arc<Driver>);
+
+impl Browser {
+    pub fn from_env() -> Self {
+        Self(Arc::new(Driver::new(Config::from_env())))
+    }
+
+    /// The browser tools, which share it.
+    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        helpers::tools(&self.0)
+    }
+
+    /// Whether a panic poisoned the state its views share.
+    pub fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+}
+
+/// Answers `client`'s `browser_frame` `request`: a picture of `chat`'s tab,
+/// newer than `after`, at most `max_width` wide.
+pub fn frame(
+    home: &Arc<Home>,
+    client: ClientId,
+    request: u64,
+    chat: ChatId,
+    after: Option<u64>,
+    max_width: u32,
+) {
+    let answer = move |outcome| ToClient::BrowserFrame { request, outcome };
+    let Some(Browser(driver)) = &home.browser else {
+        let why = helpers::NO_BROWSER.to_owned();
+        home.hub
+            .send_to(client, answer(BrowserFrameOutcome::Closed { why }));
+        return;
+    };
+    let driver = driver.clone();
+    let root = helpers::root(home, chat);
+    let home = home.clone();
+    // Off the task that reads the session, as the answer may wait.
+    tokio::spawn(async move {
+        let computer = home.computer.clone();
+        let frame = driver.frame(computer, client, root, after, max_width);
+        let frame = AssertUnwindSafe(frame).catch_unwind();
+        let outcome = tokio::select! {
+            framed = frame => framed.unwrap_or_else(|_| {
+                home.end_if_poisoned();
+                let why = files::PANICKED.to_owned();
+                BrowserFrameOutcome::Closed { why }
+            }),
+            () = home.stopped() => return,
+        };
+        home.hub.send_to(client, answer(outcome));
+    });
+}
+
+/// Forgets `client`, which has gone: its asks for pictures.
+pub fn client_gone(home: &Home, client: ClientId) {
+    if let Some(Browser(driver)) = &home.browser {
+        driver.client_gone(client);
+    }
 }
 
 /// How the model uses the tools, which each gives, so that the prompt holds
@@ -370,17 +435,28 @@ impl Tool for BrowserTabs {
 mod helpers {
     use super::*;
 
-    /// The browser tools, which share one driver.
-    pub(super) fn tools(config: Config) -> Vec<Arc<dyn Tool>> {
-        let driver = Arc::new(Driver::new(config));
+    /// Why a home has no view of a browser: only a cloud home's computer
+    /// has one.
+    pub(super) const NO_BROWSER: &str =
+        "This computer has no browser for the agent.";
+
+    /// The browser tools, which share `driver`.
+    pub(super) fn tools(driver: &Arc<Driver>) -> Vec<Arc<dyn Tool>> {
         let mut tools = vec![
             Arc::new(BrowserOpen(driver.clone())) as Arc<dyn Tool>,
             Arc::new(BrowserRead(driver.clone())),
             Arc::new(BrowserTabs(driver.clone())),
         ];
-        let acts = BrowserAct::all(&driver).into_iter();
+        let acts = BrowserAct::all(driver).into_iter();
         tools.extend(acts.map(|act| Arc::new(act) as Arc<dyn Tool>));
         tools
+    }
+
+    /// The root of `chat`, which the driver knows it by; `None` for a chat
+    /// that doesn't exist or is empty.
+    pub(super) fn root(home: &Home, chat: ChatId) -> Option<NodeId> {
+        home.log
+            .read(|model| model.path(&chat).first().map(|node| node.id))
     }
 
     /// The most bytes of lines an answer holds, as [`fit`] counts them,

@@ -37,7 +37,8 @@ use crate::{
     backend::{
         self, Backend, BackendError, Backoff, Gone, StartFunding, Unreachable,
     },
-    browser, cards,
+    browser::Browser,
+    cards,
     connections::{self, ConnectionSource, Connections},
     files::{InFlight, Uploads},
     home::Home,
@@ -627,7 +628,8 @@ impl Running {
         // Only a cloud home's computer has a browser for the agent, and only
         // a cloud home keeps the user's secrets.
         let cloud = matches!(place, Place::Cloud { .. });
-        let browser = cloud.then(browser::tools).unwrap_or_default();
+        let browser = cloud.then(Browser::from_env);
+        let browsing = browser.as_ref().map(Browser::tools);
         let kept = connections.clone() as Arc<dyn SecretSource>;
         let user_secrets = cloud
             .then(|| user_secrets::tools(kept, wiring.sites()))
@@ -641,7 +643,7 @@ impl Running {
             .chain(web::tools(search, cloud))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
-            .chain(browser)
+            .chain(browsing.unwrap_or_default())
             .chain(user_secrets)
             .chain(skills::tools())
             .collect();
@@ -678,6 +680,7 @@ impl Running {
             hub,
             harness,
             computer,
+            browser,
             marks,
             tap,
             proxy,

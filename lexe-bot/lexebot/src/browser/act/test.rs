@@ -16,7 +16,6 @@ use tokio::{net::TcpListener, sync::Notify, time};
 use super::*;
 use crate::browser::{
     fake::{FakeBrowser, Reaction, Site},
-    helpers,
     test::{URL, node, run_in},
 };
 
@@ -37,11 +36,12 @@ impl Rig {
         browser.serve(URL, shop("Cart: 0 items"));
         browser.serve(NEXT, next());
         browser.set_password(4);
-        let tools = helpers::tools(Config {
+        let tools = Browser(Arc::new(Driver::new(Config {
             command: "test-browser".to_owned(),
             display: ":7".to_owned(),
             max_read: 4 << 20,
-        });
+        })))
+        .tools();
         Self {
             tools,
             browser,
@@ -748,7 +748,7 @@ async fn a_real_browser_acts_as_a_person() {
     let local = LocalComputer::new(home.path().to_owned());
     tokio::spawn(server::serve(listener, Arc::new(local)));
     let computer = RemoteComputer::new(addr, ComputerState::Ready);
-    let tools = helpers::tools(Config::from_env());
+    let tools = Browser::from_env().tools();
     let chat = Some(NodeId::from_array([1; 16]));
     let call = async |name: &str, input: Value| {
         let tool = tools.iter().find(|tool| tool.name() == name).unwrap();

@@ -10,7 +10,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -24,7 +24,7 @@ use lexe_bot_agent::computer::Connection;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use tokio::{
-    sync::{broadcast, oneshot},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
 };
 use tokio_tungstenite::{
@@ -71,6 +71,16 @@ pub struct RawEvent {
 /// A connection's events from when they were asked for.
 pub struct Events(broadcast::Receiver<Arc<RawEvent>>);
 
+/// A session's screencast frames ([`Cdp::frames`]), which stop going to it
+/// once it is dropped.
+pub struct Frames {
+    receiver: mpsc::Receiver<Arc<RawEvent>>,
+    open: Weak<Mutex<Option<Open>>>,
+    session: SessionId,
+    /// The connection's end of `receiver`, as it registered it.
+    sender: mpsc::WeakSender<Arc<RawEvent>>,
+}
+
 /// An answer that has no fields, or whose fields go unread.
 #[derive(Debug, Deserialize)]
 pub struct Empty {}
@@ -104,6 +114,8 @@ struct Open {
     /// Where each command sent waits for its answer, by its id.
     waiting: HashMap<u64, oneshot::Sender<Answer>>,
     events: broadcast::Sender<Arc<RawEvent>>,
+    /// Where each session's screencast frames go ([`Cdp::frames`]).
+    frames: HashMap<SessionId, mpsc::Sender<Arc<RawEvent>>>,
 }
 
 /// A command's answer: its result, or the error it was refused with.
@@ -153,6 +165,10 @@ impl Cdp {
     /// The events kept whatever their size: a dialog blocks its page until
     /// it is answered, and a page opens one at a time.
     const KEPT_WHOLE: &[&str] = &["Page.javascriptDialogOpening"];
+    /// How many screencast frames wait for a session's listener. The
+    /// browser sends the next only once the last few are acknowledged, so
+    /// a frame is dropped only past what it may send unacknowledged.
+    const FRAMES_BACKLOG: usize = 4;
 
     /// Opens the endpoint at `path` over `stream`, which reaches the
     /// browser's DevTools port, `port`. A message over `max_message` bytes
@@ -186,6 +202,7 @@ impl Cdp {
         let open = Open {
             waiting: HashMap::new(),
             events: broadcast::channel(Self::BACKLOG).0,
+            frames: HashMap::new(),
         };
         let open = Arc::new(Mutex::new(Some(open)));
         let too_long = Arc::<AtomicBool>::default();
@@ -280,6 +297,30 @@ impl Cdp {
         }
     }
 
+    /// `session`'s screencast frames from now on, which go nowhere else, so
+    /// that a frame, larger than other events, is kept only until taken.
+    /// They end with the connection, or once another call takes them.
+    pub fn frames(&self, session: &SessionId) -> Frames {
+        let (tx, rx) = mpsc::channel(Self::FRAMES_BACKLOG);
+        let sender = tx.downgrade();
+        if let Some(open) = &mut *self.open.lock().unwrap() {
+            open.frames.insert(session.clone(), tx);
+        }
+        Frames {
+            receiver: rx,
+            open: Arc::downgrade(&self.open),
+            session: session.clone(),
+            sender,
+        }
+    }
+
+    /// How many sessions' frames go to a listener ([`Self::frames`]).
+    #[cfg(test)]
+    pub fn frames_listened(&self) -> usize {
+        let open = self.open.lock().unwrap();
+        open.as_ref().map_or(0, |open| open.frames.len())
+    }
+
     /// Whether the connection has ended.
     pub fn is_closed(&self) -> bool {
         self.open.lock().unwrap().is_none()
@@ -324,6 +365,25 @@ impl Cdp {
                     };
                     if let Some(waiting) = open.waiting.remove(&id) {
                         let _ = waiting.send(answer);
+                    }
+                }
+                Incoming {
+                    method: Some(method),
+                    session_id: Some(session),
+                    params,
+                    ..
+                } if method == page::ScreencastFrame::METHOD => {
+                    let Some(frames) = open.frames.get(&session) else {
+                        continue;
+                    };
+                    let event = RawEvent {
+                        method,
+                        session: Some(session.clone()),
+                        params: helpers::owned(params),
+                    };
+                    let sent = frames.try_send(Arc::new(event));
+                    if let Err(mpsc::error::TrySendError::Closed(_)) = sent {
+                        open.frames.remove(&session);
                     }
                 }
                 Incoming {
@@ -393,6 +453,35 @@ impl Events {
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
+        }
+    }
+}
+
+impl Frames {
+    /// The next frame; `None` once they end.
+    pub async fn recv(&mut self) -> Option<Arc<RawEvent>> {
+        self.receiver.recv().await
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        let Some(open) = self.open.upgrade() else {
+            return;
+        };
+        let Ok(mut open) = open.lock() else {
+            return;
+        };
+        let Some(open) = open.as_mut() else {
+            return;
+        };
+        // Unless another call took the session's frames since.
+        let ours = self.sender.upgrade();
+        let registered = open.frames.get(&self.session);
+        if let Some(ours) = ours
+            && registered.is_some_and(|sender| sender.same_channel(&ours))
+        {
+            open.frames.remove(&self.session);
         }
     }
 }
@@ -575,7 +664,8 @@ pub mod target {
         type Returns = Empty;
     }
 
-    /// `Target.setDiscoverTargets`, for [`TargetCreated`].
+    /// `Target.setDiscoverTargets`, for [`TargetCreated`] and
+    /// [`TargetDestroyed`].
     #[derive(Serialize)]
     pub struct SetDiscoverTargets {
         pub discover: bool,
@@ -597,6 +687,17 @@ pub mod target {
         const METHOD: &'static str = "Target.targetCreated";
     }
 
+    /// `Target.targetDestroyed`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TargetDestroyed {
+        pub target_id: TargetId,
+    }
+
+    impl Event for TargetDestroyed {
+        const METHOD: &'static str = "Target.targetDestroyed";
+    }
+
     /// `Target.attachToTarget`, in a flattened session.
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -614,6 +715,18 @@ pub mod target {
     impl Command for AttachToTarget {
         const METHOD: &'static str = "Target.attachToTarget";
         type Returns = Attached;
+    }
+
+    /// `Target.detachFromTarget`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DetachFromTarget {
+        pub session_id: SessionId,
+    }
+
+    impl Command for DetachFromTarget {
+        const METHOD: &'static str = "Target.detachFromTarget";
+        type Returns = Empty;
     }
 
     /// `Target.setAutoAttach`, sent to a session: attaches to the frames of
@@ -848,6 +961,66 @@ pub mod page {
 
     impl Command for SetInterceptFileChooserDialog {
         const METHOD: &'static str = "Page.setInterceptFileChooserDialog";
+        type Returns = Empty;
+    }
+
+    /// `Page.startScreencast`: a frame of the page each time it paints, as
+    /// a JPEG of `quality`, scaled to fit `max_width` and `max_height`, sent
+    /// once the frames before it are acknowledged.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct StartScreencast {
+        pub format: &'static str,
+        pub quality: u8,
+        pub max_width: u32,
+        pub max_height: u32,
+    }
+
+    impl Command for StartScreencast {
+        const METHOD: &'static str = "Page.startScreencast";
+        type Returns = Empty;
+    }
+
+    #[derive(Serialize)]
+    pub struct StopScreencast {}
+
+    impl Command for StopScreencast {
+        const METHOD: &'static str = "Page.stopScreencast";
+        type Returns = Empty;
+    }
+
+    /// `Page.screencastFrame`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ScreencastFrame {
+        /// The picture, base64.
+        pub data: String,
+        pub metadata: ScreencastFrameMetadata,
+        /// What its acknowledgement names.
+        pub session_id: i64,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ScreencastFrameMetadata {
+        /// The viewport, in CSS pixels.
+        pub device_width: f64,
+        pub device_height: f64,
+    }
+
+    impl Event for ScreencastFrame {
+        const METHOD: &'static str = "Page.screencastFrame";
+    }
+
+    /// `Page.screencastFrameAck`, which lets the next frame come.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ScreencastFrameAck {
+        pub session_id: i64,
+    }
+
+    impl Command for ScreencastFrameAck {
+        const METHOD: &'static str = "Page.screencastFrameAck";
         type Returns = Empty;
     }
 
