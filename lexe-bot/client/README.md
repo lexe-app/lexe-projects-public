@@ -308,6 +308,9 @@ those of the real client.
 - A message with "choose" in it gets a reply and an `ask_user` call, "Which
   size?" of Small, Medium and Large, which shows as a `question`; a message
   that is just one of those sizes gets "Small it is.", or the size sent.
+- A message with "picture" in it gets a `show_pictures` call of three
+  made-up mugs, PNGs kept as blobs, the first linked, which shows as
+  `pictures`, then a reply.
 - A message with "mail" or "calendar" in it gets an `offer` card, which waits
   for the user, unless a `connected` connection of the home grants it
   already; a `broken` one grants nothing until connected again. "Cloud"
@@ -735,10 +738,10 @@ replacing the one connected. Only the server's word connects a wallet:
 
 A block is a `user` message, a `pending_send`, an `assistant` reply, the
 `reasoning` before it, a `tool_call` with its status and output, an `approval`,
-an `offer`, a `question`, a `summary`, an `effect`, or a `turn_end` that
-stopped, failed, ran out of credit (`no_credit`), or stopped at the most
-model responses a turn takes (`steps`, with the count), which the user's
-next message, such as "Continue", goes on from.
+an `offer`, a `question`, `pictures`, a `summary`, an `effect`, or a
+`turn_end` that stopped, failed, ran out of credit (`no_credit`), or stopped
+at the most model responses a turn takes (`steps`, with the count), which
+the user's next message, such as "Continue", goes on from.
 An `offer` is an `offer_connection` call, shown as a card in place of the
 call and its approval: its `call`, the `home` whose `connect` it shows,
 the `grant` offered, and its `state`: `waiting`, `connected` with the
@@ -751,6 +754,12 @@ tool takes them, and its `state`: `waiting`, or `answered` once a message
 follows it, in the chat or being sent, with `picked`, the index of the
 option the message's text is, or null. A tap on an option is a `send` of
 its text.
+`pictures` is a `show_pictures` call that showed some, shown as a card in
+place of the call: its `call`, and its `pictures` in the order shown, each
+a `file`, a JPEG or PNG of at most 1 MiB, that `download` gives, with its
+`caption`, a label, and its page's `link`, which opens as a reply's link
+does. A call whose result doesn't pair a blob with each picture it says it
+showed stays a `tool_call`.
 An answered approval's `at` is when it was answered, and its `by` names the
 device that answered, if that was this one. Its `why` says why it asks where
 neither the mode nor the tool has it ask, as for a command on a machine whose

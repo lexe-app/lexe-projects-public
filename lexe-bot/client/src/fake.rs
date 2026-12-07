@@ -38,6 +38,10 @@
 //! - A message with "choose" in it gets a question of a shirt's size, an
 //!   `ask_user` call that ends the turn; a message that is just one of the
 //!   sizes gets a short reply.
+//! - A message with "picture" in it gets a `show_pictures` call that shows
+//!   three made-up pictures of mugs, kept as blobs. With "broken" in it too,
+//!   the third's blob is a PNG whose header claims 30,000 by 30,000 pixels, as
+//!   a home that lies might send, which no device draws.
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
@@ -91,6 +95,7 @@ use lexe_bot_core::{
         Routine, RoutineRun, Schedule, SendMode, Settings, SignedRecord, Usage,
         model::{Model, PendingRequest},
     },
+    pictures::Pictures,
     question::Question,
     release::{Commit, Release},
     session::{
@@ -2891,6 +2896,11 @@ impl Ctx {
 impl Ctx {
     /// Seals `file` under the account's log key, and keeps it.
     fn attach(&self, file: File) -> AttachmentView {
+        AttachmentView::of(&self.keep(file))
+    }
+
+    /// Likewise, as the blob a node refers to.
+    fn keep(&self, file: File) -> BlobRef {
         let mut world = self.lock();
         let keys = Keys::from_seed_bytes(world.seed);
         let sealed = keys
@@ -2898,11 +2908,12 @@ impl Ctx {
             .seal_blob(&mut SysRng::new(), &file.data)
             .expect("`Client::attach` checks the size");
         world.blobs.insert(sealed.hash, sealed.data);
-        AttachmentView {
-            hash: sealed.hash.to_string(),
+        BlobRef {
+            hash: sealed.hash,
             name: Some(file.name),
             media_type: file.media_type,
             size: file.data.len() as u64,
+            rest: Map::new(),
         }
     }
 
@@ -3388,6 +3399,9 @@ impl Ctx {
             self.ponder(home, chat).await
         } else if words.contains("remember") {
             self.remember(home, chat, text).await
+        } else if words.contains("picture") {
+            let broken = words.contains("broken");
+            self.show_pictures(home, chat, broken).await
         } else if words.contains("choose") {
             self.ask(home, chat).await
         } else if let Some(size) = script::shirt_size(text) {
@@ -3803,6 +3817,42 @@ impl Ctx {
         Ok(Some(Outcome::Done))
     }
 
+    /// Shows three pictures of mugs, then replies; if `broken`, the third's
+    /// blob lies about its size.
+    async fn show_pictures(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        broken: bool,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let input = script::pictures();
+        let call = self
+            .tool_call(home, chat, Pictures::TOOL, &input, None)
+            .await?;
+        self.run(home, chat, RunState::Tool);
+        let blobs = script::MUGS
+            .iter()
+            .zip(1..)
+            .map(|(&(_, color), n)| {
+                let name = format!("picture-{n}.png");
+                let data = match broken && n == 3 {
+                    true => script::lying(script::png(color)),
+                    false => script::png(color),
+                };
+                self.keep(File {
+                    name,
+                    media_type: "image/png".to_owned(),
+                    data,
+                })
+            })
+            .collect::<Vec<_>>();
+        let output = script::SHOWN;
+        self.tool_result_with(home, chat, &call, output, blobs, false)
+            .await?;
+        self.run(home, chat, RunState::Thinking);
+        self.say(home, chat, script::PICTURES_REPLY).await
+    }
+
     /// A reply, a shell command, and a call that waits for approval.
     async fn look_at_notes(
         &self,
@@ -3996,6 +4046,20 @@ impl Ctx {
         output: &str,
         is_error: bool,
     ) -> Result<(), Stopped> {
+        self.tool_result_with(home, chat, call, output, Vec::new(), is_error)
+            .await
+    }
+
+    /// Likewise, with `blobs` after its text, unless it was interrupted.
+    async fn tool_result_with(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        call: &str,
+        output: &str,
+        blobs: Vec<BlobRef>,
+        is_error: bool,
+    ) -> Result<(), Stopped> {
         let id = NodeId::from_rng(&mut SysRng::new());
         let field = DeltaField::ToolOutput;
         let (mut text, ended) =
@@ -4003,9 +4067,17 @@ impl Ctx {
         if ended.is_err() {
             text.push_str("\n[Interrupted]");
         }
+        let blobs = match ended {
+            Ok(()) => blobs,
+            Err(_) => Vec::new(),
+        };
+        let output = [Part::Text { text }]
+            .into_iter()
+            .chain(blobs.into_iter().map(|blob| Part::Blob { blob }))
+            .collect();
         let payload = Payload::ToolResult {
             call: call.to_owned(),
-            output: vec![Part::Text { text }],
+            output,
             is_error: is_error || ended.is_err(),
         };
         self.node(home, chat, id, payload, None);
@@ -5882,6 +5954,119 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const ASKED: &str =
         "Asked. The user's answer comes as their next message.";
 
+    /// The mugs the fake shows pictures of: each one's caption, and its
+    /// color.
+    pub(super) const MUGS: [(&str, [u8; 3]); 3] = [
+        ("Blue enamel mug, 350 ml", [40, 90, 170]),
+        ("Green stoneware mug, 400 ml", [60, 130, 80]),
+        ("Red ceramic mug, 300 ml", [180, 60, 50]),
+    ];
+
+    /// A `show_pictures` call's input, of [`MUGS`]: the first with its
+    /// page's link.
+    pub(super) fn pictures() -> String {
+        let pictures = MUGS.iter().zip(1..).map(|(&(caption, _), n)| {
+            let url = format!("https://shop.example/mugs/{n}.jpg");
+            match n {
+                1 => json!({
+                    "url": url,
+                    "caption": caption,
+                    "link": "https://shop.example/mugs/blue",
+                }),
+                _ => json!({ "url": url, "caption": caption }),
+            }
+        });
+        json!({ "pictures": pictures.collect::<Vec<_>>() }).to_string()
+    }
+
+    /// What a home's `show_pictures` says once it showed all three.
+    pub(super) const SHOWN: &str = r#"{"shown":[1,2,3]}"#;
+
+    pub(super) const PICTURES_REPLY: &str =
+        "Here are three mugs. The blue one is the largest.";
+
+    /// A made-up picture of a mug: a square PNG of a disc of `color` on a
+    /// light background, darker at its foot. Its deflate blocks are
+    /// stored, so nothing compresses it.
+    pub(super) fn png(color: [u8; 3]) -> Vec<u8> {
+        const SIZE: u32 = 96;
+        let shade = |c: u8, y: u32| {
+            let c = u32::from(c) * (2 * SIZE - y) / (2 * SIZE);
+            u8::try_from(c).expect("At most `c`")
+        };
+        let (middle, radius) = (SIZE / 2, SIZE / 3);
+        let mut rows = Vec::new();
+        for y in 0..SIZE {
+            // Each row starts with its filter: none.
+            rows.push(0);
+            for x in 0..SIZE {
+                let (dx, dy) = (x.abs_diff(middle), y.abs_diff(middle));
+                let inside = dx * dx + dy * dy <= radius * radius;
+                let pixel = match inside {
+                    true => color.map(|c| shade(c, y)),
+                    false => [240, 236, 228].map(|c| shade(c, y)),
+                };
+                rows.extend(pixel);
+            }
+        }
+
+        // zlib: its header, stored blocks of at most 65,535 bytes, the last
+        // marked, and the Adler-32 of the rows.
+        let mut zlib = vec![0x78, 0x01];
+        let mut blocks = rows.chunks(0xffff).peekable();
+        while let Some(block) = blocks.next() {
+            let len = u16::try_from(block.len()).expect("At most 65,535");
+            zlib.push(u8::from(blocks.peek().is_none()));
+            zlib.extend(len.to_le_bytes());
+            zlib.extend((!len).to_le_bytes());
+            zlib.extend(block);
+        }
+        let (a, b) = rows.iter().fold((1u32, 0u32), |(a, b), &byte| {
+            let a = (a + u32::from(byte)) % 65_521;
+            (a, (b + a) % 65_521)
+        });
+        zlib.extend(((b << 16) | a).to_be_bytes());
+
+        // The chunks: 8-bit RGB of SIZE by SIZE, the data, the end.
+        let size = SIZE.to_be_bytes();
+        let header = [&size[..], &size, &[8, 2, 0, 0, 0]].concat();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, data) in
+            [(b"IHDR", header), (b"IDAT", zlib), (b"IEND", Vec::new())]
+        {
+            let len = u32::try_from(data.len()).expect("Small");
+            png.extend(len.to_be_bytes());
+            let start = png.len();
+            png.extend(kind);
+            png.extend(data);
+            let crc = crc32(&png[start..]);
+            png.extend(crc.to_be_bytes());
+        }
+        png
+    }
+
+    /// `png` with a header that claims 30,000 by 30,000 pixels, whose CRC
+    /// is made anew, so that only the sizes lie.
+    pub(super) fn lying(mut png: Vec<u8>) -> Vec<u8> {
+        let side = 30_000_u32.to_be_bytes();
+        png[16..24].copy_from_slice(&[side, side].concat());
+        // IHDR's CRC covers its type and data, bytes 12 to 29.
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        png
+    }
+
+    /// The CRC-32 that PNG's chunks end with, bit by bit.
+    fn crc32(data: &[u8]) -> u32 {
+        let crc = data.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| match crc & 1 {
+                1 => (crc >> 1) ^ 0xedb8_8320,
+                _ => crc >> 1,
+            })
+        });
+        !crc
+    }
+
     /// The shirt size that message `text` is, if it is just one.
     pub(super) fn shirt_size(text: &str) -> Option<&'static str> {
         SHIRT_SIZES
@@ -6240,10 +6425,11 @@ mod test {
             DeletionState, DepositView, DrawnFrom, ErrorView, HomeUpdate,
             HomeView, MemoryAuthor, MissedView, ModelView, NotKeptReason,
             NwcWallet, OfferState, PayMethod, PaymentState, PaymentView,
-            PlanAction, PlanRenewal, PlanState, PortalView, RenewsBy,
-            RoutineView, RunView, SandboxView, ScheduleView, SearchView,
-            SendMode, SendView, SessionView, SettingsView, ToolStatus,
-            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
+            PictureView, PlanAction, PlanRenewal, PlanState, PortalView,
+            RenewsBy, RoutineView, RunView, SandboxView, ScheduleView,
+            SearchView, SendMode, SendView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
+            WhyOut,
         },
     };
 
@@ -9480,6 +9666,82 @@ mod test {
         let text = "Draft the weekly report from notes.md";
         assert_eq!(composer, (report, text.to_owned(), Vec::new()));
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// The fake, and the pictures it shows for a message of `text` in a new
+    /// chat, once it has replied.
+    async fn pictures_for(text: &str) -> (Client, Vec<PictureView>) {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        });
+        ui.until("the reply", |m| {
+            let replied = |b: &BlockContent| {
+                matches!(
+                    b,
+                    BlockContent::Assistant {
+                        streaming: false,
+                        ..
+                    }
+                )
+            };
+            has(m, replied)
+                && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        })
+        .await;
+        let shown =
+            ui.mirror
+                .blocks
+                .iter()
+                .find_map(|block| match &block.content {
+                    BlockContent::Pictures { pictures, .. } =>
+                        Some(pictures.clone()),
+                    _ => None,
+                });
+        (client, shown.expect("A card of pictures"))
+    }
+
+    /// A message about pictures gets three, captioned, the first linked,
+    /// each a PNG kept as a blob that downloads whole as a picture, then a
+    /// reply.
+    #[tokio::test(start_paused = true)]
+    async fn shows_pictures() {
+        let (client, shown) = pictures_for("Show me pictures of mugs").await;
+        let captions = shown.iter().map(|p| p.caption.as_deref());
+        let expected = script::MUGS.map(|(caption, _)| Some(caption));
+        assert!(captions.eq(expected));
+        let links = shown.iter().map(|p| p.link.as_deref());
+        let blue = Some("https://shop.example/mugs/blue");
+        assert!(links.eq([blue, None, None]));
+        for picture in shown {
+            let size = picture.file.size;
+            let data = client.picture(picture.file).await.unwrap();
+            assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert_eq!(data.len() as u64, size);
+        }
+    }
+
+    /// A picture whose blob lies about its size in its header is shown, as
+    /// its type and size are a picture's, but doesn't download as one: its
+    /// bytes download only as a file's.
+    #[tokio::test(start_paused = true)]
+    async fn a_picture_that_lies_isnt_drawn() {
+        let (client, shown) = pictures_for("Show me a broken picture").await;
+        let [good @ .., lying] = &shown[..] else {
+            panic!("No pictures");
+        };
+        assert_eq!(good.len(), 2);
+        for picture in good {
+            client.picture(picture.file.clone()).await.unwrap();
+        }
+        let error = client.picture(lying.file.clone()).await.unwrap_err();
+        assert_eq!(error.message, "Not a picture");
+        client.download(lying.file.hash.clone()).await.unwrap();
     }
 
     /// A message carries the files attached for it, a new chat's first even

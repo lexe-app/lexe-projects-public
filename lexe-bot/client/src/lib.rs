@@ -50,6 +50,7 @@ mod export;
 pub mod fake;
 mod keys;
 mod live_output;
+mod picture;
 mod remote;
 mod search;
 mod tool_title;

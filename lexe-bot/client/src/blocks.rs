@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    pictures::Pictures,
     question::Question,
     session::DeltaField,
 };
@@ -26,8 +27,8 @@ use crate::{
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OfferState, OutputPart, QuestionState, RunView, ToolStatus, ToolTitle,
-        TurnOutcome,
+        OfferState, OutputPart, PictureView, QuestionState, RunView,
+        ToolStatus, ToolTitle, TurnOutcome,
     },
 };
 
@@ -439,6 +440,12 @@ impl Renderer<'_> {
             && let Some(question) = self.question(node, input, rest)
         {
             return self.push(node.id.to_string(), Some(node.at), question);
+        }
+        if name == Pictures::TOOL
+            && let Some((output, false)) = result
+            && let Some(pictures) = pictures(node, input, output)
+        {
+            return self.push(node.id.to_string(), Some(node.at), pictures);
         }
 
         let status = match (allowed, result, gate) {
@@ -891,6 +898,22 @@ pub(crate) fn approval<'a>(
     })
 }
 
+/// A `show_pictures` call's card, if the tool takes its `input`, and its
+/// `output` pairs a blob with each picture it says it showed, each one a
+/// device draws.
+fn pictures(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
+    let pictures = Pictures::parse(input).ok()?;
+    let pictures = pictures
+        .pair(output)?
+        .into_iter()
+        .map(|(picture, blob)| PictureView::of(picture, blob))
+        .collect::<Option<Vec<_>>>()?;
+    Some(BlockContent::Pictures {
+        call: node.id.to_string(),
+        pictures,
+    })
+}
+
 /// The result of the provider's call `call` in `rest`, the path after its
 /// node, before any later call that reuses the id: its output, and whether
 /// it failed.
@@ -995,11 +1018,11 @@ pub(crate) mod test {
         api::{
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
         },
-        ids::{ConnectionId, HomeId, ModelId, RoutineId, WriterId},
+        ids::{BlobHash, ConnectionId, HomeId, ModelId, RoutineId, WriterId},
         log::{
-            Body, Connection, ConnectionProvider, ConnectionState, Grant, Home,
-            HomeKind, Outcome, Record, Routine, RoutineRun, Schedule,
-            SignedRecord, model::Model,
+            BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
+            Grant, Home, HomeKind, Outcome, Record, Routine, RoutineRun,
+            Schedule, SignedRecord, model::Model,
         },
         session::{ComputerState, DeltaField, Run, RunState, ToClient},
     };
@@ -1620,6 +1643,157 @@ pub(crate) mod test {
             let action = match failed {
                 Some(false) => "Asked",
                 _ => "Asking",
+            };
+            assert_eq!(title.action, action);
+        }
+    }
+
+    impl Log {
+        /// Writes `show_pictures` call `n` with `input`, and its result as
+        /// node `n + 1`, of the text `said` and `blobs`, failed or not, if
+        /// there is one.
+        fn show(
+            &mut self,
+            n: u8,
+            input: &str,
+            result: Option<(&str, &[BlobRef], bool)>,
+        ) {
+            let call = Payload::ToolCall {
+                call: format!("call_{n}"),
+                name: "show_pictures".to_owned(),
+                input: input.to_owned(),
+                gate: None,
+                reason: None,
+            };
+            self.node(id(n), call, None);
+            let Some((said, blobs, is_error)) = result else {
+                return;
+            };
+            let blobs =
+                blobs.iter().map(|blob| Part::Blob { blob: blob.clone() });
+            let result = Payload::ToolResult {
+                call: format!("call_{n}"),
+                output: [Part::Text {
+                    text: said.to_owned(),
+                }]
+                .into_iter()
+                .chain(blobs)
+                .collect(),
+                is_error,
+            };
+            self.node(id(n + 1), result, None);
+        }
+    }
+
+    /// Blob `n`, a picture of `media_type` and `size` bytes.
+    fn picture_blob(n: u8, media_type: &str, size: u64) -> BlobRef {
+        BlobRef {
+            hash: BlobHash::from_array([n; 32]),
+            name: Some(format!("picture-{n}.jpg")),
+            media_type: media_type.to_owned(),
+            size,
+            rest: Map::new(),
+        }
+    }
+
+    /// Three pictures to show: the first with a caption and a link, both to
+    /// be cleaned, the second with neither, the third with a caption.
+    fn pictures_input() -> String {
+        serde_json::json!({ "pictures": [
+            {
+                "url": "https://cdn.example/1.jpg",
+                "caption": " Blue\n mug ",
+                "link": "https://shop.example/blue",
+            },
+            { "url": "https://cdn.example/2.png", "link": "" },
+            { "url": "https://cdn.example/3.png", "caption": "Red mug" },
+        ] })
+        .to_string()
+    }
+
+    /// A `show_pictures` call that showed pictures shows as a card of each
+    /// shown, in order, with its blob, caption and link, cleaned: a JPEG or
+    /// a PNG of at most 1 MiB.
+    #[test]
+    fn pictures_show_as_a_card() {
+        let said = r#"{"shown":[1,3],"not_shown":[{"picture":2,"why":"no"}]}"#;
+        let max = PictureView::MAX_SIZE;
+        let blobs = [
+            picture_blob(1, "image/jpeg", 1000),
+            picture_blob(3, "image/png", max),
+        ];
+        let mut log = started();
+        log.show(3, &pictures_input(), Some((said, &blobs, false)));
+        let picture = |blob, caption: &str, link: Option<&str>| PictureView {
+            file: AttachmentView::of(blob),
+            caption: Some(caption.to_owned()),
+            link: link.map(str::to_owned),
+        };
+        let expected = BlockContent::Pictures {
+            call: id(3).to_string(),
+            pictures: vec![
+                picture(
+                    &blobs[0],
+                    "Blue mug",
+                    Some("https://shop.example/blue"),
+                ),
+                picture(&blobs[1], "Red mug", None),
+            ],
+        };
+        assert_eq!(log.block(id(3)), Some(expected));
+    }
+
+    /// A `show_pictures` call shows as a plain call while it is written or
+    /// runs, once it failed, and if the tool wouldn't take its input, its
+    /// result doesn't pair a blob with each picture it says it showed, or
+    /// a device wouldn't draw one of them.
+    #[test]
+    fn pictures_that_cant_show_are_a_plain_call() {
+        let good = pictures_input();
+        let shown = r#"{"shown":[1]}"#;
+        let jpeg = |size| [picture_blob(1, "image/jpeg", size)];
+        let gif = [picture_blob(1, "image/gif", 1000)];
+        let two = [
+            picture_blob(1, "image/jpeg", 1),
+            picture_blob(2, "image/png", 1),
+        ];
+        let over = PictureView::MAX_SIZE + 1;
+        let none = r#"{"shown":[],"not_shown":[{"picture":1,"why":"no"}]}"#;
+        let cases = [
+            (good.clone(), None),
+            (good.clone(), Some((shown, &jpeg(1)[..], true))),
+            (good.clone(), Some((none, &[][..], true))),
+            (good.clone(), Some((shown, &jpeg(over)[..], false))),
+            (good.clone(), Some((shown, &gif[..], false))),
+            (good.clone(), Some((shown, &two[..], false))),
+            (
+                good.clone(),
+                Some((r#"{"shown":[1,2]}"#, &jpeg(1)[..], false)),
+            ),
+            (
+                good.clone(),
+                Some((r#"{"shown":[4]}"#, &jpeg(1)[..], false)),
+            ),
+            (good, Some(("Shown.", &jpeg(1)[..], false))),
+            (
+                r#"{"pictures":[]}"#.to_owned(),
+                Some((shown, &jpeg(1)[..], false)),
+            ),
+            (
+                r#"{"pictures":"#.to_owned(),
+                Some((shown, &jpeg(1)[..], false)),
+            ),
+        ];
+        for (input, result) in cases {
+            let mut log = started();
+            log.show(3, &input, result);
+            let block = log.block(id(3));
+            let Some(BlockContent::ToolCall { title, .. }) = block else {
+                panic!("A plain call: {input}, {result:?}, {block:?}");
+            };
+            let action = match result {
+                Some((_, _, false)) => "Showed pictures",
+                _ => "Showing pictures",
             };
             assert_eq!(title.action, action);
         }

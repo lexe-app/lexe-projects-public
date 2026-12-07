@@ -132,6 +132,8 @@ impl ToolTitle {
                 words("Reading a skill", "Read a skill"),
                 arg("name").filter(|name| skills::NAMES.contains(name)),
             ),
+            "show_pictures" =>
+                (words("Showing pictures", "Showed pictures"), None),
             name => {
                 let mut gist = GIST.into_iter().filter_map(arg);
                 (name, gist.find(|value| !value.is_empty()))

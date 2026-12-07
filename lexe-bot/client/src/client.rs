@@ -42,6 +42,7 @@ use crate::{
     files::{Call, FileRangeView, FileWrittenView},
     intent::{Intent, Secret},
     keys::Keys,
+    picture::Kind,
     platform::{MaybeSendSync, Platform},
     update::Update,
     view::{
@@ -49,9 +50,9 @@ use crate::{
         ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
         ConnectState, CreditHistoryView, CreditsView, EmailChange, ErrorKind,
         ErrorView, HomeView, LinkView, ModelView, NwcWallet, PayMethod,
-        PaymentState, PortalView, RenewalView, RoutineView, ScheduleView,
-        SearchView, SendMode, SessionStep, SessionTask, SessionView,
-        SettingsView, SignupPolicy,
+        PaymentState, PictureView, PortalView, RenewalView, RoutineView,
+        ScheduleView, SearchView, SendMode, SessionStep, SessionTask,
+        SessionView, SettingsView, SignupPolicy,
     },
 };
 
@@ -652,6 +653,23 @@ impl Client {
             .map_err(|_| ErrorView::new(ErrorKind::Other, "No such file"))?;
         self.check_unlocked()?;
         self.ask(|answer| Effect::Download { hash, answer }).await
+    }
+
+    /// The bytes of picture `file`, downloaded and opened, if a device may
+    /// draw them: a JPEG or PNG as its type says, whose header, read
+    /// without decoding, is within a device's bounds. A UI draws a picture
+    /// only from bytes this gives.
+    pub async fn picture(
+        &self,
+        file: AttachmentView,
+    ) -> Result<Vec<u8>, ErrorView> {
+        let not_drawn = || ErrorView::new(ErrorKind::Other, "Not a picture");
+        let kind = Kind::of(&file.media_type)
+            .filter(|_| file.size <= PictureView::MAX_SIZE)
+            .ok_or_else(not_drawn)?;
+        let data = self.download(file.hash).await?;
+        kind.check(&data).map_err(|_| not_drawn())?;
+        Ok(data)
     }
 
     // --- Export --- //

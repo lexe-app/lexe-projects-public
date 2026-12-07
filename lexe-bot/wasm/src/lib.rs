@@ -12,7 +12,7 @@ use lexe_bot_client::{
     files::FileRangeView,
     intent::{Intent, Secret},
     password, qr,
-    view::ErrorView,
+    view::{AttachmentView, ErrorView},
 };
 use lexe_bot_core::{log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN};
 use serde::Serialize;
@@ -355,10 +355,21 @@ impl Client {
     #[wasm_bindgen(unchecked_return_type = "Promise<Uint8Array>")]
     pub fn download(&self, hash: String) -> js_sys::Promise {
         let client = self.0.clone();
-        wasm_bindgen_futures::future_to_promise(async move {
-            let bytes = client.download(hash).await.map_err(|e| to_js(&e))?;
-            Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
-        })
+        bytes_promise(async move { client.download(hash).await })
+    }
+
+    /// The bytes of picture `file`, an `AttachmentView`, if a device may
+    /// draw them; throws if it isn't one. See `Client::picture`.
+    #[wasm_bindgen(unchecked_return_type = "Promise<Uint8Array>")]
+    pub fn picture(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "AttachmentView")] file: JsValue,
+    ) -> Result<js_sys::Promise, JsError> {
+        let json = js_sys::JSON::stringify(&file)
+            .map_err(|_| JsError::new("The file isn't JSON"))?;
+        let file = serde_json::from_str::<AttachmentView>(&String::from(json))?;
+        let client = self.0.clone();
+        Ok(bytes_promise(async move { client.picture(file).await }))
     }
 
     // --- Export --- //
@@ -443,6 +454,17 @@ fn promise<T: Serialize>(
             .await
             .map(|value| to_js(&value))
             .map_err(|e| to_js(&e))
+    })
+}
+
+/// A promise of `answer`'s bytes, as a `Uint8Array`, or its error as a
+/// plain JS object.
+fn bytes_promise(
+    answer: impl Future<Output = Result<Vec<u8>, ErrorView>> + 'static,
+) -> js_sys::Promise {
+    wasm_bindgen_futures::future_to_promise(async move {
+        let bytes = answer.await.map_err(|e| to_js(&e))?;
+        Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
     })
 }
 

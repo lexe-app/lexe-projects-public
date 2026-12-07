@@ -39,6 +39,7 @@ use std::{
     ops::Range,
 };
 
+use lexe_bot_core::text;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
     Parser, Tag, TagEnd,
@@ -1662,25 +1663,12 @@ pub(crate) fn prose(len: usize, lines: Option<usize>) -> String {
     reply
 }
 
-/// `url`, if a UI may link to it.
+/// `url`, if a UI may link to it: a `mailto`, or a web page that opens the
+/// host it shows.
 fn safe_url(url: String) -> Option<String> {
-    let (scheme, rest) = url.split_once(':')?;
-    let is = |name: &str| scheme.eq_ignore_ascii_case(name);
-    if is("mailto") {
-        return Some(url);
-    }
-
-    // Browsers skip any `/` and `\` after the scheme, then take what comes
-    // before an `@` as userinfo and a `\` as the path's start. Either makes
-    // the host opened other than the one shown, as
-    // `https://bank.example@evil.example` opens `evil.example`. They first
-    // drop every tab and line break, but this check reads the text as
-    // written, so a URL with one is refused.
-    let authority = rest.trim_start_matches(['/', '\\']);
-    let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
-    let misleads = authority[..end].contains(['@', '\\'])
-        || url.contains(['\t', '\n', '\r']);
-    ((is("http") || is("https")) && !misleads).then_some(url)
+    let (scheme, _) = url.split_once(':')?;
+    let mail = scheme.eq_ignore_ascii_case("mailto");
+    (mail || text::web_link(&url)).then_some(url)
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {

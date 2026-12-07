@@ -8,6 +8,7 @@ use std::fmt;
 use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
     log::{self, BlobRef},
+    pictures::Picture,
     seal::MAX_BLOB_DATA_LEN,
     session::DiskUse,
     text,
@@ -16,7 +17,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::{credit, files::HomeFilesView, intent::Secret, markdown::MdBlock};
+use crate::{
+    credit, files::HomeFilesView, intent::Secret, markdown::MdBlock,
+    picture::Kind,
+};
 
 // --- Session --- //
 
@@ -1202,6 +1206,16 @@ pub enum BlockContent {
         options: Vec<String>,
         state: QuestionState,
     },
+    /// The agent shows the user pictures, by a `show_pictures` call that
+    /// showed some: a card of each, in order. A call whose result doesn't
+    /// pair a blob with each picture it says it showed shows as a plain
+    /// `ToolCall` instead, as does one with a picture a device doesn't draw,
+    /// one being written or run, and one that failed.
+    Pictures {
+        /// The call's node.
+        call: String,
+        pictures: Vec<PictureView>,
+    },
     /// Compaction: stands for everything before it.
     Summary {
         node: String,
@@ -1244,6 +1258,36 @@ impl AttachmentView {
             media_type: blob.media_type.clone(),
             size: blob.size,
         }
+    }
+}
+
+/// A picture a `show_pictures` call showed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PictureView {
+    /// A JPEG or PNG of at most [`PictureView::MAX_SIZE`] bytes, which a
+    /// device downloads once and draws, keeping its shape.
+    pub file: AttachmentView,
+    /// What it shows, as a label: its alternative text too.
+    pub caption: Option<String>,
+    /// Its page's address, which a tap opens as a reply's link does.
+    pub link: Option<String>,
+}
+
+impl PictureView {
+    /// The most bytes of a picture a device draws.
+    pub const MAX_SIZE: u64 = 1 << 20;
+
+    /// `picture`, shown as `blob`, if a device draws it.
+    pub(crate) fn of(picture: &Picture, blob: &BlobRef) -> Option<Self> {
+        let drawn =
+            Kind::of(&blob.media_type).is_some() && blob.size <= Self::MAX_SIZE;
+        drawn.then(|| Self {
+            file: AttachmentView::of(blob),
+            caption: picture.caption.clone(),
+            link: picture.link.clone(),
+        })
     }
 }
 

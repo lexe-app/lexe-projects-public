@@ -208,7 +208,11 @@ grant: Grant, state: OfferState, } | { "kind": "question",
 /**
  * The call's node.
  */
-call: string, question: string, options: Array<string>, state: QuestionState, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
+call: string, question: string, options: Array<string>, state: QuestionState, } | { "kind": "pictures", 
+/**
+ * The call's node.
+ */
+call: string, pictures: Array<PictureView>, } | { "kind": "summary", node: string, markdown: Array<MdBlock>, } | { "kind": "effect", node: string, what: string, 
 /**
  * JSON text.
  */
@@ -1277,6 +1281,24 @@ sats: number | null, state: PaymentState, };
  * Months of the plan, in unix seconds.
  */
 export type PeriodView = { from: number, to: number, };
+
+/**
+ * A picture a `show_pictures` call showed.
+ */
+export type PictureView = { 
+/**
+ * A JPEG or PNG of at most [`PictureView::MAX_SIZE`] bytes, which a
+ * device downloads once and draws, keeping its shape.
+ */
+file: AttachmentView, 
+/**
+ * What it shows, as a label: its alternative text too.
+ */
+caption: string | null, 
+/**
+ * Its page's address, which a tap opens as a reply's link does.
+ */
+link: string | null, };
 
 /**
  * What the user may do about the plan.
