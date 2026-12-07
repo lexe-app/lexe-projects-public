@@ -1,9 +1,14 @@
 [package]
 name = "lexe-bot-client"
-description = "lexe.bot: the clients' core, under the web client and the app"
-edition = "2024"
 version = "0.0.1"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "lexe.bot: the clients' core, under the web client and the app"
+authors = { workspace = true }
+edition = { workspace = true }
 publish = false
+
+[lints]
+workspace = true
 
 [features]
 # `Client::fake`: an in-memory account and a scripted agent, so that a UI can
@@ -21,7 +26,7 @@ uniffi = ["dep:uniffi"]
 lexe-bot-core = { path = "../core" }
 lexe-byte-array = { workspace = true }
 lexe-cloud-attest = { path = "../../lexe-cloud/attest", default-features = false }
-lexe-cloud-core = { workspace = true }
+lexe-cloud-core = { path = "../../lexe-cloud/core" }
 lexe-crypto = { workspace = true }
 lexe-hex = { workspace = true }
 lexe-serde = { workspace = true }
@@ -40,10 +45,13 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-ts-rs = { workspace = true, optional = true }
 unicode-normalization = { workspace = true }
-uniffi = { workspace = true, optional = true }
 x509-cert = { workspace = true }
+
+# --- OPTIONAL --- #
+
+ts-rs = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-util = { workspace = true, features = ["sink", "std"] }
@@ -98,8 +106,9 @@ web-sys = { workspace = true, features = [
 wasm-bindgen-test = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-futures-util = { workspace = true }
 lexe-bot-core = { path = "../core", features = ["test-utils"] }
+
+futures-util = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }
 ring = { workspace = true }

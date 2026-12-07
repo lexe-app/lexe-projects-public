@@ -1,9 +1,14 @@
 [package]
 name = "lexe-cloud-wasm"
+license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.cloud: the verifier, built for the web client"
-edition = "2024"
+authors = { workspace = true }
+edition = { workspace = true }
 version = { workspace = true }
 publish = false
+
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -28,19 +33,14 @@ semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+wasm-bindgen = { workspace = true }
 x509-cert = { workspace = true, features = ["pem"] }
-
-# --- WASM --- #
-
-# Exactly the version of the `wasm-bindgen` CLI that builds the bindings
-# (`just wasm-build`).
-wasm-bindgen = "=0.2.126"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Sealing a provision request draws randomness, and on wasm32 its only
 # source is the browser's, for `ring` and `rand_core` alike.
 getrandom = { version = "0.2", features = ["js"] }
-js-sys = "0.3"
+js-sys = { workspace = true }
 ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 
 [dev-dependencies]

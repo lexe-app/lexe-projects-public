@@ -3,6 +3,8 @@
 # workspace, so that the image builds from these sources and this lockfile
 # alone.
 [workspace]
+resolver = "2"
+
 members = [
     "lexe-bot/agent",
     "lexe-bot/client",
@@ -16,62 +18,30 @@ members = [
     "lexe-cloud/log",
     "lexe-cloud/wasm",
 ]
-resolver = "2"
 
+[workspace.package]
+authors = [
+    "Max Fang <max@lexe.app>",
+    "Philip Hayes <philip@lexe.app>",
+]
+edition = "2024"
 # This is just a default version which can be inherited by workspace members
 # that don't actually need semver versioning. Crates that require versioning
 # will specify their version in their Cargo.toml as usual.
-[workspace.package]
 version = "0.0.0"
 
+# Enable/disable clippy lints for the whole workspace
+[workspace.lints.clippy]
+# Default should be impl'd intentionally
+new_without_default = "allow"
+
+# --- LICENSE --- #
+# All crates are `license = "PolyForm-Noncommercial-1.0.0"`: see LICENSE.md.
+
 [workspace.dependencies]
-anyhow = "1"
-argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
-async-trait = "0.1"
-axum = { version = "0.8", default-features = false, features = [
-    "http1",
-    "json",
-    "query",
-    "tokio",
-] }
-# `-no-provider`: rustls with ring rather than aws-lc-rs, which is C.
-axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
-base64 = "0.23"
-chrono = { version = "0.4", default-features = false }
-clap = { version = "4", features = ["derive"] }
-# Offline verifier only: no collateral fetcher (`report` pulls aws-lc) and the
-# pure-Rust crypto backend, so it builds for wasm32. lexe.bot's relay serves
-# the TD quote's collateral for a cloud home's host.
-dcap-qvl = { version = "0.7.1", default-features = false, features = [
-    "default-x509",
-    "rustcrypto",
-    "std",
-] }
-der = { version = "0.8", features = ["alloc"] }
-fast_qr = { version = "0.12", default-features = false }
-flate2 = "1"
-futures-channel = "0.3"
-futures-core = "0.3"
-futures-executor = "0.3"
-futures-util = { version = "0.3", default-features = false }
-hex = "0.4"
-# The images a message shows the model: their sizes, and those to scale,
-# decoded and made JPEGs. Only the formats the model takes.
-image = { version = "0.25", default-features = false, features = [
-    "gif",
-    "jpeg",
-    "png",
-    "webp",
-] }
-# Time zones from the bundled database, so that routines fire alike on
-# every machine.
-jiff = { version = "0.2", default-features = false, features = [
-    "std",
-    "tzdb-bundle-always",
-] }
-js-sys = "0.3"
+# --- LEXE PUBLISHED CRATES --- #
+# Lexe's crates on crates.io, published from the monorepo's public workspace.
 lexe-byte-array = "0.1.27"
-lexe-cloud-core = { path = "lexe-cloud/core" }
 lexe-crypto = "0.1.27"
 lexe-hex = "0.1.27"
 lexe-logger = "0.1.27"
@@ -80,54 +50,141 @@ lexe-sha256 = "0.1.27"
 lexe-std = "0.1.27"
 lexe-tls-core = "0.1.27"
 lexe-tokio = "0.1.27"
+
+# --- EXTERNAL DEPENDENCIES --- #
+# Use this section to declare dependencies used across multiple lexe crates.
+# Lexe crates can then inherit the dependency using `workspace = true`.
+# This makes it easier to keep dependency versions in sync. More info:
+# https://doc.rust-lang.org/cargo/reference/workspaces.html#the-dependencies-table
+
+# Ad hoc error definition, easy error propagation, error chains
+anyhow = "1"
+# Password hashing (Argon2id), which stretches an account's password.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+# async fn's in trait methods
+async-trait = "0.1"
+# Web framework from tokio-rs community based on tokio, hyper, and tower.
+axum = { version = "0.8", default-features = false, features = [
+    "http1",
+    "json",
+    "query",
+    "tokio",
+] }
+# High level webserver based on axum, tokio, hyper, and tower; its TLS is
+# rustls with ring rather than aws-lc-rs, which is C (`-no-provider`).
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
+# Converting to/from base 64.
+base64 = "0.23"
+# Datetime utilities
+chrono = { version = "0.4", default-features = false }
+# Derive-based CLI arg parsing
+clap = { version = "4", features = ["derive"] }
+# Intel's TDX quote verification, against Intel's root. Offline verifier
+# only: no collateral fetcher (`report` pulls aws-lc) and the pure-Rust crypto
+# backend, so it builds for wasm32. lexe.bot's relay serves the TD quote's
+# collateral for a cloud home's host.
+dcap-qvl = { version = "0.7.1", default-features = false, features = [
+    "default-x509",
+    "rustcrypto",
+    "std",
+] }
+# DER and PEM encoders / decoders, for X.509 certificates
+der = { version = "0.8", features = ["alloc"] }
+# QR code generation, for a UI to draw
+fast_qr = { version = "0.12", default-features = false }
+# Gzip, for lexebot's release tarballs
+flate2 = "1"
+# Utils for working with futures
+futures-channel = "0.3"
+futures-core = "0.3"
+futures-executor = "0.3"
+futures-util = { version = "0.3", default-features = false }
+# The images a message shows the model: their sizes, and those to scale,
+# decoded and made JPEGs. Only the formats the model takes.
+image = { version = "0.25", default-features = false, features = [
+    "gif",
+    "jpeg",
+    "png",
+    "webp",
+] }
+# Datetimes with time zones, from the bundled database so that routines fire
+# alike on every machine.
+jiff = { version = "0.2", default-features = false, features = [
+    "std",
+    "tzdb-bundle-always",
+] }
+# Bindings to JavaScript's builtins, for wasm32
+js-sys = "0.3"
+# Raw bindings to the platform's C library
 libc = "0.2"
+# Encode/decode URLs with %-escaped characters
 percent-encoding = "2"
+# Property-based testing
 proptest = "1"
+# Markdown parser, for the clients' rendering and export of chats
 pulldown-cmark = { version = "0.13", default-features = false }
+# Random number generators, for tests
 rand = "0.8"
-# Test certificates, as hostd makes them.
+# Easily generate x509 certs with ring: test certificates, as hostd makes them.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
-# TLS is opt-in per crate: hostd talks plain HTTP to IMDS.
+# High-level HTTP client. TLS is opt-in per crate: hostd talks plain HTTP to
+# IMDS.
 reqwest = { version = "0.12", default-features = false }
+# Safe and small crypto primitives based on BoringSSL
 ring = "0.17"
+# Read a password from the terminal without echoing it
 rpassword = "7"
-# 0.9 is the latest stable release; it uses the `digest` 0.10 generation.
+# Pure Rust RSA implementation by RustCrypto, for the vTPM's signatures. 0.9
+# is the latest stable release; it uses the `digest` 0.10 generation.
 rsa = { version = "0.9", default-features = false, features = ["std"] }
 # Native SQLite, built from source, for the app's replica. The app builds the
 # client in the root workspace, where sqlx links SQLite too. Only one crate
 # may link it, so keep libsqlite3-sys at the version sqlx takes there.
 rusqlite = { version = "0.32", features = ["bundled"] }
+# Safe bindings to POSIX syscalls
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
-# With ring as its provider rather than aws-lc-rs, which is C.
+# TLS library, with ring as its provider rather than aws-lc-rs, which is C.
 rustls = { version = "0.23", default-features = false, features = [
     "ring",
     "std",
 ] }
+# A wrapper type for carefully handling secrets
 secrecy = "0.8"
 # The macOS keychain, without the TLS it also offers.
 security-framework = { version = "3", default-features = false }
+# SemVer version newtype for parsing and precedence
 semver = "1"
+# Serialization / deserialization framework
 serde = { version = "1" }
 serde_json = "1"
 serde_with = { version = "3", default-features = false, features = ["macros"] }
+# SHA-2 from RustCrypto, with the digest OIDs that RSA signatures name
 sha2 = { version = "0.10", features = ["oid"] }
-# The Noise handshake without `std`, which would pull in getrandom: the
-# session takes its randomness from the caller.
+# The Noise protocol, for the agent session's handshake. Without `std`, which
+# would pull in getrandom: the session takes its randomness from the caller.
 snow = { version = "0.10", default-features = false, features = [
     "use-chacha20poly1305",
     "use-curve25519",
     "use-sha2",
 ] }
-# Without `getrandom`: pairing takes its randomness from the caller.
+# SPAKE2, a password-authenticated key exchange, for pairing. Without
+# `getrandom`: pairing takes its randomness from the caller.
 spake2 = { version = "0.4", default-features = false }
-# Without extended attributes, which release tarballs don't carry.
+# Tar archives, for lexebot's release tarballs, without extended attributes,
+# which they don't carry.
 tar = { version = "0.4", default-features = false }
+# Temporary files and directories
 tempfile = "3"
+# Easy error definition
 thiserror = "2"
+# Asynchronous runtime
 tokio = { version = "1" }
-# axum's WebSocket implementation, as a client in tests.
+# WebSockets over tokio: the clients' and lexebot's to the backend, and
+# axum's, as a client in hostd's tests.
 tokio-tungstenite = { version = "0.29", default-features = false }
+# `Service` and `Layer`-based async middleware
 tower = { version = "0.5" }
+# Scoped, structured logging for asynchronous systems
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
     "ansi",
@@ -135,26 +192,35 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
     "fmt",
     "std",
 ] }
+# TypeScript declarations of Rust types, for the web client
 ts-rs = { version = "12", default-features = false, features = [
     "no-serde-warnings",
     "serde-compat",
 ] }
+# Unicode normalization, for passwords, search and the agent's edits
 unicode-normalization = { version = "0.1", default-features = false }
-# Exactly the version that the app's bindings are generated with.
+# Generate bindings to the client for the app, at exactly the version that
+# the app's bindings are generated with.
 uniffi = { version = "=0.31.2", default-features = false }
-# Exactly the version of the `wasm-bindgen` CLI that builds the bindings
-# (`just wasm-build`), from the nixpkgs lexe-cloud's flake pins.
+# Rust and JavaScript interop, for wasm32, at exactly the version of the
+# `wasm-bindgen` CLI that builds the bindings (`just wasm-build`), from the
+# nixpkgs lexe-cloud's flake pins.
 wasm-bindgen = "=0.2.126"
 wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3"
+# Bindings to the browser's Web APIs
 web-sys = "0.3"
-# rustls' certificate verifier, for the client's own `ServerCertVerifier`s.
+# Verify x509 certificates: rustls' verifier, for the client's own
+# `ServerCertVerifier`s.
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = [
     "ring",
     "std",
 ] }
+# Mozilla's set of trusted webpki root certificates hard-coded into a const
 webpki-roots = "1"
+# X.509 certificates: the vTPM's attestation key's chain, and hosts' TLS
 x509-cert = { version = "0.3", default-features = false }
+# Password strength estimation, for a new account's password
 zxcvbn = "3"
 
 # Argon2 at lexe.bot's costs takes minutes unoptimized.

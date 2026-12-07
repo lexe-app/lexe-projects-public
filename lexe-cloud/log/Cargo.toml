@@ -1,9 +1,14 @@
 [package]
 name = "lexe-cloud-log"
+license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.cloud: publish the release log and gather witness cosignatures"
-edition = "2024"
+authors = { workspace = true }
+edition = { workspace = true }
 version = { workspace = true }
 publish = false
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "lexe-cloud-log"
@@ -34,4 +39,5 @@ tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [dev-dependencies]
 lexe-tokio = { workspace = true }
+
 tempfile = { workspace = true }

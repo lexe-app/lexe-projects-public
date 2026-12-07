@@ -1,9 +1,14 @@
 [package]
 name = "lexe-bot-agent"
-description = "lexe.bot: the harness, its tools, the model provider and the computers"
-edition = "2024"
 version = "0.0.1"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "lexe.bot: the harness, its tools, the model provider and the computers"
+authors = { workspace = true }
+edition = { workspace = true }
 publish = false
+
+[lints]
+workspace = true
 
 [features]
 # The scripted harness, the in-memory computer and the scripted endpoint, for
@@ -50,10 +55,11 @@ libc = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
-futures-executor = { workspace = true }
 # `test-utils` for `FastRng`, to seal a record as a home does; proptest with
 # `std`, which `test-utils` needs and leaves out.
 lexe-crypto = { workspace = true, features = ["test-utils"] }
+
+futures-executor = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 # For tests on tokio's paused clock.

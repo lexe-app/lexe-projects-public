@@ -1,9 +1,14 @@
 [package]
 name = "lexebot"
-description = "lexe.bot: the agent's daemon, lexebot, and its CLI"
-edition = "2024"
 version = "0.0.1"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "lexe.bot: the agent's daemon, lexebot, and its CLI"
+authors = { workspace = true }
+edition = { workspace = true }
 publish = false
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "lexebot"
@@ -37,13 +42,12 @@ lexe-sha256 = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-axum = { workspace = true, features = ["form", "ws"], optional = true }
 base64 = { workspace = true }
 clap = { workspace = true }
 flate2 = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
 # The pictures the agent shows, decoded and made anew.
 image = { workspace = true }
-futures-util = { workspace = true, features = ["sink", "std"] }
 jiff = { workspace = true }
 libc = { workspace = true }
 reqwest = { workspace = true, features = [
@@ -78,13 +82,18 @@ tokio-tungstenite = { workspace = true, features = [
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+# --- OPTIONAL --- #
+
+axum = { workspace = true, features = ["form", "ws"], optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { workspace = true }
 
 [dev-dependencies]
-axum = { workspace = true, features = ["form", "ws"] }
 lexe-bot-agent = { path = "../agent", features = ["test-utils"] }
 lexe-bot-core = { path = "../core", features = ["test-utils"] }
+
+axum = { workspace = true, features = ["form", "ws"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
