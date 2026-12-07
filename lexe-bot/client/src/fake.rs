@@ -3178,7 +3178,7 @@ impl Ctx {
             let shown = model.node(&call.id).map(|entry| entry.seq);
             let named =
                 shown.and_then(|shown| offer.named_at(model, home, shown));
-            offer.fits(&settling, named)
+            offer.fits(&settling, named.as_ref())
         };
         let offers = model
             .chats()

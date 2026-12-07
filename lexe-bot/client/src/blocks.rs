@@ -600,9 +600,7 @@ impl Renderer<'_> {
         // with: once allowed, the latest connected after the call.
         let connected = |allowed: bool| {
             let address = result.and_then(connected_to).or_else(|| {
-                let connection =
-                    self.state.offered_by(home, &offer, shown, allowed)?;
-                Some(connection.address.clone())
+                self.state.offered_by(home, &offer, shown, allowed)
             })?;
             Some(OfferState::Connected { address })
         };
@@ -1762,6 +1760,16 @@ pub(crate) mod test {
         log.connect(connection(home(), 3, google, bob, vec![Grant::Mail]));
         log.settle(id(3), id(4));
         assert_eq!(log.offer_state(id(3)), connected(bob));
+
+        // Ada at Microsoft, connected after the offer beside Ada at Google,
+        // goes by her name.
+        let mut log = started();
+        log.connect(connection(home(), 1, google, ada, vec![Grant::Mail]));
+        log.offer_of(id(3), another, Some(Gate::Approval));
+        log.connect(connection(home(), 2, microsoft, ada, vec![Grant::Mail]));
+        log.settle(id(3), id(4));
+        let name = "ada@example.com (Microsoft)";
+        assert_eq!(log.offer_state(id(3)), connected(name));
 
         let mut log = started();
         let broken = Connection {

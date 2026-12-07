@@ -19,7 +19,7 @@ use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId},
     log::{
         Connection, ConnectionProvider, ConnectionState, Gate, Grant, Mode,
-        Payload, Request, SendMode,
+        Payload, Request, SendMode, Unnamed,
         model::{Chat, Model},
     },
 };
@@ -78,7 +78,7 @@ const GUIDELINES: &[&str] = &[
     "Never ask the user for a password, a code or a token: a connection is \
      made at the provider's own page, through offer_connection.",
     "A broken connection works again once the user connects that account \
-     again: offer it with offer_connection, its address as `account`. The \
+     again: offer it with offer_connection, its name as `account`. The \
      user disconnects an account under Settings, Connections, or has you do \
      it with disconnect_account. Never send the user to the provider's own \
      account settings to mend an account or to disconnect it.",
@@ -99,6 +99,13 @@ const MAX_FILES_BYTES: u64 = 20 << 20;
 struct Reach {
     source: Arc<dyn ConnectionSource>,
     http: reqwest::Client,
+}
+
+/// The connection a tool reached: its name, which answers give, and its
+/// address, which the calendar tools compare with attendees'.
+struct Reached {
+    name: String,
+    address: String,
 }
 
 struct ListConnections(Arc<Reach>);
@@ -125,7 +132,7 @@ struct OfferInput {
     kind: Grant,
     /// The provider to connect, of those the home connects.
     provider: Option<ConnectionProvider>,
-    /// A connection's address, to connect that account again.
+    /// A connection's name, to connect that account again.
     account: Option<String>,
     /// One more account, though one grants the kind already.
     #[serde(default)]
@@ -293,32 +300,49 @@ impl Reach {
                      offer_connection"
                 ),
             },
-            ResolveError::Broken { address } =>
-                helpers::broken(grant, &address),
+            ResolveError::Broken { name } => helpers::broken(grant, &name),
             e => e.to_string(),
         })
     }
 
-    /// The home's connection at `account`, an address, working or broken.
-    fn named(&self, account: &str) -> Result<Connection, String> {
-        let mut connections = self.source.connections().into_iter();
-        let named = connections.find(|c| helpers::is_at(c, account));
-        named.ok_or_else(|| {
-            let account = account.trim();
-            format!(
+    /// The home's connection that `account` names, working or broken: of
+    /// several at one address, the one that grants `grant`, if only one
+    /// does.
+    fn named(
+        &self,
+        account: &str,
+        grant: Option<Grant>,
+    ) -> Result<Connection, String> {
+        let connections = self.source.connections();
+        let account = account.trim();
+        match Connection::named(&connections, account, grant) {
+            Ok(named) => Ok(named.clone()),
+            Err(Unnamed::Nothing) => Err(format!(
                 "No connection of this home is at {account}: \
                  list_connections shows those it has"
-            )
-        })
+            )),
+            Err(Unnamed::Several { names }) => {
+                let names = names.join(" or ");
+                Err(format!(
+                    "Several connections of this home are at {account}: \
+                     name one as list_connections does, {names}"
+                ))
+            }
+        }
     }
 
-    /// The mailbox at `account`, if named, and its address.
+    /// `connection`'s name, as list_connections gives it.
+    fn name(&self, connection: &Connection) -> String {
+        connection.name(&self.source.connections())
+    }
+
+    /// The mailbox at `account`, if named, and its connection's name.
     fn mailbox(
         &self,
         account: Option<&str>,
     ) -> Result<(String, Box<dyn Mailbox>), String> {
         let connection = self.connection(Grant::Mail, account)?;
-        let address = connection.address.clone();
+        let name = self.name(&connection);
         let mailbox = match connection.provider {
             ConnectionProvider::Google =>
                 Gmail::new(self.source.clone(), connection, self.http.clone())
@@ -329,16 +353,19 @@ impl Reach {
             _ => return Err(helpers::UNREACHED.to_owned()),
         };
         let mailbox = mailbox.map_err(|e| e.to_string())?;
-        Ok((address, mailbox))
+        Ok((name, mailbox))
     }
 
-    /// The calendars at `account`, if named, and its address.
+    /// The calendars at `account`, if named, and their connection.
     fn calendar(
         &self,
         account: Option<&str>,
-    ) -> Result<(String, Box<dyn Calendar>), String> {
+    ) -> Result<(Reached, Box<dyn Calendar>), String> {
         let connection = self.connection(Grant::Calendar, account)?;
-        let address = connection.address.clone();
+        let reached = Reached {
+            name: self.name(&connection),
+            address: connection.address.clone(),
+        };
         let (source, http) = (self.source.clone(), self.http.clone());
         let calendar = match connection.provider {
             ConnectionProvider::Google =>
@@ -350,7 +377,7 @@ impl Reach {
             _ => return Err(helpers::UNREACHED.to_owned()),
         };
         let calendar = calendar.map_err(|e| e.to_string())?;
-        Ok((address, calendar))
+        Ok((reached, calendar))
     }
 }
 
@@ -359,8 +386,9 @@ impl Reach {
 impl ListConnections {
     fn list(&self) -> String {
         let connections = self.0.source.connections();
-        let connections = connections.iter().map(|connection| {
+        let shown = connections.iter().map(|connection| {
             let mut shown = json!({
+                "name": connection.name(&connections),
                 "id": connection.id,
                 "provider": connection.provider,
                 "address": connection.address,
@@ -369,14 +397,13 @@ impl ListConnections {
             });
             if let ConnectionState::Broken { .. } = connection.state {
                 shown["mend"] = json!(
-                    "Offer it again: offer_connection with its address as \
+                    "Offer it again: offer_connection with its name as \
                      `account`"
                 );
             }
             shown
         });
-        let mut list =
-            json!({ "connections": connections.collect::<Vec<_>>() });
+        let mut list = json!({ "connections": shown.collect::<Vec<_>>() });
         match self.0.source.unavailable() {
             Some(why) => list["unavailable"] = json!(why),
             None => list["providers"] = json!(self.0.source.providers()),
@@ -450,15 +477,17 @@ impl OfferInput {
 
     /// The connection of `home` its `account` named when the log wrote the
     /// call, at record `seq`, though it may have ended since.
-    fn named_at<'a>(
+    fn named_at(
         &self,
-        model: &'a Model,
+        model: &Model,
         home: HomeId,
         seq: u64,
-    ) -> Option<&'a Connection> {
+    ) -> Option<Connection> {
         let account = self.account.as_deref()?;
-        let mut then = model.connections_at(home, seq);
-        then.find(|connection| helpers::is_at(connection, account))
+        let then = model.connections_at(home, seq).cloned();
+        let then = then.collect::<Vec<_>>();
+        let named = Connection::named(&then, account, Some(self.kind));
+        named.ok().cloned()
     }
 }
 
@@ -483,7 +512,7 @@ impl OfferConnection {
         }
         let mut provider = offer.provider;
         if let Some(account) = &offer.account {
-            let connection = match self.0.named(account) {
+            let connection = match self.0.named(account, Some(offer.kind)) {
                 Ok(connection) => connection,
                 Err(why) => return Some(why),
             };
@@ -496,10 +525,10 @@ impl OfferConnection {
             }
             let at = connection.provider;
             if provider.is_some_and(|provider| provider != at) {
-                let (address, at) = (connection.address, helpers::provider(at));
+                let name = self.0.name(&connection);
+                let at = helpers::provider(at);
                 return Some(format!(
-                    "{address} is connected through {at}: leave `provider` \
-                     out"
+                    "{name} is connected through {at}: leave `provider` out"
                 ));
             }
             provider = Some(at);
@@ -563,8 +592,8 @@ impl OfferConnection {
         let Some(connection) = connection else {
             return Err(format!("Nothing grants the user's {kind} yet"));
         };
-        let mut answer =
-            json!({ "connected": connection.address, "grants": kind });
+        let connected = self.0.name(&connection);
+        let mut answer = json!({ "connected": connected, "grants": kind });
         if let Some(named) = named.filter(|named| named.id != connection.id) {
             answer["note"] = json!(self.instead(&named, &connection));
         }
@@ -585,13 +614,18 @@ impl OfferConnection {
     /// takes it for mended.
     fn instead(&self, named: &Connection, connected: &Connection) -> String {
         let mut connections = self.0.source.connections().into_iter();
-        let now = connections.find(|c| c.id == named.id).map(|c| c.state);
-        let was = match now {
+        let now = connections.find(|c| c.id == named.id);
+        let was = match now.as_ref().map(|now| &now.state) {
             Some(ConnectionState::Connected) => "which is as it was",
             Some(ConnectionState::Broken { .. }) => "which is still broken",
             _ => "which this home no longer connects",
         };
-        let (connected, named) = (&connected.address, &named.address);
+        // One that ended has no name among the home's connections.
+        let named = match &now {
+            Some(now) => self.0.name(now),
+            None => named.address.trim().to_owned(),
+        };
+        let connected = self.0.name(connected);
         format!("The user connected {connected} rather than {named}, {was}")
     }
 }
@@ -627,10 +661,10 @@ impl Tool for OfferConnection {
                 },
                 "account": {
                     "type": "string",
-                    "description": "A connection's address, as \
-                                    list_connections shows it, to connect \
-                                    that account again: to mend it, or to \
-                                    have it grant `kind` too.",
+                    "description": "An account's name as list_connections \
+                                    gives it, to connect that account \
+                                    again: to mend it, or to have it grant \
+                                    `kind` too.",
                 },
                 "another": {
                     "type": "boolean",
@@ -673,10 +707,10 @@ impl Tool for OfferConnection {
         input: &Value,
         _: &dyn Computer,
     ) -> Result<Value, ToolError> {
-        let offer = Self::parse(&input.to_string());
-        let named = offer
-            .and_then(|offer| offer.account)
-            .and_then(|account| self.0.named(&account).ok());
+        let named = Self::parse(&input.to_string()).and_then(|offer| {
+            let account = offer.account?;
+            self.0.named(&account, Some(offer.kind)).ok()
+        });
         Ok(named.map_or(Value::Null, |named| json!({ "named": named })))
     }
 
@@ -729,7 +763,7 @@ pub(crate) fn offer_approval(
     let settled = model.connections().any(|connection| {
         let connected = model.connected_at(&connection.id);
         connection.home == *home
-            && offer.fits(connection, named)
+            && offer.fits(connection, named.as_ref())
             && connected.is_some_and(|connected| connected > shown)
     });
     settled.then_some(Request::Approve {
@@ -748,15 +782,13 @@ pub(crate) fn offer_hint(
     provider: ConnectionProvider,
     grants: &[Grant],
 ) -> Option<String> {
+    let connections = helpers::live(model, home);
     let named = |chat: &Chat| {
         let (_, _, offer) = waiting_offer(model, chat)?;
         let account = offer.account.filter(|_| grants.contains(&offer.kind))?;
-        model.connections().find(|connection| {
-            connection.home == *home
-                && connection.provider == provider
-                && !connection.state.is_disconnected()
-                && helpers::is_at(connection, &account)
-        })
+        let kind = Some(offer.kind);
+        let named = Connection::named(&connections, &account, kind).ok()?;
+        (named.provider == provider).then_some(named)
     };
     let chats = model.chats().filter(|chat| chat.home == *home);
     let mut named = chats.filter_map(named);
@@ -770,9 +802,11 @@ impl DisconnectAccount {
     /// Disconnects the account `input` names, and says so.
     async fn disconnect(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<DisconnectInput>(input)?;
-        let connection = self.0.named(&input.account)?;
+        let connection = self.0.named(&input.account, None)?;
+        // Named before it goes, while it may share its address.
+        let name = self.0.name(&connection);
         let revoked = self.0.source.disconnect(&connection.id).await?;
-        let mut answer = json!({ "disconnected": connection.address });
+        let mut answer = json!({ "disconnected": name });
         if !revoked {
             let at = helpers::provider(connection.provider);
             answer["note"] = json!(format!(
@@ -807,8 +841,8 @@ impl Tool for DisconnectAccount {
             "properties": {
                 "account": {
                     "type": "string",
-                    "description": "The account's address, as \
-                                    list_connections shows it.",
+                    "description": "The account's name as \
+                                    list_connections gives it.",
                 },
             },
             "required": ["account"],
@@ -855,7 +889,7 @@ impl SearchMail {
 
     async fn search(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<SearchInput>(input)?;
-        let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
+        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let limit = input.limit.map_or(Self::LIMIT, |limit| {
             (limit.max(1.0) as usize).min(Self::MAX_LIMIT)
         });
@@ -873,9 +907,9 @@ impl SearchMail {
         let mails = mailbox
             .search(&query)
             .await
-            .map_err(helpers::failed(Grant::Mail, &address))?;
+            .map_err(helpers::failed(Grant::Mail, &account))?;
         let mut found = json!({
-            "account": address,
+            "account": account,
             "mails": mails.iter().map(frame::summary).collect::<Vec<_>>(),
         });
         if mails.len() == limit {
@@ -976,13 +1010,13 @@ impl Tool for SearchMail {
 impl ReadMail {
     async fn read(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<ReadInput>(input)?;
-        let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
+        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = mailbox
             .read(&input.id)
             .await
-            .map_err(helpers::failed(Grant::Mail, &address))?;
+            .map_err(helpers::failed(Grant::Mail, &account))?;
         let mut read = frame::mail(&mail);
-        read["account"] = json!(address);
+        read["account"] = json!(account);
         Ok(read.to_string())
     }
 }
@@ -1053,12 +1087,12 @@ impl SaveAttachment {
         }
         let position = position as usize;
         let account = input.account.as_deref();
-        let (address, mailbox) =
+        let (account, mailbox) =
             self.0.mailbox(account).map_err(ToolError::Failed)?;
         let computer = cx.computer().await?;
         let fetched = mailbox.attachment(&input.id, position, MAX_WRITE).await;
         let (attachment, data) = fetched.map_err(|error| {
-            ToolError::Failed(Self::why(error, position, &address))
+            ToolError::Failed(Self::why(error, position, &account))
         })?;
 
         // A mail could have the agent replace a file it later runs or trusts,
@@ -1077,7 +1111,7 @@ impl SaveAttachment {
         }
         computer.write(&path, &data).await?;
         let saved = json!({
-            "account": address,
+            "account": account,
             "saved": shown,
             "type": untrusted::short(&attachment.media_type),
             "size": data.len(),
@@ -1086,11 +1120,11 @@ impl SaveAttachment {
     }
 
     /// The words for `error`, of attachment `position` of a mail at
-    /// `address`.
-    fn why(error: AttachmentError, position: usize, address: &str) -> String {
+    /// `account`.
+    fn why(error: AttachmentError, position: usize, account: &str) -> String {
         match error {
             AttachmentError::Api(error) =>
-                helpers::failed(Grant::Mail, address)(error),
+                helpers::failed(Grant::Mail, account)(error),
             AttachmentError::NoSuch { count: 0 } =>
                 "The mail has no attachments".to_owned(),
             AttachmentError::NoSuch { count } => format!(
@@ -1174,16 +1208,16 @@ impl DraftMail {
         files: Vec<NewAttachment>,
     ) -> Result<String, String> {
         let input = helpers::input::<MailInput>(input)?;
-        let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
+        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = helpers::outgoing(input)?.with_attachments(files);
         let drafted = mailbox
             .draft(&mail)
             .await
-            .map_err(helpers::failed(Grant::Mail, &address))?;
+            .map_err(helpers::failed(Grant::Mail, &account))?;
         let answer = match drafted {
-            Wrote::Done(id) => json!({ "account": address, "draft": id }),
+            Wrote::Done(id) => json!({ "account": account, "draft": id }),
             Wrote::Unread => helpers::unread(
-                &address,
+                &account,
                 "The draft was saved, but the answer couldn't be read, so its \
                  id is unknown",
             ),
@@ -1255,17 +1289,17 @@ impl SendMail {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
         let input = helpers::input::<MailInput>(input)?;
-        let (address, mailbox) = self.0.mailbox(input.account.as_deref())?;
+        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = helpers::outgoing(input)?.with_attachments(files);
         let sent = mailbox
             .send(&mail)
             .await
-            .map_err(helpers::failed(Grant::Mail, &address))?;
+            .map_err(helpers::failed(Grant::Mail, &account))?;
         let list = |list: &[Address]| {
             list.iter().map(Address::to_string).collect::<Vec<_>>()
         };
         let mut detail = json!({
-            "account": address,
+            "account": account,
             "to": list(mail.to()),
             "cc": list(mail.cc()),
             "bcc": list(mail.bcc()),
@@ -1277,9 +1311,9 @@ impl SendMail {
         let (done, maybe) = ("Sent a mail", "May have sent a mail");
         helpers::effect(cx, &sent, done, maybe, detail);
         let answer = match sent {
-            Wrote::Done(id) => json!({ "account": address, "sent": id }),
+            Wrote::Done(id) => json!({ "account": account, "sent": id }),
             Wrote::Unread => helpers::unread(
-                &address,
+                &account,
                 "The mail was sent, but the answer couldn't be read, so its \
                  id is unknown",
             ),
@@ -1353,11 +1387,12 @@ impl Tool for SendMail {
 impl ListCalendars {
     async fn list(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<AccountInput>(input)?;
-        let (address, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (Reached { name, .. }, calendar) =
+            self.0.calendar(input.account.as_deref())?;
         let calendars = calendar
             .calendars()
             .await
-            .map_err(helpers::failed(Grant::Calendar, &address))?;
+            .map_err(helpers::failed(Grant::Calendar, &name))?;
         let calendars = calendars.iter().map(|calendar| {
             json!({
                 "id": calendar.id,
@@ -1367,7 +1402,7 @@ impl ListCalendars {
             })
         });
         let calendars = calendars.collect::<Vec<_>>();
-        Ok(json!({ "account": address, "calendars": calendars }).to_string())
+        Ok(json!({ "account": name, "calendars": calendars }).to_string())
     }
 }
 
@@ -1421,7 +1456,8 @@ impl ListEvents {
 
     async fn list(&self, input: Value) -> Result<String, String> {
         let input = helpers::input::<EventsInput>(input)?;
-        let (address, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (Reached { name, .. }, calendar) =
+            self.0.calendar(input.account.as_deref())?;
         let from =
             Moment::parse(&input.from).map_err(|e| format!("`from`: {e}"))?;
         let to = Moment::parse(&input.to).map_err(|e| format!("`to`: {e}"))?;
@@ -1439,10 +1475,10 @@ impl ListEvents {
         let events = calendar
             .events(&query)
             .await
-            .map_err(helpers::failed(Grant::Calendar, &address))?;
+            .map_err(helpers::failed(Grant::Calendar, &name))?;
         let shown = events.iter().take(Self::MAX_EVENTS).map(frame::event);
         let mut listed = json!({
-            "account": address,
+            "account": name,
             "events": shown.collect::<Vec<_>>(),
         });
         if let Some(id) = input.calendar {
@@ -1527,7 +1563,8 @@ impl CreateEvent {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
         let input = helpers::input::<CreateInput>(input)?;
-        let (address, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (Reached { name, address }, calendar) =
+            self.0.calendar(input.account.as_deref())?;
         let start = EventTime::parse(&input.start)
             .map_err(|e| format!("`start`: {e}"))?;
         let end =
@@ -1548,7 +1585,7 @@ impl CreateEvent {
         let on = input.calendar.as_deref();
         let created = calendar.create(on, &event, others).await;
         let created =
-            created.map_err(helpers::failed(Grant::Calendar, &address))?;
+            created.map_err(helpers::failed(Grant::Calendar, &name))?;
 
         // What the call gave, and the event's id: the provider's answer may
         // name the attendees as the user's contacts or directory do.
@@ -1558,7 +1595,7 @@ impl CreateEvent {
         };
         let given = helpers::given(event, id, &address);
         if others {
-            let detail = helpers::change(&address, on, &given, id, "created");
+            let detail = helpers::change(&name, on, &given, id, "created");
             let (done, maybe) = (
                 "Created an event with guests",
                 "May have created an event with guests",
@@ -1568,11 +1605,10 @@ impl CreateEvent {
         match created {
             Wrote::Done(_) => {
                 let created = frame::event(&given);
-                Ok(json!({ "account": address, "created": created })
-                    .to_string())
+                Ok(json!({ "account": name, "created": created }).to_string())
             }
             Wrote::Unread => Ok(helpers::unread(
-                &address,
+                &name,
                 "The event was created, but the answer couldn't be read, so \
                  its id is unknown",
             )
@@ -1590,10 +1626,11 @@ impl CreateEvent {
     }
 
     /// Whether `input` invites anyone besides its account, from the input
-    /// alone: an attendee who isn't `account`, or any attendee if the call
-    /// names no account.
+    /// alone: an attendee who isn't at `account`'s address, or any attendee
+    /// if the call names no account.
     fn with_others(input: &Value) -> bool {
-        let account = input["account"].as_str().map(str::trim);
+        let account = input["account"].as_str();
+        let account = account.map(|account| Connection::parse_name(account).0);
         let attendees = match &input["attendees"] {
             Value::String(one) => vec![one.as_str()],
             Value::Array(many) =>
@@ -1687,7 +1724,8 @@ impl UpdateEvent {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
         let input = helpers::input::<UpdateInput>(input)?;
-        let (address, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (Reached { name, address }, calendar) =
+            self.0.calendar(input.account.as_deref())?;
         let time = |field: &str, text: Option<String>| {
             let time = text.map(|text| EventTime::parse(&text)).transpose();
             time.map_err(|e| format!("`{field}`: {e}"))
@@ -1714,7 +1752,7 @@ impl UpdateEvent {
         let event = calendar
             .event(on, &input.id)
             .await
-            .map_err(helpers::failed(Grant::Calendar, &address))?;
+            .map_err(helpers::failed(Grant::Calendar, &name))?;
         let invites =
             change.attendees.iter().flatten().any(|attendee| {
                 !attendee.address().eq_ignore_ascii_case(&address)
@@ -1724,7 +1762,7 @@ impl UpdateEvent {
 
         let changed = calendar.update(on, &input.id, &change, others).await;
         let changed =
-            changed.map_err(helpers::failed(Grant::Calendar, &address))?;
+            changed.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
             let answer = EventChange {
                 response: change.response,
@@ -1748,17 +1786,16 @@ impl UpdateEvent {
                 Wrote::Unread | Wrote::Unanswered => &event,
             };
             let id = Some(shown.id.as_str());
-            let detail = helpers::change(&address, on, shown, id, kind);
+            let detail = helpers::change(&name, on, shown, id, kind);
             helpers::effect(cx, &changed, done, maybe, detail);
         }
         match changed {
             Wrote::Done(changed) => {
                 let changed = frame::event(&changed);
-                Ok(json!({ "account": address, "changed": changed })
-                    .to_string())
+                Ok(json!({ "account": name, "changed": changed }).to_string())
             }
             Wrote::Unread => Ok(helpers::unread(
-                &address,
+                &name,
                 "The event was changed, but the answer couldn't be read",
             )
             .to_string()),
@@ -1855,21 +1892,22 @@ impl DeleteEvent {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
         let input = helpers::input::<DeleteInput>(input)?;
-        let (address, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (Reached { name, address }, calendar) =
+            self.0.calendar(input.account.as_deref())?;
         let on = input.calendar.as_deref();
         let event = calendar
             .event(on, &input.id)
             .await
-            .map_err(helpers::failed(Grant::Calendar, &address))?;
+            .map_err(helpers::failed(Grant::Calendar, &name))?;
         let others = event.reaches_others(&address);
         helpers::check_others(others, input.with_others, &address)?;
 
         let deleted = calendar.delete(on, &input.id, others).await;
         let deleted =
-            deleted.map_err(helpers::failed(Grant::Calendar, &address))?;
+            deleted.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
             let id = Some(event.id.as_str());
-            let detail = helpers::change(&address, on, &event, id, "deleted");
+            let detail = helpers::change(&name, on, &event, id, "deleted");
             let (done, maybe) = (
                 "Deleted an event with guests",
                 "May have deleted an event with guests",
@@ -1878,8 +1916,7 @@ impl DeleteEvent {
         }
         match deleted {
             Wrote::Done(()) | Wrote::Unread => {
-                let deleted =
-                    json!({ "account": address, "deleted": input.id });
+                let deleted = json!({ "account": name, "deleted": input.id });
                 Ok(deleted.to_string())
             }
             Wrote::Unanswered => {
@@ -2085,8 +2122,9 @@ mod helpers {
     pub(super) fn account() -> Value {
         json!({
             "type": "string",
-            "description": "The connection's address; may be omitted while \
-                            one connection grants it.",
+            "description": "The account's name as list_connections gives \
+                            it; may be omitted while one connection grants \
+                            it.",
         })
     }
 
@@ -2176,10 +2214,10 @@ mod helpers {
     }
 
     /// What an effect of a change of `event` says: what changed, on
-    /// `calendar` of `address`, and who was told, but none of its text
-    /// beyond its title. `id` is the event's, if known.
+    /// `calendar` of the account `name`, and who was told, but none of
+    /// its text beyond its title. `id` is the event's, if known.
     pub(super) fn change(
-        address: &str,
+        name: &str,
         calendar: Option<&str>,
         event: &Event,
         id: Option<&str>,
@@ -2187,7 +2225,7 @@ mod helpers {
     ) -> Value {
         let attendees = event.attendees.iter().map(|a| a.address.as_str());
         let mut detail = json!({
-            "account": address,
+            "account": name,
             "calendar": calendar,
             "title": event.title,
             "attendees": attendees.collect::<Vec<_>>(),
@@ -2220,8 +2258,8 @@ mod helpers {
 
     /// The result of a write that happened, though its answer couldn't be
     /// read, as `note` says.
-    pub(super) fn unread(address: &str, note: &str) -> Value {
-        json!({ "account": address, "note": note })
+    pub(super) fn unread(name: &str, note: &str) -> Value {
+        json!({ "account": name, "note": note })
     }
 
     /// The words for a write whose answer never came: `may` is what may
@@ -2469,42 +2507,42 @@ mod helpers {
         why.map_or(Ok(()), |why| Err(why.to_owned()))
     }
 
-    /// What a tool says of a failed call to `address`'s connection for
+    /// What a tool says of a failed call to the connection named `name` for
     /// `grant`. A token the provider refused has broken the connection, so
     /// it says so, as of a connection broken before the call.
     pub(super) fn failed(
         grant: Grant,
-        address: &str,
+        name: &str,
     ) -> impl Fn(ApiError) -> String + '_ {
         move |e| match e {
-            ApiError::Token(TokenError::Broken { .. }) =>
-                broken(grant, address),
+            ApiError::Token(TokenError::Broken { .. }) => broken(grant, name),
             e => e.to_string(),
         }
     }
 
-    /// What a tool says of `address`'s broken connection for `grant`.
-    pub(super) fn broken(grant: Grant, address: &str) -> String {
+    /// What a tool says of the broken connection named `name` for `grant`.
+    pub(super) fn broken(grant: Grant, name: &str) -> String {
         let kind = kind(grant);
         format!(
-            "The connection to {address} is broken, so it grants the user's \
-             {kind} no more: offer it again with offer_connection, its address \
-             as `account`"
+            "The connection to {name} is broken, so it grants the user's \
+             {kind} no more: offer it again with offer_connection, {name} as \
+             `account`"
         )
     }
 
-    /// Whether `connection` is at `account`, an address as the model wrote
-    /// it.
-    pub(super) fn is_at(connection: &Connection, account: &str) -> bool {
-        connection.address.eq_ignore_ascii_case(account.trim())
+    /// `home`'s connections that the log doesn't show disconnected.
+    pub(super) fn live(model: &Model, home: &HomeId) -> Vec<Connection> {
+        let live = model.connections().filter(|connection| {
+            connection.home == *home && !connection.state.is_disconnected()
+        });
+        live.cloned().collect()
     }
 
     /// The provider's name, as the user knows it.
     pub(super) fn provider(provider: ConnectionProvider) -> &'static str {
         match provider {
-            ConnectionProvider::Google => "Google",
-            ConnectionProvider::Microsoft => "Microsoft",
             ConnectionProvider::Unknown => "its provider",
+            known => known.name(),
         }
     }
 

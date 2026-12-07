@@ -142,31 +142,32 @@ impl AccountState {
 
     // --- Views --- //
 
-    /// The connection of `home` that gives what `offer`, called at the log's
-    /// record `shown`, offers, as its home counts it: a working one. Once
-    /// `allowed`, the latest of those connected after the call, as the home
-    /// answers an offer that a connection settled.
+    /// The name of the connection of `home` that gives what `offer`, called
+    /// at the log's record `shown`, offers, as its home counts it: a working
+    /// one. Once `allowed`, the latest of those connected after the call, as
+    /// the home answers an offer that a connection settled.
     pub(crate) fn offered_by(
         &self,
         home: HomeId,
         offer: &helpers::Offer,
         shown: Option<u64>,
         allowed: bool,
-    ) -> Option<&Connection> {
+    ) -> Option<String> {
         let named =
             shown.and_then(|shown| offer.named_at(&self.model, home, shown));
-        let mut fitting = self
-            .model
-            .connections()
-            .filter(|c| c.home == home && offer.fits(c, named));
-        let Some(since) = shown.filter(|_| allowed) else {
-            return fitting.next();
+        let live = helpers::live(&self.model, home);
+        let mut fitting = live.iter().filter(|c| offer.fits(c, named.as_ref()));
+        let connection = match shown.filter(|_| allowed) {
+            None => fitting.next(),
+            Some(since) => fitting
+                .filter_map(|c| {
+                    let at = self.model.connected_at(&c.id)?;
+                    (at > since).then_some((at, c))
+                })
+                .max_by_key(|(at, _)| *at)
+                .map(|(_, c)| c),
         };
-        let connected = fitting.filter_map(|c| {
-            let at = self.model.connected_at(&c.id)?;
-            (at > since).then_some((at, c))
-        });
-        connected.max_by_key(|(at, _)| *at).map(|(_, c)| c)
+        Some(connection?.name(&live))
     }
 
     /// The provider whose button alone `offer`'s card shows, if it names
@@ -381,16 +382,27 @@ pub(crate) mod helpers {
 
         /// The connection of `home` its `account` named when called, at the
         /// log's record `shown`, though it may have ended since.
-        pub(crate) fn named_at<'a>(
+        pub(crate) fn named_at(
             &self,
-            model: &'a Model,
+            model: &Model,
             home: HomeId,
             shown: u64,
-        ) -> Option<&'a Connection> {
-            let account = self.account.as_deref()?.trim();
-            let mut then = model.connections_at(home, shown);
-            then.find(|c| c.address.trim().eq_ignore_ascii_case(account))
+        ) -> Option<Connection> {
+            let account = self.account.as_deref()?;
+            let then = model.connections_at(home, shown).cloned();
+            let then = then.collect::<Vec<_>>();
+            let named = Connection::named(&then, account, Some(self.grant));
+            named.ok().cloned()
         }
+    }
+
+    /// `home`'s connections that the log doesn't show disconnected, among
+    /// which a connection is named.
+    pub(super) fn live(model: &Model, home: HomeId) -> Vec<Connection> {
+        let live = model.connections().filter(|connection| {
+            connection.home == home && !connection.state.is_disconnected()
+        });
+        live.cloned().collect()
     }
 
     /// What an `offer_connection` call's `input` offers to connect.

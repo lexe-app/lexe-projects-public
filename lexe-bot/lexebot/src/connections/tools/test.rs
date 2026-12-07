@@ -748,7 +748,7 @@ async fn a_broken_connection_is_not_called() {
         let why = world.run("search_mail", json!({})).await.unwrap_err();
         let expected = "The connection to ada@example.com is broken, so it \
                         grants the user's mail no more: offer it again with \
-                        offer_connection, its address as `account`";
+                        offer_connection, ada@example.com as `account`";
         assert_eq!(why, expected);
         assert!(world.calls().is_empty());
     }
@@ -768,7 +768,7 @@ async fn a_refused_token_says_the_connection_is_broken() {
     let input = json!({ "id": "m1", "attachment": 1, "path": "plan.pdf" });
     let expected = "The connection to ada@example.com is broken, so it \
                     grants the user's mail no more: offer it again with \
-                    offer_connection, its address as `account`";
+                    offer_connection, ada@example.com as `account`";
     for name in ["search_mail", "save_attachment"] {
         let why = world.run(name, input.clone()).await.unwrap_err();
         assert_eq!(why, expected, "{name}");
@@ -801,7 +801,7 @@ async fn two_connections_need_an_account() {
         );
         let carol = json!({ "account": "carol@example.com" });
         let why = world.run("search_mail", carol).await.unwrap_err();
-        assert!(why.starts_with("No connection at that address"), "{why}");
+        assert!(why.starts_with("No connection of that name"), "{why}");
         let listed = world.run("list_connections", json!({})).await.unwrap();
         let addresses = listed["connections"].as_array().unwrap().iter();
         let addresses = addresses
@@ -809,6 +809,47 @@ async fn two_connections_need_an_account() {
             .collect::<Vec<_>>();
         assert_eq!(addresses, ["ada@example.com", "bob@example.com"]);
     }
+}
+
+/// Connections at one address go by their names, which the list gives.
+/// The address alone names the one of them that grants what a call needs,
+/// or none if several do, and a name names its own.
+#[tokio::test]
+async fn a_shared_address_goes_by_its_names() {
+    let world = World::at(ConnectionProvider::Google).await;
+    let both = [Grant::Mail, Grant::Calendar];
+    world.connect(&ada(), &both, &world.scopes());
+    world.add_mail(&ada(), FakeMail::new("a1", "x@example.com", "For Ada", ""));
+    // Only listed and named here: this world reaches no Microsoft.
+    let microsoft = Connection {
+        provider: ConnectionProvider::Microsoft,
+        address: "Ada@Example.com".to_owned(),
+        ..world.connection(&ada(), &[Grant::Mail])
+    };
+    world.connections.add(microsoft, Ok("M.ada".to_owned()));
+    let google = "ada@example.com (Google)";
+    let at_microsoft = "Ada@Example.com (Microsoft)";
+
+    let listed = world.run("list_connections", json!({})).await.unwrap();
+    let names = listed["connections"].as_array().unwrap().iter();
+    let names = names.map(|c| c["name"].as_str().unwrap());
+    assert_eq!(names.collect::<Vec<_>>(), [google, at_microsoft]);
+
+    let ada = json!({ "account": "ada@example.com" });
+    let calendars = world.run("list_calendars", ada.clone()).await.unwrap();
+    assert_eq!(calendars["account"], google);
+    let why = world.run("search_mail", ada).await.unwrap_err();
+    let expected = format!(
+        "Several connections at that address grant this; name one of \
+         [\"{google}\", \"{at_microsoft}\"]"
+    );
+    assert_eq!(why, expected);
+    let named = json!({ "account": "ADA@example.com (google)" });
+    let found = world.run("search_mail", named).await.unwrap();
+    assert_eq!(
+        (ids(&found, "mails"), &found["account"]),
+        (vec!["a1".to_owned()], &json!(google))
+    );
 }
 
 /// A token the provider refuses is forgotten, and the call made once more
@@ -1013,7 +1054,7 @@ async fn the_list_says_how_to_mend() {
     let mend = &list["connections"][0]["mend"];
     assert_eq!(
         mend,
-        "Offer it again: offer_connection with its address as `account`"
+        "Offer it again: offer_connection with its name as `account`"
     );
 }
 

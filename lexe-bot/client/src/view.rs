@@ -1555,7 +1555,9 @@ pub enum OfferState {
     /// It waits for the user, and the turn for it: its home's `connect`
     /// shows what it can connect, and the flow this device runs.
     Waiting,
-    /// A connection to `address` grants it, so the turn went on.
+    /// The connection `address` names grants it, so the turn went on: its
+    /// address, with its provider when another of the home's connections
+    /// shares it.
     Connected { address: String },
     /// The user said "Not now".
     Declined,

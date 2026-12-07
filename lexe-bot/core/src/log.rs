@@ -737,6 +737,15 @@ pub enum ConnectionState {
     Unknown,
 }
 
+/// Why [`Connection::named`] names no connection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Unnamed {
+    /// None is at the account.
+    Nothing,
+    /// Several are at the address, by these names.
+    Several { names: Vec<String> },
+}
+
 /// A secret of the user's that a home keeps in its vault, such as an API key,
 /// which the agent uses by its name. Never its value, which only the vault
 /// holds.
@@ -935,6 +944,97 @@ impl Request {
             what.as_slice(),
         ]
         .concat()
+    }
+}
+
+impl Connection {
+    /// The name a model knows it by among `connections`, its home's not
+    /// disconnected: its address, or where another of them has the same
+    /// address, the address and the provider, as `max@example.com
+    /// (Microsoft)`.
+    pub fn name(&self, connections: &[Connection]) -> String {
+        let address = self.address.trim();
+        let shared = connections
+            .iter()
+            .any(|other| other.id != self.id && other.is_at(address));
+        match shared {
+            true => format!("{address} ({})", self.provider.name()),
+            false => address.to_owned(),
+        }
+    }
+
+    /// The one of `connections`, a home's not disconnected, that `account`
+    /// names: by its name as [`Connection::name`] gives it, or by its
+    /// address alone where that is one connection's, or where only one of
+    /// those at it grants `grant`.
+    pub fn named<'a>(
+        connections: &'a [Connection],
+        account: &str,
+        grant: Option<Grant>,
+    ) -> Result<&'a Connection, Unnamed> {
+        let (address, provider) = Self::parse_name(account);
+        let at = connections.iter().filter(|connection| {
+            connection.is_at(address)
+                && provider.is_none_or(|p| p == connection.provider)
+        });
+        let at = at.collect::<Vec<_>>();
+        let granting = at.iter().copied().filter(|connection| {
+            grant.is_some_and(|grant| connection.grants.contains(&grant))
+        });
+        match (&at[..], &granting.collect::<Vec<_>>()[..]) {
+            ([], _) => Err(Unnamed::Nothing),
+            ([only], _) | (_, [only]) => Ok(*only),
+            (at, _) => {
+                let names = at.iter().map(|c| c.name(connections));
+                let names = names.collect();
+                Err(Unnamed::Several { names })
+            }
+        }
+    }
+
+    /// Whether it is at `address`, compared trimmed and without regard to
+    /// ASCII case.
+    fn is_at(&self, address: &str) -> bool {
+        self.address.trim().eq_ignore_ascii_case(address.trim())
+    }
+
+    /// The address and the provider that `account` gives: `address
+    /// (Provider)` both, anything else an address alone.
+    pub fn parse_name(account: &str) -> (&str, Option<ConnectionProvider>) {
+        let account = account.trim();
+        let named = account
+            .strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .and_then(|(address, name)| {
+                Some((address.trim(), ConnectionProvider::named(name)?))
+            });
+        match named {
+            Some((address, provider)) => (address, Some(provider)),
+            None => (account, None),
+        }
+    }
+}
+
+impl ConnectionProvider {
+    /// The providers this version knows.
+    const KNOWN: [Self; 2] = [Self::Google, Self::Microsoft];
+
+    /// Its name, as the user knows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::Microsoft => "Microsoft",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// The known provider of `name`, as [`ConnectionProvider::name`] gives
+    /// it, in any ASCII case.
+    fn named(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::KNOWN
+            .into_iter()
+            .find(|provider| provider.name().eq_ignore_ascii_case(name))
     }
 }
 
@@ -2289,5 +2389,85 @@ mod test {
             title: String::new(),
         };
         assert!(!rename.is_turn());
+    }
+
+    /// A connection of `home()` at `address` and `provider`, granting
+    /// `grants`.
+    fn account(
+        n: u8,
+        provider: ConnectionProvider,
+        address: &str,
+        grants: &[Grant],
+    ) -> Connection {
+        Connection {
+            id: ConnectionId::from_array([n; 16]),
+            home: home(),
+            provider,
+            address: address.to_owned(),
+            grants: grants.to_vec(),
+            state: ConnectionState::Connected,
+        }
+    }
+
+    /// A connection's name is its address, unless another has the same
+    /// address, in any case: then both add their provider.
+    #[test]
+    fn a_shared_address_names_its_provider() {
+        let google = ConnectionProvider::Google;
+        let microsoft = ConnectionProvider::Microsoft;
+        let ada = account(1, google, "ada@example.com", &[Grant::Mail]);
+        let bob = account(2, microsoft, "bob@example.com", &[Grant::Mail]);
+        let both = [ada.clone(), bob.clone()];
+        assert_eq!(ada.name(&both), "ada@example.com");
+
+        let at = account(3, microsoft, " Ada@Example.com ", &[]);
+        let all = [ada.clone(), bob.clone(), at.clone()];
+        assert_eq!(ada.name(&all), "ada@example.com (Google)");
+        assert_eq!(at.name(&all), "Ada@Example.com (Microsoft)");
+        assert_eq!(bob.name(&all), "bob@example.com");
+    }
+
+    /// A name finds its connection; an address shared by several finds
+    /// none, unless only one of them grants what is asked.
+    #[test]
+    fn a_name_finds_one_connection() {
+        let google = ConnectionProvider::Google;
+        let microsoft = ConnectionProvider::Microsoft;
+        let mail = account(1, google, "ada@example.com", &[Grant::Mail]);
+        let calendar =
+            account(2, microsoft, "ada@example.com", &[Grant::Calendar]);
+        let all = [mail.clone(), calendar.clone()];
+        let named =
+            |name, grant| Connection::named(&all, name, grant).map(|c| c.id);
+
+        assert_eq!(named("ADA@example.com (google)", None), Ok(mail.id));
+        assert_eq!(
+            named(" ada@example.com (Microsoft) ", None),
+            Ok(calendar.id)
+        );
+        assert_eq!(named("ada@example.com", Some(Grant::Mail)), Ok(mail.id));
+        let calendars = named("ada@example.com", Some(Grant::Calendar));
+        assert_eq!(calendars, Ok(calendar.id));
+        let names = vec![
+            "ada@example.com (Google)".to_owned(),
+            "ada@example.com (Microsoft)".to_owned(),
+        ];
+        let several = Err(Unnamed::Several { names });
+        assert_eq!(named("ada@example.com", None), several);
+        assert_eq!(named("bob@example.com", None), Err(Unnamed::Nothing));
+        let unknown = named("ada@example.com (Yahoo)", None);
+        assert_eq!(unknown, Err(Unnamed::Nothing));
+
+        // Granted by both, it names neither.
+        let both = [
+            mail.clone(),
+            Connection {
+                grants: vec![Grant::Mail],
+                ..calendar.clone()
+            },
+        ];
+        let named =
+            Connection::named(&both, "ada@example.com", Some(Grant::Mail));
+        assert!(matches!(named, Err(Unnamed::Several { .. })));
     }
 }

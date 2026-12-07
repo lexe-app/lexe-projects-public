@@ -778,9 +778,10 @@ async fn a_work_account_connects_by_its_sign_in_name() {
     running.stop().await;
 }
 
-/// An address names one connection, so another account at the address of
-/// one the home has, as a personal account made with a work address may
-/// be, connects nothing until that one is disconnected.
+/// An address and a provider name one connection, so another account at
+/// the address and provider of one the home has, as a personal account
+/// made with a work address may be, connects nothing until that one is
+/// disconnected.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_account_at_one_address_connects_nothing() {
     let (mut world, microsoft) = microsoft_world().await;
@@ -805,6 +806,56 @@ async fn a_second_account_at_one_address_connects_nothing() {
     world.answered(re).await;
     let personal = connected(client.connect(&[Grant::Mail]).await);
     assert_ne!(personal, work);
+    running.stop().await;
+}
+
+/// Accounts at two providers may share an address: a Microsoft account
+/// connects beside a Google one at its address, and the agent disconnects
+/// the one its name names, leaving the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_providers_share_an_address() {
+    let (mut world, microsoft) = microsoft_world().await;
+    world.device.write(&world.backend, sends(SendMode::Ask));
+    // This world signs in at Microsoft only, so Ada at Google is written
+    // as already connected.
+    let google = FakeGoogle::start().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    let disconnect = disconnecting("ada@example.com (microsoft)");
+    let endpoint = ScriptedEndpoint::start(disconnect).await;
+    let running = world.start_agent(&endpoint).await;
+    let id = "00000000-0000-0000-0000-00000000ada0";
+    let personal = MicrosoftAccount::personal(id, "Ada@Example.com");
+    microsoft.consent(MicrosoftConsent::Give(personal));
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Microsoft).await;
+    let at_microsoft = connected(client.connect(&[Grant::Mail]).await);
+    assert_ne!(at_microsoft, ada.connection);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Disconnect Ada at Microsoft");
+    let result = "result d1: {\"disconnected\":\"Ada@Example.com \
+                  (Microsoft)\",\"note\":\"This home forgot the account, \
+                  but Microsoft wasn't told, so it may still list lexe.bot \
+                  among the apps that reach the account. Its row under \
+                  Settings, Connections says so, and where to remove \
+                  lexe.bot.\"}";
+    let expected = [
+        "user: Disconnect Ada at Microsoft",
+        "assistant: ",
+        "call d1",
+        result,
+        "assistant: Done",
+    ];
+    world.path_is(chat, &expected).await;
+    let model = world.model();
+    let state = |id| model.connection(&id).unwrap().state.clone();
+    let unrevoked = ConnectionState::Disconnected { revoked: false };
+    assert_eq!(state(at_microsoft), unrevoked);
+    assert_eq!(state(ada.connection), ConnectionState::Connected);
+    assert_eq!(entries(&world.vault().1), [&ada]);
+    world.assert_clean().await;
     running.stop().await;
 }
 
