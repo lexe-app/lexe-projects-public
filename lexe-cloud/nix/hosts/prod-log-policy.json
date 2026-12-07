@@ -1,0 +1,9 @@
+{
+  "allow_debug": false,
+  "floor": null,
+  "log_key": "a82f58d3149cdd4852f0dea154f39ff60e41dc92754e609874ed3ffd5c55e014",
+  "log_name": "app.lexe.cloud/releases",
+  "release_key": "fc9bfaac96e1905530f612cda4f44a5003295329f75e02b4c5d9c5815ea955d0",
+  "witness_keys": [],
+  "witness_threshold": 0
+}
