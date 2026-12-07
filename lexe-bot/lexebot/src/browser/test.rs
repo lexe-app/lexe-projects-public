@@ -515,10 +515,10 @@ fn neither_tool_asks() {
 /// The tools on a real browser, through the tool server as on a cloud home.
 /// `LEXEBOT_BROWSER` names the browser's command, and
 /// `LEXEBOT_BROWSER_DISPLAY` its display ([`Config::from_env`]). The test
-/// reads pages served here, then kills the browser as the computer's sleep
-/// does and renames the computer in the browser's lock. A read at once
-/// starts the browser again, with its tab, whose page it waits for, and its
-/// cookies.
+/// reads pages served here, then kills the browser and drops the driver, as
+/// the computer's sleep does, and renames the computer in the browser's
+/// lock. A new driver's read at once starts the browser again, with the
+/// chat's tab, whose page it waits for, and its cookies.
 #[tokio::test]
 #[ignore]
 async fn a_real_browser_opens_and_reads() {
@@ -595,19 +595,29 @@ async fn a_real_browser_opens_and_reads() {
     // A slow page, which the browser fetches again as it restores its tab.
     let slow = open("/slow").await.0.unwrap();
     assert_eq!(slow["title"]["untrusted"], "Slow", "{slow}");
-    // It keeps its tabs on disk a few seconds after they change.
-    time::sleep(Duration::from_secs(5)).await;
-    let lock = home.path().join(Driver::DIR).join("browser/SingletonLock");
+    // It keeps its tabs on disk some seconds after they change.
+    let url = format!("{site}/slow");
+    let profile = home.path().join(Driver::DIR).join("browser");
+    until_saved(&profile, &url).await;
+    let lock = profile.join("SingletonLock");
     let pid = holder(&lock);
     let killed = process::Command::new("kill").args(["-9", &pid]).status();
     assert!(killed.unwrap().success());
     fs::remove_file(&lock).unwrap();
     symlink(format!("desktop-{pid}"), &lock).unwrap();
 
+    // `lexebot` died with it, and a new driver gives the chat its tab back.
+    drop((opener, reader));
+    let driver = Arc::new(Driver::new(Config::from_env()));
+    let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let open = |path: &str| {
+        let input = json!({ "url": format!("{site}{path}") });
+        run(&opener, &computer, input)
+    };
+    let read = |input| run(&reader, &computer, input);
     let (restored, shown) = read(json!({})).await;
     assert!(shown.ends_with("Starting the browser\n"), "{shown}");
     let restored = restored.unwrap();
-    let url = format!("{site}/slow");
     assert_eq!(restored["url"]["untrusted"], url, "{restored}");
     assert!(text(&restored).contains("# Slow quokkas"), "{restored}");
     let whoami = open("/whoami").await.0.unwrap();
@@ -615,6 +625,24 @@ async fn a_real_browser_opens_and_reads() {
 
     let pid = holder(&lock);
     let _ = process::Command::new("kill").arg(&pid).status();
+}
+
+/// Waits, a minute at most, until the browser of `profile` has saved its
+/// session with a tab at `url`, so that its next start restores the tab.
+async fn until_saved(profile: &Path, url: &str) {
+    let sessions = profile.join("Default/Sessions");
+    let holds = |data: &[u8]| {
+        data.windows(url.len()).any(|bytes| bytes == url.as_bytes())
+    };
+    for _ in 0..300 {
+        let files = fs::read_dir(&sessions).into_iter().flatten().flatten();
+        let mut files = files.filter_map(|file| fs::read(file.path()).ok());
+        if files.any(|data| holds(&data)) {
+            return;
+        }
+        time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("The browser didn't save its session");
 }
 
 /// Serves the real browser's pages, at the address it answers.

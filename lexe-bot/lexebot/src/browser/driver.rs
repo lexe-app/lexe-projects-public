@@ -20,9 +20,14 @@
 //!   Downloads folder, within bounds ([`download`]).
 //! - A person may watch a chat's tab and take its control, beside the calls
 //!   ([`live`]), and the chat's calls wait while they hold it.
-//! - The driver writes no file, only renames and removes downloads, so a
-//!   computer that sleeps leaves nothing of it half written. The browser keeps
-//!   its own stores safe.
+//! - As each call ends, which tab each chat uses is kept in a file of the
+//!   computer's ([`Kept`]). A driver new to the browser, as after the computer
+//!   slept, gives each chat its tab back from it. The agent's shell, which
+//!   serves every chat, can write the file, so what is read from it is checked,
+//!   but the shell may still swap which chat has which web tab.
+//! - The driver writes no file but that one, whole, by a rename, and only
+//!   renames and removes downloads. So a computer that sleeps leaves nothing of
+//!   it half written. The browser keeps its own stores safe.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -33,11 +38,12 @@ use std::{
 };
 
 use lexe_bot_agent::{
-    computer::{Computer, Exec, ExitStatus},
+    computer::{Computer, ComputerError, Exec, ExitStatus},
     tools::ToolError,
 };
 use lexe_bot_core::ids::NodeId;
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
@@ -204,6 +210,8 @@ struct State {
     /// The chats of the browser the closer closed, whose tabs it restores
     /// when it starts again.
     closed: Option<Chats>,
+    /// What [`Kept`]'s file holds, as last written.
+    kept: Option<Kept>,
 }
 
 /// A browser the driver is connected to, and its tabs.
@@ -238,6 +246,28 @@ struct Known {
     /// again once the browser has started anew.
     url: String,
     used: Option<Instant>,
+}
+
+/// Which tab each chat uses, as kept in a file of the computer's, beside
+/// the browser's profile. The agent's shell can write the file too, so
+/// what is read from it is bounded and checked ([`Kept::read`]).
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    /// [`Chats::last`].
+    last: u32,
+    /// The chats' tabs, by number.
+    tabs: Vec<KeptTab>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct KeptTab {
+    chat: Chat,
+    /// By which the chat finds its tab in the browser that ran on.
+    target: TargetId,
+    number: u32,
+    /// Its page's web address, by which the chat finds its tab once the
+    /// browser has started anew, or empty if not kept ([`Kept::url`]).
+    url: String,
 }
 
 /// A tab a chat uses.
@@ -373,7 +403,9 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<bool, ToolError> {
         let mut using = self.using(computer, say).await?;
-        Ok(using.open().chat_tab(chat).await?.is_some())
+        let target = using.open().chat_tab(chat).await;
+        using.keep(computer).await;
+        Ok(target?.is_some())
     }
 
     /// Whether a panic poisoned the state the live view shares.
@@ -393,12 +425,17 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Outcome, ToolError> {
         let mut using = self.using_for(computer, chat, say).await?;
-        let open = using.open();
-        let target = match open.chat_tab(chat).await? {
-            Some(target) => target,
-            None => open.new_tab(chat).await?,
-        };
-        open.go(computer, &target, url).await
+        let outcome = async {
+            let open = using.open();
+            let target = match open.chat_tab(chat).await? {
+                Some(target) => target,
+                None => open.new_tab(chat).await?,
+            };
+            open.go(computer, &target, url).await
+        }
+        .await;
+        using.keep(computer).await;
+        outcome
     }
 
     /// The page in `chat`'s tab, as it is now, and what it did since the
@@ -410,11 +447,16 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Loaded, Happened), ToolError> {
         let mut using = self.using_for(computer, chat, say).await?;
-        let open = using.open();
-        let target = open.chat_tab(chat).await?;
-        let target = target.ok_or_else(helpers::no_tab)?;
-        let loading = open.arrive(&target).await?;
-        open.look(&target, loading).await
+        let read = async {
+            let open = using.open();
+            let target = open.chat_tab(chat).await?;
+            let target = target.ok_or_else(helpers::no_tab)?;
+            let loading = open.arrive(&target).await?;
+            open.look(&target, loading).await
+        }
+        .await;
+        using.keep(computer).await;
+        read
     }
 
     /// Does `act` in `chat`'s tab, then waits for what it set off
@@ -430,11 +472,16 @@ impl Driver {
             *path = Self::file(computer, path).await?;
         }
         let mut using = self.using_for(computer, chat, say).await?;
-        let open = using.open();
-        let target = open.chat_tab(chat).await?;
-        let target = target.ok_or_else(helpers::no_tab)?;
-        open.arrive(&target).await?;
-        open.act(computer, chat, &target, act).await
+        let outcome = async {
+            let open = using.open();
+            let target = open.chat_tab(chat).await?;
+            let target = target.ok_or_else(helpers::no_tab)?;
+            open.arrive(&target).await?;
+            open.act(computer, chat, &target, act).await
+        }
+        .await;
+        using.keep(computer).await;
+        outcome
     }
 
     /// The browser's tabs, by number.
@@ -445,9 +492,14 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Vec<Listed>, ToolError> {
         let mut using = self.using_for(computer, chat, say).await?;
-        let open = using.open();
-        open.chat_tab(chat).await?;
-        open.listed(chat).await
+        let listed = async {
+            let open = using.open();
+            open.chat_tab(chat).await?;
+            open.listed(chat).await
+        }
+        .await;
+        using.keep(computer).await;
+        listed
     }
 
     /// Makes tab `number` `chat`'s tab in use, and no other chat's, and
@@ -461,11 +513,16 @@ impl Driver {
     ) -> Result<(Loaded, Happened), ToolError> {
         let (mut using, target) =
             self.using_numbered(computer, chat, number, say).await?;
-        let open = using.open();
-        open.chats.give(chat, target.clone());
-        open.use_tab(&target).await?;
-        let loading = open.arrive(&target).await?;
-        open.look(&target, loading).await
+        let read = async {
+            let open = using.open();
+            open.chats.give(chat, target.clone());
+            open.use_tab(&target).await?;
+            let loading = open.arrive(&target).await?;
+            open.look(&target, loading).await
+        }
+        .await;
+        using.keep(computer).await;
+        read
     }
 
     /// Closes tab `number`, and answers the tabs left.
@@ -480,7 +537,9 @@ impl Driver {
             self.using_numbered(computer, chat, number, say).await?;
         let open = using.open();
         open.close_tab(&target).await;
-        open.listed(chat).await
+        let listed = open.listed(chat).await;
+        using.keep(computer).await;
+        listed
     }
 
     /// The whole path on the computer of the file at `path`, which may
@@ -568,10 +627,16 @@ impl Driver {
             chats = state.open.take().map(|open| open.chats);
         }
         if state.open.is_none() {
+            // A driver new to the browser, as after the computer slept,
+            // takes the chats it kept.
+            if chats.is_none() {
+                chats = Kept::read(computer).await.map(Kept::chats);
+            }
             let (mut open, attached) = self.connect(computer, say).await?;
             if let Some(chats) = chats {
+                // The browser that ran on kept its tabs' targets.
                 match attached {
-                    true => open.chats = chats,
+                    true => open.adopt(chats).await?,
                     false => open.restore(chats).await?,
                 }
             }
@@ -792,22 +857,46 @@ impl Open {
         Ok(target)
     }
 
+    /// Gives each chat of `before`, the chats of this browser as it ran on,
+    /// its tab back. The kept file can name any target ([`Kept`]), so only a
+    /// tab of the browser's at a web address, as `browser_open` opens, or a
+    /// blank one is given back.
+    async fn adopt(&mut self, before: Chats) -> Result<(), ToolError> {
+        self.chats = before;
+        let tabs = self.tab_list().await?;
+        let fit = tabs.iter().filter(|(_, info)| {
+            helpers::is_web(&info.url) || helpers::is_blank(&info.url)
+        });
+        let fit = fit.map(|(_, info)| &info.target_id);
+        let fit = fit.collect::<HashSet<_>>();
+        self.chats.in_use.retain(|_, target| fit.contains(target));
+        Ok(())
+    }
+
     /// Gives each chat of `before`, the chats of a browser that has since
-    /// closed, the tab restored from its own: the first not yet given whose
-    /// page is at the same address.
+    /// closed, the tab restored from its own, with its number: the first
+    /// not yet given whose page is at the same address.
     async fn restore(&mut self, before: Chats) -> Result<(), ToolError> {
+        // The tabs not restored are numbered after `before`'s, which the
+        // restored tabs keep.
+        self.chats.last = self.chats.last.max(before.last);
         let tabs = self.tab_list().await?;
         let mut left =
             tabs.into_iter().map(|(_, info)| info).collect::<Vec<_>>();
         for (chat, target) in before.in_use {
-            let Some(known) = before.known.get(&target) else {
+            let Some(was) = before.known.get(&target) else {
                 continue;
             };
-            let Some(at) = left.iter().position(|info| info.url == known.url)
+            let Some(at) = left
+                .iter()
+                .position(|info| !was.url.is_empty() && info.url == was.url)
             else {
                 continue;
             };
             let restored = left.remove(at).target_id;
+            if let Some(known) = self.chats.known.get_mut(&restored) {
+                known.number = was.number;
+            }
             self.chats.in_use.insert(chat, restored);
         }
         Ok(())
@@ -1023,9 +1112,7 @@ impl Open {
         // A blank tab, or one of the browser's own pages, has none to come.
         let known = self.chats.known.get(target);
         let url = known.map(|known| known.url.clone()).unwrap_or_default();
-        let web = Url::parse(&url)
-            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
-        if !web {
+        if !helpers::is_web(&url) {
             return Ok(false);
         }
 
@@ -1319,6 +1406,117 @@ impl Chats {
     }
 }
 
+impl Kept {
+    /// Its file, beside the browser's profile ([`Driver::DIR`]).
+    const FILE: &str = ".local/share/lexe-bot/tabs.json";
+    /// Where it is written whole, before it is renamed over [`Self::FILE`].
+    const NEW: &str = ".local/share/lexe-bot/tabs.json.new";
+    /// The largest file read, in bytes.
+    const MAX_FILE: u64 = 64 << 10;
+    /// The longest address kept, in bytes.
+    const MAX_URL: usize = 2 << 10;
+    /// The largest `last` read, which leaves room for the numbers to come.
+    const MAX_LAST: u32 = 1 << 30;
+
+    /// What keeps `chats`: their tabs, the first [`Driver::MAX_TABS`] by
+    /// number.
+    fn of(chats: &Chats) -> Self {
+        let tabs = chats.in_use.iter().filter_map(|(chat, target)| {
+            let known = chats.known.get(target)?;
+            Some(KeptTab {
+                chat: *chat,
+                target: target.clone(),
+                number: known.number,
+                url: Self::url(&known.url),
+            })
+        });
+        let mut tabs = tabs.collect::<Vec<_>>();
+        tabs.sort_by_key(|tab| tab.number);
+        tabs.truncate(Driver::MAX_TABS);
+        Self {
+            last: chats.last,
+            tabs,
+        }
+    }
+
+    /// The file, unless it is missing, larger than [`Self::MAX_FILE`], or
+    /// not as [`Self::write`] writes it ([`Self::is_sound`]). An address in
+    /// it that isn't kept ([`Self::url`]) is read as empty, which matches no
+    /// tab.
+    async fn read(computer: &dyn Computer) -> Option<Self> {
+        let range = Some(0..Self::MAX_FILE + 1);
+        let read = computer.read(Path::new(Self::FILE), range).await.ok()?;
+        if read.size > Self::MAX_FILE {
+            return None;
+        }
+        let mut kept = serde_json::from_slice::<Self>(&read.data).ok()?;
+        if !kept.is_sound() {
+            return None;
+        }
+        for tab in &mut kept.tabs {
+            tab.url = Self::url(&tab.url);
+        }
+        Some(kept)
+    }
+
+    /// Whether it could have been written: [`Driver::MAX_TABS`] tabs at
+    /// most, of distinct chats, targets and numbers, each number from 1 to
+    /// `last`, which is [`Self::MAX_LAST`] at most.
+    fn is_sound(&self) -> bool {
+        let tabs = &self.tabs;
+        let chats = tabs.iter().map(|tab| tab.chat).collect::<HashSet<_>>();
+        let targets = tabs.iter().map(|tab| &tab.target);
+        let targets = targets.collect::<HashSet<_>>();
+        let numbers = tabs.iter().map(|tab| tab.number);
+        let numbers = numbers.collect::<HashSet<_>>();
+        tabs.len() <= Driver::MAX_TABS
+            && self.last <= Self::MAX_LAST
+            && [chats.len(), targets.len(), numbers.len()] == [tabs.len(); 3]
+            && numbers
+                .iter()
+                .all(|number| (1..=self.last).contains(number))
+    }
+
+    /// Writes it whole: to [`Self::NEW`], then renamed over [`Self::FILE`].
+    async fn write(
+        &self,
+        computer: &dyn Computer,
+    ) -> Result<(), ComputerError> {
+        let data = serde_json::to_vec(self);
+        let data = data.map_err(|e| ComputerError::Other(e.to_string()))?;
+        let (new, file) = (Path::new(Self::NEW), Path::new(Self::FILE));
+        computer.write(new, &data).await?;
+        computer.rename(new, file, true).await
+    }
+
+    /// The chats it keeps, as those of a browser that has since closed.
+    fn chats(self) -> Chats {
+        let mut chats = Chats {
+            last: self.last,
+            ..Chats::default()
+        };
+        for tab in self.tabs {
+            let known = Known {
+                number: tab.number,
+                url: tab.url,
+                used: None,
+            };
+            chats.in_use.insert(tab.chat, tab.target.clone());
+            chats.known.insert(tab.target, known);
+        }
+        chats
+    }
+
+    /// `url`, if it is kept: a web address of [`Self::MAX_URL`] bytes at
+    /// most. Otherwise empty.
+    fn url(url: &str) -> String {
+        match url.len() <= Self::MAX_URL && helpers::is_web(url) {
+            true => url.to_owned(),
+            false => String::new(),
+        }
+    }
+}
+
 impl Tab {
     /// The most characters of a dialog's message kept.
     const MAX_MESSAGE: usize = 300;
@@ -1505,6 +1703,27 @@ impl Using {
     fn open(&mut self) -> &mut Open {
         self.state.open.as_mut().expect("Open while used")
     }
+
+    /// Keeps which tab each chat uses ([`Kept`]), as the call ends, if it
+    /// changed. A write that fails leaves the file as it was.
+    async fn keep(&mut self, computer: &dyn Computer) {
+        let state = &mut *self.state;
+        let Some(open) = &mut state.open else {
+            return;
+        };
+        // The tabs' addresses now, without the tabs that went.
+        if open.tab_list().await.is_err() {
+            return;
+        }
+        let kept = Kept::of(&open.chats);
+        if state.kept.as_ref() == Some(&kept) {
+            return;
+        }
+        match kept.write(computer).await {
+            Ok(()) => state.kept = Some(kept),
+            Err(e) => tracing::debug!("Couldn't keep the chats' tabs: {e}"),
+        }
+    }
 }
 
 impl Drop for Using {
@@ -1568,6 +1787,12 @@ mod helpers {
             answer[*field] = untrusted::short(text);
         }
         ToolError::Failed(answer.to_string())
+    }
+
+    /// Whether `url` is a web address, as `browser_open` opens.
+    pub(super) fn is_web(url: &str) -> bool {
+        Url::parse(url)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
     }
 
     /// Whether `url` is of a blank page, as a new tab's.

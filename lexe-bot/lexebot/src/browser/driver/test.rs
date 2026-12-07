@@ -7,6 +7,7 @@ use std::{
 };
 
 use lexe_bot_agent::{computer::Computer, test_utils::ExecOutput};
+use lexe_byte_array::ByteArray;
 use serde_json::json;
 use tokio::time;
 
@@ -274,6 +275,208 @@ fn an_endpoint_is_read_as_the_browser_writes_it() {
     assert_eq!(Endpoint::parse("39361\n/json/version"), None);
 }
 
+#[tokio::test]
+async fn a_new_driver_gives_each_chat_its_tab_back() {
+    let (browser, computer) = FakeBrowser::on_computer();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let one = Some(NodeId::from_array([1; 16]));
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+    // Tab 1 closed, its number is given to no other tab.
+    driver
+        .close(&*computer, None, 1, &mut |_| ())
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    let numbers = [(2, Some(InUse::Elsewhere)), (3, Some(InUse::Here))];
+    assert_eq!(listed(&driver, &*computer, one).await, numbers);
+
+    // `lexebot` restarted, and attaches to the browser that ran on.
+    drop(driver);
+    let port = browser.port().unwrap();
+    write(&*computer, Driver::PORT_FILE, &FakeBrowser::port_file(port)).await;
+    let driver = test_driver();
+    let example = read(&driver, &*computer, one).await.unwrap();
+    assert_eq!(example.title, "Example");
+    let other = read(&driver, &*computer, None).await.unwrap();
+    assert_eq!(other.title, "Other");
+    assert_eq!(listed(&driver, &*computer, one).await, numbers);
+    assert_eq!(browser.starts(), 1);
+
+    // The computer slept, which killed both.
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    let example = read(&driver, &*computer, one).await.unwrap();
+    assert_eq!(example.title, "Example");
+    let other = read(&driver, &*computer, None).await.unwrap();
+    assert_eq!(other.title, "Other");
+    assert_eq!(listed(&driver, &*computer, one).await, numbers);
+    assert_eq!(browser.starts(), 2);
+}
+
+#[tokio::test]
+async fn the_kept_file_follows_the_chats_tabs() {
+    let (browser, computer) = FakeBrowser::on_computer();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let one = Some(NodeId::from_array([1; 16]));
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+    let kept = || {
+        let file = computer.file(Kept::FILE).unwrap();
+        serde_json::from_slice::<Value>(&file).unwrap()
+    };
+    let other = json!({
+        "chat": null, "target": "t2", "number": 2,
+        "url": "https://example.org/",
+    });
+    let expected = json!({
+        "last": 2,
+        "tabs": [
+            {
+                "chat": "01".repeat(16), "target": "t1", "number": 1,
+                "url": "https://example.com/",
+            },
+            other.clone(),
+        ],
+    });
+    assert_eq!(kept(), expected);
+
+    // A tab a person closed goes at the next call.
+    browser.close_tab("t1");
+    driver.tabs(&*computer, None, &mut |_| ()).await.unwrap();
+    assert_eq!(kept()["tabs"], json!([other]));
+
+    // An address too long to keep is left out.
+    let long = format!("https://example.org/?{}", "a".repeat(Kept::MAX_URL));
+    serve(&browser, &long, "Long");
+    open_in(&driver, &*computer, None, &long).await.unwrap();
+    assert_eq!(kept()["tabs"][0]["url"], "");
+
+    // A tab a call closed goes too.
+    driver
+        .close(&*computer, None, 2, &mut |_| ())
+        .await
+        .unwrap();
+    assert_eq!(kept()["tabs"], json!([]));
+}
+
+#[tokio::test]
+async fn a_kept_file_not_as_written_is_none() {
+    const URL: &str = "https://example.com/";
+    let other = "https://example.net/";
+    // Chat 0 is `None`.
+    let tab = |chat: u8, number: u32, url: &str| {
+        let id = (chat > 0).then(|| format!("{chat:02x}").repeat(16));
+        let target = format!("t{chat}-{number}");
+        json!({ "chat": id, "target": target, "number": number, "url": url })
+    };
+    let kept = |last: u32, tabs: Vec<Value>| {
+        json!({ "last": last, "tabs": tabs }).to_string()
+    };
+
+    // As written, with fields it doesn't know.
+    let known = json!({
+        "last": 1,
+        "tabs": [{
+            "chat": null, "target": "t1", "number": 1, "url": URL,
+            "title": "Example",
+        }],
+        "more": true,
+    });
+    let read_known = read_kept(URL, &known.to_string()).await;
+    assert_eq!(read_known.unwrap().title, "Example");
+
+    // Each would give chat `None` its tab, if it were read.
+    let seven = (0..7).map(|chat| {
+        let url = if chat == 0 { URL } else { other };
+        tab(chat, u32::from(chat) + 1, url)
+    });
+    let padded = kept(1, vec![tab(0, 1, URL)]) + &" ".repeat(64 << 10);
+    let long = format!("{URL}?{}", "a".repeat(Kept::MAX_URL));
+    let bad = [
+        (URL, "{".to_owned()),
+        (URL, padded),
+        // More tabs than the browser keeps.
+        (URL, kept(7, seven.collect())),
+        // A chat, or a number, twice.
+        (URL, kept(2, vec![tab(0, 1, other), tab(0, 2, URL)])),
+        (URL, kept(1, vec![tab(1, 1, other), tab(0, 1, URL)])),
+        // A number not given, or no room for more.
+        (URL, kept(1, vec![tab(0, 0, URL)])),
+        (URL, kept(1, vec![tab(0, 2, URL)])),
+        (URL, kept(u32::MAX, vec![tab(0, 1, URL)])),
+        // An address too long to keep.
+        (long.as_str(), kept(1, vec![tab(0, 1, &long)])),
+    ];
+    for (url, file) in bad {
+        let why = read_kept(url, &file).await.err().unwrap().to_string();
+        let file = &file[..file.len().min(200)];
+        assert!(why.contains(Driver::NO_TAB), "{file}: {why}");
+    }
+
+    // An address `browser_open` wouldn't open matches no tab, though a new
+    // tab shows it.
+    let (_browser, computer) = FakeBrowser::on_computer();
+    let newtab = kept(1, vec![tab(0, 1, "chrome://newtab/")]);
+    write(&*computer, Kept::FILE, &newtab).await;
+    let answer = read(&test_driver(), &*computer, None).await;
+    let why = answer.err().unwrap().to_string();
+    assert!(why.contains(Driver::NO_TAB), "{why}");
+}
+
+#[tokio::test]
+async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
+    let (browser, computer) = FakeBrowser::on_computer();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "chrome://settings/", "Settings");
+    let chat = |n: u8| Some(NodeId::from_array([n; 16]));
+    let driver = test_driver();
+    open_in(&driver, &*computer, chat(1), "https://example.com/")
+        .await
+        .unwrap();
+    // A page `browser_open` wouldn't open, in tab `t2`.
+    open(&driver, &*computer, "chrome://settings/")
+        .await
+        .unwrap();
+
+    // `lexebot` restarted, and attaches to the browser that ran on, whose
+    // kept file the agent's shell wrote: chat 1's tab is the settings page,
+    // chat 2's a tab the browser lacks, and chat 3's chat 1's.
+    drop(driver);
+    let port = browser.port().unwrap();
+    write(&*computer, Driver::PORT_FILE, &FakeBrowser::port_file(port)).await;
+    let tab = |n: u8, target: &str| {
+        let chat = format!("{n:02x}").repeat(16);
+        json!({ "chat": chat, "target": target, "number": n, "url": "" })
+    };
+    let tabs = [tab(1, "t2"), tab(2, "t9"), tab(3, "t1")];
+    let kept = json!({ "last": 3, "tabs": tabs });
+    write(&*computer, Kept::FILE, &kept.to_string()).await;
+    let driver = test_driver();
+    for n in [1, 2] {
+        let why = read(&driver, &*computer, chat(n)).await.err().unwrap();
+        let why = why.to_string();
+        assert!(why.contains(Driver::NO_TAB), "{n}: {why}");
+    }
+    let example = read(&driver, &*computer, chat(3)).await.unwrap();
+    assert_eq!(example.title, "Example");
+}
+
 fn test_driver() -> Driver {
     Driver::new(Config {
         command: "test-browser".to_owned(),
@@ -299,12 +502,53 @@ async fn open(
     computer: &dyn Computer,
     url: &str,
 ) -> Result<Loaded, ToolError> {
+    open_in(driver, computer, None, url).await
+}
+
+async fn open_in(
+    driver: &Driver,
+    computer: &dyn Computer,
+    chat: Chat,
+    url: &str,
+) -> Result<Loaded, ToolError> {
     let url = Url::parse(url).unwrap();
-    let outcome = driver.open(computer, None, &url, &mut |_| ()).await?;
+    let outcome = driver.open(computer, chat, &url, &mut |_| ()).await?;
     match outcome.shown {
         Shown::Page { loaded, .. } => Ok(loaded),
         _ => panic!("No page"),
     }
+}
+
+async fn read(
+    driver: &Driver,
+    computer: &dyn Computer,
+    chat: Chat,
+) -> Result<Loaded, ToolError> {
+    let (loaded, _) = driver.read(computer, chat, &mut |_| ()).await?;
+    Ok(loaded)
+}
+
+/// The tabs' numbers, and which are in use, as `chat` sees them.
+async fn listed(
+    driver: &Driver,
+    computer: &dyn Computer,
+    chat: Chat,
+) -> Vec<(u32, Option<InUse>)> {
+    let listed = driver.tabs(computer, chat, &mut |_| ()).await.unwrap();
+    let listed = listed.into_iter().map(|tab| (tab.number, tab.in_use));
+    listed.collect()
+}
+
+/// What a new driver's read of chat `None` answers with `kept` as the file
+/// of [`Kept`], once a driver opened `url` in the chat's tab and the browser
+/// was killed.
+async fn read_kept(url: &str, kept: &str) -> Result<Loaded, ToolError> {
+    let (browser, computer) = FakeBrowser::on_computer();
+    serve(&browser, url, "Example");
+    open(&test_driver(), &*computer, url).await.unwrap();
+    browser.die();
+    write(&*computer, Kept::FILE, kept).await;
+    read(&test_driver(), &*computer, None).await
 }
 
 async fn write(computer: &dyn Computer, path: &str, text: &str) {
