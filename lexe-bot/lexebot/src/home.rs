@@ -428,6 +428,9 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::BrowserFrame { .. }
+            | ToHome::BrowserControl { .. }
+            | ToHome::BrowserInput { .. }
             | ToHome::Unknown => (),
         }
     }

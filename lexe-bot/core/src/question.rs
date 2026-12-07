@@ -48,7 +48,7 @@ impl Question {
         if !(min..=max).contains(&input.options.len()) {
             return Err(format!("Give {min} to {max} options."));
         }
-        let question = helpers::clean(
+        let question = text::checked_label(
             &input.question,
             "The question",
             Self::MAX_QUESTION_CHARS,
@@ -56,7 +56,8 @@ impl Question {
         let mut options = Vec::<String>::with_capacity(input.options.len());
         for (n, option) in (1..).zip(&input.options) {
             let what = format!("Option {n}");
-            let option = helpers::clean(option, &what, Self::MAX_OPTION_CHARS)?;
+            let option =
+                text::checked_label(option, &what, Self::MAX_OPTION_CHARS)?;
             let lower = option.to_lowercase();
             let alike = |other: &String| other.to_lowercase() == lower;
             if let Some(at) = options.iter().position(alike) {
@@ -66,25 +67,6 @@ impl Question {
             options.push(option);
         }
         Ok(Self { question, options })
-    }
-}
-
-mod helpers {
-    use super::*;
-
-    /// `text` as a label of at most `max` characters, or why `what` isn't
-    /// one.
-    pub(super) fn clean(
-        text: &str,
-        what: &str,
-        max: usize,
-    ) -> Result<String, String> {
-        let label = text::label(text, usize::MAX)
-            .ok_or_else(|| format!("{what} is empty."))?;
-        match label.chars().count() > max {
-            true => Err(format!("{what} is over {max} characters.")),
-            false => Ok(label),
-        }
     }
 }
 

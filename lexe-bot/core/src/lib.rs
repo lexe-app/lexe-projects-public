@@ -2,6 +2,8 @@
 //! backend. No I/O and no async runtime, so that it builds for wasm32.
 //!
 //! - [`api`]: the backend's HTTP API models and its signed requests.
+//! - [`browser`]: the agent's browser, as the clients show it: the hand-over,
+//!   and a call waiting for the user.
 //! - [`deploy`]: each deployment's origins and release keys.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
 //!   connections and blobs.
@@ -27,6 +29,7 @@
 #![cfg_attr(test, recursion_limit = "256")]
 
 pub mod api;
+pub mod browser;
 pub mod deploy;
 pub mod ids;
 pub mod keys;

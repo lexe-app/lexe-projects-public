@@ -1260,6 +1260,8 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::BrowserFrame { .. }
+            | ToClient::BrowserControl { .. }
             | ToClient::Unknown => (),
         }
         Changed::All

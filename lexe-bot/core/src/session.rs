@@ -52,6 +52,7 @@ use crate::{
     log::{ConnectionProvider, Grant, SecretUse},
     release::Release,
     secret::Refusal,
+    text,
     version::Software,
 };
 
@@ -201,6 +202,36 @@ pub enum ToHome {
     },
     /// Delete secret `name`. The answer, `secret_changed`, echoes `request`.
     DeleteSecret { request: u64, name: String },
+    /// A picture of `chat`'s tab in the agent's browser, newer than the one
+    /// the device shows, whose `seq` is `after`. The home answers at once
+    /// if it has one, or else once one comes, or `same` after
+    /// [`BrowserFrameOutcome::WAIT_SECS`]. The device asks for the next
+    /// only once it has the answer. A second ask of the device's for the
+    /// chat replaces the first, which is answered `same`. The answer,
+    /// `browser_frame`, echoes `request`. An ask counts as the person's act.
+    BrowserFrame {
+        request: u64,
+        chat: ChatId,
+        after: Option<u64>,
+        /// The widest picture the device takes, in pixels, as
+        /// [`BrowserFrameOutcome::clamp_width`] takes it.
+        max_width: u32,
+    },
+    /// Take control of `chat`'s tab in the agent's browser, which moves it
+    /// from any other device of the account, or give it back. The answer,
+    /// `browser_control`, echoes `request`.
+    BrowserControl {
+        request: u64,
+        chat: ChatId,
+        take: bool,
+    },
+    /// The person's input to `chat`'s tab in the agent's browser, in order,
+    /// at most [`BrowserInput::MAX_EVENTS`]. Unanswered, and ignored unless
+    /// this device holds the tab's control.
+    BrowserInput {
+        chat: ChatId,
+        events: Vec<BrowserInput>,
+    },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -327,6 +358,18 @@ pub enum ToClient {
     SecretChanged {
         request: u64,
         outcome: SecretOutcome,
+    },
+    /// The answer to `browser_frame` `request`, to the client that asked
+    /// alone.
+    BrowserFrame {
+        request: u64,
+        outcome: BrowserFrameOutcome,
+    },
+    /// The answer to `browser_control` `request`, to the client that asked
+    /// alone.
+    BrowserControl {
+        request: u64,
+        outcome: BrowserControlOutcome,
     },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
@@ -568,6 +611,189 @@ pub enum FileChangedOutcome {
     Unknown,
 }
 
+/// What came of a `browser_frame`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrowserFrameOutcome {
+    /// A picture of the tab newer than `after`: a JPEG of at most
+    /// [`Self::MAX_FRAME_LEN`] bytes and the ask's width, base64 in JSON.
+    /// `width` and `height` are the page's viewport in CSS pixels, which a
+    /// pointer's `x` and `y` are in, whatever the picture's own size.
+    Frame {
+        seq: u64,
+        #[serde(with = "base64_or_bytes")]
+        data: Vec<u8>,
+        width: u32,
+        height: u32,
+        view: BrowserViewState,
+    },
+    /// No newer picture came within [`Self::WAIT_SECS`], or a newer ask
+    /// replaced this one. The device asks again.
+    Same { view: BrowserViewState },
+    /// No view can be had, as `why` says, for the person: the chat has no
+    /// page in the browser, or the computer is unavailable.
+    Closed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The tab as a `browser_frame` answer shows it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BrowserViewState {
+    /// The page's host, never its whole address, as a [`text::cut_label`]
+    /// of at most [`Self::MAX_HOST_CHARS`]. `None` for a page without one.
+    pub host: Option<String>,
+    /// The page's title, as a [`text::cut_label`] of at most
+    /// [`Self::MAX_TITLE_CHARS`]; empty for none.
+    pub title: String,
+    /// Who holds the tab's control, as the asking device sees it.
+    pub control: BrowserControlState,
+    /// Whether a browser call of the agent's waits for the person to give
+    /// control back.
+    pub waiting: bool,
+}
+
+/// Who holds a tab's control, as a device sees it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserControlState {
+    Mine,
+    /// Another device of the account.
+    Other,
+    None,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `browser_control`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrowserControlOutcome {
+    Done,
+    /// As `why` says, for the person.
+    Refused {
+        why: String,
+    },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A person's input to a tab, tagged by its `kind`. A point is in the
+/// page's viewport, in CSS pixels, as a frame's `width` and `height` are.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrowserInput {
+    /// The mouse moved to a point, or a button went down or up there.
+    /// `clicks` counts a down's clicks in a row: 2 for a double click.
+    Pointer {
+        act: PointerAct,
+        x: i32,
+        y: i32,
+        button: PointerButton,
+        clicks: u8,
+    },
+    /// The wheel turned at a point, by `dx` and `dy` CSS pixels.
+    Wheel { x: i32, y: i32, dx: i32, dy: i32 },
+    /// A key went down or up. `key` and `code` as a browser's keyboard
+    /// event names them, as `"a"` and `"KeyA"`, or `"Enter"` and `"Enter"`.
+    Key {
+        act: KeyAct,
+        key: String,
+        code: String,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    },
+    /// Text to put where the caret is, as a paste, a phone's keyboard or
+    /// an input method puts it, of at most [`Self::MAX_TEXT_CHARS`].
+    Text { text: String },
+    /// A kind this version doesn't know, which the home ignores.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerAct {
+    Move,
+    Down,
+    Up,
+    /// An act this version doesn't know, which the home ignores.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerButton {
+    Left,
+    Middle,
+    Right,
+    /// A button this version doesn't know, which the home ignores.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyAct {
+    Down,
+    Up,
+    /// An act this version doesn't know, which the home ignores.
+    #[serde(other)]
+    Unknown,
+}
+
+impl BrowserFrameOutcome {
+    /// The most bytes of a frame's picture.
+    pub const MAX_FRAME_LEN: usize = 256 * 1024;
+    /// The narrowest and widest an ask's `max_width` is taken as.
+    pub const MIN_WIDTH: u32 = 320;
+    pub const MAX_WIDTH: u32 = 1600;
+    /// How long an ask waits for a newer picture before it is answered
+    /// `same`.
+    pub const WAIT_SECS: u64 = 10;
+
+    /// `max_width`, as an ask's is taken.
+    pub fn clamp_width(max_width: u32) -> u32 {
+        max_width.clamp(Self::MIN_WIDTH, Self::MAX_WIDTH)
+    }
+}
+
+impl BrowserViewState {
+    pub const MAX_HOST_CHARS: usize = 100;
+    pub const MAX_TITLE_CHARS: usize = 100;
+
+    /// The state of a tab whose page is at `host` with `title`, as a page
+    /// gives them, cleaned.
+    pub fn new(
+        host: Option<&str>,
+        title: &str,
+        control: BrowserControlState,
+        waiting: bool,
+    ) -> Self {
+        Self {
+            host: host
+                .and_then(|host| text::cut_label(host, Self::MAX_HOST_CHARS)),
+            title: text::cut_label(title, Self::MAX_TITLE_CHARS)
+                .unwrap_or_default(),
+            control,
+            waiting,
+        }
+    }
+}
+
+impl BrowserInput {
+    /// The most events a `browser_input` takes; the home drops the rest.
+    pub const MAX_EVENTS: usize = 64;
+    /// The most characters of a `text` event; the home drops a longer one.
+    pub const MAX_TEXT_CHARS: usize = 4096;
+}
+
 /// Which part of an item a delta extends.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -723,7 +949,11 @@ impl ClientSession {
             | ToHome::PutSecret { .. }
             | ToHome::DeleteSecret { .. }
             | ToHome::StartOver
-            | ToHome::Update => channel.send(message, &mut self.outgoing),
+            | ToHome::Update
+            | ToHome::BrowserFrame { .. }
+            | ToHome::BrowserControl { .. }
+            | ToHome::BrowserInput { .. } =>
+                channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
@@ -1727,6 +1957,53 @@ mod test {
         }
     }
 
+    /// A person's input of each kind, as the JSON snapshot pins it.
+    fn browser_inputs() -> Vec<BrowserInput> {
+        vec![
+            BrowserInput::Pointer {
+                act: PointerAct::Down,
+                x: 10,
+                y: 20,
+                button: PointerButton::Left,
+                clicks: 1,
+            },
+            BrowserInput::Pointer {
+                act: PointerAct::Move,
+                x: -1,
+                y: 5000,
+                button: PointerButton::Right,
+                clicks: 0,
+            },
+            BrowserInput::Wheel {
+                x: 1,
+                y: 2,
+                dx: 0,
+                dy: -120,
+            },
+            BrowserInput::Key {
+                act: KeyAct::Down,
+                key: "a".to_owned(),
+                code: "KeyA".to_owned(),
+                ctrl: true,
+                shift: false,
+                alt: false,
+                meta: false,
+            },
+            BrowserInput::Key {
+                act: KeyAct::Up,
+                key: "Enter".to_owned(),
+                code: "Enter".to_owned(),
+                ctrl: false,
+                shift: true,
+                alt: true,
+                meta: true,
+            },
+            BrowserInput::Text {
+                text: "héllo".to_owned(),
+            },
+        ]
+    }
+
     fn lexebot() -> Software {
         "lexebot/0.1.0 (linux)".parse().unwrap()
     }
@@ -2641,6 +2918,105 @@ mod test {
                     "name": "stripe-key",
                 }),
             ),
+            (
+                ToHome::BrowserFrame {
+                    request: 16,
+                    chat,
+                    after: Some(3),
+                    max_width: 800,
+                },
+                json!({
+                    "kind": "browser_frame",
+                    "request": 16,
+                    "chat": "02".repeat(16),
+                    "after": 3,
+                    "max_width": 800,
+                }),
+            ),
+            (
+                ToHome::BrowserFrame {
+                    request: 17,
+                    chat,
+                    after: None,
+                    max_width: 1600,
+                },
+                json!({
+                    "kind": "browser_frame",
+                    "request": 17,
+                    "chat": "02".repeat(16),
+                    "after": null,
+                    "max_width": 1600,
+                }),
+            ),
+            (
+                ToHome::BrowserControl {
+                    request: 18,
+                    chat,
+                    take: true,
+                },
+                json!({
+                    "kind": "browser_control",
+                    "request": 18,
+                    "chat": "02".repeat(16),
+                    "take": true,
+                }),
+            ),
+            (
+                ToHome::BrowserInput {
+                    chat,
+                    events: browser_inputs(),
+                },
+                json!({
+                    "kind": "browser_input",
+                    "chat": "02".repeat(16),
+                    "events": [
+                        {
+                            "kind": "pointer",
+                            "act": "down",
+                            "x": 10,
+                            "y": 20,
+                            "button": "left",
+                            "clicks": 1,
+                        },
+                        {
+                            "kind": "pointer",
+                            "act": "move",
+                            "x": -1,
+                            "y": 5000,
+                            "button": "right",
+                            "clicks": 0,
+                        },
+                        {
+                            "kind": "wheel",
+                            "x": 1,
+                            "y": 2,
+                            "dx": 0,
+                            "dy": -120,
+                        },
+                        {
+                            "kind": "key",
+                            "act": "down",
+                            "key": "a",
+                            "code": "KeyA",
+                            "ctrl": true,
+                            "shift": false,
+                            "alt": false,
+                            "meta": false,
+                        },
+                        {
+                            "kind": "key",
+                            "act": "up",
+                            "key": "Enter",
+                            "code": "Enter",
+                            "ctrl": false,
+                            "shift": true,
+                            "alt": true,
+                            "meta": true,
+                        },
+                        { "kind": "text", "text": "héllo" },
+                    ],
+                }),
+            ),
         ];
         for (message, json) in to_home {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -3089,6 +3465,110 @@ mod test {
                     },
                 }),
             ),
+            (
+                ToClient::BrowserFrame {
+                    request: 16,
+                    outcome: BrowserFrameOutcome::Frame {
+                        seq: 4,
+                        data: b"hi".to_vec(),
+                        width: 1280,
+                        height: 720,
+                        view: BrowserViewState {
+                            host: Some("example.com".to_owned()),
+                            title: "Sign in".to_owned(),
+                            control: BrowserControlState::Mine,
+                            waiting: true,
+                        },
+                    },
+                },
+                json!({
+                    "kind": "browser_frame",
+                    "request": 16,
+                    "outcome": {
+                        "kind": "frame",
+                        "seq": 4,
+                        "data": "aGk=",
+                        "width": 1280,
+                        "height": 720,
+                        "view": {
+                            "host": "example.com",
+                            "title": "Sign in",
+                            "control": "mine",
+                            "waiting": true,
+                        },
+                    },
+                }),
+            ),
+            (
+                ToClient::BrowserFrame {
+                    request: 17,
+                    outcome: BrowserFrameOutcome::Same {
+                        view: BrowserViewState {
+                            host: None,
+                            title: String::new(),
+                            control: BrowserControlState::Other,
+                            waiting: false,
+                        },
+                    },
+                },
+                json!({
+                    "kind": "browser_frame",
+                    "request": 17,
+                    "outcome": {
+                        "kind": "same",
+                        "view": {
+                            "host": null,
+                            "title": "",
+                            "control": "other",
+                            "waiting": false,
+                        },
+                    },
+                }),
+            ),
+            (
+                ToClient::BrowserFrame {
+                    request: 18,
+                    outcome: BrowserFrameOutcome::Closed {
+                        why: "The computer is unavailable.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "browser_frame",
+                    "request": 18,
+                    "outcome": {
+                        "kind": "closed",
+                        "why": "The computer is unavailable.",
+                    },
+                }),
+            ),
+            (
+                ToClient::BrowserControl {
+                    request: 19,
+                    outcome: BrowserControlOutcome::Done,
+                },
+                json!({
+                    "kind": "browser_control",
+                    "request": 19,
+                    "outcome": { "kind": "done" },
+                }),
+            ),
+            (
+                ToClient::BrowserControl {
+                    request: 20,
+                    outcome: BrowserControlOutcome::Refused {
+                        why: "This chat has no page in the browser yet."
+                            .to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "browser_control",
+                    "request": 20,
+                    "outcome": {
+                        "kind": "refused",
+                        "why": "This chat has no page in the browser yet.",
+                    },
+                }),
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -3097,6 +3577,227 @@ mod test {
                 message
             );
         }
+    }
+
+    /// Each browser message, sent through a session, arrives whole.
+    #[test]
+    fn browser_messages_go_through_a_session() {
+        let chat = ChatId::from_array([2; 16]);
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        let to_home = [
+            ToHome::BrowserFrame {
+                request: 1,
+                chat,
+                after: None,
+                max_width: 320,
+            },
+            ToHome::BrowserControl {
+                request: 2,
+                chat,
+                take: false,
+            },
+            ToHome::BrowserInput {
+                chat,
+                events: browser_inputs(),
+            },
+        ];
+        for message in &to_home {
+            client.send(message).unwrap();
+        }
+        let (_, events) = pump(&mut client, &mut home).unwrap();
+        let expected = to_home.map(HomeEvent::Message);
+        assert_eq!(events, expected);
+    }
+
+    /// A version that doesn't know a browser message, or a kind within one,
+    /// reads it as `Unknown`, and ignores it. An older version reads each
+    /// message as this one reads a kind it doesn't know.
+    #[test]
+    fn a_browser_message_unknown_to_a_reader_is_ignored() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Watch {
+                chat: Option<ChatId>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let chat = ChatId::from_array([2; 16]);
+        let frame = ToClient::BrowserFrame {
+            request: 1,
+            outcome: BrowserFrameOutcome::Closed {
+                why: "No".to_owned(),
+            },
+        };
+        let control = ToClient::BrowserControl {
+            request: 2,
+            outcome: BrowserControlOutcome::Done,
+        };
+        let input = ToHome::BrowserInput {
+            chat,
+            events: browser_inputs(),
+        };
+        let messages = [
+            serde_json::to_value(&frame).unwrap(),
+            serde_json::to_value(&control).unwrap(),
+            serde_json::to_value(&input).unwrap(),
+        ];
+        for json in messages {
+            let older = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(older, Older::Unknown);
+        }
+
+        let later = |outcome: serde_json::Value| {
+            json!({
+                "kind": "browser_frame",
+                "request": 1,
+                "outcome": outcome,
+            })
+        };
+        let frame = later(json!({ "kind": "picture", "data": "" }));
+        let frame = serde_json::from_value::<ToClient>(frame).unwrap();
+        let unknown = ToClient::BrowserFrame {
+            request: 1,
+            outcome: BrowserFrameOutcome::Unknown,
+        };
+        assert_eq!(frame, unknown);
+        let view = json!({
+            "host": "a.example",
+            "title": "A",
+            "control": "shared",
+            "waiting": false,
+            "later": 1,
+        });
+        let same = later(json!({ "kind": "same", "view": view }));
+        let ToClient::BrowserFrame {
+            outcome: BrowserFrameOutcome::Same { view },
+            ..
+        } = serde_json::from_value::<ToClient>(same).unwrap()
+        else {
+            panic!("Not a frame");
+        };
+        assert_eq!(view.control, BrowserControlState::Unknown);
+        let control = json!({
+            "kind": "browser_control",
+            "request": 2,
+            "outcome": { "kind": "queued" },
+        });
+        let control = serde_json::from_value::<ToClient>(control).unwrap();
+        let unknown = ToClient::BrowserControl {
+            request: 2,
+            outcome: BrowserControlOutcome::Unknown,
+        };
+        assert_eq!(control, unknown);
+
+        let input = json!({
+            "kind": "browser_input",
+            "chat": "02".repeat(16),
+            "events": [
+                { "kind": "touch", "x": 1 },
+                {
+                    "kind": "pointer",
+                    "act": "cancel",
+                    "x": 1,
+                    "y": 2,
+                    "button": "back",
+                    "clicks": 0,
+                },
+                {
+                    "kind": "key",
+                    "act": "repeat",
+                    "key": "a",
+                    "code": "KeyA",
+                    "ctrl": false,
+                    "shift": false,
+                    "alt": false,
+                    "meta": false,
+                },
+            ],
+        });
+        let input = serde_json::from_value::<ToHome>(input).unwrap();
+        let expected = ToHome::BrowserInput {
+            chat,
+            events: vec![
+                BrowserInput::Unknown,
+                BrowserInput::Pointer {
+                    act: PointerAct::Unknown,
+                    x: 1,
+                    y: 2,
+                    button: PointerButton::Unknown,
+                    clicks: 0,
+                },
+                BrowserInput::Key {
+                    act: KeyAct::Unknown,
+                    key: "a".to_owned(),
+                    code: "KeyA".to_owned(),
+                    ctrl: false,
+                    shift: false,
+                    alt: false,
+                    meta: false,
+                },
+            ],
+        };
+        assert_eq!(input, expected);
+    }
+
+    /// The largest frame, with the longest host and title, and the largest
+    /// input, each fit in a message; an ask's width is clamped; and a
+    /// view's host and title are cleaned within their bounds.
+    #[test]
+    fn browser_messages_keep_their_bounds() {
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        let view = BrowserViewState::new(
+            Some(&"h".repeat(1000)),
+            &"語".repeat(1000),
+            BrowserControlState::None,
+            false,
+        );
+        assert_eq!(
+            view.host.as_ref().unwrap().chars().count(),
+            BrowserViewState::MAX_HOST_CHARS
+        );
+        assert_eq!(
+            view.title.chars().count(),
+            BrowserViewState::MAX_TITLE_CHARS
+        );
+        let frame = ToClient::BrowserFrame {
+            request: u64::MAX,
+            outcome: BrowserFrameOutcome::Frame {
+                seq: u64::MAX,
+                data: vec![0xff; BrowserFrameOutcome::MAX_FRAME_LEN],
+                width: u32::MAX,
+                height: u32::MAX,
+                view,
+            },
+        };
+        home.send(&frame).unwrap();
+        let (events, _) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(events, [ClientEvent::Message(frame)]);
+
+        let text = BrowserInput::Text {
+            text: "語".repeat(BrowserInput::MAX_TEXT_CHARS),
+        };
+        let input = ToHome::BrowserInput {
+            chat: ChatId::from_array([2; 16]),
+            events: vec![text; BrowserInput::MAX_EVENTS],
+        };
+        client.send(&input).unwrap();
+        let (_, events) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(events, [HomeEvent::Message(input)]);
+
+        let clamp = BrowserFrameOutcome::clamp_width;
+        assert_eq!(clamp(0), 320);
+        assert_eq!(clamp(1000), 1000);
+        assert_eq!(clamp(u32::MAX), 1600);
+        let view = BrowserViewState::new(
+            Some(" a\u{202E}.example "),
+            "\n",
+            BrowserControlState::Mine,
+            true,
+        );
+        assert_eq!(view.host.as_deref(), Some("a.example"));
+        assert_eq!(view.title, "");
     }
 
     /// A file of [`MAX_FILE_LEN`] bytes, at a long path, fits in a message.

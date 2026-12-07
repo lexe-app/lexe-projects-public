@@ -17,6 +17,21 @@ pub fn label(text: &str, max: usize) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+/// `text` as a [`label`] of at most `max` characters, or why `what`, as
+/// "The question", isn't one, in words a model can act on.
+pub fn checked_label(
+    text: &str,
+    what: &str,
+    max: usize,
+) -> Result<String, String> {
+    let label =
+        label(text, usize::MAX).ok_or_else(|| format!("{what} is empty."))?;
+    match label.chars().count() > max {
+        true => Err(format!("{what} is over {max} characters.")),
+        false => Ok(label),
+    }
+}
+
 /// `text` as a [`label`], cut if it is over `max` characters to end in "…"
 /// within `max`. `None` if nothing is left.
 pub fn cut_label(text: &str, max: usize) -> Option<String> {
