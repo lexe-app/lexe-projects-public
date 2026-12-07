@@ -629,8 +629,10 @@ impl Running {
         // a cloud home keeps the user's secrets.
         let cloud = matches!(place, Place::Cloud { .. });
         let browser = cloud.then(Browser::from_env);
-        let browsing = browser.as_ref().map(Browser::tools);
         let kept = connections.clone() as Arc<dyn SecretSource>;
+        let browsing = browser
+            .as_ref()
+            .map(|browser| browser.tools(kept.clone(), wiring.sites()));
         let user_secrets = cloud
             .then(|| user_secrets::tools(kept, wiring.sites()))
             .into_iter()

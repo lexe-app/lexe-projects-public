@@ -1,8 +1,9 @@
 //! The agent's use of the secrets that the user keeps on a cloud home (SPEC
 //! section 14), by name, never seeing a value: `secret_request`, which
 //! `lexebot` makes itself (`request`), `shell` with `secrets`, which sets
-//! them in one command's environment (`shell`), and the `<secrets>`
-//! section that tells the model which there are.
+//! them in one command's environment (`shell`), `browser_type` with
+//! `secret`, which types one into a page of its sites (the browser's), and
+//! the `<secrets>` section that tells the model which there are.
 
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use lexe_bot_core::{
     log::{HomeKind, SecretUse, UserSecret, model::Model},
     session::SecretValue,
 };
+use reqwest::Url;
 
 mod request;
 mod shell;
@@ -86,6 +88,44 @@ pub fn sections(model: &Model, home: &HomeId) -> Vec<(String, String)> {
     vec![("secrets".to_owned(), section(model.secrets(home)))]
 }
 
+/// Refuses `secret` for `used` unless it has that use, in words that name
+/// the uses it has, and how to use it so.
+pub(crate) fn check_use(
+    secret: &UserSecret,
+    used: SecretUse,
+) -> Result<(), String> {
+    if secret.uses.contains(&used) {
+        return Ok(());
+    }
+    let name = &secret.name;
+    let wanted = match used {
+        SecretUse::Request => "requests",
+        SecretUse::Program => "programs",
+        SecretUse::Page => "pages",
+        SecretUse::Unknown => "that",
+    };
+    let uses = helpers::uses(secret);
+    let hows = secret.uses.iter().filter_map(|used| helpers::how(*used));
+    let hows = hows.collect::<Vec<_>>();
+    match uses.is_empty() {
+        true => Err(format!("{name} isn't for {wanted}")),
+        false => Err(format!(
+            "{name} isn't for {wanted}, only for {}: {}",
+            uses.join("; "),
+            hows.join(", or "),
+        )),
+    }
+}
+
+/// Whether `url` is on one of `sites`: `https` on the default port, its
+/// host one of them.
+pub(crate) fn on_sites(url: &Url, sites: &[String]) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    url.scheme() == "https"
+        && url.port().is_none()
+        && sites.iter().any(|site| site == host)
+}
+
 /// The `<secrets>` section's text: how to use a secret, and those `kept`.
 pub(crate) fn section<'a>(
     kept: impl Iterator<Item = &'a UserSecret>,
@@ -113,23 +153,44 @@ mod helpers {
         in `secrets`. The command finds the value in its environment, \
         under the name in capitals with underscores: stripe-key is \
         STRIPE_KEY.\n\
-        Never ask the user for a key, a token or a password in the chat: \
-        ask them to add it as a secret in Settings, and to tell you its \
-        name. Never try to print or read a value; one that shows reads as \
-        [secret].";
+        - To fill a field of a page in your browser with a secret, such as \
+        a password, call browser_type with the secret's name in `secret`, \
+        in place of `text`. lexe.bot types it, only on a page of one of the \
+        secret's sites.\n\
+        Never ask the user for a key, a token or a password in the chat, \
+        nor to paste one there for you to fill a page with: ask them to add \
+        it as a secret in Settings, and to tell you its name. For a sign-in \
+        the user would rather do themself, a code sent to them, or a page \
+        that asks to prove you're human, hand the browser to them with \
+        browser_hand_over. Never try to print or read a value; one that \
+        shows reads as [secret].";
 
     /// `secret`'s line in the list: its name and uses, with its sites.
     pub(super) fn line(secret: &UserSecret) -> String {
-        let uses = secret.uses.iter().filter_map(|used| match used {
-            SecretUse::Request => {
-                let sites = secret.sites.join(", ");
-                Some(format!("requests to {sites}"))
-            }
-            SecretUse::Program => Some("programs".to_owned()),
-            SecretUse::Page | SecretUse::Unknown => None,
-        });
         let name = &secret.name;
-        let uses = uses.collect::<Vec<_>>().join("; ");
+        let uses = uses(secret).join("; ");
         format!("- {name}: for {uses}")
+    }
+
+    /// `secret`'s uses, in words, with its sites.
+    pub(super) fn uses(secret: &UserSecret) -> Vec<String> {
+        let sites = secret.sites.join(", ");
+        let uses = secret.uses.iter().filter_map(|used| match used {
+            SecretUse::Request => Some(format!("requests to {sites}")),
+            SecretUse::Program => Some("programs".to_owned()),
+            SecretUse::Page => Some(format!("pages on {sites}")),
+            SecretUse::Unknown => None,
+        });
+        uses.collect()
+    }
+
+    /// How the model uses a secret as `used`.
+    pub(super) fn how(used: SecretUse) -> Option<&'static str> {
+        match used {
+            SecretUse::Request => Some("call secret_request with it"),
+            SecretUse::Program => Some("call shell with it in `secrets`"),
+            SecretUse::Page => Some("call browser_type with it in `secret`"),
+            SecretUse::Unknown => None,
+        }
     }
 }

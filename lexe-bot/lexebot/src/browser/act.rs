@@ -2,12 +2,18 @@
 //! hand would ([`driver::act`]): each names what it acts on by a reference
 //! from `browser_read`, and by the model's words, `element`, which the
 //! call's card shows. Each but `browser_back` asks for approval as `shell`
-//! does.
+//! does. `browser_type` also types a secret of the user's by its name into
+//! a field at the site the call names, which the card shows; such a call
+//! asks as `secret_request` does.
+
+use lexe_bot_agent::tools::shell::ShellTool;
+use lexe_bot_core::log::SecretUse;
 
 use super::{
-    driver::act::{Act, Key},
+    driver::act::{Act, Key, PageSecret, Typed},
     *,
 };
+use crate::user_secrets;
 
 #[cfg(test)]
 mod test;
@@ -16,6 +22,10 @@ mod test;
 pub(super) struct BrowserAct {
     driver: Arc<Driver>,
     kind: Kind,
+    /// The user's secrets, which `browser_type` types by name, and where
+    /// their sites are.
+    secrets: Arc<dyn SecretSource>,
+    reach: Reach,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -38,7 +48,12 @@ struct ThingInput {
 struct TypeInput {
     #[serde(rename = "ref")]
     reference: String,
-    text: String,
+    text: Option<String>,
+    /// A secret's name, typed in place of `text`.
+    secret: Option<String>,
+    /// The host of the field's page: needed with `secret`, ignored with
+    /// `text`.
+    site: Option<String>,
     #[serde(default)]
     enter: bool,
 }
@@ -63,8 +78,13 @@ struct UploadInput {
 }
 
 impl BrowserAct {
-    /// Each act's tool.
-    pub(super) fn all(driver: &Arc<Driver>) -> Vec<Self> {
+    /// Each act's tool, with the user's `secrets`, whose sites are where
+    /// `reach` says.
+    pub(super) fn all(
+        driver: &Arc<Driver>,
+        secrets: &Arc<dyn SecretSource>,
+        reach: &Reach,
+    ) -> Vec<Self> {
         let kinds = [
             Kind::Click,
             Kind::Type,
@@ -76,6 +96,8 @@ impl BrowserAct {
         let tool = |kind| Self {
             driver: driver.clone(),
             kind,
+            secrets: secrets.clone(),
+            reach: reach.clone(),
         };
         kinds.into_iter().map(tool).collect()
     }
@@ -85,16 +107,28 @@ impl BrowserAct {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let act = self.input(input).map_err(ToolError::Failed)?;
+        let act = self.input(input).await.map_err(ToolError::Failed)?;
+        let secret = match &act {
+            Act::Type {
+                text: Typed::Secret(secret),
+                ..
+            } => Some(secret.name.clone()),
+            _ => None,
+        };
         let chat = cx.chat();
         let computer = cx.computer().await?;
         let mut say = |text: &str| cx.output(text);
         let outcome = self.driver.act(computer, chat, act, &mut say).await?;
-        helpers::outcome(&outcome)
+        let mut answer = helpers::outcome(&outcome)?;
+        if let Some(name) = secret {
+            let typed = format!("The secret {name}, which you don't see.");
+            answer["typed"] = json!(typed);
+        }
+        Ok(answer.to_string())
     }
 
     /// The act a call with `input` asks for.
-    fn input(&self, input: Value) -> Result<Act, String> {
+    async fn input(&self, input: Value) -> Result<Act, String> {
         // As `e3`, which models may send as browser_read shows it, `[e3]`.
         let reference = |reference: String| {
             let reference = reference.trim();
@@ -110,9 +144,22 @@ impl BrowserAct {
             }
             Kind::Type => {
                 let input = helpers::input::<TypeInput>(input)?;
+                let both = "Give either text or a secret, not both.";
+                let neither = "Give the text to type, or a secret's name.";
+                let no_site = "Give site, the host of the field's page, \
+                               with a secret.";
+                let text = match (input.text, input.secret) {
+                    (Some(text), None) => Typed::Text(text),
+                    (None, Some(name)) => {
+                        let site = input.site.ok_or(no_site)?;
+                        Typed::Secret(self.secret(&name, site).await?)
+                    }
+                    (Some(_), Some(_)) => return Err(both.to_owned()),
+                    (None, None) => return Err(neither.to_owned()),
+                };
                 Act::Type {
                     reference: reference(input.reference),
-                    text: input.text,
+                    text,
                     enter: input.enter,
                 }
             }
@@ -141,6 +188,23 @@ impl BrowserAct {
             }
         };
         Ok(act)
+    }
+
+    /// The secret named `name`, to type into a field of a page at `site`.
+    async fn secret(
+        &self,
+        name: &str,
+        site: String,
+    ) -> Result<PageSecret, String> {
+        let kept = self.secrets.secret(name).await?;
+        user_secrets::check_use(&kept.secret, SecretUse::Page)?;
+        Ok(PageSecret {
+            name: kept.secret.name,
+            value: kept.value,
+            sites: kept.secret.sites,
+            site,
+            reach: self.reach.clone(),
+        })
     }
 
     /// The schema of an act on a thing: its `ref` and `element`, then the
@@ -199,8 +263,9 @@ impl Tool for BrowserAct {
             Kind::Type =>
                 "Type text into a field on the page in your browser, as a \
                  person's keyboard does, in place of what the field holds; \
-                 enter presses Enter after it. Answers as browser_click \
-                 does.",
+                 enter presses Enter after it. Give text, or a secret of the \
+                 user's by its name with the field's site. Answers as \
+                 browser_click does.",
             Kind::Choose =>
                 "Choose an option of a list on the page in your browser, a \
                  select, by the option's name as browser_read shows it. \
@@ -224,17 +289,40 @@ impl Tool for BrowserAct {
     fn schema(&self) -> Value {
         match self.kind {
             Kind::Click => Self::thing(json!({})),
-            Kind::Type => Self::thing(json!({
-                "text": {
-                    "type": "string",
-                    "description": "What the field is to hold.",
-                },
-                "enter": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Press Enter after it, as to search.",
-                },
-            })),
+            Kind::Type => {
+                let mut schema = Self::thing(json!({
+                    "text": {
+                        "type": "string",
+                        "description": "What the field is to hold.",
+                    },
+                    "secret": {
+                        "type": "string",
+                        "description": "The name of one of the user's \
+                                        secrets to type in place of text. \
+                                        lexe.bot types it for you, only on \
+                                        a page of one of the secret's \
+                                        sites; you never see it.",
+                    },
+                    "site": {
+                        "type": "string",
+                        "description": "With secret, and needed with \
+                                        it: the host of the page the \
+                                        field is on, as \
+                                        accounts.example.com. The user \
+                                        sees it, and the call is refused \
+                                        if the browser is elsewhere.",
+                    },
+                    "enter": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Press Enter after it, as to search.",
+                    },
+                }));
+                // Exactly one of `text` and `secret`, so neither is
+                // required, nor `site`, which goes with `secret`.
+                schema["required"] = json!(["ref", "element"]);
+                schema
+            }
             Kind::Choose => Self::thing(json!({
                 "option": {
                     "type": "string",
@@ -277,9 +365,12 @@ impl Tool for BrowserAct {
         GUIDELINES
     }
 
-    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+    fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         match self.kind {
             Kind::Back => None,
+            // As `secret_request`'s.
+            Kind::Type if input.get("secret").is_some() =>
+                ShellTool.gate(mode, input),
             Kind::Click
             | Kind::Type
             | Kind::Choose

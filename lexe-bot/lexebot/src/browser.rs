@@ -36,13 +36,19 @@ use self::{
     },
     page::View,
 };
-use crate::{files, home::Home, hub::ClientId, untrusted};
+use crate::{
+    files,
+    home::Home,
+    hub::ClientId,
+    untrusted,
+    user_secrets::{Reach, SecretSource},
+};
 
 mod act;
 mod cdp;
 mod driver;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 mod page;
 #[cfg(test)]
 mod test;
@@ -56,9 +62,14 @@ impl Browser {
         Self(Arc::new(Driver::new(Config::from_env())))
     }
 
-    /// The browser tools, which share it.
-    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        helpers::tools(&self.0)
+    /// The browser tools, which share it, and type the user's `secrets`
+    /// into pages of their sites, which are where `reach` says.
+    pub fn tools(
+        &self,
+        secrets: Arc<dyn SecretSource>,
+        reach: Reach,
+    ) -> Vec<Arc<dyn Tool>> {
+        helpers::tools(&self.0, &secrets, &reach)
     }
 
     /// Whether a panic poisoned the state its views share.
@@ -154,10 +165,10 @@ const GUIDELINES: &[&str] = &[
      the references, as [e3], come from it. An act answers what it changed \
      on the page, so read again only for what it didn't show. For reading \
      alone, read_page and web_search are quicker.",
-    "When a page needs the user themself, as a sign-in, a prompt for a \
-     code, a test of whether you are human or a payment detail, hand it to \
-     them with browser_hand_over. Never ask for a password or a code in \
-     chat, and never guess one.",
+    "When a page needs the user themself, as a sign-in that none of their \
+     secrets is for, a prompt for a code, a test of whether you are human \
+     or a payment detail, hand it to them with browser_hand_over. Never ask \
+     for a password or a code in chat, and never guess one.",
     "The user may be watching your browser, and may take its mouse and \
      keys, so a page can change between your calls.",
     "Before an act that spends money, sends anything to others or can't be \
@@ -219,7 +230,7 @@ impl BrowserOpen {
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
         let outcome = self.0.open(computer, chat, &url, &mut say).await?;
-        helpers::outcome(&outcome)
+        Ok(helpers::outcome(&outcome)?.to_string())
     }
 }
 
@@ -571,15 +582,20 @@ mod helpers {
     pub(super) const NO_BROWSER: &str =
         "This computer has no browser for the agent.";
 
-    /// The browser tools, which share `driver`.
-    pub(super) fn tools(driver: &Arc<Driver>) -> Vec<Arc<dyn Tool>> {
+    /// The browser tools, which share `driver`, and type the user's
+    /// `secrets` into pages of their sites, which are where `reach` says.
+    pub(super) fn tools(
+        driver: &Arc<Driver>,
+        secrets: &Arc<dyn SecretSource>,
+        reach: &Reach,
+    ) -> Vec<Arc<dyn Tool>> {
         let mut tools = vec![
             Arc::new(BrowserOpen(driver.clone())) as Arc<dyn Tool>,
             Arc::new(BrowserRead(driver.clone())),
             Arc::new(BrowserTabs(driver.clone())),
             Arc::new(BrowserHandOver(driver.clone())),
         ];
-        let acts = BrowserAct::all(driver).into_iter();
+        let acts = BrowserAct::all(driver, secrets, reach).into_iter();
         tools.extend(acts.map(|act| Arc::new(act) as Arc<dyn Tool>));
         tools
     }
@@ -647,7 +663,7 @@ mod helpers {
     /// The answer of a call that may change the page: what it acted on,
     /// then the page it went to, or the page's lines that changed, and what
     /// the page did on its own.
-    pub(super) fn outcome(outcome: &Outcome) -> Result<String, ToolError> {
+    pub(super) fn outcome(outcome: &Outcome) -> Result<Value, ToolError> {
         let mut answer = match &outcome.shown {
             Shown::Page { loaded, new_tab } => {
                 let mut answer = top(loaded)?;
@@ -665,7 +681,7 @@ mod helpers {
             answer["did"] = untrusted::short(did);
         }
         add_happened(&mut answer, &outcome.happened);
-        Ok(answer.to_string())
+        Ok(answer)
     }
 
     /// The answer of the page's lines that `changed`, each after its

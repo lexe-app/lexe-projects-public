@@ -161,12 +161,7 @@ impl SecretRequest {
 
         let secret = &kept.secret;
         let sites = secret.sites.join(", ");
-        if !secret.uses.contains(&SecretUse::Request) {
-            return Err(format!(
-                "{name} isn't for requests, only for programs: call shell \
-                 with it in `secrets`"
-            ));
-        }
+        super::check_use(secret, SecretUse::Request)?;
         let elsewhere = || {
             format!(
                 "{name} may go only to an https URL whose host is one of its \
@@ -175,13 +170,10 @@ impl SecretRequest {
         };
         // A site is a domain name, never an IP address.
         let mut url = Url::parse(&url).map_err(|_| elsewhere())?;
-        let site = url.host_str().unwrap_or_default().to_owned();
-        let allowed = url.scheme() == "https"
-            && url.port().is_none()
-            && secret.sites.contains(&site);
-        if !allowed {
+        if !super::on_sites(&url, &secret.sites) {
             return Err(elsewhere());
         }
+        let site = url.host_str().unwrap_or_default().to_owned();
         if !url.username().is_empty() || url.password().is_some() {
             return Err("Put the secret in a header, not in the URL's user \
                         name or password"

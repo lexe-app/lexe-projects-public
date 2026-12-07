@@ -12,11 +12,16 @@
 
 use std::{borrow::Cow, iter};
 
+use lexe_bot_core::session::SecretValue;
+
 use super::*;
-use crate::browser::cdp::{
-    Command,
-    dom::BackendNodeId,
-    input::{self, KeyEventKind, MouseEventKind},
+use crate::{
+    browser::cdp::{
+        Command,
+        dom::BackendNodeId,
+        input::{self, KeyEventKind, MouseEventKind},
+    },
+    user_secrets::{self, Reach},
 };
 
 /// An act on the page in a chat's tab. A `reference` is `browser_read`'s,
@@ -29,7 +34,7 @@ pub enum Act {
     /// `enter`.
     Type {
         reference: String,
-        text: String,
+        text: Typed,
         enter: bool,
     },
     /// Chooses the option of a list, a `select`, shown as `option`.
@@ -45,6 +50,35 @@ pub enum Act {
     },
     Press(Key),
     Back,
+}
+
+/// What [`Act::Type`] types.
+pub enum Typed {
+    Text(String),
+    Secret(PageSecret),
+}
+
+/// A secret of the user's to type, which goes only into a field of a page
+/// at the call's site, one of its sites, and only while that field holds
+/// the focus.
+pub struct PageSecret {
+    pub name: String,
+    pub value: SecretValue,
+    pub sites: Vec<String>,
+    /// The host the call names, which its card shows.
+    pub site: String,
+    /// Where its sites' pages are.
+    pub reach: Reach,
+}
+
+/// A field's frame, as the browser's accessibility tree has it now.
+struct FieldFrame {
+    id: page::FrameId,
+    /// Its document's address.
+    url: String,
+    /// Whether the field holds the page's focus: it is its document's
+    /// focus, and its frame the page's focused frame, in an active window.
+    focused: bool,
 }
 
 /// A key `browser_key` presses, to what has the focus.
@@ -266,7 +300,16 @@ impl Open {
                 enter,
             } => {
                 let thing = Thing::find(&cdp, tab, &main, &reference).await?;
-                Self::type_into(&cdp, tab, &thing, &text, enter).await?;
+                match &text {
+                    Typed::Text(text) =>
+                        Self::type_into(&cdp, tab, &thing, text).await?,
+                    Typed::Secret(secret) =>
+                        secret.type_into(&cdp, tab, &main, &thing).await?,
+                }
+                if enter {
+                    let enter = Key::named_stroke("Enter");
+                    Self::press(&cdp, &tab.session, enter).await?;
+                }
                 Some(thing.label)
             }
             Act::Choose { reference, option } => {
@@ -544,29 +587,15 @@ impl Open {
         chain
     }
 
-    /// Replaces what `thing` holds with `text`, as typed, then presses
-    /// Enter if `enter`.
+    /// Replaces what `thing` holds with `text`, as typed.
     async fn type_into(
         cdp: &Arc<Cdp>,
         tab: &Tab,
         thing: &Thing,
         text: &str,
-        enter: bool,
     ) -> Result<(), ToolError> {
-        let list = "It is a list: choose from it with browser_choose.";
-        thing.check(thing.tag != "SELECT", list)?;
-        thing.check(thing.editable, "It can't be typed into.")?;
-        let disabled = "It is disabled, so it can't be typed into now.";
-        thing.check(!thing.disabled, disabled)?;
-        thing.check(!thing.readonly, "It is read-only.")?;
-
-        Self::click(cdp, tab, &thing.session, thing.node).await?;
-        // Should the click have moved the focus elsewhere.
-        let focus = dom::Focus {
-            backend_node_id: thing.node,
-        };
-        let on = Some(&thing.session);
-        cdp.call(on, &focus).await.map_err(helpers::failed)?;
+        thing.check_typeable()?;
+        Self::click_and_focus(cdp, tab, thing).await?;
         Self::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
         match text.is_empty() {
             true =>
@@ -580,9 +609,22 @@ impl Open {
                 cdp.call(on, &insert).await.map_err(helpers::failed)?;
             }
         }
-        if enter {
-            Self::press(cdp, &tab.session, Key::named_stroke("Enter")).await?;
-        }
+        Ok(())
+    }
+
+    /// Clicks `thing`, then focuses it, should the click have moved the
+    /// focus elsewhere.
+    async fn click_and_focus(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        thing: &Thing,
+    ) -> Result<(), ToolError> {
+        Self::click(cdp, tab, &thing.session, thing.node).await?;
+        let focus = dom::Focus {
+            backend_node_id: thing.node,
+        };
+        let on = Some(&thing.session);
+        cdp.call(on, &focus).await.map_err(helpers::failed)?;
         Ok(())
     }
 
@@ -892,12 +934,199 @@ impl Thing {
         })
     }
 
+    /// Fails, naming the thing, unless one can type into it.
+    fn check_typeable(&self) -> Result<(), ToolError> {
+        let list = "It is a list: choose from it with browser_choose.";
+        self.check(self.tag != "SELECT", list)?;
+        self.check(self.editable, "It can't be typed into.")?;
+        let disabled = "It is disabled, so it can't be typed into now.";
+        self.check(!self.disabled, disabled)?;
+        self.check(!self.readonly, "It is read-only.")
+    }
+
     /// Fails with `why`, naming the thing, unless `ok`.
     fn check(&self, ok: bool, why: &str) -> Result<(), ToolError> {
         match ok {
             true => Ok(()),
             false => Err(helpers::refusal(why, &[("thing", &self.label)])),
         }
+    }
+}
+
+impl PageSecret {
+    /// What a field that lost the focus before the value went in says.
+    const MOVED: &str = "The page moved the cursor: nothing was typed.";
+
+    /// Replaces what `thing` holds with the value, in one insertion, if
+    /// the tab's page, whose main frame is `main`, and the thing's own
+    /// frame are on its sites, the thing's frame at the call's site, and
+    /// the thing holds the focus once focused and again after the
+    /// select-all.
+    ///
+    /// The value goes on the thing's own session. A thing in a frame of a
+    /// process of its own has a session of its own, where the browser
+    /// drops the value if that frame lost the focus by then. Any other
+    /// thing's is the tab's, which gives it to whichever frame holds the
+    /// focus.
+    async fn type_into(
+        &self,
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        main: &page::Frame,
+        thing: &Thing,
+    ) -> Result<(), ToolError> {
+        thing.check_typeable()?;
+        let frame = self.frame_of(cdp, main, thing).await?;
+
+        Open::click_and_focus(cdp, tab, thing).await?;
+        self.still_focused(cdp, thing, &frame).await?;
+        Open::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
+        self.still_focused(cdp, thing, &frame).await?;
+        let insert = input::InsertText {
+            text: self.value.expose().to_owned(),
+        };
+        cdp.call(Some(&thing.session), &insert).await.map_err(|_| {
+            let why = "The browser failed as the secret went in: read the \
+                       page to see whether the field holds it.";
+            ToolError::Failed(why.to_owned())
+        })?;
+        Ok(())
+    }
+
+    /// Refuses `thing` unless the tab's page, whose main frame is `main`,
+    /// and the thing's own frame are each at an address on its sites, as
+    /// the browser has them, and the thing's frame at the call's site;
+    /// answers the thing's frame.
+    async fn frame_of(
+        &self,
+        cdp: &Cdp,
+        main: &page::Frame,
+        thing: &Thing,
+    ) -> Result<page::FrameId, ToolError> {
+        if !self.admits(&main.url) {
+            return Err(self.elsewhere("This page is elsewhere."));
+        }
+        let frame = FieldFrame::read(cdp, thing).await?;
+        let tree = cdp.call(Some(&thing.session), &page::GetFrameTree {});
+        let tree = tree.await.map_err(helpers::failed)?.frame_tree;
+        let mut frames = vec![&tree];
+        while let Some(at) = frames.pop() {
+            if at.frame.id == frame.id {
+                if !self.at_site(&at.frame.url) {
+                    return Err(self.off_site());
+                }
+                return match self.admits(&at.frame.url) {
+                    true => Ok(frame.id),
+                    false => Err(self
+                        .elsewhere("This field is in a frame from elsewhere.")),
+                };
+            }
+            frames.extend(&at.child_frames);
+        }
+        Err(ToolError::Failed(Open::GONE.to_owned()))
+    }
+
+    /// Fails unless `thing` holds the page's focus, in `frame`, whose
+    /// address is still at the call's site and on its sites.
+    async fn still_focused(
+        &self,
+        cdp: &Cdp,
+        thing: &Thing,
+        frame: &page::FrameId,
+    ) -> Result<(), ToolError> {
+        let moved = || ToolError::Failed(Self::MOVED.to_owned());
+        let now = FieldFrame::read(cdp, thing).await.map_err(|_| moved())?;
+        let held = now.focused
+            && now.id == *frame
+            && self.at_site(&now.url)
+            && self.admits(&now.url);
+        held.then_some(()).ok_or_else(moved)
+    }
+
+    /// Whether a page at `url` is on one of its sites: `https` on the
+    /// default port, its host one of them. A test's own server serves them
+    /// over plain HTTP on its port instead.
+    fn admits(&self, url: &str) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        match self.reach {
+            Reach::Public => user_secrets::on_sites(&url, &self.sites),
+            #[cfg(any(test, feature = "test-utils"))]
+            Reach::Local(addr) => {
+                let host = url.host_str().unwrap_or_default();
+                url.scheme() == "http"
+                    && url.port() == Some(addr.port())
+                    && self.sites.iter().any(|site| site == host)
+            }
+        }
+    }
+
+    /// Whether a page at `url` has the call's site as its host.
+    fn at_site(&self, url: &str) -> bool {
+        let url = Url::parse(url);
+        url.is_ok_and(|url| url.host_str() == Some(self.site.as_str()))
+    }
+
+    /// The refusal of a field whose page isn't at the call's site.
+    fn off_site(&self) -> ToolError {
+        let site = &self.site;
+        ToolError::Failed(format!(
+            "The field isn't on a page at {site}: nothing was typed."
+        ))
+    }
+
+    /// The refusal of a page or a frame not on its sites, which `what`
+    /// says.
+    fn elsewhere(&self, what: &str) -> ToolError {
+        let (name, sites) = (&self.name, self.sites.join(", "));
+        ToolError::Failed(format!(
+            "{name} is typed only on a page of one of its sites, at an \
+             https address without a port: {sites}. {what}"
+        ))
+    }
+}
+
+impl FieldFrame {
+    /// The frame of `thing`, a field: the root of the document it is in.
+    async fn read(cdp: &Cdp, thing: &Thing) -> Result<Self, ToolError> {
+        let gone = || ToolError::Failed(Open::GONE.to_owned());
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: thing.node,
+            fetch_relatives: true,
+        };
+        let on = Some(&thing.session);
+        let nodes = cdp.call(on, &tree).await.map_err(|_| gone())?.nodes;
+        let field = nodes
+            .iter()
+            .find(|ax| ax.backend_dom_node_id == Some(thing.node))
+            .ok_or_else(gone)?;
+        // Up from the field to the root, each node at most once.
+        let mut root = field;
+        for _ in 0..nodes.len() {
+            if root.frame_id.is_some() {
+                break;
+            }
+            let parent = root.parent_id.as_ref().and_then(|parent| {
+                nodes.iter().find(|ax| ax.node_id == *parent)
+            });
+            root = parent.ok_or_else(gone)?;
+        }
+        let id = root.frame_id.clone().ok_or_else(gone)?;
+
+        let property = |ax: &AxNode, name: &str| {
+            let found = ax.properties.iter().find(|p| p.name == name);
+            found.and_then(|property| property.value.value.clone())
+        };
+        let focused =
+            |ax: &AxNode| property(ax, "focused") == Some(Value::Bool(true));
+        let url = property(root, "url");
+        let url = url.as_ref().and_then(Value::as_str).unwrap_or_default();
+        Ok(Self {
+            id,
+            url: url.to_owned(),
+            focused: focused(field) && focused(root),
+        })
     }
 }
 

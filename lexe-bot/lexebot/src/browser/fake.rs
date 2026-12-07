@@ -99,8 +99,8 @@ struct Fake {
     /// answer.
     stalled: Vec<String>,
     /// The frames of the page at each address, each by the element that
-    /// holds it, with its tree's nodes.
-    frames: HashMap<String, Vec<(i64, Value)>>,
+    /// holds it, with its own address and its tree's nodes.
+    frames: HashMap<String, Vec<(i64, String, Value)>>,
     /// The frame of another process of the page at each address, by the
     /// element that holds it, with its page's address.
     remotes: HashMap<String, (i64, String)>,
@@ -116,6 +116,12 @@ struct Fake {
     /// The addresses whose pages open an alert as they load, saying what.
     alerts: HashMap<String, String>,
     focused: Option<i64>,
+    /// The element that takes the focus as each element is focused, as a
+    /// page's script may move it.
+    focus_moves: HashMap<i64, i64>,
+    /// The element whose name shows what each field holds, as a page's
+    /// script may show it.
+    echoes: HashMap<i64, i64>,
     /// Whether the driver catches file choosers, and the files it set.
     catching: bool,
     files: Vec<Vec<String>>,
@@ -216,9 +222,32 @@ impl FakeBrowser {
     /// Has the page at `url` hold a frame of its process, in its element
     /// `owner`, whose tree's nodes are `nodes`.
     pub fn serve_frame(&self, url: &str, owner: i64, nodes: Value) {
+        self.serve_frame_from(url, owner, url, nodes);
+    }
+
+    /// The same, the frame's document at `frame_url`. Its tree's root,
+    /// as the page's, must be a `RootWebArea`.
+    pub fn serve_frame_from(
+        &self,
+        url: &str,
+        owner: i64,
+        frame_url: &str,
+        nodes: Value,
+    ) {
         let mut fake = self.0.lock().unwrap();
         let frames = fake.frames.entry(url.to_owned()).or_default();
-        frames.push((owner, nodes));
+        frames.push((owner, frame_url.to_owned(), nodes));
+    }
+
+    /// Has element `to` take the focus whenever element `id` is focused.
+    pub fn move_focus(&self, id: i64, to: i64) {
+        self.0.lock().unwrap().focus_moves.insert(id, to);
+    }
+
+    /// Has element `text`'s name show what field `field` holds, once
+    /// something is typed into it.
+    pub fn echo(&self, field: i64, text: i64) {
+        self.0.lock().unwrap().echoes.insert(field, text);
     }
 
     /// Has the page at `url` hold a frame of another process, in its element
@@ -834,17 +863,14 @@ impl Fake {
                 let nodes =
                     url.and_then(|url| match params["frameId"].as_str() {
                         Some(id) =>
-                            self.frame(&url, id).map(|(_, nodes)| nodes),
+                            self.frame(&url, id).map(|(_, _, nodes)| nodes),
                         None => self.sites.get(&url).map(|site| &site.nodes),
                     });
                 result(json!({ "nodes": nodes.cloned().unwrap_or(json!([])) }))
             }
             "Accessibility.getPartialAXTree" => {
                 let relatives = params["fetchRelatives"] == json!(true);
-                let nodes = self
-                    .nodes(session)
-                    .map(|nodes| Self::partial(nodes, node_id, relatives));
-                match nodes.filter(|nodes| !nodes.is_empty()) {
+                match self.partial_in(session, node_id, relatives) {
                     Some(nodes) => result(json!({ "nodes": nodes })),
                     None => error("No node with given id found"),
                 }
@@ -863,7 +889,7 @@ impl Fake {
                     Some((frame, owner)) if frame == id => Some(owner),
                     _ => url
                         .and_then(|url| self.frame(&url, id))
-                        .map(|&(owner, _)| owner),
+                        .map(|&(owner, _, _)| owner),
                 };
                 match owner {
                     Some(owner) => result(json!({ "backendNodeId": owner })),
@@ -943,7 +969,8 @@ impl Fake {
                 result(json!({ "backendNodeId": hit, "frameId": "f" }))
             }
             "DOM.focus" => {
-                self.focused = Some(node_id);
+                let moved = self.focus_moves.get(&node_id).copied();
+                self.focused = Some(moved.unwrap_or(node_id));
                 result(json!({}))
             }
             "DOM.setFileInputFiles" => {
@@ -1073,10 +1100,10 @@ impl Fake {
             "mimeType": mime_type,
         });
         let frames = self.frames.get(&tab.url).into_iter().flatten();
-        let children = frames.enumerate().map(|(index, _)| {
+        let children = frames.enumerate().map(|(index, (_, url, _))| {
             let frame = json!({
                 "id": format!("{}.{index}", tab.target), "loaderId": "l",
-                "url": tab.url, "mimeType": "text/html",
+                "url": url, "mimeType": "text/html",
             });
             json!({ "frame": frame })
         });
@@ -1085,7 +1112,7 @@ impl Fake {
     }
 
     /// Frame `id` of the page at `url`, as its tree names it.
-    fn frame(&self, url: &str, id: &str) -> Option<&(i64, Value)> {
+    fn frame(&self, url: &str, id: &str) -> Option<&(i64, String, Value)> {
         let (_, index) = id.rsplit_once('.')?;
         self.frames.get(url)?.get(index.parse::<usize>().ok()?)
     }
@@ -1139,6 +1166,63 @@ impl Fake {
             .find(|node| node["backendDOMNodeId"].as_i64() == Some(id))
     }
 
+    /// Element `id`'s node in the page `session` shows, in its tree or a
+    /// frame's, as `Accessibility.getPartialAXTree` answers it ([`partial`])
+    /// with the focus: the element that holds it says so, and so does its
+    /// tree's root, which names its frame and its address.
+    ///
+    /// [`partial`]: Self::partial
+    fn partial_in(
+        &mut self,
+        session: &str,
+        id: i64,
+        relatives: bool,
+    ) -> Option<Vec<Value>> {
+        let (tab, remote) = self.attached(session)?;
+        let target = tab.target.clone();
+        let url = self.url_in(session)?;
+        // A frame of another process is named as its target is, and holds
+        // none of the frames served here.
+        let (page_frame, frames) = match remote {
+            true => (Self::remote_session(&target), None),
+            false => (target.clone(), self.frames.get(&url)),
+        };
+        let page = self.sites.get(&url).map(|site| &site.nodes);
+        let page = page.map(|nodes| (page_frame, &url, nodes));
+        let frames = frames.into_iter().flatten();
+        let frames = frames.enumerate().map(|(index, (_, url, nodes))| {
+            (format!("{target}.{index}"), url, nodes)
+        });
+        let (frame, url, nodes) =
+            page.into_iter().chain(frames).find(|(_, _, nodes)| {
+                let nodes = nodes.as_array().map(Vec::as_slice);
+                Self::node(nodes.unwrap_or_default(), id).is_some()
+            })?;
+        let nodes = nodes.as_array()?;
+        let focused =
+            self.focused.filter(|id| Self::node(nodes, *id).is_some());
+        let focus = json!({ "name": "focused", "value": { "value": true } });
+        let mut found = Self::partial(nodes, id, relatives);
+        for node in &mut found {
+            let properties = node["properties"].as_array().cloned();
+            let mut properties = properties.unwrap_or_default();
+            let holds_focus = focused.is_some()
+                && node["backendDOMNodeId"].as_i64() == focused;
+            if node["role"]["value"] == json!("RootWebArea") {
+                node["frameId"] = json!(frame);
+                let url = json!({ "value": url });
+                properties.push(json!({ "name": "url", "value": url }));
+                if focused.is_some() {
+                    properties.push(focus.clone());
+                }
+            } else if holds_focus {
+                properties.push(focus.clone());
+            }
+            node["properties"] = Value::Array(properties);
+        }
+        Some(found).filter(|found| !found.is_empty())
+    }
+
     /// Element `id`'s node, as `Accessibility.getPartialAXTree` answers it:
     /// with its ancestors, each with its parent's id, if `relatives`.
     fn partial(nodes: &[Value], id: i64, relatives: bool) -> Vec<Value> {
@@ -1180,16 +1264,22 @@ impl Fake {
         found
     }
 
-    /// Sets the value of the focused field to `text`.
+    /// Sets the value of the focused field to `text`, which its echo, if
+    /// it has one, shows.
     fn set_value(&mut self, text: &str) {
         let Some(focused) = self.focused else {
             return;
         };
+        let echo = self.echoes.get(&focused).copied();
         for site in self.sites.values_mut() {
             let nodes = site.nodes.as_array_mut().into_iter().flatten();
             for node in nodes {
-                if node["backendDOMNodeId"].as_i64() == Some(focused) {
+                let id = node["backendDOMNodeId"].as_i64();
+                if id == Some(focused) {
                     node["value"] = json!({ "value": text });
+                }
+                if id.is_some() && id == echo {
+                    node["name"] = json!({ "value": format!("Typed: {text}") });
                 }
             }
         }

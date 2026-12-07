@@ -48,13 +48,8 @@ impl SecretShell {
         let mut env = Vec::with_capacity(names.len());
         for name in names {
             let kept = self.source.secret(&name).await.map_err(failed)?;
-            if !kept.secret.uses.contains(&SecretUse::Program) {
-                let sites = kept.secret.sites.join(", ");
-                return Err(failed(format!(
-                    "{name} isn't for programs, only for requests to \
-                     {sites}: call secret_request with it"
-                )));
-            }
+            super::check_use(&kept.secret, SecretUse::Program)
+                .map_err(failed)?;
             let value = kept.value.expose().to_owned();
             env.push((secret::env_name(&name), value));
         }

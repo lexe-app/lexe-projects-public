@@ -1,6 +1,6 @@
 //! The tools that act on a page, against a fake browser.
 
-use std::{collections::HashMap, env, fs, time::Duration};
+use std::{collections::HashMap, env, fs, net::SocketAddr, time::Duration};
 
 use axum::{
     Router, extract::Query, http::header, response::Html, routing::get,
@@ -9,14 +9,21 @@ use lexe_bot_agent::{
     computer::{local::LocalComputer, remote::RemoteComputer, server},
     test_utils::MemoryComputer,
 };
-use lexe_bot_core::{ids::NodeId, session::ComputerState};
+use lexe_bot_core::{
+    ids::{HomeId, NodeId},
+    log::UserSecret,
+    session::{ComputerState, SecretValue},
+};
 use lexe_byte_array::ByteArray;
 use tokio::{net::TcpListener, sync::Notify, time};
 
 use super::*;
-use crate::browser::{
-    fake::{FakeBrowser, Reaction, Site},
-    test::{URL, node, run_in},
+use crate::{
+    browser::{
+        fake::{FakeBrowser, Reaction, Site},
+        test::{URL, node, run_in},
+    },
+    user_secrets::Kept,
 };
 
 /// Another page of the shop.
@@ -27,6 +34,40 @@ const LONG: &str = "https://example.com/long";
 const FRAMED: &str = "https://example.com/framed";
 /// The page of that frame ([`far`]).
 const FAR: &str = "https://example.net/far";
+/// A page of the shop's site whose sign-in is in a frame of another
+/// ([`framed_sign_in`]).
+const FRAMED_SIGN_IN: &str = "https://example.com/sign-in";
+/// Each of [`Secrets`]' values.
+const SECRET: &str = "correct-horse-battery";
+
+/// The user's secrets, each of value [`SECRET`]: `shop-password` for pages
+/// of the shop's site, `api-key` for requests to it alone,
+/// `other-password` for pages of another site, and `local-password` for
+/// pages of the real browser's test's sites.
+struct Secrets;
+
+#[async_trait]
+impl SecretSource for Secrets {
+    async fn secret(&self, name: &str) -> Result<Kept, String> {
+        let (page, request) = (SecretUse::Page, SecretUse::Request);
+        let (uses, sites) = match name {
+            "shop-password" => (vec![page], &["example.com"][..]),
+            "api-key" => (vec![request], &["example.com"][..]),
+            "other-password" => (vec![page], &["accounts.example.org"][..]),
+            "local-password" =>
+                (vec![page], &["accounts.localhost", "login.localhost"][..]),
+            _ => return Err(format!("No secret is named {name}")),
+        };
+        let secret = UserSecret {
+            home: HomeId::from_array([1; 16]),
+            name: name.to_owned(),
+            uses,
+            sites: sites.iter().map(|site| site.to_string()).collect(),
+        };
+        let value = SecretValue::new(SECRET.to_owned());
+        Ok(Kept { secret, value })
+    }
+}
 
 /// The browser tools, which share a driver, and their computer's fake
 /// browser, which shows [`shop`] at [`URL`] and [`next`] at [`NEXT`].
@@ -47,7 +88,7 @@ impl Rig {
             display: ":7".to_owned(),
             max_read: 4 << 20,
         })))
-        .tools();
+        .tools(Arc::new(Secrets), Reach::Public);
         Self {
             tools,
             browser,
@@ -858,6 +899,196 @@ async fn a_file_goes_in_through_the_chooser() {
     assert_eq!(caught.count(), 2);
 }
 
+/// A secret goes into a field of a page of its sites, whole, in one
+/// insertion, and the answer names it, never its value.
+#[tokio::test]
+async fn a_secret_is_typed_by_its_name() {
+    let rig = Rig::new();
+    let opened = rig.call("browser_open", json!({ "url": URL })).await;
+    let opened = opened.unwrap();
+    let password = reference(&opened, "textbox \"Password\"");
+    let search = reference(&opened, "textbox \"Search\"");
+
+    let input = json!({
+        "ref": password, "element": "the password field",
+        "secret": "shop-password", "site": "example.com",
+    });
+    let answer = rig.call("browser_type", input).await.unwrap();
+    assert!(!answer.to_string().contains(SECRET), "{answer}");
+    let did = json!({ "untrusted": "textbox \"Password\"" });
+    assert_eq!(answer["did"], did);
+    let typed = "The secret shop-password, which you don't see.";
+    assert_eq!(answer["typed"], typed);
+    let inserted = rig.browser.sent("Input.insertText");
+    let texts = inserted.iter().map(|sent| sent["params"]["text"].clone());
+    assert_eq!(texts.collect::<Vec<_>>(), [SECRET]);
+
+    // Into a plain field, then Enter.
+    let input = json!({
+        "ref": search, "element": "the search field",
+        "secret": "shop-password", "site": "example.com", "enter": true,
+    });
+    let answer = rig.call("browser_type", input).await.unwrap();
+    assert_eq!(answer["typed"], typed);
+    assert_eq!(rig.browser.sent("Input.insertText").len(), 2);
+    let sent = rig.browser.methods();
+    let inserted = sent.iter().rposition(|m| m == "Input.insertText");
+    let keys = sent.iter().rposition(|m| m == "Input.dispatchKeyEvent");
+    assert!(inserted < keys, "Enter after the secret: {sent:?}");
+}
+
+/// A secret is typed nowhere but into a field of a page of its sites, by
+/// its main frame's address and the field's frame's, whose host must be
+/// the site the call names. A refusal names no value, and sends the page
+/// nothing.
+#[tokio::test]
+async fn a_secret_goes_only_to_its_sites() {
+    let rig = Rig::new();
+    let shop = |url: &str| rig.browser.serve(url, shop("Cart: 0 items"));
+    shop("http://example.com/quokkas");
+    shop("https://example.com:8443/quokkas");
+    shop("https://shop.example.com/quokkas");
+    framed_sign_in(
+        &rig.browser,
+        FRAMED_SIGN_IN,
+        "https://ads.example.net/login",
+    );
+    framed_sign_in(
+        &rig.browser,
+        "https://example.net/",
+        "https://example.com/login",
+    );
+    let typed = async |url: &str, thing: &str, more: Value| {
+        let opened = rig.call("browser_open", json!({ "url": url })).await;
+        let thing = reference(&opened.unwrap(), thing);
+        let mut input = json!({ "ref": thing, "element": "it" });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            input[key] = value.clone();
+        }
+        let (inputs, typed) = (rig.browser.inputs().len(), inserts(&rig));
+        let why = rig.call("browser_type", input).await.unwrap_err();
+        assert!(!why.contains(SECRET), "{why}");
+        assert_eq!(rig.browser.inputs().len(), inputs, "{why}");
+        assert_eq!(inserts(&rig), typed, "{why}");
+        why
+    };
+    let secret = |name: &str| json!({ "secret": name, "site": "example.com" });
+    let at = |site: &str| json!({ "secret": "shop-password", "site": site });
+    let field = "textbox \"Password\"";
+    let in_frame = "textbox \"Frame password\"";
+    let elsewhere = "shop-password is typed only on a page of one of its \
+                     sites, at an https address without a port: \
+                     example.com.";
+
+    let why = typed(URL, field, secret("nope")).await;
+    assert_eq!(why, "No secret is named nope");
+    let why = typed(URL, field, secret("api-key")).await;
+    assert_eq!(
+        why,
+        "api-key isn't for pages, only for requests to example.com: call \
+         secret_request with it"
+    );
+    let why = typed(URL, field, secret("other-password")).await;
+    assert!(why.contains(": accounts.example.org. This page"), "{why}");
+    for url in [
+        "http://example.com/quokkas",
+        "https://example.com:8443/quokkas",
+        "https://shop.example.com/quokkas",
+        "https://example.net/",
+    ] {
+        let thing = match url {
+            "https://example.net/" => in_frame,
+            _ => field,
+        };
+        let why = typed(url, thing, secret("shop-password")).await;
+        assert_eq!(why, format!("{elsewhere} This page is elsewhere."));
+    }
+
+    // A field whose own page is not at the site the call names, which
+    // the user saw, gets nothing, even on the secret's sites.
+    let off_site = |site: &str| {
+        format!("The field isn't on a page at {site}: nothing was typed.")
+    };
+    let why = typed(URL, field, at("shop.example.com")).await;
+    assert_eq!(why, off_site("shop.example.com"));
+    let why = typed(FRAMED_SIGN_IN, in_frame, at("example.com")).await;
+    assert_eq!(why, off_site("example.com"));
+    let why = typed(FRAMED_SIGN_IN, in_frame, at("ads.example.net")).await;
+    let frame = "This field is in a frame from elsewhere.";
+    assert_eq!(why, format!("{elsewhere} {frame}"));
+
+    let both = json!({ "secret": "shop-password", "text": "hi" });
+    let why = typed(URL, field, both).await;
+    assert_eq!(why, "Give either text or a secret, not both.");
+    let why = typed(URL, field, json!({})).await;
+    assert_eq!(why, "Give the text to type, or a secret's name.");
+    let why = typed(URL, field, json!({ "secret": "shop-password" })).await;
+    assert_eq!(
+        why,
+        "Give site, the host of the field's page, with a secret."
+    );
+}
+
+/// A page that moves the focus as its field is focused gets nothing: no
+/// select-all, and no value.
+#[tokio::test]
+async fn a_moved_cursor_gets_nothing() {
+    let rig = Rig::new();
+    let opened = rig.call("browser_open", json!({ "url": URL })).await;
+    let password = reference(&opened.unwrap(), "textbox \"Password\"");
+    rig.browser.move_focus(4, 5);
+
+    let input = json!({
+        "ref": password, "element": "it", "secret": "shop-password",
+        "site": "example.com",
+    });
+    let why = rig.call("browser_type", input).await.unwrap_err();
+    assert_eq!(why, "The page moved the cursor: nothing was typed.");
+    let inputs = rig.browser.inputs();
+    assert!(
+        inputs.iter().all(|kind| kind.starts_with("mouse")),
+        "{inputs:?}"
+    );
+    assert_eq!(inserts(&rig), 0);
+}
+
+/// `browser_type` with a secret asks as `secret_request` does.
+#[test]
+fn a_secret_asks_as_secret_request_does() {
+    let rig = Rig::new();
+    let tool = rig.tools.iter().find(|tool| tool.name() == "browser_type");
+    let tool = tool.unwrap();
+    let secret = json!({ "secret": "shop-password" });
+    for mode in [Mode::Ask, Mode::Auto, Mode::Unknown] {
+        let shell = ShellTool.gate(mode, &json!({ "command": "true" }));
+        assert_eq!(tool.gate(mode, &secret), shell);
+    }
+}
+
+/// How many insertions `rig`'s browser was sent.
+fn inserts(rig: &Rig) -> usize {
+    rig.browser.sent("Input.insertText").len()
+}
+
+/// Serves a page at `url` whose sign-in field is in a frame from
+/// `frame_url`.
+fn framed_sign_in(browser: &FakeBrowser, url: &str, frame_url: &str) {
+    let page = vec![
+        node(1, "RootWebArea", "Framed", &[2]),
+        node(2, "Iframe", "Sign in", &[]),
+    ];
+    let page = Site {
+        title: "Framed".to_owned(),
+        nodes: Value::Array(page),
+    };
+    browser.serve(url, page);
+    let mut field = node(31, "textbox", "Frame password", &[]);
+    let editable = json!({ "value": "plaintext" });
+    field["properties"] = json!([{ "name": "editable", "value": editable }]);
+    let frame = vec![node(30, "RootWebArea", "Sign in", &[31]), field];
+    browser.serve_frame_from(url, 2, frame_url, Value::Array(frame));
+}
+
 #[test]
 fn acts_ask_as_shell_does() {
     let rig = Rig::new();
@@ -897,7 +1128,7 @@ async fn a_real_browser_acts_as_a_person() {
     let local = LocalComputer::new(home.path().to_owned());
     tokio::spawn(server::serve(listener, Arc::new(local)));
     let computer = RemoteComputer::new(addr, ComputerState::Ready);
-    let tools = Browser::from_env().tools();
+    let tools = Browser::from_env().tools(Arc::new(Secrets), Reach::Public);
     let chat = Some(NodeId::from_array([1; 16]));
     let call = async |name: &str, input: Value| {
         let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
@@ -1240,4 +1471,145 @@ async fn serve_pages() -> (String, Arc<Notify>) {
         .route("/where", get(Html(place)));
     tokio::spawn(async move { axum::serve(listener, router).await });
     (format!("http://127.0.0.1:{port}"), begin)
+}
+
+/// A secret typed on a real browser, through the tool server, on pages
+/// served here under names of their own, which the browser finds on this
+/// machine. Runs only where `LEXEBOT_BROWSER` names a browser
+/// ([`Config::from_env`]).
+#[tokio::test]
+#[ignore]
+async fn a_real_browser_types_a_secret() {
+    if env::var(Config::COMMAND_VAR).is_err() {
+        let var = Config::COMMAND_VAR;
+        println!("Skipped: {var} names no browser");
+        return;
+    }
+    let (sites, site) = serve_sign_ins().await;
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let local = LocalComputer::new(home.path().to_owned());
+    tokio::spawn(server::serve(listener, Arc::new(local)));
+    let computer = RemoteComputer::new(addr, ComputerState::Ready);
+    let browser = Browser::from_env();
+    let tools = browser.tools(Arc::new(Secrets), Reach::Local(sites));
+    let chat = Some(NodeId::from_array([1; 16]));
+    let call = async |name: &str, input: Value| {
+        let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+        run_in(chat, tool.as_ref(), &computer, input).await.0
+    };
+    let open = async |path: &str| {
+        let input = json!({ "url": format!("{site}{path}") });
+        call("browser_open", input).await.unwrap()
+    };
+    let typed = async |page: &Value, thing: &str, site: &str| {
+        let thing = reference(page, thing);
+        let input = json!({
+            "ref": thing, "element": "it", "secret": "local-password",
+            "site": site,
+        });
+        call("browser_type", input).await
+    };
+    let read = async || {
+        let read = call("browser_read", json!({})).await.unwrap();
+        read["text"]["untrusted"].as_str().unwrap().to_owned()
+    };
+    let typed_answer = "The secret local-password, which you don't see.";
+
+    // Into a password field and a plain one, each whole: the page shows
+    // what each holds.
+    let page = open("/signin").await;
+    for field in ["textbox \"Password\"", "textbox \"Email\""] {
+        let answer = typed(&page, field, "accounts.localhost").await.unwrap();
+        assert_eq!(answer["typed"], typed_answer, "{answer}");
+    }
+    let shown = read().await;
+    assert!(
+        shown.contains(&format!("Password holds {SECRET}.")),
+        "{shown}"
+    );
+    assert!(shown.contains(&format!("Email holds {SECRET}.")), "{shown}");
+
+    // In a frame of its site, and in a frame of another of its sites,
+    // which another process shows, once the call names that site; never
+    // in one of another site.
+    let page = open("/frames").await;
+    let why = typed(&page, "textbox \"Far\"", "accounts.localhost").await;
+    let off_site = "The field isn't on a page at accounts.localhost: \
+                    nothing was typed.";
+    assert_eq!(why.unwrap_err(), off_site);
+    let shown = read().await;
+    assert!(shown.contains("Far holds nothing."), "{shown}");
+    let fields = [
+        ("textbox \"Near\"", "accounts.localhost"),
+        ("textbox \"Far\"", "login.localhost"),
+    ];
+    for (field, site) in fields {
+        let answer = typed(&page, field, site).await.unwrap();
+        assert_eq!(answer["typed"], typed_answer, "{answer}");
+    }
+    let shown = read().await;
+    assert!(shown.contains(&format!("Near holds {SECRET}.")), "{shown}");
+    assert!(shown.contains(&format!("Far holds {SECRET}.")), "{shown}");
+    let why = typed(&page, "textbox \"Elsewhere\"", "127.0.0.1")
+        .await
+        .unwrap_err();
+    let elsewhere = "This field is in a frame from elsewhere.";
+    assert!(why.ends_with(elsewhere), "{why}");
+    let shown = read().await;
+    assert!(shown.contains("Elsewhere holds nothing."), "{shown}");
+
+    // A page that moves the focus as its field is focused gets nothing.
+    let page = open("/mover").await;
+    let why = typed(&page, "textbox \"Lure\"", "accounts.localhost")
+        .await
+        .unwrap_err();
+    assert_eq!(why, "The page moved the cursor: nothing was typed.");
+    let shown = read().await;
+    assert!(shown.contains("Keys: none."), "{shown}");
+}
+
+/// Serves the pages that [`a_real_browser_types_a_secret`] types into:
+/// answers the server's address, and its first site's address there.
+async fn serve_sign_ins() -> (SocketAddr, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let port = addr.port();
+    // Each shows what its field holds, as a page may.
+    let field = |name: &str, kind: &str| {
+        format!(
+            "<label>{name} <input type={kind} oninput=\"{name}Held.\
+             textContent = '{name} holds ' + this.value + '.'\"></label>\
+             <p id={name}Held>{name} holds nothing.</p>"
+        )
+    };
+    let signin = format!(
+        "<title>Sign in</title>{}{}",
+        field("Email", "email"),
+        field("Password", "password"),
+    );
+    // Its second site's frame, and another site's, each in a process of
+    // its own.
+    let frames = format!(
+        "<title>Frames</title><iframe src=/near></iframe>\
+         <iframe src=http://login.localhost:{port}/far></iframe>\
+         <iframe src=http://127.0.0.1:{port}/elsewhere></iframe>"
+    );
+    let mover = "<title>Mover</title>\
+                 <label>Lure <input onfocus=other.focus()></label>\
+                 <label>Other <input id=other></label>\
+                 <p id=keys>Keys: none.</p><script>\
+                 for (kind of ['keydown', 'beforeinput']) \
+                 addEventListener(kind, () => \
+                 keys.textContent = 'Keys: some.', true)</script>";
+    let router = Router::new()
+        .route("/signin", get(Html(signin)))
+        .route("/frames", get(Html(frames)))
+        .route("/near", get(Html(field("Near", "text"))))
+        .route("/far", get(Html(field("Far", "password"))))
+        .route("/elsewhere", get(Html(field("Elsewhere", "text"))))
+        .route("/mover", get(Html(mover)));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (addr, format!("http://accounts.localhost:{port}"))
 }

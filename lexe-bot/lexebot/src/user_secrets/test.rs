@@ -579,6 +579,32 @@ async fn a_programs_secrets_are_in_its_command_alone() {
     assert_eq!(computer.execs().len(), 2);
 }
 
+/// The `<secrets>` section lists each secret by its name, with its uses in
+/// the rules' words and its sites; a use this version doesn't know, not.
+#[test]
+fn each_secret_is_listed_with_its_uses() {
+    let (request, program) = (SecretUse::Request, SecretUse::Program);
+    let (page, unknown) = (SecretUse::Page, SecretUse::Unknown);
+    let secret = |name: &str, uses: &[SecretUse], sites: &[&str]| UserSecret {
+        home: HomeId::from_array([1; 16]),
+        name: name.to_owned(),
+        uses: uses.to_vec(),
+        sites: sites.iter().map(|site| site.to_string()).collect(),
+    };
+    let kept = [
+        secret("stripe-key", &[request, program], &["api.stripe.com"]),
+        secret("shop-login", &[page], &["accounts.shop.com", "shop.com"]),
+        secret("all", &[request, program, page, unknown], &["a.com"]),
+    ];
+    let listed = section(kept.iter());
+    let lines = "The user's secrets:\n\
+                 - stripe-key: for requests to api.stripe.com; programs\n\
+                 - shop-login: for pages on accounts.shop.com, shop.com\n\
+                 - all: for requests to a.com; programs; pages on a.com";
+    assert!(listed.ends_with(lines), "{listed}");
+    assert!(listed.contains("call browser_type with the secret's name"));
+}
+
 mod helpers {
     use super::*;
 

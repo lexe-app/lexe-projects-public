@@ -9,10 +9,15 @@ use lexe_bot_core::{
     session::{SecretOutcome, SecretValue, ToHome},
     vault::{SecretEntry, Vault, VaultEntry},
 };
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 use super::{memory::system, routines, *};
-use crate::{home::Home, test_utils::site::FakeSite, time};
+use crate::{
+    browser::fake::{FakeBrowser, Site},
+    home::Home,
+    test_utils::site::FakeSite,
+    time,
+};
 
 /// A secret's value, made up.
 const VALUE: &str = "sk_test_4eC39HqLyjWDarjtT1zdp7dc";
@@ -23,6 +28,7 @@ const SHORT: &str = "pa55word";
 
 const REQUEST: SecretUse = SecretUse::Request;
 const PROGRAM: SecretUse = SecretUse::Program;
+const PAGE: SecretUse = SecretUse::Page;
 
 /// A secret is kept, replaced and deleted as a client asks: the vault holds
 /// its value, and the record that follows names it, its uses and its
@@ -362,6 +368,71 @@ async fn the_model_learns_of_each_secret() {
     running.stop().await;
 }
 
+/// A secret typed into a field of a page of its site reaches the page
+/// whole, and the model never has it: neither the answer nor a later read
+/// that meets it in the plain field, or in the page's own words, which
+/// each show it as `[secret]`, in the chat, the log and the model's
+/// requests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_typed_into_a_page_is_scrubbed() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (browser, computer) = FakeBrowser::on_computer();
+    world.computer = computer;
+    let url = "https://accounts.example.com/signin";
+    browser.serve(url, sign_in());
+    browser.echo(2, 4);
+    let calls = [
+        ("o1", "browser_open", format!(r#"{{"url": "{url}"}}"#)),
+        (
+            "t1",
+            "browser_type",
+            r#"{"ref": "e1", "element": "the email field",
+                "secret": "shop-login", "site": "accounts.example.com"}"#
+                .to_owned(),
+        ),
+        ("r1", "browser_read", "{}".to_owned()),
+    ];
+    let replies = calls
+        .iter()
+        .map(|(id, name, input)| Reply::calls("", &[(*id, *name, input)]))
+        .chain([Reply::text("Signed in")]);
+    let endpoint = ScriptedEndpoint::start(replies.collect::<Vec<_>>()).await;
+    let running = world.start_tapped(&endpoint).await;
+    let mut client = Client::new(&running);
+    let site = ["accounts.example.com"];
+    let put = client.put("shop-login", VALUE, &[PAGE], &site).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Sign in");
+    let shown = world
+        .until("the answer", |model| {
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Signed in").then_some(shown)
+        })
+        .await;
+    let typed = browser.sent("Input.insertText");
+    let typed = typed.iter().map(|sent| sent["params"]["text"].clone());
+    assert_eq!(typed.collect::<Vec<_>>(), [VALUE]);
+    let result = |id: &str| {
+        let start = format!("result {id}: ");
+        let result = shown.iter().find(|node| node.starts_with(&start));
+        result.unwrap_or_else(|| panic!("{shown:?}")).clone()
+    };
+    let answer = result("t1");
+    assert!(answer.contains("The secret shop-login"), "{answer}");
+    let read = result("r1");
+    assert!(read.contains(r#"value=\"[secret]\""#), "{read}");
+    assert!(read.contains("Typed: [secret]"), "{read}");
+    let requests = format!("{:?}", endpoint.requests());
+    assert!(requests.contains("Typed: [secret]"), "{requests}");
+    let records = test_utils::records(&world.backend, &world.account);
+    for shown in [format!("{shown:?}"), requests, format!("{records:?}")] {
+        assert!(!shown.contains(VALUE), "{shown}");
+    }
+    running.stop().await;
+}
+
 // --- Helpers --- //
 
 /// `system` as a cloud home that keeps no secrets sends it.
@@ -380,6 +451,35 @@ const CHARGE: (&str, &str, &str) = (
     r#"{"secret": "stripe-key", "url": "https://api.stripe.com/v1/charges",
         "method": "POST", "headers": {"Authorization": "Bearer {{secret}}"}}"#,
 );
+
+/// A sign-in page, whose email field is the first thing to act on, `e1`,
+/// and whose element 4's words a script sets.
+fn sign_in() -> Site {
+    let node = |id: i64, role: &str, name: &str, children: &[i64]| {
+        let children = children.iter().map(i64::to_string);
+        json!({
+            "nodeId": id.to_string(),
+            "ignored": false,
+            "role": { "value": role },
+            "name": { "value": name },
+            "childIds": children.collect::<Vec<_>>(),
+            "backendDOMNodeId": id,
+        })
+    };
+    let mut email = node(2, "textbox", "Email", &[]);
+    let editable = json!({ "value": "plaintext" });
+    email["properties"] = json!([{ "name": "editable", "value": editable }]);
+    let nodes = vec![
+        node(1, "RootWebArea", "Sign in", &[2, 3]),
+        email,
+        node(3, "paragraph", "", &[4]),
+        node(4, "StaticText", "Nothing typed", &[]),
+    ];
+    Site {
+        title: "Sign in".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
 
 /// A device in the home's session, which changes its secrets.
 struct Client<'a> {

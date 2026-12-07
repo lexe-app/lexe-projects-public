@@ -1464,6 +1464,8 @@ pub mod accessibility {
         pub parent_id: Option<String>,
         #[serde(rename = "backendDOMNodeId")]
         pub backend_dom_node_id: Option<BackendNodeId>,
+        /// For a document's root, its frame.
+        pub frame_id: Option<FrameId>,
     }
 
     #[derive(Clone, Debug, Deserialize)]
