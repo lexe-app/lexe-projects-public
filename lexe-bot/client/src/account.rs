@@ -49,6 +49,7 @@ use crate::{
     intent::Secret,
     keys::Keys,
     live_output::LiveOutput,
+    live_view::LiveCalls,
     markdown::{MarkdownStream, MdBlock},
     search::Search,
     secrets::SecretChanges,
@@ -286,6 +287,8 @@ pub(crate) struct AccountState {
     pub last_disconnected: BTreeMap<HomeId, ConnectionId>,
     /// What this device browses on each home's computer.
     pub files: Files,
+    /// What this device's live views ask of their homes' browsers.
+    pub live_calls: LiveCalls,
     /// The change this device asked of each cloud home's secrets.
     pub secret_changes: SecretChanges,
     /// The credit history read so far, while a UI has it open.
@@ -721,6 +724,7 @@ impl AccountState {
             connect_flows: BTreeMap::new(),
             last_disconnected: BTreeMap::new(),
             files: Files::default(),
+            live_calls: LiveCalls::default(),
             secret_changes: SecretChanges::default(),
             credit_history: None,
             credit_spent: false,
@@ -1260,9 +1264,16 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::BrowserFrame { .. }
-            | ToClient::BrowserControl { .. }
             | ToClient::Unknown => (),
+            // A live view's answer changes no view.
+            ToClient::BrowserFrame { request, outcome } => {
+                self.live_calls.frame(home, request, outcome);
+                return Changed::Dropped;
+            }
+            ToClient::BrowserControl { request, outcome } => {
+                self.live_calls.control(home, request, outcome);
+                return Changed::Dropped;
+            }
         }
         Changed::All
     }
@@ -1343,6 +1354,7 @@ impl AccountState {
     pub fn session_ended(&mut self, home: HomeId) {
         self.files_session_ended(home);
         self.secrets_session_ended(home);
+        self.live_calls.session_ended(home);
         self.unheard.remove(&home);
         self.connectable.remove(&home);
         self.updates.remove(&home);
@@ -1768,6 +1780,15 @@ impl AccountState {
         }
     }
 
+    /// Whether `chat`'s run goes on, as its home's open session reports
+    /// it: it thinks, runs a tool, or wakes the computer for one.
+    pub fn run_going(&self, chat: &ChatId) -> bool {
+        matches!(
+            self.runs.get(chat),
+            Some(RunState::Thinking | RunState::Tool | RunState::Waking)
+        )
+    }
+
     /// `chat`'s run as its home's open session reports it, unless idle.
     fn reported_run(&self, chat: &ChatId) -> Option<RunView> {
         match self.runs.get(chat)? {
@@ -1904,6 +1925,12 @@ impl AccountState {
             Some(home) => Ok((id, home)),
             None => Err(ErrorView::new(ErrorKind::Other, "No such chat")),
         }
+    }
+
+    /// Whether `home` is a cloud home.
+    pub fn is_cloud(&self, home: &HomeId) -> bool {
+        self.home(home)
+            .is_some_and(|found| *found.home_kind == LogHomeKind::Cloud)
     }
 
     /// Routine `id`, as last asked for or written, unless it is deleted.

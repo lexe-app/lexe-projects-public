@@ -1,8 +1,8 @@
 //! The clients' core for the web client, built for wasm32 with wasm-bindgen.
 //! [`Client`] takes intents and calls back with updates, both as plain JS
 //! objects in the JSON shapes that `types.ts` declares; the TypeScript
-//! bindings carry those declarations. A file's bytes cross as a
-//! `Uint8Array`.
+//! bindings carry those declarations. A file's bytes, and a live view's
+//! frames, cross as a `Uint8Array`.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -11,6 +11,7 @@ use lexe_bot_client::{
     client, credit,
     files::FileRangeView,
     intent::{Intent, Secret},
+    live_view::{self, LiveInput, LiveViewEvent},
     password, qr,
     view::{AttachmentView, ErrorView},
 };
@@ -42,6 +43,11 @@ pub struct Client(client::Client);
 pub struct Subscription {
     closed: Rc<Cell<bool>>,
 }
+
+/// An open live view of a chat's tab, from [`Client::live_view`]: `close`
+/// it when it closes. See `LiveView` in the client.
+#[wasm_bindgen]
+pub struct LiveView(live_view::LiveView);
 
 #[wasm_bindgen]
 impl Client {
@@ -372,6 +378,21 @@ impl Client {
         Ok(bytes_promise(async move { client.picture(file).await }))
     }
 
+    // --- Live view --- //
+
+    /// Opens the live view of chat `chat`'s tab, with pictures at most
+    /// `maxWidth` pixels wide. Throws an `ErrorView`. See
+    /// `Client::live_view`.
+    #[wasm_bindgen(js_name = liveView)]
+    pub fn live_view(
+        &self,
+        chat: &str,
+        #[wasm_bindgen(js_name = maxWidth)] max_width: u32,
+    ) -> Result<LiveView, JsValue> {
+        let view = self.0.live_view(chat, max_width);
+        view.map(LiveView).map_err(|e| to_js(&e))
+    }
+
     // --- Export --- //
 
     /// Chat `chat` as a Markdown file, made from what this device holds.
@@ -471,15 +492,43 @@ fn bytes_promise(
 /// `range` as the `FileRangeView` that `types.ts` declares: its `data` a
 /// `Uint8Array`, which JSON can't carry.
 fn file_range(range: &FileRangeView) -> JsValue {
-    let object = js_sys::Object::new();
-    let fields = [
+    object([
         ("offset", JsValue::from(range.offset as f64)),
         ("size", JsValue::from(range.size as f64)),
         (
             "data",
             js_sys::Uint8Array::from(range.data.as_slice()).into(),
         ),
-    ];
+    ])
+}
+
+/// `event` as the `LiveViewEvent` that `types.ts` declares: a frame's
+/// `data` a `Uint8Array`, which JSON can't carry.
+fn live_event(event: LiveViewEvent) -> JsValue {
+    match event {
+        LiveViewEvent::Frame {
+            data,
+            width,
+            height,
+            view,
+        } => object([
+            ("kind", "frame".into()),
+            ("data", js_sys::Uint8Array::from(data.as_slice()).into()),
+            ("width", width.into()),
+            ("height", height.into()),
+            ("view", to_js(&view)),
+        ]),
+        LiveViewEvent::State { view } =>
+            object([("kind", "state".into()), ("view", to_js(&view))]),
+        LiveViewEvent::Closed { why } =>
+            object([("kind", "closed".into()), ("why", why.into())]),
+        LiveViewEvent::Paused => object([("kind", "paused".into())]),
+    }
+}
+
+/// A plain JS object of `fields`.
+fn object<const N: usize>(fields: [(&str, JsValue); N]) -> JsValue {
+    let object = js_sys::Object::new();
     for (key, value) in fields {
         js_sys::Reflect::set(&object, &key.into(), &value)
             .expect("A plain object takes a field");
@@ -505,6 +554,73 @@ impl Subscription {
     /// Stops the calls.
     pub fn close(&self) {
         self.closed.set(true);
+    }
+}
+
+#[wasm_bindgen]
+impl LiveView {
+    /// What the view shows next: a frame's `data` is a `Uint8Array`. See
+    /// `LiveView::next`.
+    #[wasm_bindgen(unchecked_return_type = "Promise<LiveViewEvent>")]
+    pub fn next(&self) -> js_sys::Promise {
+        let view = self.0.clone();
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(live_event(view.next().await))
+        })
+    }
+
+    /// Takes the tab's control. Rejects with an `ErrorView` of the home's
+    /// refusal. See `LiveView::take_control`.
+    #[wasm_bindgen(js_name = takeControl, unchecked_return_type = "Promise<void>")]
+    pub fn take_control(&self) -> js_sys::Promise {
+        let view = self.0.clone();
+        promise(async move { view.take_control().await })
+    }
+
+    /// Gives back the tab's control. See `LiveView::give_back`.
+    #[wasm_bindgen(js_name = giveBack, unchecked_return_type = "Promise<void>")]
+    pub fn give_back(&self) -> js_sys::Promise {
+        let view = self.0.clone();
+        promise(async move { view.give_back().await })
+    }
+
+    /// Sends the person's `events`, in order; throws if one isn't a
+    /// `LiveInput`. See `LiveView::input`.
+    pub fn input(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "LiveInput[]")] events: JsValue,
+    ) -> Result<(), JsError> {
+        // The error names no event, which may carry what the person typed.
+        let not_input = || JsError::new("The input isn't a LiveInput[]");
+        let json = js_sys::JSON::stringify(&events).map_err(|_| not_input())?;
+        let events =
+            serde_json::from_str::<Vec<LiveInput>>(&String::from(json))
+                .map_err(|_| not_input())?;
+        self.0.input(events);
+        Ok(())
+    }
+
+    /// Says whether the view is hidden. See `LiveView::set_hidden`.
+    #[wasm_bindgen(js_name = setHidden)]
+    pub fn set_hidden(&self, hidden: bool) {
+        self.0.set_hidden(hidden);
+    }
+
+    /// Resumes a paused view. See `LiveView::go_on`.
+    #[wasm_bindgen(js_name = goOn)]
+    pub fn go_on(&self) {
+        self.0.go_on();
+    }
+
+    /// Asks for pictures at most `maxWidth` pixels wide from now on. See
+    /// `LiveView::resize`.
+    pub fn resize(&self, #[wasm_bindgen(js_name = maxWidth)] max_width: u32) {
+        self.0.resize(max_width);
+    }
+
+    /// Closes the view. See `LiveView::close`.
+    pub fn close(&self) {
+        self.0.close();
     }
 }
 
@@ -561,6 +677,8 @@ mod test {
         declarations.visit::<lexe_bot_client::view::SignupPolicy>();
         declarations.visit::<FileRangeView>();
         declarations.visit::<lexe_bot_client::files::FileWrittenView>();
+        declarations.visit::<LiveViewEvent>();
+        declarations.visit::<LiveInput>();
         let header = "// The types of lexe-bot-client's API, as JSON. \
                       Generated by `cargo test -p\n// lexe-bot-wasm`, \
                       which fails while this file is out of date: run it \

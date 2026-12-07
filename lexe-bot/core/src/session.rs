@@ -611,8 +611,9 @@ pub enum FileChangedOutcome {
     Unknown,
 }
 
-/// What came of a `browser_frame`, tagged by its `kind`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// What came of a `browser_frame`, tagged by its `kind`. Its `Debug` shows a
+/// picture as the count of its bytes.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BrowserFrameOutcome {
     /// A picture of the tab newer than `after`: a JPEG of at most
@@ -683,7 +684,8 @@ pub enum BrowserControlOutcome {
 
 /// A person's input to a tab, tagged by its `kind`. A point is in the
 /// page's viewport, in CSS pixels, as a frame's `width` and `height` are.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Its `Debug` shows its kind alone, and a text's length.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BrowserInput {
     /// The mouse moved to a point, or a button went down or up there.
@@ -764,6 +766,32 @@ impl BrowserFrameOutcome {
     }
 }
 
+impl fmt::Debug for BrowserFrameOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Frame {
+                seq,
+                data,
+                width,
+                height,
+                view,
+            } => f
+                .debug_struct("Frame")
+                .field("seq", seq)
+                .field("bytes", &data.len())
+                .field("width", width)
+                .field("height", height)
+                .field("view", view)
+                .finish_non_exhaustive(),
+            Self::Same { view } =>
+                f.debug_struct("Same").field("view", view).finish(),
+            Self::Closed { why } =>
+                f.debug_struct("Closed").field("why", why).finish(),
+            Self::Unknown => f.write_str("Unknown"),
+        }
+    }
+}
+
 impl BrowserViewState {
     pub const MAX_HOST_CHARS: usize = 100;
     pub const MAX_TITLE_CHARS: usize = 100;
@@ -792,6 +820,25 @@ impl BrowserInput {
     pub const MAX_EVENTS: usize = 64;
     /// The most characters of a `text` event; the home drops a longer one.
     pub const MAX_TEXT_CHARS: usize = 4096;
+}
+
+impl fmt::Debug for BrowserInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Self::Pointer { .. } => "Pointer",
+            Self::Wheel { .. } => "Wheel",
+            Self::Key { .. } => "Key",
+            Self::Text { text } => {
+                let chars = text.chars().count();
+                return f
+                    .debug_struct("Text")
+                    .field("chars", &chars)
+                    .finish_non_exhaustive();
+            }
+            Self::Unknown => return f.write_str("Unknown"),
+        };
+        f.debug_struct(kind).finish_non_exhaustive()
+    }
 }
 
 /// Which part of an item a delta extends.
@@ -3889,6 +3936,65 @@ mod test {
         let debug = format!("{put:?}");
         assert!(!debug.contains("sk_test"), "{debug}");
         assert!(debug.contains("stripe-key"), "{debug}");
+    }
+
+    /// A `browser_input`'s `Debug` shows the events' kinds and a text's
+    /// length, none of the person's points, keys or text; a frame's shows
+    /// the count of its bytes, not the bytes.
+    #[test]
+    fn browser_input_and_pictures_are_not_in_debug() {
+        let events = vec![
+            BrowserInput::Pointer {
+                act: PointerAct::Down,
+                x: 4321,
+                y: 8765,
+                button: PointerButton::Left,
+                clicks: 1,
+            },
+            BrowserInput::Wheel {
+                x: 4321,
+                y: 8765,
+                dx: 0,
+                dy: 9753,
+            },
+            BrowserInput::Key {
+                act: KeyAct::Down,
+                key: "\u{416}".to_owned(),
+                code: "KeyQ".to_owned(),
+                ctrl: false,
+                shift: false,
+                alt: false,
+                meta: false,
+            },
+            BrowserInput::Text {
+                text: "hunter2".to_owned(),
+            },
+        ];
+        let input = ToHome::BrowserInput {
+            chat: ChatId::from_array([2; 16]),
+            events,
+        };
+        let debug = format!("{input:?}");
+        for told in ["4321", "8765", "9753", "\u{416}", "KeyQ", "hunter2"] {
+            assert!(!debug.contains(told), "{debug}");
+        }
+        assert!(debug.contains("Text { chars: 7, .. }"), "{debug}");
+
+        let view =
+            BrowserViewState::new(None, "", BrowserControlState::None, false);
+        let frame = ToClient::BrowserFrame {
+            request: 1,
+            outcome: BrowserFrameOutcome::Frame {
+                seq: 2,
+                data: vec![0xde, 0xad, 0xbe, 0xef],
+                width: 800,
+                height: 600,
+                view,
+            },
+        };
+        let debug = format!("{frame:?}");
+        assert!(!debug.contains("222, 173, 190, 239"), "{debug}");
+        assert!(debug.contains("bytes: 4"), "{debug}");
     }
 
     /// Pins the handshake: its two messages and its hash, for ephemeral keys

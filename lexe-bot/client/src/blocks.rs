@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use lexe_bot_core::{
+    browser::{self, HandOver},
     ids::{ChatId, NodeId},
     log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
     order::Order,
@@ -26,6 +27,7 @@ use lexe_bot_core::{
 use crate::{
     account::{AccountState, LiveItem, MarkdownField},
     connections,
+    live_view::LiveView,
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
@@ -43,12 +45,14 @@ impl AccountState {
         let mut parsed = std::mem::take(&mut self.markdown);
         let mut markdown = HashMap::new();
         let mut titles = std::mem::take(&mut self.titles);
+        let cloud = self.chat_home(&chat).is_some_and(|h| self.is_cloud(&h));
         let mut blocks = Renderer {
             state: self,
             parsed: &mut parsed,
             markdown: &mut markdown,
             titles: &mut titles,
             chat,
+            cloud,
             open: self.turn_open(&chat),
             blocks: Vec::new(),
             turns: Vec::new(),
@@ -172,10 +176,19 @@ impl AccountState {
     }
 
     /// Shows `chat`'s live output in `call`, a running call's block: each
-    /// item's, in the order the items began. Returns whether that changed
-    /// it.
+    /// item's, in the order the items began. A browser call whose output
+    /// ends with [`browser::WAITING`] says so as its title. Returns whether
+    /// that changed it.
     fn show_live_output(&self, chat: ChatId, call: &mut Block) -> bool {
-        let BlockContent::ToolCall { output, .. } = &mut call.content else {
+        let BlockContent::ToolCall {
+            name,
+            title,
+            input,
+            status,
+            output,
+            ..
+        } = &mut call.content
+        else {
             return false;
         };
         let shown = self
@@ -186,10 +199,29 @@ impl AccountState {
                 text: live.tool_output.text(),
             })
             .collect::<Vec<_>>();
-        if *output == shown {
+        let browsing = name.as_deref().filter(|n| LiveView::shows_tool(n));
+        let titled = browsing.map(|name| {
+            let waiting = shown.last().is_some_and(|part| match part {
+                OutputPart::Text { text } =>
+                    text.trim_end().ends_with(browser::WAITING),
+                OutputPart::File { .. } => false,
+            });
+            match waiting {
+                true => ToolTitle {
+                    action: browser::WAITING.to_owned(),
+                    detail: None,
+                },
+                false => ToolTitle::of(Some(name), input, *status),
+            }
+        });
+        let titled = titled.filter(|titled| titled != title);
+        if *output == shown && titled.is_none() {
             return false;
         }
         *output = shown;
+        if let Some(titled) = titled {
+            *title = titled;
+        }
         true
     }
 }
@@ -204,6 +236,9 @@ struct Renderer<'a> {
     /// [`AccountState::titles`].
     titles: &'a mut HashMap<(NodeId, bool), ToolTitle>,
     chat: ChatId,
+    /// Whether the chat's home is a cloud home, whose browser calls a live
+    /// view shows.
+    cloud: bool,
     /// Whether the chat's turn is open, as [`AccountState::turn_open`] says.
     open: bool,
     blocks: Vec<Block>,
@@ -443,6 +478,12 @@ impl Renderer<'_> {
         {
             return self.push(node.id.to_string(), Some(node.at), question);
         }
+        if name == HandOver::TOOL
+            && let Some((_, false)) = result
+            && let Some(hand_over) = self.hand_over(node, input, rest)
+        {
+            return self.push(node.id.to_string(), Some(node.at), hand_over);
+        }
         if name == Pictures::TOOL
             && let Some((output, false)) = result
             && let Some(pictures) = pictures(node, input, output)
@@ -500,6 +541,7 @@ impl Renderer<'_> {
                 exit_code,
                 working_since: None,
                 output,
+                watch: self.cloud && LiveView::shows_tool(name),
                 branches: self.own_branches(node),
             },
         );
@@ -588,6 +630,38 @@ impl Renderer<'_> {
         rest: &[&Node],
     ) -> Option<BlockContent> {
         let Question { question, options } = Question::parse(input).ok()?;
+        let state = self.answered(rest, &options);
+        Some(BlockContent::Question {
+            call: node.id.to_string(),
+            question,
+            options,
+            state,
+        })
+    }
+
+    /// A `browser_hand_over` call's card, from its `input`, answered as a
+    /// question is.
+    fn hand_over(
+        &self,
+        node: &Node,
+        input: &str,
+        rest: &[&Node],
+    ) -> Option<BlockContent> {
+        let HandOver { task } = HandOver::parse(input).ok()?;
+        let answers = [HandOver::DONE, HandOver::COULD_NOT].map(str::to_owned);
+        let state = self.answered(rest, &answers);
+        Some(BlockContent::HandOver {
+            call: node.id.to_string(),
+            task,
+            answers: answers.into(),
+            state,
+        })
+    }
+
+    /// Whether a card of `options`, whose call's path goes on with `rest`,
+    /// is answered: by the first message that follows it, sent or in the
+    /// chat.
+    fn answered(&self, rest: &[&Node], options: &[String]) -> QuestionState {
         let answer = rest
             .iter()
             .find_map(|later| match &later.payload {
@@ -595,20 +669,14 @@ impl Renderer<'_> {
                 _ => None,
             })
             .or_else(|| self.pending_text());
-        let state = match answer {
+        match answer {
             None => QuestionState::Waiting,
             Some(text) => {
                 let picked = options.iter().position(|option| option == text);
                 let picked = picked.and_then(|at| u32::try_from(at).ok());
                 QuestionState::Answered { picked }
             }
-        };
-        Some(BlockContent::Question {
-            call: node.id.to_string(),
-            question,
-            options,
-            state,
-        })
+        }
     }
 
     /// The text of the first message sent to the chat whose user node isn't
@@ -848,6 +916,7 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
                 exit_code: None,
                 working_since: None,
                 output: Vec::new(),
+                watch: false,
                 branches: None,
             };
             let key = match live.text.text().is_empty() {
@@ -1139,6 +1208,11 @@ pub(crate) mod test {
     impl Log {
         /// A log with a home, and a chat on it that this device asked for.
         pub(crate) fn new() -> Self {
+            Self::with_home(HomeKind::Cloud)
+        }
+
+        /// As [`Self::new`], its home of `kind`.
+        fn with_home(kind: HomeKind) -> Self {
             let mut log = Self {
                 state: Self::empty(),
                 seq: 0,
@@ -1149,7 +1223,7 @@ pub(crate) mod test {
                 other_device(),
                 Body::Home(Home {
                     home: home(),
-                    home_kind: HomeKind::Cloud.into(),
+                    home_kind: kind.into(),
                     name: "Cloud".to_owned(),
                     pk: *home_key().public_key(),
                     retired: false,
@@ -1312,7 +1386,11 @@ pub(crate) mod test {
 
     /// A chat created on its home, with a first exchange.
     pub(crate) fn started() -> Log {
-        let mut log = Log::new();
+        started_on(Log::new())
+    }
+
+    /// A chat created on `log`'s home, with a first exchange.
+    fn started_on(mut log: Log) -> Log {
         let request = Request::NewChat {
             chat: chat(),
             text: "Hi".to_owned(),
@@ -1680,6 +1758,126 @@ pub(crate) mod test {
             };
             assert_eq!(title.action, action);
         }
+    }
+
+    /// The card of hand-over `call`, cleaned, in `state`.
+    fn hand_over_card(call: u8, state: QuestionState) -> BlockContent {
+        BlockContent::HandOver {
+            call: id(call).to_string(),
+            task: "Sign in to shop.example".to_owned(),
+            answers: vec!["Done".to_owned(), "I couldn't".to_owned()],
+            state,
+        }
+    }
+
+    /// A `browser_hand_over` call that ran shows as a card of its task,
+    /// cleaned, and of its two answers. It waits until a message follows
+    /// it, which answers it as a question's does.
+    #[test]
+    fn a_hand_over_shows_as_a_card() {
+        let input = r#"{"task":"Sign in to\nshop.example\u202e"}"#;
+        let handed_over = || {
+            let mut log = started();
+            let ran = Some(("Handed over.", &[][..], false));
+            log.call(3, HandOver::TOOL, input, ran);
+            log
+        };
+        let mut log = handed_over();
+        let waiting = hand_over_card(3, QuestionState::Waiting);
+        assert_eq!(log.block(id(3)), Some(waiting));
+        let picked = |picked| QuestionState::Answered { picked };
+        log.send(HandOver::COULD_NOT);
+        let couldnt = hand_over_card(3, picked(Some(1)));
+        assert_eq!(log.block(id(3)), Some(couldnt));
+
+        let mut log = handed_over();
+        log.send("Never mind, I'll do it later");
+        assert_eq!(log.block(id(3)), Some(hand_over_card(3, picked(None))));
+    }
+
+    /// A hand-over shows as a plain call while it is written or runs, and
+    /// once it failed, or if the tool wouldn't take its input.
+    #[test]
+    fn a_hand_over_that_cant_show_is_a_plain_call() {
+        let good = r#"{"task":"Sign in"}"#;
+        let long = format!(r#"{{"task":"{}"}}"#, "a".repeat(81));
+        let inputs = [
+            (good, None),
+            (good, Some(true)),
+            (r#"{"task":" "}"#, Some(false)),
+            (long.as_str(), Some(false)),
+            ("{}", Some(false)),
+        ];
+        for (input, failed) in inputs {
+            let mut log = started();
+            let result = failed.map(|failed| ("Handed over.", &[][..], failed));
+            log.call(3, HandOver::TOOL, input, result);
+            let block = log.block(id(3));
+            let Some(BlockContent::ToolCall { title, .. }) = block else {
+                panic!("A plain call: {input}, {failed:?}, {block:?}");
+            };
+            let action = match failed {
+                Some(false) => "Handed over",
+                _ => "Handing over",
+            };
+            assert_eq!(title.action, action);
+        }
+    }
+
+    /// Whether call `node`'s block offers to watch the browser.
+    fn watches(log: &mut Log, node: NodeId) -> bool {
+        match log.block(node) {
+            Some(BlockContent::ToolCall { watch, .. }) => watch,
+            block => panic!("A call: {block:?}"),
+        }
+    }
+
+    /// A browser call written in a cloud home's chat offers to watch the
+    /// tab, run or not; another tool's call doesn't, nor does a browser
+    /// call still being written, or one in a machine home's chat.
+    #[test]
+    fn a_browser_call_offers_to_watch() {
+        let mut log = started();
+        let opened = Some(("Opened.", &[][..], false));
+        log.call(3, "browser_open", "{}", opened);
+        assert!(watches(&mut log, id(3)));
+        log.call(5, "browser_read", "{}", None);
+        assert!(watches(&mut log, id(5)));
+        log.call(7, "shell", "{}", None);
+        assert!(!watches(&mut log, id(7)));
+        log.delta(id(9), DeltaField::ToolName, "browser_click");
+        assert!(!watches(&mut log, id(9)));
+
+        let mut log = started_on(Log::with_home(HomeKind::Machine));
+        log.call(3, "browser_open", "{}", None);
+        assert!(!watches(&mut log, id(3)));
+    }
+
+    /// A running browser call whose output ends with the line it says while
+    /// it waits for the user to give back control is titled with it, until
+    /// its output goes on. Another tool's call keeps its own title.
+    #[test]
+    fn a_waiting_browser_call_says_so() {
+        let title = |name: &str, pieces: &[&str]| {
+            let mut log = started();
+            log.call(3, name, "{}", None);
+            for piece in pieces {
+                log.delta(id(4), DeltaField::ToolOutput, piece);
+            }
+            match log.block(id(3)) {
+                Some(BlockContent::ToolCall { title, .. }) => title,
+                block => panic!("A call: {block:?}"),
+            }
+        };
+        let waiting = ToolTitle {
+            action: browser::WAITING.to_owned(),
+            detail: None,
+        };
+        let line = format!("{}\n", browser::WAITING);
+        assert_eq!(title("browser_read", &["Reading.\n", &line]), waiting);
+        let read = title("browser_read", &[&line, "Read."]);
+        assert_eq!(read.action, "Reading the page");
+        assert_eq!(title("shell", &[&line]).action, "Running");
     }
 
     impl Log {
@@ -3287,6 +3485,7 @@ pub(crate) mod test {
                 exit_code: None,
                 working_since: None,
                 output: Vec::new(),
+                watch: false,
                 branches: None,
             };
 

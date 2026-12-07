@@ -1166,6 +1166,9 @@ pub enum BlockContent {
         working_since: Option<u64>,
         /// What it gave back so far.
         output: Vec<OutputPart>,
+        /// Whether a UI offers to watch the call's tab in the live view: a
+        /// browser call's, once written, in a cloud home's chat.
+        watch: bool,
         branches: Option<Branches>,
     },
     /// The agent asks to run a tool call, which waits for the answer.
@@ -1206,6 +1209,23 @@ pub enum BlockContent {
         call: String,
         question: String,
         options: Vec<String>,
+        state: QuestionState,
+    },
+    /// The agent hands the user a task in its browser, as a sign-in, by a
+    /// `browser_hand_over` call that ran: a card of the task, as plain text,
+    /// a button that opens the call's tab in the live view and takes its
+    /// control, and a button for each answer, which sends the answer's text
+    /// as a message. The core cleans the task. A call whose input the tool
+    /// wouldn't take shows as a plain `ToolCall` instead, as does one being
+    /// written or run, or one that failed.
+    HandOver {
+        /// The call's node.
+        call: String,
+        task: String,
+        /// The answers, in order: that the user did the task, and that they
+        /// couldn't.
+        answers: Vec<String>,
+        /// Answered as a question is: `picked` indexes `answers`.
         state: QuestionState,
     },
     /// The agent shows the user pictures, by a `show_pictures` call that

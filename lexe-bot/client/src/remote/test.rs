@@ -143,6 +143,7 @@ mod disk;
 mod files;
 mod first_sync;
 mod halted;
+mod live_view;
 mod opened;
 mod quiet;
 mod refused;

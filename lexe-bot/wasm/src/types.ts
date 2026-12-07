@@ -178,7 +178,12 @@ working_since: number | null,
 /**
  * What it gave back so far.
  */
-output: Array<OutputPart>, branches: Branches | null, } | { "kind": "approval", 
+output: Array<OutputPart>, 
+/**
+ * Whether a UI offers to watch the call's tab in the live view: a
+ * browser call's, once written, in a cloud home's chat.
+ */
+watch: boolean, branches: Branches | null, } | { "kind": "approval", 
 /**
  * The tool call's node, which `approve` names.
  */
@@ -208,7 +213,20 @@ grant: Grant, state: OfferState, } | { "kind": "question",
 /**
  * The call's node.
  */
-call: string, question: string, options: Array<string>, state: QuestionState, } | { "kind": "pictures", 
+call: string, question: string, options: Array<string>, state: QuestionState, } | { "kind": "hand_over", 
+/**
+ * The call's node.
+ */
+call: string, task: string, 
+/**
+ * The answers, in order: that the user did the task, and that they
+ * couldn't.
+ */
+answers: Array<string>, 
+/**
+ * Answered as a question is: `picked` indexes `answers`.
+ */
+state: QuestionState, } | { "kind": "pictures", 
 /**
  * The call's node.
  */
@@ -748,7 +766,7 @@ mark: boolean, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere";
 
 /**
  * An entry of a folder.
@@ -1084,6 +1102,47 @@ export type ListItem = {
  * For a task list's item: whether it is ticked.
  */
 checked: boolean | null, blocks: Array<MdBlock>, };
+
+export type LiveButton = "left" | "middle" | "right";
+
+/**
+ * Who holds a tab's control, as this device knows it.
+ */
+export type LiveControl = "mine" | "other" | "none";
+
+/**
+ * The person's input to a tab, tagged by its `kind`. A point is in the
+ * page's viewport, in the CSS pixels of a frame's `width` and `height`.
+ */
+export type LiveInput = { "kind": "pointer", act: LivePointerAct, x: number, y: number, button: LiveButton, clicks: number, } | { "kind": "wheel", x: number, y: number, dx: number, dy: number, } | { "kind": "key", act: LiveKeyAct, key: string, code: string, ctrl: boolean, shift: boolean, alt: boolean, meta: boolean, } | { "kind": "text", text: string, };
+
+export type LiveKeyAct = "down" | "up";
+
+export type LivePointerAct = "move" | "down" | "up";
+
+/**
+ * What a live view shows next, tagged by its `kind`.
+ */
+export type LiveViewEvent = { "kind": "frame", data: Uint8Array<ArrayBuffer>, width: number, height: number, view: LiveViewState, } | { "kind": "state", view: LiveViewState, } | { "kind": "closed", why: string, } | { "kind": "paused" };
+
+/**
+ * The tab, as its view shows it.
+ */
+export type LiveViewState = { 
+/**
+ * The page's host, never its whole address, as plain text; none for a
+ * page without one.
+ */
+host: string | null, 
+/**
+ * The page's title, as plain text; empty for none.
+ */
+title: string, control: LiveControl, 
+/**
+ * A browser call of the agent's waits for the person to give back
+ * control.
+ */
+waiting: boolean, };
 
 /**
  * A block of markdown, tagged by its `kind`.

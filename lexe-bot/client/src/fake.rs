@@ -47,6 +47,12 @@
 //!   would take. One with "my order" gets a `show_order` call of an order of
 //!   two mugs, at the stage its words name ("ordered", "shipped", "out for
 //!   delivery", "delivered", "delayed" or "cancelled"), else out for delivery.
+//! - A message with "browser" in it gets a `browser_open` of a made-up shop's
+//!   sign-in page in the chat's tab of "Cloud"'s browser, then a
+//!   `browser_hand_over` of the sign-in, which ends the turn. A message that is
+//!   just "Done" or "I couldn't" then gets a `browser_read`, which waits while
+//!   this device holds the tab's control, then a reply. A live view shows each
+//!   tab, as `browser.rs` says.
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
@@ -88,6 +94,7 @@ use lexe_bot_core::{
         PaymentPurpose, PaymentState, Period, PlanState, PlanStatus,
         WalletKind, WalletStanding, WalletStatus,
     },
+    browser::{self as agent_browser, HandOver},
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
@@ -150,6 +157,7 @@ use crate::{
     },
 };
 
+mod browser;
 mod files;
 
 /// What the fake lexe.bot offers.
@@ -413,6 +421,12 @@ pub enum Scenario {
     /// Signed in, with the cloud home asleep and keeping as many secrets as
     /// it may, so that it refuses one more once it wakes.
     SecretsFull,
+    /// Signed in, with the cloud home awake and a chat on it waiting at the
+    /// agent's hand-over of its browser, to sign in to a shop.
+    BrowserHandOver,
+    /// As [`Scenario::BrowserHandOver`], with the tab's control held by
+    /// another device.
+    BrowserElsewhere,
 }
 
 impl FromStr for Scenario {
@@ -595,6 +609,11 @@ impl Client {
             Scenario::OfferWaiting => {
                 let cloud = world.wake_cloud();
                 world.offer_waits(cloud, now);
+            }
+            Scenario::BrowserHandOver | Scenario::BrowserElsewhere => {
+                let cloud = world.wake_cloud();
+                let elsewhere = scenario == Scenario::BrowserElsewhere;
+                world.hand_over_waits(cloud, now, elsewhere);
             }
             Scenario::HomeHalted => {
                 let cloud = world.wake_cloud();
@@ -818,6 +837,8 @@ struct FakeHome {
     update: Option<Release>,
     /// A cloud home's files, which its sessions read and change.
     files: files::Tree,
+    /// Each chat's tab in its browser, once its agent opened one.
+    tabs: BTreeMap<ChatId, browser::Tab>,
 }
 
 /// `stop` interrupted the turn.
@@ -1855,7 +1876,9 @@ impl Ctx {
             | Scenario::DiskAlmostFull
             | Scenario::ModelQuiet
             | Scenario::SecretsKept
-            | Scenario::SecretsFull => {
+            | Scenario::SecretsFull
+            | Scenario::BrowserHandOver
+            | Scenario::BrowserElsewhere => {
                 let world = self.lock();
                 let mut account = self.scenario_account(&world);
                 account.email_change = world.new_email.clone().map(|email| {
@@ -2002,7 +2025,9 @@ impl Ctx {
             | Scenario::DiskAlmostFull
             | Scenario::ModelQuiet
             | Scenario::SecretsKept
-            | Scenario::SecretsFull => (),
+            | Scenario::SecretsFull
+            | Scenario::BrowserHandOver
+            | Scenario::BrowserElsewhere => (),
             Scenario::ConnectionFlowOpen => {
                 let flows = world.homes.values();
                 let flows =
@@ -2807,6 +2832,10 @@ impl Ctx {
                 self.answer_files(&mut world, home, message),
             ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. } =>
                 self.answer_secret(&mut world, home, message),
+            ToHome::BrowserFrame { .. }
+            | ToHome::BrowserControl { .. }
+            | ToHome::BrowserInput { .. } =>
+                self.answer_browser(&mut world, home, message),
             ToHome::StartOver => self.start_over(&mut world, home),
             ToHome::Update => {
                 let ctx = self.clone();
@@ -3495,6 +3524,10 @@ impl Ctx {
             self.show_order(home, chat, &words).await
         } else if words.contains("choose") {
             self.ask(home, chat).await
+        } else if words.contains("browser") {
+            self.hand_over(home, chat).await
+        } else if let Some(done) = script::hand_over_answer(text) {
+            self.after_hand_over(home, chat, done).await
         } else if let Some(size) = script::shirt_size(text) {
             self.say(home, chat, &format!("{size} it is.")).await
         } else if let Some(kind) = script::wants(&words) {
@@ -3906,6 +3939,87 @@ impl Ctx {
         self.tool_result(home, chat, &call, script::ASKED, false)
             .await?;
         Ok(Some(Outcome::Done))
+    }
+
+    /// Opens a shop's sign-in page in the chat's tab, then hands the user
+    /// the sign-in, which ends the turn.
+    async fn hand_over(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        self.assistant(home, chat, None, script::BROWSER_REPLY)
+            .await?;
+        let input = script::shop();
+        let call = self
+            .tool_call(home, chat, "browser_open", &input, None)
+            .await?;
+        self.run(home, chat, RunState::Tool);
+        self.lock()
+            .home(home)
+            .tabs
+            .insert(chat, browser::Tab::new());
+        self.tool_result(home, chat, &call, script::SHOP_OPENED, false)
+            .await?;
+        self.run(home, chat, RunState::Thinking);
+        let input = script::hand_over();
+        let call = self
+            .tool_call(home, chat, HandOver::TOOL, &input, None)
+            .await?;
+        self.tool_result(home, chat, &call, script::HANDED_OVER, false)
+            .await?;
+        Ok(Some(Outcome::Done))
+    }
+
+    /// Reads the page once the user answered the hand-over, `done` or not,
+    /// then replies. The read waits while this device holds the tab's
+    /// control, as a real browser call does, saying so in its output.
+    async fn after_hand_over(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        done: bool,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let call = self
+            .tool_call(home, chat, "browser_read", "{}", None)
+            .await?;
+        self.run(home, chat, RunState::Tool);
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let field = DeltaField::ToolOutput;
+        let mut output = String::new();
+        let mut ended = Ok(());
+        if self.holds_control(home, chat) {
+            self.set_waiting(home, chat, true);
+            let waiting = format!("{}\n", agent_browser::WAITING);
+            (output, ended) =
+                self.stream(home, chat, id, field, &waiting).await;
+            while ended.is_ok() && self.holds_control(home, chat) {
+                if self.lock().home(home).stopping.contains(&chat) {
+                    ended = Err(Stopped);
+                }
+                self.platform.sleep(Ctx::DELTA_INTERVAL).await;
+            }
+            self.set_waiting(home, chat, false);
+        }
+        if ended.is_ok() {
+            let (read, reading) =
+                self.stream(home, chat, id, field, script::PAGE_READ).await;
+            output.push_str(&read);
+            ended = reading;
+        }
+        let payload = Payload::ToolResult {
+            call,
+            output: vec![Part::Text { text: output }],
+            is_error: ended.is_err(),
+        };
+        self.node(home, chat, id, payload, None);
+        ended?;
+        self.run(home, chat, RunState::Thinking);
+        let reply = match done {
+            true => script::SIGNED_IN_REPLY,
+            false => script::NOT_SIGNED_IN_REPLY,
+        };
+        self.say(home, chat, reply).await
     }
 
     /// Shows three pictures of mugs, then replies; if `broken`, the third's
@@ -4939,6 +5053,28 @@ impl World {
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
     }
 
+    /// A chat on `home` from a few minutes before `now` whose agent opened
+    /// a shop's sign-in page in its tab and handed the user the sign-in;
+    /// the tab's control held by another device if `elsewhere`.
+    fn hand_over_waits(&mut self, home: HomeId, now: u64, elsewhere: bool) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::BROWSER_ASK, "A mug from the shop");
+        seed.assistant(None, script::BROWSER_REPLY);
+        let open = seed.tool_call("browser_open", &script::shop(), None, None);
+        seed.tool_result(&open, script::SHOP_OPENED, false);
+        let input = script::hand_over();
+        let hand_over = seed.tool_call(HandOver::TOOL, &input, None, None);
+        seed.tool_result(&hand_over, script::HANDED_OVER, false);
+        seed.ack(Outcome::Done);
+        let chat = seed.chat;
+        let mut tab = browser::Tab::new();
+        if elsewhere {
+            tab.control = browser::Holder::Other;
+        }
+        self.home(home).tabs.insert(chat, tab);
+    }
+
     /// A chat on machine home `home` from a few minutes before `now`,
     /// waiting at a command that asks first only because its sandbox is
     /// off.
@@ -5405,6 +5541,7 @@ impl FakeHome {
                 HomeKind::Cloud => files::Tree::cloud(),
                 _ => files::Tree::default(),
             },
+            tabs: BTreeMap::new(),
         }
     }
 
@@ -5700,6 +5837,7 @@ impl<'a> Seeder<'a> {
 mod script {
     use lexe_bot_core::{
         api::{ModelInfo, ModelPrice, ModelsResponse},
+        browser::HandOver,
         ids::ModelId,
         log::Grant,
     };
@@ -6106,6 +6244,47 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
         "Not run: the user sent a message instead of approving it.";
 
     pub(super) const ASK_REPLY: &str = "I'll order the blue shirt.";
+
+    /// A message that gets a hand-over of the agent's browser.
+    pub(super) const BROWSER_ASK: &str =
+        "Order the blue mug from the shop in the browser";
+
+    pub(super) const BROWSER_REPLY: &str =
+        "I'll open the shop. You'll need to sign in there yourself.";
+
+    /// A `browser_open` call's input, of the shop's sign-in page.
+    pub(super) fn shop() -> String {
+        json!({ "url": "https://shop.example/sign-in" }).to_string()
+    }
+
+    pub(super) const SHOP_OPENED: &str = "Opened shop.example: Sign in · Shop";
+
+    /// A `browser_hand_over` call's input, of the shop's sign-in.
+    pub(super) fn hand_over() -> String {
+        json!({ "task": "Sign in to shop.example" }).to_string()
+    }
+
+    /// What a home's `browser_hand_over` says once it handed over.
+    pub(super) const HANDED_OVER: &str =
+        "Handed over. The user's answer comes as their next message.";
+
+    /// Whether message `text` answers a hand-over: as done, or not.
+    pub(super) fn hand_over_answer(text: &str) -> Option<bool> {
+        match text.trim() {
+            HandOver::DONE => Some(true),
+            HandOver::COULD_NOT => Some(false),
+            _ => None,
+        }
+    }
+
+    /// What a `browser_read` of the page says once the user answered.
+    pub(super) const PAGE_READ: &str = "shop.example: Your account · Shop";
+
+    pub(super) const SIGNED_IN_REPLY: &str =
+        "Thanks, you're signed in. I'll order the blue mug now.";
+
+    pub(super) const NOT_SIGNED_IN_REPLY: &str =
+        "No matter. I'll leave the order until you can sign in.";
 
     /// The sizes the fake asks to choose from.
     const SHIRT_SIZES: [&str; 3] = ["Small", "Medium", "Large"];
@@ -6701,6 +6880,7 @@ mod test {
         },
     };
 
+    mod browser;
     mod files;
     mod render_cost;
     mod searches;
@@ -8416,6 +8596,8 @@ mod test {
             ("model_quiet", Scenario::ModelQuiet),
             ("secrets_kept", Scenario::SecretsKept),
             ("secrets_full", Scenario::SecretsFull),
+            ("browser_hand_over", Scenario::BrowserHandOver),
+            ("browser_elsewhere", Scenario::BrowserElsewhere),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

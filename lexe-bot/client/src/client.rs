@@ -42,6 +42,7 @@ use crate::{
     files::{Call, FileRangeView, FileWrittenView},
     intent::{Intent, Secret},
     keys::Keys,
+    live_view::LiveView,
     picture::Kind,
     platform::{MaybeSendSync, Platform},
     update::Update,
@@ -623,6 +624,31 @@ impl Client {
         answered.await.unwrap_or(Err(stopped))
     }
 
+    // --- Live view --- //
+
+    /// Opens the live view of chat `chat`'s tab in its home's browser, with
+    /// pictures at most `max_width` pixels wide, and wakes the home if it
+    /// sleeps. Only a cloud home has a browser.
+    pub fn live_view(
+        &self,
+        chat: &str,
+        max_width: u32,
+    ) -> Result<LiveView, ErrorView> {
+        let (chat, home) = self.inner.read(|state| {
+            let account =
+                state.session.account().ok_or_else(ErrorView::locked)?;
+            let (chat, home) = account.state.known_chat_home(chat)?;
+            match account.state.is_cloud(&home) {
+                true => Ok((chat, home)),
+                false => Err(ErrorView::new(
+                    ErrorKind::Other,
+                    "Only a cloud home's agent has a browser.",
+                )),
+            }
+        })?;
+        Ok(LiveView::open(self.inner.clone(), home, chat, max_width))
+    }
+
     // --- Attachments --- //
 
     /// Seals the file `name`, of `media_type` such as `image/png`, and
@@ -763,6 +789,15 @@ impl Inner {
         change: impl FnOnce(&mut Account) -> R,
     ) -> Option<R> {
         self.update(|state| state.session.account_mut().map(change))
+    }
+
+    /// Changes the signed-in account's state, if there is one, where no
+    /// view shows: no update is sent.
+    pub fn update_unseen<R>(
+        &self,
+        change: impl FnOnce(&mut Account) -> R,
+    ) -> Option<R> {
+        self.lock().session.account_mut().map(change)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

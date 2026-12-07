@@ -34,6 +34,7 @@ pub mod config;
 pub mod credit;
 pub mod files;
 pub mod intent;
+pub mod live_view;
 pub mod markdown;
 pub mod password;
 pub mod platform;
