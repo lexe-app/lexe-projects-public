@@ -1002,7 +1002,7 @@ async fn an_offer_that_names_what_to_connect_asks() {
             "This home doesn't connect Microsoft: it connects Google",
         ),
         (
-            json!({ "kind": "mail", "provider": "dropbox" }),
+            json!({ "kind": "mail", "provider": "box" }),
             "This home doesn't connect that provider: it connects Google",
         ),
         (

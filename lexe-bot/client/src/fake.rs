@@ -5556,12 +5556,10 @@ impl FakeHome {
             runs: BTreeMap::new(),
             streamed: BTreeMap::new(),
             connectable: match kind {
-                HomeKind::Cloud => ConnectionsState::Ready {
-                    providers: vec![
-                        ConnectionProvider::Google,
-                        ConnectionProvider::Microsoft,
-                    ],
-                },
+                HomeKind::Cloud => ConnectionsState::ready(vec![
+                    ConnectionProvider::Google,
+                    ConnectionProvider::Microsoft,
+                ]),
                 _ => ConnectionsState::Unavailable {
                     why: "Only lexe.bot's cloud home connects mail and \
                           calendar for now"

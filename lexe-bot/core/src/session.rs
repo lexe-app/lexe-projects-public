@@ -443,8 +443,14 @@ pub enum RunState {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ConnectionsState {
-    /// It connects these, as its backend configured it.
-    Ready { providers: Vec<ConnectionProvider> },
+    /// It connects `providers`, as its backend configured it, each with
+    /// what `connectable` says it grants there. An older home sends no
+    /// `connectable`, and a newer one an entry per provider.
+    Ready {
+        providers: Vec<ConnectionProvider>,
+        #[serde(default)]
+        connectable: Vec<Connectable>,
+    },
     /// It hasn't read its vault yet, so it can't tell. A flow begun now
     /// waits for the read.
     Starting,
@@ -453,6 +459,29 @@ pub enum ConnectionsState {
     /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+impl ConnectionsState {
+    /// Ready to connect `providers`, each with what this version grants
+    /// there.
+    pub fn ready(providers: Vec<ConnectionProvider>) -> Self {
+        let connectable = providers.iter().map(|&provider| Connectable {
+            provider,
+            grants: provider.grants().to_vec(),
+        });
+        let connectable = connectable.collect();
+        Self::Ready {
+            providers,
+            connectable,
+        }
+    }
+}
+
+/// A provider a home can connect, and what a connection there can grant.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Connectable {
+    pub provider: ConnectionProvider,
+    pub grants: Vec<Grant>,
 }
 
 /// A secret's value, as a client sends it to its home, which alone keeps
@@ -3197,11 +3226,22 @@ mod test {
                 ToClient::Connections {
                     state: ConnectionsState::Ready {
                         providers: vec![ConnectionProvider::Google],
+                        connectable: vec![Connectable {
+                            provider: ConnectionProvider::Google,
+                            grants: vec![Grant::Mail, Grant::Files],
+                        }],
                     },
                 },
                 json!({
                     "kind": "connections",
-                    "state": { "state": "ready", "providers": ["google"] },
+                    "state": {
+                        "state": "ready",
+                        "providers": ["google"],
+                        "connectable": [{
+                            "provider": "google",
+                            "grants": ["mail", "files"],
+                        }],
+                    },
                 }),
             ),
             (
@@ -3907,6 +3947,21 @@ mod test {
             .filter_map(|piece| home.recv(piece).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(events, [HomeEvent::Message(piece)]);
+    }
+
+    /// An older home says its providers alone, which reads as no grants
+    /// said; a newer client is then shown its mail and calendar alone.
+    #[test]
+    fn an_older_homes_connections_read() {
+        let older = r#"{"state":"ready","providers":["google","microsoft"]}"#;
+        let older = serde_json::from_str::<ConnectionsState>(older).unwrap();
+        let providers =
+            vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
+        let expected = ConnectionsState::Ready {
+            providers,
+            connectable: Vec::new(),
+        };
+        assert_eq!(older, expected);
     }
 
     /// A `connect_open`'s `Debug` shows no part of its link.

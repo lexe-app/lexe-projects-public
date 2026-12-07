@@ -701,6 +701,7 @@ pub struct Connection {
 pub enum ConnectionProvider {
     Google,
     Microsoft,
+    Dropbox,
     /// A provider this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -712,6 +713,8 @@ pub enum ConnectionProvider {
 pub enum Grant {
     Mail,
     Calendar,
+    /// The files in the account's drive.
+    Files,
     /// A grant this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1017,14 +1020,24 @@ impl Connection {
 
 impl ConnectionProvider {
     /// The providers this version knows.
-    const KNOWN: [Self; 2] = [Self::Google, Self::Microsoft];
+    const KNOWN: [Self; 3] = [Self::Google, Self::Microsoft, Self::Dropbox];
 
     /// Its name, as the user knows it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Google => "Google",
             Self::Microsoft => "Microsoft",
+            Self::Dropbox => "Dropbox",
             Self::Unknown => "Unknown",
+        }
+    }
+
+    /// What a connection at the provider can grant.
+    pub fn grants(self) -> &'static [Grant] {
+        match self {
+            Self::Google | Self::Microsoft => &[Grant::Mail, Grant::Calendar],
+            Self::Dropbox => &[Grant::Files],
+            Self::Unknown => &[],
         }
     }
 
@@ -1468,6 +1481,30 @@ mod test {
                             "kind": "broken",
                             "why": "Google refused its token",
                         },
+                    },
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Body::Connection {
+                    connection: Connection {
+                        provider: ConnectionProvider::Dropbox,
+                        address: "alice@example.com".to_owned(),
+                        grants: vec![Grant::Files],
+                        state: ConnectionState::Connected,
+                        ..connection()
+                    },
+                    re: Some(re()),
+                },
+                json!({
+                    "kind": "connection",
+                    "connection": {
+                        "id": "0d".repeat(16),
+                        "home": "03".repeat(16),
+                        "provider": "dropbox",
+                        "address": "alice@example.com",
+                        "grants": ["files"],
+                        "state": { "kind": "connected" },
                     },
                     "re": { "writer": "01".repeat(16), "n": 5 },
                 }),

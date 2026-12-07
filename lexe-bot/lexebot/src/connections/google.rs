@@ -168,7 +168,7 @@ impl OAuthProvider for Google {
         match grant {
             Grant::Mail => Self::MAIL,
             Grant::Calendar => Self::CALENDAR,
-            Grant::Unknown => &[],
+            Grant::Files | Grant::Unknown => &[],
         }
     }
 
@@ -176,7 +176,7 @@ impl OAuthProvider for Google {
         match grant {
             Grant::Mail => Some(&self.endpoints.gmail),
             Grant::Calendar => Some(&self.endpoints.calendar),
-            Grant::Unknown => None,
+            Grant::Files | Grant::Unknown => None,
         }
     }
 

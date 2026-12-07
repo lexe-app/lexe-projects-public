@@ -2676,12 +2676,13 @@ pub struct WaitlistRemoveRequest {
 
 // --- Connections --- //
 
-/// The OAuth clients a home connects the user's mail and calendar with, as
-/// the backend is configured; a provider without one isn't offered.
+/// The OAuth clients a home connects the user's mail, calendar and files
+/// with, as the backend is configured; a provider without one isn't offered.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConnectClients {
     pub google: Option<GoogleClient>,
     pub microsoft: Option<MicrosoftClient>,
+    pub dropbox: Option<DropboxClient>,
 }
 
 /// Google's Web client. Every home is given its secret, so nothing rests on
@@ -2695,6 +2696,12 @@ pub struct GoogleClient {
 /// Microsoft's public client, which has no secret.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MicrosoftClient {
+    pub client_id: String,
+}
+
+/// Dropbox's public client, which has no secret.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DropboxClient {
     pub client_id: String,
 }
 
@@ -4171,6 +4178,9 @@ mod test {
                 client_secret: "GOCSPX-secret".to_owned(),
             }),
             microsoft: None,
+            dropbox: Some(DropboxClient {
+                client_id: "dbx-id".to_owned(),
+            }),
         };
         assert!(!format!("{connect:?}").contains("GOCSPX-secret"));
         let start = HomeStartResponse {
@@ -4194,6 +4204,7 @@ mod test {
                         "client_secret": "GOCSPX-secret",
                     },
                     "microsoft": null,
+                    "dropbox": { "client_id": "dbx-id" },
                 },
             }),
         );
@@ -4201,6 +4212,14 @@ mod test {
         let older = json!({ "provider": provider_json, "alarm": null });
         let older = serde_json::from_value::<HomeStartResponse>(older).unwrap();
         assert_eq!(older.connect, ConnectClients::default());
+        // From a backend before Dropbox, and from one with a provider this
+        // version doesn't know.
+        let clients = json!({ "google": null, "microsoft": null });
+        let clients = serde_json::from_value::<ConnectClients>(clients);
+        assert_eq!(clients.unwrap(), ConnectClients::default());
+        let later = json!({ "dropbox": null, "box": { "client_id": "box" } });
+        let later = serde_json::from_value::<ConnectClients>(later);
+        assert_eq!(later.unwrap(), ConnectClients::default());
         let microsoft = MicrosoftClient {
             client_id: "00000000-0000-0000-0000-000000000000".to_owned(),
         };

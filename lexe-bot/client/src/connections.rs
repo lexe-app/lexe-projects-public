@@ -262,7 +262,8 @@ impl AccountState {
             backend.filter(|_| cloud).map(Ok)
         };
         match self.connectable.get(&home) {
-            Some(ConnectionsState::Ready { providers }) => Some(Ok(providers)),
+            Some(ConnectionsState::Ready { providers, .. }) =>
+                Some(Ok(providers)),
             Some(ConnectionsState::Starting) => from_account(),
             Some(ConnectionsState::Unavailable { why }) => Some(Err(why)),
             Some(ConnectionsState::Unknown) => None,
@@ -461,7 +462,8 @@ pub(crate) mod helpers {
                 "https://account.live.com/consent/Manage",
             log::ConnectionProvider::Microsoft =>
                 "https://myapps.microsoft.com",
-            log::ConnectionProvider::Unknown => return None,
+            log::ConnectionProvider::Dropbox
+            | log::ConnectionProvider::Unknown => return None,
         };
         Some(url.to_owned())
     }
@@ -472,7 +474,8 @@ pub(crate) mod helpers {
         match provider {
             log::ConnectionProvider::Google => ConnectionProvider::Google,
             log::ConnectionProvider::Microsoft => ConnectionProvider::Microsoft,
-            log::ConnectionProvider::Unknown => ConnectionProvider::Unknown,
+            log::ConnectionProvider::Dropbox
+            | log::ConnectionProvider::Unknown => ConnectionProvider::Unknown,
         }
     }
 
@@ -492,7 +495,7 @@ pub(crate) mod helpers {
         match grant {
             log::Grant::Mail => Some(Grant::Mail),
             log::Grant::Calendar => Some(Grant::Calendar),
-            log::Grant::Unknown => None,
+            log::Grant::Files | log::Grant::Unknown => None,
         }
     }
 

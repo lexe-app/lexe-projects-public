@@ -14796,9 +14796,7 @@ async fn connects_a_home_by_its_own_flow() {
 
     let url = "https://accounts.google.invalid/authorize?state=1";
     let other = ConnectFlowId::from_array([7; 16]);
-    let ready = ConnectionsState::Ready {
-        providers: vec![WireProvider::Google],
-    };
+    let ready = ConnectionsState::ready(vec![WireProvider::Google]);
     let failed = ConnectOutcome::Failed {
         why: "Not this device's".to_owned(),
     };

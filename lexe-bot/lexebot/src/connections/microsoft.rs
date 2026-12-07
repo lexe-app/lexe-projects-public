@@ -215,14 +215,14 @@ impl OAuthProvider for Microsoft {
         match grant {
             Grant::Mail => Self::MAIL,
             Grant::Calendar => Self::CALENDAR,
-            Grant::Unknown => &[],
+            Grant::Files | Grant::Unknown => &[],
         }
     }
 
     fn api_base(&self, grant: Grant) -> Option<&str> {
         match grant {
             Grant::Mail | Grant::Calendar => Some(&self.endpoints.graph),
-            Grant::Unknown => None,
+            Grant::Files | Grant::Unknown => None,
         }
     }
 

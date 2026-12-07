@@ -1523,9 +1523,7 @@ async fn without_a_provider_an_offer_says_so() {
     let mut world = World::new(HomeKind::Cloud).await;
     let endpoint = ScriptedEndpoint::start(offering("Not yet, then")).await;
     let running = world.start_agent(&endpoint).await;
-    let none = ConnectionsState::Ready {
-        providers: Vec::new(),
-    };
+    let none = ConnectionsState::ready(Vec::new());
     Client::new(&running).connections(none).await;
 
     let chat = chat_id();
@@ -1561,6 +1559,7 @@ async fn an_offer_of_a_provider_waits_for_it() {
     let clients = ConnectClients {
         google: Some(google.client.clone()),
         microsoft: Some(microsoft.client.clone()),
+        dropbox: None,
     };
     let mut world = world_of(clients, &google.url).await;
     let input = "{\"kind\": \"mail\", \"provider\": \"microsoft\"}";
@@ -1570,9 +1569,7 @@ async fn an_offer_of_a_provider_waits_for_it() {
     let mut client = Client::new(&running);
     let providers =
         vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
-    client
-        .connections(ConnectionsState::Ready { providers })
-        .await;
+    client.connections(ConnectionsState::ready(providers)).await;
     google.consent(give(ada()));
     connected(client.connect(&[Grant::Mail]).await);
 
@@ -1701,6 +1698,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
     let clients = ConnectClients {
         google: Some(google.client.clone()),
         microsoft: Some(microsoft.client.clone()),
+        dropbox: None,
     };
     let mut world = world_of(clients, &google.url).await;
     let input = "{\"kind\": \"mail\", \"account\": \"ada@example.com\"}";
@@ -1710,9 +1708,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
         || vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
     let running = world.start_agent(&endpoint).await;
     let mut client = Client::new(&running);
-    let ready = ConnectionsState::Ready {
-        providers: providers(),
-    };
+    let ready = ConnectionsState::ready(providers());
     client.connections(ready).await;
     google.consent(give(ada()));
     let ada = connected(client.connect(&[Grant::Mail]).await);
@@ -1753,9 +1749,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
 
     let running = world.start_agent(&endpoint).await;
     let mut client = Client::new(&running);
-    let ready = ConnectionsState::Ready {
-        providers: providers(),
-    };
+    let ready = ConnectionsState::ready(providers());
     client.connections(ready).await;
     google.consent(give(bob()));
     connected(client.connect(&[Grant::Mail]).await);
@@ -2145,6 +2139,7 @@ async fn microsoft_world() -> (World, FakeMicrosoft) {
     let clients = ConnectClients {
         google: None,
         microsoft: Some(microsoft.client.clone()),
+        dropbox: None,
     };
     let world = world_of(clients, &microsoft.url).await;
     (world, microsoft)
@@ -2165,6 +2160,7 @@ fn clients(google: &FakeGoogle) -> ConnectClients {
     ConnectClients {
         google: Some(google.client.clone()),
         microsoft: None,
+        dropbox: None,
     }
 }
 
@@ -2198,9 +2194,7 @@ fn give(account: GoogleAccount) -> Consent {
 }
 
 fn ready() -> ConnectionsState {
-    ConnectionsState::Ready {
-        providers: vec![ConnectionProvider::Google],
-    }
+    ConnectionsState::ready(vec![ConnectionProvider::Google])
 }
 
 fn vault_of(entries: &[&OAuthEntry]) -> Vault {
@@ -2303,9 +2297,7 @@ impl<'a> Client<'a> {
             ..Self::new(running)
         };
         let providers = vec![provider];
-        client
-            .connections(ConnectionsState::Ready { providers })
-            .await;
+        client.connections(ConnectionsState::ready(providers)).await;
         client
     }
 

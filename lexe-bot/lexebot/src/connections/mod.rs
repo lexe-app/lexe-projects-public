@@ -1113,9 +1113,7 @@ impl Connections {
         match held {
             VaultState::Open { .. } => {
                 let providers = providers.iter().map(|p| p.provider());
-                ConnectionsState::Ready {
-                    providers: providers.collect(),
-                }
+                ConnectionsState::ready(providers.collect())
             }
             VaultState::Unread => ConnectionsState::Starting,
             VaultState::Absent { why } | VaultState::Unreadable { why, .. } =>

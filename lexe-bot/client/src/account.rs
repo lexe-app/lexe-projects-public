@@ -3923,12 +3923,7 @@ mod test {
         };
         let said = [
             (cloud, unopened),
-            (
-                machine,
-                ConnectionsState::Ready {
-                    providers: vec![LogProvider::Google],
-                },
-            ),
+            (machine, ConnectionsState::ready(vec![LogProvider::Google])),
         ];
         for (home, state_said) in said {
             let message = ToClient::Connections { state: state_said };
