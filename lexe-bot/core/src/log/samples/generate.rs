@@ -26,8 +26,8 @@ use crate::{
         BlobRef, Connection, ConnectionProvider, ConnectionState, Deposit,
         Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
         MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload, Prompt,
-        Record, Request, Routine, Schedule, Settings, Usage, WalletBudget,
-        model::NotApplied,
+        Record, Request, Routine, Schedule, SecretUse, Settings, Usage,
+        UserSecret, WalletBudget, model::NotApplied,
     },
 };
 
@@ -53,6 +53,7 @@ pub(super) fn logs() -> Vec<Log> {
         memory(),
         titles(),
         runs_by_hand(),
+        secrets(),
     ]
 }
 
@@ -1966,6 +1967,71 @@ fn runs_by_hand() -> Log {
 
 // --- Ids --- //
 
+fn secrets() -> Log {
+    let mut log = Log::new(
+        "secrets",
+        "Each home's secrets, by name, the latest winning: kept, replaced, \
+         deleted and kept again, each only its home's; and one with a use no \
+         release knows.",
+        0x0a,
+    );
+    let cloud = log.cloud(cloud_home());
+    let mac = log.machine(machine_home(), 0x2c);
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let body = home(machine_home(), HomeKind::Machine, "Laptop", mac, false);
+    log.write(d1(), body, "And a machine home.");
+    let request = [SecretUse::Request];
+    let both = [SecretUse::Request, SecretUse::Program];
+    let stripe = &["api.stripe.com"][..];
+    log.write(
+        cloud_home(),
+        secret(cloud_home(), "stripe-key", &request, stripe),
+        "The cloud home keeps a secret for requests to a site.",
+    );
+    log.write(
+        cloud_home(),
+        secret(cloud_home(), "stripe-key", &both, stripe),
+        "Its value is replaced, for programs too.",
+    );
+    log.write(
+        cloud_home(),
+        secret(cloud_home(), "npm-token", &[SecretUse::Program], &[]),
+        "Another, for programs alone.",
+    );
+    log.write(
+        cloud_home(),
+        secret(cloud_home(), "npm-token", &[], &[]),
+        "It is deleted.",
+    );
+    log.write(
+        cloud_home(),
+        secret(cloud_home(), "old-key", &[], &[]),
+        "One never kept is deleted all the same.",
+    );
+    log.reject(
+        machine_home(),
+        secret(cloud_home(), "github-token", &[SecretUse::Program], &[]),
+        Rejection::NotItsHome,
+        "Another home's is rejected,",
+    );
+    log.reject(
+        d1(),
+        secret(cloud_home(), "github-token", &[SecretUse::Program], &[]),
+        Rejection::NotHome,
+        "as is a device's.",
+    );
+    log.edited(
+        cloud_home(),
+        secret(cloud_home(), "site-login", &request, &["example.com"]),
+        |json| json["body"]["uses"] = json!(["request", "type_in_page"]),
+        Expect::Applied,
+        "A secret with a use no release knows, which is kept.",
+    );
+    log
+}
+
 fn d1() -> WriterId {
     device(0xd1)
 }
@@ -2168,6 +2234,15 @@ fn routine(
         deleted: false,
         rest: Map::new(),
     }
+}
+
+fn secret(home: HomeId, name: &str, uses: &[SecretUse], sites: &[&str]) -> Body {
+    Body::Secret(UserSecret {
+        home,
+        name: name.to_owned(),
+        uses: uses.to_vec(),
+        sites: sites.iter().map(|site| site.to_string()).collect(),
+    })
 }
 
 fn connection(connection: Connection, re: Option<RecordRef>) -> Body {

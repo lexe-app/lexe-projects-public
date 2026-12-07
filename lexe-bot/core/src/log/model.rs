@@ -22,9 +22,9 @@
 //! - Devices write `home`, `settings`, `delete` and `deposit`; a home writing
 //!   one is rejected. A device may write any `request`, and a home only one
 //!   whose record names itself.
-//! - A chat's `chat`, `node` and `head` records are its home's, and a routine's
-//!   and a connection's are its home's: another writer's are rejected. A home
-//!   is a writer some `home` record named.
+//! - A chat's `chat`, `node` and `head` records are its home's, and a
+//!   routine's, a connection's and a secret's are its home's: another
+//!   writer's are rejected. A home is a writer some `home` record named.
 //! - A home's `memory` is a device's or that home's: another home's is
 //!   rejected, as is one for a home unknown or retired. A text longer than
 //!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
@@ -88,8 +88,8 @@ use crate::{
     ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     log::{
         Body, Connection, Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload,
-        Prompt, Record, RecordRef, Request, Routine, RoutineRun, Settings,
-        SignedRecord,
+        Prompt, Record, RecordRef, Request, Routine, RoutineRun,
+        Settings, SignedRecord, UserSecret,
     },
 };
 
@@ -121,6 +121,8 @@ pub struct Model {
     prompts: BTreeMap<HomeId, Prompt>,
     memories: BTreeMap<HomeId, MemoryEntry>,
     connections: BTreeMap<ConnectionId, Connection>,
+    /// Each home's secrets, by name, deleted ones included.
+    secrets: BTreeMap<(HomeId, String), UserSecret>,
     /// Every request routed, by its name.
     requests: BTreeMap<RecordRef, RequestState>,
     /// The pending requests, by sequence number.
@@ -383,6 +385,7 @@ impl Model {
             prompts: BTreeMap::new(),
             memories: BTreeMap::new(),
             connections: BTreeMap::new(),
+            secrets: BTreeMap::new(),
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
             user_nodes: BTreeMap::new(),
@@ -632,6 +635,15 @@ impl Model {
                 let answered = self.answer(seq, home, re, None, answer);
                 self.connections.insert(connection.id, connection);
                 answered
+            }
+            Body::Secret(secret) => {
+                let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
+                if secret.home != home {
+                    return Err(Rejection::NotItsHome);
+                }
+                let name = (home, secret.name.clone());
+                self.secrets.insert(name, secret);
+                None
             }
             Body::Unknown => None,
         };
@@ -1155,6 +1167,22 @@ impl Model {
     /// Every connection, disconnected ones included.
     pub fn connections(&self) -> impl Iterator<Item = &Connection> {
         self.connections.values()
+    }
+
+    /// `home`'s secret `name` as its latest record says, deleted or not.
+    pub fn secret(&self, home: &HomeId, name: &str) -> Option<&UserSecret> {
+        self.secrets.get(&(*home, name.to_owned()))
+    }
+
+    /// The secrets `home` keeps, not deleted, by name.
+    pub fn secrets(&self, home: &HomeId) -> impl Iterator<Item = &UserSecret> {
+        let home = *home;
+        let range = (home, String::new())..;
+        self.secrets
+            .range(range)
+            .take_while(move |((of, _), _)| *of == home)
+            .map(|(_, secret)| secret)
+            .filter(|secret| !secret.is_deleted())
     }
 
     /// `home`'s pending requests, in log order: its work.

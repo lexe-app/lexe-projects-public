@@ -1470,6 +1470,7 @@ mod helpers {
             Body::Memory(_) => "memory",
             Body::Connection { .. } => "connection",
             Body::Deposit(_) => "deposit",
+            Body::Secret(_) => "secret",
             Body::Unknown => "unknown",
         }
     }

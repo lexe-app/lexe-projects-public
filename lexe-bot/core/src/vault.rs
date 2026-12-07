@@ -1,5 +1,6 @@
-//! A home's vault: the secrets of its connections, as one JSON document,
-//! which the backend keeps sealed under the home's [`VaultKey`].
+//! A home's vault: the secrets of its connections and the secrets the user
+//! keeps there, as one JSON document, which the backend keeps sealed under
+//! the home's [`VaultKey`].
 //!
 //! `{ "format": 1, "entries": [...] }`. A home that rewrites the vault keeps
 //! what it doesn't know as it came: an entry of a kind or provider it doesn't
@@ -19,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::{
     ids::{ConnectionId, HomeId},
     keys::AgentSecret,
-    log::{ConnectionProvider, model::Model},
+    log::{ConnectionProvider, Lossless, SecretUse, model::Model},
     seal::{self, OpenError, TooLong},
 };
 
@@ -38,11 +39,14 @@ pub struct Vault {
     pub rest: Map<String, Value>,
 }
 
-/// A connection's secrets, or an entry this version can't read, kept whole.
+/// A connection's secrets, a secret of the user's, or an entry this version
+/// can't read, kept whole.
 #[derive(Clone, PartialEq)]
 pub enum VaultEntry {
     /// `"kind": "oauth"`.
     OAuth(OAuthEntry),
+    /// `"kind": "secret"`.
+    Secret(SecretEntry),
     Unknown(Value),
 }
 
@@ -57,6 +61,20 @@ pub struct OAuthEntry {
     pub refresh_token: String,
     /// The scopes the provider gave.
     pub scopes: Vec<String>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// A secret of the user's, which its `secret` record names
+/// ([`UserSecret`](crate::log::UserSecret)).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretEntry {
+    pub name: String,
+    /// Secret.
+    pub value: String,
+    pub uses: Vec<Lossless<SecretUse>>,
+    pub sites: Vec<String>,
     /// Fields this version doesn't know, kept as they came.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -148,6 +166,46 @@ impl Vault {
         pruned
     }
 
+    /// Squares the user's secrets with the log, as `model` reads it: drops
+    /// each that the log doesn't show `home` keeping, and gives the others
+    /// the uses and sites the log shows, so that a vault the server rolled
+    /// back brings back no deleted secret, nor a use the user took away.
+    /// Returns whether it changed anything.
+    pub fn square_secrets(&mut self, model: &Model, home: &HomeId) -> bool {
+        let before = self.entries.len();
+        let mut changed = false;
+        self.entries.retain_mut(|entry| {
+            let VaultEntry::Secret(entry) = entry else {
+                return true;
+            };
+            let Some(kept) = model
+                .secret(home, &entry.name)
+                .filter(|secret| !secret.is_deleted())
+            else {
+                return false;
+            };
+            let uses = entry.uses.iter().map(|used| **used);
+            if !uses.eq(kept.uses.iter().copied()) {
+                entry.uses = kept.uses.iter().map(|used| (*used).into()).collect();
+                changed = true;
+            }
+            if entry.sites != kept.sites {
+                entry.sites = kept.sites.clone();
+                changed = true;
+            }
+            true
+        });
+        changed || self.entries.len() != before
+    }
+
+    /// The user's secrets.
+    pub fn secrets(&self) -> impl Iterator<Item = &SecretEntry> {
+        self.entries.iter().filter_map(|entry| match entry {
+            VaultEntry::Secret(entry) => Some(entry),
+            _ => None,
+        })
+    }
+
     fn to_json(&self) -> Vec<u8> {
         #[derive(Serialize)]
         struct Document<'a> {
@@ -189,6 +247,14 @@ impl Vault {
 
 impl VaultEntry {
     const OAUTH: &str = "oauth";
+    const SECRET: &str = "secret";
+}
+
+impl SecretEntry {
+    /// Whether it may be used as `used`.
+    pub fn is_for(&self, used: SecretUse) -> bool {
+        self.uses.iter().any(|kept| **kept == used)
+    }
 }
 
 impl Serialize for VaultEntry {
@@ -197,14 +263,19 @@ impl Serialize for VaultEntry {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
-        struct Tagged<'a> {
+        struct Tagged<'a, T> {
             kind: &'static str,
             #[serde(flatten)]
-            entry: &'a OAuthEntry,
+            entry: &'a T,
         }
         match self {
             Self::OAuth(entry) => Tagged {
                 kind: Self::OAUTH,
+                entry,
+            }
+            .serialize(serializer),
+            Self::Secret(entry) => Tagged {
+                kind: Self::SECRET,
                 entry,
             }
             .serialize(serializer),
@@ -220,21 +291,26 @@ impl<'de> Deserialize<'de> for VaultEntry {
         deserializer: D,
     ) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        let oauth = value
-            .as_object()
-            .filter(|fields| {
-                fields.get("kind").and_then(Value::as_str) == Some(Self::OAUTH)
-            })
-            .and_then(|fields| {
-                let mut fields = fields.clone();
-                fields.remove("kind");
-                serde_json::from_value::<OAuthEntry>(Value::Object(fields)).ok()
-            })
-            .filter(|entry| entry.provider != ConnectionProvider::Unknown);
-        Ok(match oauth {
-            Some(entry) => Self::OAuth(entry),
-            None => Self::Unknown(value),
-        })
+        // The entry's fields but its kind, if it is of kind `kind`.
+        let of_kind = |kind: &str| {
+            let fields = value.as_object()?;
+            if fields.get("kind").and_then(Value::as_str) != Some(kind) {
+                return None;
+            }
+            let mut fields = fields.clone();
+            fields.remove("kind");
+            Some(Value::Object(fields))
+        };
+        let oauth = of_kind(Self::OAUTH)
+            .and_then(|fields| serde_json::from_value::<OAuthEntry>(fields).ok())
+            .filter(|entry| entry.provider != ConnectionProvider::Unknown)
+            .map(Self::OAuth);
+        let secret = || {
+            let fields = of_kind(Self::SECRET)?;
+            serde_json::from_value::<SecretEntry>(fields).ok()
+        };
+        let known = oauth.or_else(|| secret().map(Self::Secret));
+        Ok(known.unwrap_or(Self::Unknown(value)))
     }
 }
 
@@ -254,8 +330,20 @@ impl fmt::Debug for VaultEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OAuth(entry) => entry.fmt(f),
+            Self::Secret(entry) => entry.fmt(f),
             Self::Unknown(_) => f.write_str("Unknown(..)"),
         }
+    }
+}
+
+/// Redacts the value, and what this version doesn't know.
+impl fmt::Debug for SecretEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretEntry")
+            .field("name", &self.name)
+            .field("uses", &self.uses)
+            .field("sites", &self.sites)
+            .finish_non_exhaustive()
     }
 }
 
@@ -284,7 +372,7 @@ mod test {
         ids::WriterId,
         log::{
             Body, Connection, ConnectionState, Grant, Home, HomeKind, Record,
-            SignedRecord,
+            SignedRecord, UserSecret,
         },
     };
 
@@ -307,6 +395,16 @@ mod test {
             subject: "110169484474386276334".to_owned(),
             refresh_token: "1//0refresh".to_owned(),
             scopes: vec!["openid".to_owned(), "email".to_owned()],
+            rest: Map::new(),
+        }
+    }
+
+    fn secret(name: &str, uses: &[SecretUse], sites: &[&str]) -> SecretEntry {
+        SecretEntry {
+            name: name.to_owned(),
+            value: "sk_live_0123456789".to_owned(),
+            uses: uses.iter().map(|used| (*used).into()).collect(),
+            sites: sites.iter().map(|site| site.to_string()).collect(),
             rest: Map::new(),
         }
     }
@@ -576,6 +674,101 @@ mod test {
         assert!(old.prune(&model, &home()).is_empty());
     }
 
+    /// Pins a secret's entry, which keeps what this version doesn't know of
+    /// it: a field, and a use.
+    #[test]
+    fn secret_entry_json_snapshot() {
+        let uses = [SecretUse::Request, SecretUse::Program];
+        let entry = secret("stripe-key", &uses, &["api.stripe.com"]);
+        let json = json!({
+            "format": 1,
+            "entries": [{
+                "kind": "secret",
+                "name": "stripe-key",
+                "value": "sk_live_0123456789",
+                "uses": ["request", "program"],
+                "sites": ["api.stripe.com"],
+            }],
+        });
+        let vault = vault(vec![VaultEntry::Secret(entry)]);
+        assert_eq!(json_of(&vault), json);
+        assert_eq!(from(json).unwrap(), vault);
+
+        let mut newer = json_of(&vault);
+        newer["entries"][0]["uses"] = json!(["request", "type_in_page"]);
+        newer["entries"][0]["pages"] = json!(["example.com"]);
+        let read = from(newer.clone()).unwrap();
+        let VaultEntry::Secret(entry) = &read.entries[0] else {
+            panic!("Not a secret: {read:?}");
+        };
+        assert!(entry.is_for(SecretUse::Request));
+        assert!(!entry.is_for(SecretUse::Program));
+        assert_eq!(json_of(&read), newer);
+    }
+
+    /// The log decides which secrets the vault keeps, and their uses and
+    /// sites; the value is the vault's.
+    #[test]
+    fn the_log_decides_which_secrets_exist() {
+        let account = ed25519::KeyPair::from_seed(&[3; 32]);
+        let home_key = ed25519::KeyPair::from_seed(&[4; 32]);
+        let mut model = Model::new(*account.public_key(), 0);
+        let mut apply = |key: &ed25519::KeyPair, writer: WriterId, body| {
+            let n = model.next_n(&writer);
+            let record = Record {
+                v: Record::VERSION,
+                epoch: 0,
+                writer,
+                n,
+                at: 0,
+                body,
+            };
+            let seq = model.seq() + 1;
+            model.apply(seq, SignedRecord::sign(key, record)).unwrap();
+        };
+        let record = Home {
+            home: home(),
+            home_kind: HomeKind::Cloud.into(),
+            name: "Cloud".to_owned(),
+            pk: *home_key.public_key(),
+            retired: false,
+            rest: Map::new(),
+        };
+        apply(&account, WriterId::from_array([0xd0; 16]), Body::Home(record));
+        let (request, program) = (SecretUse::Request, SecretUse::Program);
+        let records = [
+            ("kept", vec![request], vec!["a.com"]),
+            ("narrowed", vec![program], vec![]),
+            ("deleted", vec![], vec![]),
+        ];
+        for (name, uses, sites) in records {
+            let secret = UserSecret {
+                home: home(),
+                name: name.to_owned(),
+                uses,
+                sites: sites.into_iter().map(str::to_owned).collect(),
+            };
+            apply(&home_key, home().into(), Body::Secret(secret));
+        }
+
+        let entries = [
+            secret("kept", &[request], &["a.com"]),
+            secret("narrowed", &[request, program], &["a.com"]),
+            secret("deleted", &[program], &[]),
+            secret("unrecorded", &[program], &[]),
+        ];
+        let mut old = vault(entries.map(VaultEntry::Secret).into());
+        old.entries.push(VaultEntry::OAuth(oauth(1)));
+        assert!(old.square_secrets(&model, &home()));
+        let squared = vault(vec![
+            VaultEntry::Secret(secret("kept", &[request], &["a.com"])),
+            VaultEntry::Secret(secret("narrowed", &[program], &[])),
+            VaultEntry::OAuth(oauth(1)),
+        ]);
+        assert_eq!(old, squared);
+        assert!(!old.square_secrets(&model, &home()));
+    }
+
     #[test]
     fn debug_redacts_secrets() {
         let mut entry = oauth(7);
@@ -583,15 +776,27 @@ mod test {
             .rest
             .insert("dpop_key".to_owned(), json!("dpop-secret"));
         let unknown = json!({ "kind": "password", "password": "app-secret" });
-        let mut vault =
-            vault(vec![VaultEntry::OAuth(entry), VaultEntry::Unknown(unknown)]);
+        let mut kept = secret("stripe-key", &[SecretUse::Program], &[]);
+        kept.rest.insert("pin".to_owned(), json!("kept-secret"));
+        let mut vault = vault(vec![
+            VaultEntry::OAuth(entry),
+            VaultEntry::Unknown(unknown),
+            VaultEntry::Secret(kept),
+        ]);
         vault.rest.insert("pin".to_owned(), json!("rest-secret"));
         let shown = format!("{vault:?}");
-        for secret in
-            ["1//0refresh", "dpop-secret", "app-secret", "rest-secret"]
-        {
+        let secrets = [
+            "1//0refresh",
+            "dpop-secret",
+            "app-secret",
+            "rest-secret",
+            "sk_live",
+            "kept-secret",
+        ];
+        for secret in secrets {
             assert!(!shown.contains(secret), "{shown}");
         }
+        assert!(shown.contains("stripe-key"), "{shown}");
         assert!(shown.contains(&"07".repeat(16)), "{shown}");
     }
 }

@@ -402,6 +402,7 @@ impl Home {
             ToHome::Update => self.switch_release(client),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
+            ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. } => (),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }

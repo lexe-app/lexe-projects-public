@@ -14,11 +14,13 @@
 //! - [`release`]: which release of `lexebot` a build is, and the signed
 //!   manifest of each deployment's latest.
 //! - [`seal`]: sealing records and blobs under the log key.
+//! - [`secret`]: the rules of the user's secrets that a cloud home keeps.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
 //! - [`skills`]: the names of the agent's built-in skills.
 //! - [`text`]: the characters that can make a label read as other than it is.
-//! - [`vault`]: the secrets of a home's connections, sealed for the backend.
+//! - [`vault`]: the secrets of a home's connections and the user's, sealed
+//!   for the backend.
 //! - [`version`]: lexe.bot's version, and what each of its programs says it is.
 
 // The account detail's JSON snapshot nests deeper than `json!` may by default.
@@ -36,6 +38,7 @@ pub mod products;
 pub mod question;
 pub mod release;
 pub mod seal;
+pub mod secret;
 pub mod session;
 pub mod skills;
 pub mod text;

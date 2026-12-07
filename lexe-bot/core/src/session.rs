@@ -49,8 +49,9 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use crate::{
     ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId, UploadId},
     keys::SessionPsk,
-    log::{ConnectionProvider, Grant},
+    log::{ConnectionProvider, Grant, SecretUse},
     release::Release,
+    secret::Refusal,
     version::Software,
 };
 
@@ -187,6 +188,19 @@ pub enum ToHome {
     /// it stops, and the clients connect again. A home with no update ready
     /// answers `update_refused`, and one older than the message ignores it.
     Update,
+    /// Keep secret `name` with `value`, for `uses`, and with `sites` for
+    /// the `request` use, in place of any secret of that name. Only a cloud
+    /// home keeps secrets. The answer, `secret_changed`, echoes `request`;
+    /// a home older than the message ignores it.
+    PutSecret {
+        request: u64,
+        name: String,
+        value: SecretValue,
+        uses: Vec<SecretUse>,
+        sites: Vec<String>,
+    },
+    /// Delete secret `name`. The answer, `secret_changed`, echoes `request`.
+    DeleteSecret { request: u64, name: String },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -308,6 +322,12 @@ pub enum ToClient {
     /// Why the home didn't update, as `update` asked, in words for its
     /// user, to the client that asked alone. The home changed nothing.
     UpdateRefused { why: String },
+    /// The answer to `put_secret` or `delete_secret` `request`, to the
+    /// client that asked alone.
+    SecretChanged {
+        request: u64,
+        outcome: SecretOutcome,
+    },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
@@ -388,6 +408,25 @@ pub enum ConnectionsState {
     /// Neither connects nor uses a connection, as `why` says.
     Unavailable { why: String },
     /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A secret's value, as a client sends it to its home, which alone keeps
+/// it: its `Debug` shows none of it.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(String);
+
+/// How a `put_secret` or a `delete_secret` ended, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SecretOutcome {
+    /// The vault and the log have it.
+    Done,
+    /// The home changed nothing, as the refusal says.
+    Refused(Refusal),
+    /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
 }
@@ -681,6 +720,8 @@ impl ClientSession {
             | ToHome::MakeFolder { .. }
             | ToHome::RenameFile { .. }
             | ToHome::RemoveFile { .. }
+            | ToHome::PutSecret { .. }
+            | ToHome::DeleteSecret { .. }
             | ToHome::StartOver
             | ToHome::Update => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
@@ -1164,6 +1205,24 @@ impl fmt::Debug for ConnectUrl {
     }
 }
 
+impl SecretValue {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// The value, for the vault and for the tools that put it where it is
+    /// used.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue(..)")
+    }
+}
+
 // --- Disk --- //
 
 impl DiskUse {
@@ -1501,6 +1560,7 @@ mod test {
     use crate::{
         keys::{AgentSecret, BotSeed},
         release::Commit,
+        secret::SecretField,
     };
 
     const NOW: u64 = 1_700_000_000;
@@ -2553,6 +2613,34 @@ mod test {
             ),
             (ToHome::StartOver, json!({ "kind": "start_over" })),
             (ToHome::Update, json!({ "kind": "update" })),
+            (
+                ToHome::PutSecret {
+                    request: 4,
+                    name: "stripe-key".to_owned(),
+                    value: SecretValue::new("sk_test_0123".to_owned()),
+                    uses: vec![SecretUse::Request],
+                    sites: vec!["api.stripe.com".to_owned()],
+                },
+                json!({
+                    "kind": "put_secret",
+                    "request": 4,
+                    "name": "stripe-key",
+                    "value": "sk_test_0123",
+                    "uses": ["request"],
+                    "sites": ["api.stripe.com"],
+                }),
+            ),
+            (
+                ToHome::DeleteSecret {
+                    request: 5,
+                    name: "stripe-key".to_owned(),
+                },
+                json!({
+                    "kind": "delete_secret",
+                    "request": 5,
+                    "name": "stripe-key",
+                }),
+            ),
         ];
         for (message, json) in to_home {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -2972,6 +3060,35 @@ mod test {
                 },
                 json!({ "kind": "update_refused", "why": "No update is ready" }),
             ),
+            (
+                ToClient::SecretChanged {
+                    request: 4,
+                    outcome: SecretOutcome::Done,
+                },
+                json!({
+                    "kind": "secret_changed",
+                    "request": 4,
+                    "outcome": { "kind": "done" },
+                }),
+            ),
+            (
+                ToClient::SecretChanged {
+                    request: 5,
+                    outcome: SecretOutcome::Refused(Refusal::of(
+                        SecretField::Name,
+                        "No secret is named stripe-key",
+                    )),
+                },
+                json!({
+                    "kind": "secret_changed",
+                    "request": 5,
+                    "outcome": {
+                        "kind": "refused",
+                        "field": "name",
+                        "why": "No secret is named stripe-key",
+                    },
+                }),
+            ),
         ];
         for (message, json) in to_client {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -3056,6 +3173,21 @@ mod test {
         let debug = format!("{open:?}");
         assert!(!debug.contains("5ec2e7"), "{debug}");
         assert!(!debug.contains("accounts.google.com"), "{debug}");
+    }
+
+    /// A `put_secret`'s `Debug` shows no part of its value.
+    #[test]
+    fn a_secrets_value_is_not_in_debug() {
+        let put = ToHome::PutSecret {
+            request: 4,
+            name: "stripe-key".to_owned(),
+            value: SecretValue::new("sk_test_0123".to_owned()),
+            uses: vec![SecretUse::Program],
+            sites: Vec::new(),
+        };
+        let debug = format!("{put:?}");
+        assert!(!debug.contains("sk_test"), "{debug}");
+        assert!(debug.contains("stripe-key"), "{debug}");
     }
 
     /// Pins the handshake: its two messages and its hash, for ephemeral keys

@@ -51,6 +51,9 @@ The keys are test keys, for these logs alone.
 - `runs-by-hand`: a routine run by hand, answered by its home's run of it
   and an ack, with no routine record; and one naming a chat, and one of a
   routine the home doesn't have, each refused by an ack.
+- `secrets`: each home's secrets, by name, the latest winning: kept,
+  replaced, deleted, and deleted though never kept; one from another home
+  or a device, rejected; and one with a use no release knows, kept.
 
 ## Adding samples
 

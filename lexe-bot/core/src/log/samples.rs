@@ -67,6 +67,11 @@ struct Summary {
     routines: Vec<RoutineSummary>,
     /// Each connection's latest `connection` record.
     connections: Vec<Value>,
+    /// Each home's secrets that are kept, by home and name, as their latest
+    /// `secret` records say. Absent while there are none, as in the samples
+    /// from before them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<Value>,
     writers: Vec<WriterSummary>,
     skips: Vec<SkipSummary>,
     rejected: Vec<Note>,
@@ -297,6 +302,11 @@ impl Sample {
                 })
                 .collect(),
             connections: connections.iter().map(helpers::json).collect(),
+            secrets: homes
+                .iter()
+                .flat_map(|home| model.secrets(&home.home))
+                .map(helpers::json)
+                .collect(),
             writers: writers
                 .into_iter()
                 .map(|(writer, next_n)| WriterSummary {
@@ -651,7 +661,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 13] = [
+        pub(super) const RECORDS: [&str; 14] = [
             "home",
             "settings",
             "request",
@@ -665,6 +675,7 @@ mod test {
             "memory",
             "connection",
             "deposit",
+            "secret",
         ];
         pub(super) const REQUESTS: [&str; 12] = [
             "new_chat",
@@ -705,6 +716,7 @@ mod test {
                 Body::Memory(_) => "memory",
                 Body::Connection { .. } => "connection",
                 Body::Deposit(_) => "deposit",
+                Body::Secret(_) => "secret",
                 Body::Unknown => "unknown",
             }
         }

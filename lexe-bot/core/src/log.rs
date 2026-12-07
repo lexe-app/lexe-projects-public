@@ -184,6 +184,10 @@ pub enum Body {
     /// holds of the cloud home's host secret, which lets lexe.cloud wake the
     /// cloud home with nobody present. The latest for a key host wins.
     Deposit(Deposit),
+    /// From the secret's home: a secret of the user's that it keeps, as it
+    /// is now, written once its vault holds the value. The latest for a home
+    /// and a name wins.
+    Secret(UserSecret),
     /// A kind this version doesn't know, such as a later version's.
     /// `checkpoint`, for a home's digest of the log so far, and `purge` and
     /// `purged`, for deleting what no chat reaches, are reserved. Readers
@@ -733,6 +737,36 @@ pub enum ConnectionState {
     Unknown,
 }
 
+/// A secret of the user's that a home keeps in its vault, such as an API key,
+/// which the agent uses by its name. Never its value, which only the vault
+/// holds.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct UserSecret {
+    pub home: HomeId,
+    /// What the user and the agent call it ([`secret::check_name`]).
+    ///
+    /// [`secret::check_name`]: crate::secret::check_name
+    pub name: String,
+    /// What the agent may use it for; none once deleted.
+    pub uses: Vec<SecretUse>,
+    /// The sites that a `request` with it may reach: domain names.
+    pub sites: Vec<String>,
+}
+
+/// What the agent may use a secret for.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretUse {
+    /// A request that `lexebot` makes itself, to one of the secret's sites.
+    Request,
+    /// A command's environment, on the computer.
+    Program,
+    /// A use this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What a new chat on a home starts from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
@@ -897,6 +931,14 @@ impl ConnectionState {
     /// Whether it is `disconnected`, which is final.
     pub fn is_disconnected(&self) -> bool {
         matches!(self, Self::Disconnected { .. })
+    }
+}
+
+impl UserSecret {
+    /// Whether it is deleted: it has no use. A later record of its name
+    /// keeps it again.
+    pub fn is_deleted(&self) -> bool {
+        self.uses.is_empty()
     }
 }
 
@@ -1348,6 +1390,21 @@ mod test {
                         "deposited_at": 1_000,
                         "expires_at": 2_000,
                     },
+                }),
+            ),
+            (
+                Body::Secret(UserSecret {
+                    home: home(),
+                    name: "stripe-key".to_owned(),
+                    uses: vec![SecretUse::Request, SecretUse::Program],
+                    sites: vec!["api.stripe.com".to_owned()],
+                }),
+                json!({
+                    "kind": "secret",
+                    "home": "03".repeat(16),
+                    "name": "stripe-key",
+                    "uses": ["request", "program"],
+                    "sites": ["api.stripe.com"],
                 }),
             ),
         ];

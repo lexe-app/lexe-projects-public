@@ -1250,6 +1250,7 @@ impl AccountState {
                 let error = ErrorView::new(ErrorKind::Other, why);
                 self.once.push(Update::Error { error });
             }
+            ToClient::SecretChanged { .. } => (),
             ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
