@@ -1,11 +1,12 @@
 //! A fake of Dropbox, in process: its OAuth, after its OAuth guide, for a
-//! public client with PKCE (S256), and the account's own call, after its
-//! HTTP documentation. Authorization redirects at once as the test's
+//! public client with PKCE (S256), and the part of its files API that
+//! `lexebot` calls, after its HTTP documentation, over files kept in
+//! memory per account. Authorization redirects at once as the test's
 //! consent says, and gives a refresh token only for offline access;
 //! revocation ends the token's grant. Every call checks the bearer token
-//! and its scopes, answering Dropbox's own 401. Its routes are under
-//! `/dropbox`, Dropbox's paths after it, as a config's `connect_url` puts
-//! them.
+//! and its scopes, answering Dropbox's own 401 and 409. Its routes are
+//! under `/dropbox`, the paths of both of Dropbox's API hosts after it, as
+//! a config's `connect_url` puts them.
 
 #![allow(clippy::result_large_err)] // A handler's error is its answer
 
@@ -17,6 +18,7 @@ use std::{
 
 use axum::{
     Form, Json, Router,
+    body::Bytes,
     extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -61,6 +63,18 @@ pub enum DropboxConsent {
     Deny,
 }
 
+/// A file or a folder of an account's.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: String,
+    /// Its path, from `/`, as cased.
+    pub path: String,
+    /// `None` for a folder.
+    pub data: Option<Vec<u8>>,
+    /// False for a file that only an export fetches.
+    pub downloadable: bool,
+}
+
 struct Fake {
     client: DropboxClient,
     inner: Mutex<Inner>,
@@ -77,6 +91,8 @@ struct Inner {
     authorizations: Vec<BTreeMap<String, String>>,
     /// Each account's address, by id.
     emails: BTreeMap<String, String>,
+    /// Each account's files and folders, by id.
+    entries: BTreeMap<String, Vec<Entry>>,
     revocations: usize,
     /// Each call to the API: its path.
     calls: Vec<String>,
@@ -145,6 +161,52 @@ impl FakeDropbox {
         inner.mint(&account.id, scopes, true).1.unwrap()
     }
 
+    /// An access token for `scopes` of `account`, as a refresh gives one.
+    pub fn access_token(
+        &self,
+        account: &DropboxAccount,
+        scopes: &[&str],
+    ) -> String {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner
+            .emails
+            .insert(account.id.clone(), account.email.clone());
+        let scopes = scopes.iter().map(|s| s.to_string()).collect();
+        inner.mint(&account.id, scopes, false).0
+    }
+
+    /// Adds a file at `path`, with its folders, to `account`'s, returning
+    /// its id.
+    pub fn add_file(
+        &self,
+        account: &DropboxAccount,
+        path: &str,
+        data: &[u8],
+    ) -> String {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.add(&account.id, path, Some(data.to_vec()))
+    }
+
+    /// Adds a file at `path` that only an export fetches.
+    pub fn add_export_only(
+        &self,
+        account: &DropboxAccount,
+        path: &str,
+    ) -> String {
+        let mut inner = self.state.inner.lock().unwrap();
+        let id = inner.add(&account.id, path, Some(Vec::new()));
+        let entries = inner.entries.get_mut(&account.id).unwrap();
+        let entry = entries.iter_mut().find(|e| e.id == id).unwrap();
+        entry.downloadable = false;
+        id
+    }
+
+    /// `account`'s files and folders.
+    pub fn entries(&self, account: &DropboxAccount) -> Vec<Entry> {
+        let inner = self.state.inner.lock().unwrap();
+        inner.entries.get(&account.id).cloned().unwrap_or_default()
+    }
+
     /// Each authorization's query, in order.
     pub fn authorizations(&self) -> Vec<BTreeMap<String, String>> {
         self.state.inner.lock().unwrap().authorizations.clone()
@@ -202,6 +264,39 @@ impl Inner {
         }
         self.tokens.insert(access.clone(), grant);
         (access, refresh)
+    }
+
+    /// Adds an entry at `path`, a folder if `data` is `None`, with every
+    /// folder above it, returning its id.
+    fn add(
+        &mut self,
+        account: &str,
+        path: &str,
+        data: Option<Vec<u8>>,
+    ) -> String {
+        let entries = self.entries.entry(account.to_owned()).or_default();
+        let mut at = String::new();
+        let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
+        for (i, part) in parts.iter().enumerate() {
+            at = format!("{at}/{part}");
+            let lower = at.to_lowercase();
+            if entries.iter().any(|e| e.path.to_lowercase() == lower) {
+                continue;
+            }
+            let last = i + 1 == parts.len();
+            entries.push(Entry {
+                id: format!(
+                    "id:{}",
+                    hex::encode(&SysRng::new().gen_bytes::<8>())
+                ),
+                path: at.clone(),
+                data: if last { data.clone() } else { None },
+                downloadable: true,
+            });
+        }
+        let lower = at.to_lowercase();
+        let entry = entries.iter().find(|e| e.path.to_lowercase() == lower);
+        entry.unwrap().id.clone()
     }
 }
 
@@ -370,6 +465,7 @@ async fn call(
     State(fake): State<Arc<Fake>>,
     axum::extract::Path(call): axum::extract::Path<String>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let mut inner = fake.inner.lock().unwrap();
     inner.calls.push(call.clone());
@@ -382,15 +478,33 @@ async fn call(
     };
     let scope = match call.as_str() {
         "users/get_current_account" => "account_info.read",
+        "files/download" => "files.content.read",
+        "files/upload" => "files.content.write",
         "auth/token/revoke" => "",
-        _ =>
-            return (StatusCode::NOT_FOUND, "Unknown API function")
-                .into_response(),
+        _ => "files.metadata.read",
     };
     if !scope.is_empty() && !grant.scopes.contains(scope) {
         return api_error(StatusCode::UNAUTHORIZED, &["missing_scope"]);
     }
+
+    // The content host's calls take their argument in a header, of ASCII.
+    let arg = match call.as_str() {
+        "files/download" | "files/upload" => {
+            let arg = headers.get("Dropbox-API-Arg").map(|v| v.as_bytes());
+            let arg =
+                arg.filter(|arg| arg.iter().all(|b| (0x20..0x7f).contains(b)));
+            match arg.and_then(|arg| serde_json::from_slice::<Value>(arg).ok())
+            {
+                Some(arg) => arg,
+                None =>
+                    return (StatusCode::BAD_REQUEST, "Bad Dropbox-API-Arg")
+                        .into_response(),
+            }
+        }
+        _ => serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+    };
     let account = grant.account.clone();
+    let entries = inner.entries.entry(account.clone()).or_default();
     match call.as_str() {
         "auth/token/revoke" => {
             let refresh = grant.refresh.clone();
@@ -411,6 +525,172 @@ async fn call(
             }))
             .into_response()
         }
-        _ => unreachable!("A call refused above"),
+        "files/search_v2" | "files/search/continue_v2" => {
+            let (query, offset) = match cursor(&arg, "search") {
+                Some(cursor) => cursor,
+                None => (arg["query"].as_str().unwrap_or("").to_lowercase(), 0),
+            };
+            let max =
+                arg["options"]["max_results"].as_u64().unwrap_or(100) as usize;
+            let found = entries.iter().filter(|e| {
+                let name =
+                    e.path.rsplit('/').next().unwrap_or("").to_lowercase();
+                let content = e.data.as_deref().map(String::from_utf8_lossy);
+                name.contains(&query)
+                    || content
+                        .is_some_and(|c| c.to_lowercase().contains(&query))
+            });
+            let found = found.collect::<Vec<_>>();
+            let page = found.iter().skip(offset).take(max);
+            let matches = page
+                .map(|e| {
+                    let found = json!({
+                        ".tag": "metadata",
+                        "metadata": metadata(e, true),
+                    });
+                    json!({ "metadata": found })
+                })
+                .collect::<Vec<_>>();
+            let more = found.len() > offset + max;
+            let mut answer = json!({ "matches": matches, "has_more": more });
+            if more {
+                answer["cursor"] =
+                    json!(format!("search:{}:{query}", offset + max));
+            }
+            Json(answer).into_response()
+        }
+        "files/list_folder" | "files/list_folder/continue" => {
+            let (folder, offset) = match cursor(&arg, "list") {
+                Some(cursor) => cursor,
+                None => match arg["path"].as_str().unwrap_or("") {
+                    "" => (String::new(), 0),
+                    path => match find(entries, path) {
+                        Some(e) if e.data.is_none() =>
+                            (e.path.to_lowercase(), 0),
+                        Some(_) =>
+                            return api_error(
+                                StatusCode::CONFLICT,
+                                &["path", "not_folder"],
+                            ),
+                        None =>
+                            return api_error(
+                                StatusCode::CONFLICT,
+                                &["path", "not_found"],
+                            ),
+                    },
+                },
+            };
+            let limit = arg["limit"].as_u64().unwrap_or(2000) as usize;
+            let within = entries.iter().filter(|e| {
+                let parent = e.path.rsplit_once('/').map_or("", |(p, _)| p);
+                parent.to_lowercase() == folder
+            });
+            let within = within.collect::<Vec<_>>();
+            let page = within.iter().skip(offset).take(limit);
+            let page = page.map(|e| metadata(e, true)).collect::<Vec<_>>();
+            let more = within.len() > offset + limit;
+            let next = format!("list:{}:{folder}", offset + limit);
+            Json(json!({ "entries": page, "cursor": next, "has_more": more }))
+                .into_response()
+        }
+        "files/get_metadata" => {
+            let path = arg["path"].as_str().unwrap_or("");
+            match find(entries, path) {
+                Some(e) => Json(metadata(e, true)).into_response(),
+                None => api_error(StatusCode::CONFLICT, &["path", "not_found"]),
+            }
+        }
+        "files/download" => {
+            let path = arg["path"].as_str().unwrap_or("");
+            let Some(entry) = find(entries, path) else {
+                return api_error(StatusCode::CONFLICT, &["path", "not_found"]);
+            };
+            let data = match (&entry.data, entry.downloadable) {
+                (None, _) =>
+                    return api_error(
+                        StatusCode::CONFLICT,
+                        &["path", "not_file"],
+                    ),
+                (Some(_), false) =>
+                    return api_error(
+                        StatusCode::CONFLICT,
+                        &["unsupported_file"],
+                    ),
+                (Some(data), true) => data.clone(),
+            };
+            let result = metadata(entry, false).to_string();
+            ([("Dropbox-API-Result", result)], data).into_response()
+        }
+        "files/upload" => {
+            let (Some(path), Some("add"), Some(false)) = (
+                arg["path"].as_str(),
+                arg["mode"].as_str(),
+                arg["autorename"].as_bool(),
+            ) else {
+                return (StatusCode::BAD_REQUEST, "The fake adds alone")
+                    .into_response();
+            };
+            if find(entries, path).is_some() {
+                return api_error(
+                    StatusCode::CONFLICT,
+                    &["path", "conflict", "file"],
+                );
+            }
+            let (parent, _) = path.rsplit_once('/').unwrap_or(("", path));
+            if !parent.is_empty()
+                && find(entries, parent).is_none_or(|e| e.data.is_some())
+            {
+                return api_error(
+                    StatusCode::CONFLICT,
+                    &["path", "no_write_permission"],
+                );
+            }
+            let id = inner.add(&account, path, Some(body.to_vec()));
+            let entries = &inner.entries[&account];
+            let entry = entries.iter().find(|e| e.id == id).unwrap();
+            Json(metadata(entry, false)).into_response()
+        }
+        _ => (StatusCode::NOT_FOUND, "Unknown API function").into_response(),
     }
+}
+
+/// A continuing call's cursor, `{kind}:{offset}:{what}`, by what it goes
+/// over and where.
+fn cursor(arg: &Value, kind: &str) -> Option<(String, usize)> {
+    let cursor = arg["cursor"].as_str()?;
+    let (k, rest) = cursor.split_once(':')?;
+    let (offset, what) = rest.split_once(':')?;
+    (k == kind).then(|| (what.to_owned(), offset.parse().unwrap_or(0)))
+}
+
+/// The entry at `path`: an id, or a path in any case.
+fn find<'a>(entries: &'a [Entry], path: &str) -> Option<&'a Entry> {
+    let lower = path.to_lowercase();
+    entries
+        .iter()
+        .find(|e| e.id == path || e.path.to_lowercase() == lower)
+}
+
+/// `entry`'s metadata, with its `.tag` if `tagged`.
+fn metadata(entry: &Entry, tagged: bool) -> Value {
+    let name = entry.path.rsplit('/').next().unwrap_or("");
+    let mut metadata = json!({
+        "id": entry.id,
+        "name": name,
+        "path_lower": entry.path.to_lowercase(),
+        "path_display": entry.path,
+    });
+    match &entry.data {
+        None => metadata[".tag"] = json!("folder"),
+        Some(data) => {
+            metadata["size"] = json!(data.len());
+            metadata["server_modified"] = json!("2026-12-01T09:00:00Z");
+            metadata["is_downloadable"] = json!(entry.downloadable);
+            metadata[".tag"] = json!("file");
+        }
+    }
+    if !tagged {
+        metadata.as_object_mut().unwrap().remove(".tag");
+    }
+    metadata
 }

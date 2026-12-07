@@ -147,6 +147,21 @@ impl<S: Service> Api<S> {
         Self::read(reply)
     }
 
+    /// POSTs `body` to `path` for a read, as an API of remote procedure
+    /// calls reads.
+    pub(super) async fn post<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        body: &Value,
+    ) -> Result<T, ApiError> {
+        let url = self.url(path, &[])?;
+        let body = helpers::json(body);
+        let body = Some(("application/json", body.as_slice()));
+        let max = Self::MAX_BODY;
+        let reply = self.call(Method::POST, url, &[], body, max).await?;
+        Self::read(reply)
+    }
+
     /// GETs `link`, a URL the API answered, such as a list's next page,
     /// which must be under its base, so that the token goes nowhere else.
     pub(super) async fn get_link<T: DeserializeOwned>(

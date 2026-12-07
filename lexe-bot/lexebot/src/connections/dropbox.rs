@@ -1,7 +1,7 @@
 //! Dropbox as a connection's provider: OAuth's authorization code with
 //! PKCE (S256), as a public client, which has no secret, with offline
-//! access for a refresh token; and where its API is. The pages it
-//! follows:
+//! access for a refresh token; where its API is; and the files
+//! ([`files`]) over it. The pages it follows:
 //!
 //! - The flow: <https://developers.dropbox.com/oauth-guide> and <https://www.dropbox.com/developers/documentation/http/documentation#oauth2-authorize>
 //! - Its token endpoint: <https://www.dropbox.com/developers/documentation/http/documentation#oauth2-token>
@@ -24,6 +24,10 @@ use super::{
     oauth::{self, Tokens},
 };
 use crate::backend::Backend;
+
+pub mod files;
+
+mod api;
 
 /// Dropbox, for one home.
 pub struct Dropbox {
@@ -82,8 +86,10 @@ impl Dropbox {
         "files.content.read",
         "files.content.write",
     ];
-    /// Dropbox's API host.
+    /// Dropbox's API host, and the host of its calls that carry a file's
+    /// content.
     const API: &str = "https://api.dropboxapi.com";
+    const CONTENT: &str = "https://content.dropboxapi.com";
 
     /// Dropbox with `client`, redirecting to `redirect_uri`, at
     /// `endpoints`.
@@ -97,6 +103,15 @@ impl Dropbox {
             redirect_uri,
             endpoints,
             http: oauth::http(),
+        }
+    }
+
+    /// Where the calls that carry a file's content go, for an API at
+    /// `api`: Dropbox's content host, or a fake's one base.
+    pub(super) fn content_base(api: &str) -> String {
+        match api == Self::API {
+            true => Self::CONTENT.to_owned(),
+            false => api.to_owned(),
         }
     }
 
