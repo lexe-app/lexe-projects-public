@@ -1,15 +1,26 @@
-//! What a new chat's prompt says of the computer its home runs on.
+//! What a new chat's prompt adds to its harness's: the skills, and on a
+//! cloud home, that its computer sleeps.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 
-use super::{memory::system, *};
+use super::{
+    memory::{set_memory, system, with_memory},
+    *,
+};
 
-/// A cloud home's computer sleeps, which stops what the agent left running,
-/// and a machine doesn't. So a new chat on a cloud home starts from its
-/// harness's prompt with a section after it that says so, and one on a
-/// machine home from its harness's prompt alone.
+/// A new chat on any home lists the skills after its harness's rules. A
+/// cloud home's computer sleeps, which stops what the agent left running,
+/// and a machine doesn't, so a cloud home's then says so, and a machine
+/// home's doesn't. The memory comes after both.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cloud_home_says_its_computer_sleeps() {
+async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_sleep() {
+    let skills = "Skills are your own methods for tasks that need more than \
+                  a habit. Before you start a task one covers, read it with \
+                  read_skill, and follow it where it differs from what you \
+                  would have done.\n\n- shopping: The user wants to find, \
+                  compare or buy a product, asks whether a price is good, \
+                  or wants an order followed.";
+    let skills = format!("\n\n<skills>\n{skills}\n</skills>");
     let sleep = "Your computer sleeps a few minutes after your work ends \
                  and the user stops writing, and wakes when they write \
                  again or a routine comes due. What you leave running in \
@@ -18,19 +29,26 @@ async fn a_cloud_home_says_its_computer_sleeps() {
                  turn what must be finished, make a routine of what is for \
                  later, and don't tell the user that something keeps \
                  running after you answer.";
-    let section = format!("\n\n<computer>\n{sleep}\n</computer>");
+    let computer = format!("\n\n<computer>\n{sleep}\n</computer>");
 
     let (sent, harness) = first_system(HomeKind::Cloud).await;
-    assert_eq!(sent, format!("{harness}{section}"));
+    let expected = format!("{harness}{skills}{computer}");
+    assert_eq!(sent, with_memory(&expected, "Likes tea"));
     let (sent, harness) = first_system(HomeKind::Machine).await;
-    assert_eq!(sent, harness);
-    assert!(!sent.contains("sleeps"), "{sent}");
+    assert_eq!(
+        sent,
+        with_memory(&format!("{harness}{skills}"), "Likes tea")
+    );
+    assert!(harness.ends_with("</rules>"), "{harness}");
+    let listed = "\n- read_skill: Read one of your skills\n";
+    assert!(harness.contains(listed), "{harness}");
 }
 
 /// The system prompt that a new chat on a home of `kind` sends the model,
-/// and the home's harness's own.
+/// with the home's memory set, and the home's harness's own.
 async fn first_system(kind: HomeKind) -> (String, String) {
     let mut world = World::new(kind).await;
+    set_memory(&mut world, "Likes tea");
     let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
     let running = world.start_agent(&endpoint).await;
     let re = world.new_chat(chat_id(), "hi");

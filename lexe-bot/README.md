@@ -22,7 +22,8 @@ The private side (control plane, web client, app, docs) is in
   - the tools it calls (`read`, `shell`, `edit`, `write`, `search`, `list`,
     and `ask_user`, which asks the user to choose and ends the turn), behind
     a `Tool` trait that `lexebot` implements for its own: mail and calendar,
-    routines, memory, and the web (`web_search`, `read_page`);
+    routines, memory, skills (`read_skill`), and the web (`web_search`,
+    `read_page`);
   - `LocalComputer`, this machine, and `RemoteComputer`, a client of the
     tool server (`serve`) that runs inside a cloud home's container.
 
@@ -145,6 +146,9 @@ the wait ended.
 A routine runs as a request the home writes with `run` naming the
 occurrence, so the log has each routine's last run, and a home that was
 down runs once what came due meanwhile: the latest occurrence it missed.
+The agent's skills, its methods for tasks such as shopping, are files in
+`lexebot/src/skills/`, built into `lexebot`: a new chat's prompt lists
+them, each with when to read it, and `read_skill` gives one whole.
 
 The log only grows.
 Every read of the backend's log, at start and at each reconnect, starts

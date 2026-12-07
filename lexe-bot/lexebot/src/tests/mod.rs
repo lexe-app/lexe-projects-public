@@ -30,6 +30,7 @@ mod routines;
 mod sandbox;
 mod secrets;
 mod sessions;
+mod skills;
 mod timings;
 mod titles;
 mod unreliable;

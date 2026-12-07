@@ -51,6 +51,7 @@ use crate::{
     proxy::{Proxied, Proxy},
     relay, schedule,
     secrets::Secrets,
+    skills,
     start::{self, MachineFiles, Place, RunLock, Search, Start},
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
@@ -625,6 +626,7 @@ impl Running {
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(web::tools(search))
+            .chain(skills::tools())
             .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } => {

@@ -10,12 +10,12 @@ use lexe_bot_core::{
         model::Rejection,
     },
 };
-use serde_json::Map;
+use serde_json::{Map, json};
 
 use super::{refusals::ack, *};
 use crate::{
     schedule,
-    test_utils::{Device, backend::Route},
+    test_utils::{Device, Lines, backend::Route},
     time,
 };
 
@@ -994,6 +994,83 @@ async fn a_due_occurrence_is_left_to_a_run_by_hand() {
     assert_eq!(runs(&world, due.id), 1);
     let ran = world.model().last_run(&due.id);
     assert!(ran.is_some_and(|ran| ran > at), "{ran:?}");
+}
+
+/// A routine's run that deletes its own routine, as one that follows an
+/// order does once the order has arrived, needs no approval in "Go ahead
+/// without asking" mode and ends as done with its reply. The routine is
+/// gone, so the home leaves no alarm for it, and nothing is refused or
+/// logged as an error.
+// One thread runs every task, so that each logs where the test reads.
+#[tokio::test]
+async fn a_run_deletes_its_own_routine() {
+    let (lines, _logging) = Lines::capture();
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    work_unattended(&mut world);
+    let daily = routine(home, daily_far_off(), "Follow my order");
+    let id = daily.id;
+    let delete = json!({ "id": id }).to_string();
+    let reply = "It has arrived, so I deleted this routine.";
+    let replies = [
+        Reply::calls("", &[("d1", "delete_routine", delete.as_str())]),
+        Reply::text(reply),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let re = world.request(None, Request::Routine(daily.clone()));
+    world.answered(re).await;
+    let next = schedule::next_fire(&daily, time::now_ms()).unwrap() / 1000;
+    world
+        .until("its alarm", |_| {
+            (world.backend.alarm(&home) == Some(Some(next))).then_some(())
+        })
+        .await;
+
+    let re = world.request(None, Request::RunRoutine { routine: id });
+    world.answered(re).await;
+    let chat = world
+        .until("the run's chat", |model| {
+            chat_starting(model, "Follow my order")
+        })
+        .await;
+    ended(&world, chat).await;
+    let deleted = format!("result d1: Deleted routine {id}");
+    let said = format!("assistant: {reply}");
+    let path = [
+        "user: Follow my order",
+        "assistant: ",
+        "call d1",
+        deleted.as_str(),
+        said.as_str(),
+    ];
+    world.path_is(chat, &path).await;
+
+    assert!(world.model().routine(&id).is_none());
+    world
+        .until("no alarm", |_| {
+            (world.backend.alarm(&home) == Some(None)).then_some(())
+        })
+        .await;
+    world.assert_clean().await;
+    running.stop().await;
+    assert_eq!(runs(&world, id), 1);
+    // The ask to run the routine, and the run. The routine's record
+    // answers the request that made it.
+    let outcomes = test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Ack { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outcomes, vec![Outcome::Done; 2]);
+    let lines = lines.lines();
+    let stopped = |line: &String| line.ends_with("Stopping");
+    assert!(lines.iter().any(stopped), "{lines:#?}");
+    let failed =
+        |line: &String| line.contains(" ERROR ") || line.contains("panicked");
+    assert!(!lines.iter().any(failed), "{lines:#?}");
 }
 
 /// Waits until no turn of `chat` runs.

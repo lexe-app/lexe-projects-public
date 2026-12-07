@@ -16,6 +16,7 @@
 //! - [`seal`]: sealing records and blobs under the log key.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
+//! - [`skills`]: the names of the agent's built-in skills.
 //! - [`text`]: the characters that can make a label read as other than it is.
 //! - [`vault`]: the secrets of a home's connections, sealed for the backend.
 //! - [`version`]: lexe.bot's version, and what each of its programs says it is.
@@ -33,6 +34,7 @@ pub mod question;
 pub mod release;
 pub mod seal;
 pub mod session;
+pub mod skills;
 pub mod text;
 pub mod vault;
 pub mod version;

@@ -7,13 +7,14 @@
 //! `plan`). It runs the harness's turns, with the files the user attaches
 //! put on its computer (`uploads`), writing what they make back into the
 //! log, and keeps the routines (`schedule`) and the agent's memory of the
-//! user (`agent_memory`). It streams the turns to the clients that watch
-//! them, through the backend's relay (`relay`) or a machine's local socket
-//! (`local`), in agent sessions (`hub`). Every model request passes through
-//! its inference tap (`tap`), and a machine home's to Tinfoil through
-//! Tinfoil's proxy, which checks the enclave (`proxy`). It connects the
-//! user's mail and calendar, keeping their tokens in a vault at the backend
-//! (`connections`).
+//! user (`agent_memory`). It gives the agent its skills, the methods it
+//! reads before a task they cover (`skills`). It streams the turns to the
+//! clients that watch them, through the backend's relay (`relay`) or a
+//! machine's local socket (`local`), in agent sessions (`hub`). Every model
+//! request passes through its inference tap (`tap`), and a machine home's
+//! to Tinfoil through Tinfoil's proxy, which checks the enclave (`proxy`).
+//! It connects the user's mail and calendar, keeping their tokens in a
+//! vault at the backend (`connections`).
 //!
 //! It keeps nothing the log doesn't have, except a machine home's paired
 //! devices (`pairing`) and a replica of the log's ciphertext, as a cache,
@@ -48,6 +49,7 @@ pub mod sandbox;
 mod schedule;
 mod secrets;
 pub mod service;
+mod skills;
 pub mod start;
 mod tap;
 #[cfg(any(test, feature = "test-utils"))]

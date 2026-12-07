@@ -41,6 +41,7 @@ use tokio::net::TcpListener;
 use crate::{
     connections::{self, OAuthProvider},
     sandbox::{Machine, Walls},
+    skills,
     tap::{Connect, Tap},
 };
 
@@ -106,9 +107,11 @@ impl Site {
     answer.";
 
     /// What a new chat on a home at this site starts from: `harness`'s
-    /// prompt, with a `computer` section on a cloud home.
+    /// prompt, with a `skills` section, then a `computer` section on a
+    /// cloud home.
     pub fn prompt(&self, harness: &dyn Agent) -> Prompt {
         let mut prompt = harness.prompt();
+        AgentHarness::add_section(&mut prompt, "skills", &skills::section());
         if let Self::Cloud(_) = self {
             AgentHarness::add_section(&mut prompt, "computer", Self::SLEEP);
         }
