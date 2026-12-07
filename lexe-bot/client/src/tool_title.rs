@@ -99,6 +99,8 @@ impl ToolTitle {
             "browser_tabs" if has("close") =>
                 (words("Closing a tab", "Closed a tab"), None),
             "browser_tabs" => (words("Listing tabs", "Listed tabs"), None),
+            "browser_hand_over" =>
+                (words("Handing over", "Handed over"), arg("task")),
             "remember" => (words("Remembering:", "Remembered:"), arg("note")),
             "edit_memory"
                 if done
@@ -523,6 +525,13 @@ mod test {
             let listed = shown("browser_tabs", input, done);
             assert_eq!(listed, (finished.to_owned(), None));
         }
+
+        let input = r#"{"task":"Sign in to example.com"}"#;
+        let task = Some("Sign in to example.com".to_owned());
+        let handing = shown("browser_hand_over", input, ToolStatus::Running);
+        assert_eq!(handing, ("Handing over".to_owned(), task.clone()));
+        let handed = shown("browser_hand_over", input, done);
+        assert_eq!(handed, ("Handed over".to_owned(), task));
     }
 
     /// A skill read shows the skill's name only as a built-in skill's is
