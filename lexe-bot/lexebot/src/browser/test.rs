@@ -25,9 +25,9 @@ use lexe_byte_array::ByteArray;
 use tokio::{net::TcpListener, time};
 
 use super::*;
-use crate::browser::fake::{FakeBrowser, Site};
+use crate::browser::fake::{Arrival, FakeBrowser, Site};
 
-const URL: &str = "https://example.com/quokkas";
+pub(super) const URL: &str = "https://example.com/quokkas";
 /// The most bytes of a page a read takes, in the tests of that bound.
 const MAX_READ: usize = 8 * 1024;
 
@@ -101,7 +101,12 @@ fn serve_frames(browser: &FakeBrowser, texts: &[&str]) {
 }
 
 /// Element `id`'s node, `role "name"`, over the nodes `children`.
-fn node(id: usize, role: &str, name: &str, children: &[usize]) -> Value {
+pub(super) fn node(
+    id: usize,
+    role: &str,
+    name: &str,
+    children: &[usize],
+) -> Value {
     json!({
         "nodeId": id.to_string(),
         "ignored": false,
@@ -119,9 +124,19 @@ async fn run(
     computer: &dyn Computer,
     input: Value,
 ) -> (Result<Value, String>, String) {
+    run_in(None, tool, computer, input).await
+}
+
+/// [`run`], in `chat`.
+pub(super) async fn run_in(
+    chat: Option<NodeId>,
+    tool: &dyn Tool,
+    computer: &dyn Computer,
+    input: Value,
+) -> (Result<Value, String>, String) {
     let mut sink = RecordingSink::default();
     let item = NodeId::from_array([1; 16]);
-    let mut cx = ToolContext::new(computer, &mut sink, item);
+    let mut cx = ToolContext::new(computer, &mut sink, item).with_chat(chat);
     let answer = match tool.run(input, &mut cx).await {
         Ok(output) => Ok(serde_json::from_str(&output).unwrap()),
         Err(ToolError::Failed(why)) => Err(why),
@@ -215,7 +230,7 @@ async fn a_long_page_is_cut_within_the_bound() {
     let top = run(&open, &*computer, input).await.0.unwrap();
     let top_text = top["text"]["untrusted"].as_str().unwrap();
     let escaped = serde_json::to_string(top_text).unwrap().len();
-    assert!(escaped <= BrowserOpen::TOP_BYTES, "{escaped}");
+    assert!(escaped <= helpers::TOP_BYTES, "{escaped}");
 
     let mut from = 1;
     let mut parts = 0;
@@ -253,8 +268,8 @@ async fn only_a_web_address_opens() {
     assert!(computer.execs().is_empty());
 }
 
-/// A PDF, a download and a browser that can't start each say so, in
-/// words, as a failure.
+/// A PDF and a browser that can't start each say so, in words, as a
+/// failure. A download's address answers the file it saved.
 #[tokio::test]
 async fn what_isnt_a_page_says_so() {
     let (open, _, browser, computer) = tools();
@@ -266,8 +281,12 @@ async fn what_isnt_a_page_says_so() {
     assert!(why.starts_with("The page is a PDF"), "{why}");
     let input = json!({ "url": "https://example.com/report" });
     let (answer, _) = run(&open, &*computer, input).await;
-    let why = answer.unwrap_err();
-    assert!(why.starts_with("The address is a download"), "{why}");
+    let file = format!("{}/report.pdf", FakeBrowser::DOWNLOADS);
+    let download = json!({
+        "file": { "untrusted": file },
+        "saved": "Done: 1234 bytes",
+    });
+    assert_eq!(answer.unwrap(), json!({ "downloads": [download] }));
 
     let (open, _, _, computer) = tools();
     computer.on_exec(|_| ExecOutput {
@@ -359,6 +378,10 @@ async fn frames_after_a_lost_connection_say_so() {
                  frame \"Frame 1\"\n  This frame could not be read.";
     assert_eq!(answer["text"]["untrusted"], lines);
 
+    // The browser runs on, and says where in its `DevToolsActivePort`.
+    let port_file = FakeBrowser::port_file(browser.port().unwrap());
+    let path = Path::new(Driver::PORT_FILE);
+    computer.write(path, port_file.as_bytes()).await.unwrap();
     let answer = run(&read, &*computer, json!({})).await.0.unwrap();
     assert_eq!(answer["text"]["untrusted"], lines);
     assert_eq!(browser.starts(), 1);
@@ -373,6 +396,69 @@ async fn a_page_past_the_bound_fails() {
     let input = json!({ "url": URL });
     let error = run(&open, &*computer, input).await.0.unwrap_err();
     assert!(error.starts_with("The page is too large"), "{error}");
+}
+
+/// A read just after the browser started again waits for the page of the
+/// tab it restored to load.
+#[tokio::test(start_paused = true)]
+async fn a_restored_tab_is_read_once_its_page_loads() {
+    let (read, browser, computer) = restored(Arrival::Loading).await;
+    let loads = browser.clone();
+    tokio::spawn(async move {
+        time::sleep(Duration::from_secs(5)).await;
+        loads.finish_loading();
+    });
+
+    let answer = run(&read, &*computer, json!({})).await.0.unwrap();
+    assert_eq!(answer["title"]["untrusted"], "Quokkas", "{answer}");
+    assert!(answer.get("loading").is_none(), "{answer}");
+}
+
+/// A restored tab whose page hasn't begun goes to it again.
+#[tokio::test]
+async fn a_restored_tab_not_begun_goes_to_its_page() {
+    let (read, browser, computer) = restored(Arrival::NotBegun).await;
+
+    let answer = run(&read, &*computer, json!({})).await.0.unwrap();
+    assert_eq!(answer["title"]["untrusted"], "Quokkas", "{answer}");
+    let methods = browser.methods();
+    let navigated = methods.iter().filter(|m| *m == "Page.navigate");
+    assert_eq!(navigated.count(), 2);
+}
+
+/// A restored tab whose page never comes says that it is still loading,
+/// not that the page shows no text.
+#[tokio::test(start_paused = true)]
+async fn a_restored_page_that_never_comes_says_so() {
+    let (read, browser, computer) = restored(Arrival::NotBegun).await;
+    browser.stall(URL);
+
+    let answer = run(&read, &*computer, json!({})).await.0.unwrap();
+    let loading = "The page was still loading after 15 seconds. Read it \
+                   again for more, or open it again with browser_open.";
+    let expected = json!({
+        "url": { "untrusted": URL },
+        "title": { "untrusted": URL },
+        "loading": loading,
+    });
+    assert_eq!(answer, expected);
+}
+
+/// The read tool, once `browser_open` has opened a page at [`URL`] and the
+/// browser was killed, as by the computer's sleep. Its next start restores
+/// the tab, with its page at `arrival`.
+async fn restored(
+    arrival: Arrival,
+) -> (BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
+    let (open, read, browser, computer) = tools();
+    browser.serve(URL, page(&["They smile."]));
+    run(&open, &*computer, json!({ "url": URL }))
+        .await
+        .0
+        .unwrap();
+    browser.die();
+    browser.set_arrival(arrival);
+    (read, browser, computer)
 }
 
 /// Both tools only read, so neither waits for approval in any mode.
@@ -390,8 +476,9 @@ fn neither_tool_asks() {
 /// `LEXEBOT_BROWSER` names the browser's command, and
 /// `LEXEBOT_BROWSER_DISPLAY` its display ([`Config::from_env`]). The test
 /// reads pages served here, then kills the browser as the computer's sleep
-/// does and renames the computer in the browser's lock. The next call starts
-/// the browser again, with its tab and its cookies.
+/// does and renames the computer in the browser's lock. A read at once
+/// starts the browser again, with its tab, whose page it waits for, and its
+/// cookies.
 #[tokio::test]
 #[ignore]
 async fn a_real_browser_opens_and_reads() {
@@ -451,11 +538,10 @@ async fn a_real_browser_opens_and_reads() {
     assert!(!signin.contains(FakeBrowser::PASSWORD), "{signin}");
     assert!(signin.contains("button \"Show password\""), "{signin}");
 
-    let download = open("/download").await.0.unwrap_err();
-    assert!(
-        download.starts_with("The address is a download"),
-        "{download}"
-    );
+    // A download's address answers the file it saved.
+    let download = open("/download").await.0.unwrap();
+    let saved = &download["downloads"][0]["saved"];
+    assert_eq!(saved, "Done: 5 bytes", "{download}");
 
     // The browser keeps its tabs and cookies on disk within half a minute.
     time::sleep(Duration::from_secs(35)).await;
@@ -466,6 +552,11 @@ async fn a_real_browser_opens_and_reads() {
         !shown.to_string().contains(FakeBrowser::PASSWORD),
         "{shown}"
     );
+    // A slow page, which the browser fetches again as it restores its tab.
+    let slow = open("/slow").await.0.unwrap();
+    assert_eq!(slow["title"]["untrusted"], "Slow", "{slow}");
+    // It keeps its tabs on disk a few seconds after they change.
+    time::sleep(Duration::from_secs(5)).await;
     let lock = home.path().join(Driver::DIR).join("browser/SingletonLock");
     let pid = holder(&lock);
     let killed = process::Command::new("kill").args(["-9", &pid]).status();
@@ -473,11 +564,12 @@ async fn a_real_browser_opens_and_reads() {
     fs::remove_file(&lock).unwrap();
     symlink(format!("desktop-{pid}"), &lock).unwrap();
 
-    let (restored, shown) = read(json!({ "view": "actions" })).await;
+    let (restored, shown) = read(json!({})).await;
     assert!(shown.ends_with("Starting the browser\n"), "{shown}");
     let restored = restored.unwrap();
-    let url = format!("{site}/signin");
+    let url = format!("{site}/slow");
     assert_eq!(restored["url"]["untrusted"], url, "{restored}");
+    assert!(text(&restored).contains("# Slow quokkas"), "{restored}");
     let whoami = open("/whoami").await.0.unwrap();
     assert!(text(&whoami).contains("Signed in as quokka"), "{whoami}");
 
@@ -522,6 +614,14 @@ async fn serve_pages() -> String {
         .route("/near", get(Html("<p>A frame of this site.</p>")))
         .route("/far", get(Html("<p>A frame of another site.</p>")))
         .route("/download", get((attachment, "notes")))
+        .route(
+            "/slow",
+            get(|| async {
+                time::sleep(Duration::from_secs(3)).await;
+                let page = "<title>Slow</title><h1>Slow quokkas</h1>";
+                ([(header::CACHE_CONTROL, "no-store")], Html(page))
+            }),
+        )
         .route(
             "/whoami",
             get(|headers: HeaderMap| async move {

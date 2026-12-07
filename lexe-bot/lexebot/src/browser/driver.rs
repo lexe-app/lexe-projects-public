@@ -1,23 +1,32 @@
-//! The agent's browser on a cloud home's computer, and the one tab the
-//! browser tools drive, one call at a time.
+//! The agent's browser on a cloud home's computer, and the tabs the browser
+//! tools drive, one call at a time.
 //!
 //! - The first call that needs it attaches to the browser that runs, as after
 //!   `lexebot` restarted, or starts one: as the agent's user, on the desktop's
 //!   display, with a profile of its own on the data disk, and DevTools on a
 //!   port it picks, which it writes in the profile's `DevToolsActivePort` and
 //!   in its log.
+//! - Each chat has a tab in use, which its first `browser_open` takes: a blank
+//!   tab no chat uses, or a new one. The browser keeps [`Driver::MAX_TABS`]
+//!   tabs at most, closing those unused longest.
 //! - Once no call has used it for [`Driver::IDLE`], it is asked to close, which
-//!   saves its session, so the next start restores its tabs.
+//!   saves its session, so the next start restores its tabs, of which each chat
+//!   takes back its own ([`Open::restore`]).
 //! - A browser that died or was closed, and a tab that was closed, is noticed
-//!   at the next call, which starts or opens it again.
-//! - The driver writes no file, so a computer that sleeps leaves nothing of it
-//!   half written. The browser keeps its own stores safe.
+//!   at the next call, which starts the browser again, or says the chat has no
+//!   tab.
+//! - A page's dialogs are answered as they open ([`Tab::track`]), its requests
+//!   for a permission refused without a window, and its downloads saved in the
+//!   Downloads folder, within bounds ([`download`]).
+//! - The driver writes no file, only renames and removes downloads, so a
+//!   computer that sleeps leaves nothing of it half written. The browser keeps
+//!   its own stores safe.
 
 use std::{
     collections::{HashMap, HashSet},
-    env,
+    env, mem,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -25,28 +34,36 @@ use lexe_bot_agent::{
     computer::{Computer, Exec, ExitStatus},
     tools::ToolError,
 };
+use lexe_bot_core::ids::NodeId;
 use reqwest::Url;
+use serde_json::{Value, json};
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
     task::JoinHandle,
     time::{self, Instant},
 };
 
+use self::{
+    act::Act,
+    download::{Downloading, Taking},
+};
 use super::{
     cdp::{
         Cdp, CdpError, Events, SessionId,
         accessibility::{self, AxNode},
-        browser::{self, DownloadBehavior},
-        dom, page,
-        target::{self, TargetId},
+        browser, dom, network, page,
+        target::{self, TargetId, TargetInfo},
     },
-    page::{Frame, FrameText, Refs, Text},
+    page::{Frame, FrameText, Refs, Text, View},
 };
+use crate::untrusted;
 
+pub mod act;
+mod download;
 #[cfg(test)]
 mod test;
 
-/// The agent's browser and its tab.
+/// The agent's browser and its tabs.
 pub struct Driver {
     config: Config,
     state: Arc<AsyncMutex<State>>,
@@ -63,7 +80,11 @@ pub struct Config {
     pub max_read: usize,
 }
 
-/// The page in the tab.
+/// A chat, by its root node, whose calls use a tab of their own; `None` for
+/// calls outside a chat.
+pub type Chat = Option<NodeId>;
+
+/// The page in a tab.
 pub struct Loaded {
     pub url: String,
     pub title: String,
@@ -72,30 +93,163 @@ pub struct Loaded {
     pub text: Text,
 }
 
+/// What a call that may change the page came to.
+pub struct Outcome {
+    /// What was acted on, as `browser_read` shows it.
+    pub did: Option<String>,
+    pub shown: Shown,
+    pub happened: Happened,
+}
+
+/// The page after a call.
+pub enum Shown {
+    /// Another page, as one the call went to. If the call opened a tab,
+    /// which is now the chat's, its number.
+    Page {
+        loaded: Loaded,
+        new_tab: Option<u32>,
+    },
+    /// The same page: its lines that are new or changed, by number, and how
+    /// many fewer lines it has.
+    Changed {
+        changed: Vec<(usize, String)>,
+        fewer: usize,
+    },
+    /// No page, as the address was a download's.
+    Nothing,
+}
+
+/// What a page did on its own during a call.
+#[derive(Default)]
+pub struct Happened {
+    pub dialogs: Dialogs,
+    pub downloads: Downloads,
+}
+
+/// The dialogs a page opened, each answered as it opened.
+#[derive(Clone, Default)]
+pub struct Dialogs {
+    /// The first [`Dialogs::MAX`].
+    pub kept: Vec<Dialog>,
+    /// How many more there were.
+    pub more: usize,
+}
+
+#[derive(Clone)]
+pub struct Dialog {
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    /// What it said, cut to [`Tab::MAX_MESSAGE`] characters.
+    pub message: String,
+    /// Whether it was accepted, rather than dismissed.
+    pub accepted: bool,
+}
+
+/// The downloads a page set off during a call, each canceled past the
+/// bounds here.
+#[derive(Default)]
+pub struct Downloads {
+    /// The first [`Downloads::MAX`].
+    pub kept: Vec<Download>,
+    /// How many more began, each canceled at once.
+    pub refused: usize,
+}
+
+/// A download a call set off.
+pub struct Download {
+    /// Its file's name, as the site gave it.
+    pub name: String,
+    /// Its file, once done, or else the file it will be.
+    pub path: String,
+    pub saved: Saved,
+}
+
+/// How far a download got.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Saved {
+    Coming,
+    Done {
+        bytes: u64,
+    },
+    Canceled,
+    /// Canceled as over [`Downloads::MAX_BYTES`].
+    TooLarge,
+}
+
+/// A tab in the list of the browser's tabs.
+pub struct Listed {
+    pub number: u32,
+    pub title: String,
+    pub url: String,
+    /// Whether it is the calling chat's tab in use, or another chat's.
+    pub in_use: Option<InUse>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InUse {
+    Here,
+    Elsewhere,
+}
+
 #[derive(Default)]
 struct State {
     open: Option<Open>,
     /// Closes the browser once no call has used it for [`Driver::IDLE`].
     closer: Option<JoinHandle<()>>,
+    /// The chats of the browser the closer closed, whose tabs it restores
+    /// when it starts again.
+    closed: Option<Chats>,
 }
 
-/// A browser the driver is connected to, and its tab.
+/// A browser the driver is connected to, and its tabs.
 struct Open {
-    cdp: Cdp,
-    tab: Tab,
+    cdp: Arc<Cdp>,
+    /// The tabs attached to, by target.
+    tabs: HashMap<TargetId, Tab>,
+    chats: Chats,
+    downloading: Downloading,
     /// [`Config::max_read`].
     max_read: usize,
 }
 
-/// The tab the tools drive.
+/// Which tab each chat uses, kept across connections to one browser, whose
+/// tabs keep their targets while it runs.
+#[derive(Default)]
+struct Chats {
+    in_use: HashMap<Chat, TargetId>,
+    /// Each tab's number and when a call last used it, by target.
+    known: HashMap<TargetId, Known>,
+    /// The number of the last tab numbered.
+    last: u32,
+}
+
+struct Known {
+    /// Its number in the list, given as it is first seen and never given
+    /// again.
+    number: u32,
+    /// Its page's address when last seen, by which a chat finds its tab
+    /// again once the browser has started anew.
+    url: String,
+    used: Option<Instant>,
+}
+
+/// A tab a chat uses.
 struct Tab {
     target: TargetId,
     session: SessionId,
     /// The sessions of its frames of other processes, and their targets.
     frames: Arc<Mutex<HashMap<SessionId, TargetId>>>,
-    /// Keeps `frames`.
+    /// Its dialogs since a call last took them.
+    dialogs: Arc<Mutex<Dialogs>>,
+    /// Keeps `frames`, and answers dialogs.
     tracker: JoinHandle<()>,
     refs: Refs,
+    /// Its page's lines as last read, in the full view, of which an act
+    /// answers the changes.
+    last: Vec<String>,
+    /// Whether a call has waited for its page since it was attached
+    /// ([`Open::arrive`]).
+    settled: bool,
 }
 
 /// The browser's DevTools endpoint.
@@ -114,6 +268,8 @@ struct Using {
 impl Driver {
     /// How long the browser stays open unused.
     pub const IDLE: Duration = Duration::from_secs(10 * 60);
+    /// The most tabs the browser keeps.
+    pub const MAX_TABS: usize = 6;
     /// How long a page may take to load before it is read as it is.
     const LOAD: Duration = Duration::from_secs(15);
     /// How long after its load a page may take to go quiet, with no more
@@ -124,7 +280,8 @@ impl Driver {
     /// The browser's directory in the agent's home directory, which holds
     /// its profile, `browser`, and its log, `browser.log`.
     pub(super) const DIR: &str = ".local/share/lexe-bot";
-    const PORT_FILE: &str = ".local/share/lexe-bot/browser/DevToolsActivePort";
+    pub(super) const PORT_FILE: &str =
+        ".local/share/lexe-bot/browser/DevToolsActivePort";
     const LOG: &str = ".local/share/lexe-bot/browser.log";
     /// The browser's flags, beside its profile.
     const FLAGS: &[&str] = &[
@@ -139,7 +296,15 @@ impl Driver {
         // Its tabs, whether it closed or was killed, without asking.
         "--restore-last-session",
         "--hide-crash-restore-bubble",
+        // A page's request for a permission, such as for the computer's
+        // place or camera, refused without a window.
+        "--deny-permission-prompts",
     ];
+    /// What a chat without a tab is told.
+    const NO_TAB: &str = "This chat has no tab in the browser: open a page \
+                          with browser_open, or pick a tab with \
+                          browser_tabs. The browser keeps a few tabs, \
+                          closing those unused longest.";
     /// Starts the browser, `$3` with its arguments after it, in `$1` of the
     /// home directory, then prints its DevTools endpoint once it has one,
     /// from `DevToolsActivePort` or else its log, waiting `$2` tenths of a
@@ -189,27 +354,122 @@ impl Driver {
         }
     }
 
-    /// Goes to `url` in the tab, and waits for the page to load, for
-    /// [`Self::LOAD`] at most, then to go quiet, for [`Self::QUIET`] at
-    /// most. `say` is told what it does that takes a while.
+    /// Goes to `url` in `chat`'s tab, opening one if it has none, and waits
+    /// for the page to load, for [`Self::LOAD`] at most, then to go quiet,
+    /// for [`Self::QUIET`] at most. `say` is told what it does that takes a
+    /// while.
     pub async fn open(
         &self,
         computer: &dyn Computer,
+        chat: Chat,
         url: &Url,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Loaded, ToolError> {
+    ) -> Result<Outcome, ToolError> {
         let mut using = self.using(computer, say).await?;
-        using.open().go(url).await
+        let open = using.open();
+        let target = match open.chat_tab(chat).await? {
+            Some(target) => target,
+            None => open.new_tab(chat).await?,
+        };
+        open.go(computer, &target, url).await
     }
 
-    /// The page in the tab, as it is now.
+    /// The page in `chat`'s tab, as it is now, and what it did since the
+    /// last call.
     pub async fn read(
         &self,
         computer: &dyn Computer,
+        chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Loaded, ToolError> {
+    ) -> Result<(Loaded, Happened), ToolError> {
         let mut using = self.using(computer, say).await?;
-        using.open().read(false).await
+        let open = using.open();
+        let target = open.chat_tab(chat).await?;
+        let target = target.ok_or_else(helpers::no_tab)?;
+        let loading = open.arrive(&target).await?;
+        open.look(&target, loading).await
+    }
+
+    /// Does `act` in `chat`'s tab, then waits for what it set off
+    /// ([`act`]).
+    pub async fn act(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        mut act: Act,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Outcome, ToolError> {
+        if let Act::Upload { path, .. } = &mut act {
+            *path = Self::file(computer, path).await?;
+        }
+        let mut using = self.using(computer, say).await?;
+        let open = using.open();
+        let target = open.chat_tab(chat).await?;
+        let target = target.ok_or_else(helpers::no_tab)?;
+        open.arrive(&target).await?;
+        open.act(computer, chat, &target, act).await
+    }
+
+    /// The browser's tabs, by number.
+    pub async fn tabs(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Vec<Listed>, ToolError> {
+        let mut using = self.using(computer, say).await?;
+        let open = using.open();
+        open.chat_tab(chat).await?;
+        open.listed(chat).await
+    }
+
+    /// Makes tab `number` `chat`'s tab in use, and reads its page.
+    pub async fn switch(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        number: u32,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(Loaded, Happened), ToolError> {
+        let mut using = self.using(computer, say).await?;
+        let open = using.open();
+        open.chat_tab(chat).await?;
+        let target = open.numbered(number)?;
+        open.chats.in_use.insert(chat, target.clone());
+        open.use_tab(&target).await?;
+        let loading = open.arrive(&target).await?;
+        open.look(&target, loading).await
+    }
+
+    /// Closes tab `number`, and answers the tabs left.
+    pub async fn close(
+        &self,
+        computer: &dyn Computer,
+        chat: Chat,
+        number: u32,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Vec<Listed>, ToolError> {
+        let mut using = self.using(computer, say).await?;
+        let open = using.open();
+        open.chat_tab(chat).await?;
+        let target = open.numbered(number)?;
+        open.close_tab(&target).await;
+        open.listed(chat).await
+    }
+
+    /// The whole path on the computer of the file at `path`, which may
+    /// start at the home directory, as `~/`.
+    async fn file(
+        computer: &dyn Computer,
+        path: &str,
+    ) -> Result<String, ToolError> {
+        let script = r#"p=${1#"~/"}; [ -f "$p" ] && realpath -e -- "$p""#;
+        helpers::path(computer, script, &[path])
+            .await
+            .ok_or_else(|| {
+                let why = "There is no file at that path on your computer.";
+                ToolError::Failed(why.to_owned())
+            })
     }
 
     /// The browser, attached or started, for one call.
@@ -222,13 +482,23 @@ impl Driver {
         if let Some(closer) = state.closer.take() {
             closer.abort();
         }
+        // Which tab each chat uses outlives the connection, and the browser
+        // too: its next start restores its tabs, under new targets.
+        let mut chats = state.closed.take();
         if let Some(open) = &mut state.open
             && !open.check().await
         {
-            state.open = None;
+            chats = state.open.take().map(|open| open.chats);
         }
         if state.open.is_none() {
-            state.open = Some(self.connect(computer, say).await?);
+            let (mut open, attached) = self.connect(computer, say).await?;
+            if let Some(chats) = chats {
+                match attached {
+                    true => open.chats = chats,
+                    false => open.restore(chats).await?,
+                }
+            }
+            state.open = Some(open);
         }
         Ok(Using {
             state,
@@ -236,26 +506,28 @@ impl Driver {
         })
     }
 
-    /// Attaches to the browser that runs, or else starts one.
+    /// Attaches to the browser that runs, or else starts one. Answers
+    /// whether it attached.
     async fn connect(
         &self,
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Open, ToolError> {
+    ) -> Result<(Open, bool), ToolError> {
         let max_read = self.config.max_read;
         if let Some(endpoint) = Endpoint::read(computer).await
             && let Ok(open) = Open::connect(computer, &endpoint, max_read).await
         {
-            return Ok(open);
+            return Ok((open, true));
         }
 
         say("Starting the browser\n");
         let endpoint = self.start(computer).await?;
         let open = Open::connect(computer, &endpoint, max_read).await;
-        open.map_err(|e| {
+        let open = open.map_err(|e| {
             let why = format!("The browser started, but didn't answer: {e}");
             ToolError::Failed(why)
-        })
+        })?;
+        Ok((open, false))
     }
 
     /// Starts the browser, and reads where its DevTools are.
@@ -305,6 +577,7 @@ impl Driver {
         if let Some(open) = state.open.take() {
             // As a person closes it, which saves its session.
             let _ = open.cdp.call(None, &browser::Close {}).await;
+            state.closed = Some(open.chats);
         }
     }
 }
@@ -344,8 +617,8 @@ impl Open {
     const TOO_LARGE: &str = "The page is too large for the browser tools to \
                              read. read_page may read it.";
 
-    /// Connects to the browser at `endpoint`, and attaches to its tab, to
-    /// read at most `max_read` bytes of a page ([`Config::max_read`]).
+    /// Connects to the browser at `endpoint`, to read at most `max_read`
+    /// bytes of a page ([`Config::max_read`]).
     async fn connect(
         computer: &dyn Computer,
         endpoint: &Endpoint,
@@ -356,63 +629,255 @@ impl Open {
         let cdp = Cdp::open(stream, port, &endpoint.path, max_read)
             .await
             .map_err(|e| e.to_string())?;
-        // This job keeps no download.
-        let downloads = browser::SetDownloadBehavior {
-            behavior: DownloadBehavior::Deny,
-            events_enabled: true,
-        };
-        cdp.call(None, &downloads)
+        let cdp = Arc::new(cdp);
+        let script = "mkdir -p Downloads && cd Downloads && pwd";
+        let folder = helpers::path(computer, script, &[]).await;
+        let folder = folder.ok_or("No Downloads folder")?;
+        let downloading = Downloading::watch(&cdp, folder)
             .await
             .map_err(|e| e.to_string())?;
-        let tab = Tab::attach(&cdp).await.map_err(|e| e.to_string())?;
-        Ok(Self { cdp, tab, max_read })
+        // For the tabs a page opens.
+        let discover = target::SetDiscoverTargets { discover: true };
+        cdp.call(None, &discover).await.map_err(|e| e.to_string())?;
+        Ok(Self {
+            cdp,
+            tabs: HashMap::new(),
+            chats: Chats::default(),
+            downloading,
+            max_read,
+        })
     }
 
-    /// Whether the browser still runs, with a tab, attached again if the
-    /// person closed it.
+    /// Whether the browser still answers.
     async fn check(&mut self) -> bool {
-        if self.cdp.is_closed() {
-            return false;
-        }
-        let info = target::GetTargetInfo {
-            target_id: self.tab.target.clone(),
-        };
-        if self.cdp.call(None, &info).await.is_ok() {
-            return true;
-        }
-        match Tab::attach(&self.cdp).await {
-            Ok(tab) => {
-                self.tab = tab;
-                true
-            }
-            Err(_) => false,
-        }
+        !self.cdp.is_closed()
+            && self.cdp.call(None, &target::GetTargets {}).await.is_ok()
     }
 
-    /// Goes to `url`, and waits for the page to settle.
-    async fn go(&mut self, url: &Url) -> Result<Loaded, ToolError> {
-        let session = Some(&self.tab.session);
+    /// `chat`'s tab, attached, unless it has none. Closes the tabs past
+    /// [`Driver::MAX_TABS`] first, but for it.
+    async fn chat_tab(
+        &mut self,
+        chat: Chat,
+    ) -> Result<Option<TargetId>, ToolError> {
+        self.tab_list().await?;
+        let target = self.chats.in_use.get(&chat).cloned();
+        self.bound(target.as_ref()).await?;
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        self.use_tab(&target).await?;
+        Ok(Some(target))
+    }
+
+    /// A tab for `chat`, which has none: a blank tab no chat uses, or else a
+    /// new one.
+    async fn new_tab(&mut self, chat: Chat) -> Result<TargetId, ToolError> {
+        let tabs = self.tab_list().await?;
+        let used = self.chats.in_use.values().collect::<HashSet<_>>();
+        let blank = tabs.into_iter().find(|(_, info)| {
+            !used.contains(&info.target_id) && helpers::is_blank(&info.url)
+        });
+        let target = match blank {
+            Some((_, info)) => info.target_id,
+            None => {
+                let blank = target::CreateTarget {
+                    url: "about:blank".to_owned(),
+                };
+                let created = self.cdp.call(None, &blank).await;
+                created.map_err(helpers::failed)?.target_id
+            }
+        };
+        self.chats.in_use.insert(chat, target.clone());
+        self.bound(Some(&target)).await?;
+        self.use_tab(&target).await?;
+        Ok(target)
+    }
+
+    /// Gives each chat of `before`, the chats of a browser that has since
+    /// closed, the tab restored from its own: the first not yet given whose
+    /// page is at the same address.
+    async fn restore(&mut self, before: Chats) -> Result<(), ToolError> {
+        let tabs = self.tab_list().await?;
+        let mut left =
+            tabs.into_iter().map(|(_, info)| info).collect::<Vec<_>>();
+        for (chat, target) in before.in_use {
+            let Some(known) = before.known.get(&target) else {
+                continue;
+            };
+            let Some(at) = left.iter().position(|info| info.url == known.url)
+            else {
+                continue;
+            };
+            let restored = left.remove(at).target_id;
+            self.chats.in_use.insert(chat, restored);
+        }
+        Ok(())
+    }
+
+    /// The browser's tabs, by number, each numbered as it is first seen.
+    /// Forgets the tabs that went.
+    async fn tab_list(&mut self) -> Result<Vec<(u32, TargetInfo)>, ToolError> {
+        let targets = self.cdp.call(None, &target::GetTargets {}).await;
+        let targets = targets.map_err(helpers::failed)?.target_infos;
+        let tabs = targets.into_iter().filter(|info| info.kind == "page");
+        let tabs = tabs.collect::<Vec<_>>();
+
+        let live = tabs.iter().map(|info| &info.target_id);
+        let live = live.collect::<HashSet<_>>();
+        self.tabs.retain(|target, _| live.contains(target));
+        let chats = &mut self.chats;
+        chats.in_use.retain(|_, target| live.contains(target));
+        chats.known.retain(|target, _| live.contains(target));
+
+        let mut tabs = tabs
+            .into_iter()
+            .map(|info| {
+                let target = info.target_id.clone();
+                let known = chats.known.entry(target).or_insert_with(|| {
+                    chats.last += 1;
+                    Known {
+                        number: chats.last,
+                        url: String::new(),
+                        used: None,
+                    }
+                });
+                known.url.clone_from(&info.url);
+                (known.number, info)
+            })
+            .collect::<Vec<_>>();
+        tabs.sort_by_key(|(number, _)| *number);
+        Ok(tabs)
+    }
+
+    /// The tabs, by number, and which are in use, as `chat` sees them.
+    async fn listed(&mut self, chat: Chat) -> Result<Vec<Listed>, ToolError> {
+        let here = self.chats.in_use.get(&chat).cloned();
+        let elsewhere = self.chats.in_use.values().cloned();
+        let elsewhere = elsewhere.collect::<HashSet<_>>();
+        let tabs = self.tab_list().await?;
+        let listed = tabs.into_iter().map(|(number, info)| {
+            let in_use = match &info.target_id {
+                target if Some(target) == here.as_ref() => Some(InUse::Here),
+                target if elsewhere.contains(target) => Some(InUse::Elsewhere),
+                _ => None,
+            };
+            Listed {
+                number,
+                title: info.title,
+                url: info.url,
+                in_use,
+            }
+        });
+        Ok(listed.collect())
+    }
+
+    /// The tab numbered `number`.
+    fn numbered(&self, number: u32) -> Result<TargetId, ToolError> {
+        let mut known = self.chats.known.iter();
+        let found = known.find(|(_, known)| known.number == number);
+        found.map(|(target, _)| target.clone()).ok_or_else(|| {
+            ToolError::Failed(format!(
+                "There is no tab {number}: browser_tabs lists the tabs."
+            ))
+        })
+    }
+
+    /// Attaches to `target`'s tab, unless it is, and brings it to the front,
+    /// as a call now uses it.
+    async fn use_tab(&mut self, target: &TargetId) -> Result<(), ToolError> {
+        if !self.tabs.contains_key(target) {
+            let tab = Tab::attach(&self.cdp, target).await;
+            let tab = tab.map_err(helpers::failed)?;
+            self.tabs.insert(target.clone(), tab);
+        }
+        if let Some(known) = self.chats.known.get_mut(target) {
+            known.used = Some(Instant::now());
+        }
+        // So that the desktop shows the page a call acts on.
+        let front = target::ActivateTarget {
+            target_id: target.clone(),
+        };
+        let _ = self.cdp.call(None, &front).await;
+        Ok(())
+    }
+
+    /// Closes the tabs unused longest, those no call has used first, until
+    /// there are [`Driver::MAX_TABS`] at most, but for `keep`.
+    async fn bound(
+        &mut self,
+        keep: Option<&TargetId>,
+    ) -> Result<(), ToolError> {
+        let tabs = self.tab_list().await?;
+        let over = tabs.len().saturating_sub(Driver::MAX_TABS);
+        if over == 0 {
+            return Ok(());
+        }
+        let mut unused = tabs
+            .into_iter()
+            .filter(|(_, info)| Some(&info.target_id) != keep)
+            .map(|(number, info)| {
+                let used = self.chats.known.get(&info.target_id);
+                (used.and_then(|known| known.used), number, info.target_id)
+            })
+            .collect::<Vec<_>>();
+        unused.sort_by_key(|(used, number, _)| (*used, *number));
+        for (_, _, target) in unused.into_iter().take(over) {
+            self.close_tab(&target).await;
+        }
+        Ok(())
+    }
+
+    /// Closes `target`'s tab, and forgets it.
+    async fn close_tab(&mut self, target: &TargetId) {
+        let close = target::CloseTarget {
+            target_id: target.clone(),
+        };
+        let _ = self.cdp.call(None, &close).await;
+        self.tabs.remove(target);
+        self.chats.in_use.retain(|_, used| used != target);
+        self.chats.known.remove(target);
+    }
+
+    /// `target`'s tab, attached.
+    fn tab(&mut self, target: &TargetId) -> Result<&mut Tab, ToolError> {
+        self.tabs.get_mut(target).ok_or_else(helpers::no_tab)
+    }
+
+    /// Goes to `url` in `target`'s tab, and waits for the page to settle.
+    /// A download's address leaves the page as it was, and its file in the
+    /// Downloads folder.
+    async fn go(
+        &mut self,
+        computer: &dyn Computer,
+        target: &TargetId,
+        url: &Url,
+    ) -> Result<Outcome, ToolError> {
+        let tab = self.tab(target)?;
+        tab.settled = true;
+        let session = tab.session.clone();
         let mut events = self.cdp.events();
+        let mut taking = self.downloading.take(&self.cdp).await?;
         let navigate = page::Navigate {
             url: url.to_string(),
         };
         let navigated = self
             .cdp
-            .call(session, &navigate)
+            .call(Some(&session), &navigate)
             .await
             .map_err(helpers::failed)?;
+        let give_up = Instant::now() + Driver::LOAD;
         if navigated.is_download {
-            let name = Self::download(&mut events);
-            let name = time::timeout(Duration::from_secs(1), name).await;
-            let name = match name.ok().flatten() {
-                Some(name) => format!(" ({name})"),
-                None => String::new(),
+            taking.wait(give_up).await;
+            let happened = Happened {
+                dialogs: self.tab(target)?.take_dialogs(),
+                downloads: taking.finish(computer).await,
             };
-            return Err(ToolError::Failed(format!(
-                "The address is a download{name}, not a page, and the \
-                 browser doesn't keep downloads. The shell can download it, \
-                 with `curl -LO <url>`."
-            )));
+            return Ok(Outcome {
+                did: None,
+                shown: Shown::Nothing,
+                happened,
+            });
         }
         if let Some(error) = navigated.error_text {
             let why = format!("The page didn't load: {error}");
@@ -421,29 +886,98 @@ impl Open {
 
         let loading = match &navigated.loader_id {
             Some(loader) =>
-                !Self::settle(&mut events, &self.tab.session, loader).await,
+                !Self::settle(&mut events, &session, loader, give_up).await,
             // Within the document, which has loaded.
             None => false,
         };
-        self.read(loading).await
+        let (loaded, mut happened) = self.look(target, loading).await?;
+        happened.downloads = taking.finish(computer).await;
+        Ok(Outcome {
+            did: None,
+            shown: Shown::Page {
+                loaded,
+                new_tab: None,
+            },
+            happened,
+        })
     }
 
-    /// The page in the tab: its main frame, its frames of the same process,
-    /// at any depth, and its frames of other processes, with theirs. Each
-    /// frame's tree is made lines before the next is fetched, and the trees
-    /// come to [`Config::max_read`] bytes at most: a frame past it, or left
-    /// unread as the connection ended, shows as a line that says so, and a
-    /// main frame past it fails the read.
-    async fn read(&mut self, loading: bool) -> Result<Loaded, ToolError> {
+    /// Waits for the page in `target`'s tab to settle, as [`Self::go`]
+    /// does, if no call has since the tab was attached. The browser restores
+    /// its tabs as it starts, so a call just after may come before their
+    /// pages. Answers whether it is still loading.
+    async fn arrive(&mut self, target: &TargetId) -> Result<bool, ToolError> {
+        let tab = self.tab(target)?;
+        if tab.settled {
+            return Ok(false);
+        }
+        let session = tab.session.clone();
+        // A blank tab, or one of the browser's own pages, has none to come.
+        let known = self.chats.known.get(target);
+        let url = known.map(|known| known.url.clone()).unwrap_or_default();
+        let web = Url::parse(&url)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+        if !web {
+            return Ok(false);
+        }
+
         let failed = helpers::failed;
-        let tab = &mut self.tab;
+        let on = Some(&session);
+        let give_up = Instant::now() + Driver::LOAD;
+        let mut events = self.cdp.events();
+        let lifecycle = page::SetLifecycleEventsEnabled { enabled: true };
+        self.cdp.call(on, &lifecycle).await.map_err(failed)?;
+        // A blank frame under a web address means that its page hasn't
+        // begun, and may never begin, so the tab goes there again.
+        let tree = self.cdp.call(on, &page::GetFrameTree {}).await;
+        if helpers::is_blank(&tree.map_err(failed)?.frame_tree.frame.url) {
+            let navigate = page::Navigate { url };
+            let navigated = self.cdp.call(on, &navigate);
+            let _ = time::timeout_at(give_up, navigated).await;
+        }
+        let loaded = self.settle_tab(&mut events, target, give_up).await?;
+        Ok(!loaded)
+    }
+
+    /// The page in `target`'s tab ([`Self::read`]), and the dialogs it
+    /// opened since a call last took them.
+    async fn look(
+        &mut self,
+        target: &TargetId,
+        loading: bool,
+    ) -> Result<(Loaded, Happened), ToolError> {
+        let loaded = self.read(target, loading).await?;
+        let happened = Happened {
+            dialogs: self.tab(target)?.take_dialogs(),
+            downloads: Downloads::default(),
+        };
+        Ok((loaded, happened))
+    }
+
+    /// The page in `target`'s tab: its main frame, its frames of the same
+    /// process, at any depth, and its frames of other processes, with
+    /// theirs. Each frame's tree is made lines before the next is fetched,
+    /// and the trees come to [`Config::max_read`] bytes at most: a frame
+    /// past it, or left unread as the connection ended, shows as a line
+    /// that says so, and a main frame past it fails the read.
+    async fn read(
+        &mut self,
+        target: &TargetId,
+        loading: bool,
+    ) -> Result<Loaded, ToolError> {
+        let failed = helpers::failed;
+        let cdp = &self.cdp;
+        let tab = self.tabs.get_mut(target).ok_or_else(helpers::no_tab)?;
         let on = Some(&tab.session);
         let info = target::GetTargetInfo {
             target_id: tab.target.clone(),
         };
-        let info = self.cdp.call(None, &info).await.map_err(failed)?;
+        let info = cdp.call(None, &info).await.map_err(failed)?;
         let (url, title) = (info.target_info.url, info.target_info.title);
-        let tree = self.cdp.call(on, &page::GetFrameTree {}).await;
+        if let Some(known) = self.chats.known.get_mut(target) {
+            known.url.clone_from(&url);
+        }
+        let tree = cdp.call(on, &page::GetFrameTree {}).await;
         let tree = tree.map_err(failed)?.frame_tree;
         if tree.frame.mime_type == "application/pdf" {
             return Err(ToolError::Failed(
@@ -456,7 +990,7 @@ impl Open {
         tab.refs.keep_for(&tree.frame.loader_id);
 
         let mut left = self.max_read;
-        let main = Self::frame(&self.cdp, &tab.session, None, None, left).await;
+        let main = Self::frame(cdp, &tab.session, None, None, left).await;
         let (main, bytes) = main.map_err(|error| match error {
             CdpError::TooLarge(_) =>
                 ToolError::Failed(Self::TOO_LARGE.to_owned()),
@@ -491,7 +1025,7 @@ impl Open {
         {
             // Frames that go as they are read are left out.
             let owner = dom::GetFrameOwner { frame_id: in_tab };
-            let Ok(owner) = self.cdp.call(on, &owner).await else {
+            let Ok(owner) = cdp.call(on, &owner).await else {
                 continue;
             };
             let owner = (tab.session.clone(), owner.backend_node_id);
@@ -499,7 +1033,7 @@ impl Open {
         }
         for (session, id, owner) in owned {
             let frame =
-                Self::frame(&self.cdp, &session, id, Some(owner.clone()), left);
+                Self::frame(cdp, &session, id, Some(owner.clone()), left);
             match frame.await {
                 Ok((frame, bytes)) => {
                     left -= bytes;
@@ -512,11 +1046,13 @@ impl Open {
             }
         }
 
+        let text = Text::new(frames);
+        tab.last = text.view(View::Full);
         Ok(Loaded {
             url,
             title,
             loading,
-            text: Text::new(frames),
+            text,
         })
     }
 
@@ -577,15 +1113,15 @@ impl Open {
         passwords
     }
 
-    /// Waits for `loader`'s document to load, for [`Driver::LOAD`] at most,
-    /// then to go quiet, for [`Driver::QUIET`] at most. Answers whether it
+    /// Waits for `loader`'s document to load, until `give_up` at most, then
+    /// to go quiet, for [`Driver::QUIET`] at most. Answers whether it
     /// loaded.
     async fn settle(
         events: &mut Events,
         session: &SessionId,
         loader: &page::LoaderId,
+        give_up: Instant,
     ) -> bool {
-        let give_up = Instant::now() + Driver::LOAD;
         let (mut loaded, mut quiet) = (None::<Instant>, false);
         loop {
             let deadline = match loaded {
@@ -614,69 +1150,130 @@ impl Open {
         }
     }
 
-    /// The name of the download that begins.
-    async fn download(events: &mut Events) -> Option<String> {
-        while let Some(event) = events.next().await {
-            if let Some(begins) =
-                event.parse::<browser::DownloadWillBegin>(None)
-            {
-                return Some(begins.suggested_filename);
+    /// Waits for the page of `target`'s tab to load, until `give_up`, then
+    /// to go quiet, for [`Driver::QUIET`] at most. `events` began before the
+    /// tab's lifecycle events were last enabled, which replays those of its
+    /// page so far. A tab a page opens, or one the browser restores, shows a
+    /// blank page before its own, so a blank page's load isn't the end.
+    /// Answers whether it loaded.
+    async fn settle_tab(
+        &mut self,
+        events: &mut Events,
+        target: &TargetId,
+        give_up: Instant,
+    ) -> Result<bool, ToolError> {
+        let tab = self.tab(target)?;
+        tab.settled = true;
+        let session = tab.session.clone();
+        let tree = self.cdp.call(Some(&session), &page::GetFrameTree {});
+        let frame = tree.await.map_err(helpers::failed)?.frame_tree.frame;
+        let mut loader = frame.loader_id;
+        let mut blank = helpers::is_blank(&frame.url);
+        let (mut loaded, mut quiet) = (None::<Instant>, false);
+        loop {
+            let deadline = match loaded {
+                Some(at) => (at + Driver::QUIET).min(give_up),
+                None => give_up,
+            };
+            let event = match time::timeout_at(deadline, events.next()).await {
+                Ok(Some(event)) => event,
+                Ok(None) | Err(_) => return Ok(loaded.is_some()),
+            };
+            let on = Some(&session);
+            let Some(step) = event.parse::<page::LifecycleEvent>(on) else {
+                continue;
+            };
+            if step.name == "init" && step.frame_id == frame.id {
+                (loader, blank) = (step.loader_id, false);
+                (loaded, quiet) = (None, false);
+                continue;
+            }
+            if step.loader_id != loader || blank {
+                continue;
+            }
+            match step.name.as_str() {
+                "load" => loaded = Some(Instant::now()),
+                "networkAlmostIdle" => quiet = true,
+                _ => (),
+            }
+            if loaded.is_some() && quiet {
+                return Ok(true);
             }
         }
-        None
     }
 }
 
 impl Tab {
-    /// Attaches to the browser's first tab, opening one if it has none,
-    /// and to its frames of other processes, as they come.
-    async fn attach(cdp: &Cdp) -> Result<Self, CdpError> {
-        let targets = cdp.call(None, &target::GetTargets {}).await?;
-        let page = targets.target_infos.into_iter().find(|t| t.kind == "page");
-        let target = match page {
-            Some(page) => page.target_id,
-            None => {
-                let blank = target::CreateTarget {
-                    url: "about:blank".to_owned(),
-                };
-                cdp.call(None, &blank).await?.target_id
-            }
-        };
+    /// The most characters of a dialog's message kept.
+    const MAX_MESSAGE: usize = 300;
+
+    /// Attaches to `target`'s tab, and to its frames of other processes, as
+    /// they come, and answers its dialogs as they open.
+    async fn attach(
+        cdp: &Arc<Cdp>,
+        target: &TargetId,
+    ) -> Result<Self, CdpError> {
         let attach = target::AttachToTarget {
             target_id: target.clone(),
             flatten: true,
         };
         let session = cdp.call(None, &attach).await?.session_id;
+        let frames = Arc::<Mutex<HashMap<_, _>>>::default();
+        let dialogs = Arc::<Mutex<Dialogs>>::default();
+        let tracker = tokio::spawn(Self::track(
+            cdp.events(),
+            Arc::downgrade(cdp),
+            session.clone(),
+            frames.clone(),
+            dialogs.clone(),
+        ));
+        let tab = Self {
+            target: target.clone(),
+            session,
+            frames,
+            dialogs,
+            tracker,
+            refs: Refs::default(),
+            last: Vec::new(),
+            settled: false,
+        };
 
-        let on = Some(&session);
+        let on = Some(&tab.session);
         cdp.call(on, &page::Enable {}).await?;
         let lifecycle = page::SetLifecycleEventsEnabled { enabled: true };
         cdp.call(on, &lifecycle).await?;
-        let events = cdp.events();
-        let frames = Arc::<Mutex<HashMap<_, _>>>::default();
-        let tracker =
-            tokio::spawn(Self::track(events, session.clone(), frames.clone()));
+        let network = network::Enable {
+            max_total_buffer_size: 0,
+            max_resource_buffer_size: 0,
+            max_post_data_size: 0,
+        };
+        cdp.call(on, &network).await?;
         let auto_attach = target::SetAutoAttach {
             auto_attach: true,
             wait_for_debugger_on_start: false,
             flatten: true,
         };
         cdp.call(on, &auto_attach).await?;
-        Ok(Self {
-            target,
-            session,
-            frames,
-            tracker,
-            refs: Refs::default(),
-        })
+        Ok(tab)
+    }
+
+    /// The dialogs since the last call took them.
+    fn take_dialogs(&mut self) -> Dialogs {
+        mem::take(&mut *self.dialogs.lock().unwrap())
     }
 
     /// Keeps `frames` as the browser attaches to `session`'s frames of
-    /// other processes, and detaches from them.
+    /// other processes, and detaches from them. Answers each dialog the
+    /// tab's page opens, which blocks the page until answered, and keeps it
+    /// in `dialogs`: an alert is closed, and a confirm and a question
+    /// before leaving the page accepted, as the call that led to them
+    /// meant; a prompt is dismissed, as its answer would be made up.
     async fn track(
         mut events: Events,
+        cdp: Weak<Cdp>,
         session: SessionId,
         frames: Arc<Mutex<HashMap<SessionId, TargetId>>>,
+        dialogs: Arc<Mutex<Dialogs>>,
     ) {
         while let Some(event) = events.next().await {
             let on = Some(&session);
@@ -691,6 +1288,20 @@ impl Tab {
                 event.parse::<target::DetachedFromTarget>(on)
             {
                 frames.lock().unwrap().remove(&detached.session_id);
+            } else if let Some(dialog) =
+                event.parse::<page::JavascriptDialogOpening>(on)
+            {
+                let accept = dialog.kind != "prompt";
+                dialogs.lock().unwrap().keep(Dialog {
+                    message: helpers::cut(&dialog.message, Self::MAX_MESSAGE),
+                    kind: dialog.kind,
+                    accepted: accept,
+                });
+                let Some(cdp) = cdp.upgrade() else {
+                    return;
+                };
+                let answer = page::HandleJavaScriptDialog { accept };
+                let _ = cdp.call(on, &answer).await;
             }
         }
     }
@@ -699,6 +1310,33 @@ impl Tab {
 impl Drop for Tab {
     fn drop(&mut self) {
         self.tracker.abort();
+    }
+}
+
+impl Downloads {
+    /// The most downloads a call lets come.
+    pub const MAX: usize = 5;
+    /// The most bytes of a download.
+    pub const MAX_BYTES: u64 = 1 << 30;
+    /// How long a download may come, from when it began.
+    pub const LONGEST: Duration = Duration::from_secs(10 * 60);
+}
+
+impl Dialogs {
+    /// The most dialogs of a call kept.
+    pub const MAX: usize = 5;
+
+    fn keep(&mut self, dialog: Dialog) {
+        match self.kept.len() < Self::MAX {
+            true => self.kept.push(dialog),
+            false => self.more += 1,
+        }
+    }
+
+    /// Adds `later`, the dialogs that came after these.
+    fn extend(&mut self, later: Self) {
+        later.kept.into_iter().for_each(|dialog| self.keep(dialog));
+        self.more += later.more;
     }
 }
 
@@ -765,6 +1403,29 @@ impl Drop for Using {
 mod helpers {
     use super::*;
 
+    /// The whole path that `script`, run in the home directory with `args`,
+    /// prints, if it does.
+    pub(super) async fn path(
+        computer: &dyn Computer,
+        script: &str,
+        args: &[&str],
+    ) -> Option<String> {
+        let argv = ["sh", "-c", script, "sh"].into_iter();
+        let argv = argv.chain(args.iter().copied());
+        let exec = Exec {
+            argv: argv.map(str::to_owned).collect(),
+            timeout: Some(Duration::from_secs(10)),
+            ..Exec::default()
+        };
+        let (stdout, _, status) =
+            computer.exec(exec).await.ok()?.output().await;
+        let stdout = String::from_utf8_lossy(&stdout);
+        let path = stdout.trim_end_matches('\n');
+        let printed =
+            matches!(status, Some(ExitStatus::Code(0))) && !path.is_empty();
+        printed.then(|| path.to_owned())
+    }
+
     /// A failure of the browser's, for the model.
     pub(super) fn failed(error: CdpError) -> ToolError {
         let why = match error {
@@ -774,6 +1435,54 @@ mod helpers {
             error => format!("The browser failed: {error}"),
         };
         ToolError::Failed(why)
+    }
+
+    /// What a chat without a tab is told.
+    pub(super) fn no_tab() -> ToolError {
+        ToolError::Failed(Driver::NO_TAB.to_owned())
+    }
+
+    /// A refusal for the model: `why`, and the page's words it names, as
+    /// `named`'s fields, framed.
+    pub(super) fn refusal(why: &str, named: &[(&str, &str)]) -> ToolError {
+        let mut answer = json!({ "error": why });
+        for (field, text) in named {
+            answer[*field] = untrusted::short(text);
+        }
+        ToolError::Failed(answer.to_string())
+    }
+
+    /// Whether `url` is of a blank page, as a new tab's.
+    pub(super) fn is_blank(url: &str) -> bool {
+        let blank = ["", "about:blank", "chrome://newtab/", "brave://newtab/"];
+        blank.contains(&url)
+    }
+
+    /// The middle of `quad`, its four corners' x and y in turn, unless it
+    /// has no area to click.
+    pub(super) fn middle(quad: &[f64]) -> Option<(f64, f64)> {
+        let &[x1, y1, x2, y2, x3, y3, x4, y4] = quad else {
+            return None;
+        };
+        // Twice its area, by the shoelace formula.
+        let area = (x1 * y2 - x2 * y1)
+            + (x2 * y3 - x3 * y2)
+            + (x3 * y4 - x4 * y3)
+            + (x4 * y1 - x1 * y4);
+        let middle = ((x1 + x2 + x3 + x4) / 4.0, (y1 + y2 + y3 + y4) / 4.0);
+        let finite = middle.0.is_finite() && middle.1.is_finite();
+        (finite && area.abs() >= 2.0).then_some(middle)
+    }
+
+    /// The first `max` characters of `text`, and `…` if there were more.
+    pub(super) fn cut(text: &str, max: usize) -> String {
+        match text.char_indices().nth(max) {
+            Some((end, _)) => {
+                let head = &text[..end];
+                format!("{head}…")
+            }
+            None => text.to_owned(),
+        }
     }
 
     /// The last `max` characters of `text`.

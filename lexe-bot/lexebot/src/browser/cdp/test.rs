@@ -180,8 +180,39 @@ async fn a_too_large_answer_fails_its_command() {
     assert!(cdp.is_closed());
 }
 
+/// An event over [`Cdp::MAX_EVENT`] is dropped, but for a dialog's, which
+/// its page waits on.
+#[tokio::test]
+async fn a_long_event_is_dropped_but_a_dialogs() {
+    let (cdp, mut browser) = connected_taking(1 << 20).await;
+    let mut events = cdp.events();
+
+    let long = "x".repeat(Cdp::MAX_EVENT);
+    let dialog = json!({ "message": long, "type": "alert" });
+    let sent = [
+        ("Page.lifecycleEvent", json!({ "name": long })),
+        ("Page.javascriptDialogOpening", dialog),
+        ("Page.lifecycleEvent", json!({ "name": "load" })),
+    ];
+    for (method, params) in sent {
+        browser
+            .send(json!({ "method": method, "params": params }))
+            .await;
+    }
+    let first = events.next().await.unwrap();
+    assert_eq!(first.method, "Page.javascriptDialogOpening");
+    let second = events.next().await.unwrap();
+    assert_eq!(second.method, "Page.lifecycleEvent");
+    assert_eq!(second.params.get(), r#"{"name":"load"}"#);
+}
+
 /// A [`Cdp`] connected to a browser the test plays.
 async fn connected() -> (Cdp, FakeBrowser) {
+    connected_taking(MAX_MESSAGE).await
+}
+
+/// [`connected`], taking messages of at most `max_message` bytes.
+async fn connected_taking(max_message: usize) -> (Cdp, FakeBrowser) {
     let (client, server) = tokio::io::duplex(1 << 16);
     let path = "/devtools/browser/b1";
     // The handshake's callback answers a refusal as its error.
@@ -193,7 +224,7 @@ async fn connected() -> (Cdp, FakeBrowser) {
         Ok::<_, ErrorResponse>(response)
     };
     let (cdp, socket) = tokio::join!(
-        Cdp::open(Box::new(client), 9222, path, MAX_MESSAGE),
+        Cdp::open(Box::new(client), 9222, path, max_message),
         tokio_tungstenite::accept_hdr_async(server, check),
     );
     (cdp.unwrap(), FakeBrowser(socket.unwrap()))

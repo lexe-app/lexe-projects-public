@@ -122,6 +122,38 @@ impl Text {
             .collect()
     }
 
+    /// The lines of the full view that are new or changed since it was
+    /// `before`, by number, and how many fewer lines it has. A line that
+    /// moved is neither.
+    pub fn changed(&self, before: &[String]) -> (Vec<(usize, String)>, usize) {
+        let mut left = HashMap::<&str, usize>::new();
+        for line in before {
+            *left.entry(line).or_default() += 1;
+        }
+        let lines = self.view(View::Full);
+        let fewer = before.len().saturating_sub(lines.len());
+        let mut changed = Vec::new();
+        for (index, line) in lines.into_iter().enumerate() {
+            match left.get_mut(line.as_str()) {
+                Some(count) if *count > 0 => *count -= 1,
+                _ => changed.push((index + 1, line)),
+            }
+        }
+        (changed, fewer)
+    }
+
+    /// `node` as its line names it, as `button "Add to cart"`.
+    pub fn label(node: &AxNode) -> String {
+        let role = helpers::string(&node.role);
+        match helpers::string(&node.name).trim() {
+            "" => role.to_owned(),
+            name => {
+                let name = helpers::quoted(name, Walk::MAX_NAME);
+                format!("{role} {name}")
+            }
+        }
+    }
+
     /// The lines of `view` that hold `query`, ignoring case, by number,
     /// each after its number and its place: the parts and headings it is
     /// under.
@@ -304,7 +336,7 @@ impl Refs {
     /// Forgets the references unless they are of `document`, the main
     /// frame's.
     pub fn keep_for(&mut self, document: &LoaderId) {
-        if self.document.as_ref() != Some(document) {
+        if !self.is_of(document) {
             self.document = Some(document.clone());
             self.by_node.clear();
             self.by_ref.clear();
@@ -312,15 +344,21 @@ impl Refs {
         }
     }
 
-    /// The node `reference`, as `e3`, is of.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "For the tools that act on a page")
-    )]
+    /// Whether they are of `document`, the main frame's.
+    pub fn is_of(&self, document: &LoaderId) -> bool {
+        self.document.as_ref() == Some(document)
+    }
+
+    /// The node `reference`, as `e3`, is of, while the main frame's
+    /// document is still `document`.
     pub fn node(
         &self,
+        document: &LoaderId,
         reference: &str,
     ) -> Result<&(SessionId, BackendNodeId), String> {
+        if !self.is_of(document) {
+            return Err(Self::STALE.to_owned());
+        }
         reference
             .strip_prefix('e')
             .and_then(|number| number.parse().ok())

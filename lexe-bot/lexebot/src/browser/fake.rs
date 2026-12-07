@@ -1,6 +1,10 @@
 //! A browser for tests, which answers the driver's commands as Chromium
 //! does, over the connections a [`MemoryComputer`] hands out, and starts
 //! when the driver runs its start script.
+//!
+//! Its pages are laid out in rows: the thing whose element is `n` shows
+//! from `20n` to `20n + 10` down the page, so a click lands on the element
+//! of its row, unless another covers it ([`FakeBrowser::cover`]).
 
 use std::{
     collections::HashMap,
@@ -14,7 +18,11 @@ use lexe_bot_agent::{
 };
 use lexe_bot_core::session::ComputerState;
 use serde_json::{Value, json};
-use tokio::{io::DuplexStream, task::JoinHandle};
+use tokio::{
+    io::DuplexStream,
+    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    task::JoinHandle,
+};
 use tokio_tungstenite::tungstenite::Message;
 
 /// A fake browser, which a [`MemoryComputer`] runs.
@@ -29,14 +37,51 @@ pub struct Site {
     pub nodes: Value,
 }
 
+/// What a page does when a thing of it is clicked, or a key pressed.
+#[derive(Clone)]
+pub enum Reaction {
+    /// Its tree becomes `nodes`, as its script changed it.
+    Change(Value),
+    /// The tab goes to the address, as a link does.
+    Go(String),
+    /// A tab opens on the address, as a link to a new tab does.
+    NewTab(String),
+    /// A dialog of the kind opens, saying the message, which holds the page
+    /// until it is answered.
+    Dialog(String, String),
+    /// A download of a file of the name begins, and is done.
+    Download(String),
+    /// A download of a file of the name begins, of the size it declares,
+    /// and the bytes that came so far, and goes on.
+    Coming {
+        name: String,
+        declared: u64,
+        arrived: u64,
+    },
+    /// A file chooser opens, if the driver catches them.
+    Chooser,
+}
+
+/// How far the page of a tab has come.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Arrival {
+    /// Not begun, as a tab's the browser restored before its page comes:
+    /// its frame has no address, its title is its address, and it shows
+    /// nothing.
+    NotBegun,
+    /// Begun, but not loaded: it shows nothing yet.
+    Loading,
+    #[default]
+    Loaded,
+}
+
 #[derive(Default)]
 struct Fake {
     /// Its DevTools port, while it runs.
     port: Option<u16>,
     starts: usize,
     closes: usize,
-    /// Its tabs: their targets, and their addresses.
-    tabs: Vec<(String, String)>,
+    tabs: Vec<Tab>,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -44,13 +89,60 @@ struct Fake {
     /// The addresses that are downloads, and those that are PDFs.
     downloads: Vec<String>,
     pdfs: Vec<String>,
+    /// The addresses whose pages never come, as a site's that doesn't
+    /// answer.
+    stalled: Vec<String>,
     /// The frames of the page at each address, each by the element that
     /// holds it, with its tree's nodes.
     frames: HashMap<String, Vec<(i64, Value)>>,
     /// The elements that are password fields.
     passwords: Vec<i64>,
+    /// What a click on each element does, and a press of each key.
+    clicks: HashMap<i64, Vec<Reaction>>,
+    keys: HashMap<String, Vec<Reaction>>,
+    /// The element over each element that covers it.
+    covers: HashMap<i64, i64>,
+    /// The addresses whose pages open an alert as they load, saying what.
+    alerts: HashMap<String, String>,
+    focused: Option<i64>,
+    /// Whether the driver catches file choosers, and the files it set.
+    catching: bool,
+    files: Vec<Vec<String>>,
+    /// The messages held back until a dialog is answered.
+    held: Vec<Value>,
+    /// Whether a mouse button's press or a key's down is left unanswered,
+    /// as by a page busy in its handler.
+    holding_presses: bool,
+    /// The kind of each input event it was sent, in order.
+    inputs: Vec<String>,
+    /// What it does with a download: `allowAndName` saves it, and any
+    /// other cancels it as it begins.
+    behavior: String,
+    /// The ids of the downloads begun, and of those canceled.
+    begun: Vec<String>,
+    canceled: Vec<String>,
+    /// The files in the Downloads folder, by path, but for those the
+    /// browser named by their ids.
+    saved: Vec<String>,
+    /// The files removed, by path.
+    removed: Vec<String>,
     methods: Vec<String>,
     connections: Vec<JoinHandle<()>>,
+    /// Sends each connection events of its own, as a page does.
+    pushes: Vec<UnboundedSender<Value>>,
+}
+
+/// A tab of a [`FakeBrowser`].
+#[derive(Clone)]
+struct Tab {
+    target: String,
+    url: String,
+    /// Its document's loader.
+    loader: String,
+    arrival: Arrival,
+    /// The addresses it went to, and which of them it shows.
+    history: Vec<String>,
+    at: usize,
 }
 
 impl FakeBrowser {
@@ -59,6 +151,8 @@ impl FakeBrowser {
     const PATH: &str = "/devtools/browser/fake";
     /// What each password field holds.
     pub const PASSWORD: &str = "hunter2";
+    /// Where the files it downloads go.
+    pub const DOWNLOADS: &str = "/home/agent/Downloads";
 
     /// A browser on a ready computer, which runs it.
     pub fn on_computer() -> (Self, Arc<MemoryComputer>) {
@@ -118,6 +212,107 @@ impl FakeBrowser {
             .retain(|field| *field != id);
     }
 
+    /// Has a click on element `id` do `reactions`.
+    pub fn on_click(&self, id: i64, reactions: Vec<Reaction>) {
+        self.0.lock().unwrap().clicks.insert(id, reactions);
+    }
+
+    /// Has a press of `key` do `reactions`.
+    pub fn on_key(&self, key: &str, reactions: Vec<Reaction>) {
+        let mut fake = self.0.lock().unwrap();
+        fake.keys.insert(key.to_owned(), reactions);
+    }
+
+    /// Has element `over` cover element `id`.
+    pub fn cover(&self, id: i64, over: i64) {
+        self.0.lock().unwrap().covers.insert(id, over);
+    }
+
+    /// Has the page at `url` open an alert saying `message` as it loads.
+    pub fn alert_on_load(&self, url: &str, message: &str) {
+        let mut fake = self.0.lock().unwrap();
+        fake.alerts.insert(url.to_owned(), message.to_owned());
+    }
+
+    /// The files the driver put in file fields, by each call.
+    pub fn files(&self) -> Vec<Vec<String>> {
+        self.0.lock().unwrap().files.clone()
+    }
+
+    /// Has a file of the name be in the Downloads folder, as a person's.
+    pub fn put_download(&self, name: &str) {
+        let path = format!("{}/{name}", Self::DOWNLOADS);
+        self.0.lock().unwrap().saved.push(path);
+    }
+
+    /// The downloads canceled, by id.
+    pub fn canceled(&self) -> Vec<String> {
+        self.0.lock().unwrap().canceled.clone()
+    }
+
+    /// What it was last told to do with downloads.
+    pub fn download_behavior(&self) -> String {
+        self.0.lock().unwrap().behavior.clone()
+    }
+
+    /// The files removed, by path.
+    pub fn removed(&self) -> Vec<String> {
+        self.0.lock().unwrap().removed.clone()
+    }
+
+    /// The id it gives the first download of a file of the name.
+    pub fn download_id(name: &str) -> String {
+        format!("id-{name}")
+    }
+
+    /// Has the page begin a download of a file of the name now, as its
+    /// script may at any time, which goes on.
+    pub fn begin_download(&self, name: &str) {
+        let mut fake = self.0.lock().unwrap();
+        let events = fake.download(name, 0, 0, false);
+        fake.push(events);
+    }
+
+    /// Puts the page of each tab at `arrival`, as the browser's start
+    /// restores its tabs before their pages come.
+    pub fn set_arrival(&self, arrival: Arrival) {
+        let mut fake = self.0.lock().unwrap();
+        for tab in &mut fake.tabs {
+            tab.arrival = arrival;
+        }
+    }
+
+    /// Loads the pages still loading.
+    pub fn finish_loading(&self) {
+        let mut fake = self.0.lock().unwrap();
+        let mut events = Vec::new();
+        for tab in &mut fake.tabs {
+            if tab.arrival == Arrival::Loading {
+                tab.arrival = Arrival::Loaded;
+                let session = format!("s-{}", tab.target);
+                let steps = Fake::loading(&session, &tab.target, &tab.loader);
+                events.extend(steps);
+            }
+        }
+        fake.push(events);
+    }
+
+    /// Has the page at `url` never come, as a site's that doesn't answer.
+    pub fn stall(&self, url: &str) {
+        self.0.lock().unwrap().stalled.push(url.to_owned());
+    }
+
+    /// Has a press of a mouse button or a key be left unanswered, as by a
+    /// page busy in its handler.
+    pub fn hold_presses(&self) {
+        self.0.lock().unwrap().holding_presses = true;
+    }
+
+    /// The kind of each input event it was sent, in order.
+    pub fn inputs(&self) -> Vec<String> {
+        self.0.lock().unwrap().inputs.clone()
+    }
+
     /// Starts it as a person would, without the driver.
     pub fn run(&self) -> u16 {
         self.0.lock().unwrap().start()
@@ -133,6 +328,11 @@ impl FakeBrowser {
         self.0.lock().unwrap().tabs.clear();
     }
 
+    /// How many tabs it has.
+    pub fn tab_count(&self) -> usize {
+        self.0.lock().unwrap().tabs.len()
+    }
+
     /// `DevToolsActivePort`'s text for `port`.
     pub fn port_file(port: u16) -> String {
         format!("{port}\n{}", Self::PATH)
@@ -146,6 +346,11 @@ impl FakeBrowser {
         self.0.lock().unwrap().closes
     }
 
+    /// The port of its DevTools, while it runs.
+    pub fn port(&self) -> Option<u16> {
+        self.0.lock().unwrap().port
+    }
+
     pub fn is_running(&self) -> bool {
         self.0.lock().unwrap().port.is_some()
     }
@@ -155,15 +360,49 @@ impl FakeBrowser {
         self.0.lock().unwrap().methods.clone()
     }
 
-    /// Runs the driver's start script, as `sh` would.
+    /// Runs the driver's commands, as `sh` would: its start script, those
+    /// for downloads, and the one that finds a file, which finds any but
+    /// those named `missing`, in `/home/agent`.
     fn exec(&self, exec: &Exec) -> ExecOutput {
         let output = |stdout: String, status| ExecOutput {
             stdout: stdout.into_bytes(),
             stderr: Vec::new(),
             status,
         };
-        if exec.argv.first().map(String::as_str) != Some("sh") {
+        let arg = |index: usize| exec.argv.get(index).map(String::as_str);
+        if arg(0) == Some("rm") {
+            let paths = exec.argv.iter().skip(3).cloned();
+            self.0.lock().unwrap().removed.extend(paths);
+            return output(String::new(), ExitStatus::Code(0));
+        }
+        if arg(0) != Some("sh") {
             return output(String::new(), ExitStatus::Code(1));
+        }
+        if arg(2).is_some_and(|script| script.contains("Downloads")) {
+            let downloads = format!("{}\n", FakeBrowser::DOWNLOADS);
+            return output(downloads, ExitStatus::Code(0));
+        }
+        if arg(2).is_some_and(|script| script.contains("ln -T")) {
+            let mut fake = self.0.lock().unwrap();
+            let names = exec.argv.iter().skip(5);
+            let folder = Self::DOWNLOADS;
+            let paths = names.map(|name| format!("{folder}/{name}"));
+            let mut paths = paths.collect::<Vec<_>>();
+            paths.retain(|path| !fake.saved.contains(path));
+            let Some(path) = paths.into_iter().next() else {
+                return output(String::new(), ExitStatus::Code(1));
+            };
+            fake.saved.push(path.clone());
+            return output(format!("{path}\n"), ExitStatus::Code(0));
+        }
+        if arg(2).is_some_and(|script| script.contains("realpath")) {
+            let path = arg(4).unwrap_or_default();
+            if path.contains("missing") {
+                return output(String::new(), ExitStatus::Code(1));
+            }
+            let path = path.trim_start_matches("~/");
+            let file = format!("/home/agent/{path}\n");
+            return output(file, ExitStatus::Code(0));
         }
         let port = self.0.lock().unwrap().start();
         output(Self::port_file(port), ExitStatus::Code(0))
@@ -176,20 +415,37 @@ impl FakeBrowser {
             return Err(ComputerError::Other(why));
         }
         let (client, server) = tokio::io::duplex(1 << 20);
+        let (push, pushed) = mpsc::unbounded_channel();
         let serving =
-            tokio::spawn(Self::serve_connection(self.clone(), server));
+            tokio::spawn(Self::serve_connection(self.clone(), server, pushed));
         fake.connections.push(serving);
+        fake.pushes.push(push);
         Ok(client)
     }
 
-    async fn serve_connection(self, stream: DuplexStream) {
+    async fn serve_connection(
+        self,
+        stream: DuplexStream,
+        mut pushed: UnboundedReceiver<Value>,
+    ) {
         let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await
         else {
             return;
         };
-        while let Some(Ok(message)) = socket.next().await {
-            let Message::Text(text) = message else {
-                continue;
+        loop {
+            let text = tokio::select! {
+                message = socket.next() => match message {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(_)) => continue,
+                    _ => return,
+                },
+                Some(event) = pushed.recv() => {
+                    let event = Message::text(event.to_string());
+                    if socket.send(event).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
             };
             let command = serde_json::from_str::<Value>(&text).unwrap();
             let (messages, closing) = self.0.lock().unwrap().answer(&command);
@@ -222,6 +478,7 @@ impl Fake {
 
     fn stop(&mut self) {
         self.port = None;
+        self.pushes.clear();
         for connection in self.connections.drain(..) {
             connection.abort();
         }
@@ -229,14 +486,37 @@ impl Fake {
 
     fn open_tab(&mut self, url: &str) -> String {
         self.opened += 1;
+        self.loads += 1;
         let target = format!("t{}", self.opened);
-        self.tabs.push((target.clone(), url.to_owned()));
+        self.tabs.push(Tab {
+            target: target.clone(),
+            url: url.to_owned(),
+            loader: format!("l{}", self.loads),
+            arrival: Arrival::Loaded,
+            history: vec![url.to_owned()],
+            at: 0,
+        });
         target
     }
 
-    fn tab_mut(&mut self, session: &str) -> Option<&mut (String, String)> {
+    /// Sends `events` on each connection, as a page does when it will.
+    fn push(&self, events: Vec<Value>) {
+        for event in events {
+            for push in &self.pushes {
+                let _ = push.send(event.clone());
+            }
+        }
+    }
+
+    fn tab_mut(&mut self, session: &str) -> Option<&mut Tab> {
         let target = session.strip_prefix("s-")?;
-        self.tabs.iter_mut().find(|(id, _)| id == target)
+        self.tabs.iter_mut().find(|tab| tab.target == target)
+    }
+
+    /// The nodes of the page in `session`'s tab.
+    fn nodes(&mut self, session: &str) -> Option<&mut Vec<Value>> {
+        let url = self.tab_mut(session)?.url.clone();
+        self.sites.get_mut(&url)?.nodes.as_array_mut()
     }
 
     /// What it sends for `command`, and whether it then closes.
@@ -251,16 +531,7 @@ impl Fake {
             let error = json!({ "code": -32000, "message": message });
             json!({ "id": id, "error": error })
         };
-        let info = |(target, url): &(String, String),
-                    sites: &HashMap<String, Site>| {
-            let title = sites.get(url).map_or(url.as_str(), |s| &s.title);
-            json!({
-                "targetId": target,
-                "type": "page",
-                "title": title,
-                "url": url,
-            })
-        };
+        let node_id = params["backendNodeId"].as_i64().unwrap_or_default();
 
         let answer = match method {
             "Browser.close" => {
@@ -268,14 +539,14 @@ impl Fake {
                 return (vec![result(json!({}))], true);
             }
             "Target.getTargets" => {
-                let infos = self.tabs.iter().map(|tab| info(tab, &self.sites));
+                let infos = self.tabs.iter().map(|tab| self.info(tab));
                 result(json!({ "targetInfos": infos.collect::<Vec<_>>() }))
             }
             "Target.getTargetInfo" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
-                match self.tabs.iter().find(|(id, _)| id == target) {
+                match self.tabs.iter().find(|tab| tab.target == target) {
                     Some(tab) =>
-                        result(json!({ "targetInfo": info(tab, &self.sites) })),
+                        result(json!({ "targetInfo": self.info(tab) })),
                     None => error("No target with given id found"),
                 }
             }
@@ -284,39 +555,72 @@ impl Fake {
                 let target = self.open_tab(url);
                 result(json!({ "targetId": target }))
             }
+            "Target.closeTarget" => {
+                let target = params["targetId"].as_str().unwrap_or_default();
+                self.tabs.retain(|tab| tab.target != target);
+                result(json!({ "success": true }))
+            }
             "Target.attachToTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
                 result(json!({ "sessionId": format!("s-{target}") }))
             }
             "Page.navigate" =>
                 return (self.navigate(id, session, params), false),
-            "Page.getFrameTree" => match self.tab_mut(session).cloned() {
-                Some((target, url)) => {
-                    let mime_type = match self.pdfs.contains(&url) {
-                        true => "application/pdf",
-                        false => "text/html",
-                    };
-                    let frame = json!({
-                        "id": target, "loaderId": "l", "url": url,
-                        "mimeType": mime_type,
-                    });
-                    let frames = self.frames.get(&url).into_iter().flatten();
-                    let children = frames.enumerate().map(|(index, _)| {
-                        let frame = json!({
-                            "id": format!("{target}.{index}"), "loaderId": "l",
-                            "url": url, "mimeType": "text/html",
-                        });
-                        json!({ "frame": frame })
-                    });
-                    let children = children.collect::<Vec<_>>();
-                    let tree =
-                        json!({ "frame": frame, "childFrames": children });
-                    result(json!({ "frameTree": tree }))
+            "Page.getFrameTree" => match self.frame_tree(session) {
+                Some(tree) => result(json!({ "frameTree": tree })),
+                None => error("Session with given id not found"),
+            },
+            // As Chromium does, the steps its document has taken, which here
+            // are those of its whole load, or none before it loads.
+            "Page.setLifecycleEventsEnabled" => {
+                let mut sent = vec![result(json!({}))];
+                let tab = self.tab_mut(session);
+                let tab = tab.filter(|tab| tab.arrival == Arrival::Loaded);
+                if let Some(tab) = tab {
+                    let (frame, loader) = (&tab.target, &tab.loader);
+                    sent.extend(Self::loading(session, frame, loader));
+                }
+                return (sent, false);
+            }
+            "Page.handleJavaScriptDialog" => {
+                let mut sent = vec![result(json!({}))];
+                sent.append(&mut self.held);
+                return (sent, false);
+            }
+            "Page.getNavigationHistory" => match self.tab_mut(session) {
+                Some(tab) => {
+                    let entries =
+                        tab.history.iter().enumerate().map(
+                            |(index, url)| json!({ "id": index, "url": url }),
+                        );
+                    let entries = entries.collect::<Vec<_>>();
+                    let at = tab.at;
+                    result(json!({ "currentIndex": at, "entries": entries }))
                 }
                 None => error("Session with given id not found"),
             },
+            "Page.navigateToHistoryEntry" => {
+                let index = params["entryId"].as_u64().unwrap_or(u64::MAX);
+                let url = self.tab_mut(session).and_then(|tab| {
+                    let url = tab.history.get(index as usize)?.clone();
+                    tab.at = index as usize;
+                    Some(url)
+                });
+                let Some(url) = url else {
+                    return (vec![error("No entry with passed id")], false);
+                };
+                let mut sent = vec![result(json!({}))];
+                sent.extend(self.go(session, &url, false));
+                return (sent, false);
+            }
+            "Page.setInterceptFileChooserDialog" => {
+                self.catching = params["enabled"] == json!(true);
+                result(json!({}))
+            }
             "Accessibility.getFullAXTree" => {
-                let url = self.tab_mut(session).map(|(_, url)| url.clone());
+                let tab = self.tab_mut(session);
+                let tab = tab.filter(|tab| tab.arrival == Arrival::Loaded);
+                let url = tab.map(|tab| tab.url.clone());
                 let nodes =
                     url.and_then(|url| match params["frameId"].as_str() {
                         Some(id) =>
@@ -325,8 +629,25 @@ impl Fake {
                     });
                 result(json!({ "nodes": nodes.cloned().unwrap_or(json!([])) }))
             }
+            "Accessibility.getPartialAXTree" => {
+                let relatives = params["fetchRelatives"] == json!(true);
+                let nodes = self
+                    .nodes(session)
+                    .map(|nodes| Self::partial(nodes, node_id, relatives));
+                match nodes.filter(|nodes| !nodes.is_empty()) {
+                    Some(nodes) => result(json!({ "nodes": nodes })),
+                    None => error("No node with given id found"),
+                }
+            }
+            "Accessibility.queryAXTree" => {
+                let role = params["role"].as_str().unwrap_or_default();
+                let nodes = self.nodes(session);
+                let nodes =
+                    nodes.map(|nodes| Self::under(nodes, node_id, role));
+                result(json!({ "nodes": nodes.unwrap_or_default() }))
+            }
             "DOM.getFrameOwner" => {
-                let url = self.tab_mut(session).map(|(_, url)| url.clone());
+                let url = self.tab_mut(session).map(|tab| tab.url.clone());
                 let id = params["frameId"].as_str().unwrap_or_default();
                 match url.and_then(|url| self.frame(&url, id)) {
                     Some((owner, _)) =>
@@ -335,8 +656,7 @@ impl Fake {
                 }
             }
             "DOM.describeNode" => {
-                let id = params["backendNodeId"].as_i64().unwrap_or_default();
-                let attributes = match self.passwords.contains(&id) {
+                let attributes = match self.passwords.contains(&node_id) {
                     true => json!([
                         "type",
                         "password",
@@ -345,17 +665,169 @@ impl Fake {
                     ]),
                     false => json!([]),
                 };
+                let role = self
+                    .nodes(session)
+                    .and_then(|nodes| Self::node(nodes, node_id))
+                    .map(|node| node["role"]["value"].clone());
+                let name = match role.as_ref().and_then(Value::as_str) {
+                    Some("combobox" | "listbox") => "SELECT",
+                    Some("button") => "BUTTON",
+                    Some("textbox") | None => "INPUT",
+                    Some(_) => "DIV",
+                };
                 let node =
-                    json!({ "nodeName": "INPUT", "attributes": attributes });
+                    json!({ "nodeName": name, "attributes": attributes });
                 result(json!({ "node": node }))
             }
-            "Browser.setDownloadBehavior"
+            "DOM.scrollIntoViewIfNeeded" | "DOM.getContentQuads" => {
+                let found = self
+                    .nodes(session)
+                    .and_then(|nodes| Self::node(nodes, node_id));
+                match (found, method) {
+                    (None, _) => error("No node with given id found"),
+                    (Some(_), "DOM.getContentQuads") => {
+                        let (top, x) = (20.0 * node_id as f64, 100.0);
+                        let quad =
+                            [0.0, top, x, top, x, top + 10.0, 0.0, top + 10.0];
+                        result(json!({ "quads": [quad] }))
+                    }
+                    (Some(_), _) => result(json!({})),
+                }
+            }
+            "DOM.getNodeForLocation" => {
+                let y = params["y"].as_i64().unwrap_or_default();
+                result(json!({ "backendNodeId": self.at(y), "frameId": "f" }))
+            }
+            "DOM.focus" => {
+                self.focused = Some(node_id);
+                result(json!({}))
+            }
+            "DOM.setFileInputFiles" => {
+                let files = params["files"].as_array().into_iter().flatten();
+                let files = files.filter_map(Value::as_str).map(str::to_owned);
+                self.files.push(files.collect());
+                result(json!({}))
+            }
+            "Input.dispatchMouseEvent" => {
+                let kind = params["type"].as_str().unwrap_or_default();
+                self.inputs.push(kind.to_owned());
+                if kind == "mousePressed" && self.holding_presses {
+                    return (Vec::new(), false);
+                }
+                if kind != "mouseReleased" {
+                    return (vec![result(json!({}))], false);
+                }
+                let y = params["y"].as_f64().unwrap_or_default();
+                let clicked = self.at(y.round() as i64);
+                self.focused = Some(clicked);
+                let reactions = self.clicks.get(&clicked).cloned();
+                let reactions = reactions.unwrap_or_default();
+                return (
+                    self.react(session, clicked, reactions, result(json!({}))),
+                    false,
+                );
+            }
+            "Input.dispatchKeyEvent" => {
+                let kind = params["type"].as_str().unwrap_or_default();
+                self.inputs.push(kind.to_owned());
+                if kind != "keyUp" && self.holding_presses {
+                    return (Vec::new(), false);
+                }
+                if kind == "keyUp" {
+                    return (vec![result(json!({}))], false);
+                }
+                let key = params["key"].as_str().unwrap_or_default();
+                let commands = params["commands"].as_array();
+                let select_all = commands.is_some_and(|commands| {
+                    commands.contains(&json!("selectAll"))
+                });
+                if key == "Backspace" || select_all {
+                    // What it typed then replaces the field's value.
+                    if key == "Backspace" {
+                        self.set_value("");
+                    }
+                    return (vec![result(json!({}))], false);
+                }
+                self.choose_by_key(session, key);
+                let reactions = self.keys.get(key).cloned().unwrap_or_default();
+                let focused = self.focused.unwrap_or_default();
+                return (
+                    self.react(session, focused, reactions, result(json!({}))),
+                    false,
+                );
+            }
+            "Input.insertText" => {
+                let text = params["text"].as_str().unwrap_or_default();
+                self.set_value(text);
+                result(json!({}))
+            }
+            // As Chromium does, it says the download was canceled.
+            "Browser.cancelDownload" => {
+                let guid = params["guid"].as_str().unwrap_or_default();
+                self.canceled.push(guid.to_owned());
+                let progress = json!({
+                    "guid": guid, "totalBytes": 0.0, "receivedBytes": 0.0,
+                    "state": "canceled",
+                });
+                let canceled = json!({
+                    "method": "Browser.downloadProgress",
+                    "params": progress,
+                });
+                return (vec![result(json!({})), canceled], false);
+            }
+            "Browser.setDownloadBehavior" => {
+                let behavior = params["behavior"].as_str().unwrap_or_default();
+                self.behavior = behavior.to_owned();
+                result(json!({}))
+            }
+            "Network.enable"
             | "Page.enable"
-            | "Page.setLifecycleEventsEnabled"
-            | "Target.setAutoAttach" => result(json!({})),
+            | "Target.activateTarget"
+            | "Target.setAutoAttach"
+            | "Target.setDiscoverTargets" => result(json!({})),
             method => error(&format!("'{method}' wasn't found")),
         };
         (vec![answer], false)
+    }
+
+    /// `tab`'s target's info.
+    fn info(&self, tab: &Tab) -> Value {
+        let site = self.sites.get(&tab.url);
+        let site = site.filter(|_| tab.arrival == Arrival::Loaded);
+        let title = site.map_or(tab.url.as_str(), |site| &site.title);
+        json!({
+            "targetId": tab.target,
+            "type": "page",
+            "title": title,
+            "url": tab.url,
+        })
+    }
+
+    /// The frame tree of `session`'s tab.
+    fn frame_tree(&mut self, session: &str) -> Option<Value> {
+        let tab = self.tab_mut(session)?.clone();
+        let mime_type = match self.pdfs.contains(&tab.url) {
+            true => "application/pdf",
+            false => "text/html",
+        };
+        let url = match tab.arrival {
+            Arrival::NotBegun => "",
+            _ => &tab.url,
+        };
+        let frame = json!({
+            "id": tab.target, "loaderId": tab.loader, "url": url,
+            "mimeType": mime_type,
+        });
+        let frames = self.frames.get(&tab.url).into_iter().flatten();
+        let children = frames.enumerate().map(|(index, _)| {
+            let frame = json!({
+                "id": format!("{}.{index}", tab.target), "loaderId": "l",
+                "url": tab.url, "mimeType": "text/html",
+            });
+            json!({ "frame": frame })
+        });
+        let children = children.collect::<Vec<_>>();
+        Some(json!({ "frame": frame, "childFrames": children }))
     }
 
     /// Frame `id` of the page at `url`, as its tree names it.
@@ -364,8 +836,302 @@ impl Fake {
         self.frames.get(url)?.get(index.parse::<usize>().ok()?)
     }
 
+    /// The element a click at `y` down the page lands on.
+    fn at(&self, y: i64) -> i64 {
+        let row = (y - 5) / 20;
+        self.covers.get(&row).copied().unwrap_or(row)
+    }
+
+    /// Element `id`'s node in `nodes`.
+    fn node(nodes: &[Value], id: i64) -> Option<&Value> {
+        nodes
+            .iter()
+            .find(|node| node["backendDOMNodeId"].as_i64() == Some(id))
+    }
+
+    /// Element `id`'s node, as `Accessibility.getPartialAXTree` answers it:
+    /// with its ancestors, each with its parent's id, if `relatives`.
+    fn partial(nodes: &[Value], id: i64, relatives: bool) -> Vec<Value> {
+        let parent = |node: &Value| {
+            let id = &node["nodeId"];
+            nodes.iter().find(|parent| {
+                let children = parent["childIds"].as_array();
+                children.is_some_and(|children| children.contains(id))
+            })
+        };
+        let mut found = Vec::new();
+        let mut at = Self::node(nodes, id);
+        while let Some(node) = at {
+            let mut node = node.clone();
+            let above = parent(&node);
+            if let Some(above) = above {
+                node["parentId"] = above["nodeId"].clone();
+            }
+            found.push(node);
+            at = above.filter(|_| relatives);
+        }
+        found
+    }
+
+    /// The nodes of `nodes` under element `id`'s whose role is `role`.
+    fn under(nodes: &[Value], id: i64, role: &str) -> Vec<Value> {
+        let mut found = Vec::new();
+        let mut stack = Vec::from_iter(Self::node(nodes, id).cloned());
+        while let Some(node) = stack.pop() {
+            if node["role"]["value"] == json!(role) {
+                found.push(node.clone());
+            }
+            let children = node["childIds"].as_array().cloned();
+            for child in children.into_iter().flatten().rev() {
+                let child = nodes.iter().find(|node| node["nodeId"] == child);
+                stack.extend(child.cloned());
+            }
+        }
+        found
+    }
+
+    /// Sets the value of the focused field to `text`.
+    fn set_value(&mut self, text: &str) {
+        let Some(focused) = self.focused else {
+            return;
+        };
+        for site in self.sites.values_mut() {
+            let nodes = site.nodes.as_array_mut().into_iter().flatten();
+            for node in nodes {
+                if node["backendDOMNodeId"].as_i64() == Some(focused) {
+                    node["value"] = json!({ "value": text });
+                }
+            }
+        }
+    }
+
+    /// Moves the choice of the focused list, if it is one, as `key` does.
+    fn choose_by_key(&mut self, session: &str, key: &str) {
+        let Some(focused) = self.focused else {
+            return;
+        };
+        let Some(nodes) = self.nodes(session) else {
+            return;
+        };
+        let options = Self::under(nodes, focused, "option");
+        let flag = |node: &Value, name: &str| {
+            let properties =
+                node["properties"].as_array().into_iter().flatten();
+            properties.into_iter().any(|property| {
+                property["name"] == json!(name)
+                    && property["value"]["value"] == json!(true)
+            })
+        };
+        let enabled = options.iter().filter(|option| !flag(option, "disabled"));
+        let enabled = enabled.map(|option| option["nodeId"].clone());
+        let enabled = enabled.collect::<Vec<_>>();
+        let selected = options.iter().find(|option| flag(option, "selected"));
+        let from = selected.and_then(|selected| {
+            enabled.iter().position(|id| *id == selected["nodeId"])
+        });
+        let last = enabled.len().saturating_sub(1);
+        let to = match (key, from) {
+            ("Home", _) => 0,
+            ("End", _) => last,
+            ("ArrowDown", Some(from)) => (from + 1).min(last),
+            ("ArrowUp", Some(from)) => from.saturating_sub(1),
+            ("ArrowDown" | "ArrowUp", None) => 0,
+            _ => return,
+        };
+        let Some(chosen) = enabled.get(to) else {
+            return;
+        };
+        let option = options.iter().find(|option| option["nodeId"] == *chosen);
+        let name = option.map(|option| option["name"].clone());
+        if let Some(list) = nodes
+            .iter_mut()
+            .find(|node| node["backendDOMNodeId"].as_i64() == Some(focused))
+        {
+            list["value"] = name.unwrap_or_default();
+        }
+        let options = nodes
+            .iter_mut()
+            .filter(|node| node["role"]["value"] == json!("option"));
+        for node in options {
+            let is_chosen = node["nodeId"] == *chosen;
+            let properties = node["properties"].as_array_mut();
+            let Some(properties) = properties else {
+                continue;
+            };
+            properties.retain(|property| property["name"] != json!("selected"));
+            if is_chosen {
+                let selected =
+                    json!({ "name": "selected", "value": { "value": true } });
+                properties.push(selected);
+            }
+        }
+    }
+
+    /// What `session`'s page sends as it does `reactions`, to element
+    /// `id`, around `answer`, the command's.
+    fn react(
+        &mut self,
+        session: &str,
+        id: i64,
+        reactions: Vec<Reaction>,
+        answer: Value,
+    ) -> Vec<Value> {
+        let mut sent = Vec::new();
+        let mut held = None;
+        for reaction in reactions {
+            let sending = match reaction {
+                Reaction::Change(nodes) => {
+                    if let Some(tab) = self.tab_mut(session) {
+                        let url = tab.url.clone();
+                        if let Some(site) = self.sites.get_mut(&url) {
+                            site.nodes = nodes;
+                        }
+                    }
+                    Vec::new()
+                }
+                Reaction::Go(url) => self.go(session, &url, true),
+                Reaction::NewTab(url) => {
+                    let opener = session.trim_start_matches("s-").to_owned();
+                    self.open_tab(&url);
+                    let mut info = self.info(self.tabs.last().unwrap());
+                    info["openerId"] = json!(opener);
+                    vec![json!({
+                        "method": "Target.targetCreated",
+                        "params": { "targetInfo": info },
+                    })]
+                }
+                Reaction::Dialog(kind, message) => {
+                    held.get_or_insert(sent.len());
+                    vec![Self::dialog(session, &kind, &message)]
+                }
+                Reaction::Download(name) =>
+                    self.download(&name, 1234, 1234, true),
+                Reaction::Coming {
+                    name,
+                    declared,
+                    arrived,
+                } => self.download(&name, declared, arrived, false),
+                Reaction::Chooser if self.catching => vec![json!({
+                    "method": "Page.fileChooserOpened",
+                    "sessionId": session,
+                    "params": {
+                        "frameId": "f", "mode": "selectSingle",
+                        "backendNodeId": id,
+                    },
+                })],
+                Reaction::Chooser => Vec::new(),
+            };
+            sent.extend(sending);
+        }
+        sent.push(answer);
+        // What follows a dialog waits for its answer.
+        if let Some(at) = held {
+            self.held = sent.split_off(at + 1);
+        }
+        sent
+    }
+
+    /// What `session`'s tab sends as it goes to `url`, as a link or its
+    /// history does: a new document's load, if the page is known. Adds the
+    /// address to its history if `new`.
+    fn go(&mut self, session: &str, url: &str, new: bool) -> Vec<Value> {
+        self.loads += 1;
+        let loader = format!("l{}", self.loads);
+        let Some(tab) = self.tab_mut(session) else {
+            return Vec::new();
+        };
+        tab.url = url.to_owned();
+        tab.loader = loader.clone();
+        tab.arrival = Arrival::Loaded;
+        if new {
+            tab.history.truncate(tab.at + 1);
+            tab.history.push(url.to_owned());
+            tab.at = tab.history.len() - 1;
+        }
+        let frame = tab.target.clone();
+        let event = |method: &str| {
+            json!({
+                "method": method,
+                "sessionId": session,
+                "params": { "frameId": frame },
+            })
+        };
+        let mut sent = vec![event("Page.frameStartedLoading")];
+        sent.extend(Self::loading(session, &frame, &loader));
+        sent.push(event("Page.frameStoppedLoading"));
+        sent
+    }
+
+    /// The events of a download of a file named `name` that begins, of
+    /// `declared` bytes, of which `arrived` came, and is done if `done`.
+    /// Each has an id of its own, as in Chromium.
+    fn download(
+        &mut self,
+        name: &str,
+        declared: u64,
+        arrived: u64,
+        done: bool,
+    ) -> Vec<Value> {
+        let mut guid = FakeBrowser::download_id(name);
+        if self.begun.contains(&guid) {
+            let count = self.begun.len();
+            guid = format!("{guid}-{count}");
+        }
+        self.begun.push(guid.clone());
+        let begins = json!({
+            "frameId": "f", "guid": guid, "url": "", "suggestedFilename": name,
+        });
+        let mut progress = json!({
+            "guid": guid, "totalBytes": declared, "receivedBytes": arrived,
+            "state": if done { "completed" } else { "inProgress" },
+        });
+        if self.behavior != "allowAndName" {
+            progress["receivedBytes"] = json!(0);
+            progress["state"] = json!("canceled");
+        } else if done {
+            let path = format!("{}/{guid}", FakeBrowser::DOWNLOADS);
+            progress["filePath"] = json!(path);
+        }
+        let event =
+            |method, params| json!({ "method": method, "params": params });
+        vec![
+            event("Browser.downloadWillBegin", begins),
+            event("Browser.downloadProgress", progress),
+        ]
+    }
+
+    /// The event of a dialog of `kind` that says `message`.
+    fn dialog(session: &str, kind: &str, message: &str) -> Value {
+        json!({
+            "method": "Page.javascriptDialogOpening",
+            "sessionId": session,
+            "params": {
+                "url": "", "message": message, "type": kind,
+                "hasBrowserHandler": false, "defaultPrompt": "",
+            },
+        })
+    }
+
+    /// The steps of the load of `loader`'s document in `frame`.
+    fn loading(session: &str, frame: &str, loader: &str) -> Vec<Value> {
+        let steps = ["init", "DOMContentLoaded", "load", "networkAlmostIdle"];
+        let step = |name: &str| {
+            json!({
+                "method": "Page.lifecycleEvent",
+                "sessionId": session,
+                "params": {
+                    "frameId": frame,
+                    "loaderId": loader,
+                    "name": name,
+                    "timestamp": 1.0,
+                },
+            })
+        };
+        steps.map(step).to_vec()
+    }
+
     /// What a navigation of `session`'s tab sends: its answer, then the
-    /// steps of the new document's load.
+    /// steps of the new document's load, which an alert holds.
     fn navigate(
         &mut self,
         id: Value,
@@ -379,56 +1145,51 @@ impl Fake {
                 "isDownload": true,
                 "errorText": "net::ERR_ABORTED",
             });
-            let params = json!({
-                "frameId": "f",
-                "guid": "g",
-                "url": url,
-                "suggestedFilename": "report.pdf",
-            });
-            let begins = json!({
-                "method": "Browser.downloadWillBegin",
-                "params": params,
-            });
-            return vec![json!({ "id": id, "result": result }), begins];
+            let answer = json!({ "id": id, "result": result });
+            let download = Reaction::Download("report.pdf".to_owned());
+            return self.react(session, 0, vec![download], answer);
         }
-        self.loads += 1;
-        let loader = format!("l{}", self.loads);
         let known = self.sites.contains_key(&url);
-        let Some((target, tab_url)) = self.tab_mut(session) else {
+        if self.tab_mut(session).is_none() {
             let error = json!({
                 "code": -32000,
                 "message": "Session with given id not found",
             });
             return vec![json!({ "id": id, "error": error })];
-        };
+        }
         if !known {
+            self.loads += 1;
             let result = json!({
-                "frameId": target,
-                "loaderId": loader,
+                "frameId": "f",
+                "loaderId": format!("l{}", self.loads),
                 "errorText": "net::ERR_NAME_NOT_RESOLVED",
             });
             return vec![json!({ "id": id, "result": result })];
         }
-        *tab_url = url;
-        let frame = target.clone();
+
+        if self.stalled.contains(&url) {
+            self.loads += 1;
+            let loader = format!("l{}", self.loads);
+            let tab = self.tab_mut(session).unwrap();
+            (tab.url, tab.arrival) = (url, Arrival::NotBegun);
+            let result = json!({ "frameId": tab.target, "loaderId": loader });
+            return vec![json!({ "id": id, "result": result })];
+        }
+
+        let mut steps = self.go(session, &url, true);
+        let tab = self.tab_mut(session).unwrap();
+        let (frame, loader) = (tab.target.clone(), tab.loader.clone());
         let result = json!({ "frameId": frame, "loaderId": loader });
-        let step = |name: &str| {
-            json!({
-                "method": "Page.lifecycleEvent",
-                "sessionId": session,
-                "params": {
-                    "frameId": frame,
-                    "loaderId": loader,
-                    "name": name,
-                    "timestamp": 1.0,
-                },
-            })
-        };
-        vec![
-            json!({ "id": id, "result": result }),
-            step("DOMContentLoaded"),
-            step("load"),
-            step("networkAlmostIdle"),
-        ]
+        let mut sent = vec![json!({ "id": id, "result": result })];
+        // Its alert opens once it starts, as its script runs.
+        if let Some(message) = self.alerts.get(&url) {
+            let rest = steps.split_off(2);
+            sent.extend(steps);
+            sent.push(Self::dialog(session, "alert", message));
+            self.held.extend(rest);
+            return sent;
+        }
+        sent.extend(steps);
+        sent
     }
 }

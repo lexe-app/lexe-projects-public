@@ -1,8 +1,10 @@
-//! The agent's browser tools: `browser_open` goes to a page in a browser
-//! on a cloud home's computer, Brave or another Chromium on its desktop,
-//! and `browser_read` reads the page as text ([`page`]). The driver
-//! ([`driver`]) drives the browser over its DevTools protocol ([`cdp`]).
-//! Both tools only read, so neither asks for approval. What a page says
+//! The agent's browser tools, on a cloud home's computer, in Brave or
+//! another Chromium on its desktop: `browser_open` goes to a page,
+//! `browser_read` reads it as text ([`page`]), the tools of [`act`] act on
+//! it as a person's hand would, and `browser_tabs` lists the tabs, of which
+//! each chat uses its own. The driver ([`driver`]) drives the browser over
+//! its DevTools protocol ([`cdp`]). An act asks for approval as `shell`
+//! does; opening, reading, going back and the tabs don't. What a page says
 //! reaches the model only framed ([`untrusted`]).
 
 use std::sync::Arc;
@@ -15,11 +17,16 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use self::{
-    driver::{Config, Driver, Loaded},
+    act::BrowserAct,
+    driver::{
+        Config, Downloads, Driver, Happened, InUse, Listed, Loaded, Outcome,
+        Saved, Shown,
+    },
     page::View,
 };
 use crate::untrusted;
 
+mod act;
 mod cdp;
 mod driver;
 #[cfg(test)]
@@ -30,22 +37,32 @@ mod test;
 
 /// The browser tools of a cloud home, which share its one browser.
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    let driver = Arc::new(Driver::new(Config::from_env()));
-    vec![
-        Arc::new(BrowserOpen(driver.clone())),
-        Arc::new(BrowserRead(driver)),
-    ]
+    helpers::tools(Config::from_env())
 }
 
-/// How the model uses the tools, which both give, so that the prompt holds
+/// How the model uses the tools, which each gives, so that the prompt holds
 /// it once.
-const GUIDELINES: &[&str] = &[untrusted::GUIDELINE];
+const GUIDELINES: &[&str] = &[
+    untrusted::GUIDELINE,
+    "In the browser, read a page with browser_read before you act on it: \
+     the references, as [e3], come from it. An act answers what it changed \
+     on the page, so read again only for what it didn't show. For reading \
+     alone, read_page and web_search are quicker.",
+    "At a sign-in, a prompt for a code or a test of whether you are human, \
+     stop and tell the user. Never ask for a password or a code in chat, \
+     and never guess one.",
+    "Before an act that spends money, sends anything to others or can't be \
+     undone, say what it will do and get the user's yes first.",
+];
 
-/// Goes to a page in the browser's tab, and answers its top.
+/// Goes to a page in the chat's tab, and answers its top.
 struct BrowserOpen(Arc<Driver>);
 
-/// Reads the page in the browser's tab, as it is now.
+/// Reads the page in the chat's tab, as it is now.
 struct BrowserRead(Arc<Driver>);
+
+/// Lists the browser's tabs, or makes one the chat's, or closes one.
+struct BrowserTabs(Arc<Driver>);
 
 #[derive(Deserialize)]
 struct OpenInput {
@@ -61,11 +78,14 @@ struct ReadInput {
     view: View,
 }
 
-impl BrowserOpen {
-    /// How much of a page's text it answers, as a call's answer counts it
-    /// ([`helpers::fit`]).
-    const TOP_BYTES: usize = 16 * 1024;
+#[derive(Deserialize)]
+struct TabsInput {
+    /// Tab numbers, which models may send as floats.
+    switch: Option<f64>,
+    close: Option<f64>,
+}
 
+impl BrowserOpen {
     async fn open(
         &self,
         input: Value,
@@ -81,15 +101,12 @@ impl BrowserOpen {
                 ToolError::Failed(why.to_owned())
             })?;
 
+        let chat = cx.chat();
         let computer = cx.computer().await?;
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
-        let loaded = self.0.open(computer, &url, &mut say).await?;
-        let mut answer = helpers::answer(&loaded);
-        let lines = loaded.text.view(View::Full);
-        helpers::add_lines(&mut answer, &lines, 1, Self::TOP_BYTES)
-            .map_err(ToolError::Failed)?;
-        Ok(answer.to_string())
+        let outcome = self.0.open(computer, chat, &url, &mut say).await?;
+        helpers::outcome(&outcome)
     }
 }
 
@@ -106,7 +123,8 @@ impl Tool for BrowserOpen {
          browser_read reads it. Use it for a page that needs JavaScript or a \
          sign-in, or that read_page reads badly; read_page is quicker for a \
          plain page. The browser shows on your computer's desktop, and keeps \
-         its sign-ins and tabs between calls."
+         its sign-ins between calls. Each chat has a tab of its own, which \
+         this opens if it has none."
     }
 
     fn schema(&self) -> Value {
@@ -163,10 +181,12 @@ impl BrowserRead {
             .map_or(1, |from| from as usize);
         let find = input.find.filter(|find| !find.trim().is_empty());
 
+        let chat = cx.chat();
         let computer = cx.computer().await?;
         let mut say = |text: &str| cx.output(text);
-        let loaded = self.0.read(computer, &mut say).await?;
+        let (loaded, happened) = self.0.read(computer, chat, &mut say).await?;
         let mut answer = helpers::answer(&loaded);
+        helpers::add_happened(&mut answer, &happened);
         let max = helpers::MAX_TEXT;
         let added = match find {
             None => {
@@ -252,17 +272,140 @@ impl Tool for BrowserRead {
     }
 }
 
+impl BrowserTabs {
+    async fn tabs(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let input =
+            helpers::input::<TabsInput>(input).map_err(ToolError::Failed)?;
+        let chat = cx.chat();
+        let computer = cx.computer().await?;
+        let mut say = |text: &str| cx.output(text);
+        // A tab's number is whole.
+        let number = |number: f64| number as u32;
+        match (input.switch.map(number), input.close.map(number)) {
+            (Some(_), Some(_)) => Err(ToolError::Failed(
+                "Give switch or close, not both".to_owned(),
+            )),
+            (Some(switch), None) => {
+                let switched = self.0.switch(computer, chat, switch, &mut say);
+                let (loaded, happened) = switched.await?;
+                let mut answer = helpers::top(&loaded)?;
+                let now = format!("Tab {switch} is now this chat's tab.");
+                answer["switched"] = json!(now);
+                helpers::add_happened(&mut answer, &happened);
+                Ok(answer.to_string())
+            }
+            (None, Some(close)) => {
+                let tabs = self.0.close(computer, chat, close, &mut say);
+                let mut answer = helpers::tabs(&tabs.await?);
+                answer["closed"] = json!(format!("Closed tab {close}."));
+                Ok(answer.to_string())
+            }
+            (None, None) => {
+                let tabs = self.0.tabs(computer, chat, &mut say).await?;
+                Ok(helpers::tabs(&tabs).to_string())
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for BrowserTabs {
+    fn name(&self) -> &str {
+        "browser_tabs"
+    }
+
+    fn description(&self) -> &str {
+        "List your browser's tabs, by number, each with its title and \
+         address and whether it is this chat's or another chat's; switch \
+         makes a tab this chat's and reads it, and close closes one. Each \
+         chat has a tab of its own, which the browser tools act in. The \
+         browser keeps 6 tabs at most, closing those unused longest."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "switch": {
+                    "type": "integer",
+                    "description": "The tab to make this chat's.",
+                },
+                "close": {
+                    "type": "integer",
+                    "description": "The tab to close.",
+                },
+            },
+        })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("List, switch or close your browser's tabs")
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        GUIDELINES
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    fn runs_programs(&self) -> bool {
+        true
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.tabs(input, cx).await
+    }
+}
+
 mod helpers {
     use super::*;
+
+    /// The browser tools, which share one driver.
+    pub(super) fn tools(config: Config) -> Vec<Arc<dyn Tool>> {
+        let driver = Arc::new(Driver::new(config));
+        let mut tools = vec![
+            Arc::new(BrowserOpen(driver.clone())) as Arc<dyn Tool>,
+            Arc::new(BrowserRead(driver.clone())),
+            Arc::new(BrowserTabs(driver.clone())),
+        ];
+        let acts = BrowserAct::all(&driver).into_iter();
+        tools.extend(acts.map(|act| Arc::new(act) as Arc<dyn Tool>));
+        tools
+    }
 
     /// The most bytes of lines an answer holds, as [`fit`] counts them,
     /// which leaves room in [`truncate::MAX_BYTES`] for the rest of it.
     pub(super) const MAX_TEXT: usize = truncate::MAX_BYTES - 8 * 1024;
+    /// How much of a page's text a call that goes to it answers.
+    pub(super) const TOP_BYTES: usize = 16 * 1024;
+    /// How much of a page's lines that changed an act answers.
+    const CHANGED_BYTES: usize = 4 * 1024;
+    const CHANGED_LINES: usize = 60;
     /// What a page that is still loading says.
-    const LOADING: &str = "The page was still loading after 15 seconds, so \
-                           it may show more if read again.";
+    const LOADING: &str = "The page was still loading after 15 seconds. \
+                           Read it again for more, or open it again with \
+                           browser_open.";
     /// What a page without text says.
     const EMPTY: &str = "The page shows no text.";
+
+    /// The gate of an act, which changes the page: an approval, unless the
+    /// agent runs without asking, as `shell`'s.
+    pub(super) fn changes(mode: Mode) -> Option<Gate> {
+        match mode {
+            Mode::Auto => None,
+            Mode::Ask | Mode::Unknown => Some(Gate::Approval),
+        }
+    }
 
     /// A call's input, as `T`.
     pub(super) fn input<T: DeserializeOwned>(
@@ -284,6 +427,160 @@ mod helpers {
         answer
     }
 
+    /// The answer of a call that goes to a page: the page, then its top.
+    pub(super) fn top(loaded: &Loaded) -> Result<Value, ToolError> {
+        let mut answer = answer(loaded);
+        let lines = loaded.text.view(View::Full);
+        add_lines(&mut answer, &lines, 1, TOP_BYTES)
+            .map_err(ToolError::Failed)?;
+        Ok(answer)
+    }
+
+    /// The answer of a call that may change the page: what it acted on,
+    /// then the page it went to, or the page's lines that changed, and what
+    /// the page did on its own.
+    pub(super) fn outcome(outcome: &Outcome) -> Result<String, ToolError> {
+        let mut answer = match &outcome.shown {
+            Shown::Page { loaded, new_tab } => {
+                let mut answer = top(loaded)?;
+                if let Some(number) = new_tab {
+                    answer["new_tab"] = json!(format!(
+                        "It opened tab {number}, which is now this chat's tab."
+                    ));
+                }
+                answer
+            }
+            Shown::Changed { changed, fewer } => changed_lines(changed, *fewer),
+            Shown::Nothing => json!({}),
+        };
+        if let Some(did) = &outcome.did {
+            answer["did"] = untrusted::short(did);
+        }
+        add_happened(&mut answer, &outcome.happened);
+        Ok(answer.to_string())
+    }
+
+    /// The answer of the page's lines that `changed`, each after its
+    /// number, framed, as many as fit, and how many `fewer` it has; or that
+    /// nothing changed.
+    fn changed_lines(changed: &[(usize, String)], fewer: usize) -> Value {
+        let mut answer = json!({});
+        if changed.is_empty() && fewer == 0 {
+            answer["unchanged"] = json!("Nothing on the page changed.");
+            return answer;
+        }
+        let lines = changed
+            .iter()
+            .map(|(number, line)| format!("{number}: {line}"));
+        let lines = lines.take(CHANGED_LINES).collect::<Vec<_>>();
+        let (text, shown) =
+            fit(lines.iter().map(String::as_str), CHANGED_BYTES);
+        if shown > 0 {
+            answer["changed"] = json!({ "untrusted": text });
+        }
+        let more = changed.len() - shown;
+        if more > 0 {
+            answer["more"] = json!(format!(
+                "{more} more of its lines changed: browser_read reads them."
+            ));
+        }
+        if fewer > 0 {
+            answer["fewer"] =
+                json!(format!("The page has {fewer} fewer lines than before."));
+        }
+        answer
+    }
+
+    /// Adds to `answer` the dialogs the page opened, as each was answered,
+    /// and its downloads, if it did either: each one's file once done, or
+    /// else its name as the site gave it.
+    pub(super) fn add_happened(answer: &mut Value, happened: &Happened) {
+        let dialogs = &happened.dialogs;
+        if !dialogs.kept.is_empty() {
+            let kept = dialogs.kept.iter().map(|dialog| {
+                let kind = match dialog.kind.as_str() {
+                    kind @ ("alert" | "confirm" | "prompt") => kind,
+                    "beforeunload" => "leave the page?",
+                    _ => "dialog",
+                };
+                let answered = match (kind, dialog.accepted) {
+                    ("alert", _) => "closed",
+                    (_, true) => "accepted",
+                    (_, false) => "dismissed",
+                };
+                json!({
+                    "kind": kind,
+                    "message": untrusted::short(&dialog.message),
+                    "answered": answered,
+                })
+            });
+            answer["dialogs"] = Value::Array(kept.collect());
+        }
+        if dialogs.more > 0 {
+            let more = dialogs.more;
+            answer["more_dialogs"] =
+                json!(format!("{more} more dialogs, answered the same way"));
+        }
+
+        let downloads = &happened.downloads;
+        if !downloads.kept.is_empty() {
+            let minutes = Downloads::LONGEST.as_secs() / 60;
+            let gib = Downloads::MAX_BYTES >> 30;
+            let kept = downloads.kept.iter().map(|download| {
+                let name = untrusted::short(&download.name);
+                let file = untrusted::short(&download.path);
+                match download.saved {
+                    Saved::Done { bytes } => json!({
+                        "file": file,
+                        "saved": format!("Done: {bytes} bytes"),
+                    }),
+                    Saved::Coming => json!({
+                        "name": name,
+                        "file": file,
+                        "saved": format!(
+                            "Still coming. It goes on after this call, and \
+                             is canceled if still coming {minutes} minutes \
+                             after it began."
+                        ),
+                    }),
+                    Saved::Canceled =>
+                        json!({ "name": name, "saved": "Canceled" }),
+                    Saved::TooLarge => json!({
+                        "name": name,
+                        "saved": format!("Canceled: over {gib} GiB"),
+                    }),
+                }
+            });
+            answer["downloads"] = Value::Array(kept.collect());
+        }
+        if downloads.refused > 0 {
+            let (refused, max) = (downloads.refused, Downloads::MAX);
+            answer["refused_downloads"] = json!(format!(
+                "{refused} more downloads the page began were canceled: a \
+                 call lets {max} come at most."
+            ));
+        }
+    }
+
+    /// The answer that lists `tabs`.
+    pub(super) fn tabs(tabs: &[Listed]) -> Value {
+        let tabs = tabs.iter().map(|tab| {
+            let mut listed = json!({
+                "number": tab.number,
+                "title": untrusted::short(&tab.title),
+                "url": untrusted::short(&tab.url),
+            });
+            match tab.in_use {
+                Some(InUse::Here) => listed["in_use"] = json!("this chat's"),
+                Some(InUse::Elsewhere) =>
+                    listed["in_use"] = json!("another chat's"),
+                None => (),
+            }
+            listed
+        });
+        json!({ "tabs": tabs.collect::<Vec<_>>() })
+    }
+
     /// Adds to `answer` the lines of `lines` from line `from` on, framed,
     /// as many as fit in `max_bytes`, which they are, and where to read on
     /// from.
@@ -295,7 +592,10 @@ mod helpers {
     ) -> Result<(), String> {
         let total = lines.len();
         if total == 0 {
-            answer["empty"] = json!(EMPTY);
+            // A page still loading may not have come yet.
+            if answer.get("loading").is_none() {
+                answer["empty"] = json!(EMPTY);
+            }
             return Ok(());
         }
         if from > total {

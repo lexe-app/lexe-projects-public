@@ -38,7 +38,6 @@ async fn a_call_starts_the_browser_and_the_next_reuses_it() {
         .await
         .unwrap();
     assert_eq!(browser.starts(), 1);
-    assert_eq!(computer.execs().len(), 1);
 }
 
 #[tokio::test]
@@ -53,7 +52,6 @@ async fn a_running_browser_is_attached_by_its_file_or_its_log() {
         .await
         .unwrap();
     assert_eq!(browser.starts(), 1);
-    assert!(computer.execs().is_empty());
 
     // By its log, for a file not written, or half written.
     let (browser, computer) = FakeBrowser::on_computer();
@@ -69,7 +67,7 @@ async fn a_running_browser_is_attached_by_its_file_or_its_log() {
     open(&driver, &*computer, "https://example.com/")
         .await
         .unwrap();
-    assert!(computer.execs().is_empty());
+    assert_eq!(browser.starts(), 1);
 }
 
 #[tokio::test]
@@ -85,7 +83,6 @@ async fn a_stale_file_starts_a_browser() {
         .await
         .unwrap();
     assert_eq!(browser.starts(), 1);
-    assert_eq!(computer.execs().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -130,20 +127,25 @@ async fn a_dead_browser_or_a_closed_tab_is_noticed() {
         .unwrap();
     assert_eq!(browser.starts(), 2);
 
+    // The browser restored the call's tab, which the call found again.
+    let created = || {
+        let methods = browser.methods();
+        methods
+            .iter()
+            .filter(|m| *m == "Target.createTarget")
+            .count()
+    };
+    assert_eq!(created(), 0);
+
     browser.close_tabs();
     let loaded = open(&driver, &*computer, "https://example.com/").await;
     assert_eq!(loaded.unwrap().url, "https://example.com/");
     assert_eq!(browser.starts(), 2);
-    let created = browser
-        .methods()
-        .iter()
-        .filter(|m| *m == "Target.createTarget")
-        .count();
-    assert_eq!(created, 1);
+    assert_eq!(created(), 1);
 }
 
 #[tokio::test]
-async fn a_failed_load_or_a_download_says_so() {
+async fn a_failed_load_says_so_and_a_download_is_saved() {
     let (browser, computer) = FakeBrowser::on_computer();
     browser.serve_download("https://example.com/report");
     let driver = test_driver();
@@ -154,15 +156,17 @@ async fn a_failed_load_or_a_download_says_so() {
     };
     assert_eq!(why, "The page didn't load: net::ERR_NAME_NOT_RESOLVED");
 
-    let download =
-        open(&driver, &*computer, "https://example.com/report").await;
-    let Err(ToolError::Failed(why)) = download else {
-        panic!("loaded");
+    let url = Url::parse("https://example.com/report").unwrap();
+    let outcome = driver.open(&*computer, None, &url, &mut |_| ()).await;
+    let outcome = outcome.unwrap();
+    assert!(matches!(outcome.shown, Shown::Nothing));
+    let [download] = &outcome.happened.downloads.kept[..] else {
+        panic!("Not one download");
     };
-    assert!(
-        why.starts_with("The address is a download (report.pdf)"),
-        "{why}"
-    );
+    assert_eq!(download.name, "report.pdf");
+    let path = format!("{}/report.pdf", FakeBrowser::DOWNLOADS);
+    assert_eq!(download.path, path);
+    assert_eq!(download.saved, Saved::Done { bytes: 1234 });
 }
 
 #[tokio::test]
@@ -296,7 +300,11 @@ async fn open(
     url: &str,
 ) -> Result<Loaded, ToolError> {
     let url = Url::parse(url).unwrap();
-    driver.open(computer, &url, &mut |_| ()).await
+    let outcome = driver.open(computer, None, &url, &mut |_| ()).await?;
+    match outcome.shown {
+        Shown::Page { loaded, .. } => Ok(loaded),
+        _ => panic!("No page"),
+    }
 }
 
 async fn write(computer: &dyn Computer, path: &str, text: &str) {

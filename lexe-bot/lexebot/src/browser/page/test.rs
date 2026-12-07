@@ -80,16 +80,20 @@ fn a_reference_lasts_while_its_document_does() {
     let after = read_with(&frames, &mut refs).view(View::Full);
     assert_eq!(before, after);
     let email = (SessionId("s1".to_owned()), BackendNodeId(24));
-    assert_eq!(refs.node("e3"), Ok(&email));
+    assert_eq!(refs.node(&first, "e3"), Ok(&email));
+    // Once the page went to another document, before it is read.
+    let second = LoaderId("l2".to_owned());
+    assert_eq!(refs.node(&second, "e3"), Err(Refs::STALE.to_owned()));
 
     // Another document's things get references never given before.
-    refs.keep_for(&LoaderId("l2".to_owned()));
-    assert_eq!(refs.node("e3"), Err(Refs::STALE.to_owned()));
+    refs.keep_for(&second);
+    assert_eq!(refs.node(&second, "e3"), Err(Refs::STALE.to_owned()));
     let text = read_with(&frames, &mut refs).view(View::Full);
     assert!(text.iter().any(|line| line.ends_with("[e9]")), "{text:?}");
-    assert_eq!(refs.node("e9"), Ok(&email));
+    assert_eq!(refs.node(&second, "e9"), Ok(&email));
     for unknown in ["e0", "e99", "9", "ex"] {
-        assert_eq!(refs.node(unknown), Err(Refs::STALE.to_owned()));
+        let node = refs.node(&second, unknown);
+        assert_eq!(node, Err(Refs::STALE.to_owned()));
     }
 }
 

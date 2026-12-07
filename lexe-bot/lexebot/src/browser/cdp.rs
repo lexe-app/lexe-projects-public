@@ -146,6 +146,13 @@ impl Cdp {
     /// How many events wait for a slow listener before it misses the
     /// oldest.
     const BACKLOG: usize = 1024;
+    /// The most bytes of an event's parameters kept, so that the backlog
+    /// stays small whatever a page does. A longer event is dropped, but for
+    /// those in [`Self::KEPT_WHOLE`].
+    const MAX_EVENT: usize = 64 << 10;
+    /// The events kept whatever their size: a dialog blocks its page until
+    /// it is answered, and a page opens one at a time.
+    const KEPT_WHOLE: &[&str] = &["Page.javascriptDialogOpening"];
 
     /// Opens the endpoint at `path` over `stream`, which reaches the
     /// browser's DevTools port, `port`. A message over `max_message` bytes
@@ -280,7 +287,8 @@ impl Cdp {
 
     /// Hands each answer to its command, and each event to whoever listens,
     /// until the connection ends, which ends every wait. A message too long
-    /// to take ends it, as the rest of the message is never read.
+    /// to take ends it, as the rest of the message is never read. An event
+    /// over [`Self::MAX_EVENT`] is dropped.
     async fn read(
         mut stream: SplitStream<Socket>,
         open: Arc<Mutex<Option<Open>>>,
@@ -324,6 +332,12 @@ impl Cdp {
                     params,
                     ..
                 } => {
+                    let long = params.is_some_and(|params| {
+                        params.get().len() > Self::MAX_EVENT
+                    });
+                    if long && !Self::KEPT_WHOLE.contains(&method.as_str()) {
+                        continue;
+                    }
                     let event = RawEvent {
                         method,
                         session: session_id,
@@ -401,6 +415,9 @@ pub mod browser {
     #[serde(rename_all = "camelCase")]
     pub struct SetDownloadBehavior {
         pub behavior: DownloadBehavior,
+        /// The folder that [`DownloadBehavior::AllowAndName`] saves into.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub download_path: Option<String>,
         /// Whether `Browser.downloadWillBegin` and its kin are sent.
         pub events_enabled: bool,
     }
@@ -408,6 +425,10 @@ pub mod browser {
     #[derive(Copy, Clone, Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub enum DownloadBehavior {
+        /// Saves each file without asking where, named by its id, which no
+        /// other file has.
+        AllowAndName,
+        /// Cancels each download as it begins, and those still coming.
         Deny,
     }
 
@@ -416,15 +437,46 @@ pub mod browser {
         type Returns = Empty;
     }
 
+    /// `Browser.cancelDownload`: cancels a download still coming, and
+    /// removes what of it was saved. A download done stays.
+    #[derive(Serialize)]
+    pub struct CancelDownload {
+        pub guid: String,
+    }
+
+    impl Command for CancelDownload {
+        const METHOD: &'static str = "Browser.cancelDownload";
+        type Returns = Empty;
+    }
+
     /// `Browser.downloadWillBegin`.
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct DownloadWillBegin {
+        pub guid: String,
         pub suggested_filename: String,
     }
 
     impl Event for DownloadWillBegin {
         const METHOD: &'static str = "Browser.downloadWillBegin";
+    }
+
+    /// `Browser.downloadProgress`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DownloadProgress {
+        pub guid: String,
+        /// Its size as the site declared it; 0 if the site didn't.
+        pub total_bytes: f64,
+        pub received_bytes: f64,
+        /// `inProgress`, `completed` or `canceled`.
+        pub state: String,
+        /// The file it was saved as, once completed, if the browser says.
+        pub file_path: Option<String>,
+    }
+
+    impl Event for DownloadProgress {
+        const METHOD: &'static str = "Browser.downloadProgress";
     }
 }
 
@@ -445,6 +497,8 @@ pub mod target {
         pub kind: String,
         pub title: String,
         pub url: String,
+        /// The tab whose page opened it, if one did.
+        pub opener_id: Option<TargetId>,
     }
 
     /// `Target.getTargets`.
@@ -495,6 +549,52 @@ pub mod target {
     impl Command for CreateTarget {
         const METHOD: &'static str = "Target.createTarget";
         type Returns = Created;
+    }
+
+    /// `Target.closeTarget`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CloseTarget {
+        pub target_id: TargetId,
+    }
+
+    impl Command for CloseTarget {
+        const METHOD: &'static str = "Target.closeTarget";
+        type Returns = Empty;
+    }
+
+    /// `Target.activateTarget`: brings a tab to the front.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ActivateTarget {
+        pub target_id: TargetId,
+    }
+
+    impl Command for ActivateTarget {
+        const METHOD: &'static str = "Target.activateTarget";
+        type Returns = Empty;
+    }
+
+    /// `Target.setDiscoverTargets`, for [`TargetCreated`].
+    #[derive(Serialize)]
+    pub struct SetDiscoverTargets {
+        pub discover: bool,
+    }
+
+    impl Command for SetDiscoverTargets {
+        const METHOD: &'static str = "Target.setDiscoverTargets";
+        type Returns = Empty;
+    }
+
+    /// `Target.targetCreated`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TargetCreated {
+        pub target_info: TargetInfo,
+    }
+
+    impl Event for TargetCreated {
+        const METHOD: &'static str = "Target.targetCreated";
     }
 
     /// `Target.attachToTarget`, in a flattened session.
@@ -636,6 +736,7 @@ pub mod page {
     pub struct Frame {
         pub id: FrameId,
         pub loader_id: LoaderId,
+        pub url: String,
         pub mime_type: String,
     }
 
@@ -649,12 +750,117 @@ pub mod page {
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct LifecycleEvent {
+        pub frame_id: FrameId,
         pub loader_id: LoaderId,
         pub name: String,
     }
 
     impl Event for LifecycleEvent {
         const METHOD: &'static str = "Page.lifecycleEvent";
+    }
+
+    /// `Page.frameStartedLoading`: a navigation to another document began.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FrameStartedLoading {
+        pub frame_id: FrameId,
+    }
+
+    impl Event for FrameStartedLoading {
+        const METHOD: &'static str = "Page.frameStartedLoading";
+    }
+
+    /// `Page.frameStoppedLoading`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FrameStoppedLoading {
+        pub frame_id: FrameId,
+    }
+
+    impl Event for FrameStoppedLoading {
+        const METHOD: &'static str = "Page.frameStoppedLoading";
+    }
+
+    /// `Page.javascriptDialogOpening`, which blocks the page until it is
+    /// answered.
+    #[derive(Debug, Deserialize)]
+    pub struct JavascriptDialogOpening {
+        pub message: String,
+        /// `alert`, `confirm`, `prompt` or `beforeunload`.
+        #[serde(rename = "type")]
+        pub kind: String,
+    }
+
+    impl Event for JavascriptDialogOpening {
+        const METHOD: &'static str = "Page.javascriptDialogOpening";
+    }
+
+    /// `Page.handleJavaScriptDialog`.
+    #[derive(Serialize)]
+    pub struct HandleJavaScriptDialog {
+        pub accept: bool,
+    }
+
+    impl Command for HandleJavaScriptDialog {
+        const METHOD: &'static str = "Page.handleJavaScriptDialog";
+        type Returns = Empty;
+    }
+
+    /// `Page.getNavigationHistory`.
+    #[derive(Serialize)]
+    pub struct GetNavigationHistory {}
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct History {
+        pub current_index: usize,
+        pub entries: Vec<HistoryEntry>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct HistoryEntry {
+        pub id: i64,
+    }
+
+    impl Command for GetNavigationHistory {
+        const METHOD: &'static str = "Page.getNavigationHistory";
+        type Returns = History;
+    }
+
+    /// `Page.navigateToHistoryEntry`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct NavigateToHistoryEntry {
+        pub entry_id: i64,
+    }
+
+    impl Command for NavigateToHistoryEntry {
+        const METHOD: &'static str = "Page.navigateToHistoryEntry";
+        type Returns = Empty;
+    }
+
+    /// `Page.setInterceptFileChooserDialog`: a file chooser the page opens
+    /// is [`FileChooserOpened`] instead of a window.
+    #[derive(Serialize)]
+    pub struct SetInterceptFileChooserDialog {
+        pub enabled: bool,
+    }
+
+    impl Command for SetInterceptFileChooserDialog {
+        const METHOD: &'static str = "Page.setInterceptFileChooserDialog";
+        type Returns = Empty;
+    }
+
+    /// `Page.fileChooserOpened`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FileChooserOpened {
+        /// The file field it is for, unless a script asked for files.
+        pub backend_node_id: Option<super::dom::BackendNodeId>,
+    }
+
+    impl Event for FileChooserOpened {
+        const METHOD: &'static str = "Page.fileChooserOpened";
     }
 }
 
@@ -683,6 +889,8 @@ pub mod dom {
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct Node {
+        /// Its tag, in capitals, as `INPUT`.
+        pub node_name: String,
         /// Each attribute's name, then its value.
         #[serde(default)]
         pub attributes: Vec<String>,
@@ -709,6 +917,241 @@ pub mod dom {
     impl Command for GetFrameOwner {
         const METHOD: &'static str = "DOM.getFrameOwner";
         type Returns = Owner;
+    }
+
+    /// `DOM.scrollIntoViewIfNeeded`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ScrollIntoViewIfNeeded {
+        pub backend_node_id: BackendNodeId,
+    }
+
+    impl Command for ScrollIntoViewIfNeeded {
+        const METHOD: &'static str = "DOM.scrollIntoViewIfNeeded";
+        type Returns = Empty;
+    }
+
+    /// `DOM.getContentQuads`: where a node shows, in its process's main
+    /// frame's viewport, in CSS pixels.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GetContentQuads {
+        pub backend_node_id: BackendNodeId,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct Quads {
+        /// Each quad's corners, as `x1, y1, x2, y2, x3, y3, x4, y4`.
+        pub quads: Vec<Vec<f64>>,
+    }
+
+    impl Command for GetContentQuads {
+        const METHOD: &'static str = "DOM.getContentQuads";
+        type Returns = Quads;
+    }
+
+    /// `DOM.getBoxModel`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GetBoxModel {
+        pub backend_node_id: BackendNodeId,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct BoxModelAnswer {
+        pub model: BoxModel,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct BoxModel {
+        /// Its content box's corners, as [`Quads::quads`]' are.
+        pub content: Vec<f64>,
+    }
+
+    impl Command for GetBoxModel {
+        const METHOD: &'static str = "DOM.getBoxModel";
+        type Returns = BoxModelAnswer;
+    }
+
+    /// `DOM.getNodeForLocation`: what a click at a point would reach.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GetNodeForLocation {
+        pub x: i64,
+        pub y: i64,
+        pub include_user_agent_shadow_dom: bool,
+        pub ignore_pointer_events_none: bool,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Location {
+        pub backend_node_id: BackendNodeId,
+    }
+
+    impl Command for GetNodeForLocation {
+        const METHOD: &'static str = "DOM.getNodeForLocation";
+        type Returns = Location;
+    }
+
+    /// `DOM.focus`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Focus {
+        pub backend_node_id: BackendNodeId,
+    }
+
+    impl Command for Focus {
+        const METHOD: &'static str = "DOM.focus";
+        type Returns = Empty;
+    }
+
+    /// `DOM.setFileInputFiles`: the files of a file field, as a file
+    /// chooser sets them.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SetFileInputFiles {
+        pub files: Vec<String>,
+        pub backend_node_id: BackendNodeId,
+    }
+
+    impl Command for SetFileInputFiles {
+        const METHOD: &'static str = "DOM.setFileInputFiles";
+        type Returns = Empty;
+    }
+}
+
+/// The `Input` domain: a person's mouse and keyboard.
+pub mod input {
+    use super::*;
+
+    /// `Input.dispatchMouseEvent`, at a point of the tab's viewport, in CSS
+    /// pixels.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DispatchMouseEvent {
+        #[serde(rename = "type")]
+        pub kind: MouseEventKind,
+        pub x: f64,
+        pub y: f64,
+        /// `left`, or `none` for a move.
+        pub button: &'static str,
+        /// The buttons held, as a bit for each: 1 for the left.
+        pub buttons: u32,
+        pub click_count: u32,
+    }
+
+    #[derive(Copy, Clone, Debug, Serialize)]
+    pub enum MouseEventKind {
+        #[serde(rename = "mouseMoved")]
+        Moved,
+        #[serde(rename = "mousePressed")]
+        Pressed,
+        #[serde(rename = "mouseReleased")]
+        Released,
+    }
+
+    impl Command for DispatchMouseEvent {
+        const METHOD: &'static str = "Input.dispatchMouseEvent";
+        type Returns = Empty;
+    }
+
+    /// `Input.dispatchKeyEvent`, to what has the focus.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DispatchKeyEvent {
+        #[serde(rename = "type")]
+        pub kind: KeyEventKind,
+        pub key: &'static str,
+        pub code: &'static str,
+        pub windows_virtual_key_code: u32,
+        /// What it types, if it types something.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub text: Option<&'static str>,
+        /// The keys held, as a bit for each: 2 for Control, 8 for Shift.
+        pub modifiers: u32,
+        /// Editing commands to run, as `selectAll`.
+        #[serde(skip_serializing_if = "<[_]>::is_empty")]
+        pub commands: &'static [&'static str],
+    }
+
+    #[derive(Copy, Clone, Debug, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub enum KeyEventKind {
+        /// A key that types something.
+        KeyDown,
+        /// A key that types nothing.
+        RawKeyDown,
+        KeyUp,
+    }
+
+    impl Command for DispatchKeyEvent {
+        const METHOD: &'static str = "Input.dispatchKeyEvent";
+        type Returns = Empty;
+    }
+
+    /// `Input.insertText`: text as a keyboard's input method types it, into
+    /// what has the focus.
+    #[derive(Serialize)]
+    pub struct InsertText {
+        pub text: String,
+    }
+
+    impl Command for InsertText {
+        const METHOD: &'static str = "Input.insertText";
+        type Returns = Empty;
+    }
+}
+
+/// The `Network` domain, for when a page's requests are done.
+pub mod network {
+    use super::*;
+
+    /// `Network.enable`, keeping no request's or response's body.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Enable {
+        pub max_total_buffer_size: u64,
+        pub max_resource_buffer_size: u64,
+        pub max_post_data_size: u64,
+    }
+
+    impl Command for Enable {
+        const METHOD: &'static str = "Network.enable";
+        type Returns = Empty;
+    }
+
+    /// `Network.requestWillBeSent`, also sent for each redirect.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RequestWillBeSent {
+        pub request_id: String,
+    }
+
+    impl Event for RequestWillBeSent {
+        const METHOD: &'static str = "Network.requestWillBeSent";
+    }
+
+    /// `Network.loadingFinished`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LoadingFinished {
+        pub request_id: String,
+    }
+
+    impl Event for LoadingFinished {
+        const METHOD: &'static str = "Network.loadingFinished";
+    }
+
+    /// `Network.loadingFailed`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LoadingFailed {
+        pub request_id: String,
+    }
+
+    impl Event for LoadingFailed {
+        const METHOD: &'static str = "Network.loadingFailed";
     }
 }
 
@@ -738,6 +1181,33 @@ pub mod accessibility {
         type Returns = Tree;
     }
 
+    /// `Accessibility.getPartialAXTree`: a node's, then, if
+    /// `fetch_relatives`, its ancestors', siblings' and children's.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct GetPartialAxTree {
+        pub backend_node_id: BackendNodeId,
+        pub fetch_relatives: bool,
+    }
+
+    impl Command for GetPartialAxTree {
+        const METHOD: &'static str = "Accessibility.getPartialAXTree";
+        type Returns = Tree;
+    }
+
+    /// `Accessibility.queryAXTree`: the nodes of a role under a node.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct QueryAxTree {
+        pub backend_node_id: BackendNodeId,
+        pub role: String,
+    }
+
+    impl Command for QueryAxTree {
+        const METHOD: &'static str = "Accessibility.queryAXTree";
+        type Returns = Tree;
+    }
+
     #[derive(Clone, Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct AxNode {
@@ -751,6 +1221,7 @@ pub mod accessibility {
         pub properties: Vec<AxProperty>,
         #[serde(default)]
         pub child_ids: Vec<String>,
+        pub parent_id: Option<String>,
         #[serde(rename = "backendDOMNodeId")]
         pub backend_dom_node_id: Option<BackendNodeId>,
     }

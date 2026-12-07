@@ -1,0 +1,958 @@
+//! Acts on a page as a person's hand would. A click is the mouse's, at the
+//! middle of the thing once scrolled into view, and only if a click there
+//! reaches it. Typing is the keyboard's, as its input method types, so the
+//! page's own code sees it as typed. A choice from a list is made with the
+//! list's keys, and a file goes in through the file chooser a click opens.
+//! No script runs in the page.
+//!
+//! Each act then waits for what it set off: a page it loads, or a tab it
+//! opens, as `browser_open` waits, or else for the requests it made to be
+//! done and the page to be quiet for [`Wait::QUIET`]; never longer than
+//! `browser_open`'s [`Driver::LOAD`].
+
+use std::iter;
+
+use super::*;
+use crate::browser::cdp::{
+    Command,
+    dom::BackendNodeId,
+    input::{self, KeyEventKind, MouseEventKind},
+};
+
+/// An act on the page in a chat's tab. A `reference` is `browser_read`'s,
+/// as `e12`.
+pub enum Act {
+    Click {
+        reference: String,
+    },
+    /// Replaces what a field holds with `text`, then presses Enter if
+    /// `enter`.
+    Type {
+        reference: String,
+        text: String,
+        enter: bool,
+    },
+    /// Chooses the option of a list, a `select`, shown as `option`.
+    Choose {
+        reference: String,
+        option: String,
+    },
+    /// Puts the file at `path`, whole on the computer, into a file field, or
+    /// into the file chooser a click on the thing opens.
+    Upload {
+        reference: String,
+        path: String,
+    },
+    Press(Key),
+    Back,
+}
+
+/// A key `browser_key` presses, to what has the focus.
+#[derive(Copy, Clone, Debug)]
+pub struct Key {
+    pub name: &'static str,
+    stroke: Stroke,
+}
+
+/// A key as the keyboard sends it.
+#[derive(Copy, Clone, Debug)]
+struct Stroke {
+    key: &'static str,
+    code: &'static str,
+    /// Its Windows key code, which Chromium acts on.
+    code_number: u32,
+    /// What it types, if it types something.
+    text: Option<&'static str>,
+    modifiers: u32,
+    /// The editing commands it runs.
+    commands: &'static [&'static str],
+}
+
+/// The thing a reference names, as it is now.
+struct Thing {
+    session: SessionId,
+    node: BackendNodeId,
+    /// As `browser_read` shows it, as `button "Add to cart"`.
+    label: String,
+    role: String,
+    /// Its element's tag, in capitals.
+    tag: String,
+    disabled: bool,
+    /// Whether one can type into it.
+    editable: bool,
+    readonly: bool,
+}
+
+/// An option of a list.
+struct ListOption {
+    name: String,
+    disabled: bool,
+    /// Whether it is the list's choice.
+    selected: bool,
+    node: BackendNodeId,
+}
+
+/// What an act set off, as [`Wait`] saw it.
+struct Waited {
+    /// Whether the tab's page went to another document, whose load ended
+    /// before the wait did.
+    loading: bool,
+    /// A tab the act opened.
+    opened: Option<TargetId>,
+}
+
+/// The wait after an act, for what it set off in the tab of `session` and
+/// `target`, whose main frame is `frame` and its document `loader`.
+struct Wait<'a> {
+    session: &'a SessionId,
+    target: &'a TargetId,
+    frame: &'a page::FrameId,
+    loader: &'a page::LoaderId,
+}
+
+impl Key {
+    /// The keys `browser_key` presses.
+    pub const ALL: [Self; 15] = [
+        Self::new("Enter", "Enter", "Enter", 13, Some("\r")),
+        Self::new("Escape", "Escape", "Escape", 27, None),
+        Self::new("Tab", "Tab", "Tab", 9, None),
+        Self {
+            name: "Shift+Tab",
+            stroke: Stroke {
+                modifiers: Stroke::SHIFT,
+                ..Self::new("", "Tab", "Tab", 9, None).stroke
+            },
+        },
+        Self::new("ArrowUp", "ArrowUp", "ArrowUp", 38, None),
+        Self::new("ArrowDown", "ArrowDown", "ArrowDown", 40, None),
+        Self::new("ArrowLeft", "ArrowLeft", "ArrowLeft", 37, None),
+        Self::new("ArrowRight", "ArrowRight", "ArrowRight", 39, None),
+        Self::new("PageUp", "PageUp", "PageUp", 33, None),
+        Self::new("PageDown", "PageDown", "PageDown", 34, None),
+        Self::new("Home", "Home", "Home", 36, None),
+        Self::new("End", "End", "End", 35, None),
+        Self::new("Backspace", "Backspace", "Backspace", 8, None),
+        Self::new("Delete", "Delete", "Delete", 46, None),
+        Self::new("Space", " ", "Space", 32, Some(" ")),
+    ];
+
+    /// The key named `name`, ignoring case.
+    pub fn named(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::ALL
+            .into_iter()
+            .find(|key| key.name.eq_ignore_ascii_case(name))
+    }
+
+    const fn new(
+        name: &'static str,
+        key: &'static str,
+        code: &'static str,
+        code_number: u32,
+        text: Option<&'static str>,
+    ) -> Self {
+        Self {
+            name,
+            stroke: Stroke {
+                key,
+                code,
+                code_number,
+                text,
+                modifiers: 0,
+                commands: &[],
+            },
+        }
+    }
+
+    fn named_stroke(name: &str) -> Stroke {
+        Self::named(name).expect("A key of the whitelist").stroke
+    }
+}
+
+impl Stroke {
+    const CONTROL: u32 = 2;
+    const SHIFT: u32 = 8;
+    /// Selects all of what the focused field holds.
+    const SELECT_ALL: Self = Self {
+        key: "a",
+        code: "KeyA",
+        code_number: 65,
+        text: None,
+        modifiers: Self::CONTROL,
+        commands: &["selectAll"],
+    };
+}
+
+impl Open {
+    /// The most options of a list chosen from with its keys.
+    const MAX_OPTIONS: usize = 1000;
+    /// The most option names a refusal lists.
+    const MAX_LISTED: usize = 30;
+    /// How long a click on a thing for a file has to open a file chooser.
+    const CHOOSER: Duration = Duration::from_secs(2);
+    /// How long each event of a press and its release may wait for its
+    /// answer.
+    const INPUT: Duration = Duration::from_secs(5);
+    /// What a reference whose thing went says.
+    const GONE: &str = "That thing is no longer on the page: read the page \
+                        again for what is there now.";
+    /// What a thing that shows nowhere says.
+    const UNSHOWN: &str = "That thing doesn't show on the page now, so it \
+                           can't be acted on: read the page again.";
+
+    /// Does `act` in `target`'s tab, `chat`'s, then waits for what it set
+    /// off.
+    pub(super) async fn act(
+        &mut self,
+        computer: &dyn Computer,
+        chat: Chat,
+        target: &TargetId,
+        act: Act,
+    ) -> Result<Outcome, ToolError> {
+        let cdp = self.cdp.clone();
+        let mut taking = self.downloading.take(&cdp).await?;
+        let tab = self.tab(target)?;
+        let session = tab.session.clone();
+        let tree = cdp.call(Some(&session), &page::GetFrameTree {}).await;
+        let main = tree.map_err(helpers::failed)?.frame_tree.frame;
+        let mut events = cdp.events();
+        let give_up = Instant::now() + Driver::LOAD;
+
+        let did = match act {
+            Act::Press(key) => {
+                Self::press(&cdp, &session, key.stroke).await?;
+                None
+            }
+            Act::Back => {
+                Self::back(&cdp, &session).await?;
+                None
+            }
+            Act::Click { reference } => {
+                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let disabled = "It is disabled, so a click would do nothing \
+                                now.";
+                thing.check(!thing.disabled, disabled)?;
+                Self::click(&cdp, tab, &thing.session, thing.node).await?;
+                Some(thing.label)
+            }
+            Act::Type {
+                reference,
+                text,
+                enter,
+            } => {
+                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                Self::type_into(&cdp, tab, &thing, &text, enter).await?;
+                Some(thing.label)
+            }
+            Act::Choose { reference, option } => {
+                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                Self::choose(&cdp, tab, &thing, &option).await?;
+                Some(thing.label)
+            }
+            Act::Upload { reference, path } => {
+                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                Self::upload(&cdp, tab, &thing, path).await?;
+                Some(thing.label)
+            }
+        };
+
+        let wait = Wait {
+            session: &session,
+            target,
+            frame: &main.id,
+            loader: &main.loader_id,
+        };
+        let waited = wait.run(&mut events, &mut taking, give_up).await;
+        let before = &main.loader_id;
+        let after = self.after(chat, target, before, did, waited, give_up);
+        let mut outcome = after.await?;
+        outcome.happened.downloads = taking.finish(computer).await;
+        Ok(outcome)
+    }
+
+    /// What an act in `target`'s tab, whose document was `before`, came to,
+    /// once [`Wait`] is done: a tab it opened, which becomes `chat`'s, or
+    /// the page it went to, or the page's lines that changed.
+    async fn after(
+        &mut self,
+        chat: Chat,
+        target: &TargetId,
+        before: &page::LoaderId,
+        did: Option<String>,
+        waited: Waited,
+        give_up: Instant,
+    ) -> Result<Outcome, ToolError> {
+        let mut dialogs = self.tab(target)?.take_dialogs();
+        let tabs = self.tab_list().await?;
+        let opened = waited.opened.and_then(|opened| {
+            let tab = tabs.iter().find(|(_, info)| info.target_id == opened);
+            tab.map(|(number, _)| (*number, opened))
+        });
+        if let Some((number, opened)) = opened {
+            self.chats.in_use.insert(chat, opened.clone());
+            // Before it is attached, whose lifecycle events then come again.
+            let mut events = self.cdp.events();
+            self.bound(Some(&opened)).await?;
+            self.use_tab(&opened).await?;
+            let loaded = self.settle_tab(&mut events, &opened, give_up);
+            let loading = !loaded.await?;
+            let loaded = self.read(&opened, loading).await?;
+            dialogs.extend(self.tab(&opened)?.take_dialogs());
+            return Ok(Outcome {
+                did,
+                shown: Shown::Page {
+                    loaded,
+                    new_tab: Some(number),
+                },
+                happened: Happened {
+                    dialogs,
+                    ..Happened::default()
+                },
+            });
+        }
+
+        let last = mem::take(&mut self.tab(target)?.last);
+        let loaded = self.read(target, waited.loading).await?;
+        let tab = self.tab(target)?;
+        dialogs.extend(tab.take_dialogs());
+        let shown = match tab.refs.is_of(before) {
+            true => {
+                let (changed, fewer) = loaded.text.changed(&last);
+                Shown::Changed { changed, fewer }
+            }
+            false => Shown::Page {
+                loaded,
+                new_tab: None,
+            },
+        };
+        Ok(Outcome {
+            did,
+            shown,
+            happened: Happened {
+                dialogs,
+                ..Happened::default()
+            },
+        })
+    }
+
+    /// Clicks `node` of `session`'s frame of `tab`, with the mouse, at its
+    /// middle.
+    async fn click(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<(), ToolError> {
+        let (x, y) = Self::point(cdp, tab, session, node).await?;
+        let steps = [
+            (MouseEventKind::Moved, "none", 0, 0),
+            (MouseEventKind::Pressed, "left", 1, 1),
+            (MouseEventKind::Released, "left", 0, 1),
+        ];
+        let events = steps.map(|(kind, button, buttons, click_count)| {
+            input::DispatchMouseEvent {
+                kind,
+                x,
+                y,
+                button,
+                buttons,
+                click_count,
+            }
+        });
+        Self::send_input(cdp, &tab.session, Vec::from(events)).await
+    }
+
+    /// Where a click on `node` of `session`'s frame lands, in `tab`'s
+    /// viewport: its middle, once scrolled into view. Fails if a click there
+    /// would reach something else, which covers it, saying what.
+    async fn point(
+        cdp: &Cdp,
+        tab: &Tab,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<(f64, f64), ToolError> {
+        let unshown = || ToolError::Failed(Self::UNSHOWN.to_owned());
+        let on = Some(session);
+        let scroll = dom::ScrollIntoViewIfNeeded {
+            backend_node_id: node,
+        };
+        cdp.call(on, &scroll).await.map_err(|_| unshown())?;
+        let quads = dom::GetContentQuads {
+            backend_node_id: node,
+        };
+        let quads = cdp.call(on, &quads).await.map_err(|_| unshown())?;
+        let (x, y) = quads
+            .quads
+            .iter()
+            .find_map(|quad| helpers::middle(quad))
+            .ok_or_else(unshown)?;
+
+        let at = dom::GetNodeForLocation {
+            x: x.round() as i64,
+            y: y.round() as i64,
+            include_user_agent_shadow_dom: false,
+            ignore_pointer_events_none: false,
+        };
+        let hit = cdp.call(on, &at).await.map_err(|_| unshown())?;
+        let hit = hit.backend_node_id;
+        if hit != node {
+            Self::check_hit(cdp, session, node, hit).await?;
+        }
+
+        // A frame of another process has a viewport of its own, at its
+        // `iframe`'s content box.
+        let (dx, dy) = match *session == tab.session {
+            true => (0.0, 0.0),
+            false => Self::offset(cdp, tab, session).await?,
+        };
+        Ok((x + dx, y + dy))
+    }
+
+    /// Checks that `hit`, what a click on `node` would reach, is in it, as
+    /// its text is, or fails saying what `hit` is.
+    async fn check_hit(
+        cdp: &Cdp,
+        session: &SessionId,
+        node: BackendNodeId,
+        hit: BackendNodeId,
+    ) -> Result<(), ToolError> {
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: hit,
+            fetch_relatives: true,
+        };
+        let nodes = match cdp.call(Some(session), &tree).await {
+            Ok(tree) => tree.nodes,
+            Err(_) => Vec::new(),
+        };
+        let by_id = nodes.iter().map(|ax| (ax.node_id.as_str(), ax));
+        let by_id = by_id.collect::<HashMap<_, _>>();
+        // `hit`'s node, then its ancestors, each at most once.
+        let mut chain = Vec::new();
+        let mut at =
+            nodes.iter().find(|ax| ax.backend_dom_node_id == Some(hit));
+        while let Some(ax) = at
+            && chain.len() < nodes.len()
+        {
+            chain.push(ax);
+            at = ax
+                .parent_id
+                .as_deref()
+                .and_then(|id| by_id.get(id).copied());
+        }
+        if chain.iter().any(|ax| ax.backend_dom_node_id == Some(node)) {
+            return Ok(());
+        }
+
+        let named = chain.iter().find(|ax| {
+            !ax.ignored
+                && ax.name.as_ref().is_some_and(|name| {
+                    name.value
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| !name.trim().is_empty())
+                })
+        });
+        let over = named.map_or("something without a name".to_owned(), |ax| {
+            Text::label(ax)
+        });
+        Err(helpers::refusal(
+            "Something else shows where a click on it would land, so it \
+             wasn't clicked: over_it says what. Close or act on that \
+             first.",
+            &[("over_it", &over)],
+        ))
+    }
+
+    /// Where the viewport of `session`, a frame of another process of
+    /// `tab`, is in the tab's.
+    async fn offset(
+        cdp: &Cdp,
+        tab: &Tab,
+        session: &SessionId,
+    ) -> Result<(f64, f64), ToolError> {
+        let unshown = || ToolError::Failed(Self::UNSHOWN.to_owned());
+        let target = tab.frames.lock().unwrap().get(session).cloned();
+        let target = target.ok_or_else(unshown)?;
+        let on = Some(&tab.session);
+        // Its main frame's id is its target's.
+        let owner = dom::GetFrameOwner {
+            frame_id: page::FrameId(target.0),
+        };
+        let owner = cdp.call(on, &owner).await.map_err(|_| unshown())?;
+        let model = dom::GetBoxModel {
+            backend_node_id: owner.backend_node_id,
+        };
+        let model = cdp.call(on, &model).await.map_err(|_| unshown())?;
+        match model.model.content.as_slice() {
+            [x, y, ..] => Ok((*x, *y)),
+            _ => Err(unshown()),
+        }
+    }
+
+    /// Replaces what `thing` holds with `text`, as typed, then presses
+    /// Enter if `enter`.
+    async fn type_into(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        thing: &Thing,
+        text: &str,
+        enter: bool,
+    ) -> Result<(), ToolError> {
+        let list = "It is a list: choose from it with browser_choose.";
+        thing.check(thing.tag != "SELECT", list)?;
+        thing.check(thing.editable, "It can't be typed into.")?;
+        let disabled = "It is disabled, so it can't be typed into now.";
+        thing.check(!thing.disabled, disabled)?;
+        thing.check(!thing.readonly, "It is read-only.")?;
+
+        Self::click(cdp, tab, &thing.session, thing.node).await?;
+        // Should the click have moved the focus elsewhere.
+        let focus = dom::Focus {
+            backend_node_id: thing.node,
+        };
+        let on = Some(&thing.session);
+        cdp.call(on, &focus).await.map_err(helpers::failed)?;
+        Self::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
+        match text.is_empty() {
+            true =>
+                Self::press(cdp, &tab.session, Key::named_stroke("Backspace"))
+                    .await?,
+            false => {
+                let insert = input::InsertText {
+                    text: text.to_owned(),
+                };
+                let on = Some(&tab.session);
+                cdp.call(on, &insert).await.map_err(helpers::failed)?;
+            }
+        }
+        if enter {
+            Self::press(cdp, &tab.session, Key::named_stroke("Enter")).await?;
+        }
+        Ok(())
+    }
+
+    /// Chooses the option of `thing`, a `select`, shown as `option`: with
+    /// a click on it in a list that shows its options, else with the
+    /// list's keys, which change its choice as each is pressed.
+    async fn choose(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        thing: &Thing,
+        option: &str,
+    ) -> Result<(), ToolError> {
+        thing.check(
+            thing.tag == "SELECT",
+            "It isn't a list to choose from. A list the page draws itself is \
+             chosen from with clicks.",
+        )?;
+        let disabled = "It is disabled, so nothing can be chosen from it \
+                        now.";
+        thing.check(!thing.disabled, disabled)?;
+        let options = Self::options(cdp, thing).await?;
+        let wanted = option.trim();
+        let found = options
+            .iter()
+            .position(|option| option.name.trim() == wanted)
+            .or_else(|| {
+                options.iter().position(|option| {
+                    option.name.trim().eq_ignore_ascii_case(wanted)
+                })
+            });
+        let Some(index) = found else {
+            let names = options.iter().take(Self::MAX_LISTED);
+            let names = names.map(|option| option.name.as_str());
+            let names = names.collect::<Vec<_>>();
+            return Err(helpers::refusal(
+                "It has no option shown as that: options lists its first.",
+                &[("options", &names.join("\n"))],
+            ));
+        };
+        let chosen = &options[index];
+        thing.check(!chosen.disabled, "That option is disabled.")?;
+
+        if thing.role == "listbox" {
+            return Self::click(cdp, tab, &thing.session, chosen.node).await;
+        }
+        let focus = dom::Focus {
+            backend_node_id: thing.node,
+        };
+        cdp.call(Some(&thing.session), &focus)
+            .await
+            .map_err(helpers::failed)?;
+        // The keys skip disabled options.
+        let enabled = options.iter().filter(|option| !option.disabled);
+        let enabled = enabled.collect::<Vec<_>>();
+        thing.check(
+            enabled.len() <= Self::MAX_OPTIONS,
+            "It has too many options to choose from.",
+        )?;
+        let place = |at: usize| {
+            enabled
+                .iter()
+                .position(|option| option.node == options[at].node)
+        };
+        let to = place(index).unwrap_or_default();
+        let from = options.iter().position(|option| option.selected);
+        let from = from.and_then(place);
+        let last = enabled.len().saturating_sub(1);
+        // From where it is, or from the first or the last.
+        let mut ways = vec![(Some("Home"), to), (Some("End"), last - to)];
+        if let Some(from) = from {
+            ways.push((None, from.abs_diff(to)));
+        }
+        let (start, steps) = ways
+            .into_iter()
+            .min_by_key(|(start, steps)| steps + usize::from(start.is_some()))
+            .expect("Three ways");
+        let step = match (start, from) {
+            (Some("End"), _) => "ArrowUp",
+            (None, Some(from)) if from > to => "ArrowUp",
+            _ => "ArrowDown",
+        };
+        let keys = start.into_iter().chain(iter::repeat_n(step, steps));
+        for key in keys {
+            Self::press(cdp, &tab.session, Key::named_stroke(key)).await?;
+        }
+
+        let options = Self::options(cdp, thing).await?;
+        let chosen = options.get(index).is_some_and(|option| option.selected);
+        thing.check(chosen, "The list didn't take the choice.")
+    }
+
+    /// The options of `thing`, a list.
+    async fn options(
+        cdp: &Cdp,
+        thing: &Thing,
+    ) -> Result<Vec<ListOption>, ToolError> {
+        let query = accessibility::QueryAxTree {
+            backend_node_id: thing.node,
+            role: "option".to_owned(),
+        };
+        let tree = cdp.call(Some(&thing.session), &query).await;
+        let nodes = tree.map_err(helpers::failed)?.nodes;
+        let options = nodes.iter().filter_map(|ax| {
+            let flag = |name| {
+                ax.properties.iter().any(|property| {
+                    property.name == name
+                        && property.value.value == Some(Value::Bool(true))
+                })
+            };
+            let name = ax.name.as_ref().and_then(|name| name.value.as_ref());
+            let name = name.and_then(Value::as_str).unwrap_or_default();
+            Some(ListOption {
+                name: name.to_owned(),
+                disabled: flag("disabled"),
+                selected: flag("selected"),
+                node: ax.backend_dom_node_id?,
+            })
+        });
+        Ok(options.collect())
+    }
+
+    /// Puts the file at `path` into `thing`: clicks it, with file choosers
+    /// caught, then sets the files of the chooser it opened.
+    async fn upload(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        thing: &Thing,
+        path: String,
+    ) -> Result<(), ToolError> {
+        let disabled = "It is disabled, so it takes no file now.";
+        thing.check(!thing.disabled, disabled)?;
+        let on = Some(&thing.session);
+        // A frame of another process sends its own page's events.
+        if thing.session != tab.session {
+            cdp.call(on, &page::Enable {})
+                .await
+                .map_err(helpers::failed)?;
+        }
+        let catch = |enabled| page::SetInterceptFileChooserDialog { enabled };
+        cdp.call(on, &catch(true)).await.map_err(helpers::failed)?;
+        let mut events = cdp.events();
+        let clicked = Self::click(cdp, tab, &thing.session, thing.node).await;
+        let chooser = match clicked {
+            Ok(()) => {
+                let opened = async {
+                    while let Some(event) = events.next().await {
+                        let parsed = event.parse::<page::FileChooserOpened>(on);
+                        if let Some(opened) = parsed {
+                            return Some(opened);
+                        }
+                    }
+                    None
+                };
+                time::timeout(Self::CHOOSER, opened).await.ok().flatten()
+            }
+            Err(_) => None,
+        };
+        let set = chooser.as_ref().and_then(|chooser| {
+            let node = chooser.backend_node_id?;
+            Some(dom::SetFileInputFiles {
+                files: vec![path],
+                backend_node_id: node,
+            })
+        });
+        let set = match set {
+            Some(set) => Some(cdp.call(on, &set).await),
+            None => None,
+        };
+        // Whatever came of it, so that a person's click opens one again.
+        let _ = cdp.call(on, &catch(false)).await;
+
+        clicked?;
+        let opened = "It opened no file chooser, so no file went in: upload \
+                      into a file field, or a button that asks for a file.";
+        thing.check(chooser.is_some(), opened)?;
+        let asked = "The page asked for a file in a way the browser tools \
+                     can't answer.";
+        let set = set.ok_or_else(|| ToolError::Failed(asked.to_owned()))?;
+        set.map_err(|error| {
+            ToolError::Failed(format!("The file didn't go in: {error}"))
+        })?;
+        Ok(())
+    }
+
+    /// Presses `stroke`, to what has the focus in `session`'s tab.
+    async fn press(
+        cdp: &Arc<Cdp>,
+        session: &SessionId,
+        stroke: Stroke,
+    ) -> Result<(), ToolError> {
+        let down = input::DispatchKeyEvent {
+            kind: match stroke.text {
+                Some(_) => KeyEventKind::KeyDown,
+                None => KeyEventKind::RawKeyDown,
+            },
+            key: stroke.key,
+            code: stroke.code,
+            windows_virtual_key_code: stroke.code_number,
+            text: stroke.text,
+            modifiers: stroke.modifiers,
+            commands: stroke.commands,
+        };
+        let up = input::DispatchKeyEvent {
+            kind: KeyEventKind::KeyUp,
+            text: None,
+            commands: &[],
+            ..down
+        };
+        Self::send_input(cdp, session, vec![down, up]).await
+    }
+
+    /// Sends `events`, as a press and its release, to `session`'s target in
+    /// turn. A call dropped midway, as at the user's Stop, would leave the
+    /// page with a button or key held, so they go from a task of their own,
+    /// which the drop doesn't end. Each waits [`Self::INPUT`] at most for
+    /// its answer, and the next goes even if one failed.
+    async fn send_input<C>(
+        cdp: &Arc<Cdp>,
+        session: &SessionId,
+        events: Vec<C>,
+    ) -> Result<(), ToolError>
+    where
+        C: Command + Send + Sync + 'static,
+        C::Returns: Send,
+    {
+        let (cdp, session) = (cdp.clone(), session.clone());
+        let sending = tokio::spawn(async move {
+            let mut sent = Ok(());
+            for event in &events {
+                let call = cdp.call(Some(&session), event);
+                let answer = time::timeout(Self::INPUT, call).await;
+                let answer =
+                    answer.unwrap_or(Err(CdpError::Timeout(C::METHOD)));
+                sent = sent.and(answer.map(drop));
+            }
+            sent
+        });
+        let sent = sending.await;
+        let sent = sent.map_err(|e| ToolError::Failed(e.to_string()))?;
+        sent.map_err(helpers::failed)
+    }
+
+    /// Goes back to the page before in `session`'s tab.
+    async fn back(cdp: &Cdp, session: &SessionId) -> Result<(), ToolError> {
+        let on = Some(session);
+        let history = cdp.call(on, &page::GetNavigationHistory {}).await;
+        let history = history.map_err(helpers::failed)?;
+        let before = history.current_index.checked_sub(1);
+        let entry = before.and_then(|before| history.entries.get(before));
+        let entry = entry.ok_or_else(|| {
+            let why = "There is no page before this one in the tab.";
+            ToolError::Failed(why.to_owned())
+        })?;
+        let back = page::NavigateToHistoryEntry { entry_id: entry.id };
+        cdp.call(on, &back).await.map_err(helpers::failed)?;
+        Ok(())
+    }
+}
+
+impl Thing {
+    /// The thing `reference` names in `tab`, whose main frame is `main`.
+    async fn find(
+        cdp: &Cdp,
+        tab: &Tab,
+        main: &page::Frame,
+        reference: &str,
+    ) -> Result<Self, ToolError> {
+        let gone = || ToolError::Failed(Open::GONE.to_owned());
+        let found = tab.refs.node(&main.loader_id, reference);
+        let (session, node) = found.map_err(ToolError::Failed)?.clone();
+        let on = Some(&session);
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: node,
+            fetch_relatives: false,
+        };
+        let tree = cdp.call(on, &tree).await.map_err(|_| gone())?;
+        let ax = tree
+            .nodes
+            .iter()
+            .find(|ax| ax.backend_dom_node_id == Some(node));
+        let ax = ax.ok_or_else(gone)?;
+        let describe = dom::DescribeNode {
+            backend_node_id: node,
+        };
+        let described = cdp.call(on, &describe).await.map_err(|_| gone())?;
+
+        let property = |name: &str| {
+            let found = ax.properties.iter().find(|p| p.name == name);
+            found.and_then(|property| property.value.value.clone())
+        };
+        let flag = |name| property(name) == Some(Value::Bool(true));
+        let role = ax.role.as_ref().and_then(|role| role.value.as_ref());
+        let role = role.and_then(Value::as_str).unwrap_or_default();
+        Ok(Self {
+            label: Text::label(ax),
+            role: role.to_owned(),
+            tag: described.node.node_name,
+            disabled: flag("disabled"),
+            editable: property("editable").is_some_and(|value| {
+                value.as_str().is_some_and(|editable| !editable.is_empty())
+            }),
+            readonly: flag("readonly"),
+            session,
+            node,
+        })
+    }
+
+    /// Fails with `why`, naming the thing, unless `ok`.
+    fn check(&self, ok: bool, why: &str) -> Result<(), ToolError> {
+        match ok {
+            true => Ok(()),
+            false => Err(helpers::refusal(why, &[("thing", &self.label)])),
+        }
+    }
+}
+
+impl Wait<'_> {
+    /// How long a page must be quiet after an act: no request begun or
+    /// done, and no navigation.
+    const QUIET: Duration = Duration::from_millis(500);
+    /// How long requests an act made may take to be done.
+    const REQUESTS: Duration = Duration::from_secs(5);
+    /// The most requests followed.
+    const MAX_REQUESTS: usize = 1000;
+
+    /// Waits for what an act set off, and for the downloads it set off
+    /// that `taking` holds, until `give_up` at most.
+    async fn run(
+        &self,
+        events: &mut Events,
+        taking: &mut Taking,
+        give_up: Instant,
+    ) -> Waited {
+        let start = Instant::now();
+        let requests_end = (start + Self::REQUESTS).min(give_up);
+        let mut requests = HashSet::<String>::new();
+        let (mut last, mut navigating) = (start, false);
+        let waited = |loading| Waited {
+            loading,
+            opened: None,
+        };
+        loop {
+            let now = Instant::now();
+            let requests_done = requests.is_empty() || now >= requests_end;
+            let settled = !navigating && taking.done() && requests_done;
+            if settled && now >= last + Self::QUIET {
+                return waited(false);
+            }
+            let wake = match settled {
+                true => last + Self::QUIET,
+                false if !requests_done => requests_end,
+                false => give_up,
+            };
+            let event = tokio::select! {
+                event = events.next() => event,
+                () = taking.changed() => {
+                    last = Instant::now();
+                    continue;
+                }
+                () = time::sleep_until(wake.min(give_up)) => {
+                    if Instant::now() >= give_up {
+                        return waited(navigating);
+                    }
+                    continue;
+                }
+            };
+            let Some(event) = event else {
+                return waited(false);
+            };
+
+            if let Some(created) = event.parse::<target::TargetCreated>(None) {
+                let info = created.target_info;
+                if info.kind == "page"
+                    && info.opener_id.as_ref() == Some(self.target)
+                {
+                    return Waited {
+                        opened: Some(info.target_id),
+                        ..waited(false)
+                    };
+                }
+                continue;
+            }
+            let on = Some(self.session);
+            if let Some(step) = event.parse::<page::LifecycleEvent>(on) {
+                let new = step.name == "init"
+                    && step.frame_id == *self.frame
+                    && step.loader_id != *self.loader;
+                if new {
+                    let loaded = Open::settle(
+                        events,
+                        self.session,
+                        &step.loader_id,
+                        give_up,
+                    )
+                    .await;
+                    return waited(!loaded);
+                }
+            } else if let Some(started) =
+                event.parse::<page::FrameStartedLoading>(on)
+            {
+                navigating |= started.frame_id == *self.frame;
+            } else if let Some(stopped) =
+                event.parse::<page::FrameStoppedLoading>(on)
+            {
+                if stopped.frame_id == *self.frame {
+                    (navigating, last) = (false, Instant::now());
+                }
+            } else if let Some(sent) =
+                event.parse::<network::RequestWillBeSent>(on)
+            {
+                if requests.len() < Self::MAX_REQUESTS {
+                    requests.insert(sent.request_id);
+                }
+                last = Instant::now();
+            } else if let Some(done) =
+                event.parse::<network::LoadingFinished>(on)
+            {
+                requests.remove(&done.request_id);
+                last = Instant::now();
+            } else if let Some(failed) =
+                event.parse::<network::LoadingFailed>(on)
+            {
+                requests.remove(&failed.request_id);
+                last = Instant::now();
+            }
+        }
+    }
+}
