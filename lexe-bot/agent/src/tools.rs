@@ -113,6 +113,7 @@ pub struct ToolContext<'a> {
     computer: &'a dyn Computer,
     out: &'a mut dyn TurnSink,
     item: NodeId,
+    chat: Option<NodeId>,
     unattended: bool,
     time_zone: Option<String>,
     bound: Option<Value>,
@@ -145,6 +146,7 @@ impl<'a> ToolContext<'a> {
             computer,
             out,
             item,
+            chat: None,
             unattended: false,
             time_zone: None,
             bound: None,
@@ -160,6 +162,17 @@ impl<'a> ToolContext<'a> {
             bound: Some(bound),
             ..self
         }
+    }
+
+    /// The context of a call in `chat`, by its root node.
+    pub fn with_chat(self, chat: Option<NodeId>) -> Self {
+        Self { chat, ..self }
+    }
+
+    /// The chat the call is in, by its root node, which the chat's forks
+    /// share: `None` outside a chat.
+    pub fn chat(&self) -> Option<NodeId> {
+        self.chat
     }
 
     /// The context of a call in a turn nobody attends, if `unattended`.

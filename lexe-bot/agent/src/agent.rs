@@ -233,7 +233,7 @@ impl AgentHarness {
             &items,
             prompt,
             &turn.model,
-            helpers::cache_key(&turn.path),
+            helpers::chat(&turn.path).map(|chat| chat.to_string()),
             config.max_tokens,
             &shown,
         ))
@@ -305,7 +305,7 @@ impl Harness for AgentHarness {
             unattended: turn.unattended,
             pin_prompt: prompt.is_none(),
             prompt: prompt.unwrap_or(turn.prompt),
-            cache_key: helpers::cache_key(&turn.path),
+            chat: helpers::chat(&turn.path),
             items,
             call_items: Vec::new(),
             seen: Seen::new(),
@@ -357,7 +357,8 @@ struct Run<'a> {
     /// Whether the next assistant node carries the prompt, as nothing on
     /// the path does yet.
     pin_prompt: bool,
-    cache_key: Option<String>,
+    /// The chat, by its path's root ([`helpers::chat`]).
+    chat: Option<NodeId>,
     /// The path so far, with what the turn has stored.
     items: Vec<Item>,
     /// The items begun for the last response's calls as it streamed, by
@@ -680,6 +681,7 @@ impl Run<'_> {
         let item = self.out.begin();
         let (outcome, (effects, blobs)) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
+                .with_chat(self.chat)
                 .with_unattended(self.unattended)
                 .with_time_zone(history::time_zone(&self.items));
             if let Some(bound) = bound {
@@ -780,7 +782,7 @@ impl Run<'_> {
                 &self.items,
                 &self.prompt,
                 &self.model,
-                self.cache_key.clone(),
+                self.chat.map(|chat| chat.to_string()),
                 self.config.max_tokens,
                 &shown,
             );
@@ -1123,10 +1125,10 @@ mod helpers {
         }
     }
 
-    /// The key the provider caches the chat's prefix under: the path's root,
-    /// which the chat's forks share.
-    pub(super) fn cache_key(path: &[Node]) -> Option<String> {
-        path.first().map(|node| node.id.to_string())
+    /// The chat `path` is of, by its root, which the chat's forks share.
+    /// The provider caches the chat's prefix under it.
+    pub(super) fn chat(path: &[Node]) -> Option<NodeId> {
+        path.first().map(|node| node.id)
     }
 
     pub(super) fn provider(e: ProviderError) -> HarnessError {

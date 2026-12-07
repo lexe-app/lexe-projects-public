@@ -1907,6 +1907,60 @@ async fn a_call_gives_blobs_after_its_text() {
     assert_eq!(read, line);
 }
 
+/// A tool that answers the chat its call is in.
+struct InChat;
+
+#[async_trait]
+impl Tool for InChat {
+    fn name(&self) -> &str {
+        "in_chat"
+    }
+
+    fn description(&self) -> &str {
+        "Says which chat it is in"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok(cx.chat().map(|chat| chat.to_string()).unwrap_or_default())
+    }
+}
+
+/// A call knows its chat, by the root of the turn's path.
+#[tokio::test]
+async fn a_call_knows_its_chat() {
+    let calls = [("a1", "in_chat", "{}")];
+    let replies = [Reply::calls("", &calls), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(InChat)], None);
+    let asked = asked_after(&asked("Hello"), 0xa1, "Which chat?");
+    let turn = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let result =
+        sink.path(&asked)
+            .into_iter()
+            .find_map(|node| match node.payload {
+                Payload::ToolResult { output, .. } => Some(output),
+                _ => None,
+            });
+    let said = vec![Part::Text {
+        text: asked[0].id.to_string(),
+    }];
+    assert_eq!(result, Some(said));
+}
 /// A response that reads `a.txt`.
 fn reading() -> Reply {
     Reply::calls("", &[("c1", "read", &*read("a.txt"))])
