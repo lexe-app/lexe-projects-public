@@ -380,7 +380,7 @@ mod helpers {
         let uses = secret.uses.iter().map(|used| match used {
             SecretUse::Request => SecretUseView::Request,
             SecretUse::Program => SecretUseView::Program,
-            SecretUse::Unknown => SecretUseView::Unknown,
+            SecretUse::Page | SecretUse::Unknown => SecretUseView::Unknown,
         });
         SecretView {
             name: secret.name.clone(),

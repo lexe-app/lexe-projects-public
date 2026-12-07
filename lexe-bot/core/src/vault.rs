@@ -681,7 +681,7 @@ mod test {
     /// it: a field, and a use.
     #[test]
     fn secret_entry_json_snapshot() {
-        let uses = [SecretUse::Request, SecretUse::Program];
+        let uses = [SecretUse::Request, SecretUse::Program, SecretUse::Page];
         let entry = secret("stripe-key", &uses, &["api.stripe.com"]);
         let json = json!({
             "format": 1,
@@ -689,7 +689,7 @@ mod test {
                 "kind": "secret",
                 "name": "stripe-key",
                 "value": "sk_live_0123456789",
-                "uses": ["request", "program"],
+                "uses": ["request", "program", "page"],
                 "sites": ["api.stripe.com"],
             }],
         });
@@ -698,8 +698,8 @@ mod test {
         assert_eq!(from(json).unwrap(), vault);
 
         let mut newer = json_of(&vault);
-        newer["entries"][0]["uses"] = json!(["request", "type_in_page"]);
-        newer["entries"][0]["pages"] = json!(["example.com"]);
+        newer["entries"][0]["uses"] = json!(["request", "fill_form"]);
+        newer["entries"][0]["forms"] = json!(["example.com"]);
         let read = from(newer.clone()).unwrap();
         let VaultEntry::Secret(entry) = &read.entries[0] else {
             panic!("Not a secret: {read:?}");

@@ -106,8 +106,8 @@ pub fn check_value(value: &str) -> Result<(), String> {
 }
 
 /// Refuses `uses` unless there is at least one, each known, and `sites`
-/// unless the `request` use has 1 to [`MAX_SITES`] of them, each
-/// [`check_site`]'s, and no other use has any.
+/// unless a use only on them ([`SecretUse::has_sites`]) has 1 to
+/// [`MAX_SITES`] of them, each [`check_site`]'s, and no other use has any.
 pub fn check_uses(uses: &[SecretUse], sites: &[String]) -> Result<(), Refusal> {
     let refuse = |field, why: &str| Err(Refusal::of(field, why));
     if uses.is_empty() {
@@ -116,7 +116,7 @@ pub fn check_uses(uses: &[SecretUse], sites: &[String]) -> Result<(), Refusal> {
     if uses.contains(&SecretUse::Unknown) {
         return refuse(SecretField::Uses, "A use this home doesn't know");
     }
-    match (uses.contains(&SecretUse::Request), sites.len()) {
+    match (uses.iter().any(|used| used.has_sites()), sites.len()) {
         (true, 1..=MAX_SITES) => (),
         (true, _) => {
             let why = format!("Name 1 to {MAX_SITES} sites, one per line");
@@ -124,7 +124,7 @@ pub fn check_uses(uses: &[SecretUse], sites: &[String]) -> Result<(), Refusal> {
         }
         (false, 0) => (),
         (false, _) => {
-            let why = "Sites are only for requests";
+            let why = "Sites are only for requests and pages";
             return refuse(SecretField::Sites, why);
         }
     }
@@ -232,14 +232,18 @@ mod test {
         }
     }
 
-    /// A secret has a use, each known; sites go with requests, 1 to 10.
+    /// A secret has a use, each known; sites go with requests and pages, 1
+    /// to 10.
     #[test]
     fn uses_and_sites_go_together() {
         let (request, program) = (SecretUse::Request, SecretUse::Program);
+        let page = SecretUse::Page;
         let one = sites(&["api.stripe.com"]);
         assert_eq!(check_uses(&[request], &one), Ok(()));
         assert_eq!(check_uses(&[program], &[]), Ok(()));
+        assert_eq!(check_uses(&[page], &one), Ok(()));
         assert_eq!(check_uses(&[request, program], &one), Ok(()));
+        assert_eq!(check_uses(&[program, page], &one), Ok(()));
         let eleven = (0..11).map(|n| format!("s{n}.com")).collect::<Vec<_>>();
         assert_eq!(check_uses(&[request], &eleven[..10]), Ok(()));
 
@@ -249,7 +253,10 @@ mod test {
         assert_eq!(field(&[], &[]), SecretField::Uses);
         assert_eq!(field(&[SecretUse::Unknown], &[]), SecretField::Uses);
         assert_eq!(field(&[request], &[]), SecretField::Sites);
+        assert_eq!(field(&[page], &[]), SecretField::Sites);
+        assert_eq!(field(&[program, page], &[]), SecretField::Sites);
         assert_eq!(field(&[request], &eleven), SecretField::Sites);
+        assert_eq!(field(&[page], &eleven), SecretField::Sites);
         assert_eq!(field(&[program], &one), SecretField::Sites);
         assert_eq!(
             field(&[request], &sites(&["10.0.0.1"])),

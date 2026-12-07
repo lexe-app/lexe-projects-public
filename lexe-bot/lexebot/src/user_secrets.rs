@@ -126,7 +126,7 @@ mod helpers {
                 Some(format!("requests to {sites}"))
             }
             SecretUse::Program => Some("programs".to_owned()),
-            SecretUse::Unknown => None,
+            SecretUse::Page | SecretUse::Unknown => None,
         });
         let name = &secret.name;
         let uses = uses.collect::<Vec<_>>().join("; ");

@@ -749,7 +749,8 @@ pub struct UserSecret {
     pub name: String,
     /// What the agent may use it for; none once deleted.
     pub uses: Vec<SecretUse>,
-    /// The sites that a `request` with it may reach: domain names.
+    /// The sites that a `request` with it may reach, and whose pages it may
+    /// be typed into: domain names.
     pub sites: Vec<String>,
 }
 
@@ -762,9 +763,19 @@ pub enum SecretUse {
     Request,
     /// A command's environment, on the computer.
     Program,
+    /// A field of a page in the browser, on one of the secret's sites,
+    /// which `lexebot` types it into.
+    Page,
     /// A use this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+impl SecretUse {
+    /// Whether the use is only on the secret's sites.
+    pub fn has_sites(self) -> bool {
+        matches!(self, Self::Request | Self::Page)
+    }
 }
 
 /// What a new chat on a home starts from.
@@ -1405,6 +1416,21 @@ mod test {
                     "name": "stripe-key",
                     "uses": ["request", "program"],
                     "sites": ["api.stripe.com"],
+                }),
+            ),
+            (
+                Body::Secret(UserSecret {
+                    home: home(),
+                    name: "shop-password".to_owned(),
+                    uses: vec![SecretUse::Page],
+                    sites: vec!["accounts.example.com".to_owned()],
+                }),
+                json!({
+                    "kind": "secret",
+                    "home": "03".repeat(16),
+                    "name": "shop-password",
+                    "uses": ["page"],
+                    "sites": ["accounts.example.com"],
                 }),
             ),
         ];
