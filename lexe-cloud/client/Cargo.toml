@@ -63,8 +63,10 @@ tokio-tungstenite = { workspace = true, features = [
     "connect",
     "rustls-tls-webpki-roots",
 ] }
+url = { workspace = true }
 webpki = { workspace = true }
 
 [dev-dependencies]
+lexe-cloud-browser = { path = "../browser", features = ["test-utils"] }
 rcgen = { workspace = true }
 tempfile = { workspace = true }

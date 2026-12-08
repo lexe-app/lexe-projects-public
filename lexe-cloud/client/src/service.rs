@@ -1,31 +1,84 @@
-//! The browser service, which each computer runs on port 5903 as its agent user
-//! (`tenant.nix`): it answers one request per connection, as [`browser`] says,
-//! and logs only each step's kind and how it ended, never a session's name or
-//! what a step carries.
+//! The browser service, which each desktop's container runs on port 5903 as
+//! its agent user (`tenant.nix`): it drives the container's browser, through
+//! one [`Driver`] for its life, and answers one request per connection, as
+//! [`browser`] says. It logs only each step's kind and how it ended, never a
+//! session's name or what a step carries or answers.
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
+use lexe_cloud_browser::{
+    driver::{
+        self, Config, Downloads, Driver, DriverError, Loaded, Outcome, Session,
+        act::{Act, Key, Typed},
+    },
+    machine::Machine,
+    page,
+};
 use lexe_tokio::task::LxTask;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Semaphore,
 };
+use url::Url;
 
-use crate::browser::{
-    self, ErrorKind, MAX_REPLY, MAX_REQUEST, PROTOCOL_VERSION, Pong, Reply,
-    Request, Step, StepError,
+use crate::{
+    browser::{
+        self, Acted, Dialog, Download, ErrorKind, Happened, InUse, Line,
+        MAX_CHANGED_BYTES, MAX_READ_BYTES, MAX_REPLY, MAX_REQUEST, Named,
+        PROTOCOL_VERSION, Page, Pong, Read, ReadStep, Reply, Request,
+        STEP_TIMEOUT, Saved, Shown, Step, StepError, Tab, Tabs, View, Words,
+    },
+    computer::ThisComputer,
 };
+
+#[cfg(test)]
+mod test;
 
 /// How many connections the service serves at once, each holding at most
 /// [`MAX_REQUEST`] bytes of its request. One past them waits, unread in the
 /// listener's backlog, until one of them ends: a refusal would fail the
 /// owner's own steps in a burst as surely as a flood's.
 const MAX_CONNECTIONS: usize = 16;
-/// How long a connection may take to send its request, and to take its
-/// reply.
+/// How long a connection may take to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection may take to take its reply, of up to
+/// [`MAX_REPLY`] bytes.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The browser's directory: its profile, `browser`, its log, `browser.log`,
+/// and which tab each session uses, `tabs.json`. Apart from the profiles of
+/// the Brave a person starts from the desktop (`.config/BraveSoftware`) and
+/// of lexe.bot's agent's (`.local/share/lexe-bot`).
+const DIR: &str = ".local/share/lexe-cloud-browser";
+/// The most tabs the browser keeps.
+const MAX_TABS: usize = 6;
+/// How long the browser stays open unused by any step. A person signing in
+/// to a site in its window, at the desktop, takes no step, so this is long:
+/// the desktop sleeps sooner unless someone is there.
+const IDLE: Duration = Duration::from_secs(60 * 60);
+/// The most bytes of a page's trees a read takes, as lexe.bot's agent's:
+/// Wikipedia's "Bitcoin" comes to 5.6 MB.
+const MAX_READ: usize = 64 << 20;
+/// What a step would say as it waits for a person's hand on its tab, which
+/// only lexe.bot's view gives: the service has none.
+const WAITING: &str = "Waiting for the browser's tab to be let go";
+
+/// The browser a service drives, and the container it runs in.
+pub struct Service {
+    driver: Driver,
+    computer: Arc<dyn Machine>,
+}
+
+/// A service's bounds on each connection.
+#[derive(Copy, Clone)]
+struct Limits {
+    connections: usize,
+    request: Duration,
+    step: Duration,
+    reply: Duration,
+}
 
 /// A request's version, read before the rest, so that one of another version
 /// is answered with an error that says so.
@@ -34,26 +87,202 @@ struct Version {
     v: u32,
 }
 
-/// Serves requests on `listener` until accepting fails.
-pub async fn serve(listener: TcpListener) -> anyhow::Result<()> {
-    serve_with(listener, MAX_CONNECTIONS, REQUEST_TIMEOUT).await
+impl Service {
+    /// The service of this container's browser: `command`, on the `PATH`,
+    /// shown on the X display `display`.
+    pub fn new(command: String, display: String) -> anyhow::Result<Self> {
+        let computer = Arc::new(ThisComputer::from_env()?);
+        Ok(Self::on(computer, command, display))
+    }
+
+    /// The service of the browser on `computer`: `command`, shown on
+    /// `display`.
+    pub fn on(
+        computer: Arc<dyn Machine>,
+        command: String,
+        display: String,
+    ) -> Self {
+        let config = Config {
+            command,
+            display,
+            dir: DIR.to_owned(),
+            tabs_file: format!("{DIR}/tabs.json"),
+            max_tabs: MAX_TABS,
+            idle: IDLE,
+            max_read: MAX_READ,
+            waiting: WAITING.to_owned(),
+        };
+        Self {
+            driver: Driver::new(config),
+            computer,
+        }
+    }
+
+    /// Takes the step a request's `json` asks for, within `timeout`: its
+    /// kind, and the reply.
+    async fn step(
+        &self,
+        json: &[u8],
+        timeout: Duration,
+    ) -> (&'static str, Reply) {
+        let version = match browser::parse::<Version>(json) {
+            Ok(Version { v }) => v,
+            Err(e) => return ("-", bad_request(e.to_string())),
+        };
+        if version != PROTOCOL_VERSION {
+            let msg = format!(
+                "This service speaks version {PROTOCOL_VERSION} of the \
+                 protocol, not {version}"
+            );
+            let error = StepError::new(ErrorKind::UnknownVersion, msg);
+            return ("-", Reply::Error(error));
+        }
+        let request = match browser::parse::<Request>(json) {
+            Ok(request) => request,
+            Err(e) => return ("-", bad_request(e.to_string())),
+        };
+        let kind = request.step.kind();
+        if let Err(e) = browser::check_session(&request.session) {
+            return (kind, Reply::Error(e));
+        }
+        let session = match Session::new(request.session.as_bytes()) {
+            Ok(session) => session,
+            Err(e) => return (kind, Reply::Error(e.into())),
+        };
+
+        let taken = self.take(session, request.step);
+        let reply = match tokio::time::timeout(timeout, taken).await {
+            Ok(Ok(answer)) => Reply::Ok(answer),
+            Ok(Err(e)) => Reply::Error(e),
+            Err(_) => {
+                let msg = format!("The step took longer than {timeout:?}");
+                Reply::Error(StepError::new(ErrorKind::Failed, msg))
+            }
+        };
+        (kind, reply)
+    }
+
+    /// Takes `step` in `session`'s tab: its answer.
+    async fn take(
+        &self,
+        session: Session,
+        step: Step,
+    ) -> Result<serde_json::Value, StepError> {
+        let (driver, computer) = (&self.driver, &*self.computer);
+        let session = Some(session);
+        let say = &mut |_: &str| ();
+        let answer = match step {
+            Step::Ping => json(Pong {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+            }),
+            Step::Open { url } => {
+                let url = web_url(&url)?;
+                let outcome = driver.open(computer, session, &url, say).await;
+                json(acted(outcome?))
+            }
+            Step::Back => self.act(session, Act::Back).await?,
+            Step::Read(step) => {
+                let read = driver.read(computer, session, say).await;
+                let (loaded, happened) = read?;
+                json(read_lines(&loaded, happened, &step, MAX_READ_BYTES)?)
+            }
+            Step::Click { reference } =>
+                self.act(session, Act::Click { reference }).await?,
+            Step::Fill {
+                reference,
+                text,
+                enter,
+            } => {
+                let text = Typed::Text(text);
+                let act = Act::Type {
+                    reference,
+                    text,
+                    enter,
+                };
+                self.act(session, act).await?
+            }
+            Step::Press { key } => {
+                let key = key_named(&key)?;
+                self.act(session, Act::Press(key)).await?
+            }
+            Step::Select { reference, option } => {
+                let act = Act::Choose { reference, option };
+                self.act(session, act).await?
+            }
+            Step::Tabs => {
+                let listed = driver.tabs(computer, session, say).await;
+                json(tabs(listed?))
+            }
+            Step::Switch { number } => {
+                let switched = driver.switch(computer, session, number, say);
+                let (loaded, happened) = switched.await?;
+                json(Acted {
+                    did: None,
+                    shown: Shown::Page {
+                        page: page(&loaded),
+                        new_tab: None,
+                    },
+                    happened: happened_of(happened),
+                })
+            }
+            Step::Close { number } => {
+                let listed = driver.close(computer, session, number, say).await;
+                json(tabs(listed?))
+            }
+            Step::Unknown => {
+                let msg = "This service doesn't know the step";
+                return Err(StepError::new(ErrorKind::UnknownStep, msg));
+            }
+        };
+        Ok(answer)
+    }
+
+    /// Does `act` in `session`'s tab: an [`Acted`].
+    async fn act(
+        &self,
+        session: Option<Session>,
+        act: Act,
+    ) -> Result<serde_json::Value, StepError> {
+        let computer = &*self.computer;
+        let say = &mut |_: &str| ();
+        let outcome = self.driver.act(computer, session, act, say).await;
+        Ok(json(acted(outcome?)))
+    }
 }
 
-/// [`serve`], with `connections` served at once, each given `timeout`.
+impl Limits {
+    const SERVICE: Self = Self {
+        connections: MAX_CONNECTIONS,
+        request: REQUEST_TIMEOUT,
+        step: STEP_TIMEOUT,
+        reply: REPLY_TIMEOUT,
+    };
+}
+
+/// Serves requests on `listener` until accepting fails.
+pub async fn serve(
+    listener: TcpListener,
+    service: Service,
+) -> anyhow::Result<()> {
+    serve_with(listener, Arc::new(service), Limits::SERVICE).await
+}
+
+/// [`serve`], within `limits`.
 async fn serve_with(
     listener: TcpListener,
-    connections: usize,
-    timeout: Duration,
+    service: Arc<Service>,
+    limits: Limits,
 ) -> anyhow::Result<()> {
-    let slots = Arc::new(Semaphore::new(connections));
+    let slots = Arc::new(Semaphore::new(limits.connections));
     loop {
         let slot = slots.clone().acquire_owned().await.expect("Never closed");
         let (stream, _) = listener
             .accept()
             .await
             .context("Failed to accept a connection")?;
+        let service = service.clone();
         let answer = async move {
-            answer(stream, timeout).await;
+            answer(stream, &service, limits).await;
             drop(slot);
         };
         LxTask::spawn_unlogged("browser request", answer).detach();
@@ -61,186 +290,249 @@ async fn serve_with(
 }
 
 /// Answers the one request on `stream`, then closes it.
-async fn answer(mut stream: TcpStream, timeout: Duration) {
+async fn answer(mut stream: TcpStream, service: &Service, limits: Limits) {
     let read = browser::recv_frame(&mut stream, MAX_REQUEST);
-    let (kind, reply) = match tokio::time::timeout(timeout, read).await {
-        Ok(Ok(Some(json))) => step(&json),
+    let (kind, reply) = match tokio::time::timeout(limits.request, read).await {
+        Ok(Ok(Some(json))) => service.step(&json, limits.step).await,
         // It closed before sending a request.
         Ok(Ok(None)) => return,
         Ok(Err(e)) => ("-", bad_request(e.to_string())),
         Err(_) => ("-", bad_request("No request in time")),
     };
-    let outcome = match &reply {
-        Reply::Ok(_) => "ok",
-        Reply::Error(e) => e.kind.name(),
-    };
+    let (outcome, frame) = frame(&reply, MAX_REPLY);
     eprintln!("{kind}: {outcome}");
 
-    let sent = browser::send(&mut stream, &reply, MAX_REPLY);
-    let _ = tokio::time::timeout(timeout, sent).await;
+    let sent = browser::send_frame(&mut stream, &frame);
+    let _ = tokio::time::timeout(limits.reply, sent).await;
 }
 
-/// Takes the step a request's `json` asks for: its kind, and the reply.
-fn step(json: &[u8]) -> (&'static str, Reply) {
-    let version = match browser::parse::<Version>(json) {
-        Ok(Version { v }) => v,
-        Err(e) => return ("-", bad_request(e.to_string())),
-    };
-    if version != PROTOCOL_VERSION {
-        let msg = format!(
-            "This service speaks version {PROTOCOL_VERSION} of the \
-             protocol, not {version}"
-        );
-        let error = StepError::new(ErrorKind::UnknownVersion, msg);
-        return ("-", Reply::Error(error));
+/// `reply` as a frame's JSON, and how it ended, as logged: refused whole as
+/// [`ErrorKind::TooLarge`] if longer than `max` bytes.
+fn frame(reply: &Reply, max: usize) -> (&'static str, Vec<u8>) {
+    let json = serde_json::to_vec(reply).expect("A reply serializes");
+    if json.len() <= max {
+        let outcome = match reply {
+            Reply::Ok(_) => "ok",
+            Reply::Error(e) => e.kind.name(),
+        };
+        return (outcome, json);
     }
-    let request = match browser::parse::<Request>(json) {
-        Ok(request) => request,
-        Err(e) => return ("-", bad_request(e.to_string())),
-    };
-    let kind = request.step.kind();
-    if let Err(e) = browser::check_session(&request.session) {
-        return (kind, Reply::Error(e));
-    }
-
-    let reply = match request.step {
-        Step::Ping => {
-            let version = env!("CARGO_PKG_VERSION").to_owned();
-            let pong = serde_json::to_value(Pong { version });
-            Reply::Ok(pong.expect("A pong serializes"))
-        }
-        Step::Unknown => {
-            let msg = "This service doesn't know the step";
-            Reply::Error(StepError::new(ErrorKind::UnknownStep, msg))
-        }
-    };
-    (kind, reply)
+    let len = json.len();
+    let msg = format!("The answer, of {len} bytes, is over a reply's {max}");
+    let error = Reply::Error(StepError::new(ErrorKind::TooLarge, msg));
+    let json = serde_json::to_vec(&error).expect("An error serializes");
+    (ErrorKind::TooLarge.name(), json)
 }
 
 fn bad_request(msg: impl Into<String>) -> Reply {
     Reply::Error(StepError::new(ErrorKind::BadRequest, msg))
 }
 
-#[cfg(test)]
-mod test {
-    use std::time::Instant;
+fn failed(msg: impl Into<String>) -> StepError {
+    StepError::new(ErrorKind::Failed, msg)
+}
 
-    use serde_json::json;
-    use tokio::io::AsyncWriteExt;
+/// An answer, as JSON.
+fn json(answer: impl Serialize) -> serde_json::Value {
+    serde_json::to_value(answer).expect("Answers serialize")
+}
 
-    use super::*;
-    use crate::browser::DEFAULT_SESSION;
+/// `url`, if it is a web page's address, as the driver opens only those.
+fn web_url(url: &str) -> Result<Url, StepError> {
+    Url::parse(url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| failed("A step opens only http and https addresses"))
+}
 
-    /// Sends `request` as one frame to a fresh service, and reads its reply.
-    async fn call(request: &serde_json::Value) -> Reply {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        LxTask::spawn("browser service", serve(listener)).detach();
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        browser::send(&mut stream, request, MAX_REQUEST)
-            .await
-            .unwrap();
-        let reply = browser::recv::<Reply>(&mut stream, MAX_REPLY).await;
-        // One request per connection.
-        let next = browser::recv::<Reply>(&mut stream, MAX_REPLY).await;
-        assert!(next.unwrap().is_none());
-        reply.unwrap().unwrap()
-    }
+/// The key `name` names, of those the driver presses.
+fn key_named(name: &str) -> Result<Key, StepError> {
+    Key::named(name).ok_or_else(|| {
+        let keys = Key::ALL.map(|key| key.name).join(", ");
+        failed(format!("The keys pressed are {keys}"))
+    })
+}
 
-    fn error_kind(reply: Reply) -> ErrorKind {
-        match reply {
-            Reply::Error(e) => e.kind,
-            Reply::Ok(ok) => panic!("expected an error, got {ok}"),
+/// The driver's failure, as a step's.
+impl From<DriverError> for StepError {
+    fn from(error: DriverError) -> Self {
+        match error {
+            DriverError::Computer(e) =>
+                StepError::new(ErrorKind::Computer, e.to_string()),
+            DriverError::Failed(why) => failed(why),
+            DriverError::Refused { why, named, words } => {
+                let named = match named {
+                    driver::Named::Over => Named::Over,
+                    driver::Named::Options => Named::Options,
+                    driver::Named::Thing => Named::Thing,
+                };
+                StepError {
+                    kind: ErrorKind::Refused,
+                    msg: why,
+                    words: Some(Words { named, text: words }),
+                }
+            }
         }
     }
+}
 
-    #[tokio::test]
-    async fn pings_answer_the_version() {
-        let ping =
-            json!({ "v": 1, "session": "s", "step": { "kind": "ping" } });
-        let Reply::Ok(ok) = call(&ping).await else {
-            panic!("expected ok");
+/// The lines of `loaded` that `step` asks for, as many as fit in
+/// `max_bytes`, and what the page did since the last step.
+fn read_lines(
+    loaded: &Loaded,
+    happened: driver::Happened,
+    step: &ReadStep,
+    max_bytes: usize,
+) -> Result<Read, StepError> {
+    let view = match step.view {
+        View::Full => page::View::Full,
+        View::Actions => page::View::Actions,
+    };
+    let lines = loaded.text.view(view);
+    let total = lines.len();
+    let from = step.from.unwrap_or(1);
+    if from == 0 || (from > total && total > 0) {
+        return Err(failed(format!("The page has lines 1 to {total}")));
+    }
+
+    let numbered = match (&step.find, &step.within) {
+        (Some(_), Some(_)) =>
+            return Err(failed("A read takes find or within, not both")),
+        (Some(find), None) => loaded.text.find(view, find),
+        (None, Some(reference)) => within(lines, reference)?,
+        (None, None) =>
+            lines.into_iter().zip(1..).map(|(l, n)| (n, l)).collect(),
+    };
+    let numbered = numbered.into_iter().filter(|(number, _)| *number >= from);
+    let numbered = numbered.collect::<Vec<_>>();
+    let shown = fitting(&numbered, max_bytes);
+    let next = numbered.get(shown).map(|(number, _)| *number);
+    Ok(Read {
+        page: page(loaded),
+        lines: numbered.into_iter().take(shown).map(line).collect(),
+        total,
+        next,
+        happened: happened_of(happened),
+    })
+}
+
+/// The line of the thing that `reference`, as `e3`, names among `lines`,
+/// and the lines indented under it, by number. Its line is the first that
+/// ends with its reference, as a thing's own line does, or else the first
+/// that holds it, as a run of text holds a link.
+fn within(
+    lines: Vec<String>,
+    reference: &str,
+) -> Result<Vec<(usize, String)>, StepError> {
+    let tag = format!("[{reference}]");
+    let at = lines
+        .iter()
+        .position(|line| line.ends_with(&tag))
+        .or_else(|| lines.iter().position(|line| line.contains(&tag)))
+        .ok_or_else(|| {
+            failed(format!(
+                "The page has no {reference}: its references change as it \
+                 does, so read it again"
+            ))
+        })?;
+    let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let top = depth(&lines[at]);
+    let mut numbered = lines.into_iter().zip(1..).skip(at);
+    let first = numbered.next().map(|(line, number)| (number, line));
+    let under = numbered.take_while(|(line, _)| depth(line) > top);
+    let under = under.map(|(line, number)| (number, line));
+    Ok(first.into_iter().chain(under).collect())
+}
+
+/// How many of the first of `lines` fit in `max_bytes`: at least one, as no
+/// line of a page is long.
+fn fitting(lines: &[(usize, String)], max_bytes: usize) -> usize {
+    let mut bytes = 0;
+    let over = lines.iter().position(|(_, text)| {
+        bytes += text.len() + 1;
+        bytes > max_bytes
+    });
+    over.map_or(lines.len(), |over| over.max(1))
+}
+
+fn line((number, text): (usize, String)) -> Line {
+    Line { number, text }
+}
+
+fn page(loaded: &Loaded) -> Page {
+    Page {
+        url: loaded.url.clone(),
+        title: loaded.title.clone(),
+        loading: loaded.loading,
+    }
+}
+
+/// An act's `outcome`, as an [`Acted`]: of its changed lines, as many as fit
+/// in [`MAX_CHANGED_BYTES`].
+fn acted(outcome: Outcome) -> Acted {
+    let shown = match outcome.shown {
+        driver::Shown::Page { loaded, new_tab } => Shown::Page {
+            page: page(&loaded),
+            new_tab,
+        },
+        driver::Shown::Changed { changed, fewer } => {
+            let shown = fitting(&changed, MAX_CHANGED_BYTES);
+            let more = changed.len() - shown;
+            let lines = changed.into_iter().take(shown).map(line).collect();
+            Shown::Changed { lines, more, fewer }
+        }
+        driver::Shown::Nothing => Shown::Nothing,
+    };
+    Acted {
+        did: outcome.did,
+        shown,
+        happened: happened_of(outcome.happened),
+    }
+}
+
+fn happened_of(happened: driver::Happened) -> Happened {
+    let driver::Happened { dialogs, downloads } = happened;
+    let dialog = |dialog: driver::Dialog| Dialog {
+        kind: dialog.kind,
+        message: dialog.message,
+        accepted: dialog.accepted,
+    };
+    let download = |download: driver::Download| {
+        let saved = match download.saved {
+            driver::Saved::Coming => Saved::Coming {
+                minutes: Downloads::LONGEST.as_secs() / 60,
+            },
+            driver::Saved::Done { bytes } => Saved::Done { bytes },
+            driver::Saved::Canceled => Saved::Canceled,
+            driver::Saved::TooLarge => Saved::TooLarge {
+                bytes: Downloads::MAX_BYTES,
+            },
         };
-        let pong = serde_json::from_value::<Pong>(ok).unwrap();
-        assert_eq!(pong.version, env!("CARGO_PKG_VERSION"));
-    }
-
-    /// Requests the service can't take are answered with an error that
-    /// says why.
-    #[tokio::test]
-    async fn refused_requests_say_why() {
-        let newer = json!({ "v": 2, "step": { "kind": "ping", "x": [] } });
-        assert_eq!(error_kind(call(&newer).await), ErrorKind::UnknownVersion);
-        let unknown =
-            json!({ "v": 1, "session": "s", "step": { "kind": "click" } });
-        assert_eq!(error_kind(call(&unknown).await), ErrorKind::UnknownStep);
-        let long = "a".repeat(browser::MAX_SESSION_NAME + 1);
-        let long =
-            json!({ "v": 1, "session": long, "step": { "kind": "ping" } });
-        assert_eq!(error_kind(call(&long).await), ErrorKind::BadRequest);
-        let malformed = json!({ "v": 1, "step": "ping" });
-        assert_eq!(error_kind(call(&malformed).await), ErrorKind::BadRequest);
-        let no_version = json!({ "session": "s" });
-        assert_eq!(error_kind(call(&no_version).await), ErrorKind::BadRequest);
-    }
-
-    /// A request that opens as HTTP does is answered with an error frame.
-    #[tokio::test]
-    async fn http_is_refused() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        LxTask::spawn("browser service", serve(listener)).detach();
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        // No more than the service reads, which a close would reset.
-        stream.write_all(b"GET ").await.unwrap();
-        let reply = browser::recv::<Reply>(&mut stream, MAX_REPLY).await;
-        assert_eq!(error_kind(reply.unwrap().unwrap()), ErrorKind::BadRequest);
-    }
-
-    /// Connections past the bound wait, unread, for one being served to end.
-    /// Those that send only a length hold the bound and no more, and a ping
-    /// behind them is answered once they time out.
-    #[tokio::test]
-    async fn stalled_connections_wait_their_turn() {
-        const CONNECTIONS: usize = 4;
-        const TIMEOUT: Duration = Duration::from_millis(300);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let serve = serve_with(listener, CONNECTIONS, TIMEOUT);
-        LxTask::spawn("browser service", serve).detach();
-
-        // Twice the bound, each declaring the longest request, then a ping.
-        let started = Instant::now();
-        let mut stalled = Vec::new();
-        for _ in 0..2 * CONNECTIONS {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let len = u32::try_from(MAX_REQUEST).unwrap();
-            stream.write_all(&len.to_be_bytes()).await.unwrap();
-            stalled.push(stream);
+        Download {
+            name: download.name,
+            path: download.path,
+            saved,
         }
-        let mut pinger = TcpStream::connect(addr).await.unwrap();
-        let ping = Request {
-            v: PROTOCOL_VERSION,
-            session: DEFAULT_SESSION.to_owned(),
-            step: Step::Ping,
-        };
-        browser::send(&mut pinger, &ping, MAX_REQUEST)
-            .await
-            .unwrap();
+    };
+    Happened {
+        dialogs: dialogs.kept.into_iter().map(dialog).collect(),
+        more_dialogs: dialogs.more,
+        downloads: downloads.kept.into_iter().map(download).collect(),
+        refused_downloads: downloads.refused,
+    }
+}
 
-        // The first `CONNECTIONS` time out together. Had the rest been read
-        // as they came, they would too; they time out a turn later.
-        for (i, stream) in stalled.iter_mut().enumerate() {
-            let reply = browser::recv::<Reply>(stream, MAX_REPLY).await;
-            assert_eq!(
-                error_kind(reply.unwrap().unwrap()),
-                ErrorKind::BadRequest
-            );
-            let turns = if i < CONNECTIONS { 1 } else { 2 };
-            assert!(started.elapsed() >= turns * TIMEOUT, "{i}");
-        }
-        let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
-        assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
-        assert!(started.elapsed() >= 2 * TIMEOUT);
+fn tabs(listed: Vec<driver::Listed>) -> Tabs {
+    let tab = |tab: driver::Listed| Tab {
+        number: tab.number,
+        title: tab.title,
+        url: tab.url,
+        in_use: tab.in_use.map(|in_use| match in_use {
+            driver::InUse::Here => InUse::Here,
+            driver::InUse::Elsewhere => InUse::Elsewhere,
+        }),
+    };
+    Tabs {
+        tabs: listed.into_iter().map(tab).collect(),
     }
 }

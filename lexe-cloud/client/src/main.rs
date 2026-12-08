@@ -22,7 +22,7 @@ use lexe_cloud_client::{
     cache,
     cloud::CloudClient,
     desktop::{DesktopClient, Stream, Timings, Trust},
-    service,
+    service::{self, Service},
 };
 use lexe_cloud_core::{
     hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
@@ -86,15 +86,24 @@ enum Command {
 #[derive(Subcommand)]
 enum BrowserCommand {
     /// Run the browser service, as each computer does.
-    Serve {
-        /// The address to listen on.
-        #[arg(long)]
-        listen: SocketAddr,
-    },
+    Serve(ServeArgs),
     /// Check that the browser service in your computer answers, waking and
     /// verifying your computer first if it needs it. Prints the service's
     /// version.
     Ping(PingArgs),
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// The address to listen on.
+    #[arg(long)]
+    listen: SocketAddr,
+    /// The browser's command, on the `PATH`.
+    #[arg(long, env = "LEXE_CLOUD_BROWSER", default_value = "brave")]
+    browser: String,
+    /// The X display the browser shows on: the desktop's.
+    #[arg(long, env = "LEXE_CLOUD_BROWSER_DISPLAY", default_value = ":1")]
+    display: String,
 }
 
 /// Your computer at lexe.cloud, and what its host must prove.
@@ -277,8 +286,7 @@ async fn main() -> ExitCode {
         Command::Keys(KeysCommand::Withdraw(args)) => withdraw(args).await,
         Command::Keys(KeysCommand::Records(args)) => records(args).await,
         Command::Keys(KeysCommand::Handoffs(args)) => handoffs(args).await,
-        Command::Browser(BrowserCommand::Serve { listen }) =>
-            serve(listen).await,
+        Command::Browser(BrowserCommand::Serve(args)) => serve(args).await,
         Command::Browser(BrowserCommand::Ping(args)) => ping(args).await,
     };
     match result {
@@ -511,12 +519,18 @@ async fn handoffs(args: HostArgs) -> anyhow::Result<()> {
     print_json(&handoffs)
 }
 
-async fn serve(listen: SocketAddr) -> anyhow::Result<()> {
+async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+    let ServeArgs {
+        listen,
+        browser,
+        display,
+    } = args;
+    let service = Service::new(browser, display)?;
     let listener = TcpListener::bind(listen)
         .await
         .with_context(|| format!("Failed to listen on {listen}"))?;
     eprintln!("The browser service listens on {listen}");
-    service::serve(listener).await
+    service::serve(listener, service).await
 }
 
 async fn ping(args: PingArgs) -> anyhow::Result<()> {

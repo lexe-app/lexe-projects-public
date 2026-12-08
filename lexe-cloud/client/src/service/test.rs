@@ -1,0 +1,599 @@
+use std::time::Instant;
+
+use lexe_cloud_browser::fake::{FakeBrowser, Reaction, Site, node};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+
+use super::*;
+use crate::browser::DEFAULT_SESSION;
+
+const SHOP: &str = "https://shop.example.com/";
+const NEXT: &str = "https://shop.example.com/next";
+
+/// A service on a fake browser that serves the shop and its next page.
+struct Rig {
+    browser: FakeBrowser,
+    service: Arc<Service>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let (browser, computer) = FakeBrowser::on_machine();
+        browser.serve(SHOP, shop("Cart: empty"));
+        browser.serve(NEXT, next());
+        let (command, display) = ("test-browser".to_owned(), ":7".to_owned());
+        let service = Arc::new(Service::on(computer, command, display));
+        Self { browser, service }
+    }
+
+    /// Takes `step` in `session`: its answer, or why it failed.
+    async fn take<T: DeserializeOwned>(
+        &self,
+        session: &str,
+        step: Step,
+    ) -> Result<T, StepError> {
+        let session = Session::new(session.as_bytes()).unwrap();
+        let answer = self.service.take(session, step).await?;
+        Ok(serde_json::from_value(answer).unwrap())
+    }
+
+    /// Opens `url` in `session`.
+    async fn open(&self, session: &str, url: &str) -> Acted {
+        let url = url.to_owned();
+        self.take(session, Step::Open { url }).await.unwrap()
+    }
+
+    /// Reads the page in `session`'s tab, whole.
+    async fn read(&self, session: &str) -> Read {
+        let read = Step::Read(ReadStep::default());
+        self.take(session, read).await.unwrap()
+    }
+
+    /// The reference, as `e3`, of the thing whose line starts as `thing`
+    /// in the page in `session`'s tab.
+    async fn reference(&self, session: &str, thing: &str) -> String {
+        let read = self.read(session).await;
+        let line = read.lines.iter().map(|line| line.text.trim());
+        let line = line.into_iter().find(|line| line.starts_with(thing));
+        let line = line.unwrap_or_else(|| panic!("No {thing}: {read:?}"));
+        let (_, reference) = line.rsplit_once('[').unwrap();
+        reference.trim_end_matches(']').to_owned()
+    }
+}
+
+/// A shop's page: a heading, a button, a search field, a list of sizes,
+/// and a line that says `cart`.
+fn shop(cart: &str) -> Site {
+    let mut search = node(4, "textbox", "Search", &[]);
+    let editable = json!({ "value": "plaintext" });
+    search["properties"] = json!([{ "name": "editable", "value": editable }]);
+    let option = |id, name| {
+        let mut option = node(id, "option", name, &[]);
+        option["properties"] = json!([]);
+        option
+    };
+    let mut sizes = node(5, "combobox", "Size", &[11, 12, 13]);
+    sizes["value"] = json!({ "value": "Small" });
+    let nodes = vec![
+        node(1, "RootWebArea", "Shop", &[2, 3, 4, 5, 6, 7]),
+        node(2, "heading", "Shop", &[20]),
+        node(20, "StaticText", "Shop", &[]),
+        node(3, "button", "Add to cart", &[]),
+        search,
+        sizes,
+        option(11, "Small"),
+        option(12, "Medium"),
+        option(13, "Large"),
+        node(6, "paragraph", "", &[21]),
+        node(21, "StaticText", cart, &[]),
+        node(7, "button", "Leave", &[]),
+    ];
+    Site {
+        title: "Shop".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+fn next() -> Site {
+    let nodes = vec![
+        node(1, "RootWebArea", "Next", &[2]),
+        node(2, "paragraph", "", &[3]),
+        node(3, "StaticText", "More plushies.", &[]),
+    ];
+    Site {
+        title: "Next".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+/// The lines `acted` shows as changed.
+fn changed(acted: &Acted) -> Vec<&str> {
+    match &acted.shown {
+        Shown::Changed { lines, .. } =>
+            lines.iter().map(|line| line.text.trim()).collect(),
+        shown => panic!("Expected changed lines, not {shown:?}"),
+    }
+}
+
+/// The title of the page `acted` shows.
+fn title(acted: &Acted) -> &str {
+    match &acted.shown {
+        Shown::Page { page, .. } => &page.title,
+        shown => panic!("Expected a page, not {shown:?}"),
+    }
+}
+
+/// Each step the driver has, as the service takes it: a page opened, read,
+/// acted on, gone from and back to.
+#[tokio::test]
+async fn steps_drive_the_browser() {
+    let rig = Rig::new();
+    let opened = rig.open("s", SHOP).await;
+    let Shown::Page { page, new_tab } = &opened.shown else {
+        panic!("{opened:?}");
+    };
+    assert_eq!((page.title.as_str(), page.url.as_str()), ("Shop", SHOP));
+    assert_eq!(*new_tab, None);
+    let read = rig.read("s").await;
+    assert_eq!((read.total, read.next), (read.lines.len(), None));
+    let numbers = read.lines.iter().map(|line| line.number);
+    assert!(numbers.eq(1..=read.total));
+
+    // A click, a field filled, an option chosen and a key pressed, each
+    // with the lines it changed.
+    let button = rig.reference("s", "button \"Add to cart\"").await;
+    let added = shop("Cart: 1 item").nodes;
+    rig.browser.on_click(3, vec![Reaction::Change(added)]);
+    let click = Step::Click { reference: button };
+    let clicked = rig.take::<Acted>("s", click).await.unwrap();
+    assert_eq!(clicked.did.as_deref(), Some("button \"Add to cart\""));
+    assert_eq!(changed(&clicked), ["Cart: 1 item"]);
+
+    let search = rig.reference("s", "textbox \"Search\"").await;
+    let fill = Step::Fill {
+        reference: search,
+        text: "plushies".to_owned(),
+        enter: false,
+    };
+    let filled = rig.take::<Acted>("s", fill).await.unwrap();
+    assert_eq!(filled.did.as_deref(), Some("textbox \"Search\""));
+
+    let sizes = rig.reference("s", "combobox \"Size\"").await;
+    let select = Step::Select {
+        reference: sizes.clone(),
+        option: "large".to_owned(),
+    };
+    let selected = rig.take::<Acted>("s", select).await.unwrap();
+    let line = format!("combobox \"Size\" value=\"Large\" [{sizes}]");
+    assert_eq!(changed(&selected), [line.as_str()]);
+
+    let emptied = shop("Cart: empty").nodes;
+    rig.browser.on_key("End", vec![Reaction::Change(emptied)]);
+    let press = Step::Press {
+        key: "end".to_owned(),
+    };
+    let pressed = rig.take::<Acted>("s", press).await.unwrap();
+    assert!(changed(&pressed).contains(&"Cart: empty"), "{pressed:?}");
+    let press = Step::Press {
+        key: "Control+a".to_owned(),
+    };
+    let error = rig.take::<Acted>("s", press).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert!(error.msg.contains("Enter, Escape"), "{error}");
+
+    // Another page, and back.
+    assert_eq!(title(&rig.open("s", NEXT).await), "Next");
+    let back = rig.take::<Acted>("s", Step::Back).await.unwrap();
+    assert_eq!(title(&back), "Shop");
+}
+
+/// Sessions have tabs of their own, which a session lists, switches to and
+/// closes.
+#[tokio::test]
+async fn sessions_have_tabs_of_their_own() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    rig.open("t", NEXT).await;
+    let listed = rig.take::<Tabs>("s", Step::Tabs).await.unwrap();
+    let tabs = listed
+        .tabs
+        .iter()
+        .map(|tab| (tab.title.as_str(), tab.in_use));
+    let tabs = tabs.collect::<Vec<_>>();
+    assert_eq!(
+        tabs,
+        [
+            ("Shop", Some(InUse::Here)),
+            ("Next", Some(InUse::Elsewhere))
+        ]
+    );
+
+    let next = listed.tabs[1].number;
+    let switch = Step::Switch { number: next };
+    let switched = rig.take::<Acted>("s", switch).await.unwrap();
+    assert_eq!(title(&switched), "Next");
+    let close = Step::Close {
+        number: listed.tabs[0].number,
+    };
+    let left = rig.take::<Tabs>("s", close).await.unwrap();
+    let left = left.tabs.iter().map(|tab| (tab.title.as_str(), tab.in_use));
+    assert_eq!(left.collect::<Vec<_>>(), [("Next", Some(InUse::Here))]);
+}
+
+/// A refusal carries the page's words it was refused over, and what they
+/// are.
+#[tokio::test]
+async fn refusals_carry_the_pages_words() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let button = rig.reference("s", "button \"Add to cart\"").await;
+    let fill = Step::Fill {
+        reference: button,
+        text: "Hi".to_owned(),
+        enter: false,
+    };
+    let refused = rig.take::<Acted>("s", fill).await.unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Refused);
+    let words = Words {
+        named: Named::Thing,
+        text: "button \"Add to cart\"".to_owned(),
+    };
+    assert_eq!(refused.words, Some(words));
+
+    let sizes = rig.reference("s", "combobox \"Size\"").await;
+    let select = Step::Select {
+        reference: sizes,
+        option: "Huge".to_owned(),
+    };
+    let refused = rig.take::<Acted>("s", select).await.unwrap_err();
+    let words = refused.words.unwrap();
+    assert_eq!(words.named, Named::Options);
+    assert_eq!(words.text, "Small\nMedium\nLarge");
+
+    // A step that isn't a page's: no address but the web's, and no tab
+    // before one is opened.
+    let file = Step::Open {
+        url: "file:///etc/passwd".to_owned(),
+    };
+    let error = rig.take::<Acted>("s", file).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    let read = Step::Read(ReadStep::default());
+    let error = rig.take::<Read>("t", read).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+}
+
+/// The dialogs and downloads a step set off come back with its answer.
+#[tokio::test]
+async fn dialogs_and_downloads_are_seen() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let download = Reaction::Download("report.pdf".to_owned());
+    rig.browser.on_click(3, vec![download]);
+    let dialog = Reaction::Dialog("confirm".to_owned(), "Leave?".to_owned());
+    rig.browser.on_click(7, vec![dialog]);
+
+    let button = rig.reference("s", "button \"Add to cart\"").await;
+    let click = Step::Click { reference: button };
+    let clicked = rig.take::<Acted>("s", click).await.unwrap();
+    let [download] = clicked.happened.downloads.as_slice() else {
+        panic!("{clicked:?}");
+    };
+    assert_eq!(download.name, "report.pdf");
+    let path = format!("{}/report.pdf", FakeBrowser::DOWNLOADS);
+    assert_eq!(download.path, path);
+    assert!(matches!(download.saved, Saved::Done { .. }), "{download:?}");
+
+    let leave = rig.reference("s", "button \"Leave\"").await;
+    let click = Step::Click { reference: leave };
+    let clicked = rig.take::<Acted>("s", click).await.unwrap();
+    let [dialog] = clicked.happened.dialogs.as_slice() else {
+        panic!("{clicked:?}");
+    };
+    assert_eq!(
+        (dialog.kind.as_str(), dialog.message.as_str()),
+        ("confirm", "Leave?")
+    );
+}
+
+/// A read answers the lines asked for, as many as fit, and where to read
+/// on from.
+#[tokio::test]
+async fn reads_are_bounded() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let (driver, computer) = (&rig.service.driver, &*rig.service.computer);
+    let session = Some(Session::new(b"s").unwrap());
+    let (loaded, _) =
+        driver.read(computer, session, &mut |_| ()).await.unwrap();
+    let all = loaded.text.view(page::View::Full);
+    let read = |step: ReadStep, max: usize| {
+        let happened = driver::Happened::default();
+        read_lines(&loaded, happened, &step, max)
+    };
+
+    // As many as fit, at least one, and from where the last stopped.
+    let first = read(ReadStep::default(), all[0].len() + 1).unwrap();
+    assert_eq!((first.lines.len(), first.next), (1, Some(2)));
+    let one = read(ReadStep::default(), 1).unwrap();
+    assert_eq!(one.lines, first.lines);
+    let from = ReadStep {
+        from: first.next,
+        ..ReadStep::default()
+    };
+    let rest = read(from, MAX_READ_BYTES).unwrap();
+    assert_eq!(rest.lines[0].number, 2);
+    assert_eq!(rest.lines.len(), all.len() - 1);
+    assert_eq!((rest.total, rest.next), (all.len(), None));
+    for from in [0, all.len() + 1] {
+        let past = ReadStep {
+            from: Some(from),
+            ..ReadStep::default()
+        };
+        read(past, MAX_READ_BYTES).unwrap_err();
+    }
+
+    // What holds a text, and what's under a thing.
+    let find = ReadStep {
+        find: Some("CART".to_owned()),
+        ..ReadStep::default()
+    };
+    let found = read(find, MAX_READ_BYTES).unwrap();
+    let found = found.lines.iter().map(|line| line.text.as_str());
+    assert!(found.clone().any(|line| line.contains("Cart: empty")));
+    assert!(found.clone().any(|line| line.contains("Add to cart")));
+    let button = rig.reference("s", "button \"Add to cart\"").await;
+    let within = ReadStep {
+        within: Some(button.clone()),
+        ..ReadStep::default()
+    };
+    let thing = read(within, MAX_READ_BYTES).unwrap();
+    let [line] = thing.lines.as_slice() else {
+        panic!("{thing:?}");
+    };
+    assert!(line.text.ends_with(&format!("[{button}]")), "{line:?}");
+    let both = ReadStep {
+        find: Some("cart".to_owned()),
+        within: Some(button),
+        ..ReadStep::default()
+    };
+    read(both, MAX_READ_BYTES).unwrap_err();
+}
+
+/// A thing's lines are its own and those indented under it, found by its
+/// reference at a line's end before one inside a line.
+#[test]
+fn within_takes_a_things_lines() {
+    let lines = [
+        "# Shop",
+        "list [e1]",
+        "  link \"A\" [e2]",
+        "    In [e3] a run",
+        "  link \"B\"",
+        "    [B](https://b.example.com/)[e3]",
+        "after",
+    ];
+    let lines = lines.map(str::to_owned).to_vec();
+    let numbered = |at: &[usize]| {
+        at.iter()
+            .map(|at| (*at, lines[at - 1].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        within(lines.clone(), "e1").unwrap(),
+        numbered(&[2, 3, 4, 5, 6])
+    );
+    assert_eq!(within(lines.clone(), "e2").unwrap(), numbered(&[3, 4]));
+    assert_eq!(within(lines.clone(), "e3").unwrap(), numbered(&[6]));
+    within(lines, "e4").unwrap_err();
+}
+
+/// A step is stopped at its bound, and answered with why.
+#[tokio::test]
+async fn steps_are_bounded_in_time() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let button = rig.reference("s", "button \"Add to cart\"").await;
+    rig.browser.hold_presses();
+    let request = Request {
+        v: PROTOCOL_VERSION,
+        session: "s".to_owned(),
+        step: Step::Click { reference: button },
+    };
+    let json = serde_json::to_vec(&request).unwrap();
+    let started = Instant::now();
+    let bound = Duration::from_millis(300);
+    let (kind, reply) = rig.service.step(&json, bound).await;
+    assert!(started.elapsed() < bound * 3);
+    assert_eq!(kind, "click");
+    let Reply::Error(error) = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert!(error.msg.contains("longer than"), "{error}");
+
+    // Cut in the middle of the driver's call, it left the driver to serve
+    // the session's next step and another's, and to keep their tabs.
+    rig.read("s").await;
+    rig.open("t", NEXT).await;
+    let tabs = format!("{DIR}/tabs.json");
+    let tabs = rig.service.computer.read(tabs.as_ref(), None).await;
+    serde_json::from_slice::<Value>(&tabs.unwrap().data).unwrap();
+}
+
+/// A reply too long is refused whole, never cut.
+#[test]
+fn long_replies_are_refused_whole() {
+    let reply = Reply::Ok(json!("a".repeat(100)));
+    let (outcome, json) = frame(&reply, 200);
+    assert_eq!(outcome, "ok");
+    assert_eq!(serde_json::from_slice::<Reply>(&json).unwrap(), reply);
+    let (outcome, json) = frame(&reply, 50);
+    assert_eq!(outcome, "too_large");
+    let Reply::Error(error) = serde_json::from_slice(&json).unwrap() else {
+        panic!("expected an error");
+    };
+    assert_eq!(error.kind, ErrorKind::TooLarge);
+}
+
+/// Sends `request` as one frame to a fresh service on `rig`, and reads its
+/// reply.
+async fn call(rig: &Rig, request: &Value) -> Reply {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve = serve_with(listener, rig.service.clone(), Limits::SERVICE);
+    LxTask::spawn("browser service", serve).detach();
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    browser::send(&mut stream, request, MAX_REQUEST)
+        .await
+        .unwrap();
+    let reply = browser::recv::<Reply>(&mut stream, MAX_REPLY).await;
+    // One request per connection.
+    let next = browser::recv::<Reply>(&mut stream, MAX_REPLY).await;
+    assert!(next.unwrap().is_none());
+    reply.unwrap().unwrap()
+}
+
+fn error_kind(reply: Reply) -> ErrorKind {
+    match reply {
+        Reply::Error(e) => e.kind,
+        Reply::Ok(ok) => panic!("expected an error, got {ok}"),
+    }
+}
+
+/// Over a connection, a ping answers the service's version, and a step the
+/// browser's page.
+#[tokio::test]
+async fn connections_answer_steps() {
+    let rig = Rig::new();
+    let ping = json!({ "v": 1, "session": "s", "step": { "kind": "ping" } });
+    let Reply::Ok(ok) = call(&rig, &ping).await else {
+        panic!("expected ok");
+    };
+    let pong = serde_json::from_value::<Pong>(ok).unwrap();
+    assert_eq!(pong.version, env!("CARGO_PKG_VERSION"));
+    // A ping starts no browser.
+    assert_eq!(rig.browser.starts(), 0);
+
+    let step = json!({ "kind": "open", "url": SHOP });
+    let open = json!({ "v": 1, "session": "s", "step": step });
+    let Reply::Ok(ok) = call(&rig, &open).await else {
+        panic!("expected ok");
+    };
+    let acted = serde_json::from_value::<Acted>(ok).unwrap();
+    assert_eq!(title(&acted), "Shop");
+}
+
+/// Requests the service can't take are answered with an error that says
+/// why.
+#[tokio::test]
+async fn refused_requests_say_why() {
+    let rig = Rig::new();
+    let newer = json!({ "v": 2, "step": { "kind": "ping", "x": [] } });
+    assert_eq!(
+        error_kind(call(&rig, &newer).await),
+        ErrorKind::UnknownVersion
+    );
+    let unknown =
+        json!({ "v": 1, "session": "s", "step": { "kind": "teleport" } });
+    assert_eq!(
+        error_kind(call(&rig, &unknown).await),
+        ErrorKind::UnknownStep
+    );
+    let long = "a".repeat(browser::MAX_SESSION_NAME + 1);
+    let long = json!({ "v": 1, "session": long, "step": { "kind": "ping" } });
+    assert_eq!(error_kind(call(&rig, &long).await), ErrorKind::BadRequest);
+    let malformed = json!({ "v": 1, "step": "ping" });
+    assert_eq!(
+        error_kind(call(&rig, &malformed).await),
+        ErrorKind::BadRequest
+    );
+    let no_version = json!({ "session": "s" });
+    assert_eq!(
+        error_kind(call(&rig, &no_version).await),
+        ErrorKind::BadRequest
+    );
+}
+
+/// A request that opens as a web page's would, so that a page in the
+/// container cannot speak to the service, is answered with an error frame:
+/// its first bytes read as a length past the bound.
+#[tokio::test]
+async fn web_requests_are_refused() {
+    let rig = Rig::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve = serve_with(listener, rig.service.clone(), Limits::SERVICE);
+    LxTask::spawn("browser service", serve).detach();
+
+    // Each HTTP method a page sends, `GET` opening a WebSocket's handshake
+    // too, then TLS's first record, as an `https:` fetch opens.
+    let openings = [
+        b"GET ",
+        b"HEAD",
+        b"POST",
+        b"PUT ",
+        b"DELE",
+        b"OPTI",
+        b"PATC",
+        b"\x16\x03\x01\x02",
+    ];
+    for opening in openings {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // No more than the service reads, which a close would reset.
+        stream.write_all(opening).await.unwrap();
+        let reply = browser::recv::<Reply>(&mut stream, MAX_REPLY).await;
+        let kind = error_kind(reply.unwrap().unwrap());
+        assert_eq!(kind, ErrorKind::BadRequest, "{opening:?}");
+    }
+}
+
+/// Connections past the bound wait, unread, for one being served to end.
+/// Those that send only a length hold the bound and no more, and a ping
+/// behind them is answered once they time out.
+#[tokio::test]
+async fn stalled_connections_wait_their_turn() {
+    const CONNECTIONS: usize = 4;
+    const TIMEOUT: Duration = Duration::from_millis(300);
+    let rig = Rig::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let limits = Limits {
+        connections: CONNECTIONS,
+        request: TIMEOUT,
+        ..Limits::SERVICE
+    };
+    let serve = serve_with(listener, rig.service.clone(), limits);
+    LxTask::spawn("browser service", serve).detach();
+
+    // Twice the bound, each declaring the longest request, then a ping.
+    let started = Instant::now();
+    let mut stalled = Vec::new();
+    for _ in 0..2 * CONNECTIONS {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let len = u32::try_from(MAX_REQUEST).unwrap();
+        stream.write_all(&len.to_be_bytes()).await.unwrap();
+        stalled.push(stream);
+    }
+    let mut pinger = TcpStream::connect(addr).await.unwrap();
+    let ping = Request {
+        v: PROTOCOL_VERSION,
+        session: DEFAULT_SESSION.to_owned(),
+        step: Step::Ping,
+    };
+    browser::send(&mut pinger, &ping, MAX_REQUEST)
+        .await
+        .unwrap();
+
+    // The first `CONNECTIONS` time out together. Had the rest been read
+    // as they came, they would too; they time out a turn later.
+    for (i, stream) in stalled.iter_mut().enumerate() {
+        let reply = browser::recv::<Reply>(stream, MAX_REPLY).await;
+        assert_eq!(error_kind(reply.unwrap().unwrap()), ErrorKind::BadRequest);
+        let turns = if i < CONNECTIONS { 1 } else { 2 };
+        assert!(started.elapsed() >= turns * TIMEOUT, "{i}");
+    }
+    let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
+    assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
+    assert!(started.elapsed() >= 2 * TIMEOUT);
+}

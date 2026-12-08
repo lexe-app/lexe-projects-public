@@ -7,18 +7,21 @@
 //! [`MAX_REQUEST`] in a request and [`MAX_REPLY`] in a reply.
 //!
 //! - A request: `{"v": 1, "session": "<name>", "step": {"kind": "ping"}}`. The
-//!   session names the browser session the step runs in: at most
-//!   [`MAX_SESSION_NAME`] bytes.
+//!   session names the browser session the step runs in, which has a tab of its
+//!   own: at most [`MAX_SESSION_NAME`] bytes.
 //! - A reply: `{"ok": {...}}`, or `{"error": {"kind": "...", "msg": "..."}}`.
 //!
-//! A `ping` answers `{"ok": {"version": "<the service's version>"}}`.
+//! A `ping` answers `{"ok": {"version": "<the service's version>"}}`; each
+//! other [`Step`] says what it answers. A page's lines are the driver's
+//! (`lexe_cloud_browser::page`): what one can act on has a reference, as
+//! `[e3]`, which a step names as `e3`.
 //!
 //! A program in the computer can reach the service's port, a page in a
 //! browser there among them. A page's request opens with an HTTP method's
 //! name, which no frame's length starts with, so [`recv`] refuses it before
 //! it reads a frame.
 
-use std::io;
+use std::{io, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -36,6 +39,17 @@ const _: () = assert!(MAX_REPLY >> 24 < b'A' as usize);
 pub const MAX_SESSION_NAME: usize = 64;
 /// The session a step runs in unless the caller names another.
 pub const DEFAULT_SESSION: &str = "default";
+/// The most bytes of a page's lines a [`Read`] answers, one step reading on
+/// from where the last stopped: well under [`MAX_REPLY`].
+pub const MAX_READ_BYTES: usize = 1 << 20;
+/// The most bytes of a page's changed lines an [`Acted`] answers.
+pub const MAX_CHANGED_BYTES: usize = 64 << 10;
+/// How long the service gives a step, once it has read the request: a
+/// start of the browser, which may take a minute, and a page's load.
+pub const STEP_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long [`call`] waits for its reply: the step's time, and a reply's
+/// [`MAX_REPLY`] bytes over a slow line.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// One step for the browser to take.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -47,15 +61,71 @@ pub struct Request {
     pub step: Step,
 }
 
-/// What a [`Request`] asks, tagged by its `kind`.
+/// What a [`Request`] asks, tagged by its `kind`. A `reference` is a thing's
+/// in the page's lines, as `e3`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Step {
     /// Answers [`Pong`].
     Ping,
+    /// Goes to `url` in the session's tab, opening one if it has none, and
+    /// waits for the page to load. Answers [`Acted`].
+    Open { url: String },
+    /// Goes back in the session's tab. Answers [`Acted`].
+    Back,
+    /// Reads the page in the session's tab. Answers [`Read`].
+    Read(ReadStep),
+    /// Clicks a thing. Answers [`Acted`].
+    Click { reference: String },
+    /// Replaces what a field holds with `text`, then presses Enter if
+    /// `enter`. Answers [`Acted`].
+    Fill {
+        reference: String,
+        text: String,
+        #[serde(default)]
+        enter: bool,
+    },
+    /// Presses a key, by its name, to what has the focus. Answers
+    /// [`Acted`].
+    Press { key: String },
+    /// Chooses the option of a list shown as `option`. Answers [`Acted`].
+    Select { reference: String, option: String },
+    /// Lists the browser's tabs. Answers [`Tabs`].
+    Tabs,
+    /// Makes tab `number` the session's. Answers [`Acted`], with the tab's
+    /// page.
+    Switch { number: u32 },
+    /// Closes tab `number`. Answers [`Tabs`].
+    Close { number: u32 },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
+}
+
+/// Which of a page's lines a [`Step::Read`] answers: of `view`, from line
+/// `from` on, as many as fit in [`MAX_READ_BYTES`]; or those that hold
+/// `find`; or the line of the thing `within` names, and the lines under it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReadStep {
+    #[serde(default)]
+    pub view: View,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
+}
+
+/// Which of a page's lines are read.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    /// All of them.
+    #[default]
+    Full,
+    /// What one can act on, under its headings and parts.
+    Actions,
 }
 
 /// The answer to a [`Request`].
@@ -73,12 +143,175 @@ pub struct Pong {
     pub version: String,
 }
 
+/// A page, as a step that reads it answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub url: String,
+    pub title: String,
+    /// Whether the wait for its load ended before it did.
+    pub loading: bool,
+}
+
+/// A line of a page's text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    /// Its number in its view, from 1.
+    pub number: usize,
+    pub text: String,
+}
+
+/// What a [`Step::Read`] answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Read {
+    pub page: Page,
+    pub lines: Vec<Line>,
+    /// How many lines the view has.
+    pub total: usize,
+    /// The line to read on from, if the lines stopped short of the view's
+    /// end for [`MAX_READ_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<usize>,
+    pub happened: Happened,
+}
+
+/// What a step that may change the page answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Acted {
+    /// What was acted on, as its line shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub did: Option<String>,
+    pub shown: Shown,
+    pub happened: Happened,
+}
+
+/// The page after a step.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Shown {
+    /// Another page, as one the step went to. If the step opened a tab,
+    /// which is now the session's, its number.
+    Page {
+        page: Page,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_tab: Option<u32>,
+    },
+    /// The same page: its lines that are new or changed, by number, as many
+    /// as fit in [`MAX_CHANGED_BYTES`], how many more there were, and how
+    /// many fewer lines it has.
+    Changed {
+        lines: Vec<Line>,
+        more: usize,
+        fewer: usize,
+    },
+    /// No page, as the address was a download's.
+    Nothing,
+}
+
+/// What a page did on its own during a step.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Happened {
+    /// The dialogs it opened, each answered as it opened: the first few,
+    /// and how many more.
+    pub dialogs: Vec<Dialog>,
+    pub more_dialogs: usize,
+    /// The downloads it set off: the first few, and how many more began,
+    /// each canceled at once.
+    pub downloads: Vec<Download>,
+    pub refused_downloads: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Dialog {
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    pub message: String,
+    /// Whether it was accepted, rather than dismissed.
+    pub accepted: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Download {
+    /// Its file's name, as the site gave it.
+    pub name: String,
+    /// Its file in the desktop, once done, or else the file it will be.
+    pub path: String,
+    pub saved: Saved,
+}
+
+/// How far a download got.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Saved {
+    /// Still coming, after the step: it goes on, and is canceled if still
+    /// coming `minutes` after it began.
+    Coming {
+        minutes: u64,
+    },
+    Done {
+        bytes: u64,
+    },
+    Canceled,
+    /// Canceled as over `bytes`.
+    TooLarge {
+        bytes: u64,
+    },
+}
+
+/// What a [`Step::Tabs`] answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Tabs {
+    pub tabs: Vec<Tab>,
+}
+
+/// A tab in the list of the browser's tabs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub number: u32,
+    pub title: String,
+    pub url: String,
+    /// Whether it is the calling session's tab, or another session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_use: Option<InUse>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InUse {
+    Here,
+    Elsewhere,
+}
+
 /// Why a step failed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{msg}")]
 pub struct StepError {
     pub kind: ErrorKind,
     pub msg: String,
+    /// For a [`ErrorKind::Refused`], the page's words it was refused over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Words>,
+}
+
+/// The page's words a step was refused over, and what they are.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Words {
+    pub named: Named,
+    pub text: String,
+}
+
+/// What a refusal's [`Words`] are.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Named {
+    /// What shows where a click would land.
+    Over,
+    /// A list's first options, one a line.
+    Options,
+    /// The thing acted on, as its line shows it.
+    Thing,
+    /// A kind this version doesn't know, from a newer service.
+    #[serde(other)]
+    Other,
 }
 
 /// What kind of [`StepError`].
@@ -92,6 +325,15 @@ pub enum ErrorKind {
     UnknownVersion,
     /// The service doesn't know the step.
     UnknownStep,
+    /// The step failed, as its message says.
+    Failed,
+    /// The step was refused, as its message says, over the page's
+    /// [`Words`].
+    Refused,
+    /// The container the browser runs in failed.
+    Computer,
+    /// The answer is larger than a reply can be.
+    TooLarge,
     /// A kind this version doesn't know, from a newer service.
     #[serde(other)]
     Other,
@@ -102,6 +344,16 @@ impl Step {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Ping => "ping",
+            Self::Open { .. } => "open",
+            Self::Back => "back",
+            Self::Read(_) => "read",
+            Self::Click { .. } => "click",
+            Self::Fill { .. } => "fill",
+            Self::Press { .. } => "press",
+            Self::Select { .. } => "select",
+            Self::Tabs => "tabs",
+            Self::Switch { .. } => "switch",
+            Self::Close { .. } => "close",
             Self::Unknown => "unknown",
         }
     }
@@ -114,6 +366,10 @@ impl ErrorKind {
             Self::BadRequest => "bad_request",
             Self::UnknownVersion => "unknown_version",
             Self::UnknownStep => "unknown_step",
+            Self::Failed => "failed",
+            Self::Refused => "refused",
+            Self::Computer => "computer",
+            Self::TooLarge => "too_large",
             Self::Other => "other",
         }
     }
@@ -124,6 +380,7 @@ impl StepError {
         Self {
             kind,
             msg: msg.into(),
+            words: None,
         }
     }
 }
@@ -139,14 +396,24 @@ pub fn check_session(session: &str) -> Result<(), StepError> {
     Ok(())
 }
 
-/// Sends `request` and reads the reply, as a client does; `None` if the
-/// service closed without one.
+/// Sends `request` and reads the reply, as a client does, within
+/// [`CALL_TIMEOUT`]; `None` if the service closed without one.
 pub async fn call(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     request: &Request,
 ) -> io::Result<Option<Reply>> {
-    send(stream, request, MAX_REQUEST).await?;
-    recv(stream, MAX_REPLY).await
+    let call = async {
+        send(stream, request, MAX_REQUEST).await?;
+        recv(stream, MAX_REPLY).await
+    };
+    match tokio::time::timeout(CALL_TIMEOUT, call).await {
+        Ok(reply) => reply,
+        Err(_) => {
+            let secs = CALL_TIMEOUT.as_secs();
+            let msg = format!("No reply within {secs} s");
+            Err(io::Error::new(io::ErrorKind::TimedOut, msg))
+        }
+    }
 }
 
 /// Sends `message` as one frame, of at most `max` bytes.
@@ -161,9 +428,17 @@ pub async fn send(
         let msg = format!("A frame of {len} bytes is too long");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
     }
-    let len = u32::try_from(json.len()).expect("Checked above");
+    send_frame(stream, &json).await
+}
+
+/// Sends `json` as one frame, which the caller has checked is short enough.
+pub async fn send_frame(
+    stream: &mut (impl AsyncWrite + Unpin),
+    json: &[u8],
+) -> io::Result<()> {
+    let len = u32::try_from(json.len()).expect("Frames are short");
     stream.write_all(&len.to_be_bytes()).await?;
-    stream.write_all(&json).await?;
+    stream.write_all(json).await?;
     stream.flush().await
 }
 
@@ -284,9 +559,39 @@ mod test {
             ErrorKind::BadRequest,
             ErrorKind::UnknownVersion,
             ErrorKind::UnknownStep,
+            ErrorKind::Failed,
+            ErrorKind::Refused,
+            ErrorKind::Computer,
+            ErrorKind::TooLarge,
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), kind.name());
         }
+    }
+
+    /// A step's arguments sit beside its kind, and those left out take
+    /// their defaults.
+    #[test]
+    fn steps_are_flat_and_default() {
+        let read = Step::Read(ReadStep {
+            find: Some("cart".to_owned()),
+            ..ReadStep::default()
+        });
+        let json = serde_json::to_value(&read).unwrap();
+        assert_eq!(
+            json,
+            json!({ "kind": "read", "view": "full", "find": "cart" })
+        );
+        let bare = json!({ "kind": "read" });
+        let bare = serde_json::from_value::<Step>(bare).unwrap();
+        assert_eq!(bare, Step::Read(ReadStep::default()));
+        let fill = json!({ "kind": "fill", "reference": "e3", "text": "Hi" });
+        let fill = serde_json::from_value::<Step>(fill).unwrap();
+        let expected = Step::Fill {
+            reference: "e3".to_owned(),
+            text: "Hi".to_owned(),
+            enter: false,
+        };
+        assert_eq!(fill, expected);
     }
 
     #[test]
