@@ -138,7 +138,7 @@ async fn unlocked_behind() -> (Client, Arc<TestPlatform>, Watch) {
 
 /// The link of a computer that asks to be added as `home`, whose first
 /// message the mailbox holds.
-fn computer(platform: &TestPlatform, home: HomeId) -> Secret {
+pub(super) fn computer(platform: &TestPlatform, home: HomeId) -> Secret {
     let rng = &mut SysRng::new();
     let secret = AttachSecret::from_rng(rng);
     let hello = MachineHello {
@@ -159,14 +159,14 @@ fn asked_mailbox(platform: &TestPlatform) -> bool {
 }
 
 /// The computer being added, as the account shows it.
-fn attach(w: &Watch) -> Option<&AttachState> {
+pub(super) fn attach(w: &Watch) -> Option<&AttachState> {
     match &w.session {
         Some(SessionView::Ready { account }) => account.attach.as_ref(),
         _ => None,
     }
 }
 
-fn opening(w: &Watch) -> bool {
+pub(super) fn opening(w: &Watch) -> bool {
     attach(w) == Some(&AttachState::Opening)
 }
 

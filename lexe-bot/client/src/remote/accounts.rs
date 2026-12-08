@@ -422,8 +422,8 @@ impl Ctx {
     }
 
     /// Keeps the account that `attempt` made or reset, `number` with
-    /// `email`, and shows its recovery code; then the account is ready. Its
-    /// log is of `log_epoch`, if lexe.bot's answer said; else the first read
+    /// `email`, and shows its recovery code, with the account ready. Its log
+    /// is of `log_epoch`, if lexe.bot's answer said; else the first read
     /// tells, and the cloud home's record waits for it.
     async fn keep_new(
         &self,
@@ -472,10 +472,12 @@ impl Ctx {
         {
             return Ok(());
         }
+        // The code may be saved at once, after which the account's effects
+        // are dropped unless it is ready. So it is ready before any await.
+        me.ready();
         if let Err(e) = me.register_cloud_home(home).await {
             me.error(e);
         }
-        me.ready();
         Ok(())
     }
 

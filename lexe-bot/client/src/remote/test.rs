@@ -150,6 +150,7 @@ mod opened;
 mod quiet;
 mod refused;
 mod secrets;
+mod sign_up;
 mod taken;
 mod update;
 mod user_secrets;
@@ -253,6 +254,8 @@ struct Servers {
     hold_wakes: bool,
     /// Holds makes of the cloud home's computer until cleared.
     hold_makes: bool,
+    /// Holds registrations of homes, `PUT /v1/homes/{home}`, until cleared.
+    hold_home_puts: bool,
     /// Holds the relay's reads of the cloud home's tenant until cleared.
     hold_tenant_reads: bool,
     /// Holds lexe.cloud's tokens until cleared.
@@ -3183,6 +3186,10 @@ impl Platform for TestPlatform {
                     || (url.contains("/homes/")
                         && url.ends_with("/desktop")
                         && servers.hold_makes)
+                    || (request.method == Method::Put
+                        && url.contains("/v1/homes/")
+                        && !url.ends_with("/desktop")
+                        && servers.hold_home_puts)
                     || (url.ends_with("/tenant") && servers.hold_tenant_reads)
                     || (url.ends_with("/api/v1/auth")
                         && servers.hold_cloud_auth)
