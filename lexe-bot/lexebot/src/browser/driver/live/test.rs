@@ -26,7 +26,7 @@ const HELP: &str = "https://example.com/help";
 /// The row of the page's button, of element 2, as the fake lays it out.
 const BUTTON_Y: i32 = 45;
 
-/// A driver of a fake browser in which chat 1 shows [`URL`].
+/// A driver of a fake browser in which session 1 shows [`URL`].
 struct Rig {
     browser: FakeBrowser,
     computer: Arc<MemoryMachine>,
@@ -47,12 +47,12 @@ impl Rig {
         let url = Url::parse(URL).unwrap();
         let computer = &*rig.computer;
         let say = &mut |_: &str| ();
-        let opened = rig.driver.open(computer, chat(1), &url, say).await;
+        let opened = rig.driver.open(computer, session(1), &url, say).await;
         opened.unwrap();
         rig
     }
 
-    /// What device `client` is answered for chat 1's picture.
+    /// What device `client` is answered for session 1's picture.
     async fn frame(
         &self,
         client: ClientId,
@@ -60,13 +60,13 @@ impl Rig {
         width: u32,
     ) -> BrowserFrameOutcome {
         let computer = self.computer.clone() as Arc<dyn Machine>;
-        let root = chat(1);
+        let root = session(1);
         self.driver
             .frame(computer, client, root, after, width)
             .await
     }
 
-    /// Chat 1's picture for `client`, which must come.
+    /// Session 1's picture for `client`, which must come.
     async fn picture(&self, client: ClientId, after: Option<u64>) -> Framed {
         match self.frame(client, after, 640).await {
             BrowserFrameOutcome::Frame {
@@ -76,24 +76,24 @@ impl Rig {
         }
     }
 
-    /// Chat 1's view for `client`, without waiting for a picture.
+    /// Session 1's view for `client`, without waiting for a picture.
     async fn view(&self, client: ClientId) -> BrowserViewState {
-        self.driver.view_state(client, chat(1)).await
+        self.driver.view_state(client, session(1)).await
     }
 
     fn control(&self, client: ClientId, take: bool) -> BrowserControlOutcome {
-        self.driver.control(client, chat(1), take)
+        self.driver.control(client, session(1), take)
     }
 
-    /// Sends `events` from `client` to chat 1's tab, and lets them land.
+    /// Sends `events` from `client` to session 1's tab, and lets them land.
     async fn input(&self, client: ClientId, events: Vec<BrowserInput>) {
-        self.driver.input(client, chat(1).unwrap(), events);
+        self.driver.input(client, session(1).unwrap(), events);
         settle().await;
     }
 
-    /// Chat 1's tab, by its target.
+    /// Session 1's tab, by its target.
     fn tab(&self) -> String {
-        self.driver.live.tab(chat(1)).unwrap().0
+        self.driver.live.tab(session(1)).unwrap().0
     }
 
     /// Each input command the browser was sent of `method`, in a session
@@ -231,12 +231,12 @@ async fn a_first_ask_starts_the_browser_and_restores_the_tab() {
     assert_eq!(framed.view.host.as_deref(), Some("example.com"));
     assert_eq!(framed.view.title, "Example");
 
-    // A chat without a page has no view.
+    // A session without a page has no view.
     let computer = rig.computer.clone() as Arc<dyn Machine>;
     let closed = BrowserFrameOutcome::Closed {
         why: Live::NO_PAGE.to_owned(),
     };
-    for root in [None, chat(2)] {
+    for root in [None, session(2)] {
         let computer = computer.clone();
         let frame = rig.driver.frame(computer, 1, root, None, 640).await;
         assert_eq!(frame, closed);
@@ -286,7 +286,7 @@ async fn control_moves_between_devices_and_ends() {
     let refused = BrowserControlOutcome::Refused {
         why: Live::NO_PAGE.to_owned(),
     };
-    assert_eq!(rig.driver.control(1, chat(2), true), refused);
+    assert_eq!(rig.driver.control(1, session(2), true), refused);
 
     assert_eq!(rig.control(1, true), BrowserControlOutcome::Done);
     assert_eq!(rig.view(1).await.control, BrowserControlState::Mine);
@@ -336,7 +336,7 @@ async fn the_agent_waits_while_a_person_holds_control() {
         let (driver, computer) = (rig.driver.clone(), rig.computer.clone());
         tokio::spawn(async move {
             let mut say = |text: &str| said.lock().unwrap().push_str(text);
-            let read = driver.read(&*computer, chat(1), &mut say).await;
+            let read = driver.read(&*computer, session(1), &mut say).await;
             read.map(|(loaded, _)| loaded.title).map_err(drop)
         })
     };
@@ -361,12 +361,15 @@ async fn the_agent_waits_while_a_person_holds_control() {
     assert!(!rig.view(1).await.waiting);
 }
 
-/// A tab is one chat's at most, so one person holds its control: another
-/// chat's switch to it waits for them, then takes it from its chat.
+/// A tab is one session's at most, so one person holds its control: another
+/// session's switch to it waits for them, then takes it from its session.
 #[tokio::test(start_paused = true)]
 async fn a_switch_to_a_held_tab_waits_then_takes_it() {
     let rig = Rig::new().await;
-    let tabs = rig.driver.tabs(&*rig.computer, chat(1), &mut |_| ()).await;
+    let tabs = rig
+        .driver
+        .tabs(&*rig.computer, session(1), &mut |_| ())
+        .await;
     let tabs = tabs.unwrap();
     let number = tabs.iter().find(|tab| tab.url == URL).unwrap().number;
     rig.control(1, true);
@@ -374,7 +377,7 @@ async fn a_switch_to_a_held_tab_waits_then_takes_it() {
     let (driver, computer) = (rig.driver.clone(), rig.computer.clone());
     let switching = tokio::spawn(async move {
         let switched = driver
-            .switch(&*computer, chat(2), number, &mut |_| ())
+            .switch(&*computer, session(2), number, &mut |_| ())
             .await;
         switched.map(|(loaded, _)| loaded.title).map_err(drop)
     });
@@ -384,16 +387,20 @@ async fn a_switch_to_a_held_tab_waits_then_takes_it() {
 
     rig.control(1, false);
     assert_eq!(switching.await.unwrap(), Ok("Example".to_owned()));
-    let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;
+    let read = rig
+        .driver
+        .read(&*rig.computer, session(1), &mut |_| ())
+        .await;
     let why = read.err().unwrap().to_string();
     assert!(why.contains(Driver::NO_TAB), "{why}");
 
-    // Its chat now has no tab, so only the switching chat's person takes it.
+    // Its session now has no tab, so only the switching session's person takes
+    // it.
     let refused = BrowserControlOutcome::Refused {
         why: Live::NO_PAGE.to_owned(),
     };
     assert_eq!(rig.control(1, true), refused);
-    let taken = rig.driver.control(2, chat(2), true);
+    let taken = rig.driver.control(2, session(2), true);
     assert_eq!(taken, BrowserControlOutcome::Done);
     assert_eq!(rig.driver.live.lock().controls.len(), 1);
 }
@@ -547,7 +554,7 @@ async fn input_is_bounded() {
         moves.collect::<Vec<_>>()
     };
     for _ in 0..10 {
-        rig.driver.input(1, chat(1).unwrap(), moves());
+        rig.driver.input(1, session(1).unwrap(), moves());
     }
     settle().await;
     let moved = rig.sent("Input.dispatchMouseEvent").len() - 1;
@@ -567,17 +574,17 @@ async fn an_ask_while_a_call_holds_the_browser_is_answered() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_ask_during_a_chats_first_open_waits_for_its_tab() {
+async fn an_ask_during_a_sessions_first_open_waits_for_its_tab() {
     let rig = Rig::new().await;
     let computer = rig.computer.clone() as Arc<dyn Machine>;
-    let frame = || rig.driver.frame(computer.clone(), 1, chat(2), None, 640);
-    // Chat 2's first open waits its turn while another call holds the
-    // browser, then opens the chat's tab.
+    let frame = || rig.driver.frame(computer.clone(), 1, session(2), None, 640);
+    // Session 2's first open waits its turn while another call holds the
+    // browser, then opens the session's tab.
     let held = rig.driver.state.clone().lock_owned().await;
     let url = Url::parse(HELP).unwrap();
     let opening = async {
         let say = &mut |_: &str| ();
-        rig.driver.open(&*rig.computer, chat(2), &url, say).await
+        rig.driver.open(&*rig.computer, session(2), &url, say).await
     };
     let releasing = async {
         time::sleep(Duration::from_secs(1)).await;
@@ -597,13 +604,13 @@ async fn an_ask_during_a_chats_first_open_waits_for_its_tab() {
 async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
     let rig = Rig::new().await;
     let computer = rig.computer.clone() as Arc<dyn Machine>;
-    let frame = || rig.driver.frame(computer.clone(), 1, chat(2), None, 640);
-    // Chat 2's first call, a read of the tab it doesn't have, waits its turn
+    let frame = || rig.driver.frame(computer.clone(), 1, session(2), None, 640);
+    // Session 2's first call, a read of the tab it doesn't have, waits its turn
     // past the ask's bound.
     let held = rig.driver.state.clone().lock_owned().await;
     let reading = async {
         let say = &mut |_: &str| ();
-        rig.driver.read(&*rig.computer, chat(2), say).await
+        rig.driver.read(&*rig.computer, session(2), say).await
     };
     let asking = async {
         let asked = Instant::now();
@@ -618,7 +625,7 @@ async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
         BrowserViewState::new(None, "", BrowserControlState::None, false);
     assert_eq!(same, BrowserFrameOutcome::Same { view });
 
-    // With no call of the chat's under way, an ask is closed at once.
+    // With no call of the session's under way, an ask is closed at once.
     let asked = Instant::now();
     let closed = BrowserFrameOutcome::Closed {
         why: Live::NO_PAGE.to_owned(),
@@ -630,7 +637,10 @@ async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
 #[tokio::test(start_paused = true)]
 async fn references_go_stale_after_input() {
     let rig = Rig::new().await;
-    let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;
+    let read = rig
+        .driver
+        .read(&*rig.computer, session(1), &mut |_| ())
+        .await;
     let button = reference(&read.unwrap().0.text.view(View::Full), "Buy");
     let click = || Act::Click {
         reference: button.clone(),
@@ -643,7 +653,7 @@ async fn references_go_stale_after_input() {
     let computer = &*rig.computer;
     let act = rig
         .driver
-        .act(computer, chat(1), click(), &mut |_| ())
+        .act(computer, session(1), click(), &mut |_| ())
         .await;
     let Err(error) = act else {
         panic!("Acted on a stale reference");
@@ -652,12 +662,12 @@ async fn references_go_stale_after_input() {
 
     // A read makes them good again.
     rig.driver
-        .read(&*rig.computer, chat(1), &mut |_| ())
+        .read(&*rig.computer, session(1), &mut |_| ())
         .await
         .unwrap();
     let act = rig
         .driver
-        .act(computer, chat(1), click(), &mut |_| ())
+        .act(computer, session(1), click(), &mut |_| ())
         .await;
     act.unwrap();
 }
@@ -690,7 +700,7 @@ async fn a_persons_click_does_as_the_agents_does() {
     assert_eq!(rig.browser.download_behavior(), "deny");
     assert_eq!(rig.browser.canceled().len(), 1);
 
-    // A new tab is the chat's: the view and the hand follow it.
+    // A new tab is the session's: the view and the hand follow it.
     rig.browser
         .on_click(2, vec![Reaction::NewTab(HELP.to_owned())]);
     rig.input(1, click()).await;
@@ -708,16 +718,19 @@ async fn a_persons_click_does_as_the_agents_does() {
     let keys = rig.browser.sent("Input.dispatchKeyEvent");
     assert!(on_opened(keys.last().unwrap()));
 
-    // Once it closes, the chat is back on the tab that opened it.
+    // Once it closes, the session is back on the tab that opened it.
     rig.browser.close_tab(opened.as_str());
     settle().await;
     assert_eq!(rig.tab(), tab);
 
-    // The agent's next call takes the tab a click opened as the chat's.
+    // The agent's next call takes the tab a click opened as the session's.
     rig.input(1, click()).await;
     assert_ne!(rig.tab(), tab);
     rig.control(1, false);
-    let read = rig.driver.read(&*rig.computer, chat(1), &mut |_| ()).await;
+    let read = rig
+        .driver
+        .read(&*rig.computer, session(1), &mut |_| ())
+        .await;
     assert_eq!(read.unwrap().0.title, "Help");
 }
 
@@ -740,7 +753,7 @@ async fn a_persons_press_on_a_list_focuses_it() {
     rig.browser.serve(list, site);
     let url = Url::parse(list).unwrap();
     let say = &mut |_: &str| ();
-    let opened = rig.driver.open(&*rig.computer, chat(1), &url, say).await;
+    let opened = rig.driver.open(&*rig.computer, session(1), &url, say).await;
     opened.unwrap();
     rig.control(1, true);
     let press = |y| {
@@ -798,7 +811,7 @@ async fn a_persons_press_on_a_list_far_down_focuses_it() {
     rig.browser.serve(list, site);
     let url = Url::parse(list).unwrap();
     let say = &mut |_: &str| ();
-    let opened = rig.driver.open(&*rig.computer, chat(1), &url, say).await;
+    let opened = rig.driver.open(&*rig.computer, session(1), &url, say).await;
     opened.unwrap();
     rig.control(1, true);
 
@@ -978,12 +991,12 @@ async fn a_real_browser_is_seen_and_handled() {
         "{lines:?}"
     );
 
-    // A tab a person's click opens is the chat's, and the view follows it.
-    let tab = real.driver.live.tab(chat(1));
+    // A tab a person's click opens is the session's, and the view follows it.
+    let tab = real.driver.live.tab(session(1));
     real.control(1, true);
     real.input(Real::click(Real::ROWS[0])).await;
     settle().await;
-    assert_ne!(real.driver.live.tab(chat(1)), tab);
+    assert_ne!(real.driver.live.tab(session(1)), tab);
     let seen = real.watch(1, 1, 640, Duration::ZERO).await;
     assert_eq!(seen[0].title, "Still");
     real.control(1, false);
@@ -1008,7 +1021,7 @@ async fn a_real_browser_is_seen_and_handled() {
         "{lines:?}"
     );
 
-    // Two chats watched at once: each stream brings its tab to the front.
+    // Two sessions watched at once: each stream brings its tab to the front.
     real.open(1, "/clock").await;
     real.open(2, "/clock").await;
     let (one, two) = tokio::join!(
@@ -1018,7 +1031,7 @@ async fn a_real_browser_is_seen_and_handled() {
     Real::summary("two tabs, chat 1", &one);
     Real::summary("two tabs, chat 2", &two);
 
-    // The same, with chat 3's tab in a window of its own.
+    // The same, with session 3's tab in a window of its own.
     let cdp = real.driver.live.lock().cdp().unwrap();
     let url = format!("{}/clock?window", real.site);
     let window = CreateWindow {
@@ -1028,11 +1041,11 @@ async fn a_real_browser_is_seen_and_handled() {
     cdp.call(None, &window).await.unwrap();
     let say = &mut |_: &str| ();
     let computer = &*real.computer;
-    let tabs = real.driver.tabs(computer, chat(3), say).await.unwrap();
+    let tabs = real.driver.tabs(computer, session(3), say).await.unwrap();
     let tab = tabs.iter().find(|tab| tab.url.contains("window")).unwrap();
     let number = tab.number;
     real.driver
-        .switch(computer, chat(3), number, say)
+        .switch(computer, session(3), number, say)
         .await
         .unwrap();
     let (one, three) = tokio::join!(
@@ -1043,8 +1056,8 @@ async fn a_real_browser_is_seen_and_handled() {
     Real::summary("two windows, chat 3", &three);
 }
 
-/// Chat `n`, by its root.
-fn chat(n: u8) -> Chat {
+/// Session `n`, by its root.
+fn session(n: u8) -> Option<Session> {
     Some(Session::new(&[n; 16]).unwrap())
 }
 
@@ -1233,38 +1246,38 @@ impl Real {
         format!("http://{addr}")
     }
 
-    /// Opens `path` of the site in chat `n`'s tab.
+    /// Opens `path` of the site in session `n`'s tab.
     async fn open(&self, n: u8, path: &str) {
         let url = Url::parse(&format!("{}{path}", self.site)).unwrap();
         let computer = &*self.computer;
         let say = &mut |_: &str| ();
         self.driver
-            .open(computer, chat(n), &url, say)
+            .open(computer, session(n), &url, say)
             .await
             .unwrap();
     }
 
-    /// Chat `n`'s page as lines: its title, then its text.
+    /// Session `n`'s page as lines: its title, then its text.
     async fn read(&self, n: u8) -> Vec<String> {
         let computer = &*self.computer;
         let say = &mut |_: &str| ();
-        let read = self.driver.read(computer, chat(n), say).await;
+        let read = self.driver.read(computer, session(n), say).await;
         let (loaded, _) = read.unwrap();
         let lines = loaded.text.view(View::Full);
         [loaded.title].into_iter().chain(lines).collect()
     }
 
     fn control(&self, client: ClientId, take: bool) -> BrowserControlOutcome {
-        self.driver.control(client, chat(1), take)
+        self.driver.control(client, session(1), take)
     }
 
-    /// Sends `events` from device 1 to chat 1's tab, and lets them land.
+    /// Sends `events` from device 1 to session 1's tab, and lets them land.
     async fn input(&self, events: Vec<BrowserInput>) {
-        self.driver.input(1, chat(1).unwrap(), events);
+        self.driver.input(1, session(1).unwrap(), events);
         settle().await;
     }
 
-    /// Asks for chat `n`'s pictures as device `client` for `length`, and
+    /// Asks for session `n`'s pictures as device `client` for `length`, and
     /// at least once, each once it has the last.
     async fn watch(
         &self,
@@ -1279,7 +1292,8 @@ impl Real {
         loop {
             let computer = self.computer.clone();
             let frame =
-                self.driver.frame(computer, client, chat(n), after, width);
+                self.driver
+                    .frame(computer, client, session(n), after, width);
             let one = match frame.await {
                 BrowserFrameOutcome::Frame {
                     seq,

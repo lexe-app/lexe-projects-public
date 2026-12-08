@@ -1,23 +1,23 @@
-//! The live view of a chat's tab: pictures of its page, for the devices
+//! The live view of a session's tab: pictures of its page, for the devices
 //! that ask for them, and a person's input to it.
 //!
 //! A browser call holds the driver's lock for its whole length, its waits
 //! for a page included, so the view takes the lock only to start the
-//! browser. The calls publish the browser's connection and the tab each chat
+//! browser. The calls publish the browser's connection and the tab each session
 //! uses ([`Live::publish`]), and the view drives a tab in sessions of its
 //! own on that connection, beside the calls.
 //!
 //! - A device asks for each picture ([`Driver::frame`]), and for the next only
 //!   once it has the last, so nothing queues up for a slow one. A tab's
 //!   [`Stream`] runs while devices ask: the browser's screencast, which sends a
-//!   picture as the page paints, paced to [`Live::GAP`]. An ask for a chat with
-//!   no tab yet waits while a call of the chat's is under way ([`Calling`]),
-//!   which may give it one.
+//!   picture as the page paints, paced to [`Live::GAP`]. An ask for a session
+//!   with no tab yet waits while a call of the session's is under way
+//!   ([`Calling`]), which may give it one.
 //! - A person takes control of a tab by their device's word, and gives it back
 //!   ([`Driver::control`]); it lapses [`Live::LAPSE`] after its take or their
 //!   last input. Their input goes to the tab in order ([`Hand`]), and what they
 //!   held is released as control ends.
-//! - While a person holds control of a chat's tab, the chat's calls wait
+//! - While a person holds control of a session's tab, the session's calls wait
 //!   ([`Live::until_free`]), and after their input the tab's references are
 //!   stale.
 
@@ -47,7 +47,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::{Chat, Driver, Session, State, Tab};
+use super::{Driver, Session, State, Tab};
 use crate::{
     browser::{
         cdp::{
@@ -80,29 +80,29 @@ pub(super) struct Live {
 struct LiveState {
     /// The browser's connection, as the calls last published it.
     cdp: Weak<Cdp>,
-    /// The tab each chat uses, as the calls last published it, with those
+    /// The tab each session uses, as the calls last published it, with those
     /// of `opened` over it.
-    tabs: HashMap<Chat, TargetId>,
+    tabs: HashMap<Option<Session>, TargetId>,
     /// The tabs a person's click opened, each with the tab it was opened
-    /// from, which become their chats' own at the next call.
-    opened: HashMap<Chat, (TargetId, TargetId)>,
+    /// from, which become their sessions' own at the next call.
+    opened: HashMap<Option<Session>, (TargetId, TargetId)>,
     /// When a device last asked for a picture, took control or sent input,
     /// which keeps the browser from its idle close.
     used: Option<Instant>,
-    views: HashMap<Chat, View>,
-    asks: HashMap<(ClientId, Chat), Ask>,
+    views: HashMap<Option<Session>, View>,
+    asks: HashMap<(ClientId, Option<Session>), Ask>,
     /// When each device was last answered a picture.
     shown: HashMap<ClientId, Instant>,
-    controls: HashMap<Chat, Control>,
+    controls: HashMap<Option<Session>, Control>,
     allowances: HashMap<ClientId, Allowance>,
-    /// How many calls of each chat wait for control of its tab to end.
-    waiting: HashMap<Chat, usize>,
-    /// How many calls of each chat are under way, running or waiting their
+    /// How many calls of each session wait for control of its tab to end.
+    waiting: HashMap<Option<Session>, usize>,
+    /// How many calls of each session are under way, running or waiting their
     /// turn.
-    calling: HashMap<Chat, usize>,
-    /// The chats whose tab a person's input reached since a call last
+    calling: HashMap<Option<Session>, usize>,
+    /// The sessions whose tab a person's input reached since a call last
     /// used it.
-    touched: HashSet<Chat>,
+    touched: HashSet<Option<Session>>,
     /// The last number given to a picture, as its `seq`, or to a view, an
     /// ask or a control, which tells it from those before.
     last: u64,
@@ -130,7 +130,7 @@ struct Ask {
 /// An ask in flight, which [`Live::ask`] counts in until it is dropped.
 struct Asking<'a> {
     live: &'a Live,
-    key: (ClientId, Chat),
+    key: (ClientId, Option<Session>),
     id: u64,
     /// Ends once a newer ask of the device's replaces it.
     replaced: oneshot::Receiver<()>,
@@ -169,17 +169,17 @@ struct Allowance {
     at: Instant,
 }
 
-/// A call that waits for control of its chat's tab to end, counted in
+/// A call that waits for control of its session's tab to end, counted in
 /// while it lasts.
 struct Waiting<'a> {
     live: &'a Live,
-    chat: Chat,
+    session: Option<Session>,
 }
 
-/// A call of a chat's, counted in from its start to its end.
+/// A call of a session's, counted in from its start to its end.
 pub(super) struct Calling {
     live: Arc<Live>,
-    chat: Chat,
+    session: Option<Session>,
 }
 
 /// Why an ask is answered without a picture.
@@ -188,19 +188,19 @@ enum Unseen {
     Late,
     /// No call published a browser that is open.
     NotOpen,
-    /// The chat has no tab, which a call of its under way may give it.
+    /// The session has no tab, which a call of its under way may give it.
     NoTabYet,
     /// None can come, as the words say: `closed`.
     Closed(&'static str),
 }
 
-/// A tab's screencast, in a session of its own.
+/// A tab's screencast, in a CDP session of its own.
 struct Stream {
     live: Arc<Live>,
     cdp: Arc<Cdp>,
-    chat: Chat,
+    session: Option<Session>,
     id: u64,
-    session: SessionId,
+    cdp_session: SessionId,
     /// The width of the pictures asked for.
     width: u32,
     /// How many steps the pictures' size is lowered, as [`Stream::size`]
@@ -208,8 +208,8 @@ struct Stream {
     lowered: usize,
 }
 
-/// A person's hand on a tab: the session their input goes to, and what
-/// they hold.
+/// A person's hand on a tab: the CDP session their input goes to, and
+/// what they hold.
 struct Hand {
     target: TargetId,
     session: SessionId,
@@ -245,10 +245,10 @@ struct Key {
 }
 
 impl Driver {
-    /// A picture of the page in the tab of `root`'s chat, newer than
+    /// A picture of the page in the tab of `root`'s session, newer than
     /// `after`, at most `max_width` wide, for `client`, as
-    /// [`ToHome::BrowserFrame`] asks; `root` is `None` for a chat that
-    /// doesn't exist. A chat's first ask starts its stream, and starts the
+    /// [`ToHome::BrowserFrame`] asks; `root` is `None` for a session that
+    /// doesn't exist. A session's first ask starts its stream, and starts the
     /// browser as a call does if it isn't open.
     ///
     /// [`ToHome::BrowserFrame`]: lexe_bot_core::session::ToHome::BrowserFrame
@@ -266,17 +266,17 @@ impl Driver {
         let Some(root) = root else {
             return closed(Live::NO_PAGE);
         };
-        let chat = Some(root);
+        let session = Some(root);
         let width = BrowserFrameOutcome::clamp_width(max_width);
         let deadline = Instant::now() + Live::WAIT;
-        let Some(mut asking) = self.live.ask(client, chat, width) else {
+        let Some(mut asking) = self.live.ask(client, session, width) else {
             return closed(Live::TOO_MANY);
         };
         // An `after` past the last number given is of a home before this
         // one, and would hold back every picture.
         let after = after.filter(|after| *after <= self.live.last());
         let picture =
-            self.picture(&computer, client, chat, after, width, deadline);
+            self.picture(&computer, client, session, after, width, deadline);
         let pictured = tokio::select! {
             pictured = picture => pictured,
             _ = &mut asking.replaced => Err(Unseen::Late),
@@ -288,7 +288,7 @@ impl Driver {
             Err(Unseen::Late | Unseen::NotOpen | Unseen::NoTabYet) => None,
             Err(Unseen::Closed(why)) => return closed(why),
         };
-        let view = self.view_state(client, chat).await;
+        let view = self.view_state(client, session).await;
         match picture {
             Some(picture) => BrowserFrameOutcome::Frame {
                 seq: picture.seq,
@@ -301,9 +301,9 @@ impl Driver {
         }
     }
 
-    /// Gives `client` control of the tab of `root`'s chat, from any device
+    /// Gives `client` control of the tab of `root`'s session, from any device
     /// that held it, or takes it back, as [`ToHome::BrowserControl`] asks;
-    /// `root` is `None` for a chat that doesn't exist.
+    /// `root` is `None` for a session that doesn't exist.
     ///
     /// [`ToHome::BrowserControl`]:
     ///     lexe_bot_core::session::ToHome::BrowserControl
@@ -329,7 +329,7 @@ impl Driver {
         }
     }
 
-    /// Sends `events` to the tab of `root`'s chat, if `client` holds its
+    /// Sends `events` to the tab of `root`'s session, if `client` holds its
     /// control, as many as it is allowed.
     pub fn input(
         &self,
@@ -345,13 +345,13 @@ impl Driver {
         self.live.client_gone(client);
     }
 
-    /// The newest picture of `chat`'s tab after `after`, at most `width`
+    /// The newest picture of `session`'s tab after `after`, at most `width`
     /// wide, once `client` may have another, by `deadline`.
     async fn picture(
         self: &Arc<Self>,
         computer: &Arc<dyn Machine>,
         client: ClientId,
-        chat: Chat,
+        session: Option<Session>,
         after: Option<u64>,
         width: u32,
         deadline: Instant,
@@ -359,7 +359,7 @@ impl Driver {
         // An ask follows a stream that ended, as for a new tab, to the next,
         // a few times at most.
         for _ in 0..Live::MAX_FOLLOWED {
-            let viewed = self.viewed(computer, chat, width, deadline);
+            let viewed = self.viewed(computer, session, width, deadline);
             let mut pictures = viewed.await?;
             loop {
                 let newest = pictures.borrow_and_update().clone();
@@ -389,21 +389,21 @@ impl Driver {
         Err(Unseen::Late)
     }
 
-    /// `chat`'s stream of pictures, started if need be, with the browser,
+    /// `session`'s stream of pictures, started if need be, with the browser,
     /// as a call does, if no call published it open, by `deadline`.
     async fn viewed(
         self: &Arc<Self>,
         computer: &Arc<dyn Machine>,
-        chat: Chat,
+        session: Option<Session>,
         width: u32,
         deadline: Instant,
     ) -> Result<watch::Receiver<Option<Arc<Picture>>>, Unseen> {
         loop {
             let mut published = pin!(self.live.changed.notified());
             published.as_mut().enable();
-            match self.live.view(chat, width) {
+            match self.live.view(session, width) {
                 Err(Unseen::NotOpen) => (),
-                // The call publishes the chat's tab, or ends without one.
+                // The call publishes the session's tab, or ends without one.
                 Err(Unseen::NoTabYet) => tokio::select! {
                     () = published => continue,
                     () = time::sleep_until(deadline) =>
@@ -426,7 +426,7 @@ impl Driver {
                 }
             };
             // The start goes on past the deadline, for the next ask.
-            let reach = self.clone().reach(state, computer.clone(), chat);
+            let reach = self.clone().reach(state, computer.clone(), session);
             match time::timeout_at(deadline, tokio::spawn(reach)).await {
                 Ok(Ok(Ok(()))) => (),
                 Ok(Ok(Err(why))) => return Err(Unseen::Closed(why)),
@@ -436,27 +436,27 @@ impl Driver {
         }
     }
 
-    /// Starts the browser, if it isn't open, and takes `chat`'s tab, as a
+    /// Starts the browser, if it isn't open, and takes `session`'s tab, as a
     /// call does, with the driver's lock, `state`; the end publishes them.
     async fn reach(
         self: Arc<Self>,
         state: OwnedMutexGuard<State>,
         computer: Arc<dyn Machine>,
-        chat: Chat,
+        session: Option<Session>,
     ) -> Result<(), &'static str> {
         let using = self.using_locked(state, &*computer, &mut |_| ()).await;
         let mut using = using.map_err(|_| Live::NO_BROWSER)?;
-        let tab = using.open().chat_tab(chat).await;
+        let tab = using.open().session_tab(session).await;
         tab.map(drop).map_err(|_| Live::NO_BROWSER)
     }
 
-    /// What `client` is shown of `chat`'s tab besides its picture.
+    /// What `client` is shown of `session`'s tab besides its picture.
     async fn view_state(
         &self,
         client: ClientId,
-        chat: Chat,
+        session: Option<Session>,
     ) -> BrowserViewState {
-        let (tab, control, waiting) = self.live.seen(client, chat);
+        let (tab, control, waiting) = self.live.seen(client, session);
         let info = match tab {
             Some((cdp, target_id)) => {
                 let get = target::GetTargetInfo { target_id };
@@ -484,7 +484,7 @@ impl Live {
     const LINGER: Duration = Duration::from_secs(3);
     /// How long control lasts after its take or its last input.
     const LAPSE: Duration = Duration::from_secs(2 * 60);
-    /// The most chats a device asks for pictures of at once.
+    /// The most sessions a device asks for pictures of at once.
     const MAX_ASKS: usize = 8;
     /// The most streams an ask follows, as each ends.
     const MAX_FOLLOWED: usize = 3;
@@ -501,11 +501,11 @@ impl Live {
     const TOO_MANY: &str = "Too many views of the browser at once.";
 
     /// Publishes `cdp`, the browser's connection, and `in_use`, the tab each
-    /// chat uses, as a call has them.
+    /// session uses, as a call has them.
     pub(super) fn publish(
         &self,
         cdp: &Arc<Cdp>,
-        in_use: &HashMap<Chat, TargetId>,
+        in_use: &HashMap<Option<Session>, TargetId>,
     ) {
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -516,7 +516,7 @@ impl Live {
             state.cdp = cdp;
         }
         let opened = state.opened.iter();
-        let opened = opened.map(|(chat, (tab, _))| (*chat, tab.clone()));
+        let opened = opened.map(|(session, (tab, _))| (*session, tab.clone()));
         state.tabs = in_use.clone();
         state.tabs.extend(opened);
         drop(guard);
@@ -529,35 +529,38 @@ impl Live {
     }
 
     /// The tabs a person's click opened in `cdp`'s browser since the last
-    /// call, each with its chat, whose tab it becomes.
-    pub(super) fn take_opened(&self, cdp: &Arc<Cdp>) -> Vec<(Chat, TargetId)> {
+    /// call, each with its session, whose tab it becomes.
+    pub(super) fn take_opened(
+        &self,
+        cdp: &Arc<Cdp>,
+    ) -> Vec<(Option<Session>, TargetId)> {
         let mut state = self.lock();
         let ours = state.cdp.ptr_eq(&Arc::downgrade(cdp));
         let opened = state.opened.drain();
-        let opened = opened.map(|(chat, (tab, _))| (chat, tab));
+        let opened = opened.map(|(session, (tab, _))| (session, tab));
         opened.filter(|_| ours).collect()
     }
 
-    /// Whether a person's input reached `chat`'s tab since a call last
+    /// Whether a person's input reached `session`'s tab since a call last
     /// asked.
-    pub(super) fn take_touched(&self, chat: Chat) -> bool {
-        self.lock().touched.remove(&chat)
+    pub(super) fn take_touched(&self, session: Option<Session>) -> bool {
+        self.lock().touched.remove(&session)
     }
 
-    /// Waits while a person holds control of `chat`'s tab, telling `say`
+    /// Waits while a person holds control of `session`'s tab, telling `say`
     /// so.
     pub(super) async fn until_free(
         &self,
-        chat: Chat,
+        session: Option<Session>,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
         let held = |state: &LiveState| {
-            state.controls.contains_key(&chat).then_some(chat)
+            state.controls.contains_key(&session).then_some(session)
         };
         self.wait_while(held, say).await;
     }
 
-    /// Waits while a person holds control of `target`'s tab, as any chat's,
+    /// Waits while a person holds control of `target`'s tab, as any session's,
     /// telling `say` so.
     pub(super) async fn until_tab_free(
         &self,
@@ -567,21 +570,25 @@ impl Live {
         self.wait_while(|state| state.holder(target), say).await;
     }
 
-    /// Takes `target`'s tab from every chat but `chat`, whose call is to
+    /// Takes `target`'s tab from every session but `session`, whose call is to
     /// switch to it or close it, unless a person holds its control as
-    /// another chat's: then `false`.
-    pub(super) fn take_tab(&self, chat: Chat, target: &TargetId) -> bool {
+    /// another session's: then `false`.
+    pub(super) fn take_tab(
+        &self,
+        session: Option<Session>,
+        target: &TargetId,
+    ) -> bool {
         let mut guard = self.lock();
         let state = &mut *guard;
-        if state.holder(target).is_some_and(|holder| holder != chat) {
+        if state.holder(target).is_some_and(|holder| holder != session) {
             return false;
         }
         state
             .tabs
-            .retain(|other, tab| *other == chat || tab != target);
+            .retain(|other, tab| *other == session || tab != target);
         state
             .opened
-            .retain(|other, (tab, _)| *other == chat || tab != target);
+            .retain(|other, (tab, _)| *other == session || tab != target);
         true
     }
 
@@ -590,9 +597,9 @@ impl Live {
         self.lock().holder(target).is_some()
     }
 
-    /// Whether no person holds control of `chat`'s tab.
-    pub(super) fn is_free(&self, chat: Chat) -> bool {
-        !self.lock().controls.contains_key(&chat)
+    /// Whether no person holds control of `session`'s tab.
+    pub(super) fn is_free(&self, session: Option<Session>) -> bool {
+        !self.lock().controls.contains_key(&session)
     }
 
     pub(super) fn is_poisoned(&self) -> bool {
@@ -603,12 +610,12 @@ impl Live {
         self.state.lock().unwrap()
     }
 
-    /// Waits while `held` names the chat as whose tab a person holds
+    /// Waits while `held` names the session as whose tab a person holds
     /// control of the tab a call is for, telling `say` so once, and
-    /// counting the call in as waiting for that chat's person.
+    /// counting the call in as waiting for that session's person.
     async fn wait_while(
         &self,
-        held: impl Fn(&LiveState) -> Option<Chat>,
+        held: impl Fn(&LiveState) -> Option<Option<Session>>,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
         let mut waiting = None;
@@ -632,24 +639,24 @@ impl Live {
         self.lock().last
     }
 
-    /// `chat`'s tab, while the browser is open.
-    fn tab(&self, chat: Chat) -> Option<TargetId> {
+    /// `session`'s tab, while the browser is open.
+    fn tab(&self, session: Option<Session>) -> Option<TargetId> {
         let state = self.lock();
         state.cdp()?;
-        state.tabs.get(&chat).cloned()
+        state.tabs.get(&session).cloned()
     }
 
-    /// `client`'s ask for a picture of `chat`'s tab at most `width` wide,
-    /// which replaces its last for the chat; `None` if it asks for too many
-    /// chats.
+    /// `client`'s ask for a picture of `session`'s tab at most `width` wide,
+    /// which replaces its last for the session; `None` if it asks for too many
+    /// sessions.
     fn ask(
         &self,
         client: ClientId,
-        chat: Chat,
+        session: Option<Session>,
         width: u32,
     ) -> Option<Asking<'_>> {
         let mut state = self.lock();
-        let key = (client, chat);
+        let key = (client, session);
         let asking = state.asks.keys().filter(|(asker, _)| *asker == client);
         let full = asking.count() >= Self::MAX_ASKS;
         if full && !state.asks.contains_key(&key) {
@@ -657,7 +664,7 @@ impl Live {
         }
         let now = Instant::now();
         state.used = Some(now);
-        if let Some(view) = state.views.get_mut(&chat) {
+        if let Some(view) = state.views.get_mut(&session) {
             view.wanted = now;
         }
         let id = state.next();
@@ -676,17 +683,17 @@ impl Live {
         })
     }
 
-    /// `chat`'s stream of pictures, started if need be, to make pictures
+    /// `session`'s stream of pictures, started if need be, to make pictures
     /// at most `width` wide.
     fn view(
         self: &Arc<Self>,
-        chat: Chat,
+        session: Option<Session>,
         width: u32,
     ) -> Result<watch::Receiver<Option<Arc<Picture>>>, Unseen> {
         let mut state = self.lock();
-        let target = state.tabs.get(&chat).cloned();
+        let target = state.tabs.get(&session).cloned();
         // A view of another tab, as before a click opened this one, ends.
-        let view = state.views.get(&chat);
+        let view = state.views.get(&session);
         if let Some(view) =
             view.filter(|view| Some(&view.target) == target.as_ref())
         {
@@ -694,7 +701,7 @@ impl Live {
         }
         let cdp = state.cdp().ok_or(Unseen::NotOpen)?;
         let Some(target) = target else {
-            return Err(match state.calling.contains_key(&chat) {
+            return Err(match state.calling.contains_key(&session) {
                 true => Unseen::NoTabYet,
                 false => Unseen::Closed(Self::NO_PAGE),
             });
@@ -708,22 +715,26 @@ impl Live {
             width,
             wanted: Instant::now(),
         };
-        state.views.insert(chat, view);
-        tokio::spawn(Stream::run(self.clone(), cdp, chat, id, target));
+        state.views.insert(session, view);
+        tokio::spawn(Stream::run(self.clone(), cdp, session, id, target));
         Ok(receiver)
     }
 
-    /// The width stream `id` of `chat`'s tab is to make its pictures, or
+    /// The width stream `id` of `session`'s tab is to make its pictures, or
     /// `None` once it is to stop: its tab changed, or no device has asked
     /// for [`Self::LINGER`].
-    fn keep(&self, chat: Chat, id: u64) -> Option<u32> {
+    fn keep(&self, session: Option<Session>, id: u64) -> Option<u32> {
         let mut guard = self.lock();
         let state = &mut *guard;
-        let view = state.views.get_mut(&chat).filter(|view| view.id == id)?;
-        if state.tabs.get(&chat) != Some(&view.target) {
+        let view =
+            state.views.get_mut(&session).filter(|view| view.id == id)?;
+        if state.tabs.get(&session) != Some(&view.target) {
             return None;
         }
-        let asks = state.asks.iter().filter(|((_, asked), _)| *asked == chat);
+        let asks = state
+            .asks
+            .iter()
+            .filter(|((_, asked), _)| *asked == session);
         match asks.map(|(_, ask)| ask.width).min() {
             Some(width) => view.width = width,
             None if view.wanted.elapsed() >= Self::LINGER => return None,
@@ -732,21 +743,21 @@ impl Live {
         Some(view.width)
     }
 
-    /// Shows `picture` to those that watch stream `id` of `chat`'s tab.
-    fn show(&self, chat: Chat, id: u64, mut picture: Picture) {
+    /// Shows `picture` to those that watch stream `id` of `session`'s tab.
+    fn show(&self, session: Option<Session>, id: u64, mut picture: Picture) {
         let mut state = self.lock();
         picture.seq = state.next();
-        let view = state.views.get(&chat).filter(|view| view.id == id);
+        let view = state.views.get(&session).filter(|view| view.id == id);
         if let Some(view) = view {
             view.pictures.send_replace(Some(Arc::new(picture)));
         }
     }
 
-    /// Forgets stream `id` of `chat`'s tab, which ended.
-    fn unwatch(&self, chat: Chat, id: u64) {
+    /// Forgets stream `id` of `session`'s tab, which ended.
+    fn unwatch(&self, session: Option<Session>, id: u64) {
         let mut state = self.lock();
-        if state.views.get(&chat).is_some_and(|view| view.id == id) {
-            state.views.remove(&chat);
+        if state.views.get(&session).is_some_and(|view| view.id == id) {
+            state.views.remove(&session);
         }
     }
 
@@ -764,75 +775,80 @@ impl Live {
         Ok(())
     }
 
-    /// What `client` is shown of `chat`'s tab but its page: the tab, of
+    /// What `client` is shown of `session`'s tab but its page: the tab, of
     /// which the page's address and title are read, who holds its control,
     /// and whether a call waits.
     fn seen(
         &self,
         client: ClientId,
-        chat: Chat,
+        session: Option<Session>,
     ) -> (Option<(Arc<Cdp>, TargetId)>, BrowserControlState, bool) {
         let state = self.lock();
-        let tab = state.cdp().zip(state.tabs.get(&chat).cloned());
-        let control = state.controls.get(&chat);
+        let tab = state.cdp().zip(state.tabs.get(&session).cloned());
+        let control = state.controls.get(&session);
         let control = match control.and_then(|control| control.holder.as_ref())
         {
             Some((holder, _)) if *holder == client => BrowserControlState::Mine,
             Some(_) => BrowserControlState::Other,
             None => BrowserControlState::None,
         };
-        (tab, control, state.waiting.contains_key(&chat))
+        (tab, control, state.waiting.contains_key(&session))
     }
 
-    /// Has `tab`, which a person's click in `opener`, `chat`'s tab, opened,
-    /// be the chat's tab.
-    fn opened(&self, chat: Chat, tab: TargetId, opener: TargetId) {
+    /// Has `tab`, which a person's click in `opener`, `session`'s tab, opened,
+    /// be the session's tab.
+    fn opened(
+        &self,
+        session: Option<Session>,
+        tab: TargetId,
+        opener: TargetId,
+    ) {
         let mut state = self.lock();
-        if state.tabs.get(&chat) != Some(&opener) {
+        if state.tabs.get(&session) != Some(&opener) {
             return;
         }
-        state.tabs.insert(chat, tab.clone());
-        state.opened.insert(chat, (tab, opener));
+        state.tabs.insert(session, tab.clone());
+        state.opened.insert(session, (tab, opener));
         drop(state);
         self.changed.notify_waiters();
     }
 
-    /// Forgets `target`, `chat`'s tab, which closed: the tab it was opened
-    /// from, if a person's click opened it, is the chat's again, unless
-    /// another chat has taken it since.
-    fn closed(&self, chat: Chat, target: &TargetId) {
+    /// Forgets `target`, `session`'s tab, which closed: the tab it was opened
+    /// from, if a person's click opened it, is the session's again, unless
+    /// another session has taken it since.
+    fn closed(&self, session: Option<Session>, target: &TargetId) {
         let mut state = self.lock();
-        if state.tabs.get(&chat) != Some(target) {
+        if state.tabs.get(&session) != Some(target) {
             return;
         }
-        let opener = match state.opened.remove(&chat) {
+        let opener = match state.opened.remove(&session) {
             Some((tab, opener)) if tab == *target => Some(opener),
             _ => None,
         };
         let opener = opener
             .filter(|opener| !state.tabs.values().any(|tab| tab == opener));
         match opener {
-            Some(opener) => state.tabs.insert(chat, opener),
-            None => state.tabs.remove(&chat),
+            Some(opener) => state.tabs.insert(session, opener),
+            None => state.tabs.remove(&session),
         };
         drop(state);
         self.changed.notify_waiters();
     }
 
-    /// Gives `client` control of `chat`'s tab, from any device that held
+    /// Gives `client` control of `session`'s tab, from any device that held
     /// it.
     fn take(
         self: &Arc<Self>,
         client: ClientId,
-        chat: Chat,
+        session: Option<Session>,
     ) -> Result<(), &'static str> {
         let mut guard = self.lock();
         let state = &mut *guard;
-        let cdp = state.cdp().filter(|_| state.tabs.contains_key(&chat));
+        let cdp = state.cdp().filter(|_| state.tabs.contains_key(&session));
         let cdp = cdp.ok_or(Self::NO_PAGE)?;
         let now = Instant::now();
         state.used = Some(now);
-        if let Some(control) = state.controls.get_mut(&chat)
+        if let Some(control) = state.controls.get_mut(&session)
             && let Some((holder, orders)) = &mut control.holder
         {
             if *holder != client {
@@ -854,32 +870,32 @@ impl Live {
             holder: Some((client, orders)),
             used: now,
         };
-        state.controls.insert(chat, control);
-        tokio::spawn(Hand::run(self.clone(), cdp, chat, id, taken));
+        state.controls.insert(session, control);
+        tokio::spawn(Hand::run(self.clone(), cdp, session, id, taken));
         Ok(())
     }
 
-    /// Ends `client`'s control of `chat`'s tab, if it holds it.
-    fn give_back(&self, client: ClientId, chat: Chat) {
+    /// Ends `client`'s control of `session`'s tab, if it holds it.
+    fn give_back(&self, client: ClientId, session: Option<Session>) {
         let mut state = self.lock();
-        if let Some(control) = state.controls.get_mut(&chat) {
+        if let Some(control) = state.controls.get_mut(&session) {
             control.end_for(client);
         }
     }
 
-    /// When control `id` of `chat`'s tab lapses, until it ends.
-    fn lapses_at(&self, chat: Chat, id: u64) -> Option<Instant> {
+    /// When control `id` of `session`'s tab lapses, until it ends.
+    fn lapses_at(&self, session: Option<Session>, id: u64) -> Option<Instant> {
         let state = self.lock();
-        let control = state.controls.get(&chat);
+        let control = state.controls.get(&session);
         let control = control.filter(|control| control.id == id)?;
         control.holder.as_ref()?;
         Some(control.used + Self::LAPSE)
     }
 
-    /// Ends control `id` of `chat`'s tab, if it has lapsed.
-    fn lapse(&self, chat: Chat, id: u64) {
+    /// Ends control `id` of `session`'s tab, if it has lapsed.
+    fn lapse(&self, session: Option<Session>, id: u64) {
         let mut state = self.lock();
-        if let Some(control) = state.controls.get_mut(&chat)
+        if let Some(control) = state.controls.get_mut(&session)
             && control.id == id
             && control.used + Self::LAPSE <= Instant::now()
         {
@@ -887,32 +903,32 @@ impl Live {
         }
     }
 
-    /// Forgets control `id` of `chat`'s tab, which ended once what was held
+    /// Forgets control `id` of `session`'s tab, which ended once what was held
     /// was released, and wakes the calls that waited.
-    fn ended(&self, chat: Chat, id: u64) {
+    fn ended(&self, session: Option<Session>, id: u64) {
         let mut state = self.lock();
         if state
             .controls
-            .get(&chat)
+            .get(&session)
             .is_some_and(|control| control.id == id)
         {
-            state.controls.remove(&chat);
+            state.controls.remove(&session);
         }
         drop(state);
         self.changed.notify_waiters();
     }
 
-    /// Queues `events` for `chat`'s tab, as many as `client` is allowed, if
+    /// Queues `events` for `session`'s tab, as many as `client` is allowed, if
     /// it holds its control.
     fn input(
         &self,
         client: ClientId,
-        chat: Chat,
+        session: Option<Session>,
         mut events: Vec<BrowserInput>,
     ) {
         let mut guard = self.lock();
         let state = &mut *guard;
-        let Some(control) = state.controls.get_mut(&chat) else {
+        let Some(control) = state.controls.get_mut(&session) else {
             return;
         };
         let Some((holder, orders)) = &control.holder else {
@@ -935,7 +951,7 @@ impl Live {
         }
         control.used = now;
         state.used = Some(now);
-        state.touched.insert(chat);
+        state.touched.insert(session);
     }
 
     /// Forgets `client`, which has gone: its asks, and its control.
@@ -962,15 +978,18 @@ impl LiveState {
         self.last
     }
 
-    /// The chat as whose tab a person holds control of `target`'s.
-    fn holder(&self, target: &TargetId) -> Option<Chat> {
+    /// The session as whose tab a person holds control of `target`'s.
+    fn holder(&self, target: &TargetId) -> Option<Option<Session>> {
         let mut held = self.controls.keys().copied();
-        held.find(|chat| self.tabs.get(chat) == Some(target))
+        held.find(|session| self.tabs.get(session) == Some(target))
     }
 
-    /// Counts one of `chat`'s out of `counts`, which keeps no zero.
-    fn count_out(counts: &mut HashMap<Chat, usize>, chat: Chat) {
-        if let Entry::Occupied(mut count) = counts.entry(chat) {
+    /// Counts one of `session`'s out of `counts`, which keeps no zero.
+    fn count_out(
+        counts: &mut HashMap<Option<Session>, usize>,
+        session: Option<Session>,
+    ) {
+        if let Entry::Occupied(mut count) = counts.entry(session) {
             *count.get_mut() -= 1;
             if *count.get() == 0 {
                 count.remove();
@@ -1024,32 +1043,32 @@ impl Allowance {
 }
 
 impl<'a> Waiting<'a> {
-    fn new(live: &'a Live, chat: Chat) -> Self {
-        *live.lock().waiting.entry(chat).or_default() += 1;
-        Self { live, chat }
+    fn new(live: &'a Live, session: Option<Session>) -> Self {
+        *live.lock().waiting.entry(session).or_default() += 1;
+        Self { live, session }
     }
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        LiveState::count_out(&mut self.live.lock().waiting, self.chat);
+        LiveState::count_out(&mut self.live.lock().waiting, self.session);
     }
 }
 
 impl Calling {
-    pub(super) fn new(live: &Arc<Live>, chat: Chat) -> Self {
-        *live.lock().calling.entry(chat).or_default() += 1;
+    pub(super) fn new(live: &Arc<Live>, session: Option<Session>) -> Self {
+        *live.lock().calling.entry(session).or_default() += 1;
         Self {
             live: live.clone(),
-            chat,
+            session,
         }
     }
 }
 
 impl Drop for Calling {
-    /// Wakes the asks that waited for the chat's tab.
+    /// Wakes the asks that waited for the session's tab.
     fn drop(&mut self) {
-        LiveState::count_out(&mut self.live.lock().calling, self.chat);
+        LiveState::count_out(&mut self.live.lock().calling, self.session);
         self.live.changed.notify_waiters();
     }
 }
@@ -1063,12 +1082,12 @@ impl Stream {
     /// How often it checks that devices still ask.
     const TICK: Duration = Duration::from_secs(1);
 
-    /// Streams `target`, `chat`'s tab, as view `id`, until it is to stop,
-    /// in a session of its own.
+    /// Streams `target`, `session`'s tab, as view `id`, until it is to stop,
+    /// in a CDP session of its own.
     async fn run(
         live: Arc<Live>,
         cdp: Arc<Cdp>,
-        chat: Chat,
+        session: Option<Session>,
         id: u64,
         target: TargetId,
     ) {
@@ -1081,9 +1100,9 @@ impl Stream {
                 let mut stream = Self {
                     live: live.clone(),
                     cdp,
-                    chat,
+                    session,
                     id,
-                    session: attached.session_id,
+                    cdp_session: attached.session_id,
                     width: 0,
                     lowered: 0,
                 };
@@ -1094,17 +1113,17 @@ impl Stream {
             Err(_) => true,
         };
         if gone {
-            live.closed(chat, &target);
+            live.closed(session, &target);
         }
-        live.unwatch(chat, id);
+        live.unwatch(session, id);
     }
 
     /// Streams until no device asks, or the tab changes or goes, and
     /// answers whether it went.
     async fn stream(&mut self, target: &TargetId) -> bool {
-        let mut frames = self.cdp.frames(&self.session);
+        let mut frames = self.cdp.frames(&self.cdp_session);
         let mut events = self.cdp.events();
-        let Some(width) = self.live.keep(self.chat, self.id) else {
+        let Some(width) = self.live.keep(self.session, self.id) else {
             return false;
         };
         self.width = width;
@@ -1123,7 +1142,7 @@ impl Stream {
                     let Some(frame) = frame else {
                         return false;
                     };
-                    let on = Some(&self.session);
+                    let on = Some(&self.cdp_session);
                     let Some(frame) = frame.parse::<page::ScreencastFrame>(on)
                     else {
                         continue;
@@ -1149,7 +1168,7 @@ impl Stream {
                         return true;
                     }
                 }
-                _ = tick.tick() => match self.live.keep(self.chat, self.id) {
+                _ = tick.tick() => match self.live.keep(self.session, self.id) {
                     None => return false,
                     Some(width) if width != self.width => {
                         self.width = width;
@@ -1174,7 +1193,7 @@ impl Stream {
             return;
         }
         if let Some(picture) = Picture::new(jpeg, &frame.metadata, self.width) {
-            self.live.show(self.chat, self.id, picture);
+            self.live.show(self.session, self.id, picture);
         }
     }
 
@@ -1201,7 +1220,7 @@ impl Stream {
     /// Starts the screencast anew, at the pictures' size.
     async fn start(&self) {
         let (quality, max_width) = self.size();
-        let on = Some(&self.session);
+        let on = Some(&self.cdp_session);
         let _ = self.cdp.call(on, &page::StopScreencast {}).await;
         let start = page::StartScreencast {
             format: "jpeg",
@@ -1213,10 +1232,10 @@ impl Stream {
     }
 
     async fn stop(&self) {
-        let on = Some(&self.session);
+        let on = Some(&self.cdp_session);
         let _ = self.cdp.call(on, &page::StopScreencast {}).await;
         let detach = target::DetachFromTarget {
-            session_id: self.session.clone(),
+            session_id: self.cdp_session.clone(),
         };
         let _ = self.cdp.call(None, &detach).await;
     }
@@ -1262,24 +1281,24 @@ impl Hand {
     const PICKERS: &[&str] =
         &["color", "date", "datetime-local", "month", "time", "week"];
 
-    /// Sends `orders`, the input to `chat`'s tab, as control `id`, until it
+    /// Sends `orders`, the input to `session`'s tab, as control `id`, until it
     /// ends, following the tab as a person's click opens another or it
     /// closes; then releases what is held.
     async fn run(
         live: Arc<Live>,
         cdp: Arc<Cdp>,
-        chat: Chat,
+        session: Option<Session>,
         id: u64,
         mut orders: mpsc::Receiver<Order>,
     ) {
         let mut events = cdp.events();
         let mut slot = None;
         loop {
-            let tab = live.tab(chat);
+            let tab = live.tab(session);
             let Some(hand) = Self::follow(&mut slot, &cdp, tab).await else {
                 break;
             };
-            let lapse = live.lapses_at(chat, id);
+            let lapse = live.lapses_at(session, id);
             let lapsed = async {
                 match lapse {
                     Some(lapse) => time::sleep_until(lapse).await,
@@ -1291,9 +1310,9 @@ impl Hand {
                     Some(order) => hand.send(&cdp, order).await,
                     None => break,
                 },
-                () = lapsed => live.lapse(chat, id),
+                () = lapsed => live.lapse(session, id),
                 event = events.next() => match event {
-                    Some(event) => hand.notice(&live, chat, &event),
+                    Some(event) => hand.notice(&live, session, &event),
                     None => break,
                 },
             }
@@ -1301,7 +1320,7 @@ impl Hand {
         if let Some(hand) = slot {
             hand.let_go(&cdp).await;
         }
-        live.ended(chat, id);
+        live.ended(session, id);
     }
 
     /// The hand in `slot`, on `target`: one on another tab lets go, and one
@@ -1323,7 +1342,7 @@ impl Hand {
         slot.as_mut()
     }
 
-    /// A hand on `target`'s tab, in a session of its own.
+    /// A hand on `target`'s tab, in a CDP session of its own.
     async fn attach(
         cdp: &Arc<Cdp>,
         target: TargetId,
@@ -1373,19 +1392,19 @@ impl Hand {
         Ok(())
     }
 
-    /// Follows what a person's click did: a tab it opened is the chat's, and
+    /// Follows what a person's click did: a tab it opened is the session's, and
     /// the tab, once it closed, isn't.
-    fn notice(&self, live: &Live, chat: Chat, event: &RawEvent) {
+    fn notice(&self, live: &Live, session: Option<Session>, event: &RawEvent) {
         if let Some(created) = event.parse::<target::TargetCreated>(None) {
             let info = created.target_info;
             let ours = info.opener_id.as_ref() == Some(&self.target);
             if info.kind == "page" && ours {
-                live.opened(chat, info.target_id, self.target.clone());
+                live.opened(session, info.target_id, self.target.clone());
             }
         } else if let Some(gone) = event.parse::<target::TargetDestroyed>(None)
             && gone.target_id == self.target
         {
-            live.closed(chat, &self.target);
+            live.closed(session, &self.target);
         }
     }
 

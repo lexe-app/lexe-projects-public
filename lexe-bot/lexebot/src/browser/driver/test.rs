@@ -278,7 +278,7 @@ fn an_endpoint_is_read_as_the_browser_writes_it() {
 }
 
 #[tokio::test]
-async fn a_new_driver_gives_each_chat_its_tab_back() {
+async fn a_new_driver_gives_each_session_its_tab_back() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "https://example.org/", "Other");
@@ -327,7 +327,7 @@ async fn a_new_driver_gives_each_chat_its_tab_back() {
 }
 
 #[tokio::test]
-async fn the_kept_file_follows_the_chats_tabs() {
+async fn the_kept_file_follows_the_sessions_tabs() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "https://example.org/", "Other");
@@ -382,10 +382,10 @@ async fn the_kept_file_follows_the_chats_tabs() {
 async fn a_kept_file_not_as_written_is_none() {
     const URL: &str = "https://example.com/";
     let other = "https://example.net/";
-    // Chat 0 is `None`.
-    let tab = |chat: u8, number: u32, url: &str| {
-        let id = (chat > 0).then(|| format!("{chat:02x}").repeat(16));
-        let target = format!("t{chat}-{number}");
+    // Session 0 is `None`.
+    let tab = |session: u8, number: u32, url: &str| {
+        let id = (session > 0).then(|| format!("{session:02x}").repeat(16));
+        let target = format!("t{session}-{number}");
         json!({ "chat": id, "target": target, "number": number, "url": url })
     };
     let kept = |last: u32, tabs: Vec<Value>| {
@@ -404,10 +404,10 @@ async fn a_kept_file_not_as_written_is_none() {
     let read_known = read_kept(URL, &known.to_string()).await;
     assert_eq!(read_known.unwrap().title, "Example");
 
-    // Each would give chat `None` its tab, if it were read.
-    let seven = (0..7).map(|chat| {
-        let url = if chat == 0 { URL } else { other };
-        tab(chat, u32::from(chat) + 1, url)
+    // Each would give session `None` its tab, if it were read.
+    let seven = (0..7).map(|session| {
+        let url = if session == 0 { URL } else { other };
+        tab(session, u32::from(session) + 1, url)
     });
     let padded = kept(1, vec![tab(0, 1, URL)]) + &" ".repeat(64 << 10);
     let long = format!("{URL}?{}", "a".repeat(Kept::MAX_URL));
@@ -416,7 +416,7 @@ async fn a_kept_file_not_as_written_is_none() {
         (URL, padded),
         // More tabs than the browser keeps.
         (URL, kept(7, seven.collect())),
-        // A chat, or a number, twice.
+        // A session, or a number, twice.
         (URL, kept(2, vec![tab(0, 1, other), tab(0, 2, URL)])),
         (URL, kept(1, vec![tab(1, 1, other), tab(0, 1, URL)])),
         // A number not given, or no room for more.
@@ -482,9 +482,9 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "chrome://settings/", "Settings");
-    let chat = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
     let driver = test_driver();
-    open_in(&driver, &*computer, chat(1), "https://example.com/")
+    open_in(&driver, &*computer, session(1), "https://example.com/")
         .await
         .unwrap();
     // A page `browser_open` wouldn't open, in tab `t2`.
@@ -493,26 +493,26 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
         .unwrap();
 
     // `lexebot` restarted, and attaches to the browser that ran on, whose
-    // kept file the agent's shell wrote: chat 1's tab is the settings page,
-    // chat 2's a tab the browser lacks, and chat 3's chat 1's.
+    // kept file the agent's shell wrote: session 1's tab is the settings page,
+    // session 2's a tab the browser lacks, and session 3's session 1's.
     drop(driver);
     let port = browser.port().unwrap();
     let port_file = FakeBrowser::port_file(port);
     write(&*computer, &config().port_file(), &port_file).await;
     let tab = |n: u8, target: &str| {
-        let chat = format!("{n:02x}").repeat(16);
-        json!({ "chat": chat, "target": target, "number": n, "url": "" })
+        let session = format!("{n:02x}").repeat(16);
+        json!({ "chat": session, "target": target, "number": n, "url": "" })
     };
     let tabs = [tab(1, "t2"), tab(2, "t9"), tab(3, "t1")];
     let kept = json!({ "last": 3, "tabs": tabs });
     write(&*computer, &config().tabs_file, &kept.to_string()).await;
     let driver = test_driver();
     for n in [1, 2] {
-        let why = read(&driver, &*computer, chat(n)).await.err().unwrap();
+        let why = read(&driver, &*computer, session(n)).await.err().unwrap();
         let why = why.to_string();
         assert!(why.contains(Driver::NO_TAB), "{n}: {why}");
     }
-    let example = read(&driver, &*computer, chat(3)).await.unwrap();
+    let example = read(&driver, &*computer, session(3)).await.unwrap();
     assert_eq!(example.title, "Example");
 }
 
@@ -556,11 +556,11 @@ async fn open(
 async fn open_in(
     driver: &Driver,
     computer: &dyn Machine,
-    chat: Chat,
+    session: Option<Session>,
     url: &str,
 ) -> Result<Loaded, DriverError> {
     let url = Url::parse(url).unwrap();
-    let outcome = driver.open(computer, chat, &url, &mut |_| ()).await?;
+    let outcome = driver.open(computer, session, &url, &mut |_| ()).await?;
     match outcome.shown {
         Shown::Page { loaded, .. } => Ok(loaded),
         _ => panic!("No page"),
@@ -570,25 +570,25 @@ async fn open_in(
 async fn read(
     driver: &Driver,
     computer: &dyn Machine,
-    chat: Chat,
+    session: Option<Session>,
 ) -> Result<Loaded, DriverError> {
-    let (loaded, _) = driver.read(computer, chat, &mut |_| ()).await?;
+    let (loaded, _) = driver.read(computer, session, &mut |_| ()).await?;
     Ok(loaded)
 }
 
-/// The tabs' numbers, and which are in use, as `chat` sees them.
+/// The tabs' numbers, and which are in use, as `session` sees them.
 async fn listed(
     driver: &Driver,
     computer: &dyn Machine,
-    chat: Chat,
+    session: Option<Session>,
 ) -> Vec<(u32, Option<InUse>)> {
-    let listed = driver.tabs(computer, chat, &mut |_| ()).await.unwrap();
+    let listed = driver.tabs(computer, session, &mut |_| ()).await.unwrap();
     let listed = listed.into_iter().map(|tab| (tab.number, tab.in_use));
     listed.collect()
 }
 
-/// What a new driver's read of chat `None` answers with `kept` as the file
-/// of [`Kept`], once a driver opened `url` in the chat's tab and the browser
+/// What a new driver's read of session `None` answers with `kept` as the file
+/// of [`Kept`], once a driver opened `url` in the session's tab and the browser
 /// was killed.
 async fn read_kept(url: &str, kept: &str) -> Result<Loaded, DriverError> {
     let (browser, computer) = FakeBrowser::on_machine();

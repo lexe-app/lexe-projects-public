@@ -24,7 +24,7 @@ use crate::{
     user_secrets::{self, Reach},
 };
 
-/// An act on the page in a chat's tab. A `reference` is `browser_read`'s,
+/// An act on the page in a session's tab. A `reference` is `browser_read`'s,
 /// as `e12`.
 pub enum Act {
     Click {
@@ -262,31 +262,31 @@ impl Open {
                              wasn't clicked. browser_key may reach it with \
                              Tab, then Enter.";
 
-    /// Does `act` in `target`'s tab, `chat`'s, then waits for what it set
+    /// Does `act` in `target`'s tab, `session`'s, then waits for what it set
     /// off.
     pub(super) async fn act(
         &mut self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         target: &TargetId,
         act: Act,
     ) -> Result<Outcome, DriverError> {
         let cdp = self.cdp.clone();
         let mut taking = self.downloading.take(&cdp).await?;
         let tab = self.tab(target)?;
-        let session = tab.session.clone();
-        let tree = cdp.call(Some(&session), &page::GetFrameTree {}).await;
+        let cdp_session = tab.session.clone();
+        let tree = cdp.call(Some(&cdp_session), &page::GetFrameTree {}).await;
         let main = tree.map_err(helpers::failed)?.frame_tree.frame;
         let mut events = cdp.events();
         let give_up = Instant::now() + Driver::LOAD;
 
         let did = match act {
             Act::Press(key) => {
-                Self::press(&cdp, &session, key.stroke).await?;
+                Self::press(&cdp, &cdp_session, key.stroke).await?;
                 None
             }
             Act::Back => {
-                Self::back(&cdp, &session).await?;
+                Self::back(&cdp, &cdp_session).await?;
                 None
             }
             Act::Click { reference } => {
@@ -328,25 +328,25 @@ impl Open {
         };
 
         let wait = Wait {
-            session: &session,
+            session: &cdp_session,
             target,
             frame: &main.id,
             loader: &main.loader_id,
         };
         let waited = wait.run(&mut events, &mut taking, give_up).await;
         let before = &main.loader_id;
-        let after = self.after(chat, target, before, did, waited, give_up);
+        let after = self.after(session, target, before, did, waited, give_up);
         let mut outcome = after.await?;
         outcome.happened.downloads = taking.finish(computer).await;
         Ok(outcome)
     }
 
     /// What an act in `target`'s tab, whose document was `before`, came to,
-    /// once [`Wait`] is done: a tab it opened, which becomes `chat`'s, or
+    /// once [`Wait`] is done: a tab it opened, which becomes `session`'s, or
     /// the page it went to, or the page's lines that changed.
     async fn after(
         &mut self,
-        chat: Chat,
+        session: Option<Session>,
         target: &TargetId,
         before: &page::LoaderId,
         did: Option<String>,
@@ -360,7 +360,7 @@ impl Open {
             tab.map(|(number, _)| (*number, opened))
         });
         if let Some((number, opened)) = opened {
-            self.chats.in_use.insert(chat, opened.clone());
+            self.sessions.in_use.insert(session, opened.clone());
             // Before it is attached, whose lifecycle events then come again.
             let mut events = self.cdp.events();
             self.bound(Some(&opened)).await?;

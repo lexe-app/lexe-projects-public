@@ -6,25 +6,25 @@
 //!   display, with a profile of its own on the data disk, and DevTools on a
 //!   port it picks, which it writes in the profile's `DevToolsActivePort` and
 //!   in its log.
-//! - Each chat has a tab in use, which its first `browser_open` takes: a blank
-//!   tab no chat uses, or a new one. The browser keeps [`Config::max_tabs`]
-//!   tabs at most, closing those unused longest.
+//! - Each session has a tab in use, which its first `browser_open` takes: a
+//!   blank tab no session uses, or a new one. The browser keeps
+//!   [`Config::max_tabs`] tabs at most, closing those unused longest.
 //! - Once no call has used it for [`Config::idle`], it is asked to close, which
-//!   saves its session, so the next start restores its tabs, of which each chat
-//!   takes back its own ([`Open::restore`]).
+//!   saves its session, so the next start restores its tabs, of which each
+//!   session takes back its own ([`Open::restore`]).
 //! - A browser that died or was closed, and a tab that was closed, is noticed
-//!   at the next call, which starts the browser again, or says the chat has no
-//!   tab.
+//!   at the next call, which starts the browser again, or says the session has
+//!   no tab.
 //! - A page's dialogs are answered as they open ([`Tab::track`]), its requests
 //!   for a permission refused without a window, and its downloads saved in the
 //!   Downloads folder, within bounds ([`download`]).
-//! - A person may watch a chat's tab and take its control, beside the calls
-//!   ([`live`]), and the chat's calls wait while they hold it.
-//! - As each call ends, which tab each chat uses is kept in a file of the
+//! - A person may watch a session's tab and take its control, beside the calls
+//!   ([`live`]), and the session's calls wait while they hold it.
+//! - As each call ends, which tab each session uses is kept in a file of the
 //!   computer's ([`Kept`]). A driver new to the browser, as after the computer
-//!   slept, gives each chat its tab back from it. The agent's shell, which
-//!   serves every chat, can write the file, so what is read from it is checked,
-//!   but the shell may still swap which chat has which web tab.
+//!   slept, gives each session its tab back from it. The agent's shell, which
+//!   serves every session, can write the file, so what is read from it is
+//!   checked, but the shell may still swap which session has which web tab.
 //! - The driver writes no file but that one, whole, by a rename, and only
 //!   renames and removes downloads. So a computer that sleeps leaves nothing of
 //!   it half written. The browser keeps its own stores safe.
@@ -107,7 +107,8 @@ pub struct Config {
 
 /// Whose tab a call is for: bytes the caller chooses, at most
 /// [`Session::MAX_LEN`], which the driver compares and keeps, as hex in the
-/// file of tabs ([`Config::tabs_file`]), and never reads.
+/// file of tabs ([`Config::tabs_file`]), and never reads. Each session's
+/// calls use a tab of their own, and calls of `None`, outside any, one too.
 #[derive(Copy, Clone, Eq, Hash, PartialEq)]
 pub struct Session {
     len: u8,
@@ -117,10 +118,6 @@ pub struct Session {
 
 /// [`Session::MAX_LEN`].
 const SESSION_LEN: usize = 64;
-
-/// A session whose calls use a tab of their own; `None` for calls outside
-/// any.
-pub type Chat = Option<Session>;
 
 /// Why a call failed.
 #[derive(Debug, thiserror::Error)]
@@ -153,7 +150,7 @@ pub struct Outcome {
 /// The page after a call.
 pub enum Shown {
     /// Another page, as one the call went to. If the call opened a tab,
-    /// which is now the chat's, its number.
+    /// which is now the session's, its number.
     Page {
         loaded: Loaded,
         new_tab: Option<u32>,
@@ -230,7 +227,7 @@ pub struct Listed {
     pub number: u32,
     pub title: String,
     pub url: String,
-    /// Whether it is the calling chat's tab in use, or another chat's.
+    /// Whether it is the calling session's tab in use, or another session's.
     pub in_use: Option<InUse>,
 }
 
@@ -245,9 +242,9 @@ struct State {
     open: Option<Open>,
     /// Closes the browser once no call has used it for [`Config::idle`].
     closer: Option<JoinHandle<()>>,
-    /// The chats of the browser the closer closed, whose tabs it restores
+    /// The sessions of the browser the closer closed, whose tabs it restores
     /// when it starts again.
-    closed: Option<Chats>,
+    closed: Option<Sessions>,
     /// What [`Kept`]'s file holds, as last written.
     kept: Option<Kept>,
 }
@@ -257,18 +254,18 @@ struct Open {
     cdp: Arc<Cdp>,
     /// The tabs attached to, by target.
     tabs: HashMap<TargetId, Tab>,
-    chats: Chats,
+    sessions: Sessions,
     downloading: Downloading,
     config: Arc<Config>,
     live: Arc<Live>,
 }
 
-/// Which tab each chat uses, kept across connections to one browser, whose
+/// Which tab each session uses, kept across connections to one browser, whose
 /// tabs keep their targets while it runs.
 #[derive(Default)]
-struct Chats {
-    /// Each chat's tab, which is no other chat's ([`Chats::give`]).
-    in_use: HashMap<Chat, TargetId>,
+struct Sessions {
+    /// Each session's tab, which is no other session's ([`Sessions::give`]).
+    in_use: HashMap<Option<Session>, TargetId>,
     /// Each tab's number and when a call last used it, by target.
     known: HashMap<TargetId, Known>,
     /// The number of the last tab numbered.
@@ -279,35 +276,36 @@ struct Known {
     /// Its number in the list, given as it is first seen and never given
     /// again.
     number: u32,
-    /// Its page's address when last seen, by which a chat finds its tab
+    /// Its page's address when last seen, by which a session finds its tab
     /// again once the browser has started anew.
     url: String,
     used: Option<Instant>,
 }
 
-/// Which tab each chat uses, as kept in a file of the computer's
+/// Which tab each session uses, as kept in a file of the computer's
 /// ([`Config::tabs_file`]). The agent's shell can write the file too, so
 /// what is read from it is bounded and checked ([`Kept::read`]).
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Kept {
-    /// [`Chats::last`].
+    /// [`Sessions::last`].
     last: u32,
-    /// The chats' tabs, by number.
+    /// The sessions' tabs, by number.
     tabs: Vec<KeptTab>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct KeptTab {
-    chat: Chat,
-    /// By which the chat finds its tab in the browser that ran on.
+    #[serde(rename = "chat")]
+    session: Option<Session>,
+    /// By which the session finds its tab in the browser that ran on.
     target: TargetId,
     number: u32,
-    /// Its page's web address, by which the chat finds its tab once the
+    /// Its page's web address, by which the session finds its tab once the
     /// browser has started anew, or empty if not kept ([`Kept::url`]).
     url: String,
 }
 
-/// A tab a chat uses.
+/// A tab a session uses.
 struct Tab {
     target: TargetId,
     session: SessionId,
@@ -338,7 +336,7 @@ struct Endpoint {
 struct Using {
     state: OwnedMutexGuard<State>,
     shared: Arc<AsyncMutex<State>>,
-    /// The call's count in the live view, for a call of a chat's.
+    /// The call's count in the live view, for a call of a session's.
     calling: Option<Calling>,
 }
 
@@ -367,7 +365,7 @@ impl Driver {
         // place or camera, refused without a window.
         "--deny-permission-prompts",
     ];
-    /// What a chat without a tab is told.
+    /// What a session without a tab is told.
     const NO_TAB: &str = "This chat has no tab in the browser: open a page \
                           with browser_open, or pick a tab with \
                           browser_tabs. The browser keeps a few tabs, \
@@ -422,17 +420,17 @@ impl Driver {
         }
     }
 
-    /// Whether `chat` has a tab, which it brings to the front, starting the
+    /// Whether `session` has a tab, which it brings to the front, starting the
     /// browser as a call does. Unlike the calls, it doesn't wait for a
     /// person who holds the tab's control.
     pub async fn has_tab(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<bool, DriverError> {
         let mut using = self.using(computer, say).await?;
-        let target = using.open().chat_tab(chat).await;
+        let target = using.open().session_tab(session).await;
         using.keep(computer).await;
         Ok(target?.is_some())
     }
@@ -442,23 +440,23 @@ impl Driver {
         self.live.is_poisoned()
     }
 
-    /// Goes to `url` in `chat`'s tab, opening one if it has none, and waits
+    /// Goes to `url` in `session`'s tab, opening one if it has none, and waits
     /// for the page to load, for [`Self::LOAD`] at most, then to go quiet,
     /// for [`Self::QUIET`] at most. `say` is told what it does that takes a
     /// while.
     pub async fn open(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         url: &Url,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Outcome, DriverError> {
-        let mut using = self.using_for(computer, chat, say).await?;
+        let mut using = self.using_for(computer, session, say).await?;
         let outcome = async {
             let open = using.open();
-            let target = match open.chat_tab(chat).await? {
+            let target = match open.session_tab(session).await? {
                 Some(target) => target,
-                None => open.new_tab(chat).await?,
+                None => open.new_tab(session).await?,
             };
             open.go(computer, &target, url).await
         }
@@ -467,18 +465,18 @@ impl Driver {
         outcome
     }
 
-    /// The page in `chat`'s tab, as it is now, and what it did since the
+    /// The page in `session`'s tab, as it is now, and what it did since the
     /// last call.
     pub async fn read(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Loaded, Happened), DriverError> {
-        let mut using = self.using_for(computer, chat, say).await?;
+        let mut using = self.using_for(computer, session, say).await?;
         let read = async {
             let open = using.open();
-            let target = open.chat_tab(chat).await?;
+            let target = open.session_tab(session).await?;
             let target = target.ok_or_else(helpers::no_tab)?;
             let loading = open.arrive(&target).await?;
             open.look(&target, loading).await
@@ -488,25 +486,25 @@ impl Driver {
         read
     }
 
-    /// Does `act` in `chat`'s tab, then waits for what it set off
+    /// Does `act` in `session`'s tab, then waits for what it set off
     /// ([`act`]).
     pub async fn act(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         mut act: Act,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Outcome, DriverError> {
         if let Act::Upload { path, .. } = &mut act {
             *path = Self::file(computer, path).await?;
         }
-        let mut using = self.using_for(computer, chat, say).await?;
+        let mut using = self.using_for(computer, session, say).await?;
         let outcome = async {
             let open = using.open();
-            let target = open.chat_tab(chat).await?;
+            let target = open.session_tab(session).await?;
             let target = target.ok_or_else(helpers::no_tab)?;
             open.arrive(&target).await?;
-            open.act(computer, chat, &target, act).await
+            open.act(computer, session, &target, act).await
         }
         .await;
         using.keep(computer).await;
@@ -517,34 +515,34 @@ impl Driver {
     pub async fn tabs(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Vec<Listed>, DriverError> {
-        let mut using = self.using_for(computer, chat, say).await?;
+        let mut using = self.using_for(computer, session, say).await?;
         let listed = async {
             let open = using.open();
-            open.chat_tab(chat).await?;
-            open.listed(chat).await
+            open.session_tab(session).await?;
+            open.listed(session).await
         }
         .await;
         using.keep(computer).await;
         listed
     }
 
-    /// Makes tab `number` `chat`'s tab in use, and no other chat's, and
+    /// Makes tab `number` `session`'s tab in use, and no other session's, and
     /// reads its page.
     pub async fn switch(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Loaded, Happened), DriverError> {
         let (mut using, target) =
-            self.using_numbered(computer, chat, number, say).await?;
+            self.using_numbered(computer, session, number, say).await?;
         let read = async {
             let open = using.open();
-            open.chats.give(chat, target.clone());
+            open.sessions.give(session, target.clone());
             open.use_tab(&target).await?;
             let loading = open.arrive(&target).await?;
             open.look(&target, loading).await
@@ -558,15 +556,15 @@ impl Driver {
     pub async fn close(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Vec<Listed>, DriverError> {
         let (mut using, target) =
-            self.using_numbered(computer, chat, number, say).await?;
+            self.using_numbered(computer, session, number, say).await?;
         let open = using.open();
         open.close_tab(&target).await;
-        let listed = open.listed(chat).await;
+        let listed = open.listed(session).await;
         using.keep(computer).await;
         listed
     }
@@ -586,37 +584,37 @@ impl Driver {
             })
     }
 
-    /// The browser, attached or started, for one call of `chat`'s, once no
+    /// The browser, attached or started, for one call of `session`'s, once no
     /// person holds control of its tab.
     async fn using_for(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
-        let calling = Calling::new(&self.live, chat);
-        let mut using = self.using_free(computer, chat, say).await?;
+        let calling = Calling::new(&self.live, session);
+        let mut using = self.using_free(computer, session, say).await?;
         using.calling = Some(calling);
         Ok(using)
     }
 
-    /// The browser for one call of `chat`'s that switches to or closes tab
-    /// `number`, once no person holds control of the tab as any chat's, and
-    /// the tab, which no other chat has from then on.
+    /// The browser for one call of `session`'s that switches to or closes tab
+    /// `number`, once no person holds control of the tab as any session's, and
+    /// the tab, which no other session has from then on.
     async fn using_numbered(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Using, TargetId), DriverError> {
-        let calling = Calling::new(&self.live, chat);
+        let calling = Calling::new(&self.live, session);
         loop {
-            let mut using = self.using_free(computer, chat, say).await?;
+            let mut using = self.using_free(computer, session, say).await?;
             let open = using.open();
-            open.chat_tab(chat).await?;
+            open.session_tab(session).await?;
             let target = open.numbered(number)?;
-            if self.live.take_tab(chat, &target) {
+            if self.live.take_tab(session, &target) {
                 using.calling = Some(calling);
                 return Ok((using, target));
             }
@@ -626,18 +624,18 @@ impl Driver {
     }
 
     /// The browser, attached or started, once no person holds control of
-    /// `chat`'s tab.
+    /// `session`'s tab.
     async fn using_free(
         &self,
         computer: &dyn Machine,
-        chat: Chat,
+        session: Option<Session>,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
         loop {
-            self.live.until_free(chat, say).await;
+            self.live.until_free(session, say).await;
             let using = self.using(computer, say).await?;
             // A person may have taken control while the call waited.
-            if self.live.is_free(chat) {
+            if self.live.is_free(session) {
                 return Ok(using);
             }
         }
@@ -663,34 +661,35 @@ impl Driver {
         if let Some(closer) = state.closer.take() {
             closer.abort();
         }
-        // Which tab each chat uses outlives the connection, and the browser
+        // Which tab each session uses outlives the connection, and the browser
         // too: its next start restores its tabs, under new targets.
-        let mut chats = state.closed.take();
+        let mut sessions = state.closed.take();
         if let Some(open) = &mut state.open
             && !open.check().await
         {
-            chats = state.open.take().map(|open| open.chats);
+            sessions = state.open.take().map(|open| open.sessions);
         }
         if state.open.is_none() {
             // A driver new to the browser, as after the computer slept,
-            // takes the chats it kept.
-            if chats.is_none() {
-                chats =
-                    Kept::read(computer, &self.config).await.map(Kept::chats);
+            // takes the sessions it kept.
+            if sessions.is_none() {
+                sessions = Kept::read(computer, &self.config)
+                    .await
+                    .map(Kept::sessions);
             }
             let (mut open, attached) = self.connect(computer, say).await?;
-            if let Some(chats) = chats {
+            if let Some(sessions) = sessions {
                 // The browser that ran on kept its tabs' targets.
                 match attached {
-                    true => open.adopt(chats).await?,
-                    false => open.restore(chats).await?,
+                    true => open.adopt(sessions).await?,
+                    false => open.restore(sessions).await?,
                 }
             }
             state.open = Some(open);
         }
         if let Some(open) = &mut state.open {
-            for (chat, target) in self.live.take_opened(&open.cdp) {
-                open.chats.give(chat, target);
+            for (session, target) in self.live.take_opened(&open.cdp) {
+                open.sessions.give(session, target);
             }
         }
         Ok(Using {
@@ -789,7 +788,7 @@ impl Driver {
         if let Some(open) = state.open.take() {
             // As a person closes it, which saves its session.
             let _ = open.cdp.call(None, &browser::Close {}).await;
-            state.closed = Some(open.chats);
+            state.closed = Some(open.sessions);
         }
     }
 }
@@ -894,7 +893,7 @@ impl Open {
         Ok(Self {
             cdp,
             tabs: HashMap::new(),
-            chats: Chats::default(),
+            sessions: Sessions::default(),
             downloading,
             config,
             live,
@@ -907,30 +906,33 @@ impl Open {
             && self.cdp.call(None, &target::GetTargets {}).await.is_ok()
     }
 
-    /// `chat`'s tab, attached, unless it has none. Closes the tabs past
+    /// `session`'s tab, attached, unless it has none. Closes the tabs past
     /// [`Config::max_tabs`] first, but for it.
-    async fn chat_tab(
+    async fn session_tab(
         &mut self,
-        chat: Chat,
+        session: Option<Session>,
     ) -> Result<Option<TargetId>, DriverError> {
         self.tab_list().await?;
-        let target = self.chats.in_use.get(&chat).cloned();
+        let target = self.sessions.in_use.get(&session).cloned();
         self.bound(target.as_ref()).await?;
         let Some(target) = target else {
             return Ok(None);
         };
         self.use_tab(&target).await?;
-        if self.live.take_touched(chat) {
+        if self.live.take_touched(session) {
             self.tab(&target)?.refs.stale();
         }
         Ok(Some(target))
     }
 
-    /// A tab for `chat`, which has none: a blank tab no chat uses, or else a
-    /// new one.
-    async fn new_tab(&mut self, chat: Chat) -> Result<TargetId, DriverError> {
+    /// A tab for `session`, which has none: a blank tab no session uses, or
+    /// else a new one.
+    async fn new_tab(
+        &mut self,
+        session: Option<Session>,
+    ) -> Result<TargetId, DriverError> {
         let tabs = self.tab_list().await?;
-        let used = self.chats.in_use.values().collect::<HashSet<_>>();
+        let used = self.sessions.in_use.values().collect::<HashSet<_>>();
         let blank = tabs.into_iter().find(|(_, info)| {
             !used.contains(&info.target_id) && helpers::is_blank(&info.url)
         });
@@ -944,39 +946,41 @@ impl Open {
                 created.map_err(helpers::failed)?.target_id
             }
         };
-        self.chats.in_use.insert(chat, target.clone());
+        self.sessions.in_use.insert(session, target.clone());
         self.bound(Some(&target)).await?;
         self.use_tab(&target).await?;
         Ok(target)
     }
 
-    /// Gives each chat of `before`, the chats of this browser as it ran on,
-    /// its tab back. The kept file can name any target ([`Kept`]), so only a
-    /// tab of the browser's at a web address, as `browser_open` opens, or a
-    /// blank one is given back.
-    async fn adopt(&mut self, before: Chats) -> Result<(), DriverError> {
-        self.chats = before;
+    /// Gives each session of `before`, the sessions of this browser as it ran
+    /// on, its tab back. The kept file can name any target ([`Kept`]), so
+    /// only a tab of the browser's at a web address, as `browser_open`
+    /// opens, or a blank one is given back.
+    async fn adopt(&mut self, before: Sessions) -> Result<(), DriverError> {
+        self.sessions = before;
         let tabs = self.tab_list().await?;
         let fit = tabs.iter().filter(|(_, info)| {
             helpers::is_web(&info.url) || helpers::is_blank(&info.url)
         });
         let fit = fit.map(|(_, info)| &info.target_id);
         let fit = fit.collect::<HashSet<_>>();
-        self.chats.in_use.retain(|_, target| fit.contains(target));
+        self.sessions
+            .in_use
+            .retain(|_, target| fit.contains(target));
         Ok(())
     }
 
-    /// Gives each chat of `before`, the chats of a browser that has since
+    /// Gives each session of `before`, the sessions of a browser that has since
     /// closed, the tab restored from its own, with its number: the first
     /// not yet given whose page is at the same address.
-    async fn restore(&mut self, before: Chats) -> Result<(), DriverError> {
+    async fn restore(&mut self, before: Sessions) -> Result<(), DriverError> {
         // The tabs not restored are numbered after `before`'s, which the
         // restored tabs keep.
-        self.chats.last = self.chats.last.max(before.last);
+        self.sessions.last = self.sessions.last.max(before.last);
         let tabs = self.tab_list().await?;
         let mut left =
             tabs.into_iter().map(|(_, info)| info).collect::<Vec<_>>();
-        for (chat, target) in before.in_use {
+        for (session, target) in before.in_use {
             let Some(was) = before.known.get(&target) else {
                 continue;
             };
@@ -987,10 +991,10 @@ impl Open {
                 continue;
             };
             let restored = left.remove(at).target_id;
-            if let Some(known) = self.chats.known.get_mut(&restored) {
+            if let Some(known) = self.sessions.known.get_mut(&restored) {
                 known.number = was.number;
             }
-            self.chats.in_use.insert(chat, restored);
+            self.sessions.in_use.insert(session, restored);
         }
         Ok(())
     }
@@ -1008,18 +1012,18 @@ impl Open {
         let live = tabs.iter().map(|info| &info.target_id);
         let live = live.collect::<HashSet<_>>();
         self.tabs.retain(|target, _| live.contains(target));
-        let chats = &mut self.chats;
-        chats.in_use.retain(|_, target| live.contains(target));
-        chats.known.retain(|target, _| live.contains(target));
+        let sessions = &mut self.sessions;
+        sessions.in_use.retain(|_, target| live.contains(target));
+        sessions.known.retain(|target, _| live.contains(target));
 
         let mut tabs = tabs
             .into_iter()
             .map(|info| {
                 let target = info.target_id.clone();
-                let known = chats.known.entry(target).or_insert_with(|| {
-                    chats.last += 1;
+                let known = sessions.known.entry(target).or_insert_with(|| {
+                    sessions.last += 1;
                     Known {
-                        number: chats.last,
+                        number: sessions.last,
                         url: String::new(),
                         used: None,
                     }
@@ -1032,10 +1036,13 @@ impl Open {
         Ok(tabs)
     }
 
-    /// The tabs, by number, and which are in use, as `chat` sees them.
-    async fn listed(&mut self, chat: Chat) -> Result<Vec<Listed>, DriverError> {
-        let here = self.chats.in_use.get(&chat).cloned();
-        let elsewhere = self.chats.in_use.values().cloned();
+    /// The tabs, by number, and which are in use, as `session` sees them.
+    async fn listed(
+        &mut self,
+        session: Option<Session>,
+    ) -> Result<Vec<Listed>, DriverError> {
+        let here = self.sessions.in_use.get(&session).cloned();
+        let elsewhere = self.sessions.in_use.values().cloned();
         let elsewhere = elsewhere.collect::<HashSet<_>>();
         let tabs = self.tab_list().await?;
         let listed = tabs.into_iter().map(|(number, info)| {
@@ -1056,7 +1063,7 @@ impl Open {
 
     /// The tab numbered `number`.
     fn numbered(&self, number: u32) -> Result<TargetId, DriverError> {
-        let mut known = self.chats.known.iter();
+        let mut known = self.sessions.known.iter();
         let found = known.find(|(_, known)| known.number == number);
         found.map(|(target, _)| target.clone()).ok_or_else(|| {
             DriverError::Failed(format!(
@@ -1073,7 +1080,7 @@ impl Open {
             let tab = tab.map_err(helpers::failed)?;
             self.tabs.insert(target.clone(), tab);
         }
-        if let Some(known) = self.chats.known.get_mut(target) {
+        if let Some(known) = self.sessions.known.get_mut(target) {
             known.used = Some(Instant::now());
         }
         // So that the desktop shows the page a call acts on.
@@ -1085,9 +1092,9 @@ impl Open {
         Ok(())
     }
 
-    /// Publishes the tab each chat uses to the live view.
+    /// Publishes the tab each session uses to the live view.
     fn publish(&self) {
-        self.live.publish(&self.cdp, &self.chats.in_use);
+        self.live.publish(&self.cdp, &self.sessions.in_use);
     }
 
     /// Closes the tabs unused longest, those no call has used first, until
@@ -1109,7 +1116,7 @@ impl Open {
                 Some(target) != keep && !self.live.is_held(target)
             })
             .map(|(number, info)| {
-                let used = self.chats.known.get(&info.target_id);
+                let used = self.sessions.known.get(&info.target_id);
                 (used.and_then(|known| known.used), number, info.target_id)
             })
             .collect::<Vec<_>>();
@@ -1127,8 +1134,8 @@ impl Open {
         };
         let _ = self.cdp.call(None, &close).await;
         self.tabs.remove(target);
-        self.chats.in_use.retain(|_, used| used != target);
-        self.chats.known.remove(target);
+        self.sessions.in_use.retain(|_, used| used != target);
+        self.sessions.known.remove(target);
     }
 
     /// `target`'s tab, attached.
@@ -1205,7 +1212,7 @@ impl Open {
         }
         let session = tab.session.clone();
         // A blank tab, or one of the browser's own pages, has none to come.
-        let known = self.chats.known.get(target);
+        let known = self.sessions.known.get(target);
         let url = known.map(|known| known.url.clone()).unwrap_or_default();
         if !helpers::is_web(&url) {
             return Ok(false);
@@ -1264,7 +1271,7 @@ impl Open {
         };
         let info = cdp.call(None, &info).await.map_err(failed)?;
         let (url, title) = (info.target_info.url, info.target_info.title);
-        if let Some(known) = self.chats.known.get_mut(target) {
+        if let Some(known) = self.sessions.known.get_mut(target) {
             known.url.clone_from(&url);
         }
         let tree = cdp.call(on, &page::GetFrameTree {}).await;
@@ -1493,11 +1500,11 @@ impl Open {
     }
 }
 
-impl Chats {
-    /// Makes `target` `chat`'s tab, and no other chat's.
-    fn give(&mut self, chat: Chat, target: TargetId) {
+impl Sessions {
+    /// Makes `target` `session`'s tab, and no other session's.
+    fn give(&mut self, session: Option<Session>, target: TargetId) {
         self.in_use.retain(|_, used| *used != target);
-        self.in_use.insert(chat, target);
+        self.in_use.insert(session, target);
     }
 }
 
@@ -1509,12 +1516,12 @@ impl Kept {
     /// The largest `last` read, which leaves room for the numbers to come.
     const MAX_LAST: u32 = 1 << 30;
 
-    /// What keeps `chats`: their tabs, the first `max_tabs` by number.
-    fn of(chats: &Chats, max_tabs: usize) -> Self {
-        let tabs = chats.in_use.iter().filter_map(|(chat, target)| {
-            let known = chats.known.get(target)?;
+    /// What keeps `sessions`: their tabs, the first `max_tabs` by number.
+    fn of(sessions: &Sessions, max_tabs: usize) -> Self {
+        let tabs = sessions.in_use.iter().filter_map(|(session, target)| {
+            let known = sessions.known.get(target)?;
             Some(KeptTab {
-                chat: *chat,
+                session: *session,
                 target: target.clone(),
                 number: known.number,
                 url: Self::url(&known.url),
@@ -1524,7 +1531,7 @@ impl Kept {
         tabs.sort_by_key(|tab| tab.number);
         tabs.truncate(max_tabs);
         Self {
-            last: chats.last,
+            last: sessions.last,
             tabs,
         }
     }
@@ -1551,18 +1558,19 @@ impl Kept {
     }
 
     /// Whether it could have been written: `max_tabs` tabs at most, of
-    /// distinct chats, targets and numbers, each number from 1 to `last`,
+    /// distinct sessions, targets and numbers, each number from 1 to `last`,
     /// which is [`Self::MAX_LAST`] at most.
     fn is_sound(&self, max_tabs: usize) -> bool {
         let tabs = &self.tabs;
-        let chats = tabs.iter().map(|tab| tab.chat).collect::<HashSet<_>>();
+        let sessions =
+            tabs.iter().map(|tab| tab.session).collect::<HashSet<_>>();
         let targets = tabs.iter().map(|tab| &tab.target);
         let targets = targets.collect::<HashSet<_>>();
         let numbers = tabs.iter().map(|tab| tab.number);
         let numbers = numbers.collect::<HashSet<_>>();
         tabs.len() <= max_tabs
             && self.last <= Self::MAX_LAST
-            && [chats.len(), targets.len(), numbers.len()] == [tabs.len(); 3]
+            && [sessions.len(), targets.len(), numbers.len()] == [tabs.len(); 3]
             && numbers
                 .iter()
                 .all(|number| (1..=self.last).contains(number))
@@ -1583,11 +1591,11 @@ impl Kept {
         computer.rename(new, file).await
     }
 
-    /// The chats it keeps, as those of a browser that has since closed.
-    fn chats(self) -> Chats {
-        let mut chats = Chats {
+    /// The sessions it keeps, as those of a browser that has since closed.
+    fn sessions(self) -> Sessions {
+        let mut sessions = Sessions {
             last: self.last,
-            ..Chats::default()
+            ..Sessions::default()
         };
         for tab in self.tabs {
             let known = Known {
@@ -1595,10 +1603,10 @@ impl Kept {
                 url: tab.url,
                 used: None,
             };
-            chats.in_use.insert(tab.chat, tab.target.clone());
-            chats.known.insert(tab.target, known);
+            sessions.in_use.insert(tab.session, tab.target.clone());
+            sessions.known.insert(tab.target, known);
         }
-        chats
+        sessions
     }
 
     /// `url`, if it is kept: a web address of [`Self::MAX_URL`] bytes at
@@ -1798,7 +1806,7 @@ impl Using {
         self.state.open.as_mut().expect("Open while used")
     }
 
-    /// Keeps which tab each chat uses ([`Kept`]), as the call ends, if it
+    /// Keeps which tab each session uses ([`Kept`]), as the call ends, if it
     /// changed. A write that fails leaves the file as it was.
     async fn keep(&mut self, computer: &dyn Machine) {
         let state = &mut *self.state;
@@ -1809,7 +1817,7 @@ impl Using {
         if open.tab_list().await.is_err() {
             return;
         }
-        let kept = Kept::of(&open.chats, open.config.max_tabs);
+        let kept = Kept::of(&open.sessions, open.config.max_tabs);
         if state.kept.as_ref() == Some(&kept) {
             return;
         }
@@ -1869,7 +1877,7 @@ mod helpers {
         DriverError::Failed(why)
     }
 
-    /// What a chat without a tab is told.
+    /// What a session without a tab is told.
     pub(super) fn no_tab() -> DriverError {
         DriverError::Failed(Driver::NO_TAB.to_owned())
     }
