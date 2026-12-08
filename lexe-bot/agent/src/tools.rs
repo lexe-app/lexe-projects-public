@@ -255,6 +255,11 @@ impl<'a> ToolContext<'a> {
         &self.blobs
     }
 
+    /// The effects the call has recorded, in order.
+    pub fn effects(&self) -> &[(String, Value)] {
+        &self.effects
+    }
+
     /// The effects the call recorded and the blobs it gave, in order.
     pub(crate) fn into_parts(self) -> (Vec<(String, Value)>, Vec<BlobRef>) {
         (self.effects, self.blobs)

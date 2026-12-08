@@ -1032,6 +1032,16 @@ impl ConnectionProvider {
         }
     }
 
+    /// The name of its cloud files, as the user knows it, if it can grant
+    /// them.
+    pub fn drive(self) -> Option<&'static str> {
+        match self {
+            Self::Google => Some("Google Drive"),
+            Self::Dropbox => Some("Dropbox"),
+            Self::Microsoft | Self::Unknown => None,
+        }
+    }
+
     /// What a connection at the provider can grant.
     pub fn grants(self) -> &'static [Grant] {
         match self {

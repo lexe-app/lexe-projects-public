@@ -1512,6 +1512,42 @@ mod test {
         assert_eq!(connections.resolve(Grant::Mail, Some(full)), Ok(microsoft));
     }
 
+    /// Google's mail and Dropbox's files at one address: a bare address
+    /// goes to the one that grants the kind, until Google grants files too,
+    /// when it names both for files. Each one's name names it.
+    #[test]
+    fn dropbox_files_share_an_address_with_google() {
+        let ada = Some("ada@example.com");
+        let dropbox = Connection {
+            provider: ConnectionProvider::Dropbox,
+            ..connection("ada@example.com", &[Grant::Files])
+        };
+        let mail = connection("ada@example.com", &[Grant::Mail]);
+        let connections = FakeConnections::new("http://127.0.0.1:1");
+        connections.add(mail.clone(), Ok("google".to_owned()));
+        connections.add(dropbox.clone(), Ok("dropbox".to_owned()));
+        assert_eq!(connections.resolve(Grant::Files, ada), Ok(dropbox.clone()));
+        assert_eq!(connections.resolve(Grant::Mail, ada), Ok(mail));
+
+        let drive = connection("ada@example.com", &[Grant::Mail, Grant::Files]);
+        let connections = FakeConnections::new("http://127.0.0.1:1");
+        connections.add(drive.clone(), Ok("google".to_owned()));
+        connections.add(dropbox.clone(), Ok("dropbox".to_owned()));
+        assert_eq!(
+            connections.resolve(Grant::Files, ada),
+            Err(ResolveError::SharedAddress {
+                names: vec![
+                    "ada@example.com (Google)".to_owned(),
+                    "ada@example.com (Dropbox)".to_owned(),
+                ],
+            }),
+        );
+        assert_eq!(connections.resolve(Grant::Mail, ada), Ok(drive.clone()));
+        let named = |name| connections.resolve(Grant::Files, Some(name));
+        assert_eq!(named("ada@example.com (dropbox)"), Ok(dropbox));
+        assert_eq!(named("ada@example.com (Google)"), Ok(drive));
+    }
+
     /// A broken connection grants nothing: the working one resolves, and
     /// one named, or the only one, says it is broken.
     #[test]

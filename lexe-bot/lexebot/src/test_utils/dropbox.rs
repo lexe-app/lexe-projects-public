@@ -96,6 +96,8 @@ struct Inner {
     revocations: usize,
     /// Each call to the API: its path.
     calls: Vec<String>,
+    /// The id the next upload's answer gives in place of the file's.
+    upload_id: Option<String>,
 }
 
 /// A grant: its account, its scopes, and the refresh token it came of.
@@ -224,6 +226,12 @@ impl FakeDropbox {
     /// Whether `token` is live.
     pub fn is_live(&self, token: &str) -> bool {
         self.state.inner.lock().unwrap().tokens.contains_key(token)
+    }
+
+    /// Has the next upload's answer give `id` in place of the file's, as
+    /// any provider might.
+    pub fn answer_upload_id(&self, id: &str) {
+        self.state.inner.lock().unwrap().upload_id = Some(id.to_owned());
     }
 }
 
@@ -646,9 +654,14 @@ async fn call(
                 );
             }
             let id = inner.add(&account, path, Some(body.to_vec()));
+            let answered = inner.upload_id.take();
             let entries = &inner.entries[&account];
             let entry = entries.iter().find(|e| e.id == id).unwrap();
-            Json(metadata(entry, false)).into_response()
+            let mut answer = metadata(entry, false);
+            if let Some(id) = answered {
+                answer["id"] = json!(id);
+            }
+            Json(answer).into_response()
         }
         _ => (StatusCode::NOT_FOUND, "Unknown API function").into_response(),
     }

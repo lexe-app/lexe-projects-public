@@ -995,6 +995,37 @@ async fn a_flow_connects_dropbox() {
     running.stop().await;
 }
 
+/// Google's mail and Dropbox's files at one address both connect: Dropbox
+/// connects beside Ada's Google account at her address.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropbox_connects_beside_google_at_one_address() {
+    let (world, dropbox) = dropbox_world().await;
+    // This world signs in at Dropbox only, so Ada at Google is written as
+    // already connected.
+    let google = FakeGoogle::start().await;
+    let (ada, record) = world.grant(&google, &ada());
+    world.set_vault(1, &vault_of(&[&ada]));
+    world.write_as_home(vec![record]);
+    dropbox.consent(DropboxConsent::Allow {
+        account: DropboxAccount::new("dbid:ada", "Ada@Example.com"),
+        unticked: Vec::new(),
+    });
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client =
+        Client::ready_at(&running, ConnectionProvider::Dropbox).await;
+
+    let (flow, url) = client.open(&[Grant::Files]).await;
+    browse(&url).await;
+    let at_dropbox = connected(client.ended(flow).await);
+    assert_ne!(at_dropbox, ada.connection);
+    let model = world.model();
+    let state = |id| model.connection(&id).unwrap().state.clone();
+    assert_eq!(state(at_dropbox), ConnectionState::Connected);
+    assert_eq!(state(ada.connection), ConnectionState::Connected);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// Dropbox grants files alone, so a flow there for mail opens nothing. A
 /// sign-in that leaves a scope out, or says no, connects nothing.
 #[tokio::test(flavor = "multi_thread")]

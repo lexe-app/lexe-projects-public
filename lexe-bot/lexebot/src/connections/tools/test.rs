@@ -593,6 +593,11 @@ fn each_gate_follows_its_input() {
         ("search_mail", json!({}), None, None),
         ("read_mail", json!({ "id": "m1" }), None, None),
         ("save_attachment", json!({}), ask, None),
+        ("search_cloud_files", json!({}), None, None),
+        ("list_cloud_folder", json!({}), None, None),
+        ("read_cloud_file", json!({ "id": "f1" }), None, None),
+        ("save_cloud_file", json!({}), ask, None),
+        ("upload_cloud_file", json!({}), ask, None),
         ("draft_mail", json!({}), ask, None),
         ("send_mail", json!({}), signed, signed),
         ("list_calendars", json!({}), None, None),
@@ -1050,7 +1055,11 @@ async fn the_list_says_how_to_mend() {
     };
     world.connections.add(broken, Ok("ya29.x".to_owned()));
     let list = world.run("list_connections", json!({})).await.unwrap();
-    assert_eq!(list["providers"], json!(["google", "microsoft"]));
+    let providers = json!({
+        "google": ["mail", "calendar", "files"],
+        "microsoft": ["mail", "calendar"],
+    });
+    assert_eq!(list["providers"], providers);
     let mend = &list["connections"][0]["mend"];
     assert_eq!(
         mend,
