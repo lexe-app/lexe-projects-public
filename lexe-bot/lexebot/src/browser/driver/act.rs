@@ -270,7 +270,7 @@ impl Open {
         chat: Chat,
         target: &TargetId,
         act: Act,
-    ) -> Result<Outcome, ToolError> {
+    ) -> Result<Outcome, DriverError> {
         let cdp = self.cdp.clone();
         let mut taking = self.downloading.take(&cdp).await?;
         let tab = self.tab(target)?;
@@ -352,7 +352,7 @@ impl Open {
         did: Option<String>,
         waited: Waited,
         give_up: Instant,
-    ) -> Result<Outcome, ToolError> {
+    ) -> Result<Outcome, DriverError> {
         let mut dialogs = self.tab(target)?.take_dialogs();
         let tabs = self.tab_list().await?;
         let opened = waited.opened.and_then(|opened| {
@@ -413,7 +413,7 @@ impl Open {
         tab: &Tab,
         session: &SessionId,
         node: BackendNodeId,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         let (x, y) = Self::point(cdp, tab, session, node).await?;
         let steps = [
             (MouseEventKind::Moved, "none", 0, 0),
@@ -447,8 +447,8 @@ impl Open {
         tab: &Tab,
         session: &SessionId,
         node: BackendNodeId,
-    ) -> Result<(f64, f64), ToolError> {
-        let unshown = || ToolError::Failed(Self::UNSHOWN.to_owned());
+    ) -> Result<(f64, f64), DriverError> {
+        let unshown = || DriverError::Failed(Self::UNSHOWN.to_owned());
         let on = Some(session);
         let scroll = dom::ScrollIntoViewIfNeeded {
             backend_node_id: node,
@@ -510,7 +510,7 @@ impl Open {
                  first.",
                 &[("over_it", &over)],
             ),
-            None => ToolError::Failed(Self::UNREACHED.to_owned()),
+            None => DriverError::Failed(Self::UNREACHED.to_owned()),
         })
     }
 
@@ -616,7 +616,7 @@ impl Open {
         tab: &Tab,
         thing: &Thing,
         text: &str,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         thing.check_typeable()?;
         Self::click_and_focus(cdp, tab, thing).await?;
         Self::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
@@ -641,7 +641,7 @@ impl Open {
         cdp: &Arc<Cdp>,
         tab: &Tab,
         thing: &Thing,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         Self::click(cdp, tab, &thing.session, thing.node).await?;
         let focus = dom::Focus {
             backend_node_id: thing.node,
@@ -659,7 +659,7 @@ impl Open {
         tab: &Tab,
         thing: &Thing,
         option: &str,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         thing.check(
             thing.tag == "SELECT",
             "It isn't a list to choose from. A list the page draws itself is \
@@ -743,7 +743,7 @@ impl Open {
     async fn options(
         cdp: &Cdp,
         thing: &Thing,
-    ) -> Result<Vec<ListOption>, ToolError> {
+    ) -> Result<Vec<ListOption>, DriverError> {
         let query = accessibility::QueryAxTree {
             backend_node_id: thing.node,
             role: "option".to_owned(),
@@ -776,7 +776,7 @@ impl Open {
         tab: &Tab,
         thing: &Thing,
         path: String,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         let disabled = "It is disabled, so it takes no file now.";
         thing.check(!thing.disabled, disabled)?;
         let on = Some(&thing.session);
@@ -825,9 +825,9 @@ impl Open {
         thing.check(chooser.is_some(), opened)?;
         let asked = "The page asked for a file in a way the browser tools \
                      can't answer.";
-        let set = set.ok_or_else(|| ToolError::Failed(asked.to_owned()))?;
+        let set = set.ok_or_else(|| DriverError::Failed(asked.to_owned()))?;
         set.map_err(|error| {
-            ToolError::Failed(format!("The file didn't go in: {error}"))
+            DriverError::Failed(format!("The file didn't go in: {error}"))
         })?;
         Ok(())
     }
@@ -837,7 +837,7 @@ impl Open {
         cdp: &Arc<Cdp>,
         session: &SessionId,
         stroke: Stroke,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         let down = input::DispatchKeyEvent {
             kind: match stroke.text {
                 Some(_) => KeyEventKind::KeyDown,
@@ -870,7 +870,7 @@ impl Open {
         cdp: &Arc<Cdp>,
         session: &SessionId,
         events: Vec<C>,
-    ) -> Result<(), ToolError>
+    ) -> Result<(), DriverError>
     where
         C: Command + Send + Sync + 'static,
         C::Returns: Send,
@@ -888,12 +888,12 @@ impl Open {
             sent
         });
         let sent = sending.await;
-        let sent = sent.map_err(|e| ToolError::Failed(e.to_string()))?;
+        let sent = sent.map_err(|e| DriverError::Failed(e.to_string()))?;
         sent.map_err(helpers::failed)
     }
 
     /// Goes back to the page before in `session`'s tab.
-    async fn back(cdp: &Cdp, session: &SessionId) -> Result<(), ToolError> {
+    async fn back(cdp: &Cdp, session: &SessionId) -> Result<(), DriverError> {
         let on = Some(session);
         let history = cdp.call(on, &page::GetNavigationHistory {}).await;
         let history = history.map_err(helpers::failed)?;
@@ -901,7 +901,7 @@ impl Open {
         let entry = before.and_then(|before| history.entries.get(before));
         let entry = entry.ok_or_else(|| {
             let why = "There is no page before this one in the tab.";
-            ToolError::Failed(why.to_owned())
+            DriverError::Failed(why.to_owned())
         })?;
         let back = page::NavigateToHistoryEntry { entry_id: entry.id };
         cdp.call(on, &back).await.map_err(helpers::failed)?;
@@ -916,10 +916,10 @@ impl Thing {
         tab: &Tab,
         main: &page::Frame,
         reference: &str,
-    ) -> Result<Self, ToolError> {
-        let gone = || ToolError::Failed(Open::GONE.to_owned());
+    ) -> Result<Self, DriverError> {
+        let gone = || DriverError::Failed(Open::GONE.to_owned());
         let found = tab.refs.node(&main.loader_id, reference);
-        let (session, node) = found.map_err(ToolError::Failed)?.clone();
+        let (session, node) = found.map_err(DriverError::Failed)?.clone();
         let on = Some(&session);
         let tree = accessibility::GetPartialAxTree {
             backend_node_id: node,
@@ -958,7 +958,7 @@ impl Thing {
     }
 
     /// Fails, naming the thing, unless one can type into it.
-    fn check_typeable(&self) -> Result<(), ToolError> {
+    fn check_typeable(&self) -> Result<(), DriverError> {
         let list = "It is a list: choose from it with browser_choose.";
         self.check(self.tag != "SELECT", list)?;
         self.check(self.editable, "It can't be typed into.")?;
@@ -968,7 +968,7 @@ impl Thing {
     }
 
     /// Fails with `why`, naming the thing, unless `ok`.
-    fn check(&self, ok: bool, why: &str) -> Result<(), ToolError> {
+    fn check(&self, ok: bool, why: &str) -> Result<(), DriverError> {
         match ok {
             true => Ok(()),
             false => Err(helpers::refusal(why, &[("thing", &self.label)])),
@@ -997,7 +997,7 @@ impl PageSecret {
         tab: &Tab,
         main: &page::Frame,
         thing: &Thing,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         thing.check_typeable()?;
         let frame = self.frame_of(cdp, main, thing).await?;
 
@@ -1011,7 +1011,7 @@ impl PageSecret {
         cdp.call(Some(&thing.session), &insert).await.map_err(|_| {
             let why = "The browser failed as the secret went in: read the \
                        page to see whether the field holds it.";
-            ToolError::Failed(why.to_owned())
+            DriverError::Failed(why.to_owned())
         })?;
         Ok(())
     }
@@ -1025,7 +1025,7 @@ impl PageSecret {
         cdp: &Cdp,
         main: &page::Frame,
         thing: &Thing,
-    ) -> Result<page::FrameId, ToolError> {
+    ) -> Result<page::FrameId, DriverError> {
         if !self.admits(&main.url) {
             return Err(self.elsewhere("This page is elsewhere."));
         }
@@ -1046,7 +1046,7 @@ impl PageSecret {
             }
             frames.extend(&at.child_frames);
         }
-        Err(ToolError::Failed(Open::GONE.to_owned()))
+        Err(DriverError::Failed(Open::GONE.to_owned()))
     }
 
     /// Fails unless `thing` holds the page's focus, in `frame`, whose
@@ -1056,8 +1056,8 @@ impl PageSecret {
         cdp: &Cdp,
         thing: &Thing,
         frame: &page::FrameId,
-    ) -> Result<(), ToolError> {
-        let moved = || ToolError::Failed(Self::MOVED.to_owned());
+    ) -> Result<(), DriverError> {
+        let moved = || DriverError::Failed(Self::MOVED.to_owned());
         let now = FieldFrame::read(cdp, thing).await.map_err(|_| moved())?;
         let held = now.focused
             && now.id == *frame
@@ -1092,18 +1092,18 @@ impl PageSecret {
     }
 
     /// The refusal of a field whose page isn't at the call's site.
-    fn off_site(&self) -> ToolError {
+    fn off_site(&self) -> DriverError {
         let site = &self.site;
-        ToolError::Failed(format!(
+        DriverError::Failed(format!(
             "The field isn't on a page at {site}: nothing was typed."
         ))
     }
 
     /// The refusal of a page or a frame not on its sites, which `what`
     /// says.
-    fn elsewhere(&self, what: &str) -> ToolError {
+    fn elsewhere(&self, what: &str) -> DriverError {
         let (name, sites) = (&self.name, self.sites.join(", "));
-        ToolError::Failed(format!(
+        DriverError::Failed(format!(
             "{name} is typed only on a page of one of its sites, at an \
              https address without a port: {sites}. {what}"
         ))
@@ -1112,8 +1112,8 @@ impl PageSecret {
 
 impl FieldFrame {
     /// The frame of `thing`, a field: the root of the document it is in.
-    async fn read(cdp: &Cdp, thing: &Thing) -> Result<Self, ToolError> {
-        let gone = || ToolError::Failed(Open::GONE.to_owned());
+    async fn read(cdp: &Cdp, thing: &Thing) -> Result<Self, DriverError> {
+        let gone = || DriverError::Failed(Open::GONE.to_owned());
         let tree = accessibility::GetPartialAxTree {
             backend_node_id: thing.node,
             fetch_relatives: true,
@@ -1159,8 +1159,8 @@ impl Remote {
         cdp: &Cdp,
         tab: &Tab,
         session: &SessionId,
-    ) -> Result<Self, ToolError> {
-        let unshown = || ToolError::Failed(Open::UNSHOWN.to_owned());
+    ) -> Result<Self, DriverError> {
+        let unshown = || DriverError::Failed(Open::UNSHOWN.to_owned());
         let target = tab.frames.lock().unwrap().get(session).cloned();
         let target = target.ok_or_else(unshown)?;
         let on = Some(&tab.session);

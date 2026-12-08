@@ -31,8 +31,8 @@ use serde_json::{Value, json};
 use self::{
     act::BrowserAct,
     driver::{
-        Config, Downloads, Driver, Happened, InUse, Listed, Loaded, Outcome,
-        Saved, Shown,
+        Config, Downloads, Driver, DriverError, Happened, InUse, Listed,
+        Loaded, Outcome, Saved, Shown,
     },
     page::View,
 };
@@ -229,7 +229,8 @@ impl BrowserOpen {
         let computer = cx.computer().await?;
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
-        let outcome = self.0.open(computer, chat, &url, &mut say).await?;
+        let outcome = self.0.open(computer, chat, &url, &mut say).await;
+        let outcome = outcome.map_err(helpers::tool_error)?;
         Ok(helpers::outcome(&outcome)?.to_string())
     }
 }
@@ -308,7 +309,8 @@ impl BrowserRead {
         let chat = cx.chat();
         let computer = cx.computer().await?;
         let mut say = |text: &str| cx.output(text);
-        let (loaded, happened) = self.0.read(computer, chat, &mut say).await?;
+        let read = self.0.read(computer, chat, &mut say).await;
+        let (loaded, happened) = read.map_err(helpers::tool_error)?;
         let mut answer = helpers::answer(&loaded);
         helpers::add_happened(&mut answer, &happened);
         let max = helpers::MAX_TEXT;
@@ -415,7 +417,8 @@ impl BrowserTabs {
             )),
             (Some(switch), None) => {
                 let switched = self.0.switch(computer, chat, switch, &mut say);
-                let (loaded, happened) = switched.await?;
+                let (loaded, happened) =
+                    switched.await.map_err(helpers::tool_error)?;
                 let mut answer = helpers::top(&loaded)?;
                 let now = format!("Tab {switch} is now this chat's tab.");
                 answer["switched"] = json!(now);
@@ -424,12 +427,14 @@ impl BrowserTabs {
             }
             (None, Some(close)) => {
                 let tabs = self.0.close(computer, chat, close, &mut say);
-                let mut answer = helpers::tabs(&tabs.await?);
+                let tabs = tabs.await.map_err(helpers::tool_error)?;
+                let mut answer = helpers::tabs(&tabs);
                 answer["closed"] = json!(format!("Closed tab {close}."));
                 Ok(answer.to_string())
             }
             (None, None) => {
-                let tabs = self.0.tabs(computer, chat, &mut say).await?;
+                let tabs = self.0.tabs(computer, chat, &mut say).await;
+                let tabs = tabs.map_err(helpers::tool_error)?;
                 Ok(helpers::tabs(&tabs).to_string())
             }
         }
@@ -567,7 +572,8 @@ impl Tool for BrowserHandOver {
         let chat = cx.chat();
         let computer = cx.computer().await?;
         let mut say = |text: &str| cx.output(text);
-        match self.0.has_tab(computer, chat, &mut say).await? {
+        let has_tab = self.0.has_tab(computer, chat, &mut say).await;
+        match has_tab.map_err(helpers::tool_error)? {
             true => Ok(Self::HANDED_OVER.to_owned()),
             false => Err(ToolError::Failed(Self::NO_PAGE.to_owned())),
         }
@@ -621,6 +627,14 @@ mod helpers {
                            browser_open.";
     /// What a page without text says.
     const EMPTY: &str = "The page shows no text.";
+
+    /// The driver's failure, as a call's.
+    pub(super) fn tool_error(error: DriverError) -> ToolError {
+        match error {
+            DriverError::Computer(error) => ToolError::Computer(error),
+            DriverError::Failed(why) => ToolError::Failed(why),
+        }
+    }
 
     /// The gate of an act, which changes the page: an approval, unless the
     /// agent runs without asking, as `shell`'s.

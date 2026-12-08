@@ -115,7 +115,7 @@ impl Downloading {
 
     /// Has the browser save downloads that begin, as the calling call's,
     /// until the hold it answers goes.
-    pub(super) async fn take(&self, cdp: &Cdp) -> Result<Taking, ToolError> {
+    pub(super) async fn take(&self, cdp: &Cdp) -> Result<Taking, DriverError> {
         self.0.watched.lock().unwrap().call = Some(CallDownloads::default());
         let taking = Taking {
             shared: self.0.clone(),

@@ -118,7 +118,8 @@ impl BrowserAct {
         let chat = cx.chat();
         let computer = cx.computer().await?;
         let mut say = |text: &str| cx.output(text);
-        let outcome = self.driver.act(computer, chat, act, &mut say).await?;
+        let outcome = self.driver.act(computer, chat, act, &mut say).await;
+        let outcome = outcome.map_err(helpers::tool_error)?;
         let mut answer = helpers::outcome(&outcome)?;
         if let Some(name) = secret {
             let typed = format!("The secret {name}, which you don't see.");

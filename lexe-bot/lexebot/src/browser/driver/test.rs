@@ -152,7 +152,7 @@ async fn a_failed_load_says_so_and_a_download_is_saved() {
     let driver = test_driver();
 
     let failed = open(&driver, &*computer, "https://nowhere.example/").await;
-    let Err(ToolError::Failed(why)) = failed else {
+    let Err(DriverError::Failed(why)) = failed else {
         panic!("loaded");
     };
     assert_eq!(why, "The page didn't load: net::ERR_NAME_NOT_RESOLVED");
@@ -180,7 +180,7 @@ async fn a_browser_that_cant_start_says_why() {
     });
     let driver = test_driver();
     let failed = open(&driver, &*computer, "https://example.com/").await;
-    let Err(ToolError::Failed(why)) = failed else {
+    let Err(DriverError::Failed(why)) = failed else {
         panic!("started");
     };
     assert!(why.ends_with("Missing X server or $DISPLAY"), "{why}");
@@ -191,7 +191,7 @@ async fn a_browser_that_cant_start_says_why() {
         status: ExitStatus::Code(127),
     });
     let failed = open(&driver, &*computer, "https://example.com/").await;
-    let Err(ToolError::Failed(why)) = failed else {
+    let Err(DriverError::Failed(why)) = failed else {
         panic!("started");
     };
     assert_eq!(
@@ -501,7 +501,7 @@ async fn open(
     driver: &Driver,
     computer: &dyn Computer,
     url: &str,
-) -> Result<Loaded, ToolError> {
+) -> Result<Loaded, DriverError> {
     open_in(driver, computer, None, url).await
 }
 
@@ -510,7 +510,7 @@ async fn open_in(
     computer: &dyn Computer,
     chat: Chat,
     url: &str,
-) -> Result<Loaded, ToolError> {
+) -> Result<Loaded, DriverError> {
     let url = Url::parse(url).unwrap();
     let outcome = driver.open(computer, chat, &url, &mut |_| ()).await?;
     match outcome.shown {
@@ -523,7 +523,7 @@ async fn read(
     driver: &Driver,
     computer: &dyn Computer,
     chat: Chat,
-) -> Result<Loaded, ToolError> {
+) -> Result<Loaded, DriverError> {
     let (loaded, _) = driver.read(computer, chat, &mut |_| ()).await?;
     Ok(loaded)
 }
@@ -542,7 +542,7 @@ async fn listed(
 /// What a new driver's read of chat `None` answers with `kept` as the file
 /// of [`Kept`], once a driver opened `url` in the chat's tab and the browser
 /// was killed.
-async fn read_kept(url: &str, kept: &str) -> Result<Loaded, ToolError> {
+async fn read_kept(url: &str, kept: &str) -> Result<Loaded, DriverError> {
     let (browser, computer) = FakeBrowser::on_computer();
     serve(&browser, url, "Example");
     open(&test_driver(), &*computer, url).await.unwrap();

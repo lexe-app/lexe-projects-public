@@ -37,10 +37,7 @@ use std::{
     time::Duration,
 };
 
-use lexe_bot_agent::{
-    computer::{Computer, ComputerError, Exec, ExitStatus},
-    tools::ToolError,
-};
+use lexe_bot_agent::computer::{Computer, ComputerError, Exec, ExitStatus};
 use lexe_bot_core::ids::NodeId;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -94,6 +91,17 @@ pub struct Config {
 /// A chat, by its root node, whose calls use a tab of their own; `None` for
 /// calls outside a chat.
 pub type Chat = Option<NodeId>;
+
+/// Why a call failed.
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    /// The computer failed.
+    #[error(transparent)]
+    Computer(#[from] ComputerError),
+    /// The call failed, as the text says, for a model to read.
+    #[error("{0}")]
+    Failed(String),
+}
 
 /// The page in a tab.
 pub struct Loaded {
@@ -403,7 +411,7 @@ impl Driver {
         computer: &dyn Computer,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<bool, ToolError> {
+    ) -> Result<bool, DriverError> {
         let mut using = self.using(computer, say).await?;
         let target = using.open().chat_tab(chat).await;
         using.keep(computer).await;
@@ -425,7 +433,7 @@ impl Driver {
         chat: Chat,
         url: &Url,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Outcome, ToolError> {
+    ) -> Result<Outcome, DriverError> {
         let mut using = self.using_for(computer, chat, say).await?;
         let outcome = async {
             let open = using.open();
@@ -447,7 +455,7 @@ impl Driver {
         computer: &dyn Computer,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<(Loaded, Happened), ToolError> {
+    ) -> Result<(Loaded, Happened), DriverError> {
         let mut using = self.using_for(computer, chat, say).await?;
         let read = async {
             let open = using.open();
@@ -469,7 +477,7 @@ impl Driver {
         chat: Chat,
         mut act: Act,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Outcome, ToolError> {
+    ) -> Result<Outcome, DriverError> {
         if let Act::Upload { path, .. } = &mut act {
             *path = Self::file(computer, path).await?;
         }
@@ -492,7 +500,7 @@ impl Driver {
         computer: &dyn Computer,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Vec<Listed>, ToolError> {
+    ) -> Result<Vec<Listed>, DriverError> {
         let mut using = self.using_for(computer, chat, say).await?;
         let listed = async {
             let open = using.open();
@@ -512,7 +520,7 @@ impl Driver {
         chat: Chat,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<(Loaded, Happened), ToolError> {
+    ) -> Result<(Loaded, Happened), DriverError> {
         let (mut using, target) =
             self.using_numbered(computer, chat, number, say).await?;
         let read = async {
@@ -534,7 +542,7 @@ impl Driver {
         chat: Chat,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Vec<Listed>, ToolError> {
+    ) -> Result<Vec<Listed>, DriverError> {
         let (mut using, target) =
             self.using_numbered(computer, chat, number, say).await?;
         let open = using.open();
@@ -549,13 +557,13 @@ impl Driver {
     async fn file(
         computer: &dyn Computer,
         path: &str,
-    ) -> Result<String, ToolError> {
+    ) -> Result<String, DriverError> {
         let script = r#"p=${1#"~/"}; [ -f "$p" ] && realpath -e -- "$p""#;
         helpers::path(computer, script, &[path])
             .await
             .ok_or_else(|| {
                 let why = "There is no file at that path on your computer.";
-                ToolError::Failed(why.to_owned())
+                DriverError::Failed(why.to_owned())
             })
     }
 
@@ -566,7 +574,7 @@ impl Driver {
         computer: &dyn Computer,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Using, ToolError> {
+    ) -> Result<Using, DriverError> {
         let calling = Calling::new(&self.live, chat);
         let mut using = self.using_free(computer, chat, say).await?;
         using.calling = Some(calling);
@@ -582,7 +590,7 @@ impl Driver {
         chat: Chat,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<(Using, TargetId), ToolError> {
+    ) -> Result<(Using, TargetId), DriverError> {
         let calling = Calling::new(&self.live, chat);
         loop {
             let mut using = self.using_free(computer, chat, say).await?;
@@ -605,7 +613,7 @@ impl Driver {
         computer: &dyn Computer,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Using, ToolError> {
+    ) -> Result<Using, DriverError> {
         loop {
             self.live.until_free(chat, say).await;
             let using = self.using(computer, say).await?;
@@ -621,7 +629,7 @@ impl Driver {
         &self,
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Using, ToolError> {
+    ) -> Result<Using, DriverError> {
         let state = self.state.clone().lock_owned().await;
         self.using_locked(state, computer, say).await
     }
@@ -632,7 +640,7 @@ impl Driver {
         mut state: OwnedMutexGuard<State>,
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<Using, ToolError> {
+    ) -> Result<Using, DriverError> {
         if let Some(closer) = state.closer.take() {
             closer.abort();
         }
@@ -678,7 +686,7 @@ impl Driver {
         &self,
         computer: &dyn Computer,
         say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<(Open, bool), ToolError> {
+    ) -> Result<(Open, bool), DriverError> {
         let connect = async |endpoint: &Endpoint| {
             let (max_read, live) = (self.config.max_read, self.live.clone());
             Open::connect(computer, endpoint, max_read, live).await
@@ -694,7 +702,7 @@ impl Driver {
         let open = connect(&endpoint).await;
         let open = open.map_err(|e| {
             let why = format!("The browser started, but didn't answer: {e}");
-            ToolError::Failed(why)
+            DriverError::Failed(why)
         })?;
         Ok((open, false))
     }
@@ -703,7 +711,7 @@ impl Driver {
     async fn start(
         &self,
         computer: &dyn Computer,
-    ) -> Result<Endpoint, ToolError> {
+    ) -> Result<Endpoint, DriverError> {
         let tries = (Self::START_SECS * 10).to_string();
         let script = ["sh", "-c", Self::START, "sh", Self::DIR, tries.as_str()];
         let command = [self.config.command.as_str()];
@@ -722,16 +730,16 @@ impl Driver {
                 let stdout = String::from_utf8_lossy(&stdout);
                 Endpoint::parse(&stdout).ok_or_else(|| {
                     let why = "The browser didn't say where its DevTools are";
-                    ToolError::Failed(why.to_owned())
+                    DriverError::Failed(why.to_owned())
                 })
             }
-            Some(ExitStatus::Code(127)) => Err(ToolError::Failed(format!(
+            Some(ExitStatus::Code(127)) => Err(DriverError::Failed(format!(
                 "The browser, {command}, isn't installed on this computer"
             ))),
             _ => {
                 let log = String::from_utf8_lossy(&stderr);
                 let log = helpers::tail(log.trim(), 2000);
-                Err(ToolError::Failed(format!(
+                Err(DriverError::Failed(format!(
                     "The browser didn't start. Its log ends:\n{log}"
                 )))
             }
@@ -838,7 +846,7 @@ impl Open {
     async fn chat_tab(
         &mut self,
         chat: Chat,
-    ) -> Result<Option<TargetId>, ToolError> {
+    ) -> Result<Option<TargetId>, DriverError> {
         self.tab_list().await?;
         let target = self.chats.in_use.get(&chat).cloned();
         self.bound(target.as_ref()).await?;
@@ -854,7 +862,7 @@ impl Open {
 
     /// A tab for `chat`, which has none: a blank tab no chat uses, or else a
     /// new one.
-    async fn new_tab(&mut self, chat: Chat) -> Result<TargetId, ToolError> {
+    async fn new_tab(&mut self, chat: Chat) -> Result<TargetId, DriverError> {
         let tabs = self.tab_list().await?;
         let used = self.chats.in_use.values().collect::<HashSet<_>>();
         let blank = tabs.into_iter().find(|(_, info)| {
@@ -880,7 +888,7 @@ impl Open {
     /// its tab back. The kept file can name any target ([`Kept`]), so only a
     /// tab of the browser's at a web address, as `browser_open` opens, or a
     /// blank one is given back.
-    async fn adopt(&mut self, before: Chats) -> Result<(), ToolError> {
+    async fn adopt(&mut self, before: Chats) -> Result<(), DriverError> {
         self.chats = before;
         let tabs = self.tab_list().await?;
         let fit = tabs.iter().filter(|(_, info)| {
@@ -895,7 +903,7 @@ impl Open {
     /// Gives each chat of `before`, the chats of a browser that has since
     /// closed, the tab restored from its own, with its number: the first
     /// not yet given whose page is at the same address.
-    async fn restore(&mut self, before: Chats) -> Result<(), ToolError> {
+    async fn restore(&mut self, before: Chats) -> Result<(), DriverError> {
         // The tabs not restored are numbered after `before`'s, which the
         // restored tabs keep.
         self.chats.last = self.chats.last.max(before.last);
@@ -923,7 +931,9 @@ impl Open {
 
     /// The browser's tabs, by number, each numbered as it is first seen.
     /// Forgets the tabs that went.
-    async fn tab_list(&mut self) -> Result<Vec<(u32, TargetInfo)>, ToolError> {
+    async fn tab_list(
+        &mut self,
+    ) -> Result<Vec<(u32, TargetInfo)>, DriverError> {
         let targets = self.cdp.call(None, &target::GetTargets {}).await;
         let targets = targets.map_err(helpers::failed)?.target_infos;
         let tabs = targets.into_iter().filter(|info| info.kind == "page");
@@ -957,7 +967,7 @@ impl Open {
     }
 
     /// The tabs, by number, and which are in use, as `chat` sees them.
-    async fn listed(&mut self, chat: Chat) -> Result<Vec<Listed>, ToolError> {
+    async fn listed(&mut self, chat: Chat) -> Result<Vec<Listed>, DriverError> {
         let here = self.chats.in_use.get(&chat).cloned();
         let elsewhere = self.chats.in_use.values().cloned();
         let elsewhere = elsewhere.collect::<HashSet<_>>();
@@ -979,11 +989,11 @@ impl Open {
     }
 
     /// The tab numbered `number`.
-    fn numbered(&self, number: u32) -> Result<TargetId, ToolError> {
+    fn numbered(&self, number: u32) -> Result<TargetId, DriverError> {
         let mut known = self.chats.known.iter();
         let found = known.find(|(_, known)| known.number == number);
         found.map(|(target, _)| target.clone()).ok_or_else(|| {
-            ToolError::Failed(format!(
+            DriverError::Failed(format!(
                 "There is no tab {number}: browser_tabs lists the tabs."
             ))
         })
@@ -991,7 +1001,7 @@ impl Open {
 
     /// Attaches to `target`'s tab, unless it is, and brings it to the front,
     /// as a call now uses it.
-    async fn use_tab(&mut self, target: &TargetId) -> Result<(), ToolError> {
+    async fn use_tab(&mut self, target: &TargetId) -> Result<(), DriverError> {
         if !self.tabs.contains_key(target) {
             let tab = Tab::attach(&self.cdp, target).await;
             let tab = tab.map_err(helpers::failed)?;
@@ -1020,7 +1030,7 @@ impl Open {
     async fn bound(
         &mut self,
         keep: Option<&TargetId>,
-    ) -> Result<(), ToolError> {
+    ) -> Result<(), DriverError> {
         let tabs = self.tab_list().await?;
         let over = tabs.len().saturating_sub(Driver::MAX_TABS);
         if over == 0 {
@@ -1056,7 +1066,7 @@ impl Open {
     }
 
     /// `target`'s tab, attached.
-    fn tab(&mut self, target: &TargetId) -> Result<&mut Tab, ToolError> {
+    fn tab(&mut self, target: &TargetId) -> Result<&mut Tab, DriverError> {
         self.tabs.get_mut(target).ok_or_else(helpers::no_tab)
     }
 
@@ -1068,7 +1078,7 @@ impl Open {
         computer: &dyn Computer,
         target: &TargetId,
         url: &Url,
-    ) -> Result<Outcome, ToolError> {
+    ) -> Result<Outcome, DriverError> {
         let tab = self.tab(target)?;
         tab.settled = true;
         let session = tab.session.clone();
@@ -1097,7 +1107,7 @@ impl Open {
         }
         if let Some(error) = navigated.error_text {
             let why = format!("The page didn't load: {error}");
-            return Err(ToolError::Failed(why));
+            return Err(DriverError::Failed(why));
         }
 
         let loading = match &navigated.loader_id {
@@ -1122,7 +1132,7 @@ impl Open {
     /// does, if no call has since the tab was attached. The browser restores
     /// its tabs as it starts, so a call just after may come before their
     /// pages. Answers whether it is still loading.
-    async fn arrive(&mut self, target: &TargetId) -> Result<bool, ToolError> {
+    async fn arrive(&mut self, target: &TargetId) -> Result<bool, DriverError> {
         let tab = self.tab(target)?;
         if tab.settled {
             return Ok(false);
@@ -1159,7 +1169,7 @@ impl Open {
         &mut self,
         target: &TargetId,
         loading: bool,
-    ) -> Result<(Loaded, Happened), ToolError> {
+    ) -> Result<(Loaded, Happened), DriverError> {
         let loaded = self.read(target, loading).await?;
         let happened = Happened {
             dialogs: self.tab(target)?.take_dialogs(),
@@ -1178,7 +1188,7 @@ impl Open {
         &mut self,
         target: &TargetId,
         loading: bool,
-    ) -> Result<Loaded, ToolError> {
+    ) -> Result<Loaded, DriverError> {
         let failed = helpers::failed;
         let cdp = &self.cdp;
         let tab = self.tabs.get_mut(target).ok_or_else(helpers::no_tab)?;
@@ -1194,7 +1204,7 @@ impl Open {
         let tree = cdp.call(on, &page::GetFrameTree {}).await;
         let tree = tree.map_err(failed)?.frame_tree;
         if tree.frame.mime_type == "application/pdf" {
-            return Err(ToolError::Failed(
+            return Err(DriverError::Failed(
                 "The page is a PDF, which browser_read doesn't read. The \
                  shell can download it, with `curl -LO <url>`, for \
                  pdftotext to read."
@@ -1207,7 +1217,7 @@ impl Open {
         let main = Self::frame(cdp, &tab.session, None, None, left).await;
         let (main, bytes) = main.map_err(|error| match error {
             CdpError::TooLarge(_) =>
-                ToolError::Failed(Self::TOO_LARGE.to_owned()),
+                DriverError::Failed(Self::TOO_LARGE.to_owned()),
             error => failed(error),
         })?;
         left -= bytes;
@@ -1375,7 +1385,7 @@ impl Open {
         events: &mut Events,
         target: &TargetId,
         give_up: Instant,
-    ) -> Result<bool, ToolError> {
+    ) -> Result<bool, DriverError> {
         let tab = self.tab(target)?;
         tab.settled = true;
         let session = tab.session.clone();
@@ -1783,29 +1793,29 @@ mod helpers {
     }
 
     /// A failure of the browser's, for the model.
-    pub(super) fn failed(error: CdpError) -> ToolError {
+    pub(super) fn failed(error: CdpError) -> DriverError {
         let why = match error {
             CdpError::Closed => "The browser closed".to_owned(),
             CdpError::Timeout(_) =>
                 "The browser didn't answer in time".to_owned(),
             error => format!("The browser failed: {error}"),
         };
-        ToolError::Failed(why)
+        DriverError::Failed(why)
     }
 
     /// What a chat without a tab is told.
-    pub(super) fn no_tab() -> ToolError {
-        ToolError::Failed(Driver::NO_TAB.to_owned())
+    pub(super) fn no_tab() -> DriverError {
+        DriverError::Failed(Driver::NO_TAB.to_owned())
     }
 
     /// A refusal for the model: `why`, and the page's words it names, as
     /// `named`'s fields, framed.
-    pub(super) fn refusal(why: &str, named: &[(&str, &str)]) -> ToolError {
+    pub(super) fn refusal(why: &str, named: &[(&str, &str)]) -> DriverError {
         let mut answer = json!({ "error": why });
         for (field, text) in named {
             answer[*field] = untrusted::short(text);
         }
-        ToolError::Failed(answer.to_string())
+        DriverError::Failed(answer.to_string())
     }
 
     /// Whether `url` is a web address, as `browser_open` opens.
