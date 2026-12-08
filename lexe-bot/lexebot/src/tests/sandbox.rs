@@ -743,19 +743,19 @@ async fn commands_reach_only_what_is_shared() {
     assert_eq!(world.shell("cat ~/.gitconfig").await.unwrap(), "[user]");
     let cache = "mkdir ~/.cache/tool && echo c > ~/.cache/tool/c";
     world.shell(cache).await.unwrap();
-    // The home folder closed, a command starts in `~/lexe.bot`.
-    let own = home.join("lexe.bot").display().to_string();
+    // The home folder closed, a command starts in `~/lexebot`.
+    let own = home.join(folders::OWN).display().to_string();
     assert_eq!(world.shell("pwd -P").await.unwrap(), own);
 }
 
-/// With only `~/docs` shared, so that commands start in `~/lexe.bot`, the
+/// With only `~/docs` shared, so that commands start in `~/lexebot`, the
 /// file tools and `search` take `~` as the home folder, and a relative path
-/// as from `~/lexe.bot`.
+/// as from `~/lexebot`.
 #[tokio::test]
 async fn tilde_is_the_home_folder() {
     let world = World::new(false).await;
     let home = &world.home;
-    let own = home.join("lexe.bot");
+    let own = home.join(folders::OWN);
     for dir in [home.join("docs"), own.join("docs")] {
         fs::create_dir_all(dir).unwrap();
     }
@@ -775,7 +775,7 @@ async fn tilde_is_the_home_folder() {
     let listed = world.call("list", json!({ "path": "~" })).await;
     let refused = listed.unwrap_err();
     assert!(refused.contains("call request_folder"), "{refused}");
-    let write = json!({ "path": "~/lexe.bot/x.txt", "content": "x" });
+    let write = json!({ "path": "~/lexebot/x.txt", "content": "x" });
     world.call("write", write).await.unwrap();
     assert_eq!(fs::read_to_string(own.join("x.txt")).unwrap(), "x");
 

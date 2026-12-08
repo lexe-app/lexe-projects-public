@@ -99,8 +99,8 @@ fn laptop_seed() -> Vec<(&'static str, Content)> {
         ("Documents/acme/brief.md", text(BRIEF)),
         ("Documents/data.csv", text(DATA)),
         ("Downloads/archive.zip", Content::File(ARCHIVE.into())),
-        ("lexe.bot/notes/2026-11-18.md", text(DAY)),
-        ("lexe.bot/todo.md", text(QUESTIONS)),
+        ("lexebot/notes/2026-11-18.md", text(DAY)),
+        ("lexebot/todo.md", text(QUESTIONS)),
     ]
 }
 
@@ -370,7 +370,7 @@ impl Tree {
     /// "Work laptop"'s files as it starts: its own folder, which it shares
     /// to change, and `~/Documents`, which it shares to read only.
     pub(super) fn laptop() -> Self {
-        let shares = vec![("~/lexe.bot", false), ("~/Documents", true)];
+        let shares = vec![("~/lexebot", false), ("~/Documents", true)];
         Self {
             shares,
             ..Self::seeded(laptop_seed())

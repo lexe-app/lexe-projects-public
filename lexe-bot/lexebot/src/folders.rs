@@ -1,5 +1,5 @@
 //! A machine home's shared folders: those the user shares with its agent,
-//! as `folders.json` in the state directory keeps them, and `~/lexe.bot`,
+//! as `folders.json` in the state directory keeps them, and `~/lexebot`,
 //! the agent's own, always. With the places that hold keys or logins, which
 //! are guarded, and those programs need, they make the whitelist that bounds
 //! the agent in the folders the user governs: the home folder, and those
@@ -29,7 +29,7 @@ pub(crate) mod ask;
 pub(crate) mod request;
 
 /// The agent's own folder, in the home folder: always shared to change.
-pub const OWN: &str = "lexe.bot";
+pub const OWN: &str = "lexebot";
 
 /// What the user reads before sharing a guarded place.
 pub const GUARDED_WARNING: &str =
@@ -109,7 +109,7 @@ impl Folders {
         })
     }
 
-    /// The folders shared on `machine`, and `~/lexe.bot` made if missing.
+    /// The folders shared on `machine`, and `~/lexebot` made if missing.
     /// A home from before the list, whose `config.json` is there but not its
     /// list, keeps its reach: it gets a list that shares the home folder,
     /// each guarded place, and each other root there is, to change.
@@ -236,7 +236,7 @@ impl Folders {
         self.protected.iter().any(|place| place.path == path)
     }
 
-    /// The shared folders, `~/lexe.bot` first.
+    /// The shared folders, `~/lexebot` first.
     pub fn list(&self) -> Vec<Share> {
         let own = Share {
             path: helpers::own(&self.home),
@@ -504,7 +504,7 @@ mod helpers {
     pub(super) const SHARED: &str = "You work on the user's own computer, \
         in the folders the user shares with you:";
 
-    /// What `~/lexe.bot` is for.
+    /// What `~/lexebot` is for.
     pub(super) const OWN_USE: &str = "Keep your own files here.";
 
     /// What the `<folders>` section says of the rest.
@@ -516,7 +516,7 @@ mod helpers {
 
     /// The bounds of the agent of a home whose user's home folder is at the
     /// real path `home`, for `shared`, its commands run in `sandbox`'s
-    /// sandbox if any: they start in `~/lexe.bot` if the agent can't read
+    /// sandbox if any: they start in `~/lexebot` if the agent can't read
     /// the home folder.
     pub(super) fn bounds(
         drives: &[PathBuf],
@@ -542,7 +542,7 @@ mod helpers {
         })
     }
 
-    /// The whitelist for `shared` and `~/lexe.bot`, with the guarded and
+    /// The whitelist for `shared` and `~/lexebot`, with the guarded and
     /// tool places there are, the user's home folder at the real path
     /// `home` and the other roots at `drives`. A guarded place is guarded
     /// though missing, so that a command that makes it can't then use it.
@@ -625,7 +625,7 @@ mod helpers {
         drives.iter().map(real)
     }
 
-    /// `~/lexe.bot`, in the home folder at the real path `home`.
+    /// `~/lexebot`, in the home folder at the real path `home`.
     pub(super) fn own(home: &Path) -> PathBuf {
         let own = home.join(OWN);
         own.canonicalize().unwrap_or(own)
@@ -698,7 +698,7 @@ mod test {
 
     use super::*;
 
-    /// A machine whose home folder, with `~/lexe.bot`, and state directory
+    /// A machine whose home folder, with `~/lexebot`, and state directory
     /// are in `temp`.
     pub(super) fn machine(temp: &Path) -> Machine {
         let home = temp.canonicalize().unwrap().join("home");
@@ -802,7 +802,7 @@ mod test {
     }
 
     /// Sharing refuses what isn't an existing folder, `lexebot`'s own
-    /// places, what is open already and `~/lexe.bot`; a link is shared by
+    /// places, what is open already and `~/lexebot`; a link is shared by
     /// its real path, sharing again changes the access, and a share is
     /// removed by its exact path.
     #[test]
@@ -849,7 +849,7 @@ mod test {
         assert_eq!(folders.list(), [own]);
     }
 
-    /// The `<folders>` section lists the shares, `~/lexe.bot` first, names
+    /// The `<folders>` section lists the shares, `~/lexebot` first, names
     /// the guarded places a share holds but doesn't name, and says where
     /// commands start while the home folder is closed.
     #[test]
@@ -867,13 +867,13 @@ mod test {
         ];
         let folders = folders(&machine, shared);
         let (start, rest) = (helpers::SHARED, helpers::CLOSED);
-        let own = "- ~/lexe.bot: yours, to read and change. Keep your own \
+        let own = "- ~/lexebot: yours, to read and change. Keep your own \
             files here.";
         let shares = "- ~/dev/site: to read and change.\n\
             - ~/Documents: to read only.\n\
             - ~/a\\nb: to read only.";
         let section = format!(
-            "{start}\n{own}\n{shares}\n{rest}\nCommands start in ~/lexe.bot."
+            "{start}\n{own}\n{shares}\n{rest}\nCommands start in ~/lexebot."
         );
         assert_eq!(folders.section(), section);
 
@@ -905,7 +905,7 @@ mod test {
     }
 
     /// A change to the list holds for the next file call, and commands
-    /// start in `~/lexe.bot` while the home folder is closed.
+    /// start in `~/lexebot` while the home folder is closed.
     #[tokio::test]
     async fn a_change_holds_for_the_next_call() {
         let temp = tempfile::tempdir().unwrap();

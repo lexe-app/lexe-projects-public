@@ -126,7 +126,7 @@ pub enum LocalReply {
     Log {
         line: String,
     },
-    /// The folders shared with the agent, `~/lexe.bot` first.
+    /// The folders shared with the agent, `~/lexebot` first.
     Folders {
         shared: Vec<Share>,
     },

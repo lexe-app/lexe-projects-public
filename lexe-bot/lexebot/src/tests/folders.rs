@@ -9,7 +9,7 @@ use lexe_bot_agent::test_utils::endpoint::Reply;
 use super::*;
 use crate::{
     cli::Connection,
-    folders::{Access, Folders, Share},
+    folders::{self, Access, Folders, Share},
     local::{LocalReply, LocalRequest, ToCli},
     start::MachineFiles,
     test_utils::MachineWiring,
@@ -109,7 +109,7 @@ async fn the_local_socket_changes_the_list() {
     let world = World::new(HomeKind::Machine).await;
     let endpoint = ScriptedEndpoint::start(Vec::new()).await;
     let mut machine = MachineHome::start(&world, &endpoint).await;
-    let own = machine.share("lexe.bot", Access::Change);
+    let own = machine.share(folders::OWN, Access::Change);
     let docs = machine.share("docs", Access::Read);
 
     let listed = machine.folders(LocalRequest::Folders).await;
@@ -190,7 +190,7 @@ async fn an_approval_alone_shares_nothing() {
     world
         .path_is(chat, &asked(&["allowed", unshared, after]))
         .await;
-    let own = machine.share("lexe.bot", Access::Change);
+    let own = machine.share(folders::OWN, Access::Change);
     assert_eq!(machine.folders(LocalRequest::Folders).await, Ok(vec![own]));
     machine.running.stop().await;
 }

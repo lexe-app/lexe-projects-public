@@ -443,9 +443,7 @@ async fn a_device_browses_the_shares() {
     fs::remove_dir(machine.home.join("old")).unwrap();
     let top = FilesOutcome::Listed {
         path: String::new(),
-        entries: ["~/lexe.bot", "~/code", "~/docs", "~/old"]
-            .map(dir)
-            .to_vec(),
+        entries: ["~/lexebot", "~/code", "~/docs", "~/old"].map(dir).to_vec(),
         more: false,
         share: None,
         read_only: true,
@@ -674,7 +672,7 @@ async fn a_change_to_the_list_holds_at_once() {
         client.read(3, "~/code/main.rs").await,
         FileOutcome::Failed { why }
     );
-    let top = ["~/lexe.bot", "~/docs"].map(dir).to_vec();
+    let top = ["~/lexebot", "~/docs"].map(dir).to_vec();
     let FilesOutcome::Listed { entries, .. } = client.list(4, "").await else {
         panic!("A listing");
     };

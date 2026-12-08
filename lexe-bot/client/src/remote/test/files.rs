@@ -228,7 +228,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
         (outcome, FolderView { path, share, state })
     };
 
-    let shares = ["~/lexe.bot", "~/code", "~/code/lib"];
+    let shares = ["~/lexebot", "~/code", "~/code/lib"];
     let (outcome, after) = listed("", None, true, &shares);
     step("", None, outcome, after).await;
 

@@ -226,7 +226,7 @@ mod test {
         let missing = home.join("missing");
         let ssh = home.join(".ssh");
         let shown = [
-            "The agent works in ~/lexe.bot. Share another folder with it?"
+            "The agent works in ~/lexebot. Share another folder with it?"
                 .to_owned(),
             "Folder (Enter to skip): ~/code".to_owned(),
             "May the agent change files there? [Y/n] ".to_owned(),
@@ -277,7 +277,7 @@ mod test {
         offer(&folders, &mut script).unwrap();
         let home = home.display();
         let shown = [
-            "The agent works in ~/lexe.bot. Share another folder with it?"
+            "The agent works in ~/lexebot. Share another folder with it?"
                 .to_owned(),
             "Folder (Enter to skip): ~/lined".to_owned(),
             format!("{home}/lined is a link to {home}/a\\nb."),
@@ -303,7 +303,7 @@ mod test {
         let mut script = Script::new(false, &[]);
 
         after_login(&machine, false, &mut script).unwrap();
-        let line = "The agent works in ~/lexe.bot. Share more with: \
+        let line = "The agent works in ~/lexebot. Share more with: \
                     lexebot folders add <dir>";
         assert_eq!(script.shown, [line]);
     }
