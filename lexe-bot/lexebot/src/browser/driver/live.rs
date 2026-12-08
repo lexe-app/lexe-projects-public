@@ -35,7 +35,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader};
 use lexe_bot_core::{
     browser::WAITING,
-    ids::NodeId,
     session::{
         BrowserControlOutcome, BrowserControlState, BrowserFrameOutcome,
         BrowserInput, BrowserViewState, KeyAct, PointerAct, PointerButton,
@@ -48,7 +47,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::{Chat, Driver, State, Tab};
+use super::{Chat, Driver, Session, State, Tab};
 use crate::{
     browser::{
         cdp::{
@@ -257,7 +256,7 @@ impl Driver {
         self: &Arc<Self>,
         computer: Arc<dyn Machine>,
         client: ClientId,
-        root: Option<NodeId>,
+        root: Option<Session>,
         after: Option<u64>,
         max_width: u32,
     ) -> BrowserFrameOutcome {
@@ -311,7 +310,7 @@ impl Driver {
     pub fn control(
         &self,
         client: ClientId,
-        root: Option<NodeId>,
+        root: Option<Session>,
         take: bool,
     ) -> BrowserControlOutcome {
         let refused = |why: &str| BrowserControlOutcome::Refused {
@@ -335,7 +334,7 @@ impl Driver {
     pub fn input(
         &self,
         client: ClientId,
-        root: NodeId,
+        root: Session,
         events: Vec<BrowserInput>,
     ) {
         self.live.input(client, Some(root), events);

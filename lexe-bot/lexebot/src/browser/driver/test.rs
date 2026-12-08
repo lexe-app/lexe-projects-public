@@ -6,12 +6,14 @@ use std::{
     time::Duration,
 };
 
-use lexe_byte_array::ByteArray;
 use serde_json::json;
 use tokio::time;
 
 use super::*;
 use crate::browser::fake::{FakeBrowser, Site};
+
+/// The directory of the tests' browser, as lexe.bot's.
+const DIR: &str = ".local/share/lexe-bot";
 
 #[tokio::test]
 async fn a_call_starts_the_browser_and_the_next_reuses_it() {
@@ -24,7 +26,7 @@ async fn a_call_starts_the_browser_and_the_next_reuses_it() {
     assert_eq!(browser.starts(), 1);
     let start = &computer.execs()[0];
     assert_eq!(start.argv[..2], ["sh", "-c"]);
-    assert_eq!(start.argv[4..7], [Driver::DIR, "600", "test-browser"]);
+    assert_eq!(start.argv[4..7], [DIR, "600", "test-browser"]);
     assert!(
         start
             .argv
@@ -46,7 +48,8 @@ async fn a_running_browser_is_attached_by_its_file_or_its_log() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let port = browser.run();
-    write(&*computer, Driver::PORT_FILE, &FakeBrowser::port_file(port)).await;
+    let port_file = FakeBrowser::port_file(port);
+    write(&*computer, &config().port_file(), &port_file).await;
     let driver = test_driver();
     open(&driver, &*computer, "https://example.com/")
         .await
@@ -57,12 +60,12 @@ async fn a_running_browser_is_attached_by_its_file_or_its_log() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let port = browser.run();
-    write(&*computer, Driver::PORT_FILE, &format!("{port}\n")).await;
+    write(&*computer, &config().port_file(), &format!("{port}\n")).await;
     let log = format!(
         "[1:1:ERROR:bus.cc] Failed to connect to the bus\n\n\
          DevTools listening on ws://127.0.0.1:{port}/devtools/browser/fake\n"
     );
-    write(&*computer, Driver::LOG, &log).await;
+    write(&*computer, &config().log(), &log).await;
     let driver = test_driver();
     open(&driver, &*computer, "https://example.com/")
         .await
@@ -76,7 +79,7 @@ async fn a_stale_file_starts_a_browser() {
     serve(&browser, "https://example.com/", "Example");
     // A browser that has since closed wrote it.
     let stale = FakeBrowser::port_file(39999);
-    write(&*computer, Driver::PORT_FILE, &stale).await;
+    write(&*computer, &config().port_file(), &stale).await;
 
     let driver = test_driver();
     open(&driver, &*computer, "https://example.com/")
@@ -95,11 +98,11 @@ async fn an_unused_browser_is_closed_and_started_again() {
     open(&driver, &*computer, "https://example.com/")
         .await
         .unwrap();
-    time::sleep(Driver::IDLE - Duration::from_secs(60)).await;
+    time::sleep(config().idle - Duration::from_secs(60)).await;
     open(&driver, &*computer, "https://example.com/")
         .await
         .unwrap();
-    time::sleep(Driver::IDLE - Duration::from_secs(60)).await;
+    time::sleep(config().idle - Duration::from_secs(60)).await;
     assert_eq!(browser.closes(), 0);
 
     time::sleep(Duration::from_secs(120)).await;
@@ -217,7 +220,7 @@ fn a_start_clears_the_lock_of_a_killed_browser() {
         sleep 10
     "#;
     let home = tempfile::tempdir().unwrap();
-    let profile = home.path().join(Driver::DIR).join("browser");
+    let profile = home.path().join(DIR).join("browser");
     let lock = profile.join("SingletonLock");
     fs::create_dir_all(&profile).unwrap();
     let browser = home.path().join("browser");
@@ -225,7 +228,7 @@ fn a_start_clears_the_lock_of_a_killed_browser() {
     fs::set_permissions(&browser, Permissions::from_mode(0o755)).unwrap();
     let start = || {
         let started = process::Command::new("sh")
-            .args(["-c", Driver::START, "sh", Driver::DIR, "50"])
+            .args(["-c", Driver::START, "sh", DIR, "50"])
             .arg(&browser)
             .current_dir(home.path())
             .output()
@@ -279,7 +282,7 @@ async fn a_new_driver_gives_each_chat_its_tab_back() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "https://example.org/", "Other");
-    let one = Some(NodeId::from_array([1; 16]));
+    let one = Some(Session::new(&[1; 16]).unwrap());
     let driver = test_driver();
     open_in(&driver, &*computer, one, "https://example.com/")
         .await
@@ -301,7 +304,8 @@ async fn a_new_driver_gives_each_chat_its_tab_back() {
     // `lexebot` restarted, and attaches to the browser that ran on.
     drop(driver);
     let port = browser.port().unwrap();
-    write(&*computer, Driver::PORT_FILE, &FakeBrowser::port_file(port)).await;
+    let port_file = FakeBrowser::port_file(port);
+    write(&*computer, &config().port_file(), &port_file).await;
     let driver = test_driver();
     let example = read(&driver, &*computer, one).await.unwrap();
     assert_eq!(example.title, "Example");
@@ -327,7 +331,7 @@ async fn the_kept_file_follows_the_chats_tabs() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "https://example.org/", "Other");
-    let one = Some(NodeId::from_array([1; 16]));
+    let one = Some(Session::new(&[1; 16]).unwrap());
     let driver = test_driver();
     open_in(&driver, &*computer, one, "https://example.com/")
         .await
@@ -336,7 +340,7 @@ async fn the_kept_file_follows_the_chats_tabs() {
         .await
         .unwrap();
     let kept = || {
-        let file = computer.file(Kept::FILE).unwrap();
+        let file = computer.file(&config().tabs_file).unwrap();
         serde_json::from_slice::<Value>(&file).unwrap()
     };
     let other = json!({
@@ -432,10 +436,45 @@ async fn a_kept_file_not_as_written_is_none() {
     // tab shows it.
     let (_browser, computer) = FakeBrowser::on_machine();
     let newtab = kept(1, vec![tab(0, 1, "chrome://newtab/")]);
-    write(&*computer, Kept::FILE, &newtab).await;
+    write(&*computer, &config().tabs_file, &newtab).await;
     let answer = read(&test_driver(), &*computer, None).await;
     let why = answer.err().unwrap().to_string();
     assert!(why.contains(Driver::NO_TAB), "{why}");
+}
+
+/// A session of any length to 64 bytes comes back from the file of tabs,
+/// as written; a longer one is refused.
+#[tokio::test]
+async fn a_session_of_any_length_to_64_bytes_comes_back() {
+    let too_long = Session::new(&[1; 65]).err().unwrap().to_string();
+    assert_eq!(too_long, "A session is at most 64 bytes, not 65");
+
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let short = Some(Session::new(b"k").unwrap());
+    let long = Some(Session::new(&[2; 64]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, short, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, long, "https://example.org/")
+        .await
+        .unwrap();
+    let file = computer.file(&config().tabs_file).unwrap();
+    let file = serde_json::from_slice::<Value>(&file).unwrap();
+    let tabs = file["tabs"].as_array().unwrap().iter();
+    let kept = tabs.map(|tab| tab["chat"].clone()).collect::<Vec<_>>();
+    assert_eq!(kept, [json!("6b"), json!("02".repeat(64))]);
+
+    // The computer slept, which killed the browser.
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    let example = read(&driver, &*computer, short).await.unwrap();
+    assert_eq!(example.title, "Example");
+    let other = read(&driver, &*computer, long).await.unwrap();
+    assert_eq!(other.title, "Other");
 }
 
 #[tokio::test]
@@ -443,7 +482,7 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
     let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "chrome://settings/", "Settings");
-    let chat = |n: u8| Some(NodeId::from_array([n; 16]));
+    let chat = |n: u8| Some(Session::new(&[n; 16]).unwrap());
     let driver = test_driver();
     open_in(&driver, &*computer, chat(1), "https://example.com/")
         .await
@@ -458,14 +497,15 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
     // chat 2's a tab the browser lacks, and chat 3's chat 1's.
     drop(driver);
     let port = browser.port().unwrap();
-    write(&*computer, Driver::PORT_FILE, &FakeBrowser::port_file(port)).await;
+    let port_file = FakeBrowser::port_file(port);
+    write(&*computer, &config().port_file(), &port_file).await;
     let tab = |n: u8, target: &str| {
         let chat = format!("{n:02x}").repeat(16);
         json!({ "chat": chat, "target": target, "number": n, "url": "" })
     };
     let tabs = [tab(1, "t2"), tab(2, "t9"), tab(3, "t1")];
     let kept = json!({ "last": 3, "tabs": tabs });
-    write(&*computer, Kept::FILE, &kept.to_string()).await;
+    write(&*computer, &config().tabs_file, &kept.to_string()).await;
     let driver = test_driver();
     for n in [1, 2] {
         let why = read(&driver, &*computer, chat(n)).await.err().unwrap();
@@ -477,11 +517,20 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
 }
 
 fn test_driver() -> Driver {
-    Driver::new(Config {
+    Driver::new(config())
+}
+
+/// The config of the tests' driver: lexe.bot's, but for its browser.
+pub(super) fn config() -> Config {
+    Config {
         command: "test-browser".to_owned(),
         display: ":7".to_owned(),
-        max_read: Config::MAX_READ,
-    })
+        dir: DIR.to_owned(),
+        tabs_file: format!("{DIR}/tabs.json"),
+        max_tabs: 6,
+        idle: Duration::from_secs(10 * 60),
+        max_read: 64 << 20,
+    }
 }
 
 fn serve(browser: &FakeBrowser, url: &str, title: &str) {
@@ -546,7 +595,7 @@ async fn read_kept(url: &str, kept: &str) -> Result<Loaded, DriverError> {
     serve(&browser, url, "Example");
     open(&test_driver(), &*computer, url).await.unwrap();
     browser.die();
-    write(&*computer, Kept::FILE, kept).await;
+    write(&*computer, &config().tabs_file, kept).await;
     read(&test_driver(), &*computer, None).await
 }
 

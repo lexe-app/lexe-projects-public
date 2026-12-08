@@ -11,7 +11,7 @@
 //! take its mouse and keys, as [`frame`], [`control`] and [`input`] answer
 //! their device.
 
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{env, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::FutureExt;
@@ -24,6 +24,7 @@ use lexe_bot_core::{
         BrowserControlOutcome, BrowserFrameOutcome, BrowserInput, ToClient,
     },
 };
+use lexe_byte_array::ByteArray;
 use reqwest::Url;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ use self::{
     computer::AsMachine,
     driver::{
         Config, Downloads, Driver, DriverError, Happened, InUse, Listed,
-        Loaded, Outcome, Saved, Shown,
+        Loaded, Outcome, Saved, Session, Shown,
     },
     page::View,
 };
@@ -61,8 +62,20 @@ mod test;
 pub struct Browser(Arc<Driver>);
 
 impl Browser {
+    /// Each names another browser's command, or display, than a cloud
+    /// home's, as for a test.
+    pub const COMMAND_VAR: &str = "LEXEBOT_BROWSER";
+    pub const DISPLAY_VAR: &str = "LEXEBOT_BROWSER_DISPLAY";
+
+    /// A cloud home's, unless the environment names another.
     pub fn from_env() -> Self {
-        Self(Arc::new(Driver::new(Config::from_env())))
+        let var = |name: &str, default: &str| {
+            let var = env::var(name).ok().filter(|var| !var.is_empty());
+            var.unwrap_or_else(|| default.to_owned())
+        };
+        let command = var(Self::COMMAND_VAR, helpers::COMMAND);
+        let display = var(Self::DISPLAY_VAR, helpers::DISPLAY);
+        Self(Arc::new(Driver::new(helpers::config(command, display))))
     }
 
     /// The browser tools, which share it, and type the user's `secrets`
@@ -228,7 +241,7 @@ impl BrowserOpen {
                 ToolError::Failed(why.to_owned())
             })?;
 
-        let chat = cx.chat();
+        let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
@@ -309,7 +322,7 @@ impl BrowserRead {
             .map_or(1, |from| from as usize);
         let find = input.find.filter(|find| !find.trim().is_empty());
 
-        let chat = cx.chat();
+        let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         let read = self.0.read(computer, chat, &mut say).await;
@@ -409,7 +422,7 @@ impl BrowserTabs {
     ) -> Result<String, ToolError> {
         let input =
             helpers::input::<TabsInput>(input).map_err(ToolError::Failed)?;
-        let chat = cx.chat();
+        let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         // A tab's number is whole.
@@ -572,7 +585,7 @@ impl Tool for BrowserHandOver {
             return Err(ToolError::Failed(Self::UNATTENDED.to_owned()));
         }
         HandOver::from_value(input).map_err(ToolError::Failed)?;
-        let chat = cx.chat();
+        let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         let has_tab = self.0.has_tab(computer, chat, &mut say).await;
@@ -590,6 +603,41 @@ mod helpers {
     /// has one.
     pub(super) const NO_BROWSER: &str =
         "This computer has no browser for the agent.";
+    /// lexe.cloud's `tenant.nix` installs Brave as `brave`, and shows the
+    /// desktop on Xvnc's display `:1`.
+    pub(super) const COMMAND: &str = "brave";
+    pub(super) const DISPLAY: &str = ":1";
+    /// The browser's directory in the agent's home directory, which holds
+    /// its profile, `browser`, its log, `browser.log`, and which tab each
+    /// chat uses, `tabs.json`.
+    pub(super) const DIR: &str = ".local/share/lexe-bot";
+    /// The most tabs the browser keeps.
+    pub(super) const MAX_TABS: usize = 6;
+
+    /// The driver's config on a cloud home, to start `command` on
+    /// `display`.
+    pub(super) fn config(command: String, display: String) -> Config {
+        Config {
+            command,
+            display,
+            dir: DIR.to_owned(),
+            tabs_file: format!("{DIR}/tabs.json"),
+            max_tabs: MAX_TABS,
+            idle: Duration::from_secs(10 * 60),
+            // Wikipedia's "Bitcoin" comes to 5.6 MB, and its list of
+            // Falcon 9 launches to 26 MB.
+            max_read: 64 << 20,
+        }
+    }
+
+    /// The driver's session of a call's chat, by the chat's `root`; `None`
+    /// for a call outside a chat.
+    pub(super) fn session(
+        root: Option<NodeId>,
+    ) -> Result<Option<Session>, ToolError> {
+        let session = root.map(|root| Session::new(root.as_slice()));
+        session.transpose().map_err(tool_error)
+    }
 
     /// The browser tools, which share `driver`, and type the user's
     /// `secrets` into pages of their sites, which are where `reach` says.
@@ -609,11 +657,13 @@ mod helpers {
         tools
     }
 
-    /// The root of `chat`, which the driver knows it by; `None` for a chat
-    /// that doesn't exist or is empty.
-    pub(super) fn root(home: &Home, chat: ChatId) -> Option<NodeId> {
-        home.log
-            .read(|model| model.path(&chat).first().map(|node| node.id))
+    /// The driver's session of `chat`, by its root; `None` for a chat that
+    /// doesn't exist or is empty.
+    pub(super) fn root(home: &Home, chat: ChatId) -> Option<Session> {
+        let root = home
+            .log
+            .read(|model| model.path(&chat).first().map(|node| node.id))?;
+        Session::new(root.as_slice()).ok()
     }
 
     /// The most bytes of lines an answer holds, as [`fit`] counts them,

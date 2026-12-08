@@ -86,9 +86,8 @@ impl Rig {
         browser.serve(NEXT, next());
         browser.set_password(4);
         let tools = Browser(Arc::new(Driver::new(Config {
-            command: "test-browser".to_owned(),
-            display: ":7".to_owned(),
             max_read: 4 << 20,
+            ..helpers::config("test-browser".to_owned(), ":7".to_owned())
         })))
         .tools(Arc::new(Secrets), Reach::Public);
         Self {
@@ -401,7 +400,7 @@ async fn the_tabs_are_bounded() {
         let input = json!({ "url": URL });
         rig.call_in(chat, "browser_open", input).await.unwrap();
     }
-    assert_eq!(rig.browser.tab_count(), Driver::MAX_TABS);
+    assert_eq!(rig.browser.tab_count(), helpers::MAX_TABS);
 
     // Chat 1's tab, used longest ago, was closed to make room.
     let why = rig.call_in(1, "browser_read", json!({})).await.unwrap_err();
@@ -1131,12 +1130,12 @@ fn acts_ask_as_shell_does() {
 
 /// The acts on a real browser, through the tool server, on pages served
 /// here. Runs only where `LEXEBOT_BROWSER` names a browser
-/// ([`Config::from_env`]).
+/// ([`Browser::from_env`]).
 #[tokio::test]
 #[ignore]
 async fn a_real_browser_acts_as_a_person() {
-    if env::var(Config::COMMAND_VAR).is_err() {
-        let var = Config::COMMAND_VAR;
+    if env::var(Browser::COMMAND_VAR).is_err() {
+        let var = Browser::COMMAND_VAR;
         println!("Skipped: {var} names no browser");
         return;
     }
@@ -1507,12 +1506,12 @@ async fn serve_pages() -> (String, Arc<Notify>) {
 /// A secret typed on a real browser, through the tool server, on pages
 /// served here under names of their own, which the browser finds on this
 /// machine. Runs only where `LEXEBOT_BROWSER` names a browser
-/// ([`Config::from_env`]).
+/// ([`Browser::from_env`]).
 #[tokio::test]
 #[ignore]
 async fn a_real_browser_types_a_secret() {
-    if env::var(Config::COMMAND_VAR).is_err() {
-        let var = Config::COMMAND_VAR;
+    if env::var(Browser::COMMAND_VAR).is_err() {
+        let var = Browser::COMMAND_VAR;
         println!("Skipped: {var} names no browser");
         return;
     }

@@ -115,7 +115,7 @@ impl BrowserAct {
             } => Some(secret.name.clone()),
             _ => None,
         };
-        let chat = cx.chat();
+        let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         let outcome = self.driver.act(computer, chat, act, &mut say).await;

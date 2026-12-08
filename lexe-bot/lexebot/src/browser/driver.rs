@@ -7,9 +7,9 @@
 //!   port it picks, which it writes in the profile's `DevToolsActivePort` and
 //!   in its log.
 //! - Each chat has a tab in use, which its first `browser_open` takes: a blank
-//!   tab no chat uses, or a new one. The browser keeps [`Driver::MAX_TABS`]
+//!   tab no chat uses, or a new one. The browser keeps [`Config::max_tabs`]
 //!   tabs at most, closing those unused longest.
-//! - Once no call has used it for [`Driver::IDLE`], it is asked to close, which
+//! - Once no call has used it for [`Config::idle`], it is asked to close, which
 //!   saves its session, so the next start restores its tabs, of which each chat
 //!   takes back its own ([`Open::restore`]).
 //! - A browser that died or was closed, and a tab that was closed, is noticed
@@ -31,15 +31,15 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    env, mem,
+    fmt, mem,
     path::Path,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
-use lexe_bot_core::ids::NodeId;
+use lexe_hex::hex;
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json};
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
@@ -72,25 +72,55 @@ mod test;
 
 /// The agent's browser and its tabs.
 pub struct Driver {
-    config: Config,
+    config: Arc<Config>,
     state: Arc<AsyncMutex<State>>,
     live: Arc<Live>,
 }
 
-/// What starts the browser, and how much of a page a read takes.
+/// What starts the browser, where it keeps its files, and its bounds.
+///
+/// Each path is relative to the home directory, where the computer runs the
+/// driver's commands. The driver reads and writes files only within `dir`
+/// and at `tabs_file`, but for what its commands do beyond them: they make
+/// the home's `Downloads` folder, and name and remove the downloads in it;
+/// read `/proc/<pid>/cmdline` of the process that the profile's lock names,
+/// to kill it if it is a browser of the profile; and resolve an upload's
+/// path, wherever the computer's user may read, for the browser to read.
 pub struct Config {
     /// Its command, on the computer's `PATH`.
     pub command: String,
     /// The X display it shows on.
     pub display: String,
+    /// The directory of its profile, `browser`, and its log, `browser.log`.
+    pub dir: String,
+    /// The file that keeps which tab each session uses, written whole
+    /// through `<tabs_file>.new`.
+    pub tabs_file: String,
+    /// The most tabs the browser keeps.
+    pub max_tabs: usize,
+    /// How long the browser stays open unused.
+    pub idle: Duration,
     /// The most bytes of a page's trees, as the browser sends them, that a
     /// read takes, across the page's frames. No message may be longer.
     pub max_read: usize,
 }
 
-/// A chat, by its root node, whose calls use a tab of their own; `None` for
-/// calls outside a chat.
-pub type Chat = Option<NodeId>;
+/// Whose tab a call is for: bytes the caller chooses, at most
+/// [`Session::MAX_LEN`], which the driver compares and keeps, as hex in the
+/// file of tabs ([`Config::tabs_file`]), and never reads.
+#[derive(Copy, Clone, Eq, Hash, PartialEq)]
+pub struct Session {
+    len: u8,
+    /// Its bytes, then zeros.
+    bytes: [u8; SESSION_LEN],
+}
+
+/// [`Session::MAX_LEN`].
+const SESSION_LEN: usize = 64;
+
+/// A session whose calls use a tab of their own; `None` for calls outside
+/// any.
+pub type Chat = Option<Session>;
 
 /// Why a call failed.
 #[derive(Debug, thiserror::Error)]
@@ -213,7 +243,7 @@ pub enum InUse {
 #[derive(Default)]
 struct State {
     open: Option<Open>,
-    /// Closes the browser once no call has used it for [`Driver::IDLE`].
+    /// Closes the browser once no call has used it for [`Config::idle`].
     closer: Option<JoinHandle<()>>,
     /// The chats of the browser the closer closed, whose tabs it restores
     /// when it starts again.
@@ -229,8 +259,7 @@ struct Open {
     tabs: HashMap<TargetId, Tab>,
     chats: Chats,
     downloading: Downloading,
-    /// [`Config::max_read`].
-    max_read: usize,
+    config: Arc<Config>,
     live: Arc<Live>,
 }
 
@@ -256,8 +285,8 @@ struct Known {
     used: Option<Instant>,
 }
 
-/// Which tab each chat uses, as kept in a file of the computer's, beside
-/// the browser's profile. The agent's shell can write the file too, so
+/// Which tab each chat uses, as kept in a file of the computer's
+/// ([`Config::tabs_file`]). The agent's shell can write the file too, so
 /// what is read from it is bounded and checked ([`Kept::read`]).
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Kept {
@@ -314,10 +343,6 @@ struct Using {
 }
 
 impl Driver {
-    /// How long the browser stays open unused.
-    pub const IDLE: Duration = Duration::from_secs(10 * 60);
-    /// The most tabs the browser keeps.
-    pub const MAX_TABS: usize = 6;
     /// How long a page may take to load before it is read as it is.
     const LOAD: Duration = Duration::from_secs(15);
     /// How long after its load a page may take to go quiet, with no more
@@ -325,12 +350,6 @@ impl Driver {
     const QUIET: Duration = Duration::from_secs(2);
     /// How long the browser may take to start, as from a cold disk.
     const START_SECS: u64 = 60;
-    /// The browser's directory in the agent's home directory, which holds
-    /// its profile, `browser`, and its log, `browser.log`.
-    pub(super) const DIR: &str = ".local/share/lexe-bot";
-    pub(super) const PORT_FILE: &str =
-        ".local/share/lexe-bot/browser/DevToolsActivePort";
-    const LOG: &str = ".local/share/lexe-bot/browser.log";
     /// The browser's flags, beside its profile.
     const FLAGS: &[&str] = &[
         // DevTools on a port it picks.
@@ -397,7 +416,7 @@ impl Driver {
 
     pub fn new(config: Config) -> Self {
         Self {
-            config,
+            config: Arc::new(config),
             state: Arc::default(),
             live: Arc::default(),
         }
@@ -656,7 +675,8 @@ impl Driver {
             // A driver new to the browser, as after the computer slept,
             // takes the chats it kept.
             if chats.is_none() {
-                chats = Kept::read(computer).await.map(Kept::chats);
+                chats =
+                    Kept::read(computer, &self.config).await.map(Kept::chats);
             }
             let (mut open, attached) = self.connect(computer, say).await?;
             if let Some(chats) = chats {
@@ -688,10 +708,10 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Open, bool), DriverError> {
         let connect = async |endpoint: &Endpoint| {
-            let (max_read, live) = (self.config.max_read, self.live.clone());
-            Open::connect(computer, endpoint, max_read, live).await
+            let (config, live) = (self.config.clone(), self.live.clone());
+            Open::connect(computer, endpoint, config, live).await
         };
-        if let Some(endpoint) = Endpoint::read(computer).await
+        if let Some(endpoint) = Endpoint::read(computer, &self.config).await
             && let Ok(open) = connect(&endpoint).await
         {
             return Ok((open, true));
@@ -713,7 +733,8 @@ impl Driver {
         computer: &dyn Machine,
     ) -> Result<Endpoint, DriverError> {
         let tries = (Self::START_SECS * 10).to_string();
-        let script = ["sh", "-c", Self::START, "sh", Self::DIR, tries.as_str()];
+        let dir = self.config.dir.as_str();
+        let script = ["sh", "-c", Self::START, "sh", dir, tries.as_str()];
         let command = [self.config.command.as_str()];
         let argv = script.iter().chain(&command).chain(Self::FLAGS);
         let exec = Exec {
@@ -749,15 +770,18 @@ impl Driver {
         }
     }
 
-    /// Closes the browser once [`Self::IDLE`] has passed since the last
-    /// call and the live view's last use, unless a call takes it first.
-    async fn close_when_idle(state: Arc<AsyncMutex<State>>, live: Arc<Live>) {
-        let mut idle = Instant::now() + Self::IDLE;
+    /// Closes the browser once `idle` has passed since the last call and
+    /// the live view's last use, unless a call takes it first.
+    async fn close_when_idle(
+        state: Arc<AsyncMutex<State>>,
+        live: Arc<Live>,
+        idle: Duration,
+    ) {
+        let mut at = Instant::now() + idle;
         loop {
-            time::sleep_until(idle).await;
+            time::sleep_until(at).await;
             match live.used() {
-                Some(used) if used + Self::IDLE > idle =>
-                    idle = used + Self::IDLE,
+                Some(used) if used + idle > at => at = used + idle,
                 _ => break,
             }
         }
@@ -771,28 +795,68 @@ impl Driver {
 }
 
 impl Config {
-    /// lexe.cloud's `tenant.nix` installs Brave as `brave`, and shows the
-    /// desktop on Xvnc's display `:1`.
-    const COMMAND: &str = "brave";
-    const DISPLAY: &str = ":1";
-    /// Wikipedia's "Bitcoin" comes to 5.6 MB, and its list of Falcon 9
-    /// launches to 26 MB.
-    const MAX_READ: usize = 64 << 20;
-    /// Each names another, as for a test.
-    pub const COMMAND_VAR: &str = "LEXEBOT_BROWSER";
-    pub const DISPLAY_VAR: &str = "LEXEBOT_BROWSER_DISPLAY";
+    /// The browser's `DevToolsActivePort`, in its profile.
+    fn port_file(&self) -> String {
+        format!("{}/browser/DevToolsActivePort", self.dir)
+    }
 
-    /// A cloud home's, unless the environment names another.
-    pub fn from_env() -> Self {
-        let var = |name: &str, default: &str| {
-            let var = env::var(name).ok().filter(|var| !var.is_empty());
-            var.unwrap_or_else(|| default.to_owned())
+    /// The browser's log.
+    fn log(&self) -> String {
+        format!("{}/browser.log", self.dir)
+    }
+}
+
+impl Session {
+    /// The most bytes of a session.
+    pub const MAX_LEN: usize = SESSION_LEN;
+
+    /// The session of `bytes`, unless they are more than [`Self::MAX_LEN`].
+    pub fn new(bytes: &[u8]) -> Result<Self, DriverError> {
+        let mut session = Self {
+            len: 0,
+            bytes: [0; SESSION_LEN],
         };
-        Self {
-            command: var(Self::COMMAND_VAR, Self::COMMAND),
-            display: var(Self::DISPLAY_VAR, Self::DISPLAY),
-            max_read: Self::MAX_READ,
-        }
+        let len = bytes.len();
+        let Some(into) = session.bytes.get_mut(..len) else {
+            let max = Self::MAX_LEN;
+            return Err(DriverError::Failed(format!(
+                "A session is at most {max} bytes, not {len}"
+            )));
+        };
+        into.copy_from_slice(bytes);
+        // At most `MAX_LEN`, so whole as a `u8`.
+        session.len = len as u8;
+        Ok(session)
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Session({})", hex::display(self.as_bytes()))
+    }
+}
+
+/// As lowercase hex.
+impl Serialize for Session {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex::encode(self.as_bytes()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Session {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let bytes = hex::decode(&text).map_err(de::Error::custom)?;
+        Self::new(&bytes).map_err(de::Error::custom)
     }
 }
 
@@ -805,17 +869,16 @@ impl Open {
     const TOO_LARGE: &str = "The page is too large for the browser tools to \
                              read. read_page may read it.";
 
-    /// Connects to the browser at `endpoint`, to read at most `max_read`
-    /// bytes of a page ([`Config::max_read`]).
+    /// Connects to the browser at `endpoint`, as `config` says.
     async fn connect(
         computer: &dyn Machine,
         endpoint: &Endpoint,
-        max_read: usize,
+        config: Arc<Config>,
         live: Arc<Live>,
     ) -> Result<Self, String> {
         let port = endpoint.port;
         let stream = computer.connect(port).await.map_err(|e| e.to_string())?;
-        let cdp = Cdp::open(stream, port, &endpoint.path, max_read)
+        let cdp = Cdp::open(stream, port, &endpoint.path, config.max_read)
             .await
             .map_err(|e| e.to_string())?;
         let cdp = Arc::new(cdp);
@@ -833,7 +896,7 @@ impl Open {
             tabs: HashMap::new(),
             chats: Chats::default(),
             downloading,
-            max_read,
+            config,
             live,
         })
     }
@@ -845,7 +908,7 @@ impl Open {
     }
 
     /// `chat`'s tab, attached, unless it has none. Closes the tabs past
-    /// [`Driver::MAX_TABS`] first, but for it.
+    /// [`Config::max_tabs`] first, but for it.
     async fn chat_tab(
         &mut self,
         chat: Chat,
@@ -1028,14 +1091,14 @@ impl Open {
     }
 
     /// Closes the tabs unused longest, those no call has used first, until
-    /// there are [`Driver::MAX_TABS`] at most, but for `keep` and those a
+    /// there are [`Config::max_tabs`] at most, but for `keep` and those a
     /// person holds control of.
     async fn bound(
         &mut self,
         keep: Option<&TargetId>,
     ) -> Result<(), DriverError> {
         let tabs = self.tab_list().await?;
-        let over = tabs.len().saturating_sub(Driver::MAX_TABS);
+        let over = tabs.len().saturating_sub(self.config.max_tabs);
         if over == 0 {
             return Ok(());
         }
@@ -1216,7 +1279,7 @@ impl Open {
         }
         tab.refs.keep_for(&tree.frame.loader_id);
 
-        let mut left = self.max_read;
+        let mut left = self.config.max_read;
         let main = Self::frame(cdp, &tab.session, None, None, left).await;
         let (main, bytes) = main.map_err(|error| match error {
             CdpError::TooLarge(_) =>
@@ -1439,10 +1502,6 @@ impl Chats {
 }
 
 impl Kept {
-    /// Its file, beside the browser's profile ([`Driver::DIR`]).
-    const FILE: &str = ".local/share/lexe-bot/tabs.json";
-    /// Where it is written whole, before it is renamed over [`Self::FILE`].
-    const NEW: &str = ".local/share/lexe-bot/tabs.json.new";
     /// The largest file read, in bytes.
     const MAX_FILE: u64 = 64 << 10;
     /// The longest address kept, in bytes.
@@ -1450,9 +1509,8 @@ impl Kept {
     /// The largest `last` read, which leaves room for the numbers to come.
     const MAX_LAST: u32 = 1 << 30;
 
-    /// What keeps `chats`: their tabs, the first [`Driver::MAX_TABS`] by
-    /// number.
-    fn of(chats: &Chats) -> Self {
+    /// What keeps `chats`: their tabs, the first `max_tabs` by number.
+    fn of(chats: &Chats, max_tabs: usize) -> Self {
         let tabs = chats.in_use.iter().filter_map(|(chat, target)| {
             let known = chats.known.get(target)?;
             Some(KeptTab {
@@ -1464,7 +1522,7 @@ impl Kept {
         });
         let mut tabs = tabs.collect::<Vec<_>>();
         tabs.sort_by_key(|tab| tab.number);
-        tabs.truncate(Driver::MAX_TABS);
+        tabs.truncate(max_tabs);
         Self {
             last: chats.last,
             tabs,
@@ -1472,17 +1530,18 @@ impl Kept {
     }
 
     /// The file, unless it is missing, larger than [`Self::MAX_FILE`], or
-    /// not as [`Self::write`] writes it ([`Self::is_sound`]). An address in
-    /// it that isn't kept ([`Self::url`]) is read as empty, which matches no
-    /// tab.
-    async fn read(computer: &dyn Machine) -> Option<Self> {
+    /// not as [`Self::write`] writes it with `config` ([`Self::is_sound`]).
+    /// An address in it that isn't kept ([`Self::url`]) is read as empty,
+    /// which matches no tab.
+    async fn read(computer: &dyn Machine, config: &Config) -> Option<Self> {
         let range = Some(0..Self::MAX_FILE + 1);
-        let read = computer.read(Path::new(Self::FILE), range).await.ok()?;
+        let file = Path::new(&config.tabs_file);
+        let read = computer.read(file, range).await.ok()?;
         if read.size > Self::MAX_FILE {
             return None;
         }
         let mut kept = serde_json::from_slice::<Self>(&read.data).ok()?;
-        if !kept.is_sound() {
+        if !kept.is_sound(config.max_tabs) {
             return None;
         }
         for tab in &mut kept.tabs {
@@ -1491,17 +1550,17 @@ impl Kept {
         Some(kept)
     }
 
-    /// Whether it could have been written: [`Driver::MAX_TABS`] tabs at
-    /// most, of distinct chats, targets and numbers, each number from 1 to
-    /// `last`, which is [`Self::MAX_LAST`] at most.
-    fn is_sound(&self) -> bool {
+    /// Whether it could have been written: `max_tabs` tabs at most, of
+    /// distinct chats, targets and numbers, each number from 1 to `last`,
+    /// which is [`Self::MAX_LAST`] at most.
+    fn is_sound(&self, max_tabs: usize) -> bool {
         let tabs = &self.tabs;
         let chats = tabs.iter().map(|tab| tab.chat).collect::<HashSet<_>>();
         let targets = tabs.iter().map(|tab| &tab.target);
         let targets = targets.collect::<HashSet<_>>();
         let numbers = tabs.iter().map(|tab| tab.number);
         let numbers = numbers.collect::<HashSet<_>>();
-        tabs.len() <= Driver::MAX_TABS
+        tabs.len() <= max_tabs
             && self.last <= Self::MAX_LAST
             && [chats.len(), targets.len(), numbers.len()] == [tabs.len(); 3]
             && numbers
@@ -1509,11 +1568,17 @@ impl Kept {
                 .all(|number| (1..=self.last).contains(number))
     }
 
-    /// Writes it whole: to [`Self::NEW`], then renamed over [`Self::FILE`].
-    async fn write(&self, computer: &dyn Machine) -> Result<(), MachineError> {
+    /// Writes it whole: to `<tabs_file>.new`, then renamed over
+    /// [`Config::tabs_file`].
+    async fn write(
+        &self,
+        computer: &dyn Machine,
+        config: &Config,
+    ) -> Result<(), MachineError> {
         let data = serde_json::to_vec(self);
         let data = data.map_err(|e| MachineError::Other(e.to_string()))?;
-        let (new, file) = (Path::new(Self::NEW), Path::new(Self::FILE));
+        let new = format!("{}.new", config.tabs_file);
+        let (new, file) = (Path::new(&new), Path::new(&config.tabs_file));
         computer.write(new, &data).await?;
         computer.rename(new, file).await
     }
@@ -1686,11 +1751,11 @@ impl Dialogs {
 impl Endpoint {
     /// The endpoint the browser wrote, in `DevToolsActivePort` or else in
     /// its log, which may be of a browser that has since closed.
-    async fn read(computer: &dyn Machine) -> Option<Self> {
+    async fn read(computer: &dyn Machine, config: &Config) -> Option<Self> {
         // The log's line comes early, and the log may grow large.
         let first = Some(0..64 << 10);
-        for path in [Driver::PORT_FILE, Driver::LOG] {
-            let read = computer.read(Path::new(path), first.clone()).await;
+        for path in [config.port_file(), config.log()] {
+            let read = computer.read(Path::new(&path), first.clone()).await;
             let endpoint = read.ok().and_then(|read| {
                 Self::parse(&String::from_utf8_lossy(&read.data))
             });
@@ -1744,11 +1809,11 @@ impl Using {
         if open.tab_list().await.is_err() {
             return;
         }
-        let kept = Kept::of(&open.chats);
+        let kept = Kept::of(&open.chats, open.config.max_tabs);
         if state.kept.as_ref() == Some(&kept) {
             return;
         }
-        match kept.write(computer).await {
+        match kept.write(computer, &open.config).await {
             Ok(()) => state.kept = Some(kept),
             Err(e) => tracing::debug!("Couldn't keep the chats' tabs: {e}"),
         }
@@ -1759,8 +1824,9 @@ impl Drop for Using {
     fn drop(&mut self) {
         if let Some(open) = &self.state.open {
             open.publish();
+            let (shared, live) = (self.shared.clone(), open.live.clone());
             let closer =
-                Driver::close_when_idle(self.shared.clone(), open.live.clone());
+                Driver::close_when_idle(shared, live, open.config.idle);
             self.state.closer = Some(tokio::spawn(closer));
         }
     }

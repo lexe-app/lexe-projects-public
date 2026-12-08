@@ -7,7 +7,6 @@ use lexe_bot_agent::computer::{
     local::LocalComputer, remote::RemoteComputer, server,
 };
 use lexe_bot_core::session::ComputerState;
-use lexe_byte_array::ByteArray;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -16,7 +15,7 @@ use super::*;
 use crate::browser::{
     cdp::Command,
     computer::AsMachine,
-    driver::{Config, act::Act},
+    driver::{Config, act::Act, test::config},
     fake::{FakeBrowser, MemoryMachine, Reaction, Site},
     page::View,
     test::node,
@@ -39,11 +38,7 @@ impl Rig {
         let (browser, computer) = FakeBrowser::on_machine();
         browser.serve(URL, page("Example"));
         browser.serve(HELP, page("Help"));
-        let driver = Arc::new(Driver::new(Config {
-            command: "test-browser".to_owned(),
-            display: ":7".to_owned(),
-            max_read: Config::MAX_READ,
-        }));
+        let driver = Arc::new(Driver::new(config()));
         let rig = Self {
             browser,
             computer,
@@ -253,7 +248,7 @@ async fn asks_keep_the_browser_open() {
     let rig = Rig::new().await;
     let mut after = None;
     let asking = Instant::now();
-    while asking.elapsed() < Driver::IDLE + Duration::from_secs(60) {
+    while asking.elapsed() < config().idle + Duration::from_secs(60) {
         if let BrowserFrameOutcome::Frame { seq, .. } =
             rig.frame(1, after, 640).await
         {
@@ -262,7 +257,7 @@ async fn asks_keep_the_browser_open() {
     }
     assert_eq!(rig.browser.closes(), 0);
 
-    time::sleep(Driver::IDLE + Duration::from_secs(60)).await;
+    time::sleep(config().idle + Duration::from_secs(60)).await;
     assert_eq!(rig.browser.closes(), 1);
 }
 
@@ -865,13 +860,14 @@ fn keys_map_as_a_keyboard_does() {
 }
 
 /// The live view of a real browser, on pages served here: what devices are
-/// shown, and what a person's input does. Runs only where `LEXEBOT_BROWSER`
-/// names a browser ([`Config::from_env`]), and prints what it measured.
+/// shown, and what a person's input does. Runs only where
+/// `LEXE_CLOUD_BROWSER` names a browser ([`Real::COMMAND_VAR`]), and prints
+/// what it measured.
 #[tokio::test]
 #[ignore]
 async fn a_real_browser_is_seen_and_handled() {
-    if env::var(Config::COMMAND_VAR).is_err() {
-        let var = Config::COMMAND_VAR;
+    if env::var(Real::COMMAND_VAR).is_err() {
+        let var = Real::COMMAND_VAR;
         println!("Skipped: {var} names no browser");
         return;
     }
@@ -1049,7 +1045,7 @@ async fn a_real_browser_is_seen_and_handled() {
 
 /// Chat `n`, by its root.
 fn chat(n: u8) -> Chat {
-    Some(NodeId::from_array([n; 16]))
+    Some(Session::new(&[n; 16]).unwrap())
 }
 
 /// A page titled `title` with a button, "Buy", and a link, "Help".
@@ -1143,6 +1139,9 @@ impl Command for CreateWindow {
 impl Real {
     /// The middle of each row of [`Real::serve`]'s pages, in CSS pixels.
     const ROWS: [i32; 6] = [30, 90, 150, 210, 270, 330];
+    /// The browser's command, and its display if not `:1`.
+    const COMMAND_VAR: &str = "LEXE_CLOUD_BROWSER";
+    const DISPLAY_VAR: &str = "LEXE_CLOUD_BROWSER_DISPLAY";
 
     /// A real browser's driver, on a computer whose home is `home`.
     async fn new(home: &Path) -> Self {
@@ -1153,7 +1152,11 @@ impl Real {
         tokio::spawn(server::serve(listener, Arc::new(local)));
         let computer = RemoteComputer::new(addr, ComputerState::Ready);
         Self {
-            driver: Arc::new(Driver::new(Config::from_env())),
+            driver: Arc::new(Driver::new(Config {
+                command: env::var(Self::COMMAND_VAR).unwrap(),
+                display: Self::display(),
+                ..config()
+            })),
             computer: Arc::new(AsMachine(Arc::new(computer))),
             site,
         }
@@ -1340,11 +1343,17 @@ impl Real {
         ]
     }
 
+    /// The display the environment names, or `:1`.
+    fn display() -> String {
+        let display = env::var(Self::DISPLAY_VAR).ok();
+        let display = display.filter(|display| !display.is_empty());
+        display.unwrap_or_else(|| ":1".to_owned())
+    }
+
     /// The display's windows, by `xwininfo`, each as its line, or none
     /// where it can't run.
     fn windows() -> BTreeSet<String> {
-        let display = env::var(Config::DISPLAY_VAR);
-        let display = display.unwrap_or_else(|_| Config::DISPLAY.to_owned());
+        let display = Self::display();
         let args = ["-root", "-tree", "-display", &display];
         let listed = process::Command::new("xwininfo").args(args).output();
         let listed = listed.map(|listed| listed.stdout).unwrap_or_default();

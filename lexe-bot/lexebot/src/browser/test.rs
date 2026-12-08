@@ -47,9 +47,8 @@ fn tools_reading(
     let (browser, computer) = fake_browser();
     browser.set_password(4);
     let driver = Arc::new(Driver::new(Config {
-        command: "test-browser".to_owned(),
-        display: ":7".to_owned(),
         max_read,
+        ..helpers::config("test-browser".to_owned(), ":7".to_owned())
     }));
     let (open, read) = (BrowserOpen(driver.clone()), BrowserRead(driver));
     (open, read, browser, computer)
@@ -423,8 +422,8 @@ async fn frames_after_a_lost_connection_say_so() {
 
     // The browser runs on, and says where in its `DevToolsActivePort`.
     let port_file = FakeBrowser::port_file(browser.port().unwrap());
-    let path = Path::new(Driver::PORT_FILE);
-    computer.write(path, port_file.as_bytes()).await.unwrap();
+    let path = Path::new(helpers::DIR).join("browser/DevToolsActivePort");
+    computer.write(&path, port_file.as_bytes()).await.unwrap();
     let answer = run(&read, &*computer, json!({})).await.0.unwrap();
     assert_eq!(answer["text"]["untrusted"], lines);
     assert_eq!(browser.starts(), 1);
@@ -517,7 +516,7 @@ fn neither_tool_asks() {
 
 /// The tools on a real browser, through the tool server as on a cloud home.
 /// `LEXEBOT_BROWSER` names the browser's command, and
-/// `LEXEBOT_BROWSER_DISPLAY` its display ([`Config::from_env`]). The test
+/// `LEXEBOT_BROWSER_DISPLAY` its display ([`Browser::from_env`]). The test
 /// reads pages served here, then kills the browser and drops the driver, as
 /// the computer's sleep does, and renames the computer in the browser's
 /// lock. A new driver's read at once starts the browser again, with the
@@ -525,8 +524,8 @@ fn neither_tool_asks() {
 #[tokio::test]
 #[ignore]
 async fn a_real_browser_opens_and_reads() {
-    if env::var(Config::COMMAND_VAR).is_err() {
-        let var = Config::COMMAND_VAR;
+    if env::var(Browser::COMMAND_VAR).is_err() {
+        let var = Browser::COMMAND_VAR;
         println!("Skipped: {var} names no browser");
         return;
     }
@@ -537,7 +536,7 @@ async fn a_real_browser_opens_and_reads() {
     let local = LocalComputer::new(home.path().to_owned());
     tokio::spawn(server::serve(listener, Arc::new(local)));
     let computer = RemoteComputer::new(addr, ComputerState::Ready);
-    let driver = Arc::new(Driver::new(Config::from_env()));
+    let Browser(driver) = Browser::from_env();
     let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
@@ -600,7 +599,7 @@ async fn a_real_browser_opens_and_reads() {
     assert_eq!(slow["title"]["untrusted"], "Slow", "{slow}");
     // It keeps its tabs on disk some seconds after they change.
     let url = format!("{site}/slow");
-    let profile = home.path().join(Driver::DIR).join("browser");
+    let profile = home.path().join(helpers::DIR).join("browser");
     until_saved(&profile, &url).await;
     let lock = profile.join("SingletonLock");
     let pid = holder(&lock);
@@ -611,7 +610,7 @@ async fn a_real_browser_opens_and_reads() {
 
     // `lexebot` died with it, and a new driver gives the chat its tab back.
     drop((opener, reader));
-    let driver = Arc::new(Driver::new(Config::from_env()));
+    let Browser(driver) = Browser::from_env();
     let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
