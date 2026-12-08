@@ -515,6 +515,7 @@ impl AccountState {
                 path,
                 entries,
                 more,
+                ..
             } => {
                 let root = path.is_empty();
                 folder.path = path;

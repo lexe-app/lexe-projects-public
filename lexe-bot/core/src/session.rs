@@ -119,10 +119,13 @@ pub enum ToHome {
     },
     /// Forget the flow.
     ConnectCancel { flow: ConnectFlowId },
-    /// List the folder at `path` on the computer, which resolves as the
-    /// agent's tools resolve theirs: a relative path against the agent's
-    /// working directory, and `""` to that directory. The answer, `files`,
-    /// echoes `request`.
+    /// List the folder at `path` on the computer. On the cloud home, it
+    /// resolves as the agent's tools resolve theirs: a relative path against
+    /// the agent's working directory, and `""` to that directory. On a
+    /// machine home, `""` is the top, which lists the folders the computer
+    /// shares with the agent, and any other path is from `~`, the user's
+    /// home folder, or absolute; the home serves only what is in a shared
+    /// folder. The answer, `files`, echoes `request`.
     ListFiles { request: u64, path: String },
     /// Read the file at `path`, resolved as for `list_files`. The answer,
     /// `file`, echoes `request`.
@@ -274,8 +277,8 @@ pub enum ToClient {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         disk: Option<DiskUse>,
         /// The home takes `read_file_range`, `write_file`, `write_cancel`,
-        /// `make_folder`, `rename_file` and `remove_file`, though a machine
-        /// home refuses them as it does `list_files`. Absent when false.
+        /// `make_folder`, `rename_file` and `remove_file`. Absent when
+        /// false.
         // compat: Absent from a home older than these messages, which
         // ignores them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -535,11 +538,23 @@ pub enum ConnectOutcome {
 pub enum FilesOutcome {
     /// The folder at `path`, as it resolved, holds `entries`: folders
     /// first, then by name, at most [`MAX_FILE_ENTRIES`]. `more` says it
-    /// holds others besides.
+    /// holds others besides. At the top of a machine home's files, the
+    /// entries are its shared folders, in the list's order, each a folder
+    /// named by its path.
     Listed {
         path: String,
         entries: Vec<FileEntry>,
         more: bool,
+        /// On a machine home, the shared folder that holds it, by its path;
+        /// `None` at the top, and on the cloud home.
+        // compat: Absent from a home older than the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<String>,
+        /// Nothing in it may be changed: the top of a machine home's files,
+        /// or a folder shared to read only. Absent when false.
+        // compat: Absent from a home older than the field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
     },
     /// As `why` says, for the user.
     Failed { why: String },
@@ -2709,6 +2724,8 @@ mod test {
                             size: None,
                         }],
                         more: false,
+                        share: None,
+                        read_only: false,
                     },
                 }),
                 ClientEvent::Message(ToClient::File {
@@ -3355,6 +3372,8 @@ mod test {
                             },
                         ],
                         more: true,
+                        share: None,
+                        read_only: false,
                     },
                 },
                 json!({
@@ -3369,6 +3388,30 @@ mod test {
                             { "name": "latest", "kind": "other", "size": null },
                         ],
                         "more": true,
+                    },
+                }),
+            ),
+            (
+                ToClient::Files {
+                    request: 9,
+                    outcome: FilesOutcome::Listed {
+                        path: "~/docs/2026".to_owned(),
+                        entries: Vec::new(),
+                        more: false,
+                        share: Some("~/docs".to_owned()),
+                        read_only: true,
+                    },
+                },
+                json!({
+                    "kind": "files",
+                    "request": 9,
+                    "outcome": {
+                        "kind": "listed",
+                        "path": "~/docs/2026",
+                        "entries": [],
+                        "more": false,
+                        "share": "~/docs",
+                        "read_only": true,
                     },
                 }),
             ),

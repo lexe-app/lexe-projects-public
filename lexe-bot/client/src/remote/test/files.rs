@@ -62,6 +62,8 @@ async fn asks_once_open_and_fails_unanswered() {
         path: "notes".to_owned(),
         entries: Vec::new(),
         more: false,
+        share: None,
+        read_only: false,
     };
     let stale = FilesOutcome::Failed {
         why: "Not this request's".to_owned(),
@@ -136,6 +138,8 @@ async fn marks_hidden_entries() {
             path: path.to_owned(),
             entries,
             more: false,
+            share: None,
+            read_only: false,
         };
         sends
             .lock()

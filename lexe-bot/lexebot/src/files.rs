@@ -356,6 +356,8 @@ async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
         path: helpers::shown(&path),
         entries,
         more,
+        share: None,
+        read_only: false,
     })
 }
 

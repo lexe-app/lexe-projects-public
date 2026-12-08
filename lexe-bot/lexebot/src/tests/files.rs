@@ -161,6 +161,8 @@ fn listed(path: &str, entries: Vec<FileEntry>) -> FilesOutcome {
         path: path.to_owned(),
         entries,
         more: false,
+        share: None,
+        read_only: false,
     }
 }
 

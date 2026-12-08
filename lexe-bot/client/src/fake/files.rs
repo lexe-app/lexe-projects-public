@@ -504,6 +504,8 @@ impl Tree {
             path,
             entries,
             more,
+            share: None,
+            read_only: false,
         }
     }
 
