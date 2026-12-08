@@ -12,16 +12,11 @@
 
 use std::{borrow::Cow, iter};
 
-use lexe_bot_core::session::SecretValue;
-
 use super::*;
-use crate::{
-    browser::cdp::{
-        Command,
-        dom::BackendNodeId,
-        input::{self, KeyEventKind, MouseEventKind},
-    },
-    user_secrets::{self, Reach},
+use crate::browser::cdp::{
+    Command,
+    dom::BackendNodeId,
+    input::{self, KeyEventKind, MouseEventKind},
 };
 
 /// An act on the page in a session's tab. A `reference` is `browser_read`'s,
@@ -55,20 +50,25 @@ pub enum Act {
 /// What [`Act::Type`] types.
 pub enum Typed {
     Text(String),
-    Secret(PageSecret),
+    /// Typed only where the caller's check lets it ([`Guarded`]).
+    Guarded(Guarded),
 }
 
-/// A secret of the user's to type, which goes only into a field of a page
-/// at the call's site, one of its sites, and only while that field holds
-/// the focus.
-pub struct PageSecret {
-    pub name: String,
-    pub value: SecretValue,
-    pub sites: Vec<String>,
-    /// The host the call names, which its card shows.
-    pub site: String,
-    /// Where its sites' pages are.
-    pub reach: Reach,
+/// A text, as a secret, that goes only into a field whose page and frame
+/// the caller's check admits, and only while that field holds the focus.
+/// No error or answer of the driver's carries it, and it has no `Debug`.
+pub struct Guarded {
+    text: String,
+    admit: Box<dyn Admit>,
+}
+
+/// The caller's check of where a [`Guarded`] text may go. Each refusal is
+/// a sentence for a model.
+pub trait Admit: Send + Sync {
+    /// Refuses a page whose main frame is at `url`.
+    fn page(&self, url: &str) -> Result<(), String>;
+    /// Refuses a field whose own frame is at `url`.
+    fn field(&self, url: &str) -> Result<(), String>;
 }
 
 /// A field's frame, as the browser's accessibility tree has it now.
@@ -306,8 +306,8 @@ impl Open {
                 match &text {
                     Typed::Text(text) =>
                         Self::type_into(&cdp, tab, &thing, text).await?,
-                    Typed::Secret(secret) =>
-                        secret.type_into(&cdp, tab, &main, &thing).await?,
+                    Typed::Guarded(guarded) =>
+                        guarded.type_into(&cdp, tab, &main, &thing).await?,
                 }
                 if enter {
                     let enter = Key::named_stroke("Enter");
@@ -981,19 +981,24 @@ impl Thing {
     }
 }
 
-impl PageSecret {
-    /// What a field that lost the focus before the value went in says.
+impl Guarded {
+    /// What a field that lost the focus before the text went in says.
     const MOVED: &str = "The page moved the cursor: nothing was typed.";
 
-    /// Replaces what `thing` holds with the value, in one insertion, if
-    /// the tab's page, whose main frame is `main`, and the thing's own
-    /// frame are on its sites, the thing's frame at the call's site, and
-    /// the thing holds the focus once focused and again after the
-    /// select-all.
+    /// `text`, to type only where `admit` lets it.
+    pub fn new(text: String, admit: impl Admit + 'static) -> Self {
+        let admit = Box::new(admit);
+        Self { text, admit }
+    }
+
+    /// Replaces what `thing` holds with the text, in one insertion, if
+    /// the check admits the tab's page, whose main frame is `main`, and
+    /// the thing's own frame, and the thing holds the focus once focused
+    /// and again after the select-all.
     ///
-    /// The value goes on the thing's own session. A thing in a frame of a
+    /// The text goes on the thing's own session. A thing in a frame of a
     /// process of its own has a session of its own, where the browser
-    /// drops the value if that frame lost the focus by then. Any other
+    /// drops the text if that frame lost the focus by then. Any other
     /// thing's is the tab's, which gives it to whichever frame holds the
     /// focus.
     async fn type_into(
@@ -1011,7 +1016,7 @@ impl PageSecret {
         Open::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
         self.still_focused(cdp, thing, &frame).await?;
         let insert = input::InsertText {
-            text: self.value.expose().to_owned(),
+            text: self.text.clone(),
         };
         cdp.call(Some(&thing.session), &insert).await.map_err(|_| {
             let why = "The browser failed as the secret went in: read the \
@@ -1021,33 +1026,25 @@ impl PageSecret {
         Ok(())
     }
 
-    /// Refuses `thing` unless the tab's page, whose main frame is `main`,
-    /// and the thing's own frame are each at an address on its sites, as
-    /// the browser has them, and the thing's frame at the call's site;
-    /// answers the thing's frame.
+    /// Refuses `thing` unless the check admits the tab's page, whose main
+    /// frame is `main`, and the thing's own frame, at their addresses as
+    /// the browser has them; answers the thing's frame.
     async fn frame_of(
         &self,
         cdp: &Cdp,
         main: &page::Frame,
         thing: &Thing,
     ) -> Result<page::FrameId, DriverError> {
-        if !self.admits(&main.url) {
-            return Err(self.elsewhere("This page is elsewhere."));
-        }
+        self.admit.page(&main.url).map_err(DriverError::Failed)?;
         let frame = FieldFrame::read(cdp, thing).await?;
         let tree = cdp.call(Some(&thing.session), &page::GetFrameTree {});
         let tree = tree.await.map_err(helpers::failed)?.frame_tree;
         let mut frames = vec![&tree];
         while let Some(at) = frames.pop() {
             if at.frame.id == frame.id {
-                if !self.at_site(&at.frame.url) {
-                    return Err(self.off_site());
-                }
-                return match self.admits(&at.frame.url) {
-                    true => Ok(frame.id),
-                    false => Err(self
-                        .elsewhere("This field is in a frame from elsewhere.")),
-                };
+                let field = self.admit.field(&at.frame.url);
+                field.map_err(DriverError::Failed)?;
+                return Ok(frame.id);
             }
             frames.extend(&at.child_frames);
         }
@@ -1055,7 +1052,7 @@ impl PageSecret {
     }
 
     /// Fails unless `thing` holds the page's focus, in `frame`, whose
-    /// address is still at the call's site and on its sites.
+    /// address the check still admits.
     async fn still_focused(
         &self,
         cdp: &Cdp,
@@ -1066,52 +1063,8 @@ impl PageSecret {
         let now = FieldFrame::read(cdp, thing).await.map_err(|_| moved())?;
         let held = now.focused
             && now.id == *frame
-            && self.at_site(&now.url)
-            && self.admits(&now.url);
+            && self.admit.field(&now.url).is_ok();
         held.then_some(()).ok_or_else(moved)
-    }
-
-    /// Whether a page at `url` is on one of its sites: `https` on the
-    /// default port, its host one of them. A test's own server serves them
-    /// over plain HTTP on its port instead.
-    fn admits(&self, url: &str) -> bool {
-        let Ok(url) = Url::parse(url) else {
-            return false;
-        };
-        match self.reach {
-            Reach::Public => user_secrets::on_sites(&url, &self.sites),
-            #[cfg(any(test, feature = "test-utils"))]
-            Reach::Local(addr) => {
-                let host = url.host_str().unwrap_or_default();
-                url.scheme() == "http"
-                    && url.port() == Some(addr.port())
-                    && self.sites.iter().any(|site| site == host)
-            }
-        }
-    }
-
-    /// Whether a page at `url` has the call's site as its host.
-    fn at_site(&self, url: &str) -> bool {
-        let url = Url::parse(url);
-        url.is_ok_and(|url| url.host_str() == Some(self.site.as_str()))
-    }
-
-    /// The refusal of a field whose page isn't at the call's site.
-    fn off_site(&self) -> DriverError {
-        let site = &self.site;
-        DriverError::Failed(format!(
-            "The field isn't on a page at {site}: nothing was typed."
-        ))
-    }
-
-    /// The refusal of a page or a frame not on its sites, which `what`
-    /// says.
-    fn elsewhere(&self, what: &str) -> DriverError {
-        let (name, sites) = (&self.name, self.sites.join(", "));
-        DriverError::Failed(format!(
-            "{name} is typed only on a page of one of its sites, at an \
-             https address without a port: {sites}. {what}"
-        ))
     }
 }
 

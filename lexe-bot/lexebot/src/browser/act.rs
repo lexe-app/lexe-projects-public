@@ -10,7 +10,7 @@ use lexe_bot_agent::tools::shell::ShellTool;
 use lexe_bot_core::log::SecretUse;
 
 use super::{
-    driver::act::{Act, Key, PageSecret, Typed},
+    driver::act::{Act, Admit, Guarded, Key, Typed},
     *,
 };
 use crate::user_secrets;
@@ -36,6 +36,17 @@ enum Kind {
     Key,
     Back,
     Upload,
+}
+
+/// Where a secret of the user's is typed: only into a field of a page at
+/// the call's site, one of its sites ([`Guarded`]).
+struct SecretSites {
+    name: String,
+    sites: Vec<String>,
+    /// The host the call names, which its card shows.
+    site: String,
+    /// Where its sites' pages are.
+    reach: Reach,
 }
 
 #[derive(Deserialize)]
@@ -107,14 +118,8 @@ impl BrowserAct {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let act = self.input(input).await.map_err(ToolError::Failed)?;
-        let secret = match &act {
-            Act::Type {
-                text: Typed::Secret(secret),
-                ..
-            } => Some(secret.name.clone()),
-            _ => None,
-        };
+        let (act, secret) =
+            self.input(input).await.map_err(ToolError::Failed)?;
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
@@ -128,14 +133,19 @@ impl BrowserAct {
         Ok(answer.to_string())
     }
 
-    /// The act a call with `input` asks for.
-    async fn input(&self, input: Value) -> Result<Act, String> {
+    /// The act a call with `input` asks for, and the name of the secret it
+    /// types, if it types one.
+    async fn input(
+        &self,
+        input: Value,
+    ) -> Result<(Act, Option<String>), String> {
         // As `e3`, which models may send as browser_read shows it, `[e3]`.
         let reference = |reference: String| {
             let reference = reference.trim();
             let reference = reference.trim_start_matches('[');
             reference.trim_end_matches(']').to_owned()
         };
+        let mut secret = None;
         let act = match self.kind {
             Kind::Click => {
                 let input = helpers::input::<ThingInput>(input)?;
@@ -153,7 +163,9 @@ impl BrowserAct {
                     (Some(text), None) => Typed::Text(text),
                     (None, Some(name)) => {
                         let site = input.site.ok_or(no_site)?;
-                        Typed::Secret(self.secret(&name, site).await?)
+                        let (name, guarded) = self.secret(&name, site).await?;
+                        secret = Some(name);
+                        Typed::Guarded(guarded)
                     }
                     (Some(_), Some(_)) => return Err(both.to_owned()),
                     (None, None) => return Err(neither.to_owned()),
@@ -188,24 +200,26 @@ impl BrowserAct {
                 }
             }
         };
-        Ok(act)
+        Ok((act, secret))
     }
 
-    /// The secret named `name`, to type into a field of a page at `site`.
+    /// The secret named `name`, to type into a field of a page at `site`:
+    /// its name as kept, and its value, guarded.
     async fn secret(
         &self,
         name: &str,
         site: String,
-    ) -> Result<PageSecret, String> {
+    ) -> Result<(String, Guarded), String> {
         let kept = self.secrets.secret(name).await?;
         user_secrets::check_use(&kept.secret, SecretUse::Page)?;
-        Ok(PageSecret {
-            name: kept.secret.name,
-            value: kept.value,
+        let sites = SecretSites {
+            name: kept.secret.name.clone(),
             sites: kept.secret.sites,
             site,
             reach: self.reach.clone(),
-        })
+        };
+        let value = kept.value.expose().to_owned();
+        Ok((kept.secret.name, Guarded::new(value, sites)))
     }
 
     /// The schema of an act on a thing: its `ref` and `element`, then the
@@ -390,5 +404,68 @@ impl Tool for BrowserAct {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         self.act(input, cx).await
+    }
+}
+
+impl Admit for SecretSites {
+    fn page(&self, url: &str) -> Result<(), String> {
+        match self.admits(url) {
+            true => Ok(()),
+            false => Err(self.elsewhere("This page is elsewhere.")),
+        }
+    }
+
+    fn field(&self, url: &str) -> Result<(), String> {
+        if !self.at_site(url) {
+            return Err(self.off_site());
+        }
+        match self.admits(url) {
+            true => Ok(()),
+            false =>
+                Err(self.elsewhere("This field is in a frame from elsewhere.")),
+        }
+    }
+}
+
+impl SecretSites {
+    /// Whether a page at `url` is on one of its sites: `https` on the
+    /// default port, its host one of them. A test's own server serves them
+    /// over plain HTTP on its port instead.
+    fn admits(&self, url: &str) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        match self.reach {
+            Reach::Public => user_secrets::on_sites(&url, &self.sites),
+            #[cfg(any(test, feature = "test-utils"))]
+            Reach::Local(addr) => {
+                let host = url.host_str().unwrap_or_default();
+                url.scheme() == "http"
+                    && url.port() == Some(addr.port())
+                    && self.sites.iter().any(|site| site == host)
+            }
+        }
+    }
+
+    /// Whether a page at `url` has the call's site as its host.
+    fn at_site(&self, url: &str) -> bool {
+        let url = Url::parse(url);
+        url.is_ok_and(|url| url.host_str() == Some(self.site.as_str()))
+    }
+
+    /// The refusal of a field whose page isn't at the call's site.
+    fn off_site(&self) -> String {
+        let site = &self.site;
+        format!("The field isn't on a page at {site}: nothing was typed.")
+    }
+
+    /// The refusal of a page or a frame not on its sites, which `what`
+    /// says.
+    fn elsewhere(&self, what: &str) -> String {
+        let (name, sites) = (&self.name, self.sites.join(", "));
+        format!(
+            "{name} is typed only on a page of one of its sites, at an \
+             https address without a port: {sites}. {what}"
+        )
     }
 }
