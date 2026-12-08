@@ -38,21 +38,22 @@ pub(super) fn routine(
     }
 }
 
-/// The account's settings, in `auto` mode, with unattended work `on` or off.
-fn settings(on: bool) -> Body {
+/// The account's settings, in `auto` mode, with `unattended` as a device
+/// wrote it.
+fn settings(unattended: bool) -> Body {
     Body::Settings(Settings {
         model: None,
         mode: Mode::Auto.into(),
         send: Default::default(),
-        unattended: on,
+        unattended,
         wallet_budget: None,
         memory: true,
         rest: Map::new(),
     })
 }
 
-/// Lets the account's homes work unattended, so that routines run.
-pub(super) fn work_unattended(world: &mut World) {
+/// Saves the account's settings, in `auto` mode.
+pub(super) fn auto_settings(world: &mut World) {
     world.device.write(&world.backend, settings(true));
 }
 
@@ -86,7 +87,7 @@ pub(super) fn chat_starting(model: &Model, text: &str) -> Option<ChatId> {
 async fn a_routine_fires_and_leaves_its_alarm() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let (running, _) = world.start(vec![vec![say("Here is the news")]]).await;
 
     let at = time::now_ms() + 300;
@@ -170,46 +171,35 @@ async fn a_routine_fires_and_leaves_its_alarm() {
     assert!(refused);
 }
 
-/// With no settings, as an account has until a device saves them, or with
-/// unattended work off, nothing fires and no alarm is left, even for a
-/// routine the account had before; turned on, what is due fires.
+/// A due routine runs with no settings, as an account has until a device
+/// saves them, and with settings in which an older device turned
+/// unattended work off.
 #[tokio::test(flavor = "multi_thread")]
-async fn unattended_off() {
-    let mut world = World::new(HomeKind::Cloud).await;
-    let home = world.home;
-    let due = routine(home, Schedule::At { at: time::now_ms() }, "Now");
-    world.write_as_home(vec![Body::Routine {
-        routine: due,
-        re: None,
-    }]);
-    let (running, _) = world.start(vec![vec![say("Done")]]).await;
-    for off in [None, Some(settings(false))] {
-        if let Some(off) = off {
-            world.device.write(&world.backend, off);
-            world.read_by(&running).await;
+async fn routines_run_whatever_the_settings_say() {
+    for saved in [None, Some(settings(false))] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        if let Some(saved) = saved {
+            world.device.write(&world.backend, saved);
         }
-        world
-            .until("no alarm", |_| {
-                (world.backend.alarm(&home) == Some(None)).then_some(())
-            })
+        let at = time::now_ms();
+        let due = routine(world.home, Schedule::At { at }, "Now");
+        world.write_as_home(vec![Body::Routine {
+            routine: due,
+            re: None,
+        }]);
+        let (running, _) = world.start(vec![vec![say("Done")]]).await;
+        let chat = world
+            .until("the routine's chat", |model| chat_starting(model, "Now"))
             .await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(chat_starting(&world.model(), "Now").is_none());
+        world.path_is(chat, &["user: Now", "assistant: Done"]).await;
+        running.stop().await;
     }
-
-    work_unattended(&mut world);
-    let chat = world
-        .until("the routine's chat", |model| chat_starting(model, "Now"))
-        .await;
-    world.path_is(chat, &["user: Now", "assistant: Done"]).await;
-    running.stop().await;
 }
 
-/// What `create_routine` and `list_routines` say: with no settings, as a new
-/// account has, or with unattended work off, that the routine is saved but
-/// routines are paused; with it on, when the routine runs.
+/// What `create_routine` and `list_routines` say, whatever the settings:
+/// when the routine runs, and the routines.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_tools_say_whether_routines_run() {
+async fn the_tools_say_when_routines_run() {
     let create = "{\"prompt\": \"Water the plants\", \"at\": \
                   \"2030-01-01T09:00:00Z\"}";
     for on in [None, Some(false), Some(true)] {
@@ -239,19 +229,12 @@ async fn the_tools_say_whether_routines_run() {
         };
         let (created, listed) = (result("c1"), result("c2"));
 
+        let next = " in time zone UTC; it next runs Tuesday 2030-01-01 09:00, \
+                    UTC (UTC+00:00)";
+        assert!(created.starts_with("Created routine "), "{created}");
+        assert!(created.ends_with(next), "{created}");
+        assert!(listed.starts_with('['), "{listed}");
         assert!(listed.contains("Water the plants"), "{listed}");
-        if on == Some(true) {
-            let next = " in time zone UTC; it next runs Tuesday 2030-01-01 \
-                        09:00, UTC (UTC+00:00)";
-            assert!(created.starts_with("Created routine "), "{created}");
-            assert!(created.ends_with(next), "{created}");
-            assert!(listed.starts_with('['), "{listed}");
-        } else {
-            let paused = schedule::PAUSED;
-            assert!(created.starts_with("Saved routine "), "{created}");
-            assert!(created.ends_with(&format!(". {paused}")), "{created}");
-            assert!(listed.starts_with(&format!("{paused}\n[")), "{listed}");
-        }
         running.stop().await;
     }
 }
@@ -263,7 +246,7 @@ async fn the_tools_say_whether_routines_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_takes_the_users_zone() {
     let mut world = World::new(HomeKind::Cloud).await;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let daily = "{\"prompt\": \"Water the plants\", \"name\": \"Plants\", \
                  \"cron\": \"0 9 * * *\"}";
     let once = "{\"prompt\": \"Call Ana\", \"at\": \"2030-01-01T09:00\"}";
@@ -338,7 +321,7 @@ async fn a_run_at_its_bound_goes_on_from_a_message() {
     const MOST: usize = 100;
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let ls = [("s1", "shell", "{\"command\": \"ls\"}")];
     // The run's calls, then the message's, past where a count that went on
     // from the run's would stop them.
@@ -394,7 +377,7 @@ async fn a_run_at_its_bound_goes_on_from_a_message() {
 async fn a_failed_alarm_update() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     world.backend.refuse_alarms(3);
     let (running, _) = world.start(Vec::new()).await;
     let daily = routine(home, daily_far_off(), "Good morning");
@@ -415,7 +398,7 @@ async fn a_failed_alarm_update() {
 async fn a_routine_written_as_the_home_stops() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let (running, _) = world.start(Vec::new()).await;
     world
         .until("no alarm, and the live log", |_| {
@@ -457,7 +440,7 @@ async fn a_routine_written_as_the_home_stops() {
 async fn a_woken_home_fires_what_came_due() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     // The home's routine, due before the home runs.
     let at = time::now_ms();
     let once = routine(home, Schedule::At { at }, "While you slept");
@@ -553,7 +536,7 @@ async fn only_an_auto_routines_run_goes_ahead_unasked() {
 async fn an_auto_run_keeps_its_mode() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let (running, before) = world.start(vec![vec![gated("c1", "pay")]]).await;
 
     let at = time::now_ms() + 300;
@@ -600,8 +583,8 @@ async fn an_auto_run_keeps_its_mode() {
 async fn a_routine_outlives_its_chat() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    world.device.write(&world.backend, settings(false));
-    let replies = ["Noted", "Planned", "Done", "Done", "Done"];
+    auto_settings(&mut world);
+    let replies = ["Noted", "Planned"];
     let scripts = replies.map(|reply| vec![say(reply)]).into();
     let (running, _) = world.start(scripts).await;
     let (gone, live) = (chat_id(), chat_id());
@@ -613,7 +596,10 @@ async fn a_routine_outlives_its_chat() {
         world.path_is(chat, &[&asked, &said]).await;
         ended(&world, chat).await;
     }
-    // Each due at once, once routines run.
+    running.stop().await;
+
+    // While the home is down, routines due at once are saved, and then one
+    // chat they post to is deleted, so the home reads both before any runs.
     let posting = |chat, prompt| Routine {
         chat: Some(chat),
         ..routine(home, Schedule::At { at: time::now_ms() }, prompt)
@@ -621,17 +607,16 @@ async fn a_routine_outlives_its_chat() {
     let first = posting(gone, "Sum up the notes");
     let second = posting(gone, "Tidy the notes");
     let kept = posting(live, "Plan the day");
-    for routine in [&first, &second, &kept] {
-        let re = world.request(None, Request::Routine(routine.clone()));
-        world.answered(re).await;
-    }
-
-    // The home reads the deletion before routines run.
+    let saved = [&first, &second, &kept].map(|routine| Body::Routine {
+        routine: routine.clone(),
+        re: None,
+    });
+    world.write_as_home(saved.into());
     world
         .device
         .write(&world.backend, Body::Delete { chat: gone });
-    world.read_by(&running).await;
-    work_unattended(&mut world);
+    let scripts = iter::repeat_n(vec![say("Done")], 3).collect();
+    let (running, _) = world.start(scripts).await;
     for routine in [&first, &second] {
         let prompt = &routine.prompt;
         let ran = world
@@ -666,7 +651,7 @@ async fn a_routine_outlives_its_chat() {
 async fn a_routine_whose_chat_went_while_its_home_was_down() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let (running, _) = world.start(vec![vec![say("Noted")]]).await;
     let chat = chat_id();
     world.new_chat(chat, "Notes");
@@ -717,7 +702,7 @@ async fn a_routine_whose_chat_went_while_its_home_was_down() {
 async fn a_run_refused_for_its_deleted_chat() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let scripts = ["Noted", "Done"].map(|reply| vec![say(reply)]).into();
     let (running, _) = world.start(scripts).await;
     let chat = chat_id();
@@ -781,15 +766,13 @@ async fn a_run_refused_for_its_deleted_chat() {
     assert_eq!(model.routine(&soon.id), Some(&soon));
 }
 
-/// With routines paused, a routine run by hand runs at once, in its chat,
-/// as an occurrence now, and writes no routine record. Once routines run,
-/// an occurrence after it still runs, once, and one missed before it
-/// doesn't.
+/// A routine run by hand runs at once, in its chat, as an occurrence now,
+/// and writes no routine record. An occurrence after it still runs, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_runs_by_hand() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    world.device.write(&world.backend, settings(false));
+    auto_settings(&mut world);
     let replies = ["Planned", "Ran", "Ran", "Ran"];
     let scripts = replies.map(|reply| vec![say(reply)]).into();
     let (running, _) = world.start(scripts).await;
@@ -799,24 +782,19 @@ async fn a_routine_runs_by_hand() {
     world.path_is(live, &planned).await;
     ended(&world, live).await;
 
+    // Far enough ahead that both runs by hand come first.
     let now = time::now_ms();
-    let at = now + 5_000;
+    let at = now + 8_000;
     let ahead = Routine {
         chat: Some(live),
         ..routine(home, Schedule::At { at }, "Plan the day")
     };
-    let missed = routine(
-        home,
-        Schedule::At {
-            at: now - 3_600_000,
-        },
-        "Sum up",
-    );
-    for routine in [&ahead, &missed] {
+    let daily = routine(home, daily_far_off(), "Sum up");
+    for routine in [&ahead, &daily] {
         let re = world.request(None, Request::Routine(routine.clone()));
         world.answered(re).await;
     }
-    for routine in [&ahead, &missed] {
+    for routine in [&ahead, &daily] {
         let run_now = Request::RunRoutine {
             routine: routine.id,
         };
@@ -837,7 +815,6 @@ async fn a_routine_runs_by_hand() {
         .await;
     ended(&world, summed).await;
 
-    work_unattended(&mut world);
     world.path_is(live, &[planned, ran, ran].concat()).await;
     ended(&world, live).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -845,7 +822,7 @@ async fn a_routine_runs_by_hand() {
     let model = world.model();
     assert_eq!(model.last_run(&ahead.id), Some(at));
     assert_eq!(model.chats().count(), 2);
-    for routine in [&ahead, &missed] {
+    for routine in [&ahead, &daily] {
         assert_eq!(routine_records(&world, routine.id), 1);
     }
 }
@@ -857,7 +834,7 @@ async fn a_routine_runs_by_hand() {
 async fn a_run_by_hand_refused() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let (running, _) = world.start(vec![vec![say("Noted")]]).await;
     let chat = chat_id();
     world.new_chat(chat, "Notes");
@@ -928,7 +905,7 @@ async fn a_run_by_hand_refused() {
 async fn asks_read_together_make_one_run() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    world.device.write(&world.backend, settings(false));
+    auto_settings(&mut world);
     let report = routine(home, daily_far_off(), "Report");
     let tidy = routine(home, daily_far_off(), "Tidy");
     let saved = [&report, &tidy].map(|routine| Body::Routine {
@@ -972,7 +949,7 @@ async fn a_due_occurrence_is_left_to_a_run_by_hand() {
     // A machine leaves no alarm before it runs what is due.
     let mut world = World::new(HomeKind::Machine).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let at = time::now_ms() - 60_000;
     let due = routine(home, Schedule::At { at }, "Catch up");
     world.write_as_home(vec![Body::Routine {
@@ -1007,7 +984,7 @@ async fn a_run_deletes_its_own_routine() {
     let (lines, _logging) = Lines::capture();
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let daily = routine(home, daily_far_off(), "Follow my order");
     let id = daily.id;
     let delete = json!({ "id": id }).to_string();

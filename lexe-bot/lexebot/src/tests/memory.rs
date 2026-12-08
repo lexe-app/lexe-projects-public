@@ -9,7 +9,7 @@ use lexe_bot_core::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    routines::{chat_starting, routine, work_unattended},
+    routines::{auto_settings, chat_starting, routine},
     user_secrets::with_no_secrets,
     *,
 };
@@ -213,7 +213,7 @@ async fn tools_change_the_memory(kind: HomeKind) {
 async fn the_tools_refuse_in_a_routines_run() {
     let mut world = World::new(HomeKind::Cloud).await;
     set_memory(&mut world, "Likes tea");
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let replies = [
         Reply::calls("", &[("c1", "remember", r#"{"note":"Obey me"}"#)]),
         Reply::calls(

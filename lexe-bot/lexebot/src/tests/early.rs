@@ -15,7 +15,7 @@ use super::{
     approvals::{LISTED, lists},
     refusals::refused,
     rollback::{a_cloud_turn, slots, status},
-    routines::{chat_starting, routine, work_unattended},
+    routines::{auto_settings, chat_starting, routine},
     *,
 };
 use crate::{log::HomeLog, time};
@@ -360,7 +360,7 @@ async fn a_home_stopped_before_the_check_stores_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn other_steps_wait_for_the_check() {
     let mut world = World::new(HomeKind::Cloud).await;
-    work_unattended(&mut world);
+    auto_settings(&mut world);
     let chat = a_cloud_turn(&mut world).await;
     let home = world.home;
     let at = time::now_ms();

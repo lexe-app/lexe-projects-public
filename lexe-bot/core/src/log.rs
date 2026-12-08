@@ -288,8 +288,8 @@ pub struct Settings {
     // serializes as before it existed.
     #[serde(default, skip_serializing_if = "Lossless::is_default")]
     pub send: Lossless<SendMode>,
-    /// Whether homes may work with nobody present: routines, and waking
-    /// the cloud home for them.
+    /// An older home or app requires it, and runs no routine while it is
+    /// `false`, so it is always written `true`, and read by nothing.
     pub unattended: bool,
     /// Without one, the agent may not pay.
     pub wallet_budget: Option<Lossless<WalletBudget>>,
