@@ -439,15 +439,24 @@ in
     description = "lexe.cloud browser service (on :${toString browserPort})";
     # Once the home is in, as all that runs as the agent.
     wantedBy = [ "multi-user.target" ];
-    after = [ "network.target" ];
+    # Its Brave, started at the first step, shows on the desktop's display.
+    after = [
+      "network.target"
+      "lexe-cloud-desktop.service"
+    ];
     serviceConfig = {
       User = "agent";
       Group = "agent";
       WorkingDirectory = "/home/agent";
       Restart = "always";
       RestartSec = 2;
-      ExecStart = "${lib.getExe lexePkgs.lexe-cloud-client} browser serve --listen 0.0.0.0:${toString browserPort}";
     };
+    # A login shell's environment, as the desktop's commands have, puts
+    # `brave` on its PATH.
+    script = ''
+      . ${config.system.build.setEnvironment}
+      exec ${lib.getExe lexePkgs.lexe-cloud-client} browser serve --listen 0.0.0.0:${toString browserPort}
+    '';
   };
 
   environment.systemPackages = with pkgs; [
