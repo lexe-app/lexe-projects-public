@@ -17,7 +17,7 @@ use std::{
 
 use axum::extract::State;
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::ReleasePolicy;
+use lexe_cloud_attest::{Expect, ReleasePolicy};
 use lexe_cloud_core::{
     attest::Nonce,
     hostd_api::{Empty, ProvisionRequest, ProvisionWait, TenantService},
@@ -1045,7 +1045,13 @@ impl VerifiedTarget {
             revocations,
         };
         let verified = lexe_cloud_attest::verify(
-            doc, nonce, tls_cert, policy, collateral, now,
+            doc,
+            nonce,
+            tls_cert,
+            policy,
+            Expect::AnyHost,
+            collateral,
+            now,
         )
         .map_err(|e| e.to_string())?;
         let floor = verified.floor.expect("A logged release has a floor");

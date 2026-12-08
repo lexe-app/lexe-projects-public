@@ -11,7 +11,7 @@ use anyhow::Context;
 use clap::{Args, Parser};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{
-    ReleasePolicy, Verified,
+    Expect, ReleasePolicy, Verified,
     fetch::{self, INTEL_PCS_URL},
     inspect,
 };
@@ -140,6 +140,7 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
         &args.nonce,
         &args.tls_cert,
         trust.policy(),
+        Expect::AnyHost,
         &collateral,
         SystemTime::now(),
     );

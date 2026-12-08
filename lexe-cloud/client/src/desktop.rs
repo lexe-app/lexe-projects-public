@@ -30,7 +30,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::ReleasePolicy;
+use lexe_cloud_attest::{Expect, ReleasePolicy};
 use lexe_cloud_core::{
     api::{
         AuthRequest, Desktop, DesktopState, SignedPayload, SignedRequest,
@@ -394,6 +394,8 @@ impl DesktopClient {
                     &nonce,
                     &tls_cert,
                     release_policy,
+                    // A computer runs on a tenant host, never the KMS host.
+                    Expect::AnyHost,
                     &collateral,
                     SystemTime::now(),
                 )

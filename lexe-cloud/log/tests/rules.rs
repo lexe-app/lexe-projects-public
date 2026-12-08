@@ -9,7 +9,7 @@ use std::{
 };
 
 use lexe_cloud_attest::{
-    ReleasePolicy, VerifyError,
+    Expect, ReleasePolicy, VerifyError,
     log::{LogError, verify_release},
 };
 use lexe_cloud_core::{
@@ -201,6 +201,7 @@ async fn release_from_the_log_alone_is_accepted() {
             &nonce,
             &tls_cert,
             policy,
+            Expect::AnyHost,
             &collateral,
             now,
         )

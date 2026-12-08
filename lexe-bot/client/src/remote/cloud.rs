@@ -26,7 +26,7 @@ use lexe_bot_core::{
     ids::HomeId,
 };
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::ReleasePolicy;
+use lexe_cloud_attest::{Expect, ReleasePolicy};
 use lexe_cloud_core::{
     api::{
         AttestRequest, AuthRequest, AuthResponse, Placement, SignedPayload,
@@ -906,6 +906,7 @@ impl Ctx {
                     &nonce,
                     &tls_cert,
                     release_policy,
+                    Expect::AnyHost,
                     &collateral,
                     now,
                 )

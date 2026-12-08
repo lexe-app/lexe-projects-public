@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::fetch::INTEL_PCS_URL;
+use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
@@ -602,7 +602,9 @@ async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
         },
     };
 
-    let host = HostClient::connect(&args.url, &policy, collateral).await?;
+    let host =
+        HostClient::connect(&args.url, &policy, Expect::AnyHost, collateral)
+            .await?;
     let verified = host.verified();
     let version = &verified.version;
     let tcb_status = &verified.quote.tcb_status;

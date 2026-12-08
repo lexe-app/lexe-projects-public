@@ -21,7 +21,7 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use dcap_qvl::QuoteCollateralV3;
-use lexe_cloud_attest::{Verified, fetch};
+use lexe_cloud_attest::{Expect, Verified, fetch};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
@@ -99,10 +99,12 @@ pub enum ConnectError {
 }
 
 impl HostClient {
-    /// Verifies the host at `url` (`https://<host>:7443`) against `policy`.
+    /// Verifies the host at `url` (`https://<host>:7443`) against `policy`,
+    /// as a host of the role `expect` names.
     pub async fn connect(
         url: &str,
         policy: &VmPolicy,
+        expect: Expect,
         collateral: Collateral,
     ) -> Result<Self, ConnectError> {
         let url = url.trim_end_matches('/').to_owned();
@@ -147,6 +149,7 @@ impl HostClient {
             &nonce,
             &tls_cert,
             policy,
+            expect,
             &collateral,
             SystemTime::now(),
         )

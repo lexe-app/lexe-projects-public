@@ -65,6 +65,15 @@ impl<'a> From<&'a VmPolicy> for ReleasePolicy<'a> {
     }
 }
 
+/// What a verifier expects of a host's role, which [`verify`] takes from
+/// every caller so that none can forget to choose.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Expect {
+    /// Any host: one is trusted with its own tenants' secrets, whatever its
+    /// role.
+    AnyHost,
+}
+
 /// A host that passed every check.
 #[derive(Clone, Debug)]
 pub struct Verified {
@@ -140,7 +149,8 @@ pub enum VerifyError {
 }
 
 /// Verifies `doc`, which a host served for `expected_nonce` over a TLS
-/// connection whose certificate hashes to `expected_tls_cert`.
+/// connection whose certificate hashes to `expected_tls_cert`, as a host of
+/// the role `expect` names.
 ///
 /// `collateral` is Intel's collateral for the document's TD quote, which
 /// the caller supplies (see `fetch`). Every certificate and the collateral
@@ -150,10 +160,12 @@ pub fn verify<'a>(
     expected_nonce: &Nonce,
     expected_tls_cert: &Sha256Digest,
     policy: impl Into<ReleasePolicy<'a>>,
+    expect: Expect,
     collateral: &QuoteCollateralV3,
     now: SystemTime,
 ) -> Result<Verified, VerifyError> {
     check_binding(doc, expected_nonce, expected_tls_cert)?;
+    let Expect::AnyHost = expect;
 
     // A logged release is then trusted as if a manifest pinned it alone.
     let (policy, floor) = match policy.into() {
@@ -329,7 +341,15 @@ mod test {
         now: SystemTime,
     ) -> Result<Verified, VerifyError> {
         let (nonce, tls_cert) = azure_3_challenge();
-        verify(doc, &nonce, &tls_cert, policy, collateral, now)
+        verify(
+            doc,
+            &nonce,
+            &tls_cert,
+            policy,
+            Expect::AnyHost,
+            collateral,
+            now,
+        )
     }
 
     #[test]
@@ -374,7 +394,8 @@ mod test {
         let other_nonce = Nonce::new([0; 32]);
         let other_cert = Sha256Digest::new([0; 32]);
         let verify = |doc, nonce, cert| {
-            verify(doc, nonce, cert, &trust_any, &collateral, now())
+            let any = Expect::AnyHost;
+            verify(doc, nonce, cert, &trust_any, any, &collateral, now())
         };
         assert_eq!(
             verify(&doc, &other_nonce, &tls_cert).unwrap_err(),

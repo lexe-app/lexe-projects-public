@@ -14,6 +14,7 @@
 use std::{env, fs, time::SystemTime};
 
 use dcap_qvl::QuoteCollateralV3;
+use lexe_cloud_attest::Expect;
 use lexe_cloud_core::{
     attest::AttestationDoc,
     release::{ReleaseManifest, VmPolicy},
@@ -51,6 +52,7 @@ fn real_doc_verifies() {
         &doc.nonce,
         &doc.tls_cert,
         &policy,
+        Expect::AnyHost,
         &collateral,
         SystemTime::now(),
     )

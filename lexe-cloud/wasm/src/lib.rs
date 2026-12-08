@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use dcap_qvl::QuoteCollateralV3;
 use der::{Decode, Encode};
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::{ReleasePolicy, VerifyError};
+use lexe_cloud_attest::{Expect, ReleasePolicy, VerifyError};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{ProvisionRequest, TenantService},
@@ -188,6 +188,7 @@ pub fn verify_at(
         &nonce,
         &tls_cert,
         release_policy,
+        Expect::AnyHost,
         &collateral,
         now,
     )?;
@@ -723,6 +724,7 @@ mod test {
             &AZURE_NONCE.parse().unwrap(),
             &tls_cert,
             &pinned,
+            Expect::AnyHost,
             &collateral,
             azure_now(),
         )
