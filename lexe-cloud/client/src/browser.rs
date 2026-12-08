@@ -26,6 +26,8 @@ use std::{io, time::Duration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod text;
+
 /// The protocol's version, which every request names.
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The longest request: a step's arguments, such as a URL or text to type.

@@ -7,17 +7,19 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    str::FromStr,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use clap::{Parser, Subcommand};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
-        self, DEFAULT_SESSION, PROTOCOL_VERSION, Pong, Reply, Request, Step,
+        self, DEFAULT_SESSION, PROTOCOL_VERSION, ReadStep, Reply, Request,
+        Step, View,
     },
     cache,
     cloud::CloudClient,
@@ -48,7 +50,11 @@ const NO_PIN: &str = "Without --cert-key, this client has no record of a \
     from where it was made.";
 
 #[derive(Parser)]
-#[command(version, about = "Provision lexe.cloud tenants onto attested hosts")]
+#[command(
+    version,
+    about = "Drive the browser in your lexe.cloud desktop, and start \
+             desktops on verified hosts"
+)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -78,7 +84,11 @@ enum Command {
     /// nobody present, take it back, or read what the service did with it.
     #[command(subcommand)]
     Keys(KeysCommand),
-    /// The browser in your computer at lexe.cloud.
+    /// The browser in your desktop at lexe.cloud.
+    ///
+    /// Each step wakes your desktop and verifies it first if it needs it.
+    /// A page's lines are its text and the things on it to act on, each
+    /// with its reference, as `[e3]`, which a step names as `e3` or `@e3`.
     #[command(subcommand)]
     Browser(BrowserCommand),
 }
@@ -87,10 +97,70 @@ enum Command {
 enum BrowserCommand {
     /// Run the browser service, as each computer does.
     Serve(ServeArgs),
-    /// Check that the browser service in your computer answers, waking and
-    /// verifying your computer first if it needs it. Prints the service's
-    /// version.
-    Ping(PingArgs),
+    /// Check that the browser service in your desktop answers. Prints the
+    /// service's version.
+    Ping(CallArgs),
+    /// Go to a page in the session's tab, opening one if it has none, and
+    /// wait for it to load. Prints its title and address.
+    Open {
+        /// The page's address; `https://` if it names no scheme.
+        #[arg(value_name = "URL")]
+        address: String,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Go back a page in the session's tab.
+    Back(StepArgs),
+    /// Print the page's lines.
+    Snapshot(ReadArgs),
+    /// Print the page's lines, or those that hold a text.
+    Read(ReadArgs),
+    /// Print what a thing on the page holds.
+    #[command(subcommand)]
+    Get(GetCommand),
+    /// Click a thing. Prints the page it went to, or the lines that
+    /// changed.
+    Click {
+        /// The thing's reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Replace what a field holds with a text.
+    Fill(FillArgs),
+    /// Not yet: `fill` replaces what a field holds, and nothing adds to it
+    /// yet.
+    Type {
+        /// Whatever is given, which only gets the line saying so.
+        #[arg(
+            hide = true,
+            num_args = 0..,
+            allow_hyphen_values = true,
+            trailing_var_arg = true
+        )]
+        given: Vec<String>,
+    },
+    /// Press a key, to what has the focus: Enter, Escape, Tab, Shift+Tab,
+    /// an arrow (ArrowUp), PageUp, PageDown, Home, End, Backspace, Delete
+    /// or Space.
+    Press {
+        /// The key, by its name above.
+        key: String,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Choose an option of a list, by the text it shows.
+    Select {
+        /// The list's reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        /// The option, by the text it shows.
+        option: String,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// The browser's tabs: each session uses one.
+    #[command(subcommand)]
+    Tab(TabCommand),
 }
 
 #[derive(clap::Args)]
@@ -106,11 +176,113 @@ struct ServeArgs {
     display: String,
 }
 
+/// Where a call goes, and how its answer prints.
+#[derive(clap::Args)]
+struct CallArgs {
+    #[command(flatten)]
+    computer: ComputerArgs,
+    /// Print the answer as JSON, as the service gave it.
+    #[arg(long)]
+    json: bool,
+    /// Print how long each part took, on stderr.
+    #[arg(long)]
+    timing: bool,
+}
+
+/// A step's call, and the session it is taken in.
+#[derive(clap::Args)]
+struct StepArgs {
+    #[command(flatten)]
+    call: CallArgs,
+    /// The browser session, by name: each has a tab of its own.
+    #[arg(
+        long,
+        env = "LEXE_CLOUD_BROWSER_SESSION",
+        default_value = DEFAULT_SESSION,
+        value_parser = parse_session,
+    )]
+    session: String,
+}
+
+/// Which of the page's lines print.
+#[derive(clap::Args)]
+struct ReadArgs {
+    /// Only the things to act on, under their headings and parts.
+    #[arg(short, long)]
+    interactive: bool,
+    /// Only the lines that hold this text, ignoring case, each after its
+    /// number.
+    #[arg(long)]
+    find: Option<String>,
+    /// From this line on, as a read that stopped short says.
+    #[arg(long)]
+    from: Option<usize>,
+    #[command(flatten)]
+    step: StepArgs,
+}
+
+#[derive(Subcommand)]
+enum GetCommand {
+    /// Print a thing's line, and the lines under it.
+    Text {
+        /// The thing's reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+}
+
+#[derive(clap::Args)]
+struct FillArgs {
+    /// The field's reference, as the page's lines show it: `e3`.
+    reference: Reference,
+    /// What the field is to hold.
+    text: String,
+    /// Press Enter after.
+    #[arg(long)]
+    enter: bool,
+    #[command(flatten)]
+    step: StepArgs,
+}
+
+#[derive(Subcommand)]
+enum TabCommand {
+    /// List the tabs, by number.
+    List(StepArgs),
+    /// Make a tab the session's, and print its page.
+    Switch {
+        /// The tab's number, as `tab list` prints it: `2` or `t2`.
+        number: TabNumber,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Close a tab, and list those left.
+    Close {
+        /// The tab's number, as `tab list` prints it: `2` or `t2`.
+        number: TabNumber,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+}
+
+/// A thing's reference, as `e3`: `@e3` and `[e3]` name it too.
+#[derive(Clone)]
+struct Reference(String);
+
+/// A tab's number, as `2`: `t2` names it too.
+#[derive(Clone, Copy)]
+struct TabNumber(u32);
+
 /// Your computer at lexe.cloud, and what its host must prove.
 #[derive(clap::Args)]
 struct ComputerArgs {
     /// lexe.cloud's URL.
-    #[arg(long, env = "LEXE_CLOUD_URL", default_value = "https://lexe.cloud")]
+    #[arg(
+        long,
+        value_name = "API_URL",
+        env = "LEXE_CLOUD_URL",
+        default_value = "https://lexe.cloud"
+    )]
     url: String,
     /// A file holding your root secret, hex, as `keygen` writes it. The
     /// environment variable holds the file's path, not the secret.
@@ -129,18 +301,6 @@ struct ComputerArgs {
     /// with a loopback `--url`.
     #[arg(long, conflicts_with = "log_policy")]
     allow_fake_host: bool,
-}
-
-#[derive(clap::Args)]
-struct PingArgs {
-    #[command(flatten)]
-    computer: ComputerArgs,
-    /// The browser session, by name.
-    #[arg(long, default_value = DEFAULT_SESSION, value_parser = parse_session)]
-    session: String,
-    /// Print how long each part took, on stderr.
-    #[arg(long)]
-    timing: bool,
 }
 
 #[derive(Subcommand)]
@@ -286,8 +446,7 @@ async fn main() -> ExitCode {
         Command::Keys(KeysCommand::Withdraw(args)) => withdraw(args).await,
         Command::Keys(KeysCommand::Records(args)) => records(args).await,
         Command::Keys(KeysCommand::Handoffs(args)) => handoffs(args).await,
-        Command::Browser(BrowserCommand::Serve(args)) => serve(args).await,
-        Command::Browser(BrowserCommand::Ping(args)) => ping(args).await,
+        Command::Browser(command) => browser(command).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -533,34 +692,127 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     service::serve(listener, service).await
 }
 
-async fn ping(args: PingArgs) -> anyhow::Result<()> {
+/// Runs a browser `command`: the service, or one step in it.
+async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
+    let read = |args: ReadArgs| {
+        let view = match args.interactive {
+            true => View::Actions,
+            false => View::Full,
+        };
+        let read = ReadStep {
+            view,
+            from: args.from,
+            find: args.find,
+            within: None,
+        };
+        (args.step, Step::Read(read))
+    };
+    let fill = |args: FillArgs| {
+        let FillArgs {
+            reference: Reference(reference),
+            text,
+            enter,
+            step,
+        } = args;
+        let fill = Step::Fill {
+            reference,
+            text,
+            enter,
+        };
+        (step, fill)
+    };
+    let (args, step) = match command {
+        BrowserCommand::Serve(args) => return serve(args).await,
+        BrowserCommand::Ping(call) => {
+            let session = DEFAULT_SESSION.to_owned();
+            (StepArgs { call, session }, Step::Ping)
+        }
+        BrowserCommand::Open { address, step } => {
+            let url = match address.contains("://") {
+                true => address,
+                false => format!("https://{address}"),
+            };
+            (step, Step::Open { url })
+        }
+        BrowserCommand::Back(step) => (step, Step::Back),
+        BrowserCommand::Snapshot(args) | BrowserCommand::Read(args) =>
+            read(args),
+        BrowserCommand::Get(GetCommand::Text {
+            reference: Reference(within),
+            step,
+        }) => {
+            let within = ReadStep {
+                within: Some(within),
+                ..ReadStep::default()
+            };
+            (step, Step::Read(within))
+        }
+        BrowserCommand::Click {
+            reference: Reference(reference),
+            step,
+        } => (step, Step::Click { reference }),
+        BrowserCommand::Fill(args) => fill(args),
+        BrowserCommand::Type { given: _ } => bail!(
+            "There is no `type` yet: use `fill`, which replaces what the \
+             field holds"
+        ),
+        BrowserCommand::Press { key, step } => (step, Step::Press { key }),
+        BrowserCommand::Select {
+            reference: Reference(reference),
+            option,
+            step,
+        } => (step, Step::Select { reference, option }),
+        BrowserCommand::Tab(TabCommand::List(step)) => (step, Step::Tabs),
+        BrowserCommand::Tab(TabCommand::Switch {
+            number: TabNumber(number),
+            step,
+        }) => (step, Step::Switch { number }),
+        BrowserCommand::Tab(TabCommand::Close {
+            number: TabNumber(number),
+            step,
+        }) => (step, Step::Close { number }),
+    };
+    take(args, step).await
+}
+
+/// Takes `step` in the browser in your desktop, as `args` say, and prints
+/// its answer: an error if it failed.
+async fn take(args: StepArgs, step: Step) -> anyhow::Result<()> {
+    let StepArgs { call, session } = args;
     let began = Instant::now();
-    let computer = computer(&args.computer)?;
+    let computer = computer(&call.computer)?;
     let (mut stream, timings) = computer.open(Stream::Browser).await?;
 
     let stepped = Instant::now();
     let request = Request {
         v: PROTOCOL_VERSION,
-        session: args.session,
-        step: Step::Ping,
+        session,
+        step,
     };
     let reply = browser::call(&mut stream, &request).await;
-    let step = stepped.elapsed();
+    let step_time = stepped.elapsed();
     // Why the stream ended, if it ended early.
     stream.finish().await.context("The browser stream failed")?;
-    let pong = match reply.context("Failed to ping the browser service")? {
-        Some(Reply::Ok(ok)) => serde_json::from_value::<Pong>(ok)
-            .context("The browser service's answer is malformed")?,
-        Some(Reply::Error(e)) =>
-            return Err(e).context("The browser service refused the ping"),
-        None => bail!("The browser service closed without an answer"),
-    };
-    println!("{}", pong.version);
-
-    if args.timing {
-        print_timings(&timings, step, began.elapsed());
+    let reply = reply
+        .context("Failed to reach the browser service")?
+        .context("The browser service closed without an answer")?;
+    if call.timing {
+        print_timings(&timings, step_time, began.elapsed());
     }
-    Ok(())
+
+    if call.json {
+        println!("{}", serde_json::to_string(&reply)?);
+    }
+    match reply {
+        Reply::Ok(_) if call.json => Ok(()),
+        Reply::Ok(ok) => {
+            let text = browser::text::answer(&request.step, ok)
+                .context("The browser service's answer is malformed")?;
+            print!("{text}");
+            Ok(())
+        }
+        Reply::Error(e) => bail!("{}", browser::text::error(&e)),
+    }
 }
 
 /// Your computer at lexe.cloud, as `args` name it.
@@ -601,6 +853,35 @@ fn print_timings(timings: &Timings, step: Duration, total: Duration) {
 fn parse_session(session: &str) -> anyhow::Result<String> {
     browser::check_session(session)?;
     Ok(session.to_owned())
+}
+
+impl FromStr for Reference {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        let reference = s.strip_prefix('@').unwrap_or(s);
+        let reference = reference
+            .strip_prefix('[')
+            .and_then(|r| r.strip_suffix(']'))
+            .unwrap_or(reference);
+        let number = reference.strip_prefix('e').unwrap_or_default();
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            bail!("A reference is as a page's lines show it, as e3 or @e3");
+        }
+        Ok(Self(reference.to_owned()))
+    }
+}
+
+impl FromStr for TabNumber {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        let number = s.strip_prefix('t').unwrap_or(s);
+        let number = number.parse().map_err(|_| {
+            anyhow!("A tab's number is as `tab list` prints it: 2 or t2")
+        })?;
+        Ok(Self(number))
+    }
 }
 
 /// Verifies the host as a host of the role `expect` names, and says what it
@@ -695,7 +976,8 @@ mod test {
     use lexe_cloud_core::hostd_api::ProvisionWait;
 
     use super::{
-        Args, Command, KeysCommand, NO_PIN, parse_cert_key, parse_wait,
+        Args, BrowserCommand, Command, KeysCommand, NO_PIN, Reference,
+        TabNumber, parse_cert_key, parse_wait,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -737,6 +1019,17 @@ mod test {
         assert!(parse_cert_key("04ab").is_err());
     }
 
+    /// A reference is taken as a page's lines show it, or with an `@`.
+    #[test]
+    fn references_parse_in_any_form() {
+        for given in ["e3", "@e3", "[e3]", "@[e3]"] {
+            assert_eq!(given.parse::<Reference>().unwrap().0, "e3");
+        }
+        for wrong in ["", "e", "3", "@", "e3x", "x3", "[e3"] {
+            assert!(wrong.parse::<Reference>().is_err(), "{wrong}");
+        }
+    }
+
     /// `browser ping` needs a release log's policy, or `--allow-fake-host`,
     /// and not both.
     #[test]
@@ -750,8 +1043,43 @@ mod test {
         assert!(parse(&["--log-policy", "p.json"]).is_ok());
         let both = ["--allow-fake-host", "--log-policy", "p.json"];
         assert!(parse(&both).is_err());
-        let long = "a".repeat(65);
-        assert!(parse(&["--allow-fake-host", "--session", &long]).is_err());
+        // A ping is of no session.
+        assert!(parse(&["--allow-fake-host", "--session", "s"]).is_err());
+    }
+
+    /// A step's session is a name of at most 64 bytes.
+    #[test]
+    fn sessions_are_bounded() {
+        let parse = |session: &str| {
+            let args = ["lexe-cloud", "browser", "tab", "list"];
+            let rest = ["--allow-fake-host", "--root-secret-file", "r.hex"];
+            let session = ["--session", session];
+            Args::try_parse_from(args.iter().chain(&rest).chain(&session))
+        };
+        assert!(parse(&"a".repeat(64)).is_ok());
+        assert!(parse(&"a".repeat(65)).is_err());
+    }
+
+    /// A tab is named by its number, with or without a `t`.
+    #[test]
+    fn tab_numbers_parse_with_or_without_a_t() {
+        assert_eq!("2".parse::<TabNumber>().unwrap().0, 2);
+        assert_eq!("t2".parse::<TabNumber>().unwrap().0, 2);
+        for wrong in ["", "t", "x2", "-1", "2t"] {
+            assert!(wrong.parse::<TabNumber>().is_err(), "{wrong}");
+        }
+    }
+
+    /// `type` takes whatever it is given, so that it says to use `fill`,
+    /// rather than how `type` is used.
+    #[test]
+    fn type_takes_anything() {
+        let args = ["lexe-cloud", "browser", "type", "@e2", "hi", "--enter"];
+        let parsed = Args::try_parse_from(args).unwrap().command;
+        assert!(matches!(
+            parsed,
+            Command::Browser(BrowserCommand::Type { .. })
+        ));
     }
 
     /// `--wait` takes the API's names.
