@@ -19,6 +19,7 @@ use lexe_cloud_core::{
     },
     ids::TenantId,
     measure::Sha256Digest,
+    role::Role,
 };
 use lexe_sha256::sha256;
 use lexe_tokio::task::LxTask;
@@ -34,7 +35,7 @@ use crate::{
     load::Load,
     platform::Platform,
     provision::{self, ProvisionKeyError, ProvisionKeys},
-    role::{HostRole, Role, WrongRole},
+    role::{HostRole, WrongRole},
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
 };

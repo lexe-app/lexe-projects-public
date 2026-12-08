@@ -38,6 +38,7 @@ use lexe_cloud_core::{
     provision::{
         DataDiskState, ProvisionKeyRequest, SealError, SealedProvisionRequest,
     },
+    role::Role,
     session::HostSig,
 };
 use lexe_crypto::{
@@ -51,7 +52,6 @@ use self::helpers::{ago, keep_latest, unix_secs, within_window};
 use crate::{
     api::{ControlPlane, HostdApiError, RouterState},
     extract::LxJson,
-    role::Role,
     tls::HostKey,
 };
 

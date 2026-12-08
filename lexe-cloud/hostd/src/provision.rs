@@ -18,13 +18,13 @@ use lexe_cloud_core::{
         DataDiskState, OpenError, ProvisionKey, ProvisionKeyRequest,
         ProvisionKeyResponse, SealedProvisionRequest,
     },
+    role::Role,
 };
 use lexe_crypto::rng::SysRng;
 
 use crate::{
     api::{self, HostdApiError, RouterState},
     extract::LxJson,
-    role::Role,
     tls::HostKey,
 };
 

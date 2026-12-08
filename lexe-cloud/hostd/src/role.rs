@@ -6,15 +6,7 @@
 
 use std::sync::Mutex;
 
-/// What a hostd is for.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Role {
-    /// It has issued a deposit key, so it takes no tenant.
-    KeyHost,
-    /// It has issued a provision key or provisioned a tenant, so its key
-    /// service takes and gives nothing.
-    TenantHost,
-}
+use lexe_cloud_core::role::Role;
 
 /// This hostd's [`Role`], once one is decided.
 #[derive(Default)]

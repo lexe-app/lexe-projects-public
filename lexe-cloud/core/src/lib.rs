@@ -13,6 +13,7 @@
 //! - [`key_service`]: how a user's host secret reaches a host while nobody is
 //!   present, through the key service on the fleet's key host.
 //! - [`hostd_api`]: the requests and responses of a host's API.
+//! - [`role`]: what a host is for, a key host or a tenant host.
 //! - [`session`]: the end-to-end encrypted desktop session a web client opens
 //!   through the control plane's relay.
 //! - [`provision`]: how a web client gives a host its host secret through the
@@ -28,4 +29,5 @@ pub mod log;
 pub mod measure;
 pub mod provision;
 pub mod release;
+pub mod role;
 pub mod session;
