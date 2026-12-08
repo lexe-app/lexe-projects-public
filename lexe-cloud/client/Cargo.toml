@@ -33,7 +33,7 @@ lexe-tokio = { workspace = true }
 # --- WORKSPACE --- #
 
 anyhow = { workspace = true }
-clap = { workspace = true }
+clap = { workspace = true, features = ["env"] }
 dcap-qvl = { workspace = true }
 futures-util = { workspace = true, features = ["sink", "std"] }
 reqwest = { workspace = true, features = [
@@ -52,6 +52,7 @@ tokio = { workspace = true, features = [
     "macros",
     "net",
     "rt",
+    "sync",
     "time",
 ] }
 tokio-tungstenite = { workspace = true, features = [

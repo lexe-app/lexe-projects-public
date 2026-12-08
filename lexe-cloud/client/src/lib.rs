@@ -42,10 +42,12 @@ use serde::de::DeserializeOwned;
 
 use crate::tls::{PinnedVerifier, RecordingVerifier};
 
+pub mod browser;
 pub mod cache;
 pub mod cloud;
 pub mod desktop;
 pub mod sealed;
+pub mod service;
 pub mod tls;
 
 /// How long one request may take. Provisioning a new data disk formats it

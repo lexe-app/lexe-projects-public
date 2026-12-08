@@ -1,18 +1,29 @@
 //! `lexe-cloud`: provision tenants onto lexe.cloud hosts once they prove
-//! what they run.
+//! what they run, and reach the browser in a computer through lexe.cloud.
 
 use std::{
     fs::{self, OpenOptions},
     io::Write,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::{Duration, Instant},
 };
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::fetch::INTEL_PCS_URL;
-use lexe_cloud_client::{Collateral, HostClient};
+use lexe_cloud_client::{
+    Collateral, HostClient,
+    browser::{
+        self, DEFAULT_SESSION, PROTOCOL_VERSION, Pong, Reply, Request, Step,
+    },
+    cache,
+    cloud::CloudClient,
+    desktop::{DesktopClient, Stream, Timings, Trust},
+    service,
+};
 use lexe_cloud_core::{
     hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
@@ -28,6 +39,7 @@ use lexe_crypto::rng::SysRng;
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
+use tokio::net::TcpListener;
 
 /// What a client with no pin can't know of a user's deposits.
 const NO_PIN: &str = "Without --cert-key, this client has no record of a \
@@ -66,6 +78,60 @@ enum Command {
     /// nobody present, take it back, or read what the service did with it.
     #[command(subcommand)]
     Keys(KeysCommand),
+    /// The browser in your computer at lexe.cloud.
+    #[command(subcommand)]
+    Browser(BrowserCommand),
+}
+
+#[derive(Subcommand)]
+enum BrowserCommand {
+    /// Run the browser service, as each computer does.
+    Serve {
+        /// The address to listen on.
+        #[arg(long)]
+        listen: SocketAddr,
+    },
+    /// Check that the browser service in your computer answers, waking and
+    /// verifying your computer first if it needs it. Prints the service's
+    /// version.
+    Ping(PingArgs),
+}
+
+/// Your computer at lexe.cloud, and what its host must prove.
+#[derive(clap::Args)]
+struct ComputerArgs {
+    /// lexe.cloud's URL.
+    #[arg(long, env = "LEXE_CLOUD_URL", default_value = "https://lexe.cloud")]
+    url: String,
+    /// A file holding your root secret, hex, as `keygen` writes it. The
+    /// environment variable holds the file's path, not the secret.
+    #[arg(long, env = "LEXE_CLOUD_ROOT_SECRET_FILE")]
+    root_secret_file: PathBuf,
+    /// The release log's policy (`policy.json`) that your computer's host
+    /// must prove its release by. The environment variable holds the
+    /// file's path, not the policy.
+    #[arg(
+        long,
+        env = "LEXE_CLOUD_LOG_POLICY",
+        required_unless_present = "allow_fake_host"
+    )]
+    log_policy: Option<PathBuf>,
+    /// Trust a development host's fake evidence, which proves nothing. Only
+    /// with a loopback `--url`.
+    #[arg(long, conflicts_with = "log_policy")]
+    allow_fake_host: bool,
+}
+
+#[derive(clap::Args)]
+struct PingArgs {
+    #[command(flatten)]
+    computer: ComputerArgs,
+    /// The browser session, by name.
+    #[arg(long, default_value = DEFAULT_SESSION, value_parser = parse_session)]
+    session: String,
+    /// Print how long each part took, on stderr.
+    #[arg(long)]
+    timing: bool,
 }
 
 #[derive(Subcommand)]
@@ -211,6 +277,9 @@ async fn main() -> ExitCode {
         Command::Keys(KeysCommand::Withdraw(args)) => withdraw(args).await,
         Command::Keys(KeysCommand::Records(args)) => records(args).await,
         Command::Keys(KeysCommand::Handoffs(args)) => handoffs(args).await,
+        Command::Browser(BrowserCommand::Serve { listen }) =>
+            serve(listen).await,
+        Command::Browser(BrowserCommand::Ping(args)) => ping(args).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -441,6 +510,84 @@ async fn handoffs(args: HostArgs) -> anyhow::Result<()> {
     print_json(&handoffs)
 }
 
+async fn serve(listen: SocketAddr) -> anyhow::Result<()> {
+    let listener = TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("Failed to listen on {listen}"))?;
+    eprintln!("The browser service listens on {listen}");
+    service::serve(listener).await
+}
+
+async fn ping(args: PingArgs) -> anyhow::Result<()> {
+    let began = Instant::now();
+    let computer = computer(&args.computer)?;
+    let (mut stream, timings) = computer.open(Stream::Browser).await?;
+
+    let stepped = Instant::now();
+    let request = Request {
+        v: PROTOCOL_VERSION,
+        session: args.session,
+        step: Step::Ping,
+    };
+    let reply = browser::call(&mut stream, &request).await;
+    let step = stepped.elapsed();
+    // Why the stream ended, if it ended early.
+    stream.finish().await.context("The browser stream failed")?;
+    let pong = match reply.context("Failed to ping the browser service")? {
+        Some(Reply::Ok(ok)) => serde_json::from_value::<Pong>(ok)
+            .context("The browser service's answer is malformed")?,
+        Some(Reply::Error(e)) =>
+            return Err(e).context("The browser service refused the ping"),
+        None => bail!("The browser service closed without an answer"),
+    };
+    println!("{}", pong.version);
+
+    if args.timing {
+        print_timings(&timings, step, began.elapsed());
+    }
+    Ok(())
+}
+
+/// Your computer at lexe.cloud, as `args` name it.
+fn computer(args: &ComputerArgs) -> anyhow::Result<DesktopClient> {
+    let root_secret = read_root_secret(&args.root_secret_file)?;
+    // clap takes one of the two.
+    let trust = match &args.log_policy {
+        Some(path) => Trust::Log(read_json(path)?),
+        None => Trust::Fake,
+    };
+    let cloud = CloudClient::new(&args.url)?;
+    DesktopClient::new(cloud, root_secret, trust, cache::default_path()?)
+}
+
+/// Prints how long each part of a step took, by the wall clock, on stderr:
+/// each part from the cache shows as `cached`, and starting the computer
+/// shows only when it was needed.
+fn print_timings(timings: &Timings, step: Duration, total: Duration) {
+    let ms = |d: Duration| format!("{} ms", d.as_millis());
+    let part = |d: Option<Duration>| d.map_or("cached".to_owned(), ms);
+    let mut lines = vec![
+        ("sign-in", part(timings.sign_in)),
+        ("wake", part(timings.wake)),
+        ("verify", part(timings.verify)),
+    ];
+    if let Some(start) = timings.start {
+        lines.push(("start", ms(start)));
+    }
+    lines.push(("session", ms(timings.session)));
+    lines.push(("step", ms(step)));
+    lines.push(("total", ms(total)));
+    for (label, value) in lines {
+        eprintln!("{label:<8} {value}");
+    }
+}
+
+/// A session's name, as `--session` takes it.
+fn parse_session(session: &str) -> anyhow::Result<String> {
+    browser::check_session(session)?;
+    Ok(session.to_owned())
+}
+
 /// Verifies the host, and says what it proved on stderr.
 async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
     let manifest = read_json::<ReleaseManifest>(&args.manifest)?;
@@ -565,6 +712,23 @@ mod test {
         assert_eq!(parse_cert_key(&point.to_uppercase()).unwrap(), parsed);
         assert!(parse_cert_key("no").is_err());
         assert!(parse_cert_key("04ab").is_err());
+    }
+
+    /// `browser ping` needs a release log's policy, or `--allow-fake-host`,
+    /// and not both.
+    #[test]
+    fn ping_needs_one_trust() {
+        let parse = |args: &[&str]| {
+            let base = ["lexe-cloud", "browser", "ping"];
+            let rest = ["--root-secret-file", "r.hex"];
+            Args::try_parse_from(base.iter().chain(&rest).chain(args))
+        };
+        assert!(parse(&["--allow-fake-host"]).is_ok());
+        assert!(parse(&["--log-policy", "p.json"]).is_ok());
+        let both = ["--allow-fake-host", "--log-policy", "p.json"];
+        assert!(parse(&both).is_err());
+        let long = "a".repeat(65);
+        assert!(parse(&["--allow-fake-host", "--session", &long]).is_err());
     }
 
     /// `--wait` takes the API's names.
