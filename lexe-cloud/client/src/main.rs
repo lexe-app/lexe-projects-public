@@ -338,7 +338,7 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
         )
     };
 
-    let host = connect(&args.host).await?;
+    let host = connect(&args.host, Expect::AnyHost).await?;
     let status = host
         .provision(&request)
         .await
@@ -348,7 +348,7 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
 
 async fn status(args: StatusArgs) -> anyhow::Result<()> {
     let control_token = read_control_token(&args.control_token_file)?;
-    let host = connect(&args.host).await?;
+    let host = connect(&args.host, Expect::AnyHost).await?;
     let tenants = host
         .tenants(&control_token)
         .await
@@ -358,7 +358,7 @@ async fn status(args: StatusArgs) -> anyhow::Result<()> {
 
 async fn sleep(args: SleepArgs) -> anyhow::Result<()> {
     let control_token = read_control_token(&args.control_token_file)?;
-    let host = connect(&args.host).await?;
+    let host = connect(&args.host, Expect::AnyHost).await?;
     let tenant_id = &args.tenant_id;
     host.sleep(tenant_id, &control_token)
         .await
@@ -458,7 +458,7 @@ async fn leave(
     root_secret: &RootSecret,
     deposit: Option<(&Deposit, &TargetPolicy)>,
 ) -> anyhow::Result<()> {
-    let host = connect(&args.host).await?;
+    let host = connect(&args.host, Expect::KeyHost).await?;
     if let Some(pinned) = pinned {
         check_pinned(&host, pinned).await?;
     }
@@ -490,7 +490,7 @@ async fn leave(
 
 async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
     let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
-    let host = connect(&args.key_host.host).await?;
+    let host = connect(&args.key_host.host, Expect::KeyHost).await?;
     check_pinned(&host, args.cert_key.as_deref()).await?;
     let user_key = root_secret.derive_user_key_pair();
     let request = RecordsRequest::sign(&user_key, *host.nonce());
@@ -502,7 +502,8 @@ async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
 }
 
 async fn handoffs(args: HostArgs) -> anyhow::Result<()> {
-    let host = connect(&args).await?;
+    // Any host with a key service lists its links.
+    let host = connect(&args, Expect::AnyHost).await?;
     let handoffs = host
         .handoffs()
         .await
@@ -588,8 +589,12 @@ fn parse_session(session: &str) -> anyhow::Result<String> {
     Ok(session.to_owned())
 }
 
-/// Verifies the host, and says what it proved on stderr.
-async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
+/// Verifies the host as a host of the role `expect` names, and says what it
+/// proved on stderr.
+async fn connect(
+    args: &HostArgs,
+    expect: Expect,
+) -> anyhow::Result<HostClient> {
     let manifest = read_json::<ReleaseManifest>(&args.manifest)?;
     let policy = VmPolicy {
         allow_debug: args.allow_debug,
@@ -603,8 +608,7 @@ async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
     };
 
     let host =
-        HostClient::connect(&args.url, &policy, Expect::AnyHost, collateral)
-            .await?;
+        HostClient::connect(&args.url, &policy, expect, collateral).await?;
     let verified = host.verified();
     let version = &verified.version;
     let tcb_status = &verified.quote.tcb_status;
@@ -616,6 +620,9 @@ async fn connect(args: &HostArgs) -> anyhow::Result<HostClient> {
     eprintln!(
         "Verified: release {version}, image {image_id}, TCB {tcb_status}"
     );
+    if let Some(role) = &verified.role {
+        eprintln!("Its TPM records {role}");
+    }
     Ok(host)
 }
 
