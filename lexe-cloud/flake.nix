@@ -353,6 +353,15 @@
         tenant-egress = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
         );
+        # The image's /var is new at each boot, and the Azure agent runs no
+        # agent planted on its disk, on a VM booted from the image's disk
+        # (`nix/tests/fresh-var.nix`).
+        fresh-var = pkgs.testers.runNixOSTest (
+          import ./nix/tests/fresh-var.nix {
+            azureModule = self.nixosModules.azure;
+            imageModule = self.nixosModules.image;
+          }
+        );
         # The lexe.bot profile's three ports refuse what a web page could send
         # them, and serve a program as before, on a VM
         # (`nix/tests/lexe-bot-ports.nix`).
