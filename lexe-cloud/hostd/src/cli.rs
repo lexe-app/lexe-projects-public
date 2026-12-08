@@ -41,15 +41,16 @@ pub struct Args {
     /// plays.
     #[arg(long, default_value = "127.0.0.1:5902")]
     pub fake_audio: SocketAddr,
-    /// A tenant service the host has, repeated for each: its name, which
-    /// names its unit (`lexe-cloud-service-<name>@<slot>.service`). With
-    /// `--platform none`, `<name>=<command>`: hostd runs the command, with
-    /// `sh -c`, as the service.
+    /// A tenant service the host has, by name, whose unit is
+    /// `lexe-cloud-service-<name>@<slot>.service`. Repeated for each. With
+    /// `--platform none`, it is `<name>=<command>`, and hostd runs the
+    /// command with `sh -c` as the service.
     #[arg(long = "service", value_parser = parse_service)]
     pub services: Vec<(String, Option<String>)>,
-    /// A `TargetPolicy` as JSON, which the image's Nix module writes: with
+    /// A `TargetPolicy` as JSON, which the image's Nix module writes. With
     /// it, the host runs the key service, which releases deposits only to
-    /// hosts that pass it. `{"kind": "fake"}` is for `--platform none` only.
+    /// hosts that pass the policy. `{"kind": "fake"}` is for
+    /// `--platform none` only.
     #[arg(long)]
     pub key_service: Option<PathBuf>,
     /// The most owners the key service holds at once, with a deposit or
