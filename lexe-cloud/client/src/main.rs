@@ -18,8 +18,8 @@ use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
-        self, DEFAULT_SESSION, PROTOCOL_VERSION, ReadStep, Reply, Request,
-        Step, View, text,
+        self, DEFAULT_SESSION, MAX_WAIT, PROTOCOL_VERSION, ReadStep, Reply,
+        Request, Step, View, text,
     },
     cache,
     cloud::CloudClient,
@@ -161,6 +161,8 @@ enum BrowserCommand {
     /// The browser's tabs: each session uses one.
     #[command(subcommand)]
     Tab(TabCommand),
+    /// Wait for a text on the page, or for a time.
+    Wait(WaitArgs),
 }
 
 #[derive(clap::Args)]
@@ -267,6 +269,29 @@ enum TabCommand {
         #[command(flatten)]
         step: StepArgs,
     },
+}
+
+/// What a wait waits for: a text on the page, or a time.
+#[derive(clap::Args)]
+struct WaitArgs {
+    /// Wait this many milliseconds, here, taking no step.
+    #[arg(
+        required_unless_present = "text",
+        conflicts_with = "text",
+        value_parser = parse_wait_ms,
+    )]
+    ms: Option<u32>,
+    /// Wait until a line of the page holds this text, ignoring case, and
+    /// print those lines.
+    #[arg(long)]
+    text: Option<String>,
+    /// How long to wait for the text, in milliseconds.
+    #[arg(long, default_value = "25000", value_parser = parse_wait_ms)]
+    timeout: u32,
+    /// Taken by a time too, which waits here, so that every `browser`
+    /// command takes the same flags.
+    #[command(flatten)]
+    step: StepArgs,
 }
 
 /// A thing's reference, as `e3`: `@e3` and `[e3]` name it too.
@@ -779,6 +804,24 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             number: TabNumber(number),
             step,
         }) => (step, Step::Close { number }),
+        BrowserCommand::Wait(WaitArgs {
+            ms,
+            text,
+            timeout,
+            step,
+        }) => {
+            // clap takes one of the two.
+            let Some(text) = text else {
+                let ms = ms.unwrap_or_default();
+                tokio::time::sleep(Duration::from_millis(ms.into())).await;
+                return Ok(());
+            };
+            let wait = Step::WaitForText {
+                text,
+                timeout_ms: timeout,
+            };
+            (step, wait)
+        }
     };
     take(args, step, text::answer).await
 }
@@ -860,6 +903,16 @@ fn print_timings(timings: &Timings, step: Duration, total: Duration) {
     for (label, value) in lines {
         eprintln!("{label:<8} {value}");
     }
+}
+
+/// A wait's time in milliseconds, within [`MAX_WAIT`].
+fn parse_wait_ms(ms: &str) -> anyhow::Result<u32> {
+    let ms = ms.parse::<u32>()?;
+    let max = MAX_WAIT.as_millis();
+    if u128::from(ms) > max {
+        bail!("A wait waits {max} ms at most");
+    }
+    Ok(ms)
 }
 
 /// A session's name, as `--session` takes it.
@@ -1081,6 +1134,31 @@ mod test {
         for wrong in ["", "t", "x2", "-1", "2t"] {
             assert!(wrong.parse::<TabNumber>().is_err(), "{wrong}");
         }
+    }
+
+    /// A wait takes a time or a text, each within the longest wait.
+    #[test]
+    fn waits_take_a_time_or_a_text() {
+        let wait = |args: &[&str]| -> Result<_, clap::Error> {
+            let base = ["lexe-cloud", "browser", "wait"];
+            let parsed = Args::try_parse_from(base.iter().chain(args))?;
+            match parsed.command {
+                Command::Browser(BrowserCommand::Wait(wait)) => Ok(wait),
+                _ => unreachable!(),
+            }
+        };
+        let computer = ["--allow-fake-host", "--root-secret-file", "r.hex"];
+        let with = |args: &[&str]| wait(&[args, &computer[..]].concat());
+
+        let time = with(&["2000"]).unwrap();
+        assert_eq!((time.ms, time.text), (Some(2000), None));
+        let text = with(&["--text", "Done"]).unwrap();
+        assert_eq!((text.ms, text.timeout), (None, 25_000));
+
+        assert!(with(&[]).is_err());
+        assert!(with(&["2000", "--text", "Done"]).is_err());
+        assert!(with(&["50001"]).is_err());
+        assert!(with(&["--text", "Done", "--timeout", "50001"]).is_err());
     }
 
     /// `type` takes whatever it is given, so that it says to use `fill`,

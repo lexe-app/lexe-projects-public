@@ -52,6 +52,11 @@ pub const STEP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long [`call`] waits for its reply: the step's time, and a reply's
 /// [`MAX_REPLY`] bytes over a slow line.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(240);
+/// The longest a wait waits: under the 60 s that hostd gives a stream's
+/// client that sends nothing, so that no wait outlasts its stream even were
+/// the relay's pings to stop, and within [`STEP_TIMEOUT`] beside a start of
+/// the browser.
+pub const MAX_WAIT: Duration = Duration::from_secs(50);
 
 /// One step for the browser to take.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -102,6 +107,11 @@ pub enum Step {
     /// The session's tab, as [`Step::Tabs`] lists it, its page unread: its
     /// title and address. Answers [`Tab`].
     Page,
+    /// Reads the page in the session's tab until a line holds `text`,
+    /// ignoring case, for `timeout_ms` at most, up to [`MAX_WAIT`]. Answers
+    /// [`Read`], of those lines, as a find does, or fails as
+    /// [`ErrorKind::TimedOut`].
+    WaitForText { text: String, timeout_ms: u32 },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -339,6 +349,8 @@ pub enum ErrorKind {
     Computer,
     /// The answer is larger than a reply can be.
     TooLarge,
+    /// A wait ended before what it waited for came.
+    TimedOut,
     /// A kind this version doesn't know, from a newer service.
     #[serde(other)]
     Other,
@@ -360,6 +372,7 @@ impl Step {
             Self::Switch { .. } => "switch",
             Self::Close { .. } => "close",
             Self::Page => "page",
+            Self::WaitForText { .. } => "wait_for_text",
             Self::Unknown => "unknown",
         }
     }
@@ -376,6 +389,7 @@ impl ErrorKind {
             Self::Refused => "refused",
             Self::Computer => "computer",
             Self::TooLarge => "too_large",
+            Self::TimedOut => "timed_out",
             Self::Other => "other",
         }
     }
@@ -569,6 +583,7 @@ mod test {
             ErrorKind::Refused,
             ErrorKind::Computer,
             ErrorKind::TooLarge,
+            ErrorKind::TimedOut,
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), kind.name());
         }

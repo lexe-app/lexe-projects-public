@@ -31,6 +31,8 @@ pub fn answer(
             read(&serde_json::from_value(ok)?, lines)
         }
         Step::Tabs | Step::Close { .. } => tabs(&serde_json::from_value(ok)?),
+        Step::WaitForText { .. } =>
+            read(&serde_json::from_value(ok)?, Lines::Found),
         Step::Page => {
             let tab = serde_json::from_value::<Tab>(ok)?;
             format!("{}\n{}\n", tab.title, tab.url)

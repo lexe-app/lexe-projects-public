@@ -4,7 +4,7 @@
 //! [`browser`] says. It logs only each step's kind and how it ended, never a
 //! session's name or what a step carries or answers.
 
-use std::{sync::Arc, time::Duration};
+use std::{mem, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use lexe_cloud_browser::{
@@ -26,8 +26,8 @@ use url::Url;
 use crate::{
     browser::{
         self, Acted, Dialog, Download, ErrorKind, Happened, InUse, Line,
-        MAX_CHANGED_BYTES, MAX_READ_BYTES, MAX_REPLY, MAX_REQUEST, Named,
-        PROTOCOL_VERSION, Page, Pong, Read, ReadStep, Reply, Request,
+        MAX_CHANGED_BYTES, MAX_READ_BYTES, MAX_REPLY, MAX_REQUEST, MAX_WAIT,
+        Named, PROTOCOL_VERSION, Page, Pong, Read, ReadStep, Reply, Request,
         STEP_TIMEOUT, Saved, Shown, Step, StepError, Tab, Tabs, View, Words,
     },
     computer::ThisComputer,
@@ -61,6 +61,14 @@ const IDLE: Duration = Duration::from_secs(60 * 60);
 /// The most bytes of a page's trees a read takes, as lexe.bot's agent's:
 /// Wikipedia's "Bitcoin" comes to 5.6 MB.
 const MAX_READ: usize = 64 << 20;
+/// How often a wait reads the page again.
+const WAIT_EVERY: Duration = Duration::from_millis(500);
+/// The longest text a wait looks for: longer than any line, which the
+/// driver cuts at 500 characters.
+const MAX_WAIT_TEXT: usize = 1 << 10;
+/// The most dialogs a wait's answer names, as one call's: the rest are
+/// counted.
+const MAX_DIALOGS: usize = 5;
 /// What a step about the session's tab says when it has none.
 const NO_TAB: &str = "The session has no tab: open a page, or switch to a \
                       tab, first";
@@ -238,12 +246,54 @@ impl Service {
                 let here = tabs.find(|tab| tab.in_use == Some(InUse::Here));
                 json(here.ok_or_else(|| failed(NO_TAB))?)
             }
+            Step::WaitForText { text, timeout_ms } => {
+                let timeout = wait_timeout(timeout_ms)?;
+                json(self.wait_for_text(session, text, timeout).await?)
+            }
             Step::Unknown => {
                 let msg = "This service doesn't know the step";
                 return Err(StepError::new(ErrorKind::UnknownStep, msg));
             }
         };
         Ok(answer)
+    }
+
+    /// Reads the page in `session`'s tab, every [`WAIT_EVERY`], until a
+    /// line holds `text`, for `timeout` at most, a read under way included:
+    /// those lines, as a find answers them, and the dialogs the page opened
+    /// meanwhile. A wait that times out answers none of those dialogs.
+    async fn wait_for_text(
+        &self,
+        session: Option<Session>,
+        text: String,
+        timeout: Duration,
+    ) -> Result<Read, StepError> {
+        if text.len() > MAX_WAIT_TEXT {
+            let msg = format!("A wait looks for {MAX_WAIT_TEXT} bytes at most");
+            return Err(failed(msg));
+        }
+        let step = ReadStep {
+            find: Some(text),
+            ..ReadStep::default()
+        };
+        let say = &mut |_: &str| ();
+        let mut seen = Happened::default();
+        let waiting = async move {
+            loop {
+                let computer = &*self.computer;
+                let (loaded, happened) =
+                    self.driver.read(computer, session, say).await?;
+                let mut found =
+                    read_lines(&loaded, happened, &step, MAX_READ_BYTES)?;
+                add(&mut seen, mem::take(&mut found.happened));
+                if !found.lines.is_empty() {
+                    found.happened = seen;
+                    return Ok(found);
+                }
+                tokio::time::sleep(WAIT_EVERY).await;
+            }
+        };
+        wait_within(timeout, "No line held the text", waiting).await
     }
 
     /// Does `act` in `session`'s tab: an [`Acted`].
@@ -352,6 +402,50 @@ fn web_url(url: &str) -> Result<Url, StepError> {
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or_else(|| failed("A step opens only http and https addresses"))
+}
+
+/// A wait's `timeout_ms`, if it is within [`MAX_WAIT`].
+fn wait_timeout(timeout_ms: u32) -> Result<Duration, StepError> {
+    let timeout = Duration::from_millis(timeout_ms.into());
+    if timeout > MAX_WAIT {
+        let max = MAX_WAIT.as_secs();
+        return Err(failed(format!("A wait waits {max} s at most")));
+    }
+    Ok(timeout)
+}
+
+/// What `waiting` gives, unless `timeout` ends it first: then
+/// [`timed_out`]. A driver call it cuts short leaves the driver ready for
+/// the next, as a step cut at its bound does.
+async fn wait_within<T>(
+    timeout: Duration,
+    what: &str,
+    waiting: impl Future<Output = Result<T, StepError>>,
+) -> Result<T, StepError> {
+    let waited = tokio::time::timeout(timeout, waiting).await;
+    waited.unwrap_or_else(|_| Err(timed_out(what, timeout)))
+}
+
+/// A wait that ended at its `timeout`, saying "`what` within `timeout`".
+fn timed_out(what: &str, timeout: Duration) -> StepError {
+    let msg = format!("{what} within {timeout:?}");
+    StepError::new(ErrorKind::TimedOut, msg)
+}
+
+/// Adds to `seen` what happened after it, `then`: its dialogs after
+/// `seen`'s, the first [`MAX_DIALOGS`] in all named and the rest counted.
+fn add(seen: &mut Happened, then: Happened) {
+    let Happened {
+        dialogs,
+        more_dialogs,
+        downloads,
+        refused_downloads,
+    } = then;
+    let room = MAX_DIALOGS.saturating_sub(seen.dialogs.len());
+    seen.more_dialogs += more_dialogs + dialogs.len().saturating_sub(room);
+    seen.dialogs.extend(dialogs.into_iter().take(room));
+    seen.downloads.extend(downloads);
+    seen.refused_downloads += refused_downloads;
 }
 
 /// The key `name` names, of those the driver presses.

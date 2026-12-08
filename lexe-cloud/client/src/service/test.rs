@@ -3,7 +3,7 @@ use std::time::Instant;
 use lexe_cloud_browser::fake::{FakeBrowser, Reaction, Site, node};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, time};
 
 use super::*;
 use crate::browser::DEFAULT_SESSION;
@@ -239,6 +239,112 @@ async fn a_page_is_named_unread() {
     assert_eq!(tab.in_use, Some(InUse::Here));
     let tab = rig.take::<Tab>("t", Step::Page).await.unwrap();
     assert_eq!(tab.title, "Next");
+}
+
+/// A wait reads the page until a line holds its text, and answers those
+/// lines, or times out.
+#[tokio::test]
+async fn waits_find_a_text_that_comes() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let wait = Step::WaitForText {
+        text: "1 ITEM".to_owned(),
+        timeout_ms: 5_000,
+    };
+    let came = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        rig.browser.serve(SHOP, shop("Cart: 1 item"));
+    };
+    let (found, ()) = tokio::join!(rig.take::<Read>("s", wait), came);
+    let found = found.unwrap();
+    assert_eq!(found.lines.len(), 1, "{found:?}");
+    assert!(found.lines[0].text.ends_with("Cart: 1 item"), "{found:?}");
+
+    let began = Instant::now();
+    let wait = Step::WaitForText {
+        text: "nowhere".to_owned(),
+        timeout_ms: 600,
+    };
+    let error = rig.take::<Read>("s", wait).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TimedOut);
+    assert!(began.elapsed() >= Duration::from_millis(500));
+}
+
+/// A wait is bounded in time and in the text it looks for.
+#[tokio::test]
+async fn waits_are_bounded() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let too_long = Step::WaitForText {
+        text: "Cart".to_owned(),
+        timeout_ms: u32::try_from(MAX_WAIT.as_millis()).unwrap() + 1,
+    };
+    let error = rig.take::<Read>("s", too_long).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    let too_much = Step::WaitForText {
+        text: "a".repeat(MAX_WAIT_TEXT + 1),
+        timeout_ms: 1_000,
+    };
+    let error = rig.take::<Read>("s", too_much).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+}
+
+/// A wait ends at its timeout, a read under way included: here, those that
+/// wait for the browser while another session's click holds it.
+#[tokio::test]
+async fn waits_end_at_their_timeout() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    rig.open("t", NEXT).await;
+    let reference = rig.reference("s", "button \"Add to cart\"").await;
+    rig.browser.hold_presses();
+    let service = rig.service.clone();
+    let session = Session::new(b"s").unwrap();
+    let click = async move {
+        let _ = service.take(session, Step::Click { reference }).await;
+    };
+    LxTask::spawn("held click", click).detach();
+    time::sleep(Duration::from_millis(100)).await;
+
+    let ends_in_time = async |wait| {
+        let started = Instant::now();
+        let error = rig.take::<Value>("t", wait).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TimedOut, "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    };
+    let text = "More".to_owned();
+    ends_in_time(Step::WaitForText {
+        text,
+        timeout_ms: 300,
+    })
+    .await;
+}
+
+/// What happened over a wait's reads names the first dialogs and counts
+/// the rest.
+#[test]
+fn what_happened_adds_up() {
+    let dialogs = |n: usize| {
+        let dialog = Dialog {
+            kind: "alert".to_owned(),
+            message: "Hi".to_owned(),
+            accepted: true,
+        };
+        vec![dialog; n]
+    };
+    let mut seen = Happened {
+        dialogs: dialogs(4),
+        ..Happened::default()
+    };
+    let then = Happened {
+        dialogs: dialogs(3),
+        more_dialogs: 2,
+        refused_downloads: 1,
+        ..Happened::default()
+    };
+    add(&mut seen, then);
+    assert_eq!(seen.dialogs.len(), MAX_DIALOGS);
+    assert_eq!((seen.more_dialogs, seen.refused_downloads), (4, 1));
 }
 
 /// A refusal carries the page's words it was refused over, and what they
