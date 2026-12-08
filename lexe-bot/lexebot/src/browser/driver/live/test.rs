@@ -334,7 +334,7 @@ async fn the_agent_waits_while_a_person_holds_control() {
 
     let reading = |said: Arc<Mutex<String>>| {
         let (driver, computer) = (rig.driver.clone(), rig.computer.clone());
-        tokio::spawn(async move {
+        LxTask::spawn_unlogged("read", async move {
             let mut say = |text: &str| said.lock().unwrap().push_str(text);
             let read = driver.read(&*computer, session(1), &mut say).await;
             read.map(|(loaded, _)| loaded.title).map_err(drop)
@@ -375,7 +375,7 @@ async fn a_switch_to_a_held_tab_waits_then_takes_it() {
     rig.control(1, true);
 
     let (driver, computer) = (rig.driver.clone(), rig.computer.clone());
-    let switching = tokio::spawn(async move {
+    let switching = LxTask::spawn_unlogged("switch", async move {
         let switched = driver
             .switch(&*computer, session(2), number, &mut |_| ())
             .await;
@@ -1162,7 +1162,8 @@ impl Real {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let local = LocalComputer::new(home.to_owned());
-        tokio::spawn(server::serve(listener, Arc::new(local)));
+        let serving = server::serve(listener, Arc::new(local));
+        LxTask::spawn_unlogged("computer server", serving).detach();
         let computer = RemoteComputer::new(addr, ComputerState::Ready);
         Self {
             driver: Arc::new(Driver::new(Config {
@@ -1242,7 +1243,8 @@ impl Real {
             );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router).await });
+        let serving = async move { axum::serve(listener, router).await };
+        LxTask::spawn_unlogged("site server", serving).detach();
         format!("http://{addr}")
     }
 

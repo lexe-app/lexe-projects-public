@@ -40,9 +40,9 @@ use lexe_bot_core::{
         BrowserInput, BrowserViewState, KeyAct, PointerAct, PointerButton,
     },
 };
+use lexe_tokio::task::LxTask;
 use tokio::{
     sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch},
-    task::JoinHandle,
     time::{self, Instant},
 };
 use url::Url;
@@ -215,7 +215,7 @@ struct Hand {
     session: SessionId,
     /// Answers the tab's dialogs as a call's would, which would otherwise
     /// wait where nobody sees them.
-    answering: JoinHandle<()>,
+    answering: LxTask<()>,
     /// The viewport, in CSS pixels, within which a point is kept, and when
     /// it was measured.
     viewport: (f64, f64),
@@ -427,7 +427,11 @@ impl Driver {
             };
             // The start goes on past the deadline, for the next ask.
             let reach = self.clone().reach(state, computer.clone(), session);
-            match time::timeout_at(deadline, tokio::spawn(reach)).await {
+            // Not an `LxTask`, which would raise the start's panic here: the
+            // view answers that there is no browser, as it always has.
+            #[allow(clippy::disallowed_methods)]
+            let reaching = tokio::spawn(reach);
+            match time::timeout_at(deadline, reaching).await {
                 Ok(Ok(Ok(()))) => (),
                 Ok(Ok(Err(why))) => return Err(Unseen::Closed(why)),
                 Ok(Err(_)) => return Err(Unseen::Closed(Live::NO_BROWSER)),
@@ -716,7 +720,8 @@ impl Live {
             wanted: Instant::now(),
         };
         state.views.insert(session, view);
-        tokio::spawn(Stream::run(self.clone(), cdp, session, id, target));
+        let stream = Stream::run(self.clone(), cdp, session, id, target);
+        LxTask::spawn_unlogged("screencast", stream).detach();
         Ok(receiver)
     }
 
@@ -871,7 +876,8 @@ impl Live {
             used: now,
         };
         state.controls.insert(session, control);
-        tokio::spawn(Hand::run(self.clone(), cdp, session, id, taken));
+        let hand = Hand::run(self.clone(), cdp, session, id, taken);
+        LxTask::spawn_unlogged("hand", hand).detach();
         Ok(())
     }
 
@@ -1352,13 +1358,14 @@ impl Hand {
             flatten: true,
         };
         let session = cdp.call(None, &attach).await?.session_id;
-        let answering = tokio::spawn(Tab::track(
+        let track = Tab::track(
             cdp.events(),
             Arc::downgrade(cdp),
             session.clone(),
             Arc::default(),
             Arc::default(),
-        ));
+        );
+        let answering = LxTask::spawn_unlogged("hand dialogs", track);
         let mut hand = Self {
             target,
             session,

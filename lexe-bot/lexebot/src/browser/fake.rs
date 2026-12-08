@@ -20,11 +20,11 @@ use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
+use lexe_tokio::task::LxTask;
 use serde_json::{Value, json};
 use tokio::{
     io::DuplexStream,
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
-    task::JoinHandle,
 };
 use tokio_tungstenite::tungstenite::Message;
 
@@ -166,7 +166,7 @@ struct Fake {
     frames_sent: i64,
     /// Whether its frames are too large, as a busy page's are.
     heavy: bool,
-    connections: Vec<JoinHandle<()>>,
+    connections: Vec<LxTask<()>>,
     /// Sends each connection events of its own, as a page does.
     pushes: Vec<UnboundedSender<Value>>,
 }
@@ -568,8 +568,8 @@ impl FakeBrowser {
         }
         let (client, server) = tokio::io::duplex(1 << 20);
         let (push, pushed) = mpsc::unbounded_channel();
-        let serving =
-            tokio::spawn(Self::serve_connection(self.clone(), server, pushed));
+        let serve = Self::serve_connection(self.clone(), server, pushed);
+        let serving = LxTask::spawn_unlogged("fake cdp connection", serve);
         fake.connections.push(serving);
         fake.pushes.push(push);
         Ok(client)

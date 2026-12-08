@@ -109,7 +109,8 @@ impl Downloading {
         });
         let events = cdp.events();
         shared.settle(cdp).await?;
-        tokio::spawn(Self::run(events, Arc::downgrade(cdp), shared.clone()));
+        let run = Self::run(events, Arc::downgrade(cdp), shared.clone());
+        LxTask::spawn_unlogged("downloads", run).detach();
         Ok(Self(shared))
     }
 

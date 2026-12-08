@@ -2447,6 +2447,7 @@ dependencies = [
  "lexe-crypto",
  "lexe-hex",
  "lexe-sha256",
+ "lexe-tokio",
  "libc",
  "proptest",
  "reqwest",

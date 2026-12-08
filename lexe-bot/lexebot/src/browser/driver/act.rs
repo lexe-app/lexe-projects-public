@@ -878,6 +878,9 @@ impl Open {
         C::Returns: Send,
     {
         let (cdp, session) = (cdp.clone(), session.clone());
+        // Not an `LxTask`, which would raise the task's panic here: the call
+        // fails with the panic's words, as it always has.
+        #[allow(clippy::disallowed_methods)]
         let sending = tokio::spawn(async move {
             let mut sent = Ok(());
             for event in &events {

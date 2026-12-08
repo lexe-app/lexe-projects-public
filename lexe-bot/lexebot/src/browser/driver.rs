@@ -38,11 +38,11 @@ use std::{
 };
 
 use lexe_hex::hex;
+use lexe_tokio::task::LxTask;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
-    task::JoinHandle,
     time::{self, Instant},
 };
 use url::Url;
@@ -261,7 +261,7 @@ pub enum InUse {
 struct State {
     open: Option<Open>,
     /// Closes the browser once no call has used it for [`Config::idle`].
-    closer: Option<JoinHandle<()>>,
+    closer: Option<LxTask<()>>,
     /// The sessions of the browser the closer closed, whose tabs it restores
     /// when it starts again.
     closed: Option<Sessions>,
@@ -334,7 +334,7 @@ struct Tab {
     /// Its dialogs since a call last took them.
     dialogs: Arc<Mutex<Dialogs>>,
     /// Keeps `frames`, and answers dialogs.
-    tracker: JoinHandle<()>,
+    tracker: LxTask<()>,
     refs: Refs,
     /// Its page's lines as last read, in the full view, of which an act
     /// answers the changes.
@@ -1671,13 +1671,14 @@ impl Tab {
         let session = cdp.call(None, &attach).await?.session_id;
         let frames = Arc::<Mutex<HashMap<_, _>>>::default();
         let dialogs = Arc::<Mutex<Dialogs>>::default();
-        let tracker = tokio::spawn(Self::track(
+        let track = Self::track(
             cdp.events(),
             Arc::downgrade(cdp),
             session.clone(),
             frames.clone(),
             dialogs.clone(),
-        ));
+        );
+        let tracker = LxTask::spawn_unlogged("tab tracker", track);
         let tab = Self {
             target: target.clone(),
             session,
@@ -1870,7 +1871,8 @@ impl Drop for Using {
             let (shared, live) = (self.shared.clone(), open.live.clone());
             let closer =
                 Driver::close_when_idle(shared, live, open.config.idle);
-            self.state.closer = Some(tokio::spawn(closer));
+            let closer = LxTask::spawn_unlogged("idle closer", closer);
+            self.state.closer = Some(closer);
         }
     }
 }

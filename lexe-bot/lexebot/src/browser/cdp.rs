@@ -21,12 +21,10 @@ use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
+use lexe_tokio::task::LxTask;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
-use tokio::{
-    sync::{broadcast, mpsc, oneshot},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{self, Message, protocol::WebSocketConfig},
@@ -40,7 +38,7 @@ pub struct Cdp {
     /// `None` once the connection has ended.
     open: Arc<Mutex<Option<Open>>>,
     next_id: AtomicU64,
-    reader: JoinHandle<()>,
+    reader: LxTask<()>,
     /// Whether the connection ended at a message over the longest it takes.
     too_long: Arc<AtomicBool>,
 }
@@ -208,8 +206,8 @@ impl Cdp {
         };
         let open = Arc::new(Mutex::new(Some(open)));
         let too_long = Arc::<AtomicBool>::default();
-        let reader =
-            tokio::spawn(Self::read(stream, open.clone(), too_long.clone()));
+        let read = Self::read(stream, open.clone(), too_long.clone());
+        let reader = LxTask::spawn_unlogged("cdp reader", read);
         Ok(Self {
             sink: tokio::sync::Mutex::new(sink),
             open,

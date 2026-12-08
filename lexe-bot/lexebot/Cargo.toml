@@ -37,6 +37,7 @@ lexe-byte-array = { workspace = true }
 lexe-crypto = { workspace = true }
 lexe-hex = { workspace = true }
 lexe-sha256 = { workspace = true }
+lexe-tokio = { workspace = true }
 
 # --- WORKSPACE --- #
 
