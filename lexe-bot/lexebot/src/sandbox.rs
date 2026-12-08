@@ -1,10 +1,12 @@
-//! The walls between a machine home's agent and what `lexebot` keeps: the
-//! places its file calls refuse, and the sandbox its commands run in, both
-//! built from one list of protected places.
+//! The walls between a machine home's agent and what `lexebot` keeps, and
+//! what the user doesn't share: the places its file calls refuse, and the
+//! sandbox its commands run in, both built from one list of protected
+//! places and the whitelist of shared folders.
 //!
 //! On macOS a command runs under Seatbelt (`sandbox-exec`), with a profile
 //! that allows everything but what it denies. On Linux it runs under
-//! bubblewrap, in a mount namespace where the protected places are hidden
+//! bubblewrap, in a mount namespace where each folder the user governs is
+//! empty but for what the whitelist gives, the protected places are hidden
 //! or read-only, and in a user namespace of its own. At start a probe runs
 //! a command inside, and the sandbox is in force only if that command
 //! can't see the state directory, directly or through another process's
@@ -16,11 +18,14 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-use lexe_bot_agent::computer::local::{Access, Bounds, Fence, Protected};
+use lexe_bot_agent::computer::local::{
+    Access, Bounds, Fence, Protected, Wrapper,
+    reach::{Place, PlaceKind, Reach, Whitelist},
+};
 use lexe_bot_core::session::SandboxState;
 
 use crate::{folders::Folders, service::Service};
@@ -92,8 +97,9 @@ impl Walls {
     ) -> anyhow::Result<Self> {
         let protected = protected(machine);
         let shared = Folders::read(machine)?;
+        let whitelist = Folders::whitelist_for(machine, &shared);
         let sandbox = match sandbox {
-            true => Sandbox::start(machine, &protected).await,
+            true => Sandbox::start(machine, &protected, &whitelist).await,
             false => Sandbox::Off("lexebot runs with --no-sandbox".to_owned()),
         };
         let env = match &sandbox {
@@ -322,10 +328,15 @@ pub fn protected(machine: &Machine) -> Vec<Protected> {
 }
 
 impl Sandbox {
-    /// Starts the sandbox around `protected` on `machine`, and probes that a
-    /// command in it can't see the state directory's files.
-    async fn start(machine: &Machine, protected: &[Protected]) -> Self {
-        let wrapper = match Self::wrapper(machine, protected) {
+    /// Starts the sandbox around `protected` and within `whitelist` on
+    /// `machine`, and probes that a command in it can't see the state
+    /// directory's files.
+    async fn start(
+        machine: &Machine,
+        protected: &[Protected],
+        whitelist: &Whitelist,
+    ) -> Self {
+        let wrapper = match Self::wrapper(machine, protected, whitelist) {
             Ok(wrapper) => wrapper,
             Err(why) => return Self::Off(why),
         };
@@ -333,12 +344,13 @@ impl Sandbox {
     }
 
     /// The program, and its arguments, that run a command in the sandbox
-    /// around `protected` on `machine`.
+    /// around `protected` on `machine`, within `whitelist`.
     pub fn wrapper(
         machine: &Machine,
         protected: &[Protected],
+        whitelist: &Whitelist,
     ) -> Result<Vec<String>, String> {
-        helpers::wrapper(machine, protected)
+        helpers::wrapper(machine, protected, whitelist)
     }
 
     /// `wrapper`'s sandbox, if a command in it sees nothing of `state_dir`,
@@ -393,6 +405,50 @@ impl Sandbox {
     }
 }
 
+/// The sandbox commands run in within a whitelist, built again for a
+/// command that starts while other roots of it are there than at the last
+/// build, as bubblewrap can mask only a root that is there.
+#[derive(Debug)]
+pub struct LiveWrapper {
+    machine: Machine,
+    protected: Vec<Protected>,
+    whitelist: Arc<Whitelist>,
+    /// Which roots were there at the last build, and what it built.
+    built: Mutex<(Vec<bool>, Vec<String>)>,
+}
+
+impl LiveWrapper {
+    /// The sandbox around `protected` on `machine`, within `whitelist`.
+    pub fn new(
+        machine: &Machine,
+        protected: &[Protected],
+        whitelist: Arc<Whitelist>,
+    ) -> Result<Self, String> {
+        let there = helpers::there(&whitelist);
+        let wrapper = helpers::wrapper(machine, protected, &whitelist)?;
+        Ok(Self {
+            machine: machine.clone(),
+            protected: protected.to_vec(),
+            whitelist,
+            built: Mutex::new((there, wrapper)),
+        })
+    }
+}
+
+impl Wrapper for LiveWrapper {
+    fn argv(&self) -> Result<Vec<String>, String> {
+        let there = helpers::there(&self.whitelist);
+        let mut built = self.built.lock().unwrap();
+        if built.0 != there {
+            let (machine, protected) = (&self.machine, &self.protected);
+            let wrapper =
+                helpers::wrapper(machine, protected, &self.whitelist)?;
+            *built = (there, wrapper);
+        }
+        Ok(built.1.clone())
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;
@@ -404,13 +460,16 @@ mod seatbelt {
     /// command's keychain call fails at once.
     const KEYCHAIN: bool = true;
 
-    /// The profile that allows a command everything but what it denies.
+    /// The profile that allows a command everything but what it denies,
+    /// and in the roots of `whitelist` only what its places give.
     pub(super) fn profile(
         protected: &[Protected],
         pinned: &[PathBuf],
+        whitelist: &Whitelist,
     ) -> Result<String, String> {
         let mut rules =
             vec!["(version 1)".to_owned(), "(allow default)".to_owned()];
+        rules.extend(whitelisted(whitelist)?);
         for place in protected {
             let path = helpers::quoted(&place.path)?;
             match place.access {
@@ -464,21 +523,94 @@ mod seatbelt {
         }
         Ok(rules.join("\n"))
     }
+
+    /// The rules that give commands `whitelist`'s reach in its roots, as
+    /// the last rule that matches decides: each root closed, then each
+    /// place's reach, shallow to deep. A reach covers the sockets there,
+    /// such as gpg-agent's, which signs as the user. Then each folder above
+    /// a place that gives some reach shows its metadata, so that a path to
+    /// the place can be walked.
+    fn whitelisted(whitelist: &Whitelist) -> Result<Vec<String>, String> {
+        let roots = whitelist.roots.iter().map(|root| (root, Reach::None));
+        let places = helpers::ordered(whitelist).into_iter();
+        let places = places.map(|place| (&place.path, place.kind.reach()));
+        let mut rules = Vec::new();
+        for (path, reach) in roots.chain(places) {
+            let path = helpers::quoted(path)?;
+            let files = format!("(subpath {path})");
+            let sockets = format!(
+                "network-outbound (remote unix-socket (subpath {path}))"
+            );
+            rules.extend(match reach {
+                Reach::Change => vec![
+                    format!("(allow file-read* file-write* {files})"),
+                    format!("(allow {sockets})"),
+                ],
+                Reach::Read => vec![
+                    format!("(allow file-read* {files})"),
+                    format!("(deny file-write* {files})"),
+                    format!("(allow {sockets})"),
+                ],
+                Reach::None => vec![
+                    format!("(deny file-read* file-write* {files})"),
+                    format!("(deny {sockets})"),
+                ],
+            });
+        }
+        for dir in walked(whitelist) {
+            let dir = helpers::quoted(&dir)?;
+            rules.push(format!("(allow file-read-metadata (literal {dir}))"));
+        }
+        Ok(rules)
+    }
+
+    /// The folders above each place of `whitelist` that gives some reach,
+    /// up to the root that holds it.
+    fn walked(whitelist: &Whitelist) -> Vec<PathBuf> {
+        let mut walked = whitelist
+            .places
+            .iter()
+            .filter(|place| place.kind.reach() > Reach::None)
+            .filter_map(|place| {
+                let roots = whitelist.roots.iter();
+                let root =
+                    roots.into_iter().find(|r| place.path.starts_with(r))?;
+                let above = place.path.ancestors().skip(1);
+                Some(above.take_while(move |dir| dir.starts_with(root)))
+            })
+            .flatten()
+            .map(Path::to_owned)
+            .collect::<Vec<_>>();
+        walked.sort();
+        walked.dedup();
+        walked
+    }
 }
 
-#[cfg(target_os = "linux")]
+// On every system, so that its tests run on each.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod bubblewrap {
     use super::*;
 
     /// `bwrap` at `program` and its arguments, which run a command in a
-    /// mount namespace where each protected place is hidden or read-only.
-    /// Unprivileged, it sets no-new-privileges, so set-user-ID programs,
-    /// `sudo` among them, don't gain their owner's rights.
+    /// mount namespace where each root of `whitelist` that is there is empty
+    /// but for what its places give, and each protected place is hidden or
+    /// read-only. Unprivileged, it sets no-new-privileges, so set-user-ID
+    /// programs, `sudo` among them, don't gain their owner's rights.
     pub(super) fn args(
         program: &Path,
         protected: &[Protected],
         pinned: &[PathBuf],
+        whitelist: &Whitelist,
     ) -> Result<Vec<String>, String> {
+        let reach = |path: &Path| whitelist.reach(path);
+        // The reach at `path` before a mount there: none at a root, which is
+        // emptied, and else its folder's.
+        let outer =
+            |path: &Path| match whitelist.roots.iter().any(|r| r == path) {
+                true => Reach::None,
+                false => path.parent().map_or(Reach::Change, reach),
+            };
         let mut args = vec![
             helpers::utf8(program)?,
             // A user namespace of its own, even where bwrap is set-user-ID:
@@ -489,16 +621,66 @@ mod bubblewrap {
             "/".to_owned(),
             "/".to_owned(),
         ];
-        // Each directory above a place, made a mount point, which can't be
-        // renamed to take the place out from under its mount. First, as a
-        // later mount on a directory covers those under it.
-        for path in pinned {
-            let path = helpers::utf8(path)?;
-            args.extend(["--bind".to_owned(), path.clone(), path]);
+        // Each root emptied, as is each guarded folder that is reached.
+        // Each is made read-only last, once what is mounted in it has its
+        // mount point, so that a command can't write there and find nothing
+        // next time.
+        let mut emptied = Vec::new();
+        for root in &whitelist.roots {
+            // A missing root can't be mounted on, so a drive mounted there
+            // while the command runs is in its reach.
+            if !root.exists() {
+                continue;
+            }
+            let root = helpers::utf8(root)?;
+            args.extend(["--tmpfs".to_owned(), root.clone()]);
+            emptied.push(root);
         }
+        // Then, shallow to deep, as a later mount on a directory covers
+        // those under it: each place whose reach differs from its folder's,
+        // and each directory above a protected place that commands reach,
+        // made a mount point, which can't be renamed to take the place out
+        // from under its mount.
+        let places = helpers::ordered(whitelist).into_iter();
+        let places = places.map(|place| &place.path);
+        let places = places.filter(|path| reach(path) != outer(path));
+        let pinned = pinned.iter().filter(|dir| reach(dir) > Reach::None);
+        let mut mounts = places.chain(pinned).collect::<Vec<_>>();
+        mounts.sort_by_key(|path| (path.components().count(), *path));
+        mounts.dedup();
+        for path in mounts {
+            let shown = helpers::utf8(path)?;
+            // A link's own path can't be mounted on, so in an emptied folder
+            // it is made again. Its target is a place of its own.
+            if path.is_symlink() {
+                let target = fs::read_link(path);
+                if let Ok(target) = target
+                    && outer(path) == Reach::None
+                    && reach(path) > Reach::None
+                {
+                    let target = helpers::utf8(&target)?;
+                    args.extend(["--symlink".to_owned(), target, shown]);
+                }
+                continue;
+            }
+            if !path.exists() {
+                continue;
+            }
+            let mount = match (reach(path), path.is_dir()) {
+                (Reach::Change, _) => vec!["--bind", &shown, &shown],
+                (Reach::Read, _) => vec!["--ro-bind", &shown, &shown],
+                (Reach::None, true) => vec!["--tmpfs", &shown],
+                (Reach::None, false) => vec!["--ro-bind", "/dev/null", &shown],
+            };
+            if mount[0] == "--tmpfs" {
+                emptied.push(shown.clone());
+            }
+            args.extend(mount.into_iter().map(str::to_owned));
+        }
+        // Each protected place that commands reach, as the rest are gone.
         for place in protected {
             // A link's own path can't be mounted on; its target is.
-            if place.path.is_symlink() {
+            if place.path.is_symlink() || reach(&place.path) == Reach::None {
                 continue;
             }
             let path = helpers::utf8(&place.path)?;
@@ -508,6 +690,9 @@ mod bubblewrap {
                 (Access::Read, _) => vec!["--ro-bind", &path, &path],
             };
             args.extend(mount.into_iter().map(str::to_owned));
+        }
+        for dir in emptied {
+            args.extend(["--remount-ro".to_owned(), dir]);
         }
         // Clients then fail at once, rather than at the hidden socket.
         args.extend(
@@ -520,17 +705,23 @@ mod bubblewrap {
 mod helpers {
     use super::*;
 
+    /// Which of `whitelist`'s roots are there.
+    pub(super) fn there(whitelist: &Whitelist) -> Vec<bool> {
+        whitelist.roots.iter().map(|root| root.exists()).collect()
+    }
+
     /// The program, and its arguments, that run a command in the sandbox
-    /// around `protected`.
+    /// around `protected`, within `whitelist`.
     pub(super) fn wrapper(
         machine: &Machine,
         protected: &[Protected],
+        whitelist: &Whitelist,
     ) -> Result<Vec<String>, String> {
         let pinned = pinned(protected);
         #[cfg(target_os = "macos")]
         {
             let _ = machine;
-            let profile = seatbelt::profile(protected, &pinned)?;
+            let profile = seatbelt::profile(protected, &pinned, whitelist)?;
             let program = "/usr/bin/sandbox-exec";
             Ok([program, "-p", &profile, "--"].map(str::to_owned).to_vec())
         }
@@ -540,11 +731,11 @@ mod helpers {
                 return Err(why);
             }
             let bwrap = machine.bwrap.as_ref().map_err(Clone::clone)?;
-            bubblewrap::args(bwrap, protected, &pinned)
+            bubblewrap::args(bwrap, protected, &pinned, whitelist)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (machine, pinned);
+            let _ = (machine, pinned, whitelist);
             Err("lexebot has no sandbox for this system".to_owned())
         }
     }
@@ -568,6 +759,23 @@ mod helpers {
         pinned.dedup();
         pinned.sort_by_key(|dir| dir.components().count());
         pinned
+    }
+
+    /// The places of `whitelist` that a sandbox enforces, shallow to deep,
+    /// and of those equally deep, the kind that decides last: those in a
+    /// root, and each guarded place, as a link in a root may lead out.
+    pub(super) fn ordered(whitelist: &Whitelist) -> Vec<&Place> {
+        let mut places = whitelist
+            .places
+            .iter()
+            .filter(|place| {
+                whitelist.governs(&place.path)
+                    || place.kind == PlaceKind::Guarded
+            })
+            .collect::<Vec<_>>();
+        places
+            .sort_by_key(|place| (place.path.components().count(), place.kind));
+        places
     }
 
     /// `path` as a profile's string.
@@ -711,5 +919,117 @@ mod helpers {
             }
         }
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// Bubblewrap masks a root only while it is there, as it can't mount on
+    /// a missing one: the arguments built once it appears mask it.
+    #[test]
+    fn bubblewrap_masks_a_drive_root_once_it_appears() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        // A stand-in for `/run/media`, which the first drive makes.
+        let (home, root) = (temp.join("home"), temp.join("media"));
+        fs::create_dir(&home).unwrap();
+        let whitelist = Whitelist {
+            roots: vec![home, root.clone()],
+            places: Vec::new(),
+        };
+        let program = Path::new("/usr/bin/bwrap");
+        let args = || bubblewrap::args(program, &[], &[], &whitelist).unwrap();
+        let shown = root.display().to_string();
+        let masked = |args: Vec<String>| {
+            let has = |flag: &str| {
+                args.windows(2).any(|w| w == [flag, shown.as_str()])
+            };
+            (has("--tmpfs"), has("--remount-ro"))
+        };
+
+        assert_eq!(masked(args()), (false, false));
+        fs::create_dir(&root).unwrap();
+        assert_eq!(masked(args()), (true, true));
+    }
+
+    /// Bubblewrap empties each root, then mounts, shallow to deep, each
+    /// place whose reach differs from its folder's, remakes a tool's link,
+    /// and masks only the protected places that commands reach.
+    #[test]
+    fn bubblewrap_mounts_only_what_the_whitelist_gives() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        for dir in ["dev/site", "docs/.ssh", ".ssh", ".cache", "dotfiles"] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        for file in ["dotfiles/gitconfig", "docs/prog"] {
+            fs::write(home.join(file), "").unwrap();
+        }
+        symlink("dotfiles/gitconfig", home.join(".gitconfig")).unwrap();
+        let place = |rel: &str, kind| Place {
+            path: home.join(rel),
+            kind,
+        };
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: vec![
+                place("dev/site", PlaceKind::Shared(Reach::Change)),
+                place("docs", PlaceKind::Shared(Reach::Read)),
+                place("gone", PlaceKind::Shared(Reach::Read)),
+                place("docs/.ssh", PlaceKind::Guarded),
+                place(".ssh", PlaceKind::Guarded),
+                place(".cache", PlaceKind::Tool(Reach::Change)),
+                place(".gitconfig", PlaceKind::Tool(Reach::Read)),
+                place("dotfiles/gitconfig", PlaceKind::Tool(Reach::Read)),
+            ],
+        };
+        let protected =
+            [(".lexe-bot", Access::None), ("docs/prog", Access::Read)];
+        let protected = protected.map(|(rel, access)| Protected {
+            path: home.join(rel),
+            access,
+        });
+        let pinned = [home.clone(), home.join("docs")];
+
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(program, &protected, &pinned, &whitelist);
+        let at = |rel: &str| home.join(rel).display().to_string();
+        let mut expected = vec![
+            "/usr/bin/bwrap".to_owned(),
+            "--unshare-user".to_owned(),
+            "--dev-bind".to_owned(),
+            "/".to_owned(),
+            "/".to_owned(),
+            "--tmpfs".to_owned(),
+            home.display().to_string(),
+        ];
+        let mounts = [
+            ["--bind", ".cache", ".cache"],
+            ["--symlink", "", ".gitconfig"],
+            ["--ro-bind", "docs", "docs"],
+            ["--bind", "dev/site", "dev/site"],
+            ["--tmpfs", "docs/.ssh", ""],
+            ["--ro-bind", "dotfiles/gitconfig", "dotfiles/gitconfig"],
+            ["--ro-bind", "docs/prog", "docs/prog"],
+        ];
+        for [mount, from, to] in mounts {
+            let from = match mount {
+                "--symlink" => "dotfiles/gitconfig".to_owned(),
+                _ => at(from),
+            };
+            expected.extend([mount.to_owned(), from]);
+            expected.extend((!to.is_empty()).then(|| at(to)));
+        }
+        for dir in [home.display().to_string(), at("docs/.ssh")] {
+            expected.extend(["--remount-ro".to_owned(), dir]);
+        }
+        expected.extend(
+            ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--"].map(str::to_owned),
+        );
+        assert_eq!(args.unwrap(), expected);
     }
 }

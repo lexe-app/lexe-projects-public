@@ -19,7 +19,7 @@ use lexe_bot_agent::{
     computer::{
         Computer, ComputerError, Connection, DirEntry, Disk, Exec, ExecEvent,
         ExecStream, FileRead,
-        local::{Access, LocalComputer},
+        local::{Access, Bounds, LocalComputer, reach},
         remote::RemoteComputer,
         server,
     },
@@ -36,7 +36,7 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use secrecy::SecretString;
 use serde_json::Value;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::watch};
 
 use crate::{
     connections::{self, OAuthProvider},
@@ -237,11 +237,11 @@ pub fn with_builtin(
 }
 
 /// `tools` as a machine home within `walls` has them, its relative paths
-/// resolving against `home`. `search` refuses the places hidden from the
-/// agent, as it runs through `exec`, which no file call sees. While the
-/// sandbox is off, each tool that runs a program, `search` and `read_page`
-/// as well as `shell`, asks for approval whatever the mode, as nothing then
-/// keeps its processes from what `lexebot` keeps.
+/// resolving against the bounds' `workdir`, else `home`. `search` refuses
+/// the places hidden from the agent, as it runs through `exec`, which no
+/// file call sees. While the sandbox is off, each tool that runs a program,
+/// `search` and `read_page` as well as `shell`, asks for approval whatever
+/// the mode, as nothing then keeps its processes from what `lexebot` keeps.
 pub fn machine_tools(
     home: &Path,
     walls: &Walls,
@@ -340,11 +340,13 @@ pub async fn serve_computer(listen: SocketAddr) -> anyhow::Result<()> {
 // --- Tools on a machine --- //
 
 /// The places hidden from a machine home's agent, as `search` checks the
-/// paths it is given and finds against them.
+/// paths it is given and finds against them: the protected places, and
+/// what the whitelist doesn't give.
 struct Hidden {
-    /// Where relative paths resolve.
+    /// Where relative paths resolve, unless the bounds give a `workdir`.
     home: PathBuf,
     places: Vec<PathBuf>,
+    bounds: watch::Receiver<Bounds>,
 }
 
 impl Hidden {
@@ -357,16 +359,24 @@ impl Hidden {
         Self {
             home: home.to_owned(),
             places: places.collect(),
+            bounds: walls.fence().bounds,
         }
     }
 
     /// Refuses `path` if it is inside a hidden place.
     fn check(&self, path: &Path) -> Result<(), ComputerError> {
-        let path = self.home.join(path);
+        let (whitelist, workdir) = {
+            let bounds = self.bounds.borrow();
+            (bounds.whitelist.clone(), bounds.workdir.clone())
+        };
+        let path = workdir.as_deref().unwrap_or(&self.home).join(path);
         let resolved = Self::resolved(&path);
-        match self.places.iter().any(|place| resolved.starts_with(place)) {
-            true => Err(ComputerError::PermissionDenied(path)),
-            false => Ok(()),
+        if self.places.iter().any(|place| resolved.starts_with(place)) {
+            return Err(ComputerError::PermissionDenied(path));
+        }
+        match whitelist.map(|whitelist| whitelist.reach(&resolved)) {
+            Some(reach::Reach::None) => Err(ComputerError::Unshared(path)),
+            _ => Ok(()),
         }
     }
 
@@ -791,6 +801,10 @@ mod test {
     use std::fs;
 
     use lexe_bot_agent::{
+        computer::local::{
+            Fence,
+            reach::{Place, PlaceKind, Whitelist},
+        },
         harness::{TurnControl, TurnEnd},
         test_utils::{
             MemoryComputer, RecordingSink,
@@ -832,6 +846,7 @@ mod test {
         let hidden = Arc::new(Hidden {
             home: home.clone(),
             places: vec![state],
+            bounds: Bounds::default().fixed(),
         });
         let builtin = tools::builtin()
             .into_iter()
@@ -857,6 +872,64 @@ mod test {
             b"state/secret\x002:the hex\n./notes.txt\x001:the hex\n--\n";
         let kept = hidden.kept(lines);
         assert_eq!(kept, b"./notes.txt\x001:the hex\n--\n");
+    }
+
+    /// A search on a machine with a whitelist starts in the bounds'
+    /// `workdir`, refuses a path that no share holds, and drops what it
+    /// finds there.
+    #[tokio::test]
+    async fn unshared_places_are_kept_from_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (shared, closed) = (home.join("shared"), home.join("closed"));
+        for dir in [&shared, &closed] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("notes.txt"), "the hex\n").unwrap();
+        }
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: vec![Place {
+                path: shared.clone(),
+                kind: PlaceKind::Shared(reach::Reach::Read),
+            }],
+        };
+        let bounds = Bounds {
+            whitelist: Some(Arc::new(whitelist)),
+            workdir: Some(shared.clone()),
+            ..Bounds::default()
+        };
+        let hidden = Arc::new(Hidden {
+            home: home.clone(),
+            places: Vec::new(),
+            bounds: bounds.clone().fixed(),
+        });
+        let builtin = tools::builtin()
+            .into_iter()
+            .find(|tool| tool.name() == "search");
+        let guarded = GuardedSearch {
+            search: builtin.unwrap(),
+            hidden: hidden.clone(),
+        };
+        let fence = Fence {
+            bounds: bounds.fixed(),
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home.clone(), fence);
+
+        let closed = closed.display().to_string();
+        for path in [closed.as_str(), "../closed", ".."] {
+            let input = serde_json::json!({ "pattern": "hex", "path": path });
+            let found = search(&guarded, &computer, input).await;
+            let refused = found.unwrap_err().to_string();
+            assert!(refused.contains("call request_folder"), "{refused}");
+        }
+        let input = serde_json::json!({ "pattern": "hex" });
+        let found = search(&guarded, &computer, input).await.unwrap();
+        assert!(found.contains("notes.txt"), "{found}");
+
+        let lines = b"../closed/notes.txt\x001:the hex\nnotes.txt\x001:hex\n";
+        let kept = hidden.kept(lines);
+        assert_eq!(kept, b"notes.txt\x001:hex\n");
     }
 
     /// On a machine whose sandbox is off, `shell` asks for approval even in

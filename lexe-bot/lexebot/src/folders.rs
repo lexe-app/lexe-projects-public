@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::{
-    sandbox::{Machine, Sandbox},
+    sandbox::{LiveWrapper, Machine},
     start::{self, MachineFiles},
 };
 
@@ -141,6 +141,12 @@ impl Folders {
             bail!("{shown} shares {path}, which isn't an absolute path");
         }
         Ok(list.shared)
+    }
+
+    /// The whitelist for `shared` on `machine`.
+    pub fn whitelist_for(machine: &Machine, shared: &[Share]) -> Whitelist {
+        let home = helpers::real(&machine.home);
+        helpers::whitelist(&machine.drives, &home, shared)
     }
 
     /// Writes the empty list to `state_dir`, as login does on a machine
@@ -384,10 +390,11 @@ mod helpers {
         sandbox: Option<&Machine>,
         shared: &[Share],
     ) -> Result<Bounds, String> {
-        let whitelist = whitelist(drives, home, shared);
+        let whitelist = Arc::new(whitelist(drives, home, shared));
         let sandbox = match sandbox {
             Some(machine) => {
-                let wrapper = Sandbox::wrapper(machine, protected)?;
+                let wrapper =
+                    LiveWrapper::new(machine, protected, whitelist.clone())?;
                 Some(Arc::new(wrapper) as Arc<dyn Wrapper>)
             }
             None => None,
@@ -395,7 +402,7 @@ mod helpers {
         let workdir = (whitelist.reach(home) == Reach::None).then(|| own(home));
         Ok(Bounds {
             sandbox,
-            whitelist: Some(Arc::new(whitelist)),
+            whitelist: Some(whitelist),
             workdir,
         })
     }

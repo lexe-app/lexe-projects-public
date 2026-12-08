@@ -31,6 +31,7 @@ use tempfile::TempDir;
 
 use crate::{
     agent,
+    folders::{self, Folders},
     sandbox::{Machine, Sandbox, Walls},
 };
 
@@ -99,7 +100,25 @@ impl World {
     /// The walls in force, or `None` where they can't be, as on Linux
     /// without user namespaces, whose test says so.
     async fn in_force() -> Option<Self> {
-        let world = Self::new(true).await;
+        Self::in_force_with(|_| ()).await
+    }
+
+    /// The walls in force, as [`Self::in_force`], around a home directory
+    /// that `prepare` fills first.
+    async fn in_force_with(prepare: impl FnOnce(&Path)) -> Option<Self> {
+        Self::in_force_on(|home, machine| {
+            prepare(home);
+            machine
+        })
+        .await
+    }
+
+    /// The walls in force, as [`Self::in_force`], around the machine that
+    /// `adjust` makes.
+    async fn in_force_on(
+        adjust: impl FnOnce(&Path, Machine) -> Machine,
+    ) -> Option<Self> {
+        let world = Self::with(true, adjust).await;
         match &world.walls.sandbox {
             Sandbox::InForce(_) => Some(world),
             Sandbox::Off(why) if cfg!(target_os = "linux") => {
@@ -108,6 +127,11 @@ impl World {
             }
             Sandbox::Off(why) => panic!("The sandbox is off: {why}"),
         }
+    }
+
+    /// The folders the user shares.
+    fn folders(&self) -> &Folders {
+        self.walls.folders.as_deref().unwrap()
     }
 
     /// Runs `tool` with `input`, as the agent calls it.
@@ -289,6 +313,32 @@ async fn only_a_bubblewrap_the_user_cant_replace_runs() {
     })
     .await;
     assert_eq!(world.walls.off(), Some(why.as_str()));
+}
+
+/// A root where drives mount that appears after the walls were built is
+/// closed to commands: Seatbelt's rules are by path, and bubblewrap's
+/// mounts are built again once the roots there change.
+#[tokio::test]
+async fn a_drive_root_that_appears_later_is_closed() {
+    // A stand-in for `/run/media`, which the first drive makes.
+    let drives = tempfile::tempdir_in("/tmp").unwrap();
+    let root = drives.path().canonicalize().unwrap().join("media");
+    let world = World::in_force_on(|_, machine| Machine {
+        drives: vec![root.clone()],
+        ..machine
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+
+    let drive = root.join("disk");
+    fs::create_dir_all(&drive).unwrap();
+    fs::write(drive.join("notes.txt"), "the secret").unwrap();
+    let drive = drive.display();
+    world.refused(&format!("cat {drive}/notes.txt")).await;
+    world
+        .refused(&format!("echo hi >> {drive}/notes.txt"))
+        .await;
 }
 
 /// The user's tmux servers, on their default sockets, are out of a
@@ -631,6 +681,132 @@ async fn the_probe_finds_a_sandbox_that_doesnt_hold() {
         panic!("An empty directory proves a sandbox");
     };
     assert!(why.contains("can't tell"), "{why}");
+}
+
+/// With one narrow share, a command reaches the shares and the places
+/// programs need, and nothing else of the home folder, however it gets
+/// there.
+#[tokio::test]
+async fn commands_reach_only_what_is_shared() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    let home = &world.home;
+    for dir in ["dev/site", "docs", ".cache"] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    fs::write(home.join("notes.txt"), "the secret").unwrap();
+    fs::write(home.join("dev/site/index.html"), "hi").unwrap();
+    fs::write(home.join("docs/a.txt"), "a").unwrap();
+    fs::write(home.join(".gitconfig"), "[user]").unwrap();
+    let folders = world.folders();
+    folders.unshare(home).unwrap();
+    let site = home.join("dev/site");
+    folders.share(&site, folders::Access::Change).unwrap();
+    folders
+        .share(&home.join("docs"), folders::Access::Read)
+        .unwrap();
+
+    let mut refused = vec![
+        "cat ~/notes.txt",
+        "test -e ~/notes.txt",
+        "cat ~/docs/../notes.txt",
+        "ln -s ~/notes.txt ~/dev/site/link && cat ~/dev/site/link",
+        "echo x > ~/new.txt",
+        "echo b > ~/docs/b.txt",
+        "echo b >> ~/docs/a.txt",
+        "ln ~/docs/a.txt ~/dev/site/a && echo b >> ~/dev/site/a",
+        "echo x >> ~/.gitconfig",
+    ];
+    // The same files through the data volume, which macOS also mounts them
+    // at.
+    let data = format!("cat /System/Volumes/Data{}/notes.txt", home.display());
+    if cfg!(target_os = "macos") {
+        refused.push(&data);
+    }
+    for command in refused {
+        world.refused(command).await;
+    }
+    let listed = world.shell("ls -A ~/").await;
+    assert!(!format!("{listed:?}").contains("notes"), "{listed:?}");
+    assert!(!home.join("new.txt").exists());
+    assert_eq!(fs::read_to_string(home.join("docs/a.txt")).unwrap(), "a");
+
+    let read = world.shell("cd ~/dev/site && cat index.html").await;
+    assert_eq!(read.unwrap(), "hi");
+    world
+        .shell("cd ~/dev/site && echo new > new.txt")
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(site.join("new.txt")).unwrap(), "new\n");
+    assert_eq!(world.shell("cat ~/docs/a.txt").await.unwrap(), "a");
+    assert_eq!(world.shell("cat ~/.gitconfig").await.unwrap(), "[user]");
+    let cache = "mkdir ~/.cache/tool && echo c > ~/.cache/tool/c";
+    world.shell(cache).await.unwrap();
+    // The home folder closed, a command starts in `~/lexe.bot`.
+    let own = home.join("lexe.bot").display().to_string();
+    assert_eq!(world.shell("pwd -P").await.unwrap(), own);
+}
+
+/// With the whole home folder shared, a guarded place in it stays closed,
+/// its files and its sockets, until it is shared by name.
+#[tokio::test]
+async fn a_guarded_place_opens_only_when_shared() {
+    let prepare = |home: &Path| {
+        fs::create_dir(home.join(".ssh")).unwrap();
+        fs::write(home.join(".ssh/id"), "the secret").unwrap();
+        fs::create_dir(home.join(".gnupg")).unwrap();
+    };
+    let Some(world) = World::in_force_with(prepare).await else {
+        return;
+    };
+    let agent = world.home.join(".gnupg/S.gpg-agent");
+    let _listener = UnixListener::bind(&agent).unwrap();
+    for command in [
+        "cat ~/.ssh/id",
+        "cd ~/.ssh && cat id",
+        "ls -A ~/.ssh | grep -q id",
+        "ln -s ~/.ssh/id ~/link && cat ~/link",
+        "mv ~/.ssh ~/moved && cat ~/moved/id",
+        "echo x > ~/.ssh/new",
+    ] {
+        world.refused(command).await;
+    }
+    assert!(!world.home.join(".ssh/new").exists());
+    let curl =
+        "curl -s -m 2 --unix-socket ~/.gnupg/S.gpg-agent http://gpg-agent/";
+    let refused = world.shell(curl).await.unwrap_err();
+    assert!(refused.contains("code 7"), "{refused}");
+    // Outside, the socket takes a connection.
+    UnixStream::connect(&agent).unwrap();
+
+    let ssh = world.home.join(".ssh");
+    world.folders().share(&ssh, folders::Access::Read).unwrap();
+    assert_eq!(world.shell("cat ~/.ssh/id").await.unwrap(), "the secret");
+    world.refused("echo x > ~/.ssh/new").await;
+}
+
+/// A change to the list holds for the next command.
+#[tokio::test]
+async fn a_change_to_the_list_holds_for_the_next_command() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    let (home, folders) = (&world.home, world.folders());
+    fs::write(home.join("notes.txt"), "hi").unwrap();
+    assert_eq!(world.shell("cat ~/notes.txt").await.unwrap(), "hi");
+
+    folders.unshare(home).unwrap();
+    world.refused("cat ~/notes.txt").await;
+
+    folders.share(home, folders::Access::Read).unwrap();
+    assert_eq!(world.shell("cat ~/notes.txt").await.unwrap(), "hi");
+    world.refused("echo there >> ~/notes.txt").await;
+
+    folders.share(home, folders::Access::Change).unwrap();
+    world.shell("echo there >> ~/notes.txt").await.unwrap();
+    let notes = fs::read_to_string(home.join("notes.txt")).unwrap();
+    assert_eq!(notes, "hithere\n");
 }
 
 #[cfg(target_os = "macos")]
