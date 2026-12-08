@@ -1139,6 +1139,11 @@ fn asks_why(reason: Option<GateReason>) -> Option<String> {
             "Asks first because this chat has read mail or calendar.",
         GateReason::Unsandboxed =>
             "Asks first because this computer runs commands outside a sandbox.",
+        GateReason::Share =>
+            "Asks first because only you can share this computer's folders.",
+        GateReason::ShareGuarded =>
+            "This folder holds keys or logins: \
+                                     whoever reads them can act as you.",
         GateReason::Unknown => return None,
     };
     Some(why.to_owned())

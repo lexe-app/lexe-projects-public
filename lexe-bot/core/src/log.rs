@@ -404,7 +404,7 @@ pub enum Payload {
         input: String,
         /// Set if the call waits for an approval node.
         gate: Option<Gate>,
-        /// Why it waits, if neither the mode nor the tool has it wait.
+        /// Why it waits, besides the mode, if the tool says.
         // compat: Calls from before reasons lack it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<GateReason>,
@@ -446,8 +446,7 @@ pub enum Gate {
     Unknown,
 }
 
-/// Why a tool call waits for an approval that neither the mode nor the
-/// tool has it wait for.
+/// Why a tool call waits for an approval, besides the mode.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateReason {
@@ -457,6 +456,11 @@ pub enum GateReason {
     Exposed,
     /// The call runs a program on a machine whose sandbox is off.
     Unsandboxed,
+    /// The call asks the user to share a folder of their machine, which
+    /// only they can, on the machine itself.
+    Share,
+    /// As [`Self::Share`], for a folder that holds keys or logins.
+    ShareGuarded,
     /// A reason this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1734,6 +1738,23 @@ mod test {
                     "input": "{\"command\": \"ls\"}",
                     "gate": "approval",
                     "reason": "unsandboxed",
+                }),
+            ),
+            (
+                Payload::ToolCall {
+                    call: "call_4".to_owned(),
+                    name: "request_folder".to_owned(),
+                    input: "{\"path\": \"~/.ssh\"}".to_owned(),
+                    gate: Some(Gate::Approval),
+                    reason: Some(GateReason::ShareGuarded),
+                },
+                json!({
+                    "kind": "tool_call",
+                    "call": "call_4",
+                    "name": "request_folder",
+                    "input": "{\"path\": \"~/.ssh\"}",
+                    "gate": "approval",
+                    "reason": "share_guarded",
                 }),
             ),
             (

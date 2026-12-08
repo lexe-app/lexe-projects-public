@@ -5,6 +5,7 @@
 //! - [`browser`]: the agent's browser, as the clients show it: the hand-over,
 //!   and a call waiting for the user.
 //! - [`deploy`]: each deployment's origins and release keys.
+//! - [`folders`]: the command that shares a folder of the user's computer.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
 //!   connections and blobs.
 //! - [`keys`]: the password, the seeds, every key derived from them, and a
@@ -31,6 +32,7 @@
 pub mod api;
 pub mod browser;
 pub mod deploy;
+pub mod folders;
 pub mod ids;
 pub mod keys;
 pub mod log;
