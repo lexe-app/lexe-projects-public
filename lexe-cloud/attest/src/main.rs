@@ -71,6 +71,9 @@ struct VerifyArgs {
     /// Also trust debug releases. Development only.
     #[arg(long)]
     allow_debug: bool,
+    /// Require a KMS host: one whose TPM records that it is one.
+    #[arg(long)]
+    kms_host: bool,
     /// Collateral from `fetch-collateral`, instead of fetching it.
     #[arg(long, conflicts_with = "pccs")]
     collateral: Option<PathBuf>,
@@ -135,12 +138,16 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
         None => fetch(&args.pccs, doc.evidence.td_quote()).await?,
     };
 
+    let expect = match args.kms_host {
+        true => Expect::KeyHost,
+        false => Expect::AnyHost,
+    };
     let result = lexe_cloud_attest::verify(
         &doc,
         &args.nonce,
         &args.tls_cert,
         trust.policy(),
-        Expect::AnyHost,
+        expect,
         &collateral,
         SystemTime::now(),
     );
@@ -213,6 +220,9 @@ fn print_verified(verified: &Verified) {
             println!("rtmr2: {}", m.rtmr2);
             println!("rtmr3: {}", m.rtmr3);
         }
+    }
+    if let Some(role) = &verified.role {
+        println!("role: {role}");
     }
     println!("tcb-status: {}", quote.tcb_status);
     println!("advisories: {}", quote.advisory_ids.join(", "));

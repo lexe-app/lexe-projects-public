@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use lexe_cloud_core::{
     attest::TpmQuote,
     measure::{AzureCvmMeasurements, Sha256Digest},
+    role::{ROLE_PCR, RecordedRole},
 };
 use rsa::{Pkcs1v15Sign, Pss, RsaPublicKey, traits::PublicKeyParts};
 use sha2::{Digest, Sha256};
@@ -59,12 +60,13 @@ pub enum RsaScheme {
 }
 
 /// Checks that `quote` is a TPM quote by `ak` over `qualifying_data` and
-/// the OS PCRs, and returns them.
+/// the OS PCRs, and returns them, with what the role register records if the
+/// quote covers it.
 pub fn verify_quote(
     quote: &TpmQuote,
     ak: &RsaPublicKey,
     qualifying_data: &[u8; 32],
-) -> Result<AzureCvmMeasurements, VerifyError> {
+) -> Result<(AzureCvmMeasurements, Option<RecordedRole>), VerifyError> {
     let attest = QuoteAttest::parse(&quote.attest)?;
     let signature = QuoteSignature::parse(&quote.signature)?;
     if !signature.verify(ak, &quote.attest) {
@@ -94,9 +96,11 @@ pub fn verify_quote(
         return Err(VerifyError::PcrDigestMismatch);
     }
 
-    Ok(quote
+    let measurements = quote
         .azure_cvm_measurements()
-        .expect("the selection includes the OS PCRs"))
+        .expect("the selection includes the OS PCRs");
+    let role = quote.pcrs.get(&ROLE_PCR).map(RecordedRole::read);
+    Ok((measurements, role))
 }
 
 /// SHA-256 over the PCR values in index order: the PCR digest a quote over
@@ -255,7 +259,10 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod test {
-    use lexe_cloud_core::attest::{Evidence, qualifying_data};
+    use lexe_cloud_core::{
+        attest::{Evidence, qualifying_data},
+        role::Role,
+    };
     use rand::{SeedableRng, rngs::StdRng};
     use rsa::RsaPrivateKey;
 
@@ -345,7 +352,9 @@ mod test {
         }
     }
 
-    fn verify(quote: &TpmQuote) -> Result<AzureCvmMeasurements, VerifyError> {
+    fn verify(
+        quote: &TpmQuote,
+    ) -> Result<(AzureCvmMeasurements, Option<RecordedRole>), VerifyError> {
         verify_quote(quote, &test_key().to_public_key(), &QD)
     }
 
@@ -371,14 +380,33 @@ mod test {
                 signature,
                 pcrs: os_pcrs(),
             };
-            assert_eq!(verify(&quote).unwrap(), expected);
+            assert_eq!(verify(&quote).unwrap(), (expected, None));
         }
 
         // More PCRs than the OS ones are fine, if all are given.
         let mut pcrs = os_pcrs();
         pcrs.insert(7, Sha256Digest::new([7; 32]));
         let quote = quote(attest_bytes(&QD, &pcrs), pcrs);
-        assert_eq!(verify(&quote).unwrap(), expected);
+        assert_eq!(verify(&quote).unwrap(), (expected, None));
+    }
+
+    /// A quote that covers the role register says what it records.
+    #[test]
+    fn quotes_read_the_role_register() {
+        let kms = Role::KeyHost.register_value();
+        let tenant = Role::TenantHost.register_value();
+        for (value, recorded) in [
+            (Sha256Digest::new([0; 32]), RecordedRole::Unset),
+            (kms, RecordedRole::Role(Role::KeyHost)),
+            (tenant, RecordedRole::Role(Role::TenantHost)),
+            (Role::KeyHost.digest(), RecordedRole::Other),
+        ] {
+            let mut pcrs = os_pcrs();
+            pcrs.insert(ROLE_PCR, value);
+            let quote = quote(attest_bytes(&QD, &pcrs), pcrs);
+            let (_, role) = verify(&quote).unwrap();
+            assert_eq!(role, Some(recorded));
+        }
     }
 
     #[test]

@@ -24,6 +24,13 @@ use crate::measure::Sha256Digest;
 /// or 23, which the OS can reset.
 pub const ROLE_PCR: u8 = 8;
 
+/// The first release whose hosts record their role, and whose quotes cover
+/// [`ROLE_PCR`]. A verifier lets a KMS host on an earlier release, which its
+/// policy verified, pass without the register.
+// The exemption goes once no release before it is trusted.
+pub const FIRST_RECORDING_RELEASE: semver::Version =
+    semver::Version::new(0, 0, 53);
+
 /// What a KMS host's role register is extended with, hashed.
 const KMS_EVENT: &str = "lexe.cloud/host-role/v1/kms";
 /// What a tenant host's role register is extended with, hashed.
