@@ -388,7 +388,23 @@ async fn a_real_browser_takes_the_hands_steps() {
     };
     assert_eq!((two.title.as_str(), new_tab.is_some()), ("Two", true));
     let blank = rig.take::<Acted>(s, Step::NewTab { url: None }).await;
-    assert!(matches!(blank.unwrap().shown, Shown::Page { .. }));
+    let Shown::Page {
+        new_tab: Some(blank),
+        ..
+    } = blank.unwrap().shown
+    else {
+        panic!("No new tab");
+    };
+
+    // The blank tab closed, which the close's answer lists no more, though
+    // the browser answers the close before the tab is gone.
+    let numbers =
+        |tabs: Tabs| tabs.tabs.iter().map(|tab| tab.number).collect::<Vec<_>>();
+    let tabs = rig.take::<Tabs>(s, Step::Tabs).await.unwrap();
+    let mut left = numbers(tabs);
+    left.retain(|number| *number != blank);
+    let closed = rig.take::<Tabs>(s, Step::Close { number: blank }).await;
+    assert_eq!(numbers(closed.unwrap()), left);
 
     // A page that loads for longer than a click waits, then loads.
     rig.open(s, &page("/one")).await;

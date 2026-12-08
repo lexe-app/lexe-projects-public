@@ -339,6 +339,29 @@ async fn a_new_driver_gives_each_session_its_tab_back() {
     assert_eq!(browser.starts(), 2);
 }
 
+/// A tab a call closed is listed no more, though the browser answers the
+/// close before the tab is gone: not in the close's own answer, under a new
+/// number.
+#[tokio::test]
+async fn a_closed_tab_is_listed_no_more() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    for session in [one, None] {
+        open_in(&driver, &*computer, session, "https://example.com/")
+            .await
+            .unwrap();
+    }
+    let left = driver.close(&*computer, None, 2, &mut |_| ()).await;
+    let left = left
+        .unwrap()
+        .into_iter()
+        .map(|tab| (tab.number, tab.in_use));
+    assert_eq!(left.collect::<Vec<_>>(), [(1, Some(InUse::Elsewhere))]);
+    assert_eq!(browser.tab_count(), 1);
+}
+
 #[tokio::test]
 async fn the_kept_file_follows_the_sessions_tabs() {
     let (browser, computer) = FakeBrowser::on_machine();

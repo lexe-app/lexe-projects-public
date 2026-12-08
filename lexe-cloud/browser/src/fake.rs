@@ -98,6 +98,10 @@ struct Fake {
     starts: usize,
     closes: usize,
     tabs: Vec<Tab>,
+    /// The tabs closed by the last command, which it lists until it has
+    /// answered one more, as a browser answers a close before the tab is
+    /// gone.
+    closed: Vec<String>,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -794,10 +798,14 @@ impl Fake {
     }
 
     /// What it sends for `command`, and whether it then closes. The tab
-    /// paints after input and a navigation.
+    /// paints after input and a navigation. The tabs closed by the command
+    /// before are gone once it answers this one.
     fn answer(&mut self, command: &Value) -> (Vec<Value>, bool) {
         self.commands.push(command.clone());
+        let gone = mem::take(&mut self.closed);
         let (mut sent, closing) = self.respond(command);
+        self.tabs.retain(|tab| !gone.contains(&tab.target));
+        sent.extend(gone.iter().map(|target| Self::destroyed(target)));
         let method = command["method"].as_str().unwrap_or_default();
         let session = command["sessionId"].as_str().unwrap_or_default();
         let painting =
@@ -847,9 +855,8 @@ impl Fake {
             }
             "Target.closeTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
-                self.tabs.retain(|tab| tab.target != target);
-                let closed = result(json!({ "success": true }));
-                return (vec![closed, Self::destroyed(target)], false);
+                self.closed.push(target.to_owned());
+                result(json!({ "success": true }))
             }
             "Target.attachToTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();

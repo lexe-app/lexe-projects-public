@@ -307,6 +307,10 @@ struct Open {
     cdp: Arc<Cdp>,
     /// The tabs attached to, by target.
     tabs: HashMap<TargetId, Tab>,
+    /// The tabs closed that the browser may still list, as it answers a
+    /// close before the tab is gone: left out of its tabs until it lists
+    /// them no more.
+    closed: HashSet<TargetId>,
     sessions: Sessions,
     downloading: Downloading,
     config: Arc<Config>,
@@ -1144,6 +1148,7 @@ impl Open {
         Ok(Self {
             cdp,
             tabs: HashMap::new(),
+            closed: HashSet::new(),
             sessions: Sessions::default(),
             downloading,
             config,
@@ -1258,7 +1263,13 @@ impl Open {
     ) -> Result<Vec<(u32, TargetInfo)>, DriverError> {
         let targets = self.cdp.call(None, &target::GetTargets {}).await;
         let targets = targets.map_err(helpers::failed)?.target_infos;
-        let tabs = targets.into_iter().filter(|info| info.kind == "page");
+        // A tab closed is left out while the browser lists it.
+        self.closed.retain(|closed| {
+            targets.iter().any(|info| &info.target_id == closed)
+        });
+        let tabs = targets.into_iter().filter(|info| {
+            info.kind == "page" && !self.closed.contains(&info.target_id)
+        });
         let tabs = tabs.collect::<Vec<_>>();
 
         let live = tabs.iter().map(|info| &info.target_id);
@@ -1377,12 +1388,15 @@ impl Open {
         Ok(())
     }
 
-    /// Closes `target`'s tab, and forgets it.
+    /// Closes `target`'s tab, and forgets it, though the browser may list it
+    /// a while longer ([`Open::closed`]).
     async fn close_tab(&mut self, target: &TargetId) {
         let close = target::CloseTarget {
             target_id: target.clone(),
         };
-        let _ = self.cdp.call(None, &close).await;
+        if self.cdp.call(None, &close).await.is_ok() {
+            self.closed.insert(target.clone());
+        }
         self.tabs.remove(target);
         self.sessions.in_use.retain(|_, used| used != target);
         self.sessions.known.remove(target);
