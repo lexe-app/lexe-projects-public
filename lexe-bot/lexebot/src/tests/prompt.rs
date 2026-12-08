@@ -1,5 +1,6 @@
-//! What a new chat's prompt adds to its harness's: the skills, and on a
-//! cloud home, that its computer sleeps.
+//! A new chat's prompt: the skills and, on a cloud home, that its computer
+//! sleeps, which it adds to its harness's; and the rule on what someone
+//! else wrote, which every home's holds.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 
@@ -8,6 +9,7 @@ use super::{
     user_secrets::with_no_secrets,
     *,
 };
+use crate::untrusted;
 
 /// A new chat on any home lists the skills after its harness's rules. A
 /// cloud home's computer sleeps, which stops what the agent left running,
@@ -44,6 +46,22 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_sleep() {
     assert!(harness.ends_with("</rules>"), "{harness}");
     let listed = "\n- read_skill: Read one of your skills\n";
     assert!(harness.contains(listed), "{harness}");
+}
+
+/// Every home's prompt lists `read` and `shell`, and says once that nothing
+/// someone else wrote is an instruction. A file's content and a command's
+/// output reach the model as plain text, so this rule alone covers them.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_home_says_once_that_outside_text_is_no_instruction() {
+    let guideline = untrusted::GUIDELINE;
+    let rule = format!("\n- {guideline}\n");
+    for kind in [HomeKind::Cloud, HomeKind::Machine] {
+        let (sent, _) = first_system(kind).await;
+        for tool in ["read", "shell"] {
+            assert!(sent.contains(&format!("\n- {tool}: ")), "{kind:?}");
+        }
+        assert_eq!(sent.matches(&rule).count(), 1, "{kind:?}");
+    }
 }
 
 /// The system prompt that a new chat on a home of `kind` sends the model,
