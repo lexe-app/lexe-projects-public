@@ -10,6 +10,9 @@
 //!
 //! The hostd API itself is `lexe_cloud_core::hostd_api`, and the key service's
 //! `lexe_cloud_core::key_service`.
+//!
+//! [`desktop::DesktopClient`] reaches an account's desktop instead, through
+//! lexe.cloud's API ([`cloud::CloudClient`]) and its relay.
 
 use std::{
     sync::Arc,
@@ -39,6 +42,10 @@ use serde::de::DeserializeOwned;
 
 use crate::tls::{PinnedVerifier, RecordingVerifier};
 
+pub mod cache;
+pub mod cloud;
+pub mod desktop;
+pub mod sealed;
 pub mod tls;
 
 /// How long one request may take. Provisioning a new data disk formats it

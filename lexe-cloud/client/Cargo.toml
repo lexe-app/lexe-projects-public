@@ -25,25 +25,39 @@ lexe-cloud-attest = { path = "../attest", default-features = false, features = [
 lexe-cloud-core = { path = "../core" }
 lexe-crypto = { workspace = true }
 lexe-hex = { workspace = true }
+lexe-serde = { workspace = true }
 lexe-sha256 = { workspace = true }
-lexe-tls-core = { workspace = true }
+lexe-tls-core = { workspace = true, features = ["webpki-roots"] }
+lexe-tokio = { workspace = true }
 
 # --- WORKSPACE --- #
 
 anyhow = { workspace = true }
 clap = { workspace = true }
 dcap-qvl = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
 reqwest = { workspace = true, features = [
     "http2",
     "json",
     "rustls-tls-manual-roots-no-provider",
 ] }
+ring = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "time",
+] }
+tokio-tungstenite = { workspace = true, features = [
+    "connect",
+    "rustls-tls-webpki-roots",
+] }
 webpki = { workspace = true }
 
 [dev-dependencies]

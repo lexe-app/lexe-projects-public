@@ -2233,15 +2233,19 @@ dependencies = [
  "anyhow",
  "clap",
  "dcap-qvl",
+ "futures-util",
  "lexe-byte-array",
  "lexe-cloud-attest",
  "lexe-cloud-core",
  "lexe-crypto",
  "lexe-hex",
+ "lexe-serde",
  "lexe-sha256",
  "lexe-tls-core",
+ "lexe-tokio",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-webpki",
  "secrecy",
@@ -2250,6 +2254,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -2437,6 +2442,7 @@ checksum = "4fd0fed4f7df09eb4f4f06795e4ee6d97b880350cb1d2c2512eb0af6a2b241c7"
 dependencies = [
  "rustls",
  "rustls-webpki",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
