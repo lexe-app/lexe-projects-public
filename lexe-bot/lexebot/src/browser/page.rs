@@ -8,12 +8,12 @@
 //!   landmark, is `role "name"` with its states, as `checkbox "Remember me"
 //!   checked`.
 //! - What one can act on is followed by a reference, as `[e3]`, which stays its
-//!   own while its document lives ([`Refs`]).
+//!   own while its document lives (`Refs`).
 //! - Ignored nodes and wrappers without a name are folded away. A password
 //!   field's value never shows, also once the page makes the field plain.
 //!
 //! A frame's document, of the page's process or of another, is made lines on
-//! its own ([`FrameText`]), which show under its `iframe` ([`Text::new`]).
+//! its own (`FrameText`), which show under its `iframe` (`Text::new`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,7 +29,7 @@ use super::cdp::{
 };
 
 /// A frame's document, as the page's text reads it.
-pub struct Frame {
+pub(crate) struct Frame {
     /// The session of the frame's target, whose nodes these are.
     pub session: SessionId,
     /// Its accessibility tree, root first.
@@ -48,7 +48,7 @@ pub struct Text {
 
 /// A frame's lines, with a line for each `iframe`, under which
 /// [`Text::new`] puts the lines of the frames it holds.
-pub struct FrameText {
+pub(crate) struct FrameText {
     /// The `iframe` element that holds the frame, as [`Frame::owner`].
     owner: Option<(SessionId, BackendNodeId)>,
     lines: Vec<Line>,
@@ -69,7 +69,7 @@ pub enum View {
 /// A thing keeps its reference while its document lives, and a reference is
 /// never used again for another.
 #[derive(Default)]
-pub struct Refs {
+pub(crate) struct Refs {
     /// The main frame's document they are of.
     document: Option<LoaderId>,
     /// The number of the last reference given.
@@ -110,7 +110,7 @@ enum LineKind {
 impl Text {
     /// The text of a page whose frames' lines are `frames`, the main
     /// frame's first, each frame's under the `iframe` that holds it.
-    pub fn new(mut frames: Vec<FrameText>) -> Self {
+    pub(crate) fn new(mut frames: Vec<FrameText>) -> Self {
         let mut lines = Vec::new();
         if !frames.is_empty() {
             Self::fill(&mut frames, 0, 0, &mut lines);
@@ -129,7 +129,10 @@ impl Text {
     /// The lines of the full view that are new or changed since it was
     /// `before`, by number, and how many fewer lines it has. A line that
     /// moved is neither.
-    pub fn changed(&self, before: &[String]) -> (Vec<(usize, String)>, usize) {
+    pub(crate) fn changed(
+        &self,
+        before: &[String],
+    ) -> (Vec<(usize, String)>, usize) {
         let mut left = HashMap::<&str, usize>::new();
         for line in before {
             *left.entry(line).or_default() += 1;
@@ -147,7 +150,7 @@ impl Text {
     }
 
     /// `node` as its line names it, as `button "Add to cart"`.
-    pub fn label(node: &AxNode) -> String {
+    pub(crate) fn label(node: &AxNode) -> String {
         let role = helpers::string(&node.role);
         match helpers::string(&node.name).trim() {
             "" => role.to_owned(),
@@ -273,7 +276,7 @@ impl FrameText {
 
     /// `frame`'s lines, of a page at `url`, with references from `refs`,
     /// which keeps the frame's password fields.
-    pub fn new(frame: &Frame, url: &str, refs: &mut Refs) -> Self {
+    pub(crate) fn new(frame: &Frame, url: &str, refs: &mut Refs) -> Self {
         let session = &frame.session;
         let passwords = frame.passwords.iter().map(|id| (session.clone(), *id));
         refs.passwords.extend(passwords);
@@ -302,12 +305,12 @@ impl FrameText {
     }
 
     /// The line of a frame too large to read, held by `owner`.
-    pub fn too_large(owner: (SessionId, BackendNodeId)) -> Self {
+    pub(crate) fn too_large(owner: (SessionId, BackendNodeId)) -> Self {
         Self::noted(owner, Self::TOO_LARGE)
     }
 
     /// The line of a frame that couldn't be read, held by `owner`.
-    pub fn unread(owner: (SessionId, BackendNodeId)) -> Self {
+    pub(crate) fn unread(owner: (SessionId, BackendNodeId)) -> Self {
         Self::noted(owner, Self::UNREAD)
     }
 
@@ -339,7 +342,7 @@ impl Refs {
 
     /// Forgets the references unless they are of `document`, the main
     /// frame's.
-    pub fn keep_for(&mut self, document: &LoaderId) {
+    pub(crate) fn keep_for(&mut self, document: &LoaderId) {
         self.stale = false;
         if !self.is_of(document) {
             self.document = Some(document.clone());
@@ -350,18 +353,18 @@ impl Refs {
     }
 
     /// Whether they are of `document`, the main frame's.
-    pub fn is_of(&self, document: &LoaderId) -> bool {
+    pub(crate) fn is_of(&self, document: &LoaderId) -> bool {
         self.document.as_ref() == Some(document)
     }
 
     /// Makes them stale until the page is read again.
-    pub fn stale(&mut self) {
+    pub(crate) fn stale(&mut self) {
         self.stale = true;
     }
 
     /// The node `reference`, as `e3`, is of, while the main frame's
     /// document is still `document`.
-    pub fn node(
+    pub(crate) fn node(
         &self,
         document: &LoaderId,
         reference: &str,

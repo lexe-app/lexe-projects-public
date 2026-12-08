@@ -4,22 +4,21 @@
 //! A browser call holds the driver's lock for its whole length, its waits
 //! for a page included, so the view takes the lock only to start the
 //! browser. The calls publish the browser's connection and the tab each session
-//! uses ([`Live::publish`]), and the view drives a tab in sessions of its
+//! uses (`Live::publish`), and the view drives a tab in sessions of its
 //! own on that connection, beside the calls.
 //!
 //! - A viewer, such as a person's device, asks for each picture
 //!   ([`Driver::frame`]), and for the next only once it has the last, so
-//!   nothing queues up for a slow one. A tab's [`Stream`] runs while devices
-//!   ask: the browser's screencast, which sends a picture as the page paints,
-//!   paced to [`Live::GAP`]. An ask for a session with no tab yet waits while a
-//!   call of the session's is under way ([`Calling`]), which may give it one.
+//!   nothing queues up for a slow one. A tab's `Stream` runs while devices ask:
+//!   the browser's screencast, which sends a picture as the page paints, paced
+//!   to `Live::GAP`. An ask for a session with no tab yet waits while a call of
+//!   the session's is under way (`Calling`), which may give it one.
 //! - A person's hand goes on a tab while its caller keeps a [`Hold`]
 //!   ([`Driver::hold`]), which passes it between the person's viewers. Their
-//!   input goes to the tab in order ([`Hand`]), and what they held is released
-//!   as the hand passes or lets go.
+//!   input goes to the tab in order (`Hand`), and what they held is released as
+//!   the hand passes or lets go.
 //! - While a hand is on a session's tab, the session's calls wait
-//!   ([`Live::until_free`]), and after its input the tab's references are
-//!   stale.
+//!   (`Live::until_free`), and after its input the tab's references are stale.
 
 use std::{
     borrow::Cow,

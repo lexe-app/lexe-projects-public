@@ -20,7 +20,6 @@ use tokio::{net::TcpListener, sync::Notify, time};
 use super::*;
 use crate::{
     browser::{
-        cdp::Cdp,
         computer::fake_browser,
         fake::{FakeBrowser, Reaction, Site, node},
         test::{URL, run_in},
@@ -517,7 +516,7 @@ async fn a_page_never_drawn_is_still_clicked() {
     assert_eq!(answer["title"], json!({ "untrusted": "Next" }));
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(300), "{waited:?}");
-    assert!(waited < Cdp::TIMEOUT, "{waited:?}");
+    assert!(waited < Driver::COMMAND_TIMEOUT, "{waited:?}");
     assert_eq!(rig.browser.sent("Page.captureScreenshot").len(), 1);
 }
 

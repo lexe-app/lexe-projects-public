@@ -220,7 +220,7 @@ impl FakeBrowser {
     /// Where the files it downloads go.
     pub const DOWNLOADS: &str = "/home/agent/Downloads";
     /// Each tab's viewport, in CSS pixels, and the widest frame of it.
-    pub const VIEWPORT: (u32, u32) = (640, 400);
+    pub(crate) const VIEWPORT: (u32, u32) = (640, 400);
 
     /// A browser on a computer, which runs it.
     pub fn on_machine() -> (Self, Arc<MemoryMachine>) {
@@ -336,7 +336,8 @@ impl FakeBrowser {
     }
 
     /// Scrolls tab `target`'s page to show it from `y` down.
-    pub fn scroll(&self, target: &str, y: i64) {
+    #[cfg(test)]
+    pub(crate) fn scroll(&self, target: &str, y: i64) {
         let mut fake = self.0.lock().unwrap();
         let tab = fake.tabs.iter_mut().find(|tab| tab.target == target);
         tab.unwrap().scroll = y;
@@ -444,7 +445,8 @@ impl FakeBrowser {
     }
 
     /// Has tab `target`'s page paint, as its script would.
-    pub fn paint(&self, target: &str) {
+    #[cfg(test)]
+    pub(crate) fn paint(&self, target: &str) {
         let mut fake = self.0.lock().unwrap();
         let frames = fake.paint(target);
         fake.push(frames);
@@ -452,12 +454,14 @@ impl FakeBrowser {
 
     /// Makes each frame too large but at the least quality and a width of
     /// 480 or less, as a busy page's might be ([`Fake::cast_frame`]).
-    pub fn make_heavy(&self) {
+    #[cfg(test)]
+    pub(crate) fn make_heavy(&self) {
         self.0.lock().unwrap().heavy = true;
     }
 
     /// Closes tab `target`, as a person would.
-    pub fn close_tab(&self, target: &str) {
+    #[cfg(test)]
+    pub(crate) fn close_tab(&self, target: &str) {
         let mut fake = self.0.lock().unwrap();
         fake.tabs.retain(|tab| tab.target != target);
         let destroyed = Fake::destroyed(target);
@@ -475,7 +479,8 @@ impl FakeBrowser {
     }
 
     /// Closes its tabs, as a person would.
-    pub fn close_tabs(&self) {
+    #[cfg(test)]
+    pub(crate) fn close_tabs(&self) {
         self.0.lock().unwrap().tabs.clear();
     }
 
@@ -493,7 +498,8 @@ impl FakeBrowser {
         self.0.lock().unwrap().starts
     }
 
-    pub fn closes(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn closes(&self) -> usize {
         self.0.lock().unwrap().closes
     }
 
@@ -502,7 +508,8 @@ impl FakeBrowser {
         self.0.lock().unwrap().port
     }
 
-    pub fn is_running(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
         self.0.lock().unwrap().port.is_some()
     }
 
@@ -1708,7 +1715,8 @@ impl MemoryMachine {
         self.0.lock().unwrap().execs.clone()
     }
 
-    pub fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    pub(crate) fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
         self.0.lock().unwrap().files.get(path.as_ref()).cloned()
     }
 }

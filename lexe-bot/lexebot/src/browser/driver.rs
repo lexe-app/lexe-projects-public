@@ -11,17 +11,17 @@
 //!   [`Config::max_tabs`] tabs at most, closing those unused longest.
 //! - Once no call has used it for [`Config::idle`], it is asked to close, which
 //!   saves its session, so the next start restores its tabs, of which each
-//!   session takes back its own ([`Open::restore`]).
+//!   session takes back its own (`Open::restore`).
 //! - A browser that died or was closed, and a tab that was closed, is noticed
 //!   at the next call, which starts the browser again, or says the session has
 //!   no tab.
-//! - A page's dialogs are answered as they open ([`Tab::track`]), its requests
+//! - A page's dialogs are answered as they open (`Tab::track`), its requests
 //!   for a permission refused without a window, and its downloads saved in the
-//!   Downloads folder, within bounds ([`download`]).
+//!   Downloads folder, within bounds (`download`).
 //! - A person may watch a session's tab and take its control, beside the calls
 //!   ([`live`]), and the session's calls wait while they hold it.
 //! - As each call ends, which tab each session uses is kept in a file of the
-//!   computer's ([`Kept`]). A driver new to the browser, as after the computer
+//!   computer's (`Kept`). A driver new to the browser, as after the computer
 //!   slept, gives each session its tab back from it. The agent's shell, which
 //!   serves every session, can write the file, so what is read from it is
 //!   checked, but the shell may still swap which session has which web tab.
@@ -65,7 +65,7 @@ use super::{
 
 pub mod act;
 mod download;
-pub(super) mod live;
+pub mod live;
 #[cfg(test)]
 mod test;
 
@@ -108,7 +108,7 @@ pub struct Config {
 }
 
 /// Whose tab a call is for: bytes the caller chooses, at most
-/// [`Session::MAX_LEN`], which the driver compares and keeps, as hex in the
+/// `Session::MAX_LEN`, which the driver compares and keeps, as hex in the
 /// file of tabs ([`Config::tabs_file`]), and never reads. Each session's
 /// calls use a tab of their own, and calls of `None`, outside any, one too.
 #[derive(Copy, Clone, Eq, Hash, PartialEq)]
@@ -198,7 +198,7 @@ pub struct Happened {
 /// The dialogs a page opened, each answered as it opened.
 #[derive(Clone, Default)]
 pub struct Dialogs {
-    /// The first [`Dialogs::MAX`].
+    /// The first `Dialogs::MAX`.
     pub kept: Vec<Dialog>,
     /// How many more there were.
     pub more: usize,
@@ -208,7 +208,7 @@ pub struct Dialogs {
 pub struct Dialog {
     /// `alert`, `confirm`, `prompt` or `beforeunload`.
     pub kind: String,
-    /// What it said, cut to [`Tab::MAX_MESSAGE`] characters.
+    /// What it said, cut to `Tab::MAX_MESSAGE` characters.
     pub message: String,
     /// Whether it was accepted, rather than dismissed.
     pub accepted: bool,
@@ -364,6 +364,11 @@ struct Using {
 }
 
 impl Driver {
+    /// The longest a call waits for the browser's answer to each command it
+    /// sends.
+    // Only lexebot's tests read it while the driver is in lexebot.
+    #[allow(dead_code)]
+    pub const COMMAND_TIMEOUT: Duration = Cdp::TIMEOUT;
     /// How long a page may take to load before it is read as it is.
     const LOAD: Duration = Duration::from_secs(15);
     /// How long after its load a page may take to go quiet, with no more
@@ -464,8 +469,8 @@ impl Driver {
     }
 
     /// Goes to `url` in `session`'s tab, opening one if it has none, and waits
-    /// for the page to load, for [`Self::LOAD`] at most, then to go quiet,
-    /// for [`Self::QUIET`] at most. `say` is told what it does that takes a
+    /// for the page to load, for `Self::LOAD` at most, then to go quiet,
+    /// for `Self::QUIET` at most. `say` is told what it does that takes a
     /// while.
     pub async fn open(
         &self,
@@ -847,9 +852,9 @@ impl fmt::Debug for DriverError {
 
 impl Session {
     /// The most bytes of a session.
-    pub const MAX_LEN: usize = SESSION_LEN;
+    pub(crate) const MAX_LEN: usize = SESSION_LEN;
 
-    /// The session of `bytes`, unless they are more than [`Self::MAX_LEN`].
+    /// The session of `bytes`, unless they are more than `Self::MAX_LEN`.
     pub fn new(bytes: &[u8]) -> Result<Self, DriverError> {
         let mut session = Self {
             len: 0,
@@ -1781,7 +1786,7 @@ impl Downloads {
 
 impl Dialogs {
     /// The most dialogs of a call kept.
-    pub const MAX: usize = 5;
+    pub(crate) const MAX: usize = 5;
 
     fn keep(&mut self, dialog: Dialog) {
         match self.kept.len() < Self::MAX {

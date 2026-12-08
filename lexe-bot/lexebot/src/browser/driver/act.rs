@@ -7,8 +7,8 @@
 //!
 //! Each act then waits for what it set off: a page it loads, or a tab it
 //! opens, as `browser_open` waits, or else for the requests it made to be
-//! done and the page to be quiet for [`Wait::QUIET`]; never longer than
-//! `browser_open`'s [`Driver::LOAD`].
+//! done and the page to be quiet for `Wait::QUIET`; never longer than
+//! `browser_open`'s `Driver::LOAD`.
 
 use std::{borrow::Cow, iter};
 
