@@ -656,7 +656,9 @@ impl Act {
             ComputerError::Unavailable =>
                 "The computer isn't running.".to_owned(),
             ComputerError::NotFound(_) => format!("No such {what}."),
-            ComputerError::PermissionDenied(_) => match self {
+            ComputerError::PermissionDenied(_)
+            | ComputerError::Unshared(_)
+            | ComputerError::ReadOnly(_) => match self {
                 Self::List | Self::Read => format!(
                     "The computer doesn't let the agent open this {what}."
                 ),

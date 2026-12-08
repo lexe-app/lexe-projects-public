@@ -106,6 +106,9 @@ fn machine_error(error: ComputerError) -> MachineError {
             MachineError::PermissionDenied(path),
         ComputerError::Exists(path) => MachineError::Exists(path),
         ComputerError::NotEmpty(path) => MachineError::NotEmpty(path),
+        // As text, which keeps the agent's advice to call request_folder.
+        error @ (ComputerError::Unshared(_) | ComputerError::ReadOnly(_)) =>
+            MachineError::Other(error.to_string()),
         ComputerError::Other(why) => MachineError::Other(why),
     }
 }

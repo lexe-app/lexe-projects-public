@@ -3,6 +3,7 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
+    fmt,
     fs::File,
     future,
     io::{self, Read, Seek, Write},
@@ -28,16 +29,21 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     process::{Child, Command},
-    sync::mpsc,
+    sync::{mpsc, watch},
 };
 
 use crate::computer::{
     Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
     ExecEvent, ExecStream, ExitStatus, FileRead,
+    local::reach::{Reach, Whitelist},
 };
 
+/// What a machine home's agent reaches in the folders the user governs.
+pub mod reach;
+
 /// This machine. Commands run with `lexebot`'s environment, under the agent's
-/// home directory, against which relative paths resolve.
+/// home directory. They start, and relative paths resolve, in the working
+/// directory: the bounds' `workdir`, or else the home directory.
 ///
 /// Each command leads a session of its own, without a terminal. What it
 /// leaves running in the background keeps running once it exits. On its
@@ -50,19 +56,40 @@ pub struct LocalComputer {
 }
 
 /// What keeps a local computer's calls out of places.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Fence {
-    /// The places file calls refuse, by the real path of what each opens.
+    /// The places file calls refuse, by the real path of what each opens,
+    /// whatever the whitelist says.
     pub protected: Vec<Protected>,
-    /// The program, with its arguments, that runs each command in a
-    /// sandbox, the command's program and arguments following them. Empty
-    /// to run commands as they are.
-    pub sandbox: Vec<String>,
+    /// The sandbox and the whitelist, which their owner may change between
+    /// two calls.
+    pub bounds: watch::Receiver<Bounds>,
     /// Variables each command in the sandbox runs with, over `lexebot`'s own.
     pub env: Vec<(String, String)>,
     /// Whether [`Computer::connect`] is refused, so that no stream reaches
     /// this machine's own services.
     pub loopback_closed: bool,
+}
+
+/// What a fence keeps calls within, as it is now.
+#[derive(Clone, Debug, Default)]
+pub struct Bounds {
+    /// What runs each command in a sandbox; `None` to run commands as they
+    /// are.
+    pub sandbox: Option<Arc<dyn Wrapper>>,
+    /// What file calls reach in the governed roots, by the real path of
+    /// what each opens; `None` for all but the protected places.
+    pub whitelist: Option<Arc<Whitelist>>,
+    /// Where a command starts that names no directory, and relative paths
+    /// resolve: the home directory if `None`.
+    pub workdir: Option<PathBuf>,
+}
+
+/// What runs commands in a sandbox.
+pub trait Wrapper: fmt::Debug + Send + Sync {
+    /// The program, with its arguments, that runs a command starting now in
+    /// the sandbox, the command's program and arguments following them.
+    fn argv(&self) -> Result<Vec<String>, String>;
 }
 
 /// A place the agent's file calls can't reach, or can only read.
@@ -82,6 +109,31 @@ pub enum Access {
     Read,
 }
 
+impl Default for Fence {
+    fn default() -> Self {
+        Self {
+            protected: Vec::new(),
+            bounds: Bounds::default().fixed(),
+            env: Vec::new(),
+            loopback_closed: false,
+        }
+    }
+}
+
+impl Bounds {
+    /// These bounds, never to change.
+    pub fn fixed(self) -> watch::Receiver<Self> {
+        watch::channel(self).1
+    }
+}
+
+/// A wrapper that never changes.
+impl Wrapper for Vec<String> {
+    fn argv(&self) -> Result<Vec<String>, String> {
+        Ok(self.clone())
+    }
+}
+
 impl LocalComputer {
     pub fn new(home: PathBuf) -> Self {
         Self::fenced(home, Fence::default())
@@ -94,9 +146,15 @@ impl LocalComputer {
         }
     }
 
-    /// `path`, resolved against the home directory.
+    /// `path`, resolved against the working directory.
     fn path(&self, path: &Path) -> PathBuf {
-        self.home.join(path)
+        self.workdir().join(path)
+    }
+
+    /// The bounds' `workdir`, or else the home directory.
+    fn workdir(&self) -> PathBuf {
+        let workdir = self.fence.bounds.borrow().workdir.clone();
+        workdir.unwrap_or_else(|| self.home.clone())
     }
 }
 
@@ -114,16 +172,23 @@ impl Computer for LocalComputer {
         let Some((program, args)) = cmd.argv.split_first() else {
             return Err(ComputerError::Other("An empty command".to_owned()));
         };
-        let cwd = cmd
-            .cwd
-            .as_deref()
-            .map_or(self.home.clone(), |cwd| self.path(cwd));
+        let bounds = self.fence.bounds.borrow().clone();
+        let cwd = match cmd.cwd.as_deref() {
+            Some(cwd) => self.path(cwd),
+            None => self.workdir(),
+        };
         let failed = |e: io::Error| match e.kind() {
             io::ErrorKind::NotFound if !cwd.is_dir() =>
                 ComputerError::NotFound(cwd.clone()),
             _ => ComputerError::Other(format!("Can't run {program}: {e}")),
         };
-        let mut command = match self.fence.sandbox.split_first() {
+        let wrapper = match &bounds.sandbox {
+            Some(sandbox) => sandbox.argv().map_err(|why| {
+                ComputerError::Other(format!("Can't run {program}: {why}"))
+            })?,
+            None => Vec::new(),
+        };
+        let mut command = match wrapper.split_first() {
             None => Command::new(program),
             Some((sandbox, sandbox_args)) => {
                 // Found here, as the sandbox would report a program it can't
@@ -292,15 +357,30 @@ impl Computer for LocalComputer {
 }
 
 /// File calls, each refused by what it opens: a link swapped in after a
-/// check can't lead one elsewhere, as nothing is checked by name. However, a
-/// rename or a removal acts by name, so what is swapped in between its check
-/// and the act is moved or removed unchecked.
+/// check can't lead one elsewhere, as nothing is checked by name. A rename or
+/// a removal acts in the opened and checked directories that hold what it
+/// moves or removes, but on that by name, so what is swapped in there
+/// between its check and the act is moved or removed unchecked.
 impl Fence {
     /// The file or directory at `path`, opened to read.
     fn open(&self, path: &Path) -> io::Result<File> {
-        let file = File::open(path)?;
+        let file = File::open(path).map_err(|e| self.missing(path, e))?;
         self.check(&file, None, false)?;
         Ok(file)
+    }
+
+    /// `e`, which opening `path` failed with, but the refusal of `path` if
+    /// it is missing from a directory the agent can't read, so that a
+    /// closed place's names can't be probed.
+    fn missing(&self, path: &Path, e: io::Error) -> io::Error {
+        if e.kind() != io::ErrorKind::NotFound {
+            return e;
+        }
+        match self.parent(path) {
+            Ok((dir, name)) => self.check(&dir, Some(name), false).err(),
+            Err(_) => None,
+        }
+        .unwrap_or(e)
     }
 
     /// The file at `path`, opened to write and emptied: created, with the
@@ -373,6 +453,8 @@ impl Fence {
     ) -> io::Result<()> {
         let (from_dir, from_name) = self.parent(from)?;
         let (to_dir, to_name) = self.parent(to)?;
+        self.check(&from_dir, None, true)?;
+        self.check(&to_dir, None, true)?;
         self.check_uprooted(home, &from_dir, from_name)?;
         self.check(&to_dir, Some(to_name), true)?;
         let flags = match replace {
@@ -394,6 +476,7 @@ impl Fence {
         recursive: bool,
     ) -> io::Result<()> {
         let (dir, name) = self.parent(path)?;
+        self.check(&dir, None, true)?;
         self.check_uprooted(home, &dir, name)?;
         let stat = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let flags = match FileType::from_raw_mode(stat.st_mode) {
@@ -451,7 +534,8 @@ impl Fence {
     /// What the directory at `path` holds.
     fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let dir = rustix::fs::openat(CWD, path, flags, Mode::empty())?;
+        let dir = rustix::fs::openat(CWD, path, flags, Mode::empty())
+            .map_err(|e| self.missing(path, e.into()))?;
         self.check(&dir, None, false)?;
         let mut entries = Vec::new();
         for entry in Dir::read_from(&dir)? {
@@ -484,8 +568,9 @@ impl Fence {
     }
 
     /// Refuses the entry `name` of `dir`, to be moved or removed with all it
-    /// holds, if a protected place keeps it from being written, or it is or
-    /// holds the home directory `home` or a protected place.
+    /// holds, if it can't be written, or it is or holds the home directory
+    /// `home`, a protected place, a governed root, or a place the whitelist
+    /// keeps from being changed.
     fn check_uprooted(
         &self,
         home: &Path,
@@ -503,12 +588,20 @@ impl Fence {
                 return self.check(dir, Some(name), true),
             Err(e) => return Err(e.into()),
         };
+        let whitelist = self.bounds.borrow().whitelist.clone();
+        self.check_real(&real, true, whitelist.as_deref())?;
         let home = helpers::real_path(File::open(home)?)?;
         let held = |place: &Path| place.starts_with(&real);
+        let kept = whitelist.iter().flat_map(|whitelist| {
+            let places = whitelist
+                .places
+                .iter()
+                .filter(|place| place.kind.reach() < Reach::Change);
+            places.map(|place| &place.path).chain(&whitelist.roots)
+        });
         let refused = held(&home)
-            || self.protected.iter().any(|place| {
-                real.starts_with(&place.path) || held(&place.path)
-            });
+            || self.protected.iter().any(|place| held(&place.path))
+            || kept.into_iter().any(|place| held(place));
         match refused {
             true => Err(io::ErrorKind::PermissionDenied.into()),
             false => Ok(()),
@@ -516,28 +609,46 @@ impl Fence {
     }
 
     /// Refuses what `opened` is, or its entry `name`, if a protected place
-    /// keeps it from being read, or written if `write`.
+    /// or the whitelist keeps it from being read, or written if `write`.
     fn check(
         &self,
         opened: impl AsFd,
         name: Option<&OsStr>,
         write: bool,
     ) -> io::Result<()> {
-        if self.protected.is_empty() {
+        let whitelist = self.bounds.borrow().whitelist.clone();
+        if self.protected.is_empty() && whitelist.is_none() {
             return Ok(());
         }
         let mut real = helpers::real_path(opened)?;
         if let Some(name) = name {
             real.push(name);
         }
-        let refused = self.protected.iter().any(|place| {
+        self.check_real(&real, write, whitelist.as_deref())
+    }
+
+    /// Refuses the real path `real` as [`Self::check`] does. The whitelist's
+    /// refusal says, in the model's words, what the agent can do about it.
+    fn check_real(
+        &self,
+        real: &Path,
+        write: bool,
+        whitelist: Option<&Whitelist>,
+    ) -> io::Result<()> {
+        let protected = self.protected.iter().any(|place| {
             real.starts_with(&place.path)
                 && (write || place.access == Access::None)
         });
-        match refused {
-            true => Err(io::ErrorKind::PermissionDenied.into()),
-            false => Ok(()),
+        if protected {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let reach = whitelist.map_or(Reach::Change, |w| w.reach(real));
+        let refusal = match reach {
+            Reach::None => ComputerError::Unshared(real.to_owned()),
+            Reach::Read if write => ComputerError::ReadOnly(real.to_owned()),
+            Reach::Read | Reach::Change => return Ok(()),
+        };
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal))
     }
 }
 
@@ -587,6 +698,12 @@ mod helpers {
     pub(super) const MODE_DIR: Mode = Mode::from_raw_mode(0o777);
 
     pub(super) fn error(path: &Path, e: io::Error) -> ComputerError {
+        let refusal = e.get_ref().and_then(|e| e.downcast_ref());
+        if let Some(refusal @ ComputerError::Unshared(_))
+        | Some(refusal @ ComputerError::ReadOnly(_)) = refusal
+        {
+            return refusal.clone();
+        }
         match e.kind() {
             io::ErrorKind::NotFound => ComputerError::NotFound(path.to_owned()),
             io::ErrorKind::PermissionDenied =>
@@ -823,7 +940,10 @@ mod test {
     };
 
     use super::*;
-    use crate::test_utils::checks::{self, argv, sh};
+    use crate::{
+        computer::local::reach::{Place, PlaceKind},
+        test_utils::checks::{self, argv, sh},
+    };
 
     fn denied<T>(result: Result<T, ComputerError>) -> bool {
         matches!(result, Err(ComputerError::PermissionDenied(_)))
@@ -894,9 +1014,13 @@ mod test {
     async fn a_sandbox_runs_each_command() {
         let home = tempfile::tempdir().unwrap();
         // A sandbox that only marks what it runs.
+        let bounds = Bounds {
+            sandbox: Some(Arc::new(argv(&["/usr/bin/env", "SANDBOXED=yes"]))),
+            ..Bounds::default()
+        };
         let fence = Fence {
             protected: Vec::new(),
-            sandbox: argv(&["/usr/bin/env", "SANDBOXED=yes"]),
+            bounds: bounds.fixed(),
             env: vec![("FENCED".to_owned(), "too".to_owned())],
             ..Fence::default()
         };
@@ -1162,5 +1286,184 @@ mod test {
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
         assert_eq!(fs::read_to_string(&key).unwrap(), "the key");
+    }
+
+    /// A fence whose whitelist governs `root` alone, with `places`, kept
+    /// current through the sender returned.
+    fn whitelisted(
+        root: &Path,
+        places: Vec<Place>,
+    ) -> (Fence, watch::Sender<Bounds>) {
+        let (tx, bounds) = watch::channel(Bounds::default());
+        tx.send_modify(|bounds| {
+            bounds.whitelist = Some(Arc::new(Whitelist {
+                roots: vec![root.to_owned()],
+                places,
+            }));
+        });
+        let fence = Fence {
+            bounds,
+            ..Fence::default()
+        };
+        (fence, tx)
+    }
+
+    fn place(path: &Path, kind: PlaceKind) -> Place {
+        Place {
+            path: path.to_owned(),
+            kind,
+        }
+    }
+
+    fn unshared<T>(result: Result<T, ComputerError>) -> bool {
+        matches!(result, Err(ComputerError::Unshared(_)))
+    }
+
+    fn read_only<T>(result: Result<T, ComputerError>) -> bool {
+        matches!(result, Err(ComputerError::ReadOnly(_)))
+    }
+
+    /// With a whitelist, file calls reach a share as it is shared and
+    /// nothing else in the governed root, however the path gets there,
+    /// though what they ask for is missing. Outside the root they go
+    /// through.
+    #[tokio::test]
+    async fn a_whitelist_lets_file_calls_reach_only_shares() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().canonicalize().unwrap();
+        let home = outer.join("home");
+        let (site, docs) = (home.join("dev/site"), home.join("docs"));
+        let closed = home.join("closed");
+        for dir in [&site, &docs, &closed] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(site.join("f"), "f").unwrap();
+        fs::write(docs.join("a"), "doc").unwrap();
+        fs::write(closed.join("key"), "the key").unwrap();
+        fs::write(outer.join("out"), "out").unwrap();
+        symlink(&closed, site.join("to-closed")).unwrap();
+        symlink(docs.join("a"), site.join("to-doc")).unwrap();
+        let places = vec![
+            place(&site, PlaceKind::Shared(Reach::Change)),
+            place(&docs, PlaceKind::Shared(Reach::Read)),
+        ];
+        let (fence, _tx) = whitelisted(&home, places);
+        let computer = LocalComputer::fenced(home.clone(), fence);
+        let path = Path::new;
+
+        computer.write(path("dev/site/a"), b"x").await.unwrap();
+        computer.create_dir(path("dev/site/b")).await.unwrap();
+        let (from, to) = (path("dev/site/a"), path("dev/site/b/a"));
+        computer.rename(from, to, false).await.unwrap();
+        assert_eq!(computer.list(path("dev/site")).await.unwrap().len(), 4);
+        computer.remove(path("dev/site/b"), true).await.unwrap();
+
+        for file in ["docs/a", "dev/site/to-doc"] {
+            let read = computer.read(path(file), None).await.unwrap();
+            assert_eq!(read.data, b"doc", "{file}");
+            assert!(read_only(computer.write(path(file), b"x").await));
+        }
+        assert_eq!(computer.list(path("docs")).await.unwrap().len(), 1);
+        assert!(read_only(computer.append(path("docs/new"), b"x").await));
+        assert!(read_only(computer.create_dir(path("docs/made")).await));
+        assert!(read_only(computer.remove(path("docs/a"), false).await));
+
+        let files = ["closed/key", "dev/site/to-closed/key", "closed/gone"];
+        for file in files.into_iter().chain(["dev/gone", "gone"]) {
+            assert!(unshared(computer.read(path(file), None).await), "{file}");
+            let written = computer.write(path(file), b"x").await;
+            assert!(unshared(written), "{file}");
+        }
+        for dir in ["", "dev", "closed", "dev/site/to-closed"] {
+            assert!(unshared(computer.list(path(dir)).await), "{dir:?}");
+        }
+        // Out of a read share, into one, into a closed place, and the share
+        // itself, which its closed folder holds.
+        let moves = [
+            ("docs/a", "dev/site/a", read_only as fn(_) -> bool),
+            ("dev/site/f", "docs/f", read_only),
+            ("dev/site/f", "closed/f", unshared),
+            ("dev/site", "dev/site2", unshared),
+        ];
+        for (from, to, refused) in moves {
+            let renamed = computer.rename(path(from), path(to), false).await;
+            assert!(refused(renamed), "{from} to {to}");
+        }
+        assert!(unshared(computer.remove(path("dev/site"), true).await));
+
+        assert_eq!(fs::read_to_string(closed.join("key")).unwrap(), "the key");
+        assert_eq!(fs::read(docs.join("a")).unwrap(), b"doc");
+        assert_eq!(fs::read(site.join("f")).unwrap(), b"f");
+        let made = [home.join("gone"), closed.join("gone"), docs.join("made")];
+        for made in made {
+            assert!(!made.exists(), "{made:?}");
+        }
+        let read = computer.read(&outer.join("out"), None).await.unwrap();
+        assert_eq!(read.data, b"out");
+    }
+
+    /// In a share, what holds a place that may not be changed can't be
+    /// moved or removed, and a guarded place stays closed until shared by
+    /// name.
+    #[tokio::test]
+    async fn a_share_keeps_what_it_holds() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (work, kept) = (home.join("work"), home.join("work/sub/kept"));
+        let guarded = home.join("work/.ssh");
+        for dir in [&kept, &guarded] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(guarded.join("id"), "the key").unwrap();
+        let places = vec![
+            place(&work, PlaceKind::Shared(Reach::Change)),
+            place(&kept, PlaceKind::Shared(Reach::Read)),
+            place(&guarded, PlaceKind::Guarded),
+        ];
+        let (fence, tx) = whitelisted(&home, places);
+        let computer = LocalComputer::fenced(home.clone(), fence);
+        let path = Path::new;
+
+        let renamed = computer.rename(path("work/sub"), path("work/s"), false);
+        assert!(denied(renamed.await));
+        assert!(denied(computer.remove(path("work/sub"), true).await));
+        let renamed = computer.rename(path("work/.ssh"), path("work/s"), false);
+        assert!(unshared(renamed.await));
+        assert!(unshared(computer.read(path("work/.ssh/id"), None).await));
+
+        tx.send_modify(|bounds| {
+            let mut whitelist = (**bounds.whitelist.as_ref().unwrap()).clone();
+            let shared = PlaceKind::Shared(Reach::Read);
+            whitelist.places.push(place(&guarded, shared));
+            bounds.whitelist = Some(Arc::new(whitelist));
+        });
+        let read = computer.read(path("work/.ssh/id"), None).await.unwrap();
+        assert_eq!(read.data, b"the key");
+        assert!(kept.exists());
+    }
+
+    /// A command that names no directory starts in the bounds' `workdir`,
+    /// and a relative path resolves there.
+    #[tokio::test]
+    async fn a_command_starts_in_the_workdir() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let own = home.join("own");
+        fs::create_dir(&own).unwrap();
+        let bounds = Bounds {
+            workdir: Some(own.clone()),
+            ..Bounds::default()
+        };
+        let fence = Fence {
+            bounds: bounds.fixed(),
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home, fence);
+        let (stdout, _, _) =
+            computer.exec(sh("pwd -P")).await.unwrap().output().await;
+        assert_eq!(stdout, format!("{}\n", own.display()).into_bytes());
+
+        computer.write(Path::new("note"), b"hi").await.unwrap();
+        assert_eq!(fs::read(own.join("note")).unwrap(), b"hi");
     }
 }

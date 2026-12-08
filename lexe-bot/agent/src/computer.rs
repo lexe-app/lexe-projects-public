@@ -191,6 +191,18 @@ pub enum ComputerError {
     Exists(PathBuf),
     #[error("Directory not empty: {0}")]
     NotEmpty(PathBuf),
+    /// A machine home's whitelist keeps the agent out of the real path.
+    #[error(
+        "{0} is not in a folder the user shares with you. If the task needs \
+         it, call request_folder."
+    )]
+    Unshared(PathBuf),
+    /// A machine home's whitelist lets the agent only read the real path.
+    #[error(
+        "The user shares {0}'s folder to read only. If the task needs to \
+         change it, call request_folder with access \"change\"."
+    )]
+    ReadOnly(PathBuf),
     #[error("{0}")]
     Other(String),
 }

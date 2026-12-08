@@ -289,6 +289,11 @@ impl From<ComputerError> for Error {
             ComputerError::Exists(path) => Self::Exists { path },
             ComputerError::NotEmpty(path) => Self::NotEmpty { path },
             ComputerError::Other(message) => Self::Other { message },
+            // Only a machine home's own computer refuses so, in process.
+            refused @ (ComputerError::Unshared(_)
+            | ComputerError::ReadOnly(_)) => Self::Other {
+                message: refused.to_string(),
+            },
         }
     }
 }

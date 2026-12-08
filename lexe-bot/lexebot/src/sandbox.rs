@@ -16,10 +16,11 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
-use lexe_bot_agent::computer::local::{Access, Fence, Protected};
+use lexe_bot_agent::computer::local::{Access, Bounds, Fence, Protected};
 use lexe_bot_core::session::SandboxState;
 
 use crate::service::Service;
@@ -107,12 +108,16 @@ impl Walls {
 
     /// The fence of the home's computer.
     pub fn fence(&self) -> Fence {
+        let bounds = Bounds {
+            sandbox: match &self.sandbox {
+                Sandbox::InForce(wrapper) => Some(Arc::new(wrapper.clone())),
+                Sandbox::Off(_) => None,
+            },
+            ..Bounds::default()
+        };
         Fence {
             protected: self.protected.clone(),
-            sandbox: match &self.sandbox {
-                Sandbox::InForce(wrapper) => wrapper.clone(),
-                Sandbox::Off(_) => Vec::new(),
-            },
+            bounds: bounds.fixed(),
             env: self.env.clone(),
             loopback_closed: true,
         }
