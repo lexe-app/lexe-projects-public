@@ -21,18 +21,21 @@ const ASKED: [&str; 3] =
 
 /// A machine home whose user's home folder holds `docs`, and whose list
 /// shares nothing, its model `endpoint`'s.
-struct MachineHome {
+pub(super) struct MachineHome {
     _temp: TempDir,
     /// The user's home folder, in [`Self::outside`].
-    home: PathBuf,
+    pub home: PathBuf,
     /// A folder outside the home folder.
-    outside: PathBuf,
-    running: Running,
-    local: Connection,
+    pub outside: PathBuf,
+    pub running: Running,
+    pub local: Connection,
 }
 
 impl MachineHome {
-    async fn start(world: &World, endpoint: &ScriptedEndpoint) -> Self {
+    pub(super) async fn start(
+        world: &World,
+        endpoint: &ScriptedEndpoint,
+    ) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let outside = temp.path().canonicalize().unwrap();
         let home = outside.join("home");
@@ -61,7 +64,7 @@ impl MachineHome {
 
     /// Sends `request` through the local socket, as `lexebot folders` does,
     /// and returns the list it answers with, or the error.
-    async fn folders(
+    pub(super) async fn folders(
         &mut self,
         request: LocalRequest,
     ) -> Result<Vec<Share>, String> {
@@ -77,7 +80,7 @@ impl MachineHome {
         }
     }
 
-    fn share(&self, rel: &str, access: Access) -> Share {
+    pub(super) fn share(&self, rel: &str, access: Access) -> Share {
         Share {
             path: self.home.join(rel),
             access,

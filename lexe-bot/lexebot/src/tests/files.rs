@@ -1,7 +1,10 @@
 //! Files: a client lists, reads and changes the files on the cloud home's
-//! computer in its session.
+//! computer in its session, and on a machine home those in the folders the
+//! computer shares.
 
-use std::{collections::BTreeSet, path::Path, time::Instant};
+use std::{
+    collections::BTreeSet, fs, os::unix::fs::symlink, path::Path, time::Instant,
+};
 
 use lexe_bot_core::{
     ids::UploadId,
@@ -15,13 +18,14 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 
 use super::{
+    folders::MachineHome,
     sessions::{RelayClient, device_key},
     *,
 };
 use crate::{
-    cli::Connection,
     files::{InFlight, Piece, Upload},
-    local::ToCli,
+    folders::Access,
+    local::{LocalReply, LocalRequest, ToCli},
     mark::Marks,
     start::MachineFiles,
 };
@@ -31,6 +35,24 @@ impl RelayClient {
     async fn admitted(world: &World) -> Self {
         let mut client = Self::connect(world, device_key()).await;
         assert_eq!(client.event().await, ClientEvent::Open);
+        client
+    }
+
+    /// A device paired with `machine`, its session open.
+    async fn paired(world: &World, machine: &mut MachineHome) -> Self {
+        machine.local.send(LocalRequest::Pair).await.unwrap();
+        let code = loop {
+            if let Some(ToCli::Local(LocalReply::PairCode { code, .. })) =
+                machine.local.recv().await.unwrap()
+            {
+                break code;
+            }
+        };
+        let mut client = Self::connect(world, device_key()).await;
+        assert_eq!(client.event().await, ClientEvent::Open);
+        assert_eq!(client.event().await, ClientEvent::PairRequired);
+        client.pair(&code).await;
+        assert_eq!(client.event().await, ClientEvent::Paired);
         client
     }
 
@@ -215,6 +237,32 @@ async fn until_gathering(world: &World, dir: &str, names: &[String]) {
     }
 }
 
+/// A `make_folder` of `path`, as request `request`.
+fn make(request: u64, path: &str) -> ToHome {
+    ToHome::MakeFolder {
+        request,
+        path: path.to_owned(),
+    }
+}
+
+/// A `rename_file` from `from` to `to`, as request `request`.
+fn rename(request: u64, from: &str, to: &str) -> ToHome {
+    ToHome::RenameFile {
+        request,
+        from: from.to_owned(),
+        to: to.to_owned(),
+    }
+}
+
+/// A `remove_file` of `path`, as request `request`.
+fn remove(request: u64, path: &str, recursive: bool) -> ToHome {
+    ToHome::RemoveFile {
+        request,
+        path: path.to_owned(),
+        recursive,
+    }
+}
+
 fn failed(why: &str) -> FileChangedOutcome {
     FileChangedOutcome::Failed {
         why: why.to_owned(),
@@ -326,84 +374,316 @@ async fn a_missing_path_fails() {
     running.stop().await;
 }
 
-/// A machine home shows and changes no files yet.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_machine_home_refuses() {
-    let world = World::new(HomeKind::Machine).await;
-    write(&world, &[("notes.md", b"mine")]).await;
-    let (running, _) = world.start(Vec::new()).await;
-    let socket = world.dir.path().join(MachineFiles::SOCKET);
-    let mut local = Connection::open(&socket).await.unwrap();
-    let path = || "notes.md".to_owned();
-    let Piece {
-        upload,
-        data,
-        offset,
-        last,
-        replace,
-        ..
-    } = piece(1, "", 0, b"new", true);
-    let requests = [
-        ToHome::ReadFile {
-            request: 1,
-            path: path(),
-        },
-        ToHome::ReadFileRange {
-            request: 2,
-            path: path(),
-            offset: 0,
-            len: 4,
-        },
-        ToHome::WriteFile {
-            request: 3,
-            path: path(),
-            upload,
-            offset,
-            data,
-            last,
-            replace,
-        },
-        ToHome::MakeFolder {
-            request: 4,
-            path: "new".to_owned(),
-        },
-        ToHome::RenameFile {
-            request: 5,
-            from: path(),
-            to: "new.md".to_owned(),
-        },
+/// A machine home whose home folder holds `notes.md`, `code`, shared to
+/// change, and `docs`, shared to read, each with a file, and a device
+/// paired with it. Outside the home folder is `secret.md`.
+async fn sharing(
+    world: &World,
+    endpoint: &ScriptedEndpoint,
+) -> (MachineHome, RelayClient) {
+    let mut machine = MachineHome::start(world, endpoint).await;
+    let (home, outside) = (&machine.home, &machine.outside);
+    fs::create_dir(home.join("code")).unwrap();
+    let files = [
+        (home.join("notes.md"), "mine"),
+        (home.join("code/main.rs"), "fn main() {}"),
+        (home.join("docs/plan.md"), "plan"),
+        (outside.join("secret.md"), "secret"),
     ];
-    for request in requests {
-        local.send(request).await.unwrap();
+    for (path, data) in files {
+        fs::write(path, data).unwrap();
+    }
+    share(&mut machine, "code", Access::Change).await;
+    share(&mut machine, "docs", Access::Read).await;
+    let client = RelayClient::paired(world, &mut machine).await;
+    (machine, client)
+}
+
+/// Shares the folder `rel` in `machine`'s home folder, to `access`.
+async fn share(machine: &mut MachineHome, rel: &str, access: Access) {
+    let path = machine.home.join(rel);
+    let share = LocalRequest::Share { path, access };
+    machine.folders(share).await.unwrap();
+}
+
+/// The listing of `path` in the share `share`, with `entries`.
+fn in_share(
+    path: &str,
+    share: &str,
+    read_only: bool,
+    entries: Vec<FileEntry>,
+) -> FilesOutcome {
+    FilesOutcome::Listed {
+        path: path.to_owned(),
+        entries,
+        more: false,
+        share: Some(share.to_owned()),
+        read_only,
+    }
+}
+
+/// Why a client's request for `path` on a machine home fails, if no share
+/// holds it.
+fn unshared(path: &str) -> String {
+    format!("{path} is not in a folder this computer shares.")
+}
+
+/// A device browses a machine home's shares: the top lists them in the
+/// list's order, by their paths, reading none, and each listing within one
+/// says which share holds it and whether it may be changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_browses_the_shares() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (mut machine, mut client) = sharing(&world, &endpoint).await;
+
+    // A share that is gone is listed, and fails as it opens.
+    fs::create_dir(machine.home.join("old")).unwrap();
+    share(&mut machine, "old", Access::Change).await;
+    fs::remove_dir(machine.home.join("old")).unwrap();
+    let top = FilesOutcome::Listed {
+        path: String::new(),
+        entries: ["~/lexe.bot", "~/code", "~/docs", "~/old"]
+            .map(dir)
+            .to_vec(),
+        more: false,
+        share: None,
+        read_only: true,
+    };
+    assert_eq!(client.list(1, "").await, top);
+    let gone = FilesOutcome::Failed {
+        why: "No such folder.".to_owned(),
+    };
+    assert_eq!(client.list(2, "~/old").await, gone);
+
+    // A share lists by its path from `~` or `/`, and reads.
+    fs::create_dir(machine.home.join("code/lib")).unwrap();
+    let code = vec![dir("lib"), file("main.rs", 12)];
+    let code = in_share("~/code", "~/code", false, code);
+    assert_eq!(client.list(3, "~/code").await, code);
+    let real = machine.home.join("code");
+    assert_eq!(client.list(4, real.to_str().unwrap()).await, code);
+    let docs = in_share("~/docs", "~/docs", true, vec![file("plan.md", 4)]);
+    assert_eq!(client.list(5, "~/docs/").await, docs);
+    let plan = FileOutcome::Read {
+        path: "~/docs/plan.md".to_owned(),
+        size: 4,
+        data: b"plan".to_vec(),
+    };
+    assert_eq!(client.read(6, "~/docs/plan.md").await, plan);
+
+    // The deepest share holds a path.
+    share(&mut machine, "code/lib", Access::Read).await;
+    let lib = in_share("~/code/lib", "~/code/lib", true, Vec::new());
+    assert_eq!(client.list(7, "~/code/lib").await, lib);
+
+    // An upload's file gathers beside the file it becomes, unlisted.
+    let first = piece(1, "~/code/new.txt", 0, b"ab", false);
+    let taken = FileWrittenOutcome::Written { taken: 2 };
+    assert_eq!(client.write(8, first).await, taken);
+    let code_dir = fs::read_dir(machine.home.join("code")).unwrap();
+    assert_eq!(code_dir.count(), 3);
+    assert_eq!(client.list(9, "~/code").await, code);
+    let last = piece(1, "~/code/new.txt", 2, b"c", true);
+    let taken = FileWrittenOutcome::Written { taken: 3 };
+    assert_eq!(client.write(10, last).await, taken);
+    let code = vec![dir("lib"), file("main.rs", 12), file("new.txt", 3)];
+    let code = in_share("~/code", "~/code", false, code);
+    assert_eq!(client.list(11, "~/code").await, code);
+
+    // A place `lexebot` protects isn't listed, though a share holds it.
+    #[cfg(target_os = "macos")]
+    {
+        share(&mut machine, "Library", Access::Read).await;
+        let library = in_share("~/Library", "~/Library", true, Vec::new());
+        assert_eq!(client.list(12, "~/Library").await, library);
+    }
+    machine.running.stop().await;
+}
+
+/// Nothing that no share holds is served, though the agent reaches it: the
+/// rest of the home folder, a tool's place, a folder outside the home
+/// folder, the home's state, or a link out of a share. A guarded place
+/// stays closed in a share that holds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_is_refused_what_no_share_holds() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (mut machine, mut client) = sharing(&world, &endpoint).await;
+    let (home, outside) = (machine.home.clone(), machine.outside.clone());
+    fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+    fs::write(home.join(".cargo/bin/tool"), "tool").unwrap();
+    symlink(outside.join("secret.md"), home.join("code/out.md")).unwrap();
+    symlink(&outside, home.join("code/outside")).unwrap();
+    symlink(home.join(".cargo/bin"), home.join("code/tools")).unwrap();
+    let secret = outside.join("secret.md");
+    let secret = secret.to_str().unwrap();
+    let state = world.dir.path().join(MachineFiles::FOLDERS);
+    let state = state.to_str().unwrap();
+
+    // Each is refused by the path it resolves to.
+    let refused = [
+        ("~/notes.md", "~/notes.md"),
+        ("notes.md", "notes.md"),
+        ("~/code/../notes.md", "~/notes.md"),
+        ("~/.cargo/bin/tool", "~/.cargo/bin/tool"),
+        (secret, secret),
+        (state, state),
+        ("~/code/out.md", "~/code/out.md"),
+        ("~/code/outside/secret.md", "~/code/outside/secret.md"),
+        ("~/code/tools/tool", "~/code/tools/tool"),
+    ];
+    for (request, (path, shown)) in (1..).zip(refused) {
+        let why = unshared(shown);
+        let read = client.read(request, path).await;
+        assert_eq!(read, FileOutcome::Failed { why }, "{path}");
+    }
+    let refused = ["~", "~/.cargo", "~/code/outside"];
+    for (request, path) in (11..).zip(refused) {
+        let why = unshared(path);
+        let listed = client.list(request, path).await;
+        assert_eq!(listed, FilesOutcome::Failed { why }, "{path}");
     }
 
-    // Each fails in the same words.
-    let why = "Files aren't available on this computer yet.".to_owned();
-    let mut answered = BTreeSet::new();
-    while answered.len() < 5 {
-        let Some(ToCli::Session(message)) = local.recv().await.unwrap() else {
-            continue;
-        };
-        let (request, failed) = match message {
-            ToClient::File { request, outcome } =>
-                (request, outcome == FileOutcome::Failed { why: why.clone() }),
-            ToClient::FileRange { request, outcome } => (
-                request,
-                outcome == FileRangeOutcome::Failed { why: why.clone() },
-            ),
-            ToClient::FileWritten { request, outcome } =>
-                (request, outcome == not_written(&why)),
-            ToClient::FileChanged { request, outcome } =>
-                (request, outcome == failed(&why)),
-            _ => continue,
-        };
-        assert!(failed, "Request {request}");
-        answered.insert(request);
+    // Shared, the home folder serves, but not a guarded place in it.
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/id"), "key").unwrap();
+    share(&mut machine, "", Access::Read).await;
+    let notes = client.read(21, "~/notes.md").await;
+    assert!(matches!(notes, FileOutcome::Read { .. }), "{notes:?}");
+    let why = "~/.ssh/id holds keys or logins, so it stays closed unless \
+        this computer shares it by name."
+        .to_owned();
+    assert_eq!(
+        client.read(22, "~/.ssh/id").await,
+        FileOutcome::Failed { why }
+    );
+    machine.running.stop().await;
+}
+
+/// A device changes what a share to change holds, but nothing in a share
+/// to read, at the top, or a share itself or what holds one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_changes_only_what_may_change() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (mut machine, mut client) = sharing(&world, &endpoint).await;
+    let done = FileChangedOutcome::Done;
+
+    // In a share to change, as on the cloud home, but not out of it.
+    assert_eq!(client.change(1, make(1, "~/code/src")).await, done);
+    let moved = rename(2, "~/code/main.rs", "~/code/src/main.rs");
+    assert_eq!(client.change(2, moved).await, done);
+    let out = rename(3, "~/code/src/main.rs", "~/main.rs");
+    assert_eq!(client.change(3, out).await, failed(&unshared("~/main.rs")));
+
+    // Nothing in a share to read.
+    let read_only = "This computer shares this folder to read only, so \
+        nothing in it can be changed from here.";
+    let changes = [
+        make(4, "~/docs/new"),
+        rename(5, "~/docs/plan.md", "~/docs/plan2.md"),
+        rename(6, "~/code/src/main.rs", "~/docs/main.rs"),
+        remove(7, "~/docs/plan.md", false),
+    ];
+    for (request, change) in (4..).zip(changes) {
+        let changed = client.change(request, change).await;
+        assert_eq!(changed, failed(read_only), "Request {request}");
     }
-    assert_eq!(answered, BTreeSet::from([1, 2, 3, 4, 5]));
-    let read = world.computer.read(Path::new("notes.md"), None).await;
-    assert_eq!(read.unwrap().data, b"mine");
-    running.stop().await;
+    let upload = piece(1, "~/docs/new.txt", 0, b"new", true);
+    assert_eq!(client.write(8, upload).await, not_written(read_only));
+
+    // Nothing at the top, nor a share, nor what holds one.
+    let top = "The list of shared folders can't be changed from here.";
+    assert_eq!(client.change(9, make(9, "new")).await, failed(top));
+    assert_eq!(client.change(10, remove(10, "", true)).await, failed(top));
+    let upload = piece(2, "new.txt", 0, b"new", true);
+    assert_eq!(client.write(11, upload).await, not_written(top));
+    fs::create_dir_all(machine.home.join("code/src/deep")).unwrap();
+    share(&mut machine, "code/src/deep", Access::Change).await;
+    let shared =
+        failed("A shared folder can't be renamed or removed from here.");
+    let changes = [
+        rename(12, "~/code", "~/code2"),
+        remove(13, "~/code", true),
+        remove(14, "~/code/src", true),
+        rename(15, "~/code/src/deep", "~/code/deep"),
+    ];
+    for (request, change) in (12..).zip(changes) {
+        let changed = client.change(request, change).await;
+        assert_eq!(changed, shared, "Request {request}");
+    }
+    let main = fs::read(machine.home.join("code/src/main.rs")).unwrap();
+    assert_eq!(main, b"fn main() {}");
+    assert!(machine.home.join("docs/plan.md").exists());
+    machine.running.stop().await;
+}
+
+/// A change goes by the real place: through a link, the share that holds
+/// the real folder decides, whichever share holds the link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_goes_by_the_real_place() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (machine, mut client) = sharing(&world, &endpoint).await;
+    let home = machine.home.clone();
+    symlink(home.join("code"), home.join("docs/to-code")).unwrap();
+    symlink(home.join("docs"), home.join("code/to-docs")).unwrap();
+
+    // Through a share to read, into one to change.
+    let done = FileChangedOutcome::Done;
+    let made = client.change(1, make(1, "~/docs/to-code/new")).await;
+    assert_eq!(made, done);
+    let upload = piece(1, "~/docs/to-code/new.txt", 0, b"new", true);
+    let written = FileWrittenOutcome::Written { taken: 3 };
+    assert_eq!(client.write(2, upload).await, written);
+    assert!(home.join("code/new").is_dir());
+    assert_eq!(fs::read(home.join("code/new.txt")).unwrap(), b"new");
+
+    // Through a share to change, into one to read.
+    let read_only = "This computer shares this folder to read only, so \
+        nothing in it can be changed from here.";
+    let made = client.change(3, make(3, "~/code/to-docs/new")).await;
+    assert_eq!(made, failed(read_only));
+    let upload = piece(2, "~/code/to-docs/new.txt", 0, b"new", true);
+    assert_eq!(client.write(4, upload).await, not_written(read_only));
+    assert!(!home.join("docs/new").exists());
+    assert!(!home.join("docs/new.txt").exists());
+    machine.running.stop().await;
+}
+
+/// A change to the list holds from the next request: a folder no longer
+/// shared is refused, and one shared again serves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_the_list_holds_at_once() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (mut machine, mut client) = sharing(&world, &endpoint).await;
+    let code = in_share("~/code", "~/code", false, vec![file("main.rs", 12)]);
+    assert_eq!(client.list(1, "~/code").await, code);
+
+    let path = machine.home.join("code");
+    machine
+        .folders(LocalRequest::Unshare { path })
+        .await
+        .unwrap();
+    let why = unshared("~/code");
+    assert_eq!(client.list(2, "~/code").await, FilesOutcome::Failed { why });
+    let why = unshared("~/code/main.rs");
+    assert_eq!(
+        client.read(3, "~/code/main.rs").await,
+        FileOutcome::Failed { why }
+    );
+    let top = ["~/lexe.bot", "~/docs"].map(dir).to_vec();
+    let FilesOutcome::Listed { entries, .. } = client.list(4, "").await else {
+        panic!("A listing");
+    };
+    assert_eq!(entries, top);
+
+    share(&mut machine, "code", Access::Read).await;
+    let code = in_share("~/code", "~/code", true, vec![file("main.rs", 12)]);
+    assert_eq!(client.list(5, "~/code").await, code);
+    machine.running.stop().await;
 }
 
 /// An answer goes to the client that asked alone.
@@ -740,20 +1020,6 @@ async fn a_client_changes_files() {
     let (running, _) = world.start(Vec::new()).await;
     let mut client = RelayClient::admitted(&world).await;
     let done = FileChangedOutcome::Done;
-    let make = |request, path: &str| ToHome::MakeFolder {
-        request,
-        path: path.to_owned(),
-    };
-    let rename = |request, from: &str, to: &str| ToHome::RenameFile {
-        request,
-        from: from.to_owned(),
-        to: to.to_owned(),
-    };
-    let remove = |request, path: &str, recursive| ToHome::RemoveFile {
-        request,
-        path: path.to_owned(),
-        recursive,
-    };
 
     // Folders.
     assert_eq!(client.change(1, make(1, "docs")).await, done);

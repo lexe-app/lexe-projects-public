@@ -1,11 +1,12 @@
 //! The files on the home's computer, which a client browses and changes in
 //! its session: listed, read, uploaded, made, renamed and removed live
-//! through the computer, as the agent's tools reach it, and never written to
-//! the log.
+//! through the computer, and never written to the log.
 //!
-//! Only the cloud home answers. On a user's own machine, a read reaches
-//! whatever that user can read, and what a device may browse there is not
-//! designed yet, so a machine home refuses every request.
+//! On the cloud home, a client reaches what the agent's tools reach. A
+//! machine home's agent reaches much of the user's machine, but a client
+//! reaches only the folders the computer shares with the agent: the top of
+//! its files lists them, and a path is served only if a share holds it, by
+//! its name and by its real path, where a guarded place stays closed.
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -17,7 +18,7 @@ use std::{
 
 use futures_util::FutureExt;
 use lexe_bot_agent::{
-    computer::{ComputerError, DirEntry, EntryKind, FileRead},
+    computer::{Computer, ComputerError, DirEntry, EntryKind, FileRead},
     tools,
 };
 use lexe_bot_core::{
@@ -30,7 +31,13 @@ use lexe_bot_core::{
 };
 use tokio::sync::Notify;
 
-use crate::{home::Home, hub::ClientId, mark::Marks, start::Place};
+use crate::{
+    folders::{Access, Folders, Share},
+    home::Home,
+    hub::ClientId,
+    mark::Marks,
+    start::Place,
+};
 
 /// How long a request waits for the computer to be ready, as a tool call
 /// does, before it fails.
@@ -92,10 +99,11 @@ pub(crate) fn read_range(
         outcome: read.unwrap_or_else(|why| FileRangeOutcome::Failed { why }),
     };
     spawn(home, client, message, move |home| async move {
-        let path = helpers::ready(&home, &path).await?;
+        let target = Target::ready(&home, &path).await?;
         let range = offset..offset.saturating_add(len.min(MAX_FILE_CHUNK_LEN));
-        let read = home.computer.read(&path, Some(range)).await;
-        let FileRead { data, size } = read.map_err(|e| Act::Read.why(e))?;
+        let read = target.computer.read(&target.path, Some(range)).await;
+        let FileRead { data, size } =
+            read.map_err(|e| target.why(Act::Read, e))?;
         Ok(FileRangeOutcome::Read { offset, size, data })
     });
 }
@@ -118,14 +126,17 @@ pub(crate) fn write(
     // A piece is matched to its upload as it comes, so that one taken after
     // a cancel finds the upload gone.
     let key = (client, piece.upload);
-    let upload = helpers::changeable(home, &piece.path)
-        .and_then(|path| home.uploads.piece(key, path, piece.offset));
-    let upload = match upload {
-        Ok((upload, started)) => {
+    let upload = Target::changeable(home, &piece.path).and_then(|target| {
+        let path = target.path.clone();
+        let upload = home.uploads.piece(key, path, piece.offset)?;
+        Ok((upload, target))
+    });
+    let (upload, target) = match upload {
+        Ok(((upload, started), target)) => {
             if started {
                 tokio::spawn(upload.clone().idle_out(home.clone(), key));
             }
-            upload
+            (upload, target)
         }
         Err(why) => {
             stop(home, home.uploads.remove(key));
@@ -137,7 +148,7 @@ pub(crate) fn write(
         let mut taken = upload.taken.lock().await;
         // A piece that panics fails as one that fails does, which stops its
         // upload. The panic hook logs the panic.
-        let gathered = upload.gather(&home, &mut taken, &piece);
+        let gathered = upload.gather(&home, &target, &mut taken, &piece);
         let written = AssertUnwindSafe(gathered)
             .catch_unwind()
             .await
@@ -178,10 +189,10 @@ pub(crate) fn make_folder(
     path: String,
 ) {
     change(home, client, request, |home| async move {
-        let path = helpers::changeable(&home, &path)?;
+        let target = Target::changeable(&home, &path)?;
         helpers::wait(&home).await?;
-        let made = home.computer.create_dir(&path).await;
-        made.map_err(|e| Act::MakeFolder.why(e))
+        let made = target.computer.create_dir(&target.path).await;
+        made.map_err(|e| target.why(Act::MakeFolder, e))
     });
 }
 
@@ -194,11 +205,11 @@ pub(crate) fn rename(
     to: String,
 ) {
     change(home, client, request, |home| async move {
-        let from = helpers::changeable(&home, &from)?;
-        let to = helpers::changeable(&home, &to)?;
+        let from = Target::movable(&home, &from)?;
+        let to = Target::changeable(&home, &to)?;
         helpers::wait(&home).await?;
-        let renamed = home.computer.rename(&from, &to, false).await;
-        renamed.map_err(|e| Act::Rename.why(e))
+        let renamed = from.computer.rename(&from.path, &to.path, false).await;
+        renamed.map_err(|e| from.why(Act::Rename, e))
     });
 }
 
@@ -211,10 +222,10 @@ pub(crate) fn remove(
     recursive: bool,
 ) {
     change(home, client, request, move |home| async move {
-        let path = helpers::changeable(&home, &path)?;
+        let target = Target::movable(&home, &path)?;
         helpers::wait(&home).await?;
-        let removed = home.computer.remove(&path, recursive).await;
-        removed.map_err(|e| Act::Remove.why(e))
+        let removed = target.computer.remove(&target.path, recursive).await;
+        removed.map_err(|e| target.why(Act::Remove, e))
     });
 }
 
@@ -295,21 +306,25 @@ where
 }
 
 /// The folder at `path`: folders first, then by name, as many as a message
-/// lists, without the files that uploads gather in, which it removes if
-/// their uploads have stopped. The agent's home lists without the mark's
-/// folder, which is the home's own, not the user's; reading it isn't
-/// refused.
+/// lists, without what [`Target::hides`], and the files that uploads gather
+/// in removed if their uploads have stopped. At the top of a machine home's
+/// files, its shares.
 async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
-    let path = helpers::ready(home, path).await?;
-    let mut entries = home
+    if let Some(folders) = helpers::shares(home)?
+        && path.is_empty()
+    {
+        return Ok(helpers::top(folders));
+    }
+    let target = Target::ready(home, path).await?;
+    let mut entries = target
         .computer
-        .list(&path)
+        .list(&target.path)
         .await
-        .map_err(|e| Act::List.why(e))?;
+        .map_err(|e| target.why(Act::List, e))?;
 
     let leftovers = home.uploads.leftovers(&entries);
     if !leftovers.is_empty() {
-        let (home, path) = (home.clone(), path.clone());
+        let (home, path) = (home.clone(), target.path.clone());
         tokio::spawn(async move {
             let removed = async {
                 for name in leftovers {
@@ -323,11 +338,7 @@ async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
         });
     }
 
-    let home_dir = path.as_os_str().is_empty();
-    let hidden = |name: &str| {
-        Upload::id_of(name).is_some() || (home_dir && name == Marks::DIR)
-    };
-    entries.retain(|e| !hidden(&e.name));
+    entries.retain(|e| !target.hides(&e.name));
     entries.sort_by_cached_key(|e| {
         (
             e.kind != EntryKind::Dir,
@@ -352,29 +363,186 @@ async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
             }
         })
         .collect();
+    let (share, read_only) = target.share();
     Ok(FilesOutcome::Listed {
-        path: helpers::shown(&path),
+        path: target.shown(),
         entries,
         more,
-        share: None,
-        read_only: false,
+        share,
+        read_only,
     })
 }
 
 /// The file at `path`, or its size if a message can't carry it.
 async fn reading(home: &Home, path: &str) -> Result<FileOutcome, String> {
-    let path = helpers::ready(home, path).await?;
-    let FileRead { data, size } = home
+    let target = Target::ready(home, path).await?;
+    let FileRead { data, size } = target
         .computer
-        .read(&path, Some(0..MAX_FILE_LEN))
+        .read(&target.path, Some(0..MAX_FILE_LEN))
         .await
-        .map_err(|e| Act::Read.why(e))?;
+        .map_err(|e| target.why(Act::Read, e))?;
     if size > MAX_FILE_LEN {
         let limit = MAX_FILE_LEN;
         return Ok(FileOutcome::TooLarge { size, limit });
     }
-    let (path, size) = (helpers::shown(&path), data.len() as u64);
+    let (path, size) = (target.shown(), data.len() as u64);
     Ok(FileOutcome::Read { path, size, data })
+}
+
+/// A path a client gave, as its home serves it.
+struct Target {
+    /// What serves it: its home's computer, or on a machine home one that
+    /// reaches only the shares, as they are now.
+    computer: Arc<dyn Computer>,
+    /// As the computer takes it.
+    path: PathBuf,
+    /// On a machine home, its shared folders, and the share that holds the
+    /// path by name.
+    shared: Option<(Arc<Folders>, Share)>,
+}
+
+impl Target {
+    /// Why a change at the top of a machine home's files fails.
+    const TOP: &str = "The list of shared folders can't be changed from here.";
+    /// Why moving or removing a share, or what holds one, fails.
+    const SHARE: &str =
+        "A shared folder can't be renamed or removed from here.";
+    /// Why a change in a share to read only fails.
+    const READ_ONLY: &str = "This computer shares this folder to read only, \
+        so nothing in it can be changed from here.";
+
+    /// `path` on `home`, once its computer is ready to act on it, after
+    /// waiting for up to [`READY_WAIT`].
+    async fn ready(home: &Home, path: &str) -> Result<Self, String> {
+        let target = Self::of(home, path)?;
+        helpers::wait(home).await?;
+        Ok(target)
+    }
+
+    /// `path` on `home`: on the cloud home, as the agent's tools resolve it;
+    /// on a machine home, as [`helpers::named`] resolves it, unless no share
+    /// holds it by that name. Its computer bounds its real path.
+    fn of(home: &Home, path: &str) -> Result<Self, String> {
+        let Some(folders) = helpers::shares(home)? else {
+            return Ok(Self {
+                computer: home.computer.clone(),
+                path: helpers::resolve(path),
+                shared: None,
+            });
+        };
+        let named = helpers::named(folders, path);
+        let share = named.as_deref().and_then(|named| folders.share_of(named));
+        match (named, share) {
+            (Some(named), Some(share)) => Ok(Self {
+                computer: Arc::new(folders.files_computer()),
+                path: named,
+                shared: Some((folders.clone(), share)),
+            }),
+            (named, _) => {
+                let shown = named.map_or_else(
+                    || path.to_owned(),
+                    |named| folders.shown(&named),
+                );
+                Err(helpers::unshared(&shown))
+            }
+        }
+    }
+
+    /// `path` on `home`, unless no client may change what is there: the top
+    /// of a machine home's files; on the cloud home, its home folder or the
+    /// home's own folder. The latter is told by the path as given, which
+    /// guards against a slip, not a path through `..` or from `/`, as the
+    /// agent's shell reaches it anyway.
+    fn changeable(home: &Home, path: &str) -> Result<Self, String> {
+        if let Some(folders) = helpers::shares(home)?
+            && helpers::named(folders, path).is_none()
+        {
+            return Err(Self::TOP.to_owned());
+        }
+        let target = Self::of(home, path)?;
+        let cloud = target.shared.is_none();
+        let why = if cloud && target.path.as_os_str().is_empty() {
+            "The home folder can't be changed."
+        } else if cloud && target.path.starts_with(Marks::DIR) {
+            "This is lexe.bot's own folder, so it can't be changed."
+        } else {
+            return Ok(target);
+        };
+        Err(why.to_owned())
+    }
+
+    /// [`Self::changeable`], unless it is a share or holds one, which no
+    /// client moves or removes. Its computer refuses that too, by real
+    /// paths.
+    fn movable(home: &Home, path: &str) -> Result<Self, String> {
+        let target = Self::changeable(home, path)?;
+        if let Some((folders, _)) = &target.shared
+            && folders
+                .list()
+                .iter()
+                .any(|share| share.path.starts_with(&target.path))
+        {
+            return Err(Self::SHARE.to_owned());
+        }
+        Ok(target)
+    }
+
+    /// The path as an answer gives it: on a machine home, from `~` in the
+    /// home folder, and otherwise absolute.
+    fn shown(&self) -> String {
+        match &self.shared {
+            Some((folders, _)) => folders.shown(&self.path),
+            None => self.path.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// On a machine home, the share that holds the path, by its path, and
+    /// whether it is shared to read only.
+    fn share(&self) -> (Option<String>, bool) {
+        match &self.shared {
+            Some((folders, share)) => {
+                let read_only = share.access == Access::Read;
+                (Some(folders.shown(&share.path)), read_only)
+            }
+            None => (None, false),
+        }
+    }
+
+    /// Whether the entry `name` of the folder at the path is left out of its
+    /// listing: a file that an upload gathers in, and a place that is the
+    /// home's own, not the user's: the cloud home's mark's folder, in its
+    /// home folder, or one of `lexebot`'s on a machine. Neither is read.
+    fn hides(&self, name: &str) -> bool {
+        if Upload::id_of(name).is_some() {
+            return true;
+        }
+        match &self.shared {
+            Some((folders, _)) => folders.is_protected(&self.path.join(name)),
+            None => self.path.as_os_str().is_empty() && name == Marks::DIR,
+        }
+    }
+
+    /// Why the computer failed to `act` on the path, in words for the user,
+    /// never the computer's own.
+    fn why(&self, act: Act, error: ComputerError) -> String {
+        let Some((folders, _)) = &self.shared else {
+            return act.why(error);
+        };
+        match error {
+            ComputerError::Unshared(real)
+                if Folders::guarded(folders.home(), &real) =>
+            {
+                let shown = self.shown();
+                format!(
+                    "{shown} holds keys or logins, so it stays closed unless \
+                     this computer shares it by name."
+                )
+            }
+            ComputerError::Unshared(_) => helpers::unshared(&self.shown()),
+            ComputerError::ReadOnly(_) => Self::READ_ONLY.to_owned(),
+            error => act.why(error),
+        }
+    }
 }
 
 /// How many requests each client has in flight.
@@ -582,11 +750,13 @@ impl Upload {
         }
     }
 
-    /// Writes `piece` after the bytes the upload has `taken`, and at its last
-    /// gives the gathered file its name, returning how many it has taken.
+    /// Writes `piece`, to `target`, after the bytes the upload has `taken`,
+    /// and at its last gives the gathered file its name, returning how many
+    /// it has taken.
     async fn gather(
         &self,
         home: &Home,
+        target: &Target,
         taken: &mut Option<u64>,
         piece: &Piece,
     ) -> Result<u64, String> {
@@ -598,33 +768,30 @@ impl Upload {
         // A file there fails the upload at once, unless it may be replaced,
         // and again as the last piece lands.
         if at == 0 && !piece.replace {
-            let there = home.computer.read(&self.path, Some(0..0)).await;
+            let there = target.computer.read(&self.path, Some(0..0)).await;
             if there.is_ok() {
                 return Err("Something is already there.".to_owned());
             }
         }
 
-        if let Err(error) =
-            home.computer.append(&self.gathering, &piece.data).await
+        let computer = &target.computer;
+        if let Err(error) = computer.append(&self.gathering, &piece.data).await
         {
             // The computer's error doesn't say that its disk is full, but
             // what is free on the disk does.
-            let disk = home.computer.disk().await;
+            let disk = computer.disk().await;
             if disk.is_ok_and(|disk| disk.free_bytes < len) {
                 return Err("The disk is full.".to_owned());
             }
-            return Err(Act::Upload.why(error));
+            return Err(target.why(Act::Upload, error));
         }
         let at = at + len;
         *taken = Some(at);
 
         if piece.last {
-            let renamed = home.computer.rename(
-                &self.gathering,
-                &self.path,
-                piece.replace,
-            );
-            renamed.await.map_err(|e| Act::Upload.why(e))?;
+            let renamed =
+                computer.rename(&self.gathering, &self.path, piece.replace);
+            renamed.await.map_err(|e| target.why(Act::Upload, e))?;
         }
         Ok(at)
     }
@@ -681,35 +848,79 @@ impl Act {
 mod helpers {
     use super::*;
 
-    /// `path` resolved, once the computer is ready to act on it: on the cloud
-    /// home alone, after waiting for the computer for up to [`READY_WAIT`].
-    pub(super) async fn ready(
-        home: &Home,
-        path: &str,
-    ) -> Result<PathBuf, String> {
-        served(home)?;
-        wait(home).await?;
-        Ok(resolve(path))
+    /// A machine home's shared folders; `None` on the cloud home.
+    pub(super) fn shares(home: &Home) -> Result<Option<&Arc<Folders>>, String> {
+        match (&home.place, &home.folders) {
+            (Place::Cloud { .. }, _) => Ok(None),
+            (Place::Machine { .. }, Some(folders)) => Ok(Some(folders)),
+            // A test's machine home, whose agent reaches all but the
+            // protected places.
+            (Place::Machine { .. }, None) =>
+                Err("This computer shares no folders.".to_owned()),
+        }
     }
 
-    /// `path` resolved, on the cloud home alone, unless it is the home folder
-    /// or in the home's own folder, which no client changes. The latter is
-    /// told by the path as given, which guards against a slip, not a path
-    /// through `..` or from `/`, as the agent's shell reaches it anyway.
-    pub(super) fn changeable(
-        home: &Home,
-        path: &str,
-    ) -> Result<PathBuf, String> {
-        served(home)?;
-        let path = resolve(path);
-        let why = if path.as_os_str().is_empty() {
-            "The home folder can't be changed."
-        } else if path.starts_with(Marks::DIR) {
-            "This is lexe.bot's own folder, so it can't be changed."
-        } else {
-            return Ok(path);
+    /// What serves `home`'s files: its computer, on the cloud home; on a
+    /// machine home, one that reaches only its shares, as they are now.
+    pub(super) fn computer(home: &Home) -> Result<Arc<dyn Computer>, String> {
+        Ok(match shares(home)? {
+            Some(folders) => Arc::new(folders.files_computer()),
+            None => home.computer.clone(),
+        })
+    }
+
+    /// The top of a machine home's files: a folder for each share, by its
+    /// path, in the list's order. Nothing of them is read, so a share that
+    /// is gone is listed, and fails to open.
+    pub(super) fn top(folders: &Folders) -> FilesOutcome {
+        let shares = folders.list();
+        let more = shares.len() > MAX_FILE_ENTRIES;
+        let entries = shares
+            .iter()
+            .take(MAX_FILE_ENTRIES)
+            .map(|share| FileEntry {
+                name: folders.shown(&share.path),
+                kind: FileKind::Dir,
+                size: None,
+            })
+            .collect();
+        FilesOutcome::Listed {
+            path: String::new(),
+            entries,
+            more,
+            share: None,
+            read_only: true,
+        }
+    }
+
+    /// On a machine home, the absolute path that `path` names, from `~`, the
+    /// home folder, or from `/`, without its `.`s and `..`s; `None` for `""`
+    /// or a bare name, which are at the top of its files.
+    pub(super) fn named(folders: &Folders, path: &str) -> Option<PathBuf> {
+        let path = match path.strip_prefix('~') {
+            Some("") => folders.home().to_owned(),
+            Some(rest) if rest.starts_with('/') =>
+                folders.home().join(rest.trim_start_matches('/')),
+            _ if path.starts_with('/') => PathBuf::from(path),
+            _ => return None,
         };
-        Err(why.to_owned())
+        let mut named = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => (),
+                Component::ParentDir => {
+                    named.pop();
+                }
+                component => named.push(component),
+            }
+        }
+        Some(named)
+    }
+
+    /// Why a machine home refuses `shown`, a path no share holds.
+    pub(super) fn unshared(shown: &str) -> String {
+        let shown = if shown.is_empty() { "This" } else { shown };
+        format!("{shown} is not in a folder this computer shares.")
     }
 
     /// Waits for the computer to be ready, for up to [`READY_WAIT`].
@@ -726,32 +937,27 @@ mod helpers {
     /// Removes `gathering`, a file that an upload gathered in, if it is
     /// there.
     pub(super) async fn remove_gathered(home: &Home, gathering: &Path) {
-        match home.computer.remove(gathering, false).await {
+        let removed = match computer(home) {
+            Ok(computer) => computer.remove(gathering, false).await,
+            Err(why) => Err(ComputerError::Other(why)),
+        };
+        match removed {
             Ok(()) | Err(ComputerError::NotFound(_)) => (),
-            Err(error) => tracing::warn!("Couldn't remove an upload: {error}"),
+            // The error may name the path, which no log above debug does.
+            Err(error) => {
+                tracing::warn!("Couldn't remove an upload");
+                tracing::debug!("Couldn't remove an upload: {error}");
+            }
         }
     }
 
-    /// Fails on a machine home, which serves no files.
-    fn served(home: &Home) -> Result<(), String> {
-        match home.place {
-            Place::Machine { .. } =>
-                Err("Files aren't available on this computer yet.".to_owned()),
-            Place::Cloud { .. } => Ok(()),
-        }
-    }
-
-    /// `path` as the agent's tools resolve it, without its `.`s: relative to
-    /// the agent's working directory, and empty for that directory.
-    fn resolve(path: &str) -> PathBuf {
+    /// On the cloud home, `path` as the agent's tools resolve it, without its
+    /// `.`s: relative to the agent's working directory, and empty for that
+    /// directory.
+    pub(super) fn resolve(path: &str) -> PathBuf {
         let path = tools::path(path);
         path.components()
             .filter(|c| *c != Component::CurDir)
             .collect()
-    }
-
-    /// A resolved path, as an answer gives it.
-    pub(super) fn shown(path: &Path) -> String {
-        path.to_string_lossy().into_owned()
     }
 }

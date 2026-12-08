@@ -127,7 +127,7 @@ impl RelayClient {
         self.flush().await;
     }
 
-    async fn pair(&mut self, code: &str) {
+    pub(super) async fn pair(&mut self, code: &str) {
         self.session.pair(&mut SysRng::new(), code).unwrap();
         self.flush().await;
     }

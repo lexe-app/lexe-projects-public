@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use lexe_bot_agent::computer::local::{
-    Bounds, Protected, Wrapper,
+    Bounds, Fence, LocalComputer, Protected, Wrapper,
     reach::{Place, PlaceKind, Reach, Whitelist},
 };
 use serde::{Deserialize, Serialize};
@@ -179,6 +179,61 @@ impl Folders {
     /// The bounds as they are, and as each change makes them.
     pub fn bounds(&self) -> watch::Receiver<Bounds> {
         self.bounds.subscribe()
+    }
+
+    /// The user's home folder, by its real path.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// This machine as a device's Files view reaches it, as the list is now:
+    /// only what the shares hold, by real paths, and in them what the
+    /// agent's file calls reach. So, unlike the agent, it reaches neither
+    /// the places programs need nor anything outside the governed roots.
+    /// Each share is a root too, so that no call moves or removes a share,
+    /// or what holds one.
+    pub fn files_computer(&self) -> LocalComputer {
+        // The list, and the whitelist made of it, as one change left them.
+        let shared = self.shared.lock().unwrap();
+        let mut whitelist = Whitelist::clone(&self.whitelist());
+        let own = helpers::own(&self.home);
+        let shares = shared.iter().map(|share| share.path.clone());
+        let roots = [PathBuf::from("/"), own].into_iter().chain(shares);
+        whitelist.roots = roots.collect();
+        drop(shared);
+        whitelist
+            .places
+            .retain(|place| !matches!(place.kind, PlaceKind::Tool(_)));
+
+        let bounds = Bounds {
+            whitelist: Some(Arc::new(whitelist)),
+            ..Bounds::default()
+        };
+        let fence = Fence {
+            protected: self.protected.clone(),
+            bounds: bounds.fixed(),
+            ..Fence::default()
+        };
+        LocalComputer::fenced(self.home.clone(), fence)
+    }
+
+    /// The share that holds the path `path`, the deepest if several do.
+    pub fn share_of(&self, path: &Path) -> Option<Share> {
+        self.list()
+            .into_iter()
+            .filter(|share| path.starts_with(&share.path))
+            .max_by_key(|share| share.path.components().count())
+    }
+
+    /// `path` as a device's Files view shows it: from `~` in the home
+    /// folder, and otherwise absolute.
+    pub fn shown(&self, path: &Path) -> String {
+        helpers::from_home(&self.home, path)
+    }
+
+    /// Whether `path` is one of `lexebot`'s own places.
+    pub fn is_protected(&self, path: &Path) -> bool {
+        self.protected.iter().any(|place| place.path == path)
     }
 
     /// The shared folders, `~/lexe.bot` first.
@@ -600,6 +655,15 @@ mod helpers {
             }
             text
         })
+    }
+
+    /// `path`, from `~` if it is in the home folder at `home`.
+    pub(super) fn from_home(home: &Path, path: &Path) -> String {
+        match path.strip_prefix(home) {
+            Ok(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
+            Ok(rel) => format!("~/{}", rel.display()),
+            Err(_) => path.display().to_string(),
+        }
     }
 
     /// `path`'s real path, or `path` if it can't be resolved.
