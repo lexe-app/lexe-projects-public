@@ -17,11 +17,19 @@ pub fn answer(
         Step::Ping => pong(&serde_json::from_value(ok)?),
         Step::Open { .. }
         | Step::Back
+        | Step::Forward
+        | Step::Reload
         | Step::Click { .. }
+        | Step::Hover { .. }
+        | Step::Drag { .. }
+        | Step::Check { .. }
         | Step::Fill { .. }
         | Step::Press { .. }
         | Step::Select { .. }
-        | Step::Switch { .. } => acted(&serde_json::from_value(ok)?),
+        | Step::Scroll { .. }
+        | Step::Switch { .. }
+        | Step::NewTab { .. }
+        | Step::WaitForLoad { .. } => acted(&serde_json::from_value(ok)?),
         Step::Read(step) => {
             let lines = match (&step.find, &step.within) {
                 (Some(_), _) => Lines::Found,

@@ -23,6 +23,7 @@
 
 use std::{io, time::Duration};
 
+use lexe_cloud_browser::driver::act::Act;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -57,6 +58,8 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(240);
 /// the relay's pings to stop, and within [`STEP_TIMEOUT`] beside a start of
 /// the browser.
 pub const MAX_WAIT: Duration = Duration::from_secs(50);
+/// The farthest a [`Step::Scroll`] turns the wheel each way, in pixels.
+pub const MAX_SCROLL: i32 = Act::MAX_SCROLL;
 
 /// One step for the browser to take.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -80,6 +83,10 @@ pub enum Step {
     Open { url: String },
     /// Goes back in the session's tab. Answers [`Acted`].
     Back,
+    /// Goes forward in the session's tab. Answers [`Acted`].
+    Forward,
+    /// Loads the page in the session's tab anew. Answers [`Acted`].
+    Reload,
     /// Reads the page in the session's tab. Answers [`Read`].
     Read(ReadStep),
     /// Clicks a thing. Answers [`Acted`].
@@ -97,6 +104,25 @@ pub enum Step {
     Press { key: String },
     /// Chooses the option of a list shown as `option`. Answers [`Acted`].
     Select { reference: String, option: String },
+    /// Turns the mouse's wheel by `dx` and `dy` pixels, each at most
+    /// [`MAX_SCROLL`] either way: over the thing `reference` names, if it
+    /// names one, else over the middle of the page. Answers [`Acted`].
+    Scroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+    },
+    /// Moves the mouse onto a thing. Answers [`Acted`].
+    Hover { reference: String },
+    /// Drags a thing onto another with the mouse. Answers [`Acted`].
+    Drag { from: String, to: String },
+    /// Checks a checkbox, radio button or switch, or unchecks one but a
+    /// radio button, as `checked` says, with a click if it isn't so already.
+    /// Answers [`Acted`].
+    Check { reference: String, checked: bool },
     /// Lists the browser's tabs. Answers [`Tabs`].
     Tabs,
     /// Makes tab `number` the session's. Answers [`Acted`], with the tab's
@@ -104,6 +130,12 @@ pub enum Step {
     Switch { number: u32 },
     /// Closes tab `number`. Answers [`Tabs`].
     Close { number: u32 },
+    /// Opens a new tab, the session's from now on, and goes to `url` in it
+    /// if one is given. Answers [`Acted`], with the tab's page and number.
+    NewTab {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
     /// The session's tab, as [`Step::Tabs`] lists it, its page unread: its
     /// title and address. Answers [`Tab`].
     Page,
@@ -112,6 +144,10 @@ pub enum Step {
     /// [`Read`], of those lines, as a find does, or fails as
     /// [`ErrorKind::TimedOut`].
     WaitForText { text: String, timeout_ms: u32 },
+    /// Waits for the page in the session's tab to load, then to go quiet,
+    /// for `timeout_ms` at most, up to [`MAX_WAIT`]. Answers [`Acted`], with
+    /// the page, or fails as [`ErrorKind::TimedOut`].
+    WaitForLoad { timeout_ms: u32 },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -363,16 +399,24 @@ impl Step {
             Self::Ping => "ping",
             Self::Open { .. } => "open",
             Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Reload => "reload",
             Self::Read(_) => "read",
             Self::Click { .. } => "click",
             Self::Fill { .. } => "fill",
             Self::Press { .. } => "press",
             Self::Select { .. } => "select",
+            Self::Scroll { .. } => "scroll",
+            Self::Hover { .. } => "hover",
+            Self::Drag { .. } => "drag",
+            Self::Check { .. } => "check",
             Self::Tabs => "tabs",
             Self::Switch { .. } => "switch",
             Self::Close { .. } => "close",
+            Self::NewTab { .. } => "new_tab",
             Self::Page => "page",
             Self::WaitForText { .. } => "wait_for_text",
+            Self::WaitForLoad { .. } => "wait_for_load",
             Self::Unknown => "unknown",
         }
     }

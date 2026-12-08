@@ -192,6 +192,8 @@ impl Service {
                 json(acted(outcome?))
             }
             Step::Back => self.act(session, Act::Back).await?,
+            Step::Forward => self.act(session, Act::Forward).await?,
+            Step::Reload => self.act(session, Act::Reload).await?,
             Step::Read(step) => {
                 let read = driver.read(computer, session, say).await;
                 let (loaded, happened) = read?;
@@ -199,6 +201,14 @@ impl Service {
             }
             Step::Click { reference } =>
                 self.act(session, Act::Click { reference }).await?,
+            Step::Hover { reference } =>
+                self.act(session, Act::Hover { reference }).await?,
+            Step::Drag { from, to } =>
+                self.act(session, Act::Drag { from, to }).await?,
+            Step::Check { reference, checked } => {
+                let act = Act::Check { reference, checked };
+                self.act(session, act).await?
+            }
             Step::Fill {
                 reference,
                 text,
@@ -220,6 +230,10 @@ impl Service {
                 let act = Act::Choose { reference, option };
                 self.act(session, act).await?
             }
+            Step::Scroll { reference, dx, dy } => {
+                let act = Act::Scroll { reference, dx, dy };
+                self.act(session, act).await?
+            }
             Step::Tabs => {
                 let listed = driver.tabs(computer, session, say).await;
                 json(tabs(listed?))
@@ -227,18 +241,17 @@ impl Service {
             Step::Switch { number } => {
                 let switched = driver.switch(computer, session, number, say);
                 let (loaded, happened) = switched.await?;
-                json(Acted {
-                    did: None,
-                    shown: Shown::Page {
-                        page: page(&loaded),
-                        new_tab: None,
-                    },
-                    happened: happened_of(happened),
-                })
+                json(showing(&loaded, happened))
             }
             Step::Close { number } => {
                 let listed = driver.close(computer, session, number, say).await;
                 json(tabs(listed?))
+            }
+            Step::NewTab { url } => {
+                let url = url.as_deref().map(web_url).transpose()?;
+                let opened =
+                    driver.open_tab(computer, session, url.as_ref(), say);
+                json(acted(opened.await?))
             }
             Step::Page => {
                 let listed = driver.tabs(computer, session, say).await?;
@@ -249,6 +262,18 @@ impl Service {
             Step::WaitForText { text, timeout_ms } => {
                 let timeout = wait_timeout(timeout_ms)?;
                 json(self.wait_for_text(session, text, timeout).await?)
+            }
+            Step::WaitForLoad { timeout_ms } => {
+                let timeout = wait_timeout(timeout_ms)?;
+                let what = "The page didn't load";
+                let settled = driver.settle(computer, session, timeout, say);
+                let settled = async { Ok(settled.await?) };
+                let settled = wait_within(timeout, what, settled).await?;
+                let (loaded, happened) = settled;
+                if loaded.loading {
+                    return Err(timed_out(what, timeout));
+                }
+                json(showing(&loaded, happened))
             }
             Step::Unknown => {
                 let msg = "This service doesn't know the step";
@@ -567,6 +592,18 @@ fn page(loaded: &Loaded) -> Page {
         url: loaded.url.clone(),
         title: loaded.title.clone(),
         loading: loaded.loading,
+    }
+}
+
+/// The answer of a step that shows `loaded`, as of an act that went there.
+fn showing(loaded: &Loaded, happened: driver::Happened) -> Acted {
+    Acted {
+        did: None,
+        shown: Shown::Page {
+            page: page(loaded),
+            new_tab: None,
+        },
+        happened: happened_of(happened),
     }
 }
 

@@ -67,6 +67,7 @@ url = { workspace = true }
 webpki = { workspace = true }
 
 [dev-dependencies]
+axum = { workspace = true }
 lexe-cloud-browser = { path = "../browser", features = ["test-utils"] }
 rcgen = { workspace = true }
 tempfile = { workspace = true }

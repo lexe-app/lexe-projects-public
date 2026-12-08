@@ -1,23 +1,25 @@
-use std::time::Instant;
+use std::{env, path::Path, time::Instant};
 
-use lexe_cloud_browser::fake::{FakeBrowser, Reaction, Site, node};
+use axum::{Router, response::Html, routing::get};
+use lexe_cloud_browser::fake::{Arrival, FakeBrowser, Reaction, Site, node};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, time};
 
 use super::*;
-use crate::browser::DEFAULT_SESSION;
+use crate::browser::{DEFAULT_SESSION, MAX_SCROLL};
 
 const SHOP: &str = "https://shop.example.com/";
 const NEXT: &str = "https://shop.example.com/next";
 
-/// A service on a fake browser that serves the shop and its next page.
-struct Rig {
-    browser: FakeBrowser,
+/// A service, on a fake browser, `browser`, or on a real one.
+struct Rig<B = FakeBrowser> {
+    browser: B,
     service: Arc<Service>,
 }
 
 impl Rig {
+    /// A service on a fake browser that serves the shop and its next page.
     fn new() -> Self {
         let (browser, computer) = FakeBrowser::on_machine();
         browser.serve(SHOP, shop("Cart: empty"));
@@ -26,7 +28,29 @@ impl Rig {
         let service = Arc::new(Service::on(computer, command, display));
         Self { browser, service }
     }
+}
 
+impl Rig<()> {
+    /// The browser's command, and its display if not `:1`.
+    const COMMAND_VAR: &str = "LEXE_CLOUD_BROWSER";
+    const DISPLAY_VAR: &str = "LEXE_CLOUD_BROWSER_DISPLAY";
+
+    /// A service on the real browser [`Self::COMMAND_VAR`] names, on this
+    /// machine with `home` as its home, if it names one.
+    fn real(home: &Path) -> Option<Self> {
+        let command = env::var(Self::COMMAND_VAR).ok()?;
+        let display = env::var(Self::DISPLAY_VAR);
+        let display = display.unwrap_or_else(|_| ":1".to_owned());
+        let computer = Arc::new(ThisComputer::new(home.to_owned()));
+        let service = Arc::new(Service::on(computer, command, display));
+        Some(Self {
+            browser: (),
+            service,
+        })
+    }
+}
+
+impl<B> Rig<B> {
     /// Takes `step` in `session`: its answer, or why it failed.
     async fn take<T: DeserializeOwned>(
         &self,
@@ -188,6 +212,274 @@ async fn steps_drive_the_browser() {
     assert_eq!(title(&back), "Shop");
 }
 
+/// The steps beyond those lexe.bot's agent takes reach the browser, as the
+/// driver's tests show them working.
+#[tokio::test]
+async fn the_hands_steps_drive_the_browser() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    rig.open("s", NEXT).await;
+    let back = rig.take::<Acted>("s", Step::Back).await.unwrap();
+    assert_eq!(title(&back), "Shop");
+    let forward = rig.take::<Acted>("s", Step::Forward).await.unwrap();
+    assert_eq!(title(&forward), "Next");
+    let reloaded = rig.take::<Acted>("s", Step::Reload).await.unwrap();
+    assert_eq!(title(&reloaded), "Next");
+    assert_eq!(rig.browser.sent("Page.reload").len(), 1);
+
+    // The mouse, over the shop's things.
+    rig.open("s", SHOP).await;
+    let add = rig.reference("s", "button \"Add to cart\"").await;
+    let leave = rig.reference("s", "button \"Leave\"").await;
+    let hovered = shop("Cart: thinking of it").nodes;
+    rig.browser.on_hover(3, vec![Reaction::Change(hovered)]);
+    let hover = Step::Hover {
+        reference: add.clone(),
+    };
+    let hovered = rig.take::<Acted>("s", hover).await.unwrap();
+    assert!(changed(&hovered).contains(&"Cart: thinking of it"));
+    let scroll = |dy| Step::Scroll {
+        reference: None,
+        dx: 0,
+        dy,
+    };
+    rig.take::<Acted>("s", scroll(300)).await.unwrap();
+    let far = rig.take::<Acted>("s", scroll(MAX_SCROLL + 1)).await;
+    assert_eq!(far.unwrap_err().kind, ErrorKind::Failed);
+    let drag = Step::Drag {
+        from: add.clone(),
+        to: leave,
+    };
+    rig.take::<Acted>("s", drag).await.unwrap();
+    let kinds = rig.browser.sent("Input.dispatchMouseEvent");
+    let kinds = kinds.iter().map(|event| event["params"]["type"].clone());
+    let kinds = kinds.collect::<Vec<_>>();
+    assert!(kinds.contains(&json!("mouseWheel")), "{kinds:?}");
+    assert!(kinds.contains(&json!("mousePressed")), "{kinds:?}");
+    let check = Step::Check {
+        reference: add,
+        checked: true,
+    };
+    let error = rig.take::<Acted>("s", check).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Refused);
+
+    // A new tab, and a wait for its load.
+    let url = Some(NEXT.to_owned());
+    let opened = rig.take::<Acted>("s", Step::NewTab { url }).await.unwrap();
+    let Shown::Page { page, new_tab } = &opened.shown else {
+        panic!("No page: {opened:?}");
+    };
+    assert_eq!((page.title.as_str(), new_tab.is_some()), ("Next", true));
+    let url = Some("file:///etc/hostname".to_owned());
+    let error = rig.take::<Acted>("s", Step::NewTab { url }).await;
+    assert_eq!(error.unwrap_err().kind, ErrorKind::Failed);
+    let wait = |timeout_ms| Step::WaitForLoad { timeout_ms };
+    let loaded = rig.take::<Acted>("s", wait(5_000)).await.unwrap();
+    assert_eq!(title(&loaded), "Next");
+    rig.browser.set_arrival(Arrival::Loading);
+    let error = rig.take::<Acted>("s", wait(300)).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TimedOut);
+}
+
+/// The steps of [`the_hands_steps_drive_the_browser`] on a real browser, on
+/// pages served here. Runs only where `LEXE_CLOUD_BROWSER` names a browser
+/// ([`Rig::real`]).
+#[tokio::test]
+#[ignore]
+async fn a_real_browser_takes_the_hands_steps() {
+    let home = tempfile::tempdir().unwrap();
+    let Some(rig) = Rig::real(home.path()) else {
+        let var = Rig::COMMAND_VAR;
+        println!("Skipped: {var} names no browser");
+        return;
+    };
+    let site = serve_pages().await;
+    let page = |path: &str| format!("{site}{path}");
+    let has = |lines: &[&str], start: &str| {
+        let has = lines.iter().any(|line| line.starts_with(start));
+        assert!(has, "No {start}: {lines:?}");
+    };
+    let s = "s";
+
+    // Back, forward, and a reload, which loads the page anew.
+    rig.open(s, &page("/one")).await;
+    rig.open(s, &page("/two")).await;
+    let back = rig.take::<Acted>(s, Step::Back).await.unwrap();
+    assert_eq!(title(&back), "One");
+    let forward = rig.take::<Acted>(s, Step::Forward).await.unwrap();
+    assert_eq!(title(&forward), "Two");
+    rig.open(s, &page("/count")).await;
+    rig.take::<Acted>(s, Step::Reload).await.unwrap();
+    let read = rig.read(s).await;
+    let lines = read.lines.iter().map(|line| line.text.trim());
+    has(&lines.collect::<Vec<_>>(), "Loaded 2 times");
+
+    // A menu that shows while the mouse is over it.
+    rig.open(s, &page("/hover")).await;
+    let menu = rig.reference(s, "button \"Menu\"").await;
+    let hover = Step::Hover { reference: menu };
+    let hovered = rig.take::<Acted>(s, hover).await.unwrap();
+    has(&changed(&hovered), "link \"Settings\"");
+
+    // The page scrolled, then a box in it.
+    rig.open(s, &page("/scroll")).await;
+    let scroll = |reference, dy| Step::Scroll {
+        reference,
+        dx: 0,
+        dy,
+    };
+    let scrolled = rig.take::<Acted>(s, scroll(None, 300)).await.unwrap();
+    println!("Page scrolled: {:?}", changed(&scrolled));
+    has(&changed(&scrolled), "Scrolled to ");
+    let inside = rig.reference(s, "button \"In the box\"").await;
+    let scrolled = rig.take::<Acted>(s, scroll(Some(inside), 200)).await;
+    let scrolled = scrolled.unwrap();
+    println!("Box scrolled: {:?}", changed(&scrolled));
+    has(&changed(&scrolled), "Box at ");
+
+    // A list whose items move with the pointer.
+    rig.open(s, &page("/drag")).await;
+    let from = rig.reference(s, "button \"Alpha\"").await;
+    let to = rig.reference(s, "button \"Gamma\"").await;
+    let dragged = rig.take::<Acted>(s, Step::Drag { from, to }).await;
+    has(&changed(&dragged.unwrap()), "Dropped Alpha on Gamma");
+    // An HTML drag-and-drop, which the same drag does.
+    rig.open(s, &page("/native")).await;
+    let from = rig.reference(s, "button \"Card\"").await;
+    let to = rig.reference(s, "button \"Bin\"").await;
+    let dragged = rig.take::<Acted>(s, Step::Drag { from, to }).await;
+    has(&changed(&dragged.unwrap()), "Dropped Card");
+
+    // A checkbox, a radio button, a switch, and a button, which isn't one.
+    rig.open(s, &page("/check")).await;
+    let check = |reference: &str, checked| Step::Check {
+        reference: reference.to_owned(),
+        checked,
+    };
+    let agree = rig.reference(s, "checkbox \"I agree\"").await;
+    let checked = rig.take::<Acted>(s, check(&agree, true)).await.unwrap();
+    has(&changed(&checked), "Agree true");
+    let again = rig.take::<Acted>(s, check(&agree, true)).await.unwrap();
+    assert!(
+        matches!(&again.shown, Shown::Changed { lines, .. } if lines.is_empty())
+    );
+    let unchecked = rig.take::<Acted>(s, check(&agree, false)).await.unwrap();
+    has(&changed(&unchecked), "Agree false");
+    let large = rig.reference(s, "radio \"Large\"").await;
+    rig.take::<Acted>(s, check(&large, true)).await.unwrap();
+    let error = rig
+        .take::<Acted>(s, check(&large, false))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Refused);
+    let dark = rig.reference(s, "switch \"Dark mode\"").await;
+    let checked = rig.take::<Acted>(s, check(&dark, true)).await.unwrap();
+    has(&changed(&checked), "switch \"Dark mode\" checked");
+    let send = rig.reference(s, "button \"Send\"").await;
+    let error = rig.take::<Acted>(s, check(&send, true)).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Refused);
+
+    // New tabs, of a page and blank.
+    let url = Some(page("/two"));
+    let opened = rig.take::<Acted>(s, Step::NewTab { url }).await.unwrap();
+    let Shown::Page { page: two, new_tab } = &opened.shown else {
+        panic!("No page: {opened:?}");
+    };
+    assert_eq!((two.title.as_str(), new_tab.is_some()), ("Two", true));
+    let blank = rig.take::<Acted>(s, Step::NewTab { url: None }).await;
+    assert!(matches!(blank.unwrap().shown, Shown::Page { .. }));
+
+    // A page that loads for longer than a click waits, then loads.
+    rig.open(s, &page("/one")).await;
+    let pending = rig.reference(s, "link \"Pending\"").await;
+    let click = Step::Click { reference: pending };
+    let clicked = rig.take::<Acted>(s, click).await.unwrap();
+    let Shown::Page { page: loading, .. } = &clicked.shown else {
+        panic!("No page: {clicked:?}");
+    };
+    assert_eq!((loading.title.as_str(), loading.loading), ("Pending", true));
+    let wait = |timeout_ms| Step::WaitForLoad { timeout_ms };
+    let error = rig.take::<Acted>(s, wait(1_000)).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TimedOut);
+    let loaded = rig.take::<Acted>(s, wait(20_000)).await.unwrap();
+    let Shown::Page { page: loaded, .. } = &loaded.shown else {
+        panic!("No page: {loaded:?}");
+    };
+    assert_eq!((loaded.title.as_str(), loaded.loading), ("Pending", false));
+}
+
+/// Serves the pages of [`a_real_browser_takes_the_hands_steps`], and
+/// answers their site.
+async fn serve_pages() -> String {
+    let one = "<title>One</title><p><a href=/two>Two</a></p><p>\
+               <a href=/pending>Pending</a></p>";
+    let two = "<title>Two</title><p>The second page.</p>";
+    let count = "<title>Count</title><p id=n></p><script>\
+                 sessionStorage.n = Number(sessionStorage.n || 0) + 1; \
+                 n.textContent = `Loaded ${sessionStorage.n} times`\
+                 </script>";
+    let hover = "<title>Hover</title><style>.menu a { display: none } \
+                 .menu:hover a { display: block }</style><div class=menu>\
+                 <button>Menu</button><a href=/two>Settings</a></div>";
+    let scroll = "<title>Scroll</title><p id=at style=\"position: fixed; \
+                  top: 0; right: 0\">Top</p><p id=inner>Box at top</p>\
+                  <div style=\"height: 120px; overflow: auto\" onscroll=\"\
+                  inner.textContent = 'Box at ' + this.scrollTop\">\
+                  <button>In the box</button><div style=\"height: 1000px\">\
+                  </div></div><div style=\"height: 3000px\"></div><script>\
+                  onscroll = () => at.textContent = \
+                  'Scrolled to ' + Math.round(scrollY)</script>";
+    // Pressed on an item, the pointer drops it on the item it is let go
+    // over.
+    let drag = "<title>Drag</title><style>button { display: block; \
+                margin: 20px }</style><p id=said>Still</p><button>Alpha\
+                </button><button>Beta</button><button>Gamma</button>\
+                <script>let held = null, moves = 0; \
+                for (const item of document.querySelectorAll('button')) \
+                item.onpointerdown = () => { held = item.textContent; \
+                moves = 0 }; onpointermove = () => { if (held) moves++ }; \
+                onpointerup = (up) => { if (held) said.textContent = \
+                `Dropped ${held} on ${up.target.textContent} after \
+                ${moves} moves`; held = null }</script>";
+    let check = "<title>Check</title><p id=said>Quiet</p><label>\
+                 <input type=checkbox onchange=\"said.textContent = \
+                 'Agree ' + this.checked\">I agree</label><label>\
+                 <input type=radio name=size checked>Small</label><label>\
+                 <input type=radio name=size>Large</label><button \
+                 role=switch aria-checked=false onclick=\"this.setAttribute(\
+                 'aria-checked', this.getAttribute('aria-checked') == \
+                 'false')\">Dark mode</button><button>Send</button>";
+    // Its picture comes after a click's wait for the page has ended.
+    let pending = "<title>Pending</title><img src=/picture alt=Picture>";
+    let picture = || async {
+        time::sleep(Duration::from_secs(20)).await;
+        ""
+    };
+    // The browser's own drag-and-drop, of a card that carries its name.
+    let native = "<title>Native</title><p id=said>Still</p><button \
+                  draggable=true ondragstart=\"event.dataTransfer.setData(\
+                  'text/plain', 'Card')\">Card</button><button ondragover=\
+                  \"event.preventDefault()\" ondrop=\"said.textContent = \
+                  'Dropped ' + event.dataTransfer.getData('text/plain')\">\
+                  Bin</button>";
+    let router = Router::new()
+        .route("/native", get(Html(native)))
+        .route("/one", get(Html(one)))
+        .route("/two", get(Html(two)))
+        .route("/count", get(Html(count)))
+        .route("/hover", get(Html(hover)))
+        .route("/scroll", get(Html(scroll)))
+        .route("/drag", get(Html(drag)))
+        .route("/check", get(Html(check)))
+        .route("/pending", get(Html(pending)))
+        .route("/picture", get(picture));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = async move { axum::serve(listener, router).await };
+    LxTask::spawn_unlogged("site server", serving).detach();
+    format!("http://{addr}")
+}
+
 /// Sessions have tabs of their own, which a session lists, switches to and
 /// closes.
 #[tokio::test]
@@ -318,6 +610,7 @@ async fn waits_end_at_their_timeout() {
         timeout_ms: 300,
     })
     .await;
+    ends_in_time(Step::WaitForLoad { timeout_ms: 300 }).await;
 }
 
 /// What happened over a wait's reads names the first dialogs and counts

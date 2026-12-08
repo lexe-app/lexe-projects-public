@@ -12,14 +12,14 @@ use std::{
 };
 
 use anyhow::{Context, anyhow, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
-        self, DEFAULT_SESSION, MAX_WAIT, PROTOCOL_VERSION, ReadStep, Reply,
-        Request, Step, View, text,
+        self, DEFAULT_SESSION, MAX_SCROLL, MAX_WAIT, PROTOCOL_VERSION,
+        ReadStep, Reply, Request, Step, View, text,
     },
     cache,
     cloud::CloudClient,
@@ -111,6 +111,10 @@ enum BrowserCommand {
     },
     /// Go back a page in the session's tab.
     Back(StepArgs),
+    /// Go forward a page in the session's tab.
+    Forward(StepArgs),
+    /// Load the page anew.
+    Reload(StepArgs),
     /// Print the page's lines.
     Snapshot(ReadArgs),
     /// Print the page's lines, or those that hold a text.
@@ -122,6 +126,36 @@ enum BrowserCommand {
     /// changed.
     Click {
         /// The thing's reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Move the mouse onto a thing, as for a menu that opens under it.
+    Hover {
+        /// The thing's reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Drag a thing onto another with the mouse. Both must show at once.
+    Drag {
+        /// The thing's reference, as the page's lines show it: `e3`.
+        from: Reference,
+        /// The reference of the thing to drop it on.
+        to: Reference,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Check a checkbox, radio button or switch, unless it is checked.
+    Check {
+        /// Its reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Uncheck a checkbox or switch, unless it is unchecked.
+    Uncheck {
+        /// Its reference, as the page's lines show it: `e3`.
         reference: Reference,
         #[command(flatten)]
         step: StepArgs,
@@ -158,10 +192,12 @@ enum BrowserCommand {
         #[command(flatten)]
         step: StepArgs,
     },
+    /// Scroll the page, or what holds a thing, with the mouse's wheel.
+    Scroll(ScrollArgs),
     /// The browser's tabs: each session uses one.
     #[command(subcommand)]
     Tab(TabCommand),
-    /// Wait for a text on the page, or for a time.
+    /// Wait for a text on the page, for its load, or for a time.
     Wait(WaitArgs),
 }
 
@@ -251,10 +287,46 @@ struct FillArgs {
     step: StepArgs,
 }
 
+/// Which way a scroll goes, and how far.
+#[derive(clap::Args)]
+struct ScrollArgs {
+    /// Which way to go on the page.
+    direction: Direction,
+    /// How far, in pixels.
+    #[arg(
+        default_value_t = 300,
+        value_parser = clap::value_parser!(i32).range(1..=i64::from(MAX_SCROLL)),
+    )]
+    pixels: i32,
+    /// Scroll with the mouse over this thing, as for a panel that scrolls on
+    /// its own, rather than over the page's middle.
+    #[arg(long = "in", value_name = "REFERENCE")]
+    over: Option<Reference>,
+    #[command(flatten)]
+    step: StepArgs,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 #[derive(Subcommand)]
 enum TabCommand {
     /// List the tabs, by number.
     List(StepArgs),
+    /// Open a new tab, the session's from now on, and go to a page in it if
+    /// one is given.
+    New {
+        /// The page's address; `https://` if it names no scheme.
+        #[arg(value_name = "URL")]
+        address: Option<String>,
+        #[command(flatten)]
+        step: StepArgs,
+    },
     /// Make a tab the session's, and print its page.
     Switch {
         /// The tab's number, as `tab list` prints it: `2` or `t2`.
@@ -271,21 +343,25 @@ enum TabCommand {
     },
 }
 
-/// What a wait waits for: a text on the page, or a time.
+/// What a wait waits for: a text on the page, its load, or a time.
 #[derive(clap::Args)]
 struct WaitArgs {
     /// Wait this many milliseconds, here, taking no step.
     #[arg(
-        required_unless_present = "text",
-        conflicts_with = "text",
+        required_unless_present_any = ["text", "load"],
+        conflicts_with_all = ["text", "load"],
         value_parser = parse_wait_ms,
     )]
     ms: Option<u32>,
     /// Wait until a line of the page holds this text, ignoring case, and
     /// print those lines.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "load")]
     text: Option<String>,
-    /// How long to wait for the text, in milliseconds.
+    /// Wait until the page has loaded, then gone quiet, and print its title
+    /// and address.
+    #[arg(long)]
+    load: bool,
+    /// How long to wait for the text or the load, in milliseconds.
     #[arg(long, default_value = "25000", value_parser = parse_wait_ms)]
     timeout: u32,
     /// Taken by a time too, which waits here, so that every `browser`
@@ -757,13 +833,12 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             (StepArgs { call, session }, Step::Ping)
         }
         BrowserCommand::Open { address, step } => {
-            let url = match address.contains("://") {
-                true => address,
-                false => format!("https://{address}"),
-            };
+            let url = web_address(address);
             (step, Step::Open { url })
         }
         BrowserCommand::Back(step) => (step, Step::Back),
+        BrowserCommand::Forward(step) => (step, Step::Forward),
+        BrowserCommand::Reload(step) => (step, Step::Reload),
         BrowserCommand::Snapshot(args) | BrowserCommand::Read(args) =>
             read(args),
         BrowserCommand::Get(GetCommand::Text {
@@ -784,6 +859,29 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             reference: Reference(reference),
             step,
         } => (step, Step::Click { reference }),
+        BrowserCommand::Hover {
+            reference: Reference(reference),
+            step,
+        } => (step, Step::Hover { reference }),
+        BrowserCommand::Drag {
+            from: Reference(from),
+            to: Reference(to),
+            step,
+        } => (step, Step::Drag { from, to }),
+        BrowserCommand::Check {
+            reference: Reference(reference),
+            step,
+        } => {
+            let checked = true;
+            (step, Step::Check { reference, checked })
+        }
+        BrowserCommand::Uncheck {
+            reference: Reference(reference),
+            step,
+        } => {
+            let checked = false;
+            (step, Step::Check { reference, checked })
+        }
         BrowserCommand::Fill(args) => fill(args),
         BrowserCommand::Type { given: _ } => bail!(
             "There is no `type` yet: use `fill`, which replaces what the \
@@ -795,7 +893,26 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             option,
             step,
         } => (step, Step::Select { reference, option }),
+        BrowserCommand::Scroll(ScrollArgs {
+            direction,
+            pixels,
+            over,
+            step,
+        }) => {
+            let (dx, dy) = match direction {
+                Direction::Up => (0, -pixels),
+                Direction::Down => (0, pixels),
+                Direction::Left => (-pixels, 0),
+                Direction::Right => (pixels, 0),
+            };
+            let reference = over.map(|Reference(reference)| reference);
+            (step, Step::Scroll { reference, dx, dy })
+        }
         BrowserCommand::Tab(TabCommand::List(step)) => (step, Step::Tabs),
+        BrowserCommand::Tab(TabCommand::New { address, step }) => {
+            let url = address.map(web_address);
+            (step, Step::NewTab { url })
+        }
         BrowserCommand::Tab(TabCommand::Switch {
             number: TabNumber(number),
             step,
@@ -807,18 +924,20 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
         BrowserCommand::Wait(WaitArgs {
             ms,
             text,
-            timeout,
+            load,
+            timeout: timeout_ms,
             step,
         }) => {
-            // clap takes one of the two.
-            let Some(text) = text else {
-                let ms = ms.unwrap_or_default();
-                tokio::time::sleep(Duration::from_millis(ms.into())).await;
-                return Ok(());
-            };
-            let wait = Step::WaitForText {
-                text,
-                timeout_ms: timeout,
+            // clap takes one of the three.
+            let wait = match (text, load) {
+                (Some(text), _) => Step::WaitForText { text, timeout_ms },
+                (None, true) => Step::WaitForLoad { timeout_ms },
+                (None, false) => {
+                    let ms =
+                        Duration::from_millis(ms.unwrap_or_default().into());
+                    tokio::time::sleep(ms).await;
+                    return Ok(());
+                }
             };
             (step, wait)
         }
@@ -902,6 +1021,14 @@ fn print_timings(timings: &Timings, step: Duration, total: Duration) {
     lines.push(("total", ms(total)));
     for (label, value) in lines {
         eprintln!("{label:<8} {value}");
+    }
+}
+
+/// A web page's `address`, with `https://` if it names no scheme.
+fn web_address(address: String) -> String {
+    match address.contains("://") {
+        true => address,
+        false => format!("https://{address}"),
     }
 }
 
@@ -1043,7 +1170,7 @@ mod test {
 
     use super::{
         Args, BrowserCommand, Command, KeysCommand, NO_PIN, Reference,
-        TabNumber, parse_cert_key, parse_wait,
+        TabCommand, TabNumber, parse_cert_key, parse_wait,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -1136,29 +1263,84 @@ mod test {
         }
     }
 
-    /// A wait takes a time or a text, each within the longest wait.
-    #[test]
-    fn waits_take_a_time_or_a_text() {
-        let wait = |args: &[&str]| -> Result<_, clap::Error> {
-            let base = ["lexe-cloud", "browser", "wait"];
-            let parsed = Args::try_parse_from(base.iter().chain(args))?;
-            match parsed.command {
-                Command::Browser(BrowserCommand::Wait(wait)) => Ok(wait),
-                _ => unreachable!(),
-            }
-        };
+    /// `args` as a `browser` command, on a desktop.
+    fn browser(args: &[&str]) -> Result<BrowserCommand, clap::Error> {
+        let base = ["lexe-cloud", "browser"];
         let computer = ["--allow-fake-host", "--root-secret-file", "r.hex"];
-        let with = |args: &[&str]| wait(&[args, &computer[..]].concat());
+        let args = base.iter().chain(args).chain(&computer);
+        match Args::try_parse_from(args)?.command {
+            Command::Browser(command) => Ok(command),
+            _ => unreachable!(),
+        }
+    }
 
-        let time = with(&["2000"]).unwrap();
+    /// A wait takes a time, a text or the page's load, each within the
+    /// longest wait.
+    #[test]
+    fn waits_take_a_time_a_text_or_a_load() {
+        let wait = |args: &[&str]| match browser(&[&["wait"], args].concat()) {
+            Ok(BrowserCommand::Wait(wait)) => Ok(wait),
+            Ok(_) => unreachable!(),
+            Err(error) => Err(error),
+        };
+
+        let time = wait(&["2000"]).unwrap();
         assert_eq!((time.ms, time.text), (Some(2000), None));
-        let text = with(&["--text", "Done"]).unwrap();
+        let text = wait(&["--text", "Done"]).unwrap();
         assert_eq!((text.ms, text.timeout), (None, 25_000));
+        let load = wait(&["--load", "--timeout", "500"]).unwrap();
+        assert_eq!((load.ms, load.load, load.timeout), (None, true, 500));
 
-        assert!(with(&[]).is_err());
-        assert!(with(&["2000", "--text", "Done"]).is_err());
-        assert!(with(&["50001"]).is_err());
-        assert!(with(&["--text", "Done", "--timeout", "50001"]).is_err());
+        let wrong: [&[&str]; 6] = [
+            &[],
+            &["2000", "--text", "Done"],
+            &["2000", "--load"],
+            &["--load", "--text", "Done"],
+            &["50001"],
+            &["--text", "Done", "--timeout", "50001"],
+        ];
+        for wrong in wrong {
+            assert!(wait(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    /// A scroll goes one way, 300 pixels unless told, within the bound.
+    #[test]
+    fn scrolls_go_a_way_within_the_bound() {
+        let scroll =
+            |args: &[&str]| match browser(&[&["scroll"], args].concat()) {
+                Ok(BrowserCommand::Scroll(scroll)) => Ok(scroll),
+                Ok(_) => unreachable!(),
+                Err(error) => Err(error),
+            };
+        let down = scroll(&["down"]).unwrap();
+        assert_eq!((down.pixels, down.over.is_none()), (300, true));
+        let up = scroll(&["up", "10000", "--in", "@e3"]).unwrap();
+        assert_eq!((up.pixels, up.over.unwrap().0.as_str()), (10_000, "e3"));
+        let wrong: [&[&str]; 4] =
+            [&["sideways"], &["down", "0"], &["down", "10001"], &[]];
+        for wrong in wrong {
+            assert!(scroll(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    /// A check and an uncheck take a reference, and a new tab an address
+    /// or none.
+    #[test]
+    fn checks_and_new_tabs_parse() {
+        let check = browser(&["check", "@e2"]).unwrap();
+        assert!(matches!(check, BrowserCommand::Check { .. }));
+        let uncheck = browser(&["uncheck", "e2"]).unwrap();
+        assert!(matches!(uncheck, BrowserCommand::Uncheck { .. }));
+        assert!(browser(&["check"]).is_err());
+        for args in [&["tab", "new"][..], &["tab", "new", "example.com"]] {
+            let new = browser(args).unwrap();
+            let BrowserCommand::Tab(TabCommand::New { address, .. }) = new
+            else {
+                panic!("{args:?}");
+            };
+            assert_eq!(address.as_deref(), args.get(2).copied());
+        }
     }
 
     /// `type` takes whatever it is given, so that it says to use `fill`,
