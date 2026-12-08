@@ -26,6 +26,11 @@ const OTHER: &str = "rk_test_51Hx2PqLyjWDarjtT1zd";
 /// A value as short as one may be.
 const SHORT: &str = "pa55word";
 
+/// The heading of the `<secrets>` section's list.
+const HEADING: &str = "The user's secrets, as of now. The user can add, \
+    change or delete one at any time: go by this list, not by what was \
+    said earlier in the chat.";
+
 const REQUEST: SecretUse = SecretUse::Request;
 const PROGRAM: SecretUse = SecretUse::Program;
 const PAGE: SecretUse = SecretUse::Page;
@@ -349,10 +354,10 @@ async fn the_model_learns_of_each_secret() {
     let rules = "<secrets>\nThe user keeps secrets here: keys, tokens and \
                  passwords, each under a name.";
     assert!(first.contains(rules), "{first}");
-    let listed = format!("The user's secrets:\n{stripe}\n</secrets>");
+    let listed = format!("{HEADING}\n{stripe}\n</secrets>");
     assert!(first.ends_with(&listed), "{first}");
     let second = system(&requests[1]);
-    let listed = format!("The user's secrets:\n{deploy}\n{stripe}\n</secrets>");
+    let listed = format!("{HEADING}\n{deploy}\n{stripe}\n</secrets>");
     assert!(second.ends_with(&listed), "{second}");
     let asked = format!("{requests:?}");
     assert!(!asked.contains(VALUE) && !asked.contains(OTHER));
@@ -365,6 +370,75 @@ async fn the_model_learns_of_each_secret() {
     world.new_chat(chat, "Hi");
     world.path_is(chat, &hello).await;
     assert!(!system(&endpoint.requests()[0]).contains("<secrets>"));
+    running.stop().await;
+}
+
+/// A secret deleted between two turns of a chat is gone from the second's
+/// list, though the chat's first answer still names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_secret_leaves_the_next_turns_list() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let replies = [Reply::text("deploy-key"), Reply::text("None")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+    let mut client = Client::new(&running);
+    let put = client.put("deploy-key", OTHER, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "My secrets?");
+    let named = ["user: My secrets?", "assistant: deploy-key"];
+    world.path_is(chat, &named).await;
+    assert_eq!(client.delete("deploy-key").await, SecretOutcome::Done);
+    world.send(chat, "Now?");
+    let none = ["user: Now?", "assistant: None"];
+    world.path_is(chat, &[named, none].concat()).await;
+
+    let requests = endpoint.requests();
+    let first = secrets_section(&requests[0]);
+    let listed = format!("{HEADING}\n- deploy-key: for programs");
+    assert!(first.ends_with(&listed), "{first}");
+    let second = secrets_section(&requests[1]);
+    assert!(
+        second.ends_with(&format!("{HEADING}\nNone yet.")),
+        "{second}"
+    );
+    assert!(!second.contains("deploy-key"), "{second}");
+    assert!(requests[1].to_string().contains("deploy-key"));
+    running.stop().await;
+}
+
+/// A secret whose sites change between two turns of a chat shows its new
+/// sites in the second's list, and not its old.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secrets_new_sites_reach_the_next_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let replies = [Reply::text("Hello"), Reply::text("Noted")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+    let mut client = Client::new(&running);
+    let put = client.put("stripe-key", VALUE, &[REQUEST], &[SITE]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Hi");
+    let hello = ["user: Hi", "assistant: Hello"];
+    world.path_is(chat, &hello).await;
+    let new = "files.stripe.com";
+    let put = client.put("stripe-key", VALUE, &[REQUEST], &[new]).await;
+    assert_eq!(put, SecretOutcome::Done);
+    world.send(chat, "I moved it");
+    let noted = ["user: I moved it", "assistant: Noted"];
+    world.path_is(chat, &[hello, noted].concat()).await;
+
+    let requests = endpoint.requests();
+    let first = secrets_section(&requests[0]);
+    let listed = format!("{HEADING}\n- stripe-key: for requests to {SITE}");
+    assert!(first.ends_with(&listed), "{first}");
+    let second = secrets_section(&requests[1]);
+    let listed = format!("{HEADING}\n- stripe-key: for requests to {new}");
+    assert!(second.ends_with(&listed), "{second}");
+    assert!(!second.contains(SITE), "{second}");
     running.stop().await;
 }
 
@@ -439,6 +513,12 @@ async fn a_secret_typed_into_a_page_is_scrubbed() {
 pub(super) fn with_no_secrets(system: &str) -> String {
     let none = crate::user_secrets::section(std::iter::empty());
     format!("{system}\n\n<secrets>\n{none}\n</secrets>")
+}
+
+/// The text of the `<secrets>` section that ends `request`'s system prompt.
+fn secrets_section(request: &Value) -> &str {
+    let (_, section) = system(request).rsplit_once("<secrets>\n").unwrap();
+    section.strip_suffix("\n</secrets>").unwrap()
 }
 
 /// The site of [`CHARGE`].

@@ -692,7 +692,9 @@ fn each_secret_is_listed_with_its_uses() {
         secret("all", &[request, program, page, unknown], &["a.com"]),
     ];
     let listed = section(kept.iter());
-    let lines = "The user's secrets:\n\
+    let lines = "The user's secrets, as of now. The user can add, \
+                 change or delete one at any time: go by this list, \
+                 not by what was said earlier in the chat.\n\
                  - stripe-key: for requests to api.stripe.com; programs\n\
                  - shop-login: for pages on accounts.shop.com, shop.com\n\
                  - all: for requests to a.com; programs; pages on a.com";

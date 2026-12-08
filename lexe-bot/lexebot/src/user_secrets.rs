@@ -135,7 +135,8 @@ pub(crate) fn section<'a>(
         true => "None yet.".to_owned(),
         false => kept.join("\n"),
     };
-    format!("{}\n\nThe user's secrets:\n{kept}", helpers::RULES)
+    let (rules, heading) = (helpers::RULES, helpers::HEADING);
+    format!("{rules}\n\n{heading}\n{kept}")
 }
 
 mod helpers {
@@ -164,6 +165,11 @@ mod helpers {
         that asks to prove you're human, hand the browser to them with \
         browser_hand_over. Never try to print or read a value; one that \
         shows reads as [secret].";
+
+    /// The list's heading.
+    pub(super) const HEADING: &str = "The user's secrets, as of now. \
+        The user can add, change or delete one at any time: go by this \
+        list, not by what was said earlier in the chat.";
 
     /// `secret`'s line in the list: its name and uses, with its sites.
     pub(super) fn line(secret: &UserSecret) -> String {
