@@ -1076,6 +1076,18 @@ async fn key_service(
     Ok(key_service)
 }
 
+/// `POST /keys/kms`, with the control plane's token: makes this host a KMS
+/// host now, before any client asks it for a key, so that its attestation
+/// says so from then on. Again on a KMS host, it does nothing; a tenant host
+/// refuses it with 409 `TenantHost`.
+pub async fn kms(
+    _: ControlPlane,
+    State(state): State<RouterState>,
+) -> Result<LxJson<Empty>, HostdApiError> {
+    key_service(&state, false).await?;
+    Ok(LxJson(Empty {}))
+}
+
 /// `POST /keys/deposit/key`
 pub async fn deposit_key(
     State(state): State<RouterState>,

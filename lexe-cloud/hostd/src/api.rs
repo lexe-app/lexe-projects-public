@@ -131,6 +131,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
         .route("/tenants/{tenant_id}/audio", get(audio::audio))
         .route("/tenants/{tenant_id}/browser", get(browser::browser))
+        .route("/keys/kms", key_route(key_service::kms))
         .route("/keys/deposit/key", key_route(key_service::deposit_key))
         .route("/keys/deposit", key_route(key_service::deposit))
         .route("/keys/records", key_route(key_service::records))
@@ -1035,6 +1036,57 @@ mod test {
             assert_eq!(status, StatusCode::CONFLICT, "{json}");
             assert_eq!(json["code"], HostdErrorKind::KeyHost.code(), "{json}");
         }
+    }
+
+    /// `POST /keys/kms` takes the control plane's token, makes a KMS host,
+    /// which then refuses a provision key, and again does nothing more. A
+    /// tenant host refuses it.
+    #[tokio::test]
+    async fn kms_makes_a_key_host() {
+        let kms = |token| control_request(Method::POST, "/keys/kms", token);
+        let provision_key = || {
+            let key = serde_json::json!({
+                "tenant_id": "01".repeat(16),
+                "instance_id": "02".repeat(16),
+                "data_disk_id": "03".repeat(16),
+                "nonce": "04".repeat(32),
+            });
+            post_json("/provision/key", key)
+        };
+
+        let key_host = key_host_router(true, 4096);
+        for token in [None, Some("wrong")] {
+            let (status, json) = send(&key_host, kms(token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
+        }
+        let disabled = key_host_router(false, 4096);
+        let (status, json) = send(&disabled, kms(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
+        let code = HostdErrorKind::ControlDisabled.code();
+        assert_eq!(json["code"], code, "{json}");
+
+        for _ in 0..2 {
+            let (status, json) =
+                send(&key_host, kms(Some(CONTROL_TOKEN))).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            assert_eq!(json, serde_json::json!({}));
+        }
+        let (status, json) = send(&key_host, provision_key()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::KeyHost.code(), "{json}");
+
+        let tenant_host = key_host_router(true, 4096);
+        let (status, json) = send(&tenant_host, provision_key()).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let (status, json) = send(&tenant_host, kms(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::TenantHost.code(), "{json}");
+
+        let (status, json) =
+            send(&fake_router(true), kms(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
+        let code = HostdErrorKind::NoKeyService.code();
+        assert_eq!(json["code"], code, "{json}");
     }
 
     /// A handoff's state is bounded by what the key service may hold.
