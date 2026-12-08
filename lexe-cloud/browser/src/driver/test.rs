@@ -1,5 +1,6 @@
 use std::{
     fs::{self, Permissions},
+    io,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process, thread,
@@ -8,9 +9,21 @@ use std::{
 
 use serde_json::json;
 use tokio::time;
+use tracing::Level;
+use tracing_subscriber::fmt::format::FmtSpan;
 
 use super::*;
-use crate::fake::{FakeBrowser, Site};
+use crate::{
+    driver::{
+        act::{Admit, Guarded, Key, Typed},
+        live::{
+            FrameOutcome, Input, KeyAct, PointerAct, PointerButton, ViewerId,
+        },
+    },
+    fake::{FakeBrowser, MemoryMachine, Reaction, Site, node},
+    machine::Connection,
+    page::View,
+};
 
 /// The directory of the tests' browser, as lexe.bot's.
 const DIR: &str = ".local/share/lexe-bot";
@@ -526,8 +539,239 @@ fn a_refusals_debug_leaves_out_the_pages_words() {
     assert_eq!(debug, want);
 }
 
+/// No line a subscriber of every level and target writes, through each step
+/// of a call, a step that fails and one refused, carries a page's address,
+/// title or text, what is typed, a secret, a file's name, a dialog's words,
+/// the DevTools endpoint's id, a person's input in the view, or the picture
+/// a click takes.
+#[tokio::test(start_paused = true)]
+async fn no_log_line_carries_a_pages_or_a_persons_words() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(Level::TRACE)
+        .with_span_events(FmtSpan::FULL)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    // Each found nowhere else.
+    let host = "host-k7q.example";
+    let path = "path-k7q";
+    let unloaded = "unloaded-k7q.example";
+    let title = "title-k7q";
+    let text = "text-k7q";
+    let typed = "typed-k7q";
+    let secret = "secret-k7q";
+    let file = "file-k7q.pdf";
+    let dialog = "dialog-k7q";
+    let endpoint = "endpoint-k7q";
+    let person = "person-k7q";
+    let marks = [
+        host,
+        path,
+        unloaded,
+        title,
+        text,
+        typed,
+        secret,
+        file,
+        dialog,
+        endpoint,
+        person,
+        FakeBrowser::SCREENSHOT,
+    ];
+
+    // The fake, its DevTools endpoint's id `endpoint`.
+    let browser = FakeBrowser::default();
+    let computer = Arc::new(MemoryMachine::default());
+    let starting = browser.clone();
+    computer.on_exec(move |exec| {
+        let mut output = starting.exec(exec);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let id = format!("/devtools/browser/{endpoint}");
+        let stdout = stdout.replace("/devtools/browser/fake", &id);
+        output.stdout = stdout.into_bytes();
+        output
+    });
+    let connecting = browser.clone();
+    computer.on_connect(move |port| {
+        let stream = connecting.connect(port)?;
+        Ok(Box::new(stream) as Connection)
+    });
+
+    // A page of the marks, with two fields, a button that downloads a file
+    // and one that opens a dialog.
+    let address = format!("https://{host}/{path}");
+    let field = |id: usize, name: &str| {
+        let mut field = node(id, "textbox", name, &[]);
+        let editable = json!({ "value": "plaintext" });
+        field["properties"] =
+            json!([{ "name": "editable", "value": editable }]);
+        field
+    };
+    let (report, warn) = (format!("Report {text}"), format!("Warn {text}"));
+    let nodes = vec![
+        node(1, "RootWebArea", title, &[2, 3, 4, 5]),
+        field(2, "Name"),
+        field(3, "Password"),
+        node(4, "button", &report, &[]),
+        node(5, "button", &warn, &[]),
+    ];
+    let site = Site {
+        title: title.to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(&address, site);
+    browser.set_password(3);
+    browser.on_click(4, vec![Reaction::Download(file.to_owned())]);
+    let alert = Reaction::Dialog("alert".to_owned(), dialog.to_owned());
+    browser.on_click(5, vec![alert]);
+
+    let driver = Arc::new(test_driver());
+    let on = &*computer;
+    let held = Session::new(b"k7q").unwrap();
+    let session = Some(held);
+
+    // A load that fails, then the page, read.
+    let nowhere = Url::parse(&format!("https://{unloaded}/")).unwrap();
+    let failed = driver.open(on, session, &nowhere, &mut |_| ()).await;
+    assert!(matches!(failed, Err(DriverError::Failed(_))));
+    let url = Url::parse(&address).unwrap();
+    driver.open(on, session, &url, &mut |_| ()).await.unwrap();
+    let (loaded, _) = driver.read(on, session, &mut |_| ()).await.unwrap();
+    let lines = loaded.text.view(View::Full);
+    let reference = |thing: &str| {
+        let line = lines.iter().find(|line| line.contains(thing)).unwrap();
+        let (_, rest) = line.rsplit_once('[').unwrap();
+        rest.trim_end_matches(']').to_owned()
+    };
+
+    // Each act, and one refused: a button isn't typed into.
+    let act =
+        async |act: Act| driver.act(on, session, act, &mut |_: &str| ()).await;
+    let click = |thing: &str| Act::Click {
+        reference: reference(thing),
+    };
+    let type_into = |thing: &str, text: Typed| Act::Type {
+        reference: reference(thing),
+        text,
+        enter: false,
+    };
+    let downloaded = act(click(&report)).await.unwrap().happened.downloads;
+    assert_eq!(downloaded.kept[0].name, file);
+    act(type_into("Name", Typed::Text(typed.to_owned())))
+        .await
+        .unwrap();
+    let guarded = Guarded::new(secret.to_owned(), Anywhere);
+    act(type_into("Password", Typed::Guarded(guarded)))
+        .await
+        .unwrap();
+    act(Act::Press(Key::named("Tab").unwrap())).await.unwrap();
+    let dialogs = act(click(&warn)).await.unwrap().happened.dialogs;
+    assert_eq!(dialogs.kept[0].message, dialog);
+    let refused = act(type_into(&report, Typed::Text(typed.to_owned()))).await;
+    assert!(matches!(refused, Err(DriverError::Refused { .. })));
+    let sent = browser.sent("Page.captureScreenshot");
+    assert!(!sent.is_empty());
+
+    // A picture of the tab, and a person's hand on it.
+    let viewer = ViewerId(1);
+    let machine = computer.clone() as Arc<dyn Machine>;
+    let framed = driver.frame(machine, viewer, held, None, 640).await;
+    assert!(matches!(framed, FrameOutcome::Frame { .. }));
+    let hold = driver.hold(held, viewer).unwrap();
+    let pointer = |act| Input::Pointer {
+        act,
+        x: 50,
+        y: 45,
+        button: PointerButton::Left,
+        clicks: 1,
+    };
+    let key = |act| Input::Key {
+        act,
+        key: "a".to_owned(),
+        code: "KeyA".to_owned(),
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+    };
+    let paste = Input::Text {
+        text: person.to_owned(),
+    };
+    let events = vec![
+        pointer(PointerAct::Down),
+        pointer(PointerAct::Up),
+        key(KeyAct::Down),
+        key(KeyAct::Up),
+        paste,
+    ];
+    assert!(hold.send(events));
+    time::sleep(Duration::from_secs(1)).await;
+    drop(hold);
+    let inserted = browser.sent("Input.insertText");
+    assert!(inserted.iter().any(|sent| sent["params"]["text"] == person));
+
+    // The tab, closed.
+    let tabs = driver.tabs(on, session, &mut |_| ()).await.unwrap();
+    let tab = tabs.iter().find(|tab| tab.in_use == Some(InUse::Here));
+    let number = tab.unwrap().number;
+    driver
+        .close(on, session, number, &mut |_| ())
+        .await
+        .unwrap();
+
+    // The subscriber took what was logged, and nothing carries a mark.
+    tracing::trace!("The capture works");
+    let logged = captured.lines();
+    let works = logged.iter().any(|line| line.contains("The capture works"));
+    assert!(works, "{logged:?}");
+    for mark in marks {
+        let leaked = logged.iter().find(|line| line.contains(mark));
+        assert!(leaked.is_none(), "{mark}: {leaked:?}");
+    }
+}
+
 fn test_driver() -> Driver {
     Driver::new(config())
+}
+
+/// What a subscriber wrote.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    fn lines(&self) -> Vec<String> {
+        let bytes = self.0.lock().unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A check that admits every page and field.
+struct Anywhere;
+
+impl Admit for Anywhere {
+    fn page(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn field(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The config of the tests' driver: lexe.bot's, but for its browser.

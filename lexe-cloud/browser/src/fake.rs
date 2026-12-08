@@ -221,6 +221,8 @@ impl FakeBrowser {
     pub const DOWNLOADS: &str = "/home/agent/Downloads";
     /// Each tab's viewport, in CSS pixels, and the widest frame of it.
     pub(crate) const VIEWPORT: (u32, u32) = (640, 400);
+    /// The data of each picture asked of a page, in place of a JPEG's.
+    pub(crate) const SCREENSHOT: &str = "screenshot-of-the-page";
 
     /// A browser on a computer, which runs it.
     pub fn on_machine() -> (Self, Arc<MemoryMachine>) {
@@ -1100,8 +1102,9 @@ impl Fake {
             "Page.captureScreenshot" if self.undrawn => {
                 return (Vec::new(), false);
             }
+            "Page.captureScreenshot" =>
+                result(json!({ "data": FakeBrowser::SCREENSHOT })),
             "Network.enable"
-            | "Page.captureScreenshot"
             | "Page.enable"
             | "Target.activateTarget"
             | "Target.setAutoAttach"

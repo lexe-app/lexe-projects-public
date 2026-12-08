@@ -62,6 +62,11 @@ The crates are in the repository's one Cargo workspace (`../Cargo.toml`)
 with lexe.bot's, under its own lockfile, so that the image builds from this
 repository alone.
 
+lexe.bot's `lexebot` relies on the promises at the top of
+`lexe-cloud-browser`'s docs, so a change that touches one needs lexe.bot's
+reading. `lexebot`'s release must stay reproducible from this repository
+alone.
+
 ## Verify a host
 
 `lexe-cloud-attest` checks a host's report: the TDX quote against Intel's

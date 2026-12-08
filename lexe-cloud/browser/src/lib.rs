@@ -1,6 +1,75 @@
 //! Drives the browser of a computer, Brave or another Chromium, over its
 //! DevTools protocol.
 //!
+//! lexe.bot's `lexebot` drives its homes' browsers with this crate, and
+//! relies on these promises. Each names the tests that hold it, or says that
+//! none does:
+//!
+//! - No log line carries a page's address, title or text, anything typed, a
+//!   file's name or a DevTools endpoint's id
+//!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`). A
+//!   refusal's `Debug` leaves out the page's words
+//!   (`driver::test::a_refusals_debug_leaves_out_the_pages_words`).
+//! - A password field's value is never read
+//!   (`page::test::a_passwords_value_never_shows`,
+//!   `page::test::a_password_field_made_plain_stays_hidden`).
+//! - A hostile page can make no step panic, hang or grow without bound. No test
+//!   gives a step a page made to break it; the bounds each have one:
+//!   `cdp::test::an_unanswered_command_times_out`,
+//!   `cdp::test::a_dead_stream_ends_every_wait`,
+//!   `cdp::test::a_too_large_answer_fails_its_command`,
+//!   `cdp::test::a_long_event_is_dropped_but_a_dialogs`,
+//!   `page::test::a_frame_too_large_to_read_says_so`,
+//!   `page::test::a_long_run_is_cut_into_lines`,
+//!   `page::test::a_deep_page_is_read_to_a_depth`,
+//!   `driver::test::a_kept_file_not_as_written_is_none`,
+//!   `driver::live::test::a_frame_too_large_lowers_its_quality_then_its_width`
+//!   and `driver::live::test::input_is_bounded`.
+//! - A frame of the live view is never stored, logged or given to a model. No
+//!   test holds it.
+//! - What a person types or clicks in the view is never logged
+//!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`), never
+//!   given to a model and held no longer than it takes to send. No test holds
+//!   those two.
+//! - The picture a click takes to wait for a frame (`Page.captureScreenshot` in
+//!   [`driver::act`]) is received whole, in the browser's answer, and dropped
+//!   as the click goes on, without being decoded or looked at. It is never
+//!   logged (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`),
+//!   stored or given to a model; no test holds those two.
+//! - A [`Guarded`](driver::act::Guarded) text goes, in one insertion, only into
+//!   a field the caller's check ([`driver::act::Admit`]) admits: the check
+//!   admits the tab's page and the field's frame first, and once the field is
+//!   clicked, and again after its select-all, the field must still hold the
+//!   focus, in that frame, which the check must still admit. A refusal types
+//!   none of it, and no error, log line or `Debug` carries it
+//!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`; it has no
+//!   `Debug`). Before the first checks pass, the act sends the page no input,
+//!   and neither scrolls to nor focuses its field. A page refused at a later
+//!   check has seen its field scrolled to, clicked and focused, and, at the
+//!   second, the select-all's keys, but nothing of the text. The driver adds
+//!   the text to no answer, but an act's answer reads the page anew, which
+//!   shows a field's value unless it is a password field: a text typed into
+//!   another field comes back in that answer. lexebot's tests
+//!   `browser::act::test::a_secret_goes_only_to_its_sites`,
+//!   `browser::act::test::a_moved_cursor_gets_nothing` and
+//!   `browser::act::test::a_secret_is_typed_by_its_name` hold the rest.
+//! - The file of tabs ([`driver::Config::tabs_file`]) is untrusted: the agent's
+//!   shell can write it. 64 KiB of it at most is read, and it is refused whole
+//!   if larger, if it doesn't parse, or if the driver couldn't have written it;
+//!   reading it can't panic, by the code
+//!   (`driver::test::a_kept_file_not_as_written_is_none`,
+//!   `driver::test::a_session_of_any_length_to_64_bytes_comes_back`). An
+//!   address in it counts only if it is a web address of 2 KiB at most, and
+//!   only to find, among the tabs a browser restored as it started, one at the
+//!   same address; the driver never goes to it
+//!   (`driver::test::a_new_driver_gives_each_session_its_tab_back`; no test
+//!   holds the last). On attaching to the browser that ran on, a target in it
+//!   comes back only as a tab at a web address or a blank one
+//!   (`driver::test::a_kept_tab_not_at_a_web_address_isnt_given_back`). The
+//!   shell may still swap which session has which of those tabs.
+//!
+//! A change that touches one of these needs lexe.bot's reading.
+//!
 //! - [`driver`]: opens, reads and acts on the page of each session's tab, and
 //!   shows a person a tab to watch and take ([`driver::live`]).
 //! - [`page`]: a page's text, as a read takes it.

@@ -519,9 +519,9 @@ impl Open {
     /// most. The browser sends a press to the frame that its last drawn
     /// picture shows at the point, so right after a scroll a press may go
     /// where the thing was. The browser takes a picture of a tab only once
-    /// it has drawn it anew, so taking one, unread, waits for that. A page's
-    /// code can hold up its drawing, so at the bound the click goes on
-    /// regardless.
+    /// it has drawn it anew, so taking one waits for that. Its answer, the
+    /// picture whole, is dropped without being decoded. A page's code can
+    /// hold up its drawing, so at the bound the click goes on regardless.
     async fn drawn(cdp: &Cdp, tab: &Tab) {
         // The cheapest picture.
         let picture = page::CaptureScreenshot {

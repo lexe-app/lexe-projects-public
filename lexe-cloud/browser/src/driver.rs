@@ -366,8 +366,6 @@ struct Using {
 impl Driver {
     /// The longest a call waits for the browser's answer to each command it
     /// sends.
-    // Only lexebot's tests read it while the driver is in lexebot.
-    #[allow(dead_code)]
     pub const COMMAND_TIMEOUT: Duration = Cdp::TIMEOUT;
     /// How long a page may take to load before it is read as it is.
     const LOAD: Duration = Duration::from_secs(15);
