@@ -128,10 +128,8 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     }
     let platform = Arc::new(platform);
 
-    let load = Load::new("/".into(), args.slots.clone());
-
     // A previous hostd's tenants have no keys here anymore, so they go.
-    let tenants = Arc::new(Tenants::new(args.slots, runner));
+    let tenants = Arc::new(Tenants::new(args.slots.clone(), runner));
     tenants.reset().await;
 
     // The boot's evidence is fetched now so the first client needn't wait,
@@ -175,7 +173,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         role: Arc::new(HostRole::default()),
         vnc,
         audio,
-        load: Arc::new(load),
+        load: Arc::new(Load::new("/".into(), args.slots)),
     };
 
     let handle = axum_server::Handle::new();
