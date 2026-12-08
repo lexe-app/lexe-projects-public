@@ -1,6 +1,7 @@
 //! hostd's half of a desktop session (`lexe_cloud_core::session`):
 //! `POST /session` agrees a key with the tenant's owner, under which core's
-//! `Sealer` and `Opener` frame the desktop stream.
+//! `Sealer` and `Opener` frame the desktop stream. A session opens the stream
+//! it is bound to, or, bound to none, the screen or the sound.
 
 use std::{
     collections::HashMap,
@@ -18,7 +19,8 @@ use lexe_cloud_core::{
     ids::TenantId,
     keys::UserPk,
     session::{
-        self, SessionId, SessionKey, SessionPk, SessionRequest, SessionResponse,
+        self, SessionId, SessionKey, SessionPk, SessionRequest,
+        SessionResponse, StreamKind,
     },
 };
 use ring::{
@@ -45,6 +47,8 @@ pub struct Sessions {
 
 struct Pending {
     tenant_id: TenantId,
+    /// The stream it is bound to, if any.
+    stream: Option<StreamKind>,
     key: SessionKey,
     agreed_at: Instant,
 }
@@ -58,7 +62,9 @@ pub enum SessionError {
     /// say which tenants it has.
     #[error("Not signed by the tenant's owner")]
     NotOwner,
-    #[error("No such session, or it expired or is for another tenant")]
+    #[error(
+        "No such session, or it expired or is for another tenant or stream"
+    )]
     NoSession,
     #[error("Tenant {0} is not running")]
     NotRunning(TenantId),
@@ -116,6 +122,7 @@ impl Sessions {
         let session_id = SessionId::from_array(session_id);
         let pending = Pending {
             tenant_id: request.tenant_id,
+            stream: request.stream,
             key,
             agreed_at: Instant::now(),
         };
@@ -130,21 +137,34 @@ impl Sessions {
         })
     }
 
-    /// Takes session `id` to open `tenant_id`'s desktop with, if it was agreed
-    /// for that tenant within [`SESSION_TTL`]. A session opens once.
+    /// Takes session `id` to open `tenant_id`'s `stream` with, if it was
+    /// agreed for that tenant within [`SESSION_TTL`], and [`opens`] that
+    /// stream. A session opens once: one refused is gone all the same.
     pub fn open(
         &self,
         id: &SessionId,
         tenant_id: &TenantId,
+        stream: StreamKind,
     ) -> Result<SessionKey, SessionError> {
         let pending = self.pending.lock().unwrap().remove(id);
         match pending {
             Some(pending)
                 if pending.tenant_id == *tenant_id
-                    && pending.agreed_at.elapsed() < SESSION_TTL =>
+                    && pending.agreed_at.elapsed() < SESSION_TTL
+                    && opens(pending.stream, stream) =>
                 Ok(pending.key),
             _ => Err(SessionError::NoSession),
         }
+    }
+}
+
+/// Whether a session bound to `bound`, if to any, opens `stream`. One bound
+/// to none is the web client's, which binds none yet: it opens the screen or
+/// the sound, but never the browser, whose every client binds.
+fn opens(bound: Option<StreamKind>, stream: StreamKind) -> bool {
+    match bound {
+        Some(bound) => bound == stream,
+        None => stream != StreamKind::Browser,
     }
 }
 
@@ -189,6 +209,9 @@ pub(crate) mod test {
     use secrecy::{ExposeSecret, Secret};
 
     use super::*;
+
+    /// The stream the tests that don't bind open.
+    const SCREEN: StreamKind = StreamKind::Screen;
 
     /// The tenant every test session is for.
     pub(crate) fn tenant() -> TenantId {
@@ -250,11 +273,12 @@ pub(crate) mod test {
         let cert_key = host_key.public_key();
         let key =
             session::agree(&request, &response, client_key, cert_key).unwrap();
-        let host_side = sessions.open(&response.session_id, &tenant()).unwrap();
+        let id = &response.session_id;
+        let host_side = sessions.open(id, &tenant(), SCREEN).unwrap();
         assert_eq!(key.expose_secret(), host_side.expose_secret());
 
         // A session opens once.
-        let err = sessions.open(&response.session_id, &tenant()).unwrap_err();
+        let err = sessions.open(id, &tenant(), SCREEN).unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
     }
 
@@ -293,7 +317,9 @@ pub(crate) mod test {
 
         let response = sessions.agree(&request, owner).unwrap();
         let other = TenantId::from_array([2; 16]);
-        let err = sessions.open(&response.session_id, &other).unwrap_err();
+        let err = sessions
+            .open(&response.session_id, &other, SCREEN)
+            .unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
 
         let response = sessions.agree(&request, owner).unwrap();
@@ -305,8 +331,61 @@ pub(crate) mod test {
             .get_mut(&id)
             .unwrap()
             .agreed_at -= SESSION_TTL;
-        let err = sessions.open(&id, &tenant()).unwrap_err();
+        let err = sessions.open(&id, &tenant(), SCREEN).unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
+    }
+
+    /// A session bound to a stream opens for that stream alone, under the
+    /// key its client agreed. One bound to none, as the web client's, opens
+    /// for the screen or the sound, never for the browser. Refused, a session
+    /// is gone all the same.
+    #[test]
+    fn sessions_open_for_their_stream() {
+        use StreamKind::{Browser, Screen, Sound};
+        let host_key = host_key();
+        let sessions = Sessions::new(host_key.clone());
+        let owner = Some(root_secret(1).derive_user_pk());
+
+        // Whether each binding opens the screen, the sound and the browser.
+        let cases = [
+            (None, [true, true, false]),
+            (Some(Screen), [true, false, false]),
+            (Some(Sound), [false, true, false]),
+            (Some(Browser), [false, false, true]),
+        ];
+        for (bound, opens) in cases {
+            let streams = [Screen, Sound, Browser].into_iter().zip(opens);
+            for (stream, opens) in streams {
+                let case = format!("{bound:?} for {stream:?}");
+                let (request, client_key) = client(&root_secret(1));
+                let request = SessionRequest {
+                    stream: bound,
+                    ..request
+                };
+                let response = sessions.agree(&request, owner).unwrap();
+                let id = &response.session_id;
+                match sessions.open(id, &tenant(), stream) {
+                    Ok(host_side) => {
+                        assert!(opens, "{case}");
+                        let cert_key = host_key.public_key();
+                        let key = session::agree(
+                            &request, &response, client_key, cert_key,
+                        )
+                        .unwrap();
+                        let key = key.expose_secret();
+                        assert_eq!(key, host_side.expose_secret(), "{case}");
+                    }
+                    Err(e) => {
+                        assert!(!opens, "{case}");
+                        assert!(matches!(e, SessionError::NoSession), "{case}");
+                    }
+                }
+                // Not even its own stream opens it now.
+                let own = bound.unwrap_or(Screen);
+                let err = sessions.open(id, &tenant(), own).unwrap_err();
+                assert!(matches!(err, SessionError::NoSession), "{case}");
+            }
+        }
     }
 
     #[test]

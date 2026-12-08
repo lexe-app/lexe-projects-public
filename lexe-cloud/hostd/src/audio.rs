@@ -13,7 +13,7 @@ use axum::{
     },
     response::Response,
 };
-use lexe_cloud_core::ids::TenantId;
+use lexe_cloud_core::{ids::TenantId, session::StreamKind};
 
 use crate::{
     api::RouterState,
@@ -30,6 +30,7 @@ const MAX_MESSAGE: usize = 1024;
 /// The sound: the encoder's, one way.
 const AUDIO: TenantStream = TenantStream {
     name: "sound",
+    kind: StreamKind::Sound,
     port: AUDIO_PORT,
     max_message: MAX_MESSAGE,
     flow: Flow::ToClient,

@@ -26,7 +26,7 @@ use axum::{
 use lexe_cloud_core::{
     hostd_api::TenantState,
     ids::TenantId,
-    session::{Direction, Opener, Sealer, SessionId, SessionKey},
+    session::{Direction, Opener, Sealer, SessionId, SessionKey, StreamKind},
 };
 use serde::Deserialize;
 use tokio::{
@@ -68,6 +68,7 @@ const START_POLL: Duration = Duration::from_millis(50);
 /// The desktop: Xvnc, both ways.
 const DESKTOP: TenantStream = TenantStream {
     name: "desktop",
+    kind: StreamKind::Screen,
     port: VNC_PORT,
     max_message: MAX_MESSAGE,
     flow: Flow::Both,
@@ -88,6 +89,8 @@ pub enum Servers {
 pub struct TenantStream {
     /// What it carries, for the logs.
     pub name: &'static str,
+    /// Which stream it is, as sessions bind them.
+    pub kind: StreamKind,
     /// Where its server listens in every tenant (`tenant.nix`).
     pub port: u16,
     /// The largest message the client may send.
@@ -124,8 +127,8 @@ pub async fn desktop(
 }
 
 /// Opens `tenant_id`'s `stream`, whose server is among `servers`, with
-/// `session`: the session opens once, the tenant must run, and its server
-/// must answer before the socket opens.
+/// `session`: the session opens once and only its own stream, the tenant
+/// must run, and its server must answer before the socket opens.
 pub async fn open(
     state: &RouterState,
     servers: Servers,
@@ -137,7 +140,7 @@ pub async fn open(
     let upgrade =
         upgrade.map_err(|e| SessionError::BadRequest(e.body_text()))?;
 
-    let key = state.sessions.open(&session, &tenant_id)?;
+    let key = state.sessions.open(&session, &tenant_id, stream.kind)?;
     let slot = running_slot(state, &tenant_id).await?;
     let server = servers
         .connect(&slot, stream.port)
@@ -501,9 +504,19 @@ pub(crate) mod test {
         assert_eq!(post(url, &provision).await.status(), 200);
     }
 
-    /// Agrees a session for [`tenant`] as its owner: its key and id.
+    /// Agrees a session for [`tenant`] as its owner, bound to no stream: its
+    /// key and id.
     pub(crate) async fn agree(host: &FakeHost) -> (SessionKey, SessionId) {
+        agree_for(host, None).await
+    }
+
+    /// [`agree`], the session bound to `stream`, if to any.
+    pub(crate) async fn agree_for(
+        host: &FakeHost,
+        stream: Option<StreamKind>,
+    ) -> (SessionKey, SessionId) {
         let (request, client_key) = client(&root_secret(1));
+        let request = SessionRequest { stream, ..request };
         let url = format!("http://{}/session", host.addr);
         let response = post(url, &request).await;
         assert_eq!(response.status(), 200);

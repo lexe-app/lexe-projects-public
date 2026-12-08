@@ -11,7 +11,7 @@ use axum::{
     },
     response::Response,
 };
-use lexe_cloud_core::ids::TenantId;
+use lexe_cloud_core::{ids::TenantId, session::StreamKind};
 
 use crate::{
     api::RouterState,
@@ -28,6 +28,7 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 /// The browser service, both ways.
 const BROWSER: TenantStream = TenantStream {
     name: "browser",
+    kind: StreamKind::Browser,
     port: BROWSER_PORT,
     max_message: MAX_MESSAGE,
     flow: Flow::Both,
@@ -53,13 +54,16 @@ mod test {
     };
     use tokio::net::TcpListener;
 
+    use super::*;
     use crate::desktop::{
         Servers,
         test::{
-            agree, echo, fake_host, fake_host_with, provision, refused,
-            stream_url,
+            agree, agree_for, echo, fake_host, fake_host_with, provision,
+            refused, stream_url,
         },
     };
+
+    const BOUND: Option<StreamKind> = Some(StreamKind::Browser);
 
     /// The browser carries the client's bytes to the service and back,
     /// sealed under its session's key, which opens it once.
@@ -67,7 +71,7 @@ mod test {
     async fn browser_is_sealed_both_ways() {
         let host = fake_host().await;
         provision(&host).await;
-        let (key, session) = agree(&host).await;
+        let (key, session) = agree_for(&host, BOUND).await;
         let url = stream_url(&host, "browser", &session);
         let (mut socket, _) =
             tokio_tungstenite::connect_async(&url).await.unwrap();
@@ -92,12 +96,45 @@ mod test {
         let browser = Servers::Fake(addr);
         let host = fake_host_with(|state| state.browser = browser).await;
         provision(&host).await;
-        let (_, session) = agree(&host).await;
+        let (_, session) = agree_for(&host, BOUND).await;
 
         let (status, body) =
             refused(&stream_url(&host, "browser", &session)).await;
         assert_eq!(status, 502);
         assert_eq!(body.code, HostdErrorKind::NoDesktop.code());
         assert_eq!(body.msg, "Failed to reach the desktop's browser");
+    }
+
+    /// Each stream opens only a session for it: the browser's opens neither
+    /// the screen nor the sound, and one for no stream, as the web client's,
+    /// doesn't open the browser. So a relay that opens a session on another
+    /// stream's route gets a refusal, never a protocol the client didn't
+    /// ask for, and the session is gone.
+    #[tokio::test]
+    async fn sessions_open_only_their_stream() {
+        let host = fake_host().await;
+        provision(&host).await;
+        for (bound, route, own) in [
+            (BOUND, "desktop", "browser"),
+            (BOUND, "audio", "browser"),
+            (None, "browser", "desktop"),
+        ] {
+            let (_, session) = agree_for(&host, bound).await;
+            let (status, body) =
+                refused(&stream_url(&host, route, &session)).await;
+            assert_eq!(status, 403, "{bound:?} on {route}");
+            assert_eq!(body.code, HostdErrorKind::NoSession.code());
+            let (status, _) = refused(&stream_url(&host, own, &session)).await;
+            assert_eq!(status, 403, "{bound:?} on {own}");
+        }
+
+        // The unbound session the web client agrees still opens the screen.
+        let (key, session) = agree(&host).await;
+        let url = stream_url(&host, "desktop", &session);
+        let (mut socket, _) =
+            tokio_tungstenite::connect_async(&url).await.unwrap();
+        let mut sealer = Sealer::new(&key, Direction::ClientToHost);
+        let mut opener = Opener::new(&key, Direction::HostToClient);
+        echo(&mut socket, &mut sealer, &mut opener, b"a frame").await;
     }
 }
