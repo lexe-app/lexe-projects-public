@@ -4,12 +4,15 @@
 //! it as a person's hand would, `browser_tabs` lists the tabs, of which
 //! each chat uses its own, and `browser_hand_over` hands the page to the
 //! user for a step only they can take, ending the turn. The driver
-//! ([`driver`]) drives the browser over its DevTools protocol ([`cdp`]).
+//! ([`driver`]) drives the browser over its DevTools protocol.
 //! An act asks for approval as `shell` does; opening, reading, going back
 //! and the tabs don't. What a page says reaches the model only framed
 //! ([`untrusted`]). A person of the account may watch a chat's tab and
 //! take its mouse and keys ([`view`]), as [`frame`], [`control`] and
 //! [`input`] answer their device.
+//!
+//! [`driver`]: lexe_cloud_browser::driver
+//! [`page`]: lexe_cloud_browser::page
 
 use std::{env, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
@@ -25,20 +28,18 @@ use lexe_bot_core::{
     },
 };
 use lexe_byte_array::ByteArray;
-use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
-
-use self::{
-    act::BrowserAct,
-    computer::AsMachine,
+use lexe_cloud_browser::{
     driver::{
         Config, Downloads, Driver, DriverError, Happened, InUse, Listed,
         Loaded, Named, Outcome, Saved, Session, Shown,
     },
     page::View,
-    view::Controls,
 };
+use reqwest::Url;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use self::{act::BrowserAct, computer::AsMachine, view::Controls};
 use crate::{
     files,
     home::Home,
@@ -48,13 +49,7 @@ use crate::{
 };
 
 mod act;
-mod cdp;
 pub(crate) mod computer;
-mod driver;
-#[cfg(test)]
-pub(crate) mod fake;
-mod machine;
-mod page;
 #[cfg(test)]
 mod test;
 mod view;
@@ -968,7 +963,7 @@ mod helpers {
     /// The first of `lines`, as many as fit in `max_bytes` once escaped in
     /// JSON and at most [`truncate::MAX_LINES`], joined: their text, and how
     /// many there are. The first always fits, as no line of a page is long
-    /// ([`page`]).
+    /// ([`page`](lexe_cloud_browser::page)).
     pub(super) fn fit<'a>(
         lines: impl Iterator<Item = &'a str>,
         max_bytes: usize,

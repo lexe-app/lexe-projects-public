@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use super::*;
-use crate::browser::{
+use crate::{
     cdp::Command,
     driver::{Config, act::Act, test::config},
     fake::{FakeBrowser, MemoryMachine, Reaction, Site, node},

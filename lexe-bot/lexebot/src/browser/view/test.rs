@@ -7,16 +7,14 @@ use lexe_bot_core::{
         BrowserInput, KeyAct, PointerAct, PointerButton,
     },
 };
+use lexe_cloud_browser::fake::{FakeBrowser, MemoryMachine, Site, node};
 use lexe_tokio::task::LxTask;
 use serde_json::{Value, json};
 use tokio::time;
 use url::Url;
 
 use super::*;
-use crate::browser::{
-    fake::{FakeBrowser, MemoryMachine, Site, node},
-    helpers,
-};
+use crate::browser::helpers;
 
 const URL: &str = "https://example.com/";
 /// The row of the page's button, of element 2, as the fake lays it out.

@@ -12,6 +12,7 @@ members = [
     "lexe-bot/lexebot",
     "lexe-bot/wasm",
     "lexe-cloud/attest",
+    "lexe-cloud/browser",
     "lexe-cloud/client",
     "lexe-cloud/core",
     "lexe-cloud/hostd",

@@ -15,13 +15,13 @@ use lexe_bot_core::{
     session::{ComputerState, SecretValue},
 };
 use lexe_byte_array::ByteArray;
+use lexe_cloud_browser::fake::{FakeBrowser, Reaction, Site, node};
 use tokio::{net::TcpListener, sync::Notify, time};
 
 use super::*;
 use crate::{
     browser::{
         computer::fake_browser,
-        fake::{FakeBrowser, Reaction, Site, node},
         test::{URL, run_in},
     },
     user_secrets::Kept,

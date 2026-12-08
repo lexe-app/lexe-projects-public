@@ -9,13 +9,12 @@ use lexe_bot_core::{
     session::{SecretOutcome, SecretValue, ToHome},
     vault::{SecretEntry, Vault, VaultEntry},
 };
+use lexe_cloud_browser::fake::Site;
 use serde_json::{Map, Value, json};
 
 use super::{memory::system, routines, *};
 use crate::{
-    browser::{computer::fake_browser, fake::Site},
-    home::Home,
-    test_utils::site::FakeSite,
+    browser::computer::fake_browser, home::Home, test_utils::site::FakeSite,
     time,
 };
 

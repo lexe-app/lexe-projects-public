@@ -1,8 +1,10 @@
-# lexe.bot's crates in the public workspace (`..`). Recipes run in this
+# lexe.bot's crates in the public workspace (`..`), and lexe.cloud's browser
+# driver, which `lexebot` drives its browser with. Recipes run in this
 # directory.
 
-# The recipes check these crates alone, so that lexe.cloud's never fail them.
-crates := "-p lexe-bot-agent -p lexe-bot-client -p lexe-bot-core -p lexe-bot-wasm -p lexebot"
+# The recipes check these crates alone, so that lexe.cloud's others never fail
+# them.
+crates := "-p lexe-bot-agent -p lexe-bot-client -p lexe-bot-core -p lexe-bot-wasm -p lexe-cloud-browser -p lexebot"
 
 # Local Rust CI for AIs to quickly check their work.
 ai-rust-ci:

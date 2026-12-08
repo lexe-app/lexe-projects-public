@@ -2204,6 +2204,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexe-cloud-browser"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "image",
+ "lexe-hex",
+ "lexe-tokio",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "lexe-cloud-client"
 version = "0.0.0"
 dependencies = [
@@ -2444,6 +2465,7 @@ dependencies = [
  "lexe-bot-agent",
  "lexe-bot-core",
  "lexe-byte-array",
+ "lexe-cloud-browser",
  "lexe-crypto",
  "lexe-hex",
  "lexe-sha256",

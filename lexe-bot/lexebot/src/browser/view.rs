@@ -14,16 +14,16 @@ use lexe_bot_core::session::{
     BrowserControlOutcome, BrowserControlState, BrowserFrameOutcome,
     BrowserInput, BrowserViewState, KeyAct, PointerAct, PointerButton,
 };
-use lexe_tokio::task::LxTask;
-use tokio::time::{self, Instant};
-
-use super::{
+use lexe_cloud_browser::{
     driver::{
         Driver, Session,
         live::{self, FrameOutcome, Hold, Input, ViewState, ViewerId},
     },
     machine::Machine,
 };
+use lexe_tokio::task::LxTask;
+use tokio::time::{self, Instant};
+
 use crate::hub::ClientId;
 
 #[cfg(test)]

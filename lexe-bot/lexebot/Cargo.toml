@@ -34,6 +34,7 @@ test-utils = ["dep:axum", "lexe-bot-agent/test-utils"]
 lexe-bot-agent = { path = "../agent" }
 lexe-bot-core = { path = "../core" }
 lexe-byte-array = { workspace = true }
+lexe-cloud-browser = { path = "../../lexe-cloud/browser" }
 lexe-crypto = { workspace = true }
 lexe-hex = { workspace = true }
 lexe-sha256 = { workspace = true }
@@ -82,7 +83,6 @@ tokio-tungstenite = { workspace = true, features = [
 ] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-url = { workspace = true }
 
 # --- OPTIONAL --- #
 
@@ -94,8 +94,12 @@ security-framework = { workspace = true }
 [dev-dependencies]
 lexe-bot-agent = { path = "../agent", features = ["test-utils"] }
 lexe-bot-core = { path = "../core", features = ["test-utils"] }
+lexe-cloud-browser = { path = "../../lexe-cloud/browser", features = [
+    "test-utils",
+] }
 
 axum = { workspace = true, features = ["form", "ws"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+url = { workspace = true }

@@ -5,14 +5,14 @@
 //! does. `browser_type` also types a secret of the user's by its name into
 //! a field at the site the call names, which the card shows; such a call
 //! asks as `secret_request` does.
+//!
+//! [`driver::act`]: lexe_cloud_browser::driver::act
 
 use lexe_bot_agent::tools::shell::ShellTool;
 use lexe_bot_core::log::SecretUse;
+use lexe_cloud_browser::driver::act::{Act, Admit, Guarded, Key, Typed};
 
-use super::{
-    driver::act::{Act, Admit, Guarded, Key, Typed},
-    *,
-};
+use super::*;
 use crate::user_secrets;
 
 #[cfg(test)]

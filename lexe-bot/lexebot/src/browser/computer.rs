@@ -13,10 +13,9 @@ use lexe_bot_agent::computer::{self, Computer, ComputerError};
 use lexe_bot_agent::test_utils::{self, MemoryComputer};
 #[cfg(test)]
 use lexe_bot_core::session::ComputerState;
-
 #[cfg(test)]
-use super::fake::FakeBrowser;
-use super::machine::{
+use lexe_cloud_browser::fake::FakeBrowser;
+use lexe_cloud_browser::machine::{
     Connection, Exec, ExecOutput, ExitStatus, FileRead, Machine, MachineError,
 };
 

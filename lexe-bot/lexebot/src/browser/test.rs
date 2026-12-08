@@ -22,13 +22,11 @@ use lexe_bot_core::{
     session::{ComputerState, DeltaField},
 };
 use lexe_byte_array::ByteArray;
+use lexe_cloud_browser::fake::{Arrival, FakeBrowser, Site, node};
 use tokio::{net::TcpListener, time};
 
 use super::*;
-use crate::browser::{
-    computer::fake_browser,
-    fake::{Arrival, FakeBrowser, Site, node},
-};
+use crate::browser::computer::fake_browser;
 
 pub(super) const URL: &str = "https://example.com/quokkas";
 /// The most bytes of a page a read takes, in the tests of that bound.

@@ -2,7 +2,7 @@
 # directory.
 
 # The recipes check these crates alone, so that lexe.bot's never fail them.
-crates := "-p lexe-cloud-attest -p lexe-cloud-client -p lexe-cloud-core -p lexe-cloud-hostd -p lexe-cloud-log -p lexe-cloud-wasm"
+crates := "-p lexe-cloud-attest -p lexe-cloud-browser -p lexe-cloud-client -p lexe-cloud-core -p lexe-cloud-hostd -p lexe-cloud-log -p lexe-cloud-wasm"
 
 # Local Rust CI for AIs to quickly check their work.
 ai-rust-ci:

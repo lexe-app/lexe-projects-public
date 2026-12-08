@@ -45,6 +45,7 @@ image, provisions tenants and answers clients.
   the report, hostd's API, key derivation, and the messages of
   provisioning, desktop sessions and the key service.
 - `attest/`: `lexe-cloud-attest`, the verifier, as a library and a CLI.
+- `browser/`: `lexe-cloud-browser`, which drives a computer's browser.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
 - `client/`: `lexe-cloud-client`, which verifies a host before it talks to
   its hostd, and the `lexe-cloud` CLI.

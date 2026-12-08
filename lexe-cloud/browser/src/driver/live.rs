@@ -40,7 +40,7 @@ use tokio::{
 use url::Url;
 
 use super::{Driver, Session, State, Tab};
-use crate::browser::{
+use crate::{
     cdp::{
         Cdp, CdpError, Command, RawEvent, SessionId, dom,
         input::{

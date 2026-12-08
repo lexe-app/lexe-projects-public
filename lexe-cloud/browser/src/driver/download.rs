@@ -26,7 +26,7 @@ use std::{future, iter, mem};
 use tokio::sync::watch;
 
 use super::*;
-use crate::browser::cdp::{RawEvent, browser::DownloadBehavior};
+use crate::cdp::{RawEvent, browser::DownloadBehavior};
 
 /// The browser's downloads, as one task watches them.
 #[derive(Clone)]

@@ -10,7 +10,7 @@ use serde_json::json;
 use tokio::time;
 
 use super::*;
-use crate::browser::fake::{FakeBrowser, Site};
+use crate::fake::{FakeBrowser, Site};
 
 /// The directory of the tests' browser, as lexe.bot's.
 const DIR: &str = ".local/share/lexe-bot";

@@ -1,0 +1,48 @@
+[package]
+name = "lexe-cloud-browser"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "lexe.cloud: drive a computer's browser, which a person may watch and take"
+authors = { workspace = true }
+edition = { workspace = true }
+version = { workspace = true }
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# The fake browser and the computer it runs on, for other crates' tests.
+test-utils = []
+
+[dependencies]
+
+# --- LEXE --- #
+
+lexe-hex = { workspace = true }
+lexe-tokio = { workspace = true }
+
+# --- WORKSPACE --- #
+
+async-trait = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
+# The size of the live view's frames.
+image = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "process",
+    "rt",
+    "test-util",
+] }

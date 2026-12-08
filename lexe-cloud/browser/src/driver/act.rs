@@ -13,7 +13,7 @@
 use std::{borrow::Cow, iter};
 
 use super::*;
-use crate::browser::cdp::{
+use crate::cdp::{
     Command,
     dom::BackendNodeId,
     input::{self, KeyEventKind, MouseEventKind},
