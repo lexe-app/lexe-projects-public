@@ -68,6 +68,7 @@ use crate::{
 };
 
 mod accounts;
+mod attach;
 mod blobs;
 mod cloud;
 mod credits;
@@ -506,6 +507,18 @@ impl Backend for Remote {
             Effect::Disconnect => {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.disconnect_wallet().await })
+            }
+            Effect::OpenAttach { n, secret } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.open_attach(n, secret).await })
+            }
+            Effect::ApproveAttach { n, asking } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.approve_attach(n, asking).await })
+            }
+            Effect::AttachDeadline { n } => {
+                let ctx = ctx.clone();
+                Box::pin(async move { ctx.attach_deadline(n).await })
             }
             Effect::SetRenewal { renews } => {
                 let ctx = ctx.clone();

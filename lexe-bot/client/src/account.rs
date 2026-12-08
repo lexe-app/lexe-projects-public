@@ -16,10 +16,12 @@ use lexe_bot_core::{
         Payment, Period, PlanCheckoutRequest, PlanStatus, TopUpRequest,
         WalletStatus,
     },
+    attach::{AttachFlow, DeviceAttach, MachineHello},
     ids::{
         BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
         WriterId,
     },
+    keys::AttachSecret,
     log::{
         BlobRef, Body, ConnectionProvider as LogProvider, Deposit, Home,
         HomeKind as LogHomeKind, Lossless, MAX_ATTACHMENTS, MAX_MEMORY_LEN,
@@ -55,19 +57,19 @@ use crate::{
     secrets::SecretChanges,
     update::Update,
     view::{
-        AllowanceView, ApprovalMode, AttachmentView, CanView, ChatSummary,
-        ChatView, ComebackView, ComputerView, ConnectBy, ConnectState,
-        ConnectView, CreditEntryView, CreditHistoryView, CreditKind,
-        CreditsView, DeletionState, DeletionView, DepositView, DiskView,
-        DrawnFrom, EarlierDepositView, ErrorKind, ErrorView, HaltView,
-        HomeKind, HomeState, HomeUpdate, HomeView, MemoryAuthor, MemoryChange,
-        MemoryView, MissedView, ModelView, NextComputer, NotKeptReason,
-        OfferView, PayMethod, PaymentPurpose, PaymentState, PaymentView,
-        PeriodView, PlanAction, PlanRenewal, PlanState, PlanView, PortalView,
-        RenewsBy, RoutineRef, RoutineView, RunView, SandboxView, ScheduleView,
-        SearchView, SendMode, SendView, SettingsView, SyncState, SyncView,
-        ToolTitle, TurnOutcome, WaitingView, WalletKind, WalletStanding,
-        WalletView, WhyOut,
+        AllowanceView, ApprovalMode, AttachState, AttachmentView, CanView,
+        ChatSummary, ChatView, ComebackView, ComputerView, ConnectBy,
+        ConnectState, ConnectView, CreditEntryView, CreditHistoryView,
+        CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
+        DiskView, DrawnFrom, EarlierDepositView, ErrorKind, ErrorView,
+        HaltView, HomeKind, HomeState, HomeUpdate, HomeView, MemoryAuthor,
+        MemoryChange, MemoryView, MissedView, ModelView, NextComputer,
+        NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
+        PaymentView, PeriodView, PlanAction, PlanRenewal, PlanState, PlanView,
+        PortalView, RenewsBy, RoutineRef, RoutineView, RunView, SandboxView,
+        ScheduleView, SearchView, SendMode, SendView, SettingsView, SyncState,
+        SyncView, ToolTitle, TurnOutcome, WaitingView, WalletKind,
+        WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -275,6 +277,10 @@ pub(crate) struct AccountState {
     pub connecting: Option<Connecting>,
     /// How many flows this device started, which names the last.
     connects: u64,
+    /// The computer this device adds to the account, until cancelled.
+    pub attaching: Option<Attaching>,
+    /// How many computers this device began to add, which names the last.
+    attaches: u64,
     /// What each home can connect, as its session last said.
     pub connectable: BTreeMap<HomeId, ConnectionsState>,
     /// What the backend connects, as the account's last read said, which a
@@ -719,6 +725,8 @@ impl AccountState {
             portal: None,
             connecting: None,
             connects: 0,
+            attaching: None,
+            attaches: 0,
             connectable: BTreeMap::new(),
             cloud_connectable: None,
             connect_flows: BTreeMap::new(),
@@ -814,18 +822,24 @@ impl AccountState {
         self.forged_before += u64::from(dropped);
     }
 
-    /// Sets where the copy of the log is. Going live ends the first sync and
-    /// lists every chat, so a search under way runs again, by the task this
-    /// returns.
-    pub fn set_sync(&mut self, sync: SyncState) -> Option<Effect> {
-        let first_ended = self.first_sync && sync == SyncState::Live;
+    /// Sets where the copy of the log is. Going live opens a computer's
+    /// link held until then. The first time, it also ends the first sync and
+    /// lists every chat, so a search under way runs again. The tasks this
+    /// returns do both.
+    pub fn set_sync(&mut self, sync: SyncState) -> Vec<Effect> {
+        let live = sync == SyncState::Live;
+        let first_ended = self.first_sync && live;
         self.sync = sync;
-        if !first_ended {
-            return None;
+        let mut effects = Vec::new();
+        if live {
+            effects.extend(self.open_held_link());
         }
-        self.first_sync = false;
-        let query = self.search.as_ref()?.query().to_owned();
-        self.search(query)
+        if first_ended {
+            self.first_sync = false;
+            let query = self.search.as_ref().map(|s| s.query().to_owned());
+            effects.extend(query.and_then(|query| self.search(query)));
+        }
+        effects
     }
 
     /// What follows from a record the model accepted.
@@ -2645,6 +2659,97 @@ impl AccountState {
         })
     }
 
+    /// Shows the computer of `link`, as `lexebot login` showed it, in the
+    /// place of the one shown, which stops it. Unless the link isn't valid,
+    /// reads what the computer asks once the account follows the log, or
+    /// ends the flow if that takes longer than the flow can last.
+    pub fn open_attach(&mut self, link: &Secret) -> Vec<Effect> {
+        self.attaches += 1;
+        let n = self.attaches;
+        let Some(secret) = AttachSecret::from_link(link.expose()) else {
+            self.attaching = Some(Attaching {
+                n,
+                state: AttachState::Expired,
+                held: None,
+            });
+            return Vec::new();
+        };
+        self.attaching = Some(Attaching {
+            n,
+            state: AttachState::Opening,
+            held: Some(Held::Link(secret)),
+        });
+        match self.sync {
+            SyncState::Live => self.open_held_link().into_iter().collect(),
+            _ => vec![Effect::AttachDeadline { n }],
+        }
+    }
+
+    /// Reads what the computer asks, if the flow shown holds its link.
+    fn open_held_link(&mut self) -> Option<Effect> {
+        let attaching = self.attaching.as_mut()?;
+        let is_link = |held: &mut Held| matches!(held, Held::Link(_));
+        let Some(Held::Link(secret)) = attaching.held.take_if(is_link) else {
+            return None;
+        };
+        let n = attaching.n;
+        Some(Effect::OpenAttach { n, secret })
+    }
+
+    /// Ends flow `n` as run out if it still holds its link.
+    pub fn attach_held_out(&mut self, n: u64) {
+        if let Some(attaching) = self.attaching_mut(n)
+            && matches!(attaching.held, Some(Held::Link(_)))
+        {
+            attaching.state = AttachState::Expired;
+            attaching.held = None;
+        }
+    }
+
+    /// Flow `n`'s computer asks to be added, as `asking` says, while it is
+    /// shown.
+    pub fn attach_asking(&mut self, n: u64, asking: Asking) {
+        if let Some(attaching) = self.attaching_mut(n) {
+            attaching.state = AttachState::Asking {
+                name: asking.name.clone(),
+            };
+            attaching.held = Some(Held::Asking(asking));
+        }
+    }
+
+    /// The user's tap to add the computer that asks, as an effect that
+    /// replies to it.
+    pub fn approve_attach(&mut self) -> Result<Vec<Effect>, ErrorView> {
+        let no_one = || ErrorView::new(ErrorKind::Other, "No computer asks");
+        let attaching = self.attaching.as_mut().ok_or_else(no_one)?;
+        let is_asking = |held: &mut Held| matches!(held, Held::Asking(_));
+        let Some(Held::Asking(asking)) = attaching.held.take_if(is_asking)
+        else {
+            return Err(no_one());
+        };
+        attaching.state = AttachState::Waiting {
+            name: asking.name.clone(),
+        };
+        let n = attaching.n;
+        Ok(vec![Effect::ApproveAttach { n, asking }])
+    }
+
+    /// Shows flow `n` as `state`, while it is shown.
+    pub fn attach_moved(&mut self, n: u64, state: AttachState) {
+        if let Some(attaching) = self.attaching_mut(n) {
+            attaching.state = state;
+        }
+    }
+
+    /// Whether flow `n` is shown.
+    pub fn follows_attach(&self, n: u64) -> bool {
+        self.attaching.as_ref().is_some_and(|a| a.n == n)
+    }
+
+    fn attaching_mut(&mut self, n: u64) -> Option<&mut Attaching> {
+        self.attaching.as_mut().filter(|attaching| attaching.n == n)
+    }
+
     fn connecting_mut(&mut self, n: u64) -> Option<&mut Connecting> {
         self.connecting
             .as_mut()
@@ -3233,6 +3338,36 @@ impl Connecting {
             state: self.state.clone(),
         }
     }
+}
+
+/// A computer this device adds to the account, from the link that
+/// `lexebot login` showed on it.
+pub(crate) struct Attaching {
+    /// Names it, so that a task working for another changes nothing.
+    pub n: u64,
+    pub state: AttachState,
+    /// What the flow's next step needs, while it waits on this device.
+    pub held: Option<Held>,
+}
+
+/// What a flow holds while it waits on this device.
+pub(crate) enum Held {
+    /// The link's secret, until the account follows the log. Only then does
+    /// the device know every home of the account, which the computer must
+    /// not name.
+    Link(AttachSecret),
+    /// What the computer asks, until the user taps to add it.
+    Asking(Asking),
+}
+
+/// What a computer asks: to be added as the home that `hello` names, with
+/// the handshake that replies to it.
+pub(crate) struct Asking {
+    pub flow: AttachFlow,
+    pub device: DeviceAttach,
+    pub hello: MachineHello,
+    /// `hello`'s name, as a device shows it and registers the home by.
+    pub name: String,
 }
 
 /// The account's credit and plan, as the server last said them.

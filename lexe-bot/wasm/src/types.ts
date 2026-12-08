@@ -36,6 +36,11 @@ deletion: AccountDeletion | null,
  */
 email_change: EmailChange | null, 
 /**
+ * The computer this device adds to the account, from the link that
+ * `lexebot login` showed on it, until cancelled.
+ */
+attach: AttachState | null, 
+/**
  * How this device's copy of the account's log stands.
  */
 sync: SyncView, };
@@ -94,6 +99,13 @@ signed: boolean, } | { "kind": "answering", allow: boolean, } | { "kind": "answe
  * The device that answered, by its name, if this client knows it.
  */
 by: string | null, };
+
+/**
+ * Where adding a computer stands, tagged by its `kind`: from `opening` to
+ * `asking`, `waiting`, `adding` and `added`, or to an end that adds
+ * nothing.
+ */
+export type AttachState = { "kind": "opening" } | { "kind": "asking", name: string, } | { "kind": "waiting", name: string, } | { "kind": "adding", name: string, } | { "kind": "added", name: string, } | { "kind": "declined" } | { "kind": "expired" } | { "kind": "failed", error: ErrorView, };
 
 /**
  * A file attached to a message or given back by a tool.
@@ -1114,7 +1126,7 @@ model: string | null,
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
  * message with files may have no text.
  */
-attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
+attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
 
 /**
  * What a mailed link does.

@@ -19,8 +19,8 @@ use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
-        AppendRequest, AppendResponse, AuthResponse, BotErrorKind, ConnectFlow,
-        ConnectStarted, ConnectState as FlowState, CreditEntry,
+        AppendRequest, AppendResponse, AttachRead, AuthResponse, BotErrorKind,
+        ConnectFlow, ConnectStarted, ConnectState as FlowState, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeleteAccountRequest,
         DeletedDesktop, EmailRequest, ErrorData, ErrorResponse, FlowResponse,
         HomeConfig, HomeStatus, LinkPurpose as WireLinkPurpose, LinkRequest,
@@ -39,6 +39,7 @@ use lexe_bot_core::{
         WalletKind as WireWalletKind, WalletStanding as WireStanding,
         WalletStatus,
     },
+    attach::AttachMessage,
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
@@ -138,6 +139,7 @@ use crate::{
     },
 };
 
+mod attach;
 mod blobs;
 mod disk;
 mod files;
@@ -201,6 +203,9 @@ struct Servers {
     homes: BTreeMap<HomeId, PutHomeRequest>,
     /// Whose each home is, where an account told the server of it.
     owners: BTreeMap<HomeId, AccountNumber>,
+    /// The attach mailbox's first messages, by their flow's id in hex, as
+    /// each computer posted it.
+    hellos: BTreeMap<String, AttachMessage>,
     host: Option<FakeHost>,
     /// lexe.cloud's key host, which the control plane offers.
     key_host: FakeKeyHost,
@@ -628,6 +633,7 @@ impl Servers {
                 self.put_home(bearer, path, &body),
             (Method::Delete, path) if path.starts_with("/v1/homes/") =>
                 self.delete_home(bearer, path),
+            (Method::Get, "/v1/attach/1") => self.read_hello(bearer, path),
             (Method::Post, "/v1/log/append") => self.append(bearer, &body, now),
             (Method::Get, "/v1/log/read") =>
                 self.read_log(bearer, path.split_once('?').unwrap().1),
@@ -1433,6 +1439,18 @@ impl Servers {
         }
         self.deleted_homes.push(home);
         Ok(json!({}))
+    }
+
+    /// The first message of the flow that `path`'s query names. 404 for a
+    /// flow it doesn't know, as for one ended.
+    fn read_hello(&self, bearer: Option<Bearer>, path: &str) -> Answer {
+        bot_account(bearer)?;
+        let flow = path.split_once("?flow=").map_or("", |(_, flow)| flow);
+        let Some(message) = self.hellos.get(flow).cloned() else {
+            return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
+        };
+        let message = Some(message);
+        Ok(json!(AttachRead { message }))
     }
 
     fn append(

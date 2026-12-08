@@ -192,6 +192,9 @@ pub struct AccountView {
     pub deletion: Option<AccountDeletion>,
     /// A change of the email under way, or why the last was refused.
     pub email_change: Option<EmailChange>,
+    /// The computer this device adds to the account, from the link that
+    /// `lexebot login` showed on it, until cancelled.
+    pub attach: Option<AttachState>,
     /// How this device's copy of the account's log stands.
     pub sync: SyncView,
 }
@@ -243,6 +246,35 @@ pub enum EmailChange {
     Removing,
     /// Refused, or unanswered, so the email is as it was.
     Refused { error: ErrorView },
+}
+
+/// Where adding a computer stands, tagged by its `kind`: from `opening` to
+/// `asking`, `waiting`, `adding` and `added`, or to an end that adds
+/// nothing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AttachState {
+    /// Reading what the computer asks, once the account follows the log.
+    Opening,
+    /// The computer asks to be added as `name`, which `approve_attach`
+    /// does.
+    Asking { name: String },
+    /// This device replied, and the computer's user checks the account's
+    /// number there and types yes.
+    Waiting { name: String },
+    /// The computer's user typed yes, and this device adds it.
+    Adding { name: String },
+    /// The computer is a home of the account, paired with this device.
+    Added { name: String },
+    /// The computer's user didn't type yes, so nothing was added.
+    Declined,
+    /// The link isn't valid, or it ran out.
+    Expired,
+    /// The computer wasn't added, as `error` says: lexe.bot's limit on
+    /// computers above all.
+    Failed { error: ErrorView },
 }
 
 /// How this device's copy of the account's log stands.

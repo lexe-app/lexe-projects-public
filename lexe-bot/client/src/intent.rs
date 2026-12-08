@@ -276,6 +276,18 @@ pub enum Intent {
         home: String,
         name: String,
     },
+    /// Opens `link`, which `lexebot login` showed on a computer, as opened
+    /// or pasted: the account's `attach` shows what the computer asks. It
+    /// replaces the one shown.
+    OpenAttach {
+        link: Secret,
+    },
+    /// Adds the computer that the account's `attach` asks for: this device
+    /// replies, and adds it once its user types yes there.
+    ApproveAttach,
+    /// Forgets the account's `attach`, which stops it. A computer that this
+    /// device replied to then waits for it in vain.
+    CancelAttach,
 
     // --- Credit --- //
     /// Reads the credit history's first page, which `credit_history` then

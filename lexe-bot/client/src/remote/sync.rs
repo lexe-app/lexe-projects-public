@@ -667,7 +667,7 @@ impl Ctx {
         let mut verdicts = Vec::with_capacity(entries.len());
         let mut refused = None;
         let mut credit_spent = false;
-        let mut searched = None;
+        let mut went_live = Vec::new();
         let mut first_ended = false;
         let mut heard = BTreeSet::new();
         self.in_slices(|| {
@@ -692,7 +692,7 @@ impl Ctx {
                 heard.append(&mut account.state.homes_heard);
                 if !more && seq >= latest && refused.is_none() {
                     first_ended = account.state.first_sync;
-                    searched = account.state.set_sync(SyncState::Live);
+                    went_live = account.state.set_sync(SyncState::Live);
                 }
                 more
             });
@@ -702,7 +702,7 @@ impl Ctx {
         if credit_spent {
             self.refresh_credit();
         }
-        self.run_effect(searched);
+        self.run_effects(went_live);
         // A home that wrote is up, so its session, if it waits to try again,
         // tries at once.
         for home in heard {
@@ -851,15 +851,15 @@ impl Ctx {
     }
 
     fn set_sync(&self, sync: SyncState) {
-        let searched =
+        let effects =
             self.update_account(|account| account.state.set_sync(sync));
-        self.run_effect(searched.flatten());
+        self.run_effects(effects.unwrap_or_default());
     }
 
-    /// Runs `effect`, if any, as the client runs an intent's.
-    fn run_effect(&self, effect: Option<Effect>) {
+    /// Runs `effects`, as the client runs an intent's.
+    fn run_effects(&self, effects: Vec<Effect>) {
         if let Some(client) = self.client.upgrade() {
-            client.run(effect.into_iter().collect());
+            client.run(effects);
         }
     }
 

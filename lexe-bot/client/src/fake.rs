@@ -22,6 +22,8 @@
 //!   step of a wake. "Work laptop" is a machine home this device isn't paired
 //!   with: it answers requests, but streams nothing until paired with
 //!   [`PAIRING_CODE`].
+//! - The link of any computer to add names "Studio desktop", which a few
+//!   seconds after its approval is a machine home paired with this device.
 //! - The agent answers a message with reasoning, a markdown reply, a shell
 //!   command and its output, and a call to write a file that waits for
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
@@ -94,12 +96,13 @@ use lexe_bot_core::{
         PaymentPurpose, PaymentState, Period, PlanState, PlanStatus,
         WalletKind, WalletStanding, WalletStatus,
     },
+    attach::{DeviceAttach, MachineAttach, MachineHello},
     browser::{self as agent_browser, HandOver},
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
     },
-    keys::{BotSeed, HomeKey},
+    keys::{AttachSecret, BotSeed, HomeKey},
     log::{
         BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
         Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
@@ -134,7 +137,8 @@ use ts_rs::TS;
 
 use crate::{
     account::{
-        AccountState, CreditRead, Credits, Purchase, ReadyWake, RefusedWake,
+        AccountState, Asking, CreditRead, Credits, Purchase, ReadyWake,
+        RefusedWake,
     },
     client::{Account, Backend, Client, Effect, File, Inner, Session, State},
     connections::{
@@ -149,9 +153,9 @@ use crate::{
     platform::{BoxFuture, Lease, Platform},
     search,
     view::{
-        self, AccountDeletion, AttachmentView, CodeTask, ComputerView,
-        ConnectState, DeletionState, EmailChange, ErrorKind, ErrorView,
-        HomeState, LinkPurpose, LinkView, PairingState, PortalView,
+        self, AccountDeletion, AttachState, AttachmentView, CodeTask,
+        ComputerView, ConnectState, DeletionState, EmailChange, ErrorKind,
+        ErrorView, HomeState, LinkPurpose, LinkView, PairingState, PortalView,
         RenewalView, SessionStep, SessionTask, SignupPolicy, SyncState,
         WakeStep,
     },
@@ -964,6 +968,13 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.paste_wallet(n, uri, wallet).await }),
             Effect::Disconnect =>
                 Box::pin(async move { ctx.disconnect_wallet().await }),
+            Effect::OpenAttach { n, secret } =>
+                Box::pin(async move { ctx.open_attach(n, secret).await }),
+            Effect::ApproveAttach { n, asking } =>
+                Box::pin(async move { ctx.approve_attach(n, asking).await }),
+            // The fake's account follows the log from the start, so it never
+            // holds a link.
+            Effect::AttachDeadline { .. } => return,
             // The fake's homes answer every request.
             Effect::FilesDeadline { .. } | Effect::SecretDeadline { .. } =>
                 return,
@@ -1050,6 +1061,8 @@ impl Ctx {
     /// How long a flow that connects a wallet lasts, in seconds, as the
     /// server's.
     const FLOW_SECS: u64 = 10 * 60;
+    /// What every computer that a link adds calls itself.
+    const COMPUTER_NAME: &str = "Studio desktop";
     /// How long a mailed link lasts, in seconds, as the server's.
     const LINK_SECS: u64 = 60 * 60;
     /// How long after it starts the account is deleted or reset elsewhere,
@@ -2285,6 +2298,71 @@ impl Ctx {
             account.state.deletions.remove(&home);
             account.state.home_states.remove(&home);
         });
+    }
+
+    /// The computer of flow `n` asks, a while later, to be added as
+    /// [`Self::COMPUTER_NAME`].
+    async fn open_attach(&self, n: u64, secret: AttachSecret) {
+        self.platform.sleep(Self::LATENCY).await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let rng = &mut SysRng::new();
+        let hello = MachineHello {
+            home: self.lock().next_id(),
+            home_pk: *HomeKey::from_rng(rng).public_key(),
+            name: Self::COMPUTER_NAME.to_owned(),
+        };
+        let (_, message) =
+            MachineAttach::start(rng, &secret, &hello).expect("A hello fits");
+        let (device, hello) = DeviceAttach::read_hello(rng, &secret, &message)
+            .expect("The device reads the hello");
+        let asking = Asking {
+            flow: secret.derive_flow_id(),
+            device,
+            hello,
+            name: Self::COMPUTER_NAME.to_owned(),
+        };
+        client.update_account(|account| account.state.attach_asking(n, asking));
+    }
+
+    /// Adds the computer of flow `n`, a while later, as if its user typed
+    /// yes: this device writes its `home` record, and is paired with it.
+    async fn approve_attach(&self, n: u64, asking: Asking) {
+        self.platform
+            .sleep(Duration::from_secs(Self::SETTLE_SECS))
+            .await;
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        let home = asking.hello.home;
+        let now = self.platform.now_ms();
+        let mut world = self.lock();
+        let written = client.update_account(|account| {
+            let state = &mut account.state;
+            if !state.follows_attach(n) {
+                return None;
+            }
+            // The fake home signs with a key of its own, not the hello's.
+            let body = Body::Home(Home {
+                home,
+                home_kind: HomeKind::Machine.into(),
+                name: asking.name.clone(),
+                pk: world.new_home(home, HomeKind::Machine),
+                retired: false,
+                rest: Map::new(),
+            });
+            let record = state.write(now, body, &account.keys).ok()?;
+            let added = AttachState::Added { name: asking.name };
+            state.attach_moved(n, added);
+            Some(record)
+        });
+        if let Some(record) = written.flatten() {
+            world.uploads.push(record);
+            drop(world);
+            self.upload();
+            self.open_session(home);
+        }
     }
 
     /// Starts payment `n` as the server does, a while later, for
@@ -4793,14 +4871,7 @@ impl World {
     }
 
     fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
-        let account_pk = self.account_key.public_key();
-        let mut fake = FakeHome::new(home, kind, account_pk, self.epoch);
-        // The home reads the log from the start, as `lexebot` does.
-        for (i, record) in self.log.iter().enumerate() {
-            let _ = fake.model.apply(i as u64 + 1, record.clone());
-        }
-        let pk = *fake.key.public_key();
-        self.homes.insert(home, fake);
+        let pk = self.new_home(home, kind);
         let device = self.device;
         self.write(
             device,
@@ -4814,6 +4885,20 @@ impl World {
                 rest: Map::new(),
             }),
         );
+    }
+
+    /// Starts home `home`, which no `home` record names yet; returns its
+    /// key.
+    fn new_home(&mut self, home: HomeId, kind: HomeKind) -> ed25519::PublicKey {
+        let account_pk = self.account_key.public_key();
+        let mut fake = FakeHome::new(home, kind, account_pk, self.epoch);
+        // The home reads the log from the start, as `lexebot` does.
+        for (i, record) in self.log.iter().enumerate() {
+            let _ = fake.model.apply(i as u64 + 1, record.clone());
+        }
+        let pk = *fake.key.public_key();
+        self.homes.insert(home, fake);
+        pk
     }
 
     /// Signs `record` with its writer's key and appends it to the log;
@@ -10777,6 +10862,37 @@ mod test {
         let too_long = "Too long to send: attach it as a file";
         let errors = ui.errors.drain(..).collect::<Vec<_>>();
         assert_eq!(errors, [ErrorView::new(ErrorKind::Other, too_long)]);
+    }
+
+    /// A link that isn't one ends at once; a computer's is added once
+    /// approved, as a home this device is paired with.
+    #[tokio::test(start_paused = true)]
+    async fn adds_a_computer() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let attach = |m: &Mirror| account(m).and_then(|a| a.attach.clone());
+
+        let link = Secret::new("https://lexe.bot/add#not-a-secret");
+        client.dispatch(Intent::OpenAttach { link });
+        ui.until("expired", |m| attach(m) == Some(AttachState::Expired))
+            .await;
+
+        let link = format!("https://lexe.bot/add#{}", "A".repeat(22));
+        client.dispatch(Intent::OpenAttach {
+            link: Secret::new(link),
+        });
+        let name = Ctx::COMPUTER_NAME.to_owned();
+        let asking = AttachState::Asking { name: name.clone() };
+        ui.until("asking", |m| attach(m) == Some(asking.clone()))
+            .await;
+        client.dispatch(Intent::ApproveAttach);
+        let added = AttachState::Added { name: name.clone() };
+        ui.until("added", |m| attach(m) == Some(added.clone()))
+            .await;
+        let home = ui.mirror.homes.iter().find(|h| h.name == name);
+        assert!(matches!(home.unwrap().state, HomeState::Online { .. }));
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 
     /// The machine home streams once paired, and `stop` ends a turn early.

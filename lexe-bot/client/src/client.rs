@@ -26,6 +26,7 @@ use lexe_bot_core::{
     ids::{
         AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
     },
+    keys::AttachSecret,
     log::{
         Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
         Routine, Schedule, SendMode as LogSendMode,
@@ -38,7 +39,7 @@ use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
 
 use crate::{
-    account::{AccountState, Changed, Paying, Purchase},
+    account::{AccountState, Asking, Changed, Paying, Purchase},
     files::{Call, FileRangeView, FileWrittenView},
     intent::{Intent, Secret},
     keys::Keys,
@@ -154,6 +155,22 @@ pub(crate) enum Effect {
     },
     /// Disconnects the wallet.
     Disconnect,
+    /// Reads what the computer of flow `n` asks, from its link's `secret`.
+    OpenAttach {
+        n: u64,
+        secret: AttachSecret,
+    },
+    /// Replies to the computer of flow `n`, which `asking` holds, then adds
+    /// it once its user types yes.
+    ApproveAttach {
+        n: u64,
+        asking: Asking,
+    },
+    /// Ends flow `n` as run out if it still holds its link after a flow's
+    /// life, [`LIFE_SECS`](lexe_bot_core::attach::AttachFlow::LIFE_SECS).
+    AttachDeadline {
+        n: u64,
+    },
     /// Fails `home`'s file request `request` if it is still unanswered
     /// after `wait`: [`ANSWER_WAIT`](crate::files::ANSWER_WAIT), or a
     /// call's [`CALL_WAIT`](crate::files::CALL_WAIT).
@@ -1183,6 +1200,11 @@ impl State {
                     changing_password: account.changing_password,
                     deletion: account.deletion.clone(),
                     email_change: account.email_change.clone(),
+                    attach: account
+                        .state
+                        .attaching
+                        .as_ref()
+                        .map(|attaching| attaching.state.clone()),
                     sync: account.state.sync_view(),
                 },
             },
@@ -1569,6 +1591,12 @@ impl Account {
                 return Ok(Vec::new());
             }
             Intent::DisconnectWallet => return Ok(vec![Effect::Disconnect]),
+            Intent::OpenAttach { link } => return Ok(state.open_attach(&link)),
+            Intent::ApproveAttach => return state.approve_attach(),
+            Intent::CancelAttach => {
+                state.attaching = None;
+                return Ok(Vec::new());
+            }
             Intent::DeleteHome { home, name } => {
                 let (home, retire) = state.delete_home(&home, &name)?;
                 let mut effects = Vec::new();
