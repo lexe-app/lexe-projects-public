@@ -1125,7 +1125,7 @@ async fn a_secret_past_the_hidden_fields_cap_isnt_typed() {
     assert_eq!(inserts(), 2);
 }
 
-fn test_driver() -> Driver {
+pub(super) fn test_driver() -> Driver {
     Driver::new(config())
 }
 
@@ -1182,7 +1182,7 @@ impl Admit for Anywhere {
 }
 
 /// An editable field.
-fn field(id: usize, role: &str, name: &str) -> Value {
+pub(super) fn field(id: usize, role: &str, name: &str) -> Value {
     let mut field = node(id, role, name, &[]);
     let editable = json!({ "value": "plaintext" });
     field["properties"] = json!([{ "name": "editable", "value": editable }]);
@@ -1190,12 +1190,12 @@ fn field(id: usize, role: &str, name: &str) -> Value {
 }
 
 /// `text`, as a secret any page may take.
-fn guarded(text: &str) -> Typed {
+pub(super) fn guarded(text: &str) -> Typed {
     Typed::Guarded(Guarded::new(text.to_owned(), Anywhere))
 }
 
 /// The reference of the first of `lines` that names `thing`, as `e3`.
-fn reference(lines: &[String], thing: &str) -> String {
+pub(super) fn reference(lines: &[String], thing: &str) -> String {
     let named = format!("\"{thing}\"");
     let line = lines.iter().find(|line| line.contains(&named)).unwrap();
     let (_, rest) = line.rsplit_once('[').unwrap();
@@ -1219,7 +1219,7 @@ async fn type_into(
 
 /// All an act's answer says of the page: what it acted on, and the page's
 /// address, title and lines, or the lines that changed.
-fn said(outcome: &Outcome) -> String {
+pub(super) fn said(outcome: &Outcome) -> String {
     let mut said = outcome.did.clone().unwrap_or_default();
     match &outcome.shown {
         Shown::Page { loaded, .. } => said.push_str(&shown(loaded)),
@@ -1267,7 +1267,7 @@ fn serve(browser: &FakeBrowser, url: &str, title: &str) {
     browser.serve(url, site);
 }
 
-async fn open(
+pub(super) async fn open(
     driver: &Driver,
     computer: &dyn Machine,
     url: &str,
@@ -1275,7 +1275,7 @@ async fn open(
     open_in(driver, computer, None, url).await
 }
 
-async fn open_in(
+pub(super) async fn open_in(
     driver: &Driver,
     computer: &dyn Machine,
     session: Option<Session>,
@@ -1289,7 +1289,7 @@ async fn open_in(
     }
 }
 
-async fn read(
+pub(super) async fn read(
     driver: &Driver,
     computer: &dyn Machine,
     session: Option<Session>,
@@ -1299,7 +1299,7 @@ async fn read(
 }
 
 /// The tabs' numbers, and which are in use, as `session` sees them.
-async fn listed(
+pub(super) async fn listed(
     driver: &Driver,
     computer: &dyn Machine,
     session: Option<Session>,

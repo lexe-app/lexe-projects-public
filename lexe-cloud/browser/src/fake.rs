@@ -116,8 +116,10 @@ struct Fake {
     remotes: HashMap<String, (i64, String)>,
     /// The elements that are password fields.
     passwords: Vec<i64>,
-    /// What a click on each element does, and a press of each key.
+    /// What a click on each element does, a hover over it, and a press of
+    /// each key.
     clicks: HashMap<i64, Vec<Reaction>>,
+    hovers: HashMap<i64, Vec<Reaction>>,
     keys: HashMap<String, Vec<Reaction>>,
     /// The element over each element that covers it, and the xs it covers.
     covers: HashMap<i64, (i64, Range<i64>)>,
@@ -332,6 +334,12 @@ impl FakeBrowser {
     /// Has a click on element `id` do `reactions`.
     pub fn on_click(&self, id: i64, reactions: Vec<Reaction>) {
         self.0.lock().unwrap().clicks.insert(id, reactions);
+    }
+
+    /// Has the mouse's move onto element `id`, with no button held, do
+    /// `reactions`.
+    pub fn on_hover(&self, id: i64, reactions: Vec<Reaction>) {
+        self.0.lock().unwrap().hovers.insert(id, reactions);
     }
 
     /// Has a press of `key` do `reactions`; a select-all presses `a`.
@@ -919,6 +927,18 @@ impl Fake {
                 sent.extend(self.go(session, &url, false));
                 return (sent, false);
             }
+            "Page.reload" => {
+                let url = self.tab_mut(session).map(|tab| tab.url.clone());
+                let Some(url) = url else {
+                    return (
+                        vec![error("Session with given id not found")],
+                        false,
+                    );
+                };
+                let mut sent = vec![result(json!({}))];
+                sent.extend(self.go(session, &url, false));
+                return (sent, false);
+            }
             "Page.setInterceptFileChooserDialog" => {
                 self.catching = params["enabled"] == json!(true);
                 result(json!({}))
@@ -1056,13 +1076,32 @@ impl Fake {
                 if kind == "mousePressed" && self.holding_presses {
                     return (Vec::new(), false);
                 }
-                if kind != "mouseReleased" {
-                    return (vec![result(json!({}))], false);
-                }
                 let x = params["x"].as_f64().unwrap_or_default();
                 let y = params["y"].as_f64().unwrap_or_default();
                 let (x, y) = (x.round() as i64, y.round() as i64);
                 let y = y + self.scroll(session);
+                let held = params["buttons"].as_u64().unwrap_or_default() > 0;
+                match kind {
+                    "mouseReleased" => (),
+                    // The page scrolls, as far as it goes up.
+                    "mouseWheel" => {
+                        let dy = params["deltaY"].as_f64().unwrap_or_default();
+                        if let Some(scroll) = self.scroll_mut(session) {
+                            *scroll = (*scroll + dy.round() as i64).max(0);
+                        }
+                        return (vec![result(json!({}))], false);
+                    }
+                    "mouseMoved" if !held => {
+                        let hovered = self.at(session, x, y);
+                        let reactions = self.hovers.get(&hovered).cloned();
+                        let reactions = reactions.unwrap_or_default();
+                        let answer = result(json!({}));
+                        let sent =
+                            self.react(session, hovered, reactions, answer);
+                        return (sent, false);
+                    }
+                    _ => return (vec![result(json!({}))], false),
+                }
                 let mut clicked = self.at(session, x, y);
                 // A press on a frame of another process lands in its page.
                 if let Some((frame, owner)) = self.remote_in(session)

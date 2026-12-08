@@ -413,7 +413,11 @@ impl Refs {
     }
 
     /// Whether `node` of `session`'s frames reads as a password field.
-    fn hides(&self, session: &SessionId, node: BackendNodeId) -> bool {
+    pub(crate) fn hides(
+        &self,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> bool {
         let key = (session.clone(), node);
         self.passwords.contains(&key) || self.secrets.contains(&key)
     }

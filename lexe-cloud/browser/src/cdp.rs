@@ -966,6 +966,15 @@ pub mod page {
         type Returns = Empty;
     }
 
+    /// `Page.reload`, from the browser's cache where it may.
+    #[derive(Serialize)]
+    pub struct Reload {}
+
+    impl Command for Reload {
+        const METHOD: &'static str = "Page.reload";
+        type Returns = Empty;
+    }
+
     /// `Page.setInterceptFileChooserDialog`: a file chooser the page opens
     /// is [`FileChooserOpened`] instead of a window.
     #[derive(Serialize)]

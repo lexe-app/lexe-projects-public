@@ -374,6 +374,8 @@ impl Driver {
     const QUIET: Duration = Duration::from_secs(2);
     /// How long the browser may take to start, as from a cold disk.
     const START_SECS: u64 = 60;
+    /// The longest a [`Self::settle`] waits, whatever its caller asks.
+    pub const MAX_SETTLE: Duration = Duration::from_secs(10 * 60);
     /// The browser's flags, beside its profile.
     const FLAGS: &[&str] = &[
         // DevTools on a port it picks.
@@ -506,6 +508,84 @@ impl Driver {
             let target = target.ok_or_else(helpers::no_tab)?;
             let loading = open.arrive(&target).await?;
             open.look(&target, loading).await
+        }
+        .await;
+        using.keep(computer).await;
+        read
+    }
+
+    /// Opens a new tab, `session`'s from now on, and goes to `url` in it if
+    /// one is given, as [`Self::open`] does. The session's tab before stays
+    /// open, as no session's.
+    pub async fn open_tab(
+        &self,
+        computer: &dyn Machine,
+        session: Option<Session>,
+        url: Option<&Url>,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Outcome, DriverError> {
+        let mut using = self.using_for(computer, session, say).await?;
+        let outcome = async {
+            let open = using.open();
+            let target = open.new_tab(session).await?;
+            let mut outcome = match url {
+                Some(url) => open.go(computer, &target, url).await?,
+                None => {
+                    let (loaded, happened) = open.look(&target, false).await?;
+                    let shown = Shown::Page {
+                        loaded,
+                        new_tab: None,
+                    };
+                    Outcome {
+                        did: None,
+                        shown,
+                        happened,
+                    }
+                }
+            };
+            if let Shown::Page { new_tab, .. } = &mut outcome.shown {
+                let known = open.sessions.known.get(&target);
+                *new_tab = known.map(|known| known.number);
+            }
+            Ok(outcome)
+        }
+        .await;
+        using.keep(computer).await;
+        outcome
+    }
+
+    /// Waits for the page in `session`'s tab to load, for `until` at most,
+    /// or [`Self::MAX_SETTLE`] if longer, then to go quiet, as
+    /// [`Self::open`] does; then reads it, as [`Self::read`] does. Its
+    /// `loading` says whether the wait ended first.
+    pub async fn settle(
+        &self,
+        computer: &dyn Machine,
+        session: Option<Session>,
+        until: Duration,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(Loaded, Happened), DriverError> {
+        let mut using = self.using_for(computer, session, say).await?;
+        let read = async {
+            let open = using.open();
+            let target = open.session_tab(session).await?;
+            let target = target.ok_or_else(helpers::no_tab)?;
+            // A blank tab, or one of the browser's own pages, has none to
+            // come.
+            let known = open.sessions.known.get(&target);
+            if !known.is_some_and(|known| helpers::is_web(&known.url)) {
+                return open.look(&target, false).await;
+            }
+            let give_up = Instant::now() + until.min(Self::MAX_SETTLE);
+            let on = Some(open.tab(&target)?.session.clone());
+            // Enabled anew, the tab's lifecycle events come again from its
+            // page's start.
+            let mut events = open.cdp.events();
+            let lifecycle = page::SetLifecycleEventsEnabled { enabled: true };
+            let enabled = open.cdp.call(on.as_ref(), &lifecycle).await;
+            enabled.map_err(helpers::failed)?;
+            let loaded = open.settle_tab(&mut events, &target, give_up).await?;
+            open.look(&target, !loaded).await
         }
         .await;
         using.keep(computer).await;
@@ -804,11 +884,15 @@ impl Driver {
         live: Arc<Live>,
         idle: Duration,
     ) {
-        let mut at = Instant::now() + idle;
+        // An idle past what an `Instant` reaches never comes.
+        let Some(mut at) = Instant::now().checked_add(idle) else {
+            return;
+        };
         loop {
             time::sleep_until(at).await;
-            match live.used() {
-                Some(used) if used + idle > at => at = used + idle,
+            match live.used().map(|used| used.checked_add(idle)) {
+                Some(None) => return,
+                Some(Some(until)) if until > at => at = until,
                 _ => break,
             }
         }
@@ -1439,14 +1523,7 @@ impl Open {
             let Ok(described) = cdp.call(Some(session), &describe).await else {
                 continue;
             };
-            let attributes = described.node.attributes;
-            let password = attributes.chunks(2).any(|pair| {
-                pair[0].eq_ignore_ascii_case("type")
-                    && pair
-                        .get(1)
-                        .is_some_and(|t| t.eq_ignore_ascii_case("password"))
-            });
-            if password {
+            if helpers::is_password(&described.node.attributes) {
                 passwords.insert(id);
             }
         }
@@ -1887,6 +1964,17 @@ impl Drop for Using {
 
 mod helpers {
     use super::*;
+
+    /// Whether an element of `attributes`, as name and value in turn, is a
+    /// password field.
+    pub(super) fn is_password(attributes: &[String]) -> bool {
+        attributes.chunks(2).any(|pair| {
+            pair[0].eq_ignore_ascii_case("type")
+                && pair
+                    .get(1)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+        })
+    }
 
     /// The whole path that `script`, run in the home directory with `args`,
     /// prints, if it does.

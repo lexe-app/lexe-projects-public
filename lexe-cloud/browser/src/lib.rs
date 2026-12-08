@@ -68,9 +68,12 @@
 //!   marks 100 fields at most, past which nothing is typed
 //!   (`driver::test::a_secret_past_the_hidden_fields_cap_isnt_typed`). This
 //!   hides what the field holds, not wherever the page or the browser moves it.
-//!   These may still show it: a copy the page makes, in its text or another
-//!   field; the next page's address, where a form puts its fields; a name in
-//!   another frame; and, under 4 characters, any name. And the marks are a
+//!   No drag starts on such a field, or on a password field: it is refused
+//!   before the page gets any input
+//!   (`driver::act::test::a_drag_never_starts_on_a_hidden_field`). These may
+//!   still show it: a copy the page makes, in its text or another field; the
+//!   next page's address, where a form puts its fields; a name in another
+//!   frame; and, under 4 characters, any name. And the marks are a
 //!   connection's: one new to a browser that ran on, as after the computer
 //!   slept or lexebot restarted, has none, and a browser that restarts and
 //!   restores its session fills the fields again, as new ones.

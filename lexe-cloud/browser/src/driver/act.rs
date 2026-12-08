@@ -1,9 +1,11 @@
 //! Acts on a page as a person's hand would. A click is the mouse's, once the
 //! thing is scrolled into view and drawn there, at the first of a few of its
-//! points, its middle first, where a click reaches it. Typing is the
-//! keyboard's, as its input method types, so the page's own code sees it as
-//! typed. A choice from a list is made with the list's keys, and a file goes
-//! in through the file chooser a click opens. No script runs in the page.
+//! points, its middle first, where a click reaches it. A hover moves the mouse
+//! to that point, a drag presses there and moves to the other thing's point,
+//! and a scroll turns the wheel. Typing is the keyboard's, as its input method
+//! types, so the page's own code sees it as typed. A choice from a list is
+//! made with the list's keys, and a file goes in through the file chooser a
+//! click opens. No script runs in the page.
 //!
 //! Each act then waits for what it set off: a page it loads, or a tab it
 //! opens, as `browser_open` waits, or else for the requests it made to be
@@ -18,6 +20,9 @@ use crate::cdp::{
     dom::BackendNodeId,
     input::{self, KeyEventKind, MouseEventKind},
 };
+
+#[cfg(test)]
+mod test;
 
 /// An act on the page in a session's tab. A `reference` is `browser_read`'s,
 /// as `e12`.
@@ -45,6 +50,32 @@ pub enum Act {
     },
     Press(Key),
     Back,
+    Forward,
+    /// Loads the page anew.
+    Reload,
+    /// Turns the mouse's wheel by `dx` and `dy` CSS pixels, at most
+    /// [`Act::MAX_SCROLL`] each way: over the thing, if a reference is given,
+    /// else over the middle of the tab.
+    Scroll {
+        reference: Option<String>,
+        dx: i32,
+        dy: i32,
+    },
+    /// Moves the mouse onto a thing.
+    Hover {
+        reference: String,
+    },
+    /// Drags a thing onto another with the mouse, both showing at once.
+    Drag {
+        from: String,
+        to: String,
+    },
+    /// Checks a checkbox, radio button or switch, or unchecks one but a
+    /// radio button, as `checked` says, with a click if it isn't so already.
+    Check {
+        reference: String,
+        checked: bool,
+    },
 }
 
 /// What [`Act::Type`] types.
@@ -131,6 +162,11 @@ struct Thing {
     /// Whether one can type into it.
     editable: bool,
     readonly: bool,
+    /// Whether it is checked, not unchecked or mixed.
+    checked: bool,
+    /// Whether it hides what it holds: a password field, or one a
+    /// [`Guarded`] text went into.
+    hides: bool,
     /// How its session's names show ([`Open::names`]).
     names: Names,
 }
@@ -181,6 +217,12 @@ struct Remote {
     offset: (f64, f64),
     /// Where the tab's viewport begins in its document.
     shown: page::VisualViewport,
+}
+
+impl Act {
+    /// The farthest a scroll turns the wheel each way, in CSS pixels, as a
+    /// person's turn in the live view.
+    pub const MAX_SCROLL: i32 = 10_000;
 }
 
 impl Key {
@@ -269,6 +311,17 @@ impl Open {
     /// The longest a click waits for its tab to be drawn anew
     /// ([`Self::drawn`]).
     const DRAWN: Duration = Duration::from_millis(300);
+    /// The moves a drag makes from its press to its release, so that a
+    /// page's code sees the mouse move as a hand moves it.
+    const DRAG_MOVES: u32 = 10;
+    /// The roles of what one checks and unchecks.
+    const CHECKABLE: [&str; 5] = [
+        "checkbox",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "radio",
+        "switch",
+    ];
     /// What a reference whose thing went says.
     const GONE: &str = "That thing is no longer on the page: read the page \
                         again for what is there now.";
@@ -305,8 +358,54 @@ impl Open {
                 None
             }
             Act::Back => {
-                Self::back(&cdp, &cdp_session).await?;
+                Self::history(&cdp, &cdp_session, false).await?;
                 None
+            }
+            Act::Forward => {
+                Self::history(&cdp, &cdp_session, true).await?;
+                None
+            }
+            Act::Reload => {
+                let reload = cdp.call(Some(&cdp_session), &page::Reload {});
+                reload.await.map_err(helpers::failed)?;
+                None
+            }
+            Act::Scroll { reference, dx, dy } => {
+                let bound = -Act::MAX_SCROLL..=Act::MAX_SCROLL;
+                if !bound.contains(&dx) || !bound.contains(&dy) {
+                    let max = Act::MAX_SCROLL;
+                    let why = format!("A scroll goes {max} pixels at most.");
+                    return Err(DriverError::Failed(why));
+                }
+                let thing = match reference {
+                    Some(reference) =>
+                        Some(Thing::find(&cdp, tab, &main, &reference).await?),
+                    None => None,
+                };
+                Self::scroll(&cdp, tab, thing.as_ref(), (dx, dy)).await?;
+                thing.map(|thing| thing.label)
+            }
+            Act::Hover { reference } => {
+                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let at = Self::point(&cdp, tab, &thing.session, thing.node);
+                let moved = Self::left(MouseEventKind::Moved, at.await?, false);
+                Self::send_input(&cdp, &tab.session, vec![moved]).await?;
+                Some(thing.label)
+            }
+            Act::Drag { from, to } => {
+                let from = Thing::find(&cdp, tab, &main, &from).await?;
+                // A select-all, then a drag, would copy what it holds to
+                // where it shows.
+                let hides = "It hides what it holds, so no drag starts on it.";
+                from.check(!from.hides, hides)?;
+                let to = Thing::find(&cdp, tab, &main, &to).await?;
+                Self::drag(&cdp, tab, &from, &to).await?;
+                Some(from.label)
+            }
+            Act::Check { reference, checked } => {
+                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                Self::set_checked(&cdp, tab, &thing, checked).await?;
+                Some(thing.label)
             }
             Act::Click { reference } => {
                 let thing = Thing::find(&cdp, tab, &main, &reference).await?;
@@ -433,26 +532,146 @@ impl Open {
         session: &SessionId,
         node: BackendNodeId,
     ) -> Result<(), DriverError> {
-        let (x, y) = Self::point(cdp, tab, session, node).await?;
-        let steps = [
-            (MouseEventKind::Moved, "none", 0, 0),
-            (MouseEventKind::Pressed, "left", 1, 1),
-            (MouseEventKind::Released, "left", 0, 1),
+        let at = Self::point(cdp, tab, session, node).await?;
+        let events = vec![
+            Self::left(MouseEventKind::Moved, at, false),
+            Self::left(MouseEventKind::Pressed, at, true),
+            Self::left(MouseEventKind::Released, at, false),
         ];
-        let events = steps.map(|(kind, button, buttons, click_count)| {
-            input::DispatchMouseEvent {
-                kind,
-                x,
-                y,
-                button,
-                buttons,
-                click_count,
-                modifiers: 0,
-                delta_x: None,
-                delta_y: None,
+        Self::send_input(cdp, &tab.session, events).await
+    }
+
+    /// The mouse's event of `kind` at `(x, y)` of the tab's viewport, by its
+    /// left button: a move holds it if `held`.
+    fn left(
+        kind: MouseEventKind,
+        (x, y): (f64, f64),
+        held: bool,
+    ) -> input::DispatchMouseEvent {
+        let (button, click_count) = match kind {
+            MouseEventKind::Pressed | MouseEventKind::Released => ("left", 1),
+            _ if held => ("left", 0),
+            _ => ("none", 0),
+        };
+        let pressed = matches!(kind, MouseEventKind::Pressed);
+        input::DispatchMouseEvent {
+            kind,
+            x,
+            y,
+            button,
+            buttons: u32::from(pressed || held),
+            click_count,
+            modifiers: 0,
+            delta_x: None,
+            delta_y: None,
+        }
+    }
+
+    /// Turns the mouse's wheel by `(dx, dy)` CSS pixels, over `thing`, at its
+    /// [`Self::point`], or else over the middle of `tab`'s viewport.
+    async fn scroll(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        thing: Option<&Thing>,
+        (dx, dy): (i32, i32),
+    ) -> Result<(), DriverError> {
+        let (x, y) = match thing {
+            Some(thing) =>
+                Self::point(cdp, tab, &thing.session, thing.node).await?,
+            None => {
+                let metrics = page::GetLayoutMetrics {};
+                let metrics = cdp.call(Some(&tab.session), &metrics).await;
+                let shown = metrics.map_err(helpers::failed)?;
+                let shown = shown.css_layout_viewport;
+                (shown.client_width / 2.0, shown.client_height / 2.0)
             }
+        };
+        let wheel = input::DispatchMouseEvent {
+            kind: MouseEventKind::Wheel,
+            delta_x: Some(dx.into()),
+            delta_y: Some(dy.into()),
+            ..Self::left(MouseEventKind::Wheel, (x, y), false)
+        };
+        Self::send_input(cdp, &tab.session, vec![wheel]).await
+    }
+
+    /// Drags `from` onto `to` with the mouse's left button: a press at
+    /// `from`'s [`Self::point`], [`Self::DRAG_MOVES`] moves to `to`'s, and a
+    /// release there. Finding `to`'s point may scroll the page, so `from`'s
+    /// is found again, and the drag is refused if that scrolls it back: the
+    /// two don't show at once.
+    async fn drag(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        from: &Thing,
+        to: &Thing,
+    ) -> Result<(), DriverError> {
+        let (from_on, to_on) =
+            ((&from.session, from.node), (&to.session, to.node));
+        Self::point(cdp, tab, from_on.0, from_on.1).await?;
+        let end = Self::point(cdp, tab, to_on.0, to_on.1).await?;
+        let shown = Self::shown(cdp, tab).await?;
+        let start = Self::point(cdp, tab, from_on.0, from_on.1).await?;
+        let apart = "It and the thing to drag it onto don't show at once, so \
+                     it wasn't dragged: scroll so that both show, then drag.";
+        from.check(Self::shown(cdp, tab).await? == shown, apart)?;
+
+        let steps = f64::from(Self::DRAG_MOVES);
+        let moves = (1..=Self::DRAG_MOVES).map(|n| {
+            let part = f64::from(n) / steps;
+            let x = start.0 + (end.0 - start.0) * part;
+            let y = start.1 + (end.1 - start.1) * part;
+            Self::left(MouseEventKind::Moved, (x, y), true)
         });
-        Self::send_input(cdp, &tab.session, Vec::from(events)).await
+        let events = [
+            Self::left(MouseEventKind::Moved, start, false),
+            Self::left(MouseEventKind::Pressed, start, true),
+        ];
+        let events = events.into_iter().chain(moves);
+        let release = Self::left(MouseEventKind::Released, end, false);
+        let events = events.chain([release]).collect();
+        Self::send_input(cdp, &tab.session, events).await
+    }
+
+    /// Where `tab`'s viewport begins in its document.
+    async fn shown(cdp: &Cdp, tab: &Tab) -> Result<(f64, f64), DriverError> {
+        let metrics = page::GetLayoutMetrics {};
+        let metrics = cdp.call(Some(&tab.session), &metrics).await;
+        let shown = metrics.map_err(helpers::failed)?.css_visual_viewport;
+        Ok((shown.page_x, shown.page_y))
+    }
+
+    /// Checks `thing`, or unchecks it, as `checked` says: with a click,
+    /// unless it is so already. Fails unless it is so after.
+    async fn set_checked(
+        cdp: &Arc<Cdp>,
+        tab: &Tab,
+        thing: &Thing,
+        checked: bool,
+    ) -> Result<(), DriverError> {
+        let checkable = Self::CHECKABLE.contains(&thing.role.as_str());
+        let not = "It can't be checked or unchecked: it isn't a checkbox, a \
+                   radio button or a switch.";
+        thing.check(checkable, not)?;
+        let disabled = "It is disabled, so it can't be checked or unchecked \
+                        now.";
+        thing.check(!thing.disabled, disabled)?;
+        if thing.checked == checked {
+            return Ok(());
+        }
+        let radio = thing.role.ends_with("radio");
+        let unradio = "A radio button is unchecked by checking another of \
+                       its group.";
+        thing.check(checked || !radio, unradio)?;
+
+        Self::click(cdp, tab, &thing.session, thing.node).await?;
+        // Unless it went, as with its page.
+        let still = match checked {
+            true => "It is still unchecked after the click.",
+            false => "It is still checked after the click.",
+        };
+        let now = thing.checked_now(cdp).await;
+        thing.check(now.is_none_or(|now| now == checked), still)
     }
 
     /// Where a click on `node` of `session`'s frame lands, in `tab`'s
@@ -915,16 +1134,24 @@ impl Open {
         sent.map_err(helpers::failed)
     }
 
-    /// Goes back to the page before in `session`'s tab.
-    async fn back(cdp: &Cdp, session: &SessionId) -> Result<(), DriverError> {
+    /// Goes to the page before in `session`'s tab, or after if `forward`.
+    async fn history(
+        cdp: &Cdp,
+        session: &SessionId,
+        forward: bool,
+    ) -> Result<(), DriverError> {
         let on = Some(session);
         let history = cdp.call(on, &page::GetNavigationHistory {}).await;
         let history = history.map_err(helpers::failed)?;
-        let before = history.current_index.checked_sub(1);
-        let entry = before.and_then(|before| history.entries.get(before));
+        let at = history.current_index;
+        let (to, side) = match forward {
+            true => (at.checked_add(1), "after"),
+            false => (at.checked_sub(1), "before"),
+        };
+        let entry = to.and_then(|to| history.entries.get(to));
         let entry = entry.ok_or_else(|| {
-            let why = "There is no page before this one in the tab.";
-            DriverError::Failed(why.to_owned())
+            let why = format!("There is no page {side} this one in the tab.");
+            DriverError::Failed(why)
         })?;
         let back = page::NavigateToHistoryEntry { entry_id: entry.id };
         cdp.call(on, &back).await.map_err(helpers::failed)?;
@@ -1004,10 +1231,32 @@ impl Thing {
                 value.as_str().is_some_and(|editable| !editable.is_empty())
             }),
             readonly: flag("readonly"),
+            checked: Self::is_checked(ax),
+            hides: tab.refs.hides(&session, node)
+                || helpers::is_password(&described.node.attributes),
             session,
             node,
             names,
         })
+    }
+
+    /// Whether `ax` is checked, not unchecked or mixed.
+    fn is_checked(ax: &AxNode) -> bool {
+        let checked = ax.properties.iter().find(|p| p.name == "checked");
+        let checked = checked.and_then(|p| p.value.value.as_ref());
+        checked.and_then(Value::as_str) == Some("true")
+    }
+
+    /// Whether it is checked now, unless it went.
+    async fn checked_now(&self, cdp: &Cdp) -> Option<bool> {
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: self.node,
+            fetch_relatives: false,
+        };
+        let tree = cdp.call(Some(&self.session), &tree).await.ok()?;
+        let mut nodes = tree.nodes.iter();
+        let ax = nodes.find(|ax| ax.backend_dom_node_id == Some(self.node))?;
+        Some(Self::is_checked(ax))
     }
 
     /// Fails, naming the thing, unless one can type into it.
