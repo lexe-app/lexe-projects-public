@@ -7,24 +7,24 @@
 //! uses ([`Live::publish`]), and the view drives a tab in sessions of its
 //! own on that connection, beside the calls.
 //!
-//! - A device asks for each picture ([`Driver::frame`]), and for the next only
-//!   once it has the last, so nothing queues up for a slow one. A tab's
-//!   [`Stream`] runs while devices ask: the browser's screencast, which sends a
-//!   picture as the page paints, paced to [`Live::GAP`]. An ask for a session
-//!   with no tab yet waits while a call of the session's is under way
-//!   ([`Calling`]), which may give it one.
-//! - A person takes control of a tab by their device's word, and gives it back
-//!   ([`Driver::control`]); it lapses [`Live::LAPSE`] after its take or their
-//!   last input. Their input goes to the tab in order ([`Hand`]), and what they
-//!   held is released as control ends.
-//! - While a person holds control of a session's tab, the session's calls wait
-//!   ([`Live::until_free`]), and after their input the tab's references are
+//! - A viewer, such as a person's device, asks for each picture
+//!   ([`Driver::frame`]), and for the next only once it has the last, so
+//!   nothing queues up for a slow one. A tab's [`Stream`] runs while devices
+//!   ask: the browser's screencast, which sends a picture as the page paints,
+//!   paced to [`Live::GAP`]. An ask for a session with no tab yet waits while a
+//!   call of the session's is under way ([`Calling`]), which may give it one.
+//! - A person's hand goes on a tab while its caller keeps a [`Hold`]
+//!   ([`Driver::hold`]), which passes it between the person's viewers. Their
+//!   input goes to the tab in order ([`Hand`]), and what they held is released
+//!   as the hand passes or lets go.
+//! - While a hand is on a session's tab, the session's calls wait
+//!   ([`Live::until_free`]), and after its input the tab's references are
 //!   stale.
 
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
-    future,
+    fmt,
     io::Cursor,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -33,13 +33,6 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader};
-use lexe_bot_core::{
-    browser::WAITING,
-    session::{
-        BrowserControlOutcome, BrowserControlState, BrowserFrameOutcome,
-        BrowserInput, BrowserViewState, KeyAct, PointerAct, PointerButton,
-    },
-};
 use lexe_tokio::task::LxTask;
 use tokio::{
     sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch},
@@ -48,24 +41,131 @@ use tokio::{
 use url::Url;
 
 use super::{Driver, Session, State, Tab};
-use crate::{
-    browser::{
-        cdp::{
-            Cdp, CdpError, Command, RawEvent, SessionId, dom,
-            input::{
-                DispatchKeyEvent, DispatchMouseEvent, InsertText, KeyEventKind,
-                MouseEventKind,
-            },
-            page,
-            target::{self, TargetId},
+use crate::browser::{
+    cdp::{
+        Cdp, CdpError, Command, RawEvent, SessionId, dom,
+        input::{
+            DispatchKeyEvent, DispatchMouseEvent, InsertText, KeyEventKind,
+            MouseEventKind,
         },
-        machine::Machine,
+        page,
+        target::{self, TargetId},
     },
-    hub::ClientId,
+    machine::Machine,
 };
 
 #[cfg(test)]
 mod test;
+
+/// A viewer of tabs, such as a person's device, by a number its caller
+/// gives it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ViewerId(pub u64);
+
+/// What a viewer's ask for a picture of a session's tab is answered. Its
+/// `Debug` shows a picture as the count of its bytes.
+#[derive(Eq, PartialEq)]
+pub enum FrameOutcome {
+    /// A picture of the tab newer than the ask's `after`: a JPEG of at most
+    /// [`Self::MAX_FRAME_LEN`] bytes and the ask's width. `width` and
+    /// `height` are the page's viewport in CSS pixels, which an input's
+    /// points are in, whatever the picture's own size.
+    Frame {
+        seq: u64,
+        data: Vec<u8>,
+        width: u32,
+        height: u32,
+        view: ViewState,
+    },
+    /// No newer picture came within [`Self::WAIT_SECS`], or a newer ask of
+    /// the viewer's replaced this one.
+    Same { view: ViewState },
+    /// No picture can come, as `why` tells a person.
+    Closed { why: &'static str },
+}
+
+/// The tab, as an answer to an ask shows it besides its picture.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ViewState {
+    /// The page's host, never its whole address, as the browser has it.
+    pub host: Option<String>,
+    /// The page's title, as the browser has it; empty for none.
+    pub title: String,
+    /// Whether a call of the session's waits for a hand on its tab to let
+    /// go.
+    pub waiting: bool,
+}
+
+/// A person's hand on a session's tab, which takes their input as one
+/// viewer's at a time. The session's calls wait as long as it lives, so its
+/// caller bounds how long it keeps it. Dropped, it lets go: the input
+/// already sent goes on, then what was held is released.
+pub struct Hold {
+    live: Arc<Live>,
+    session: Option<Session>,
+    id: u64,
+    viewer: ViewerId,
+    orders: mpsc::Sender<Order>,
+}
+
+/// A person's input to a tab. A point is in the page's viewport, in CSS
+/// pixels, as a frame's `width` and `height` are.
+#[derive(Clone)]
+pub enum Input {
+    /// The mouse moved to a point, or a button went down or up there.
+    /// `clicks` counts a down's clicks in a row: 2 for a double click.
+    Pointer {
+        act: PointerAct,
+        x: i32,
+        y: i32,
+        button: PointerButton,
+        clicks: u8,
+    },
+    /// The wheel turned at a point, by `dx` and `dy` CSS pixels.
+    Wheel { x: i32, y: i32, dx: i32, dy: i32 },
+    /// A key went down or up. `key` and `code` as a browser's keyboard
+    /// event names them, as `"a"` and `"KeyA"`, or `"Enter"` and `"Enter"`.
+    Key {
+        act: KeyAct,
+        key: String,
+        code: String,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    },
+    /// Text to put where the caret is, as a paste, a phone's keyboard or
+    /// an input method puts it, of at most [`Self::MAX_TEXT_CHARS`].
+    Text { text: String },
+    /// An input its caller doesn't know, which is ignored.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum PointerAct {
+    Move,
+    Down,
+    Up,
+    /// An act its caller doesn't know, which is ignored.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum PointerButton {
+    Left,
+    Middle,
+    Right,
+    /// A button its caller doesn't know, which is ignored.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum KeyAct {
+    Down,
+    Up,
+    /// An act its caller doesn't know, which is ignored.
+    Unknown,
+}
 
 /// What the live view shares with the driver's calls, under a lock held for
 /// moments.
@@ -90,12 +190,15 @@ struct LiveState {
     /// which keeps the browser from its idle close.
     used: Option<Instant>,
     views: HashMap<Option<Session>, View>,
-    asks: HashMap<(ClientId, Option<Session>), Ask>,
-    /// When each device was last answered a picture.
-    shown: HashMap<ClientId, Instant>,
-    controls: HashMap<Option<Session>, Control>,
-    allowances: HashMap<ClientId, Allowance>,
-    /// How many calls of each session wait for control of its tab to end.
+    asks: HashMap<(ViewerId, Option<Session>), Ask>,
+    /// When each viewer was last answered a picture.
+    shown: HashMap<ViewerId, Instant>,
+    /// The hands on each session's tab, in the order put on, until each let
+    /// go of what it held. Only the last may be held.
+    hands: HashMap<Option<Session>, Vec<Grip>>,
+    allowances: HashMap<ViewerId, Allowance>,
+    /// How many calls of each session wait for the hands on its tab to let
+    /// go.
     waiting: HashMap<Option<Session>, usize>,
     /// How many calls of each session are under way, running or waiting their
     /// turn.
@@ -104,8 +207,15 @@ struct LiveState {
     /// used it.
     touched: HashSet<Option<Session>>,
     /// The last number given to a picture, as its `seq`, or to a view, an
-    /// ask or a control, which tells it from those before.
+    /// ask or a hand, which tells it from those before.
     last: u64,
+}
+
+/// A hand on a session's tab, until it let go of what it held.
+struct Grip {
+    id: u64,
+    /// Whether its [`Hold`] lives.
+    held: bool,
 }
 
 /// A tab's stream of pictures, while devices ask for them.
@@ -130,7 +240,7 @@ struct Ask {
 /// An ask in flight, which [`Live::ask`] counts in until it is dropped.
 struct Asking<'a> {
     live: &'a Live,
-    key: (ClientId, Option<Session>),
+    key: (ViewerId, Option<Session>),
     id: u64,
     /// Ends once a newer ask of the device's replaces it.
     replaced: oneshot::Receiver<()>,
@@ -146,31 +256,21 @@ struct Picture {
     viewport: (u32, u32),
 }
 
-/// A person's control of a tab.
-struct Control {
-    id: u64,
-    /// The device that holds it, and where its input goes; `None` once it
-    /// ended, while what was held is released.
-    holder: Option<(ClientId, mpsc::Sender<Order>)>,
-    /// When it was last taken or used, from which it lapses.
-    used: Instant,
-}
-
-/// A device's input to a tab.
+/// A viewer's input to a tab.
 struct Order {
-    from: ClientId,
-    events: Vec<BrowserInput>,
+    from: ViewerId,
+    events: Vec<Input>,
 }
 
-/// A device's allowance of input events, which refills at
+/// A viewer's allowance of input events, which refills at
 /// [`Live::INPUT_RATE`] a second, up to as many.
 struct Allowance {
     left: f64,
     at: Instant,
 }
 
-/// A call that waits for control of its session's tab to end, counted in
-/// while it lasts.
+/// A call that waits for the hands on its session's tab to let go, counted
+/// in while it lasts.
 struct Waiting<'a> {
     live: &'a Live,
     session: Option<Session>,
@@ -228,8 +328,8 @@ struct Hand {
     /// Whether the person's last press focused a picker, which then has the
     /// focus until another press or a Tab ([`Hand::focus_picker`]).
     picker: bool,
-    /// The device whose input was last sent.
-    from: Option<ClientId>,
+    /// The viewer whose input was last sent.
+    from: Option<ViewerId>,
 }
 
 /// A key as the browser takes it.
@@ -245,38 +345,36 @@ struct Key {
 }
 
 impl Driver {
-    /// A picture of the page in the tab of `root`'s session, newer than
-    /// `after`, at most `max_width` wide, for `client`, as
-    /// [`ToHome::BrowserFrame`] asks; `root` is `None` for a session that
-    /// doesn't exist. A session's first ask starts its stream, and starts the
-    /// browser as a call does if it isn't open.
-    ///
-    /// [`ToHome::BrowserFrame`]: lexe_bot_core::session::ToHome::BrowserFrame
+    /// What a person is told of a session without a page in the browser.
+    pub const NO_PAGE: &str = "This chat has no page in the browser yet.";
+
+    /// A picture of the page in `session`'s tab, newer than `after`, at most
+    /// `max_width` wide, for `viewer`. A session's first ask starts its
+    /// stream, and starts the browser as a call does if it isn't open. A
+    /// viewer's ask replaces its last for the session, which is answered
+    /// `Same`.
     pub async fn frame(
         self: &Arc<Self>,
         computer: Arc<dyn Machine>,
-        client: ClientId,
-        root: Option<Session>,
+        viewer: ViewerId,
+        session: Session,
         after: Option<u64>,
         max_width: u32,
-    ) -> BrowserFrameOutcome {
-        let closed = |why: &str| BrowserFrameOutcome::Closed {
-            why: why.to_owned(),
-        };
-        let Some(root) = root else {
-            return closed(Live::NO_PAGE);
-        };
-        let session = Some(root);
-        let width = BrowserFrameOutcome::clamp_width(max_width);
+    ) -> FrameOutcome {
+        let session = Some(session);
+        let width =
+            max_width.clamp(FrameOutcome::MIN_WIDTH, FrameOutcome::MAX_WIDTH);
         let deadline = Instant::now() + Live::WAIT;
-        let Some(mut asking) = self.live.ask(client, session, width) else {
-            return closed(Live::TOO_MANY);
+        let Some(mut asking) = self.live.ask(viewer, session, width) else {
+            return FrameOutcome::Closed {
+                why: Live::TOO_MANY,
+            };
         };
-        // An `after` past the last number given is of a home before this
+        // An `after` past the last number given is of a driver before this
         // one, and would hold back every picture.
         let after = after.filter(|after| *after <= self.live.last());
         let picture =
-            self.picture(&computer, client, session, after, width, deadline);
+            self.picture(&computer, viewer, session, after, width, deadline);
         let pictured = tokio::select! {
             pictured = picture => pictured,
             _ = &mut asking.replaced => Err(Unseen::Late),
@@ -286,71 +384,46 @@ impl Driver {
         let picture = match pictured {
             Ok(picture) => Some(picture),
             Err(Unseen::Late | Unseen::NotOpen | Unseen::NoTabYet) => None,
-            Err(Unseen::Closed(why)) => return closed(why),
+            Err(Unseen::Closed(why)) => return FrameOutcome::Closed { why },
         };
-        let view = self.view_state(client, session).await;
+        let view = self.view_state(session).await;
         match picture {
-            Some(picture) => BrowserFrameOutcome::Frame {
+            Some(picture) => FrameOutcome::Frame {
                 seq: picture.seq,
                 data: picture.jpeg.clone(),
                 width: picture.viewport.0,
                 height: picture.viewport.1,
                 view,
             },
-            None => BrowserFrameOutcome::Same { view },
+            None => FrameOutcome::Same { view },
         }
     }
 
-    /// Gives `client` control of the tab of `root`'s session, from any device
-    /// that held it, or takes it back, as [`ToHome::BrowserControl`] asks;
-    /// `root` is `None` for a session that doesn't exist.
-    ///
-    /// [`ToHome::BrowserControl`]:
-    ///     lexe_bot_core::session::ToHome::BrowserControl
-    pub fn control(
+    /// Puts a person's hand on `session`'s tab, as `viewer`'s, for as long
+    /// as the [`Hold`] lives. Refused, with what a person is told, while
+    /// another hold of the session's lives, or if the session has no tab in
+    /// an open browser. A hand put on as the one before lets go waits for
+    /// it to have let go, so two never send to a tab at once.
+    pub fn hold(
         &self,
-        client: ClientId,
-        root: Option<Session>,
-        take: bool,
-    ) -> BrowserControlOutcome {
-        let refused = |why: &str| BrowserControlOutcome::Refused {
-            why: why.to_owned(),
-        };
-        let Some(root) = root else {
-            return refused(Live::NO_PAGE);
-        };
-        if !take {
-            self.live.give_back(client, Some(root));
-            return BrowserControlOutcome::Done;
-        }
-        match self.live.take(client, Some(root)) {
-            Ok(()) => BrowserControlOutcome::Done,
-            Err(why) => refused(why),
-        }
+        session: Session,
+        viewer: ViewerId,
+    ) -> Result<Hold, &'static str> {
+        self.live.hold(Some(session), viewer)
     }
 
-    /// Sends `events` to the tab of `root`'s session, if `client` holds its
-    /// control, as many as it is allowed.
-    pub fn input(
-        &self,
-        client: ClientId,
-        root: Session,
-        events: Vec<BrowserInput>,
-    ) {
-        self.live.input(client, Some(root), events);
-    }
-
-    /// Forgets `client`, which has gone: its asks, and its control.
-    pub fn client_gone(&self, client: ClientId) {
-        self.live.client_gone(client);
+    /// Forgets `viewer`, which has gone: its asks, and its allowance of
+    /// input.
+    pub fn viewer_gone(&self, viewer: ViewerId) {
+        self.live.viewer_gone(viewer);
     }
 
     /// The newest picture of `session`'s tab after `after`, at most `width`
-    /// wide, once `client` may have another, by `deadline`.
+    /// wide, once `viewer` may have another, by `deadline`.
     async fn picture(
         self: &Arc<Self>,
         computer: &Arc<dyn Machine>,
-        client: ClientId,
+        viewer: ViewerId,
         session: Option<Session>,
         after: Option<u64>,
         width: u32,
@@ -368,7 +441,7 @@ impl Driver {
                         && after.is_none_or(|after| picture.seq > after)
                 });
                 if let Some(picture) = fits {
-                    match self.live.may_show(client) {
+                    match self.live.may_show(viewer) {
                         Ok(()) => return Ok(picture),
                         Err(next) if next < deadline => {
                             time::sleep_until(next).await;
@@ -454,13 +527,9 @@ impl Driver {
         tab.map(drop).map_err(|_| Live::NO_BROWSER)
     }
 
-    /// What `client` is shown of `session`'s tab besides its picture.
-    async fn view_state(
-        &self,
-        client: ClientId,
-        session: Option<Session>,
-    ) -> BrowserViewState {
-        let (tab, control, waiting) = self.live.seen(client, session);
+    /// What is shown of `session`'s tab besides its picture.
+    async fn view_state(&self, session: Option<Session>) -> ViewState {
+        let (tab, waiting) = self.live.seen(session);
         let info = match tab {
             Some((cdp, target_id)) => {
                 let get = target::GetTargetInfo { target_id };
@@ -473,33 +542,140 @@ impl Driver {
         let (url, title) =
             info.map(|info| (info.url, info.title)).unwrap_or_default();
         let url = Url::parse(&url).ok();
-        let host = url.as_ref().and_then(Url::host_str);
-        BrowserViewState::new(host, &title, control, waiting)
+        let host = url.as_ref().and_then(Url::host_str).map(str::to_owned);
+        ViewState {
+            host,
+            title,
+            waiting,
+        }
     }
+}
+
+impl FrameOutcome {
+    /// The most bytes of a picture.
+    pub const MAX_FRAME_LEN: usize = 256 * 1024;
+    /// The narrowest and widest an ask's `max_width` is taken as.
+    pub const MIN_WIDTH: u32 = 320;
+    pub const MAX_WIDTH: u32 = 1600;
+    /// How long an ask waits for a newer picture before it is answered
+    /// `Same`.
+    pub const WAIT_SECS: u64 = 10;
+}
+
+impl fmt::Debug for FrameOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Frame {
+                seq,
+                data,
+                width,
+                height,
+                view,
+            } => f
+                .debug_struct("Frame")
+                .field("seq", seq)
+                .field("bytes", &data.len())
+                .field("width", width)
+                .field("height", height)
+                .field("view", view)
+                .finish_non_exhaustive(),
+            Self::Same { view } =>
+                f.debug_struct("Same").field("view", view).finish(),
+            Self::Closed { why } =>
+                f.debug_struct("Closed").field("why", why).finish(),
+        }
+    }
+}
+
+impl Hold {
+    /// The viewer whose input it takes.
+    pub fn viewer(&self) -> ViewerId {
+        self.viewer
+    }
+
+    /// Whether its hand stopped on its own, as when the tab or the browser
+    /// closed: it takes no more input.
+    pub fn is_ended(&self) -> bool {
+        let state = self.live.lock();
+        let mut grips = state.hands.get(&self.session).into_iter().flatten();
+        !grips.any(|grip| grip.id == self.id)
+    }
+
+    /// Passes it to `viewer`, as a person's take moves it between their
+    /// devices: what the viewer before held is released at once. Refused,
+    /// with what a person is told, if the session has no tab in an open
+    /// browser.
+    pub fn pass(&mut self, viewer: ViewerId) -> Result<(), &'static str> {
+        let mut state = self.live.lock();
+        state.cdp_with_tab(self.session).ok_or(Driver::NO_PAGE)?;
+        state.used = Some(Instant::now());
+        if self.viewer != viewer {
+            self.viewer = viewer;
+            let moved = Order {
+                from: viewer,
+                events: Vec::new(),
+            };
+            let _ = self.orders.try_send(moved);
+        }
+        Ok(())
+    }
+
+    /// Queues `events` for the tab, as many as its viewer is allowed, and
+    /// [`Input::MAX_EVENTS`] at most; answers whether any were.
+    pub fn send(&self, mut events: Vec<Input>) -> bool {
+        let mut guard = self.live.lock();
+        let state = &mut *guard;
+        let now = Instant::now();
+        let allowance = state.allowances.entry(self.viewer);
+        let allowance = allowance.or_insert_with(|| Allowance::full(now));
+        let wanted = events.len().min(Input::MAX_EVENTS);
+        events.truncate(allowance.take(wanted, now));
+        let order = Order {
+            from: self.viewer,
+            events,
+        };
+        if order.events.is_empty() || self.orders.try_send(order).is_err() {
+            return false;
+        }
+        state.used = Some(now);
+        state.touched.insert(self.session);
+        true
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.live.let_go(self.session, self.id);
+    }
+}
+
+impl Input {
+    /// The most events a hold sends at once; it drops the rest.
+    pub const MAX_EVENTS: usize = 64;
+    /// The most characters of a `Text`; a longer one is dropped.
+    pub const MAX_TEXT_CHARS: usize = 4096;
 }
 
 impl Live {
     /// The longest an ask waits for a newer picture.
-    const WAIT: Duration = Duration::from_secs(BrowserFrameOutcome::WAIT_SECS);
-    /// The least time between two pictures to a device, and between two the
+    const WAIT: Duration = Duration::from_secs(FrameOutcome::WAIT_SECS);
+    /// The least time between two pictures to a viewer, and between two the
     /// browser sends a stream: 5 a second.
     const GAP: Duration = Duration::from_millis(200);
     /// How long a stream runs on after the last ask.
     const LINGER: Duration = Duration::from_secs(3);
-    /// How long control lasts after its take or its last input.
-    const LAPSE: Duration = Duration::from_secs(2 * 60);
-    /// The most sessions a device asks for pictures of at once.
+    /// The most sessions a viewer asks for pictures of at once.
     const MAX_ASKS: usize = 8;
     /// The most streams an ask follows, as each ends.
     const MAX_FOLLOWED: usize = 3;
-    /// The most input events a device sends a second.
+    /// The most input events a viewer sends a second.
     const INPUT_RATE: u32 = 300;
-    /// The most inputs of a device's that wait to be sent to a tab.
+    /// The most inputs of a hand's that wait to be sent to a tab.
     const QUEUE: usize = 64;
     /// How long a page's address and title are waited for.
     const INFO_WAIT: Duration = Duration::from_secs(2);
     /// What a person is told.
-    const NO_PAGE: &str = "This chat has no page in the browser yet.";
+    const HELD: &str = "This chat's page is already held.";
     const UNAVAILABLE: &str = "The computer is unavailable.";
     const NO_BROWSER: &str = "The browser couldn't start on the computer.";
     const TOO_MANY: &str = "Too many views of the browser at once.";
@@ -551,32 +727,35 @@ impl Live {
         self.lock().touched.remove(&session)
     }
 
-    /// Waits while a person holds control of `session`'s tab, telling `say`
-    /// so.
+    /// Waits while a hand is on `session`'s tab, telling `say` so with
+    /// `words`.
     pub(super) async fn until_free(
         &self,
         session: Option<Session>,
+        words: &str,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
         let held = |state: &LiveState| {
-            state.controls.contains_key(&session).then_some(session)
+            state.hands.contains_key(&session).then_some(session)
         };
-        self.wait_while(held, say).await;
+        self.wait_while(held, words, say).await;
     }
 
-    /// Waits while a person holds control of `target`'s tab, as any session's,
-    /// telling `say` so.
+    /// Waits while a hand is on `target`'s tab, as any session's, telling
+    /// `say` so with `words`.
     pub(super) async fn until_tab_free(
         &self,
         target: &TargetId,
+        words: &str,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
-        self.wait_while(|state| state.holder(target), say).await;
+        self.wait_while(|state| state.holder(target), words, say)
+            .await;
     }
 
     /// Takes `target`'s tab from every session but `session`, whose call is to
-    /// switch to it or close it, unless a person holds its control as
-    /// another session's: then `false`.
+    /// switch to it or close it, unless a hand is on it as another
+    /// session's: then `false`.
     pub(super) fn take_tab(
         &self,
         session: Option<Session>,
@@ -596,14 +775,14 @@ impl Live {
         true
     }
 
-    /// Whether a person holds control of `target`'s tab.
+    /// Whether a hand is on `target`'s tab.
     pub(super) fn is_held(&self, target: &TargetId) -> bool {
         self.lock().holder(target).is_some()
     }
 
-    /// Whether no person holds control of `session`'s tab.
+    /// Whether no hand is on `session`'s tab.
     pub(super) fn is_free(&self, session: Option<Session>) -> bool {
-        !self.lock().controls.contains_key(&session)
+        !self.lock().hands.contains_key(&session)
     }
 
     pub(super) fn is_poisoned(&self) -> bool {
@@ -614,12 +793,13 @@ impl Live {
         self.state.lock().unwrap()
     }
 
-    /// Waits while `held` names the session as whose tab a person holds
-    /// control of the tab a call is for, telling `say` so once, and
-    /// counting the call in as waiting for that session's person.
+    /// Waits while `held` names the session as whose tab a hand is on the
+    /// tab a call is for, telling `say` so once with `words`, and
+    /// counting the call in as waiting for that session's hand.
     async fn wait_while(
         &self,
         held: impl Fn(&LiveState) -> Option<Option<Session>>,
+        words: &str,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
         let mut waiting = None;
@@ -631,7 +811,7 @@ impl Live {
                 return;
             };
             if waiting.is_none() {
-                say(&format!("{WAITING}\n"));
+                say(&format!("{words}\n"));
                 waiting = Some(Waiting::new(self, holder));
             }
             ended.await;
@@ -650,18 +830,18 @@ impl Live {
         state.tabs.get(&session).cloned()
     }
 
-    /// `client`'s ask for a picture of `session`'s tab at most `width` wide,
+    /// `viewer`'s ask for a picture of `session`'s tab at most `width` wide,
     /// which replaces its last for the session; `None` if it asks for too many
     /// sessions.
     fn ask(
         &self,
-        client: ClientId,
+        viewer: ViewerId,
         session: Option<Session>,
         width: u32,
     ) -> Option<Asking<'_>> {
         let mut state = self.lock();
-        let key = (client, session);
-        let asking = state.asks.keys().filter(|(asker, _)| *asker == client);
+        let key = (viewer, session);
+        let asking = state.asks.keys().filter(|(asker, _)| *asker == viewer);
         let full = asking.count() >= Self::MAX_ASKS;
         if full && !state.asks.contains_key(&key) {
             return None;
@@ -707,7 +887,7 @@ impl Live {
         let Some(target) = target else {
             return Err(match state.calling.contains_key(&session) {
                 true => Unseen::NoTabYet,
-                false => Unseen::Closed(Self::NO_PAGE),
+                false => Unseen::Closed(Driver::NO_PAGE),
             });
         };
         let id = state.next();
@@ -766,38 +946,29 @@ impl Live {
         }
     }
 
-    /// Counts a picture to `client` in, unless the last was under
+    /// Counts a picture to `viewer` in, unless the last was under
     /// [`Self::GAP`] ago: then when the next may go.
-    fn may_show(&self, client: ClientId) -> Result<(), Instant> {
+    fn may_show(&self, viewer: ViewerId) -> Result<(), Instant> {
         let mut state = self.lock();
         let now = Instant::now();
-        if let Some(shown) = state.shown.get(&client)
+        if let Some(shown) = state.shown.get(&viewer)
             && *shown + Self::GAP > now
         {
             return Err(*shown + Self::GAP);
         }
-        state.shown.insert(client, now);
+        state.shown.insert(viewer, now);
         Ok(())
     }
 
-    /// What `client` is shown of `session`'s tab but its page: the tab, of
-    /// which the page's address and title are read, who holds its control,
-    /// and whether a call waits.
+    /// What is shown of `session`'s tab but its page: the tab, of which the
+    /// page's address and title are read, and whether a call waits.
     fn seen(
         &self,
-        client: ClientId,
         session: Option<Session>,
-    ) -> (Option<(Arc<Cdp>, TargetId)>, BrowserControlState, bool) {
+    ) -> (Option<(Arc<Cdp>, TargetId)>, bool) {
         let state = self.lock();
         let tab = state.cdp().zip(state.tabs.get(&session).cloned());
-        let control = state.controls.get(&session);
-        let control = match control.and_then(|control| control.holder.as_ref())
-        {
-            Some((holder, _)) if *holder == client => BrowserControlState::Mine,
-            Some(_) => BrowserControlState::Other,
-            None => BrowserControlState::None,
-        };
-        (tab, control, state.waiting.contains_key(&session))
+        (tab, state.waiting.contains_key(&session))
     }
 
     /// Has `tab`, which a person's click in `opener`, `session`'s tab, opened,
@@ -840,135 +1011,81 @@ impl Live {
         self.changed.notify_waiters();
     }
 
-    /// Gives `client` control of `session`'s tab, from any device that held
-    /// it.
-    fn take(
+    /// A hand on `session`'s tab, as `viewer`'s, unless the session has no
+    /// tab in an open browser, or another hold of its lives.
+    fn hold(
         self: &Arc<Self>,
-        client: ClientId,
         session: Option<Session>,
-    ) -> Result<(), &'static str> {
-        let mut guard = self.lock();
-        let state = &mut *guard;
-        let cdp = state.cdp().filter(|_| state.tabs.contains_key(&session));
-        let cdp = cdp.ok_or(Self::NO_PAGE)?;
-        let now = Instant::now();
-        state.used = Some(now);
-        if let Some(control) = state.controls.get_mut(&session)
-            && let Some((holder, orders)) = &mut control.holder
-        {
-            if *holder != client {
-                *holder = client;
-                // Its first input releases what the device before held.
-                let moved = Order {
-                    from: client,
-                    events: Vec::new(),
-                };
-                let _ = orders.try_send(moved);
-            }
-            control.used = now;
-            return Ok(());
+        viewer: ViewerId,
+    ) -> Result<Hold, &'static str> {
+        let mut state = self.lock();
+        let cdp = state.cdp_with_tab(session).ok_or(Driver::NO_PAGE)?;
+        let mut grips = state.hands.get(&session).into_iter().flatten();
+        if grips.any(|grip| grip.held) {
+            return Err(Self::HELD);
         }
+        state.used = Some(Instant::now());
         let id = state.next();
+        let grip = Grip { id, held: true };
+        state.hands.entry(session).or_default().push(grip);
         let (orders, taken) = mpsc::channel(Self::QUEUE);
-        let control = Control {
-            id,
-            holder: Some((client, orders)),
-            used: now,
-        };
-        state.controls.insert(session, control);
         let hand = Hand::run(self.clone(), cdp, session, id, taken);
         LxTask::spawn_unlogged("hand", hand).detach();
-        Ok(())
+        Ok(Hold {
+            live: self.clone(),
+            session,
+            id,
+            viewer,
+            orders,
+        })
     }
 
-    /// Ends `client`'s control of `session`'s tab, if it holds it.
-    fn give_back(&self, client: ClientId, session: Option<Session>) {
+    /// Lets hand `id` on `session`'s tab go, as its hold ended.
+    fn let_go(&self, session: Option<Session>, id: u64) {
         let mut state = self.lock();
-        if let Some(control) = state.controls.get_mut(&session) {
-            control.end_for(client);
-        }
-    }
-
-    /// When control `id` of `session`'s tab lapses, until it ends.
-    fn lapses_at(&self, session: Option<Session>, id: u64) -> Option<Instant> {
-        let state = self.lock();
-        let control = state.controls.get(&session);
-        let control = control.filter(|control| control.id == id)?;
-        control.holder.as_ref()?;
-        Some(control.used + Self::LAPSE)
-    }
-
-    /// Ends control `id` of `session`'s tab, if it has lapsed.
-    fn lapse(&self, session: Option<Session>, id: u64) {
-        let mut state = self.lock();
-        if let Some(control) = state.controls.get_mut(&session)
-            && control.id == id
-            && control.used + Self::LAPSE <= Instant::now()
-        {
-            control.holder = None;
-        }
-    }
-
-    /// Forgets control `id` of `session`'s tab, which ended once what was held
-    /// was released, and wakes the calls that waited.
-    fn ended(&self, session: Option<Session>, id: u64) {
-        let mut state = self.lock();
-        if state
-            .controls
-            .get(&session)
-            .is_some_and(|control| control.id == id)
-        {
-            state.controls.remove(&session);
+        let mut grips = state.hands.get_mut(&session).into_iter().flatten();
+        if let Some(grip) = grips.find(|grip| grip.id == id) {
+            grip.held = false;
         }
         drop(state);
         self.changed.notify_waiters();
     }
 
-    /// Queues `events` for `session`'s tab, as many as `client` is allowed, if
-    /// it holds its control.
-    fn input(
-        &self,
-        client: ClientId,
-        session: Option<Session>,
-        mut events: Vec<BrowserInput>,
-    ) {
-        let mut guard = self.lock();
-        let state = &mut *guard;
-        let Some(control) = state.controls.get_mut(&session) else {
-            return;
-        };
-        let Some((holder, orders)) = &control.holder else {
-            return;
-        };
-        if *holder != client {
-            return;
+    /// Waits for hand `id`'s turn on `session`'s tab, once those put on
+    /// before it let go; `false` if its hold ended first.
+    async fn turn(&self, session: Option<Session>, id: u64) -> bool {
+        loop {
+            let mut changed = pin!(self.changed.notified());
+            changed.as_mut().enable();
+            let turn = self.lock().turn(session, id);
+            match turn {
+                Some(true) => return true,
+                Some(false) => changed.await,
+                None => return false,
+            }
         }
-        let now = Instant::now();
-        let allowance = state.allowances.entry(client);
-        let allowance = allowance.or_insert_with(|| Allowance::full(now));
-        let wanted = events.len().min(BrowserInput::MAX_EVENTS);
-        events.truncate(allowance.take(wanted, now));
-        let order = Order {
-            from: client,
-            events,
-        };
-        if order.events.is_empty() || orders.try_send(order).is_err() {
-            return;
-        }
-        control.used = now;
-        state.used = Some(now);
-        state.touched.insert(session);
     }
 
-    /// Forgets `client`, which has gone: its asks, and its control.
-    fn client_gone(&self, client: ClientId) {
+    /// Forgets hand `id` on `session`'s tab, which let go of what it held,
+    /// and wakes the calls and the hand that waited.
+    fn ended(&self, session: Option<Session>, id: u64) {
         let mut state = self.lock();
-        state.asks.retain(|(asker, _), _| *asker != client);
-        state.shown.remove(&client);
-        state.allowances.remove(&client);
-        for control in state.controls.values_mut() {
-            control.end_for(client);
+        if let Entry::Occupied(mut grips) = state.hands.entry(session) {
+            grips.get_mut().retain(|grip| grip.id != id);
+            if grips.get().is_empty() {
+                grips.remove();
+            }
         }
+        drop(state);
+        self.changed.notify_waiters();
+    }
+
+    /// Forgets `viewer`, which has gone: its asks, and its allowance.
+    fn viewer_gone(&self, viewer: ViewerId) {
+        let mut state = self.lock();
+        state.asks.retain(|(asker, _), _| *asker != viewer);
+        state.shown.remove(&viewer);
+        state.allowances.remove(&viewer);
     }
 }
 
@@ -978,16 +1095,29 @@ impl LiveState {
         self.cdp.upgrade().filter(|cdp| !cdp.is_closed())
     }
 
+    /// The browser's connection, while it is open and `session` has a tab.
+    fn cdp_with_tab(&self, session: Option<Session>) -> Option<Arc<Cdp>> {
+        self.cdp().filter(|_| self.tabs.contains_key(&session))
+    }
+
     /// A number not given before.
     fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
     }
 
-    /// The session as whose tab a person holds control of `target`'s.
+    /// The session as whose tab a hand is on `target`'s.
     fn holder(&self, target: &TargetId) -> Option<Option<Session>> {
-        let mut held = self.controls.keys().copied();
+        let mut held = self.hands.keys().copied();
         held.find(|session| self.tabs.get(session) == Some(target))
+    }
+
+    /// Whether hand `id` on `session`'s tab has its turn, as the first on;
+    /// `None` once its hold ended.
+    fn turn(&self, session: Option<Session>, id: u64) -> Option<bool> {
+        let grips = self.hands.get(&session)?;
+        let at = grips.iter().position(|grip| grip.id == id)?;
+        grips[at].held.then_some(at == 0)
     }
 
     /// Counts one of `session`'s out of `counts`, which keeps no zero.
@@ -1000,16 +1130,6 @@ impl LiveState {
             if *count.get() == 0 {
                 count.remove();
             }
-        }
-    }
-}
-
-impl Control {
-    /// Ends it if `client` holds it; its input already sent goes on first.
-    fn end_for(&mut self, client: ClientId) {
-        let holds = self.holder.as_ref();
-        if holds.is_some_and(|(holder, _)| *holder == client) {
-            self.holder = None;
         }
     }
 }
@@ -1192,7 +1312,7 @@ impl Stream {
         let Ok(jpeg) = STANDARD.decode(&frame.data) else {
             return;
         };
-        if jpeg.len() > BrowserFrameOutcome::MAX_FRAME_LEN {
+        if jpeg.len() > FrameOutcome::MAX_FRAME_LEN {
             if self.lower() {
                 self.start().await;
             }
@@ -1287,9 +1407,9 @@ impl Hand {
     const PICKERS: &[&str] =
         &["color", "date", "datetime-local", "month", "time", "week"];
 
-    /// Sends `orders`, the input to `session`'s tab, as control `id`, until it
-    /// ends, following the tab as a person's click opens another or it
-    /// closes; then releases what is held.
+    /// Sends `orders`, the input to `session`'s tab, as hand `id`, from its
+    /// turn until its hold ends, following the tab as a person's click opens
+    /// another or it closes; then releases what is held.
     async fn run(
         live: Arc<Live>,
         cdp: Arc<Cdp>,
@@ -1297,30 +1417,25 @@ impl Hand {
         id: u64,
         mut orders: mpsc::Receiver<Order>,
     ) {
-        let mut events = cdp.events();
         let mut slot = None;
-        loop {
-            let tab = live.tab(session);
-            let Some(hand) = Self::follow(&mut slot, &cdp, tab).await else {
-                break;
-            };
-            let lapse = live.lapses_at(session, id);
-            let lapsed = async {
-                match lapse {
-                    Some(lapse) => time::sleep_until(lapse).await,
-                    None => future::pending().await,
+        if live.turn(session, id).await {
+            let mut events = cdp.events();
+            loop {
+                let tab = live.tab(session);
+                let Some(hand) = Self::follow(&mut slot, &cdp, tab).await
+                else {
+                    break;
+                };
+                tokio::select! {
+                    order = orders.recv() => match order {
+                        Some(order) => hand.send(&cdp, order).await,
+                        None => break,
+                    },
+                    event = events.next() => match event {
+                        Some(event) => hand.notice(&live, session, &event),
+                        None => break,
+                    },
                 }
-            };
-            tokio::select! {
-                order = orders.recv() => match order {
-                    Some(order) => hand.send(&cdp, order).await,
-                    None => break,
-                },
-                () = lapsed => live.lapse(session, id),
-                event = events.next() => match event {
-                    Some(event) => hand.notice(&live, session, &event),
-                    None => break,
-                },
             }
         }
         if let Some(hand) = slot {
@@ -1415,7 +1530,7 @@ impl Hand {
         }
     }
 
-    /// Sends `order`'s events in turn, after releasing what another device
+    /// Sends `order`'s events in turn, after releasing what another viewer
     /// held.
     async fn send(&mut self, cdp: &Cdp, order: Order) {
         if self.from.is_some_and(|from| from != order.from) {
@@ -1430,16 +1545,16 @@ impl Hand {
         }
     }
 
-    async fn dispatch(&mut self, cdp: &Cdp, event: BrowserInput) {
+    async fn dispatch(&mut self, cdp: &Cdp, event: Input) {
         match event {
-            BrowserInput::Pointer {
+            Input::Pointer {
                 act,
                 x,
                 y,
                 button,
                 clicks,
             } => self.pointer(cdp, act, (x, y), button, clicks).await,
-            BrowserInput::Wheel { x, y, dx, dy } => {
+            Input::Wheel { x, y, dx, dy } => {
                 self.point = self.within(x, y);
                 let delta = |delta: i32| {
                     f64::from(delta.clamp(-Self::MAX_DELTA, Self::MAX_DELTA))
@@ -1448,7 +1563,7 @@ impl Hand {
                 self.mouse(cdp, MouseEventKind::Wheel, "none", 0, delta)
                     .await;
             }
-            BrowserInput::Key {
+            Input::Key {
                 act,
                 key,
                 code,
@@ -1473,13 +1588,13 @@ impl Hand {
                 }
                 self.key(cdp, act, key, modifiers).await;
             }
-            BrowserInput::Text { text } => {
+            Input::Text { text } => {
                 let chars = text.chars().count();
-                if (1..=BrowserInput::MAX_TEXT_CHARS).contains(&chars) {
+                if (1..=Input::MAX_TEXT_CHARS).contains(&chars) {
                     self.call(cdp, &InsertText { text }).await;
                 }
             }
-            BrowserInput::Unknown => (),
+            Input::Unknown => (),
         }
     }
 

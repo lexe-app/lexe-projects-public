@@ -65,7 +65,7 @@ use super::{
 
 pub mod act;
 mod download;
-mod live;
+pub(super) mod live;
 #[cfg(test)]
 mod test;
 
@@ -102,6 +102,9 @@ pub struct Config {
     /// The most bytes of a page's trees, as the browser sends them, that a
     /// read takes, across the page's frames. No message may be longer.
     pub max_read: usize,
+    /// What a call says, once, as it begins to wait for a person's hand on
+    /// its session's tab to let go ([`Driver::hold`]).
+    pub waiting: String,
 }
 
 /// Whose tab a call is for: bytes the caller chooses, at most
@@ -639,7 +642,8 @@ impl Driver {
                 return Ok((using, target));
             }
             drop(using);
-            self.live.until_tab_free(&target, say).await;
+            let waiting = &self.config.waiting;
+            self.live.until_tab_free(&target, waiting, say).await;
         }
     }
 
@@ -652,7 +656,8 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
         loop {
-            self.live.until_free(session, say).await;
+            let waiting = &self.config.waiting;
+            self.live.until_free(session, waiting, say).await;
             let using = self.using(computer, say).await?;
             // A person may have taken control while the call waited.
             if self.live.is_free(session) {

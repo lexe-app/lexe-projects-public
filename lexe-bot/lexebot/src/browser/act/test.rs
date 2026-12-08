@@ -85,10 +85,10 @@ impl Rig {
         browser.serve(URL, shop("Cart: 0 items"));
         browser.serve(NEXT, next());
         browser.set_password(4);
-        let tools = Browser(Arc::new(Driver::new(Config {
+        let tools = Browser::new(Driver::new(Config {
             max_read: 4 << 20,
             ..helpers::config("test-browser".to_owned(), ":7".to_owned())
-        })))
+        }))
         .tools(Arc::new(Secrets), Reach::Public);
         Self {
             tools,

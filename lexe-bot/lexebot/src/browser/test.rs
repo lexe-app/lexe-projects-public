@@ -519,7 +519,7 @@ async fn a_real_browser_opens_and_reads() {
     let local = LocalComputer::new(home.path().to_owned());
     tokio::spawn(server::serve(listener, Arc::new(local)));
     let computer = RemoteComputer::new(addr, ComputerState::Ready);
-    let Browser(driver) = Browser::from_env();
+    let Browser { driver, .. } = Browser::from_env();
     let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
@@ -593,7 +593,7 @@ async fn a_real_browser_opens_and_reads() {
 
     // `lexebot` died with it, and a new driver gives the chat its tab back.
     drop((opener, reader));
-    let Browser(driver) = Browser::from_env();
+    let Browser { driver, .. } = Browser::from_env();
     let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });

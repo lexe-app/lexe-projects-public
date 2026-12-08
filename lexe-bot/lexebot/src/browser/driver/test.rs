@@ -540,6 +540,7 @@ pub(super) fn config() -> Config {
         max_tabs: 6,
         idle: Duration::from_secs(10 * 60),
         max_read: 64 << 20,
+        waiting: "Waiting for you to give back the browser".to_owned(),
     }
 }
 

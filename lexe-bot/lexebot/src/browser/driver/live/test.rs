@@ -37,7 +37,13 @@ struct Rig {
     browser: FakeBrowser,
     computer: Arc<MemoryMachine>,
     driver: Arc<Driver>,
+    holder: Holder,
 }
+
+/// A caller's hold on session 1's tab, which passes between devices, as
+/// lexe.bot's control does.
+#[derive(Default)]
+struct Holder(Mutex<Option<Hold>>);
 
 impl Rig {
     async fn new() -> Self {
@@ -49,6 +55,7 @@ impl Rig {
             browser,
             computer,
             driver,
+            holder: Holder::default(),
         };
         let url = Url::parse(URL).unwrap();
         let computer = &*rig.computer;
@@ -61,39 +68,40 @@ impl Rig {
     /// What device `client` is answered for session 1's picture.
     async fn frame(
         &self,
-        client: ClientId,
+        client: u64,
         after: Option<u64>,
         width: u32,
-    ) -> BrowserFrameOutcome {
+    ) -> FrameOutcome {
         let computer = self.computer.clone() as Arc<dyn Machine>;
-        let root = session(1);
+        let (viewer, session) = (ViewerId(client), session(1).unwrap());
         self.driver
-            .frame(computer, client, root, after, width)
+            .frame(computer, viewer, session, after, width)
             .await
     }
 
     /// Session 1's picture for `client`, which must come.
-    async fn picture(&self, client: ClientId, after: Option<u64>) -> Framed {
+    async fn picture(&self, client: u64, after: Option<u64>) -> Framed {
         match self.frame(client, after, 640).await {
-            BrowserFrameOutcome::Frame {
+            FrameOutcome::Frame {
                 seq, data, view, ..
             } => Framed { seq, data, view },
             _ => panic!("No picture"),
         }
     }
 
-    /// Session 1's view for `client`, without waiting for a picture.
-    async fn view(&self, client: ClientId) -> BrowserViewState {
-        self.driver.view_state(client, session(1)).await
+    /// Session 1's view, without waiting for a picture.
+    async fn view(&self) -> ViewState {
+        self.driver.view_state(session(1)).await
     }
 
-    fn control(&self, client: ClientId, take: bool) -> BrowserControlOutcome {
-        self.driver.control(client, session(1), take)
+    /// Why `client`'s take of session 1's tab was refused, if it was.
+    fn control(&self, client: u64, take: bool) -> Option<&'static str> {
+        self.holder.control(&self.driver, client, take)
     }
 
     /// Sends `events` from `client` to session 1's tab, and lets them land.
-    async fn input(&self, client: ClientId, events: Vec<BrowserInput>) {
-        self.driver.input(client, session(1).unwrap(), events);
+    async fn input(&self, client: u64, events: Vec<Input>) {
+        self.holder.input(client, events);
         settle().await;
     }
 
@@ -118,7 +126,7 @@ impl Rig {
 struct Framed {
     seq: u64,
     data: Vec<u8>,
-    view: BrowserViewState,
+    view: ViewState,
 }
 
 #[tokio::test(start_paused = true)]
@@ -126,7 +134,7 @@ async fn a_view_shows_the_tab_and_its_changes() {
     let rig = Rig::new().await;
     let tab = rig.tab();
 
-    let BrowserFrameOutcome::Frame {
+    let FrameOutcome::Frame {
         seq,
         data,
         width,
@@ -138,10 +146,12 @@ async fn a_view_shows_the_tab_and_its_changes() {
     };
     assert_eq!((width, height), FakeBrowser::VIEWPORT);
     assert_eq!(jpeg_size(&data), (320, 200));
-    let state = |control, waiting| {
-        BrowserViewState::new(Some("example.com"), "Example", control, waiting)
+    let state = |waiting| ViewState {
+        host: Some("example.com".to_owned()),
+        title: "Example".to_owned(),
+        waiting,
     };
-    assert_eq!(view, state(BrowserControlState::None, false));
+    assert_eq!(view, state(false));
     // In a session of its own, as wide as asked, with the tab in front.
     let started = rig.browser.sent("Page.startScreencast");
     assert_eq!(started[0]["sessionId"], format!("s-{tab}~2"));
@@ -152,12 +162,7 @@ async fn a_view_shows_the_tab_and_its_changes() {
     // Nothing new comes: `same`, once the wait is over.
     let asked = Instant::now();
     let same = rig.frame(1, Some(seq), 320).await;
-    assert_eq!(
-        same,
-        BrowserFrameOutcome::Same {
-            view: state(BrowserControlState::None, false),
-        }
-    );
+    assert_eq!(same, FrameOutcome::Same { view: state(false) });
     assert!(asked.elapsed() >= Live::WAIT);
 
     // A paint brings the next, no sooner than a device may have it.
@@ -213,7 +218,7 @@ async fn a_frame_too_large_lowers_its_quality_then_its_width() {
     rig.browser.make_heavy();
 
     let framed = rig.picture(1, None).await;
-    assert!(framed.data.len() <= BrowserFrameOutcome::MAX_FRAME_LEN);
+    assert!(framed.data.len() <= FrameOutcome::MAX_FRAME_LEN);
     assert_eq!(jpeg_size(&framed.data).0, 480);
     let started = rig.browser.sent("Page.startScreencast");
     let sizes = started.iter().map(|command| {
@@ -239,14 +244,12 @@ async fn a_first_ask_starts_the_browser_and_restores_the_tab() {
 
     // A session without a page has no view.
     let computer = rig.computer.clone() as Arc<dyn Machine>;
-    let closed = BrowserFrameOutcome::Closed {
-        why: Live::NO_PAGE.to_owned(),
+    let closed = FrameOutcome::Closed {
+        why: Driver::NO_PAGE,
     };
-    for root in [None, session(2)] {
-        let computer = computer.clone();
-        let frame = rig.driver.frame(computer, 1, root, None, 640).await;
-        assert_eq!(frame, closed);
-    }
+    let (viewer, session) = (ViewerId(1), session(2).unwrap());
+    let frame = rig.driver.frame(computer, viewer, session, None, 640).await;
+    assert_eq!(frame, closed);
 }
 
 #[tokio::test(start_paused = true)]
@@ -255,8 +258,7 @@ async fn asks_keep_the_browser_open() {
     let mut after = None;
     let asking = Instant::now();
     while asking.elapsed() < config().idle + Duration::from_secs(60) {
-        if let BrowserFrameOutcome::Frame { seq, .. } =
-            rig.frame(1, after, 640).await
+        if let FrameOutcome::Frame { seq, .. } = rig.frame(1, after, 640).await
         {
             after = Some(seq);
         }
@@ -282,55 +284,68 @@ async fn a_second_ask_replaces_the_first() {
         rig.frame(1, Some(first.seq), 640).await
     };
     let ((replaced, took), _) = tokio::join!(replaced, replacing);
-    assert!(matches!(replaced, BrowserFrameOutcome::Same { .. }));
+    assert!(matches!(replaced, FrameOutcome::Same { .. }));
     assert!(took < Live::WAIT);
 }
 
+/// A session's tab takes one hold at a time.
 #[tokio::test(start_paused = true)]
-async fn control_moves_between_devices_and_ends() {
+async fn a_second_hold_is_refused() {
     let rig = Rig::new().await;
-    let refused = BrowserControlOutcome::Refused {
-        why: Live::NO_PAGE.to_owned(),
-    };
-    assert_eq!(rig.driver.control(1, session(2), true), refused);
+    let session = session(1).unwrap();
+    let first = rig.driver.hold(session, ViewerId(1)).unwrap();
+    let second = rig.driver.hold(session, ViewerId(2));
+    assert_eq!(second.err(), Some(Live::HELD));
 
-    assert_eq!(rig.control(1, true), BrowserControlOutcome::Done);
-    assert_eq!(rig.view(1).await.control, BrowserControlState::Mine);
-    assert_eq!(rig.view(2).await.control, BrowserControlState::Other);
+    // Once the first is dropped, the next is not.
+    drop(first);
+    assert!(rig.driver.hold(session, ViewerId(2)).is_ok());
+}
 
-    // A take moves it, and releases what the other device held.
-    rig.input(1, vec![key(KeyAct::Down, "Shift", "ShiftLeft")])
-        .await;
-    assert_eq!(rig.control(2, true), BrowserControlOutcome::Done);
+/// A hand put on as the one before lets go waits until it has: two hands
+/// never send to a tab at once.
+#[tokio::test(start_paused = true)]
+async fn a_hold_waits_for_the_last_to_let_go() {
+    let rig = Rig::new().await;
+    let session = session(1).unwrap();
+    let first = rig.driver.hold(session, ViewerId(1)).unwrap();
+    first.send(vec![key(KeyAct::Down, "Shift", "ShiftLeft")]);
     settle().await;
-    assert_eq!(rig.view(1).await.control, BrowserControlState::Other);
+
+    let before = rig.browser.methods().len();
+    drop(first);
+    let second = rig.driver.hold(session, ViewerId(2)).unwrap();
+    second.send(vec![key(KeyAct::Down, "a", "KeyA")]);
+    settle().await;
+    let hands = [
+        "Target.attachToTarget",
+        "Target.detachFromTarget",
+        "Input.dispatchKeyEvent",
+    ];
+    let methods = rig.browser.methods().split_off(before);
+    let methods = methods
+        .iter()
+        .filter(|method| hands.contains(&method.as_str()));
+    assert_eq!(
+        methods.collect::<Vec<_>>(),
+        [
+            "Input.dispatchKeyEvent",
+            "Target.detachFromTarget",
+            "Target.attachToTarget",
+            "Input.dispatchKeyEvent",
+        ]
+    );
     let keys = rig.sent("Input.dispatchKeyEvent");
     let kinds = keys.iter().map(|key| json!([key["type"], key["key"]]));
     let kinds = kinds.collect::<Vec<_>>();
     assert_eq!(
         kinds,
-        [json!(["rawKeyDown", "Shift"]), json!(["keyUp", "Shift"])]
+        [
+            json!(["rawKeyDown", "Shift"]),
+            json!(["keyUp", "Shift"]),
+            json!(["keyDown", "a"]),
+        ]
     );
-
-    // It ends on a give back, a disconnect, or once it lapses, which
-    // releases what was held.
-    assert_eq!(rig.control(2, false), BrowserControlOutcome::Done);
-    assert_eq!(rig.view(2).await.control, BrowserControlState::None);
-    rig.control(2, true);
-    rig.driver.client_gone(2);
-    assert_eq!(rig.view(2).await.control, BrowserControlState::None);
-
-    rig.control(1, true);
-    let down = pointer(PointerAct::Down, PointerButton::Left, 50, BUTTON_Y);
-    rig.input(1, vec![down]).await;
-    time::sleep(Live::LAPSE - Duration::from_secs(5)).await;
-    assert_eq!(rig.view(1).await.control, BrowserControlState::Mine);
-    time::sleep(Duration::from_secs(10)).await;
-    assert_eq!(rig.view(1).await.control, BrowserControlState::None);
-    let mouse = rig.sent("Input.dispatchMouseEvent");
-    assert_eq!(mouse.last().unwrap()["type"], "mouseReleased");
-    let detached = rig.browser.sent("Target.detachFromTarget");
-    assert!(!detached.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -350,21 +365,22 @@ async fn the_agent_waits_while_a_person_holds_control() {
     let read = reading(said.clone());
     settle().await;
     assert!(!read.is_finished());
-    assert_eq!(*said.lock().unwrap(), format!("{WAITING}\n"));
-    assert!(rig.view(1).await.waiting);
+    let waiting = config().waiting;
+    assert_eq!(*said.lock().unwrap(), format!("{waiting}\n"));
+    assert!(rig.view().await.waiting);
 
     rig.control(1, false);
     assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
-    assert!(!rig.view(1).await.waiting);
+    assert!(!rig.view().await.waiting);
 
     // A Stop ends the wait.
     rig.control(1, true);
     let read = reading(Arc::default());
     settle().await;
-    assert!(rig.view(1).await.waiting);
+    assert!(rig.view().await.waiting);
     read.abort();
     let _ = read.await;
-    assert!(!rig.view(1).await.waiting);
+    assert!(!rig.view().await.waiting);
 }
 
 /// A tab is one session's at most, so one person holds its control: another
@@ -389,7 +405,7 @@ async fn a_switch_to_a_held_tab_waits_then_takes_it() {
     });
     settle().await;
     assert!(!switching.is_finished());
-    assert!(rig.view(1).await.waiting);
+    assert!(rig.view().await.waiting);
 
     rig.control(1, false);
     assert_eq!(switching.await.unwrap(), Ok("Example".to_owned()));
@@ -402,13 +418,10 @@ async fn a_switch_to_a_held_tab_waits_then_takes_it() {
 
     // Its session now has no tab, so only the switching session's person takes
     // it.
-    let refused = BrowserControlOutcome::Refused {
-        why: Live::NO_PAGE.to_owned(),
-    };
-    assert_eq!(rig.control(1, true), refused);
-    let taken = rig.driver.control(2, session(2), true);
-    assert_eq!(taken, BrowserControlOutcome::Done);
-    assert_eq!(rig.driver.live.lock().controls.len(), 1);
+    assert_eq!(rig.control(1, true), Some(Driver::NO_PAGE));
+    let taken = rig.driver.hold(session(2).unwrap(), ViewerId(2));
+    assert!(taken.is_ok());
+    assert_eq!(rig.driver.live.lock().hands.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -432,7 +445,7 @@ async fn input_goes_to_the_tab_in_order() {
             // An up of a button not down, and a point past the viewport.
             pointer(PointerAct::Up, PointerButton::Middle, 50, BUTTON_Y),
             pointer(PointerAct::Move, left, 9000, -5),
-            BrowserInput::Wheel {
+            Input::Wheel {
                 x: 10,
                 y: 10,
                 dx: 0,
@@ -470,7 +483,7 @@ async fn input_goes_to_the_tab_in_order() {
             key(KeyAct::Up, "a", "KeyA"),
             key(KeyAct::Down, "Enter", "Enter"),
             key(KeyAct::Up, "Enter", "Enter"),
-            BrowserInput::Key {
+            Input::Key {
                 act: KeyAct::Down,
                 key: "c".to_owned(),
                 code: "KeyC".to_owned(),
@@ -481,7 +494,7 @@ async fn input_goes_to_the_tab_in_order() {
             },
             // Neither a named key nor a character.
             key(KeyAct::Down, "Dead", "Quote"),
-            BrowserInput::Text {
+            Input::Text {
                 text: "héllo".to_owned(),
             },
         ],
@@ -517,7 +530,7 @@ async fn input_goes_to_the_tab_in_order() {
     let moves = (0..100).map(|x| pointer(PointerAct::Move, left, x, 0));
     rig.input(1, moves.collect()).await;
     let mouse = rig.sent("Input.dispatchMouseEvent");
-    assert_eq!(mouse.len(), 5 + BrowserInput::MAX_EVENTS);
+    assert_eq!(mouse.len(), 5 + Input::MAX_EVENTS);
 }
 
 #[tokio::test(start_paused = true)]
@@ -526,20 +539,20 @@ async fn input_is_bounded() {
     rig.control(1, true);
     let left = PointerButton::Left;
     let mut events = vec![
-        BrowserInput::Text {
-            text: "a".repeat(BrowserInput::MAX_TEXT_CHARS + 1),
+        Input::Text {
+            text: "a".repeat(Input::MAX_TEXT_CHARS + 1),
         },
-        BrowserInput::Text {
+        Input::Text {
             text: String::new(),
         },
-        BrowserInput::Pointer {
+        Input::Pointer {
             act: PointerAct::Down,
             x: 50,
             y: BUTTON_Y,
             button: left,
             clicks: 200,
         },
-        BrowserInput::Unknown,
+        Input::Unknown,
     ];
     // More keys held at once than the most.
     let letters = ('a'..='z').map(|letter| {
@@ -560,7 +573,7 @@ async fn input_is_bounded() {
         moves.collect::<Vec<_>>()
     };
     for _ in 0..10 {
-        rig.driver.input(1, session(1).unwrap(), moves());
+        rig.holder.input(1, moves());
     }
     settle().await;
     let moved = rig.sent("Input.dispatchMouseEvent").len() - 1;
@@ -583,7 +596,11 @@ async fn an_ask_while_a_call_holds_the_browser_is_answered() {
 async fn an_ask_during_a_sessions_first_open_waits_for_its_tab() {
     let rig = Rig::new().await;
     let computer = rig.computer.clone() as Arc<dyn Machine>;
-    let frame = || rig.driver.frame(computer.clone(), 1, session(2), None, 640);
+    let (viewer, second) = (ViewerId(1), session(2).unwrap());
+    let frame = || {
+        rig.driver
+            .frame(computer.clone(), viewer, second, None, 640)
+    };
     // Session 2's first open waits its turn while another call holds the
     // browser, then opens the session's tab.
     let held = rig.driver.state.clone().lock_owned().await;
@@ -598,9 +615,9 @@ async fn an_ask_during_a_sessions_first_open_waits_for_its_tab() {
     };
     let (opened, framed, ()) = tokio::join!(opening, frame(), releasing);
     opened.unwrap();
-    assert!(matches!(framed, BrowserFrameOutcome::Frame { .. }));
+    assert!(matches!(framed, FrameOutcome::Frame { .. }));
 
-    let BrowserFrameOutcome::Frame { view, .. } = frame().await else {
+    let FrameOutcome::Frame { view, .. } = frame().await else {
         panic!("No picture");
     };
     assert_eq!(view.title, "Help");
@@ -610,7 +627,11 @@ async fn an_ask_during_a_sessions_first_open_waits_for_its_tab() {
 async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
     let rig = Rig::new().await;
     let computer = rig.computer.clone() as Arc<dyn Machine>;
-    let frame = || rig.driver.frame(computer.clone(), 1, session(2), None, 640);
+    let (viewer, second) = (ViewerId(1), session(2).unwrap());
+    let frame = || {
+        rig.driver
+            .frame(computer.clone(), viewer, second, None, 640)
+    };
     // Session 2's first call, a read of the tab it doesn't have, waits its turn
     // past the ask's bound.
     let held = rig.driver.state.clone().lock_owned().await;
@@ -627,14 +648,17 @@ async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
     };
     let (read, same) = tokio::join!(reading, asking);
     assert!(read.is_err());
-    let view =
-        BrowserViewState::new(None, "", BrowserControlState::None, false);
-    assert_eq!(same, BrowserFrameOutcome::Same { view });
+    let view = ViewState {
+        host: None,
+        title: String::new(),
+        waiting: false,
+    };
+    assert_eq!(same, FrameOutcome::Same { view });
 
     // With no call of the session's under way, an ask is closed at once.
     let asked = Instant::now();
-    let closed = BrowserFrameOutcome::Closed {
-        why: Live::NO_PAGE.to_owned(),
+    let closed = FrameOutcome::Closed {
+        why: Driver::NO_PAGE,
     };
     assert_eq!(frame().await, closed);
     assert!(asked.elapsed() < Duration::from_secs(1));
@@ -784,7 +808,7 @@ async fn a_persons_press_on_a_list_focuses_it() {
     // Space, Enter, F4 and Alt with an arrow would open it; an arrow alone
     // chooses.
     let mut alt_down = key(KeyAct::Down, "ArrowDown", "ArrowDown");
-    if let BrowserInput::Key { alt, .. } = &mut alt_down {
+    if let Input::Key { alt, .. } = &mut alt_down {
         *alt = true;
     }
     let openers = [tap(" ", "Space"), tap("Enter", "Enter"), tap("F4", "F4")];
@@ -929,15 +953,15 @@ async fn a_real_browser_is_seen_and_handled() {
     let seen = real.watch(1, 1, 1600, 5 * second).await;
     Real::summary("noise", &seen);
     let framed = seen.iter().filter(|seen| seen.len > 0);
-    let max_len = BrowserFrameOutcome::MAX_FRAME_LEN;
+    let max_len = FrameOutcome::MAX_FRAME_LEN;
     assert!(framed.clone().all(|seen| seen.len <= max_len));
     assert!(framed.clone().count() >= 3, "{seen:?}");
 
     // A person's click and typing land in a form.
     real.open(1, "/form").await;
-    assert_eq!(real.control(1, true), BrowserControlOutcome::Done);
+    assert_eq!(real.control(1, true), None);
     let typed = vec![
-        BrowserInput::Text {
+        Input::Text {
             text: "Quokk".to_owned(),
         },
         key(KeyAct::Down, "a", "KeyA"),
@@ -1080,13 +1104,8 @@ fn page(title: &str) -> Site {
     }
 }
 
-fn pointer(
-    act: PointerAct,
-    button: PointerButton,
-    x: i32,
-    y: i32,
-) -> BrowserInput {
-    BrowserInput::Pointer {
+fn pointer(act: PointerAct, button: PointerButton, x: i32, y: i32) -> Input {
+    Input::Pointer {
         act,
         x,
         y,
@@ -1095,8 +1114,8 @@ fn pointer(
     }
 }
 
-fn key(act: KeyAct, key: &str, code: &str) -> BrowserInput {
-    BrowserInput::Key {
+fn key(act: KeyAct, key: &str, code: &str) -> Input {
+    Input::Key {
         act,
         key: key.to_owned(),
         code: code.to_owned(),
@@ -1129,6 +1148,7 @@ async fn settle() {
 struct Real {
     driver: Arc<Driver>,
     computer: Arc<dyn Machine>,
+    holder: Holder,
     site: String,
 }
 
@@ -1180,6 +1200,7 @@ impl Real {
                 ..config()
             })),
             computer: Arc::new(computer),
+            holder: Holder::default(),
             site,
         }
     }
@@ -1277,13 +1298,14 @@ impl Real {
         [loaded.title].into_iter().chain(lines).collect()
     }
 
-    fn control(&self, client: ClientId, take: bool) -> BrowserControlOutcome {
-        self.driver.control(client, session(1), take)
+    /// Why `client`'s take of session 1's tab was refused, if it was.
+    fn control(&self, client: u64, take: bool) -> Option<&'static str> {
+        self.holder.control(&self.driver, client, take)
     }
 
     /// Sends `events` from device 1 to session 1's tab, and lets them land.
-    async fn input(&self, events: Vec<BrowserInput>) {
-        self.driver.input(1, session(1).unwrap(), events);
+    async fn input(&self, events: Vec<Input>) {
+        self.holder.input(1, events);
         settle().await;
     }
 
@@ -1291,7 +1313,7 @@ impl Real {
     /// at least once, each once it has the last.
     async fn watch(
         &self,
-        client: ClientId,
+        client: u64,
         n: u8,
         width: u32,
         length: Duration,
@@ -1299,13 +1321,13 @@ impl Real {
         let start = Instant::now();
         let mut after = None;
         let mut seen = Vec::new();
+        let (viewer, session) = (ViewerId(client), session(n).unwrap());
         loop {
             let computer = self.computer.clone();
             let frame =
-                self.driver
-                    .frame(computer, client, session(n), after, width);
+                self.driver.frame(computer, viewer, session, after, width);
             let one = match frame.await {
-                BrowserFrameOutcome::Frame {
+                FrameOutcome::Frame {
                     seq,
                     data,
                     width,
@@ -1321,7 +1343,7 @@ impl Real {
                         at: start.elapsed(),
                     }
                 }
-                BrowserFrameOutcome::Same { view } => Seen {
+                FrameOutcome::Same { view } => Seen {
                     len: 0,
                     size: (0, 0),
                     viewport: (0, 0),
@@ -1359,7 +1381,7 @@ impl Real {
     }
 
     /// Clicks with the left button at the middle of a row.
-    fn click(y: i32) -> Vec<BrowserInput> {
+    fn click(y: i32) -> Vec<Input> {
         let left = PointerButton::Left;
         vec![
             pointer(PointerAct::Down, left, 100, y),
@@ -1481,6 +1503,46 @@ impl Machine for LocalMachine {
         let stream = TcpStream::connect(("127.0.0.1", port)).await;
         let stream = stream.map_err(|e| MachineError::Other(e.to_string()))?;
         Ok(Box::new(stream))
+    }
+}
+
+impl Holder {
+    /// Puts a hand on session 1's tab as device `client`'s, passing it from
+    /// any that held it, or lets go of it if it is `client`'s, as a caller
+    /// would; answers why a take was refused, if it was.
+    fn control(
+        &self,
+        driver: &Driver,
+        client: u64,
+        take: bool,
+    ) -> Option<&'static str> {
+        let viewer = ViewerId(client);
+        let mut hold = self.0.lock().unwrap();
+        let gone =
+            |held: &Hold| held.is_ended() || !take && held.viewer() == viewer;
+        if hold.as_ref().is_some_and(gone) {
+            *hold = None;
+        }
+        if !take {
+            return None;
+        }
+        let taken = match &mut *hold {
+            Some(held) => held.pass(viewer),
+            None => driver
+                .hold(session(1).unwrap(), viewer)
+                .map(|held| *hold = Some(held)),
+        };
+        taken.err()
+    }
+
+    /// Sends `events` to session 1's tab, if device `client` holds it.
+    fn input(&self, client: u64, events: Vec<Input>) {
+        let hold = self.0.lock().unwrap();
+        if let Some(held) = &*hold
+            && held.viewer() == ViewerId(client)
+        {
+            held.send(events);
+        }
     }
 }
 

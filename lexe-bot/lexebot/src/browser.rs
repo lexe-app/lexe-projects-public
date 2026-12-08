@@ -8,8 +8,8 @@
 //! An act asks for approval as `shell` does; opening, reading, going back
 //! and the tabs don't. What a page says reaches the model only framed
 //! ([`untrusted`]). A person of the account may watch a chat's tab and
-//! take its mouse and keys, as [`frame`], [`control`] and [`input`] answer
-//! their device.
+//! take its mouse and keys ([`view`]), as [`frame`], [`control`] and
+//! [`input`] answer their device.
 
 use std::{env, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
 use lexe_bot_core::{
-    browser::HandOver,
+    browser::{HandOver, WAITING},
     ids::{ChatId, NodeId},
     log::{Gate, Mode},
     session::{
@@ -37,6 +37,7 @@ use self::{
         Loaded, Named, Outcome, Saved, Session, Shown,
     },
     page::View,
+    view::Controls,
 };
 use crate::{
     files,
@@ -56,10 +57,14 @@ mod machine;
 mod page;
 #[cfg(test)]
 mod test;
+mod view;
 
 /// The browser of a cloud home's computer, which the agent's tools drive and
 /// a person of the account may watch and take.
-pub struct Browser(Arc<Driver>);
+pub struct Browser {
+    driver: Arc<Driver>,
+    controls: Controls,
+}
 
 impl Browser {
     /// Each names another browser's command, or display, than a cloud
@@ -75,7 +80,15 @@ impl Browser {
         };
         let command = var(Self::COMMAND_VAR, helpers::COMMAND);
         let display = var(Self::DISPLAY_VAR, helpers::DISPLAY);
-        Self(Arc::new(Driver::new(helpers::config(command, display))))
+        Self::new(Driver::new(helpers::config(command, display)))
+    }
+
+    /// The browser `driver` drives.
+    fn new(driver: Driver) -> Self {
+        Self {
+            driver: Arc::new(driver),
+            controls: Controls::default(),
+        }
     }
 
     /// The browser tools, which share it, and type the user's `secrets`
@@ -85,12 +98,12 @@ impl Browser {
         secrets: Arc<dyn SecretSource>,
         reach: Reach,
     ) -> Vec<Arc<dyn Tool>> {
-        helpers::tools(&self.0, &secrets, &reach)
+        helpers::tools(&self.driver, &secrets, &reach)
     }
 
     /// Whether a panic poisoned the state its views share.
     pub fn is_poisoned(&self) -> bool {
-        self.0.is_poisoned()
+        self.driver.is_poisoned() || self.controls.is_poisoned()
     }
 }
 
@@ -105,19 +118,20 @@ pub fn frame(
     max_width: u32,
 ) {
     let answer = move |outcome| ToClient::BrowserFrame { request, outcome };
-    let Some(Browser(driver)) = &home.browser else {
+    let Some(Browser { driver, controls }) = &home.browser else {
         let why = helpers::NO_BROWSER.to_owned();
         home.hub
             .send_to(client, answer(BrowserFrameOutcome::Closed { why }));
         return;
     };
-    let driver = driver.clone();
+    let (driver, controls) = (driver.clone(), controls.clone());
     let root = helpers::root(home, chat);
     let home = home.clone();
     // Off the task that reads the session, as the answer may wait.
     tokio::spawn(async move {
         let computer = Arc::new(AsMachine(home.computer.clone()));
-        let frame = driver.frame(computer, client, root, after, max_width);
+        let frame =
+            controls.frame(&driver, computer, client, root, after, max_width);
         let frame = AssertUnwindSafe(frame).catch_unwind();
         let outcome = tokio::select! {
             framed = frame => framed.unwrap_or_else(|_| {
@@ -141,8 +155,8 @@ pub fn control(
     take: bool,
 ) {
     let outcome = match &home.browser {
-        Some(Browser(driver)) =>
-            driver.control(client, helpers::root(home, chat), take),
+        Some(Browser { driver, controls }) =>
+            controls.control(driver, client, helpers::root(home, chat), take),
         None => BrowserControlOutcome::Refused {
             why: helpers::NO_BROWSER.to_owned(),
         },
@@ -158,18 +172,18 @@ pub fn input(
     chat: ChatId,
     events: Vec<BrowserInput>,
 ) {
-    if let Some(Browser(driver)) = &home.browser
+    if let Some(Browser { controls, .. }) = &home.browser
         && let Some(root) = helpers::root(home, chat)
     {
-        driver.input(client, root, events);
+        controls.input(client, root, events);
     }
 }
 
 /// Forgets `client`, which has gone: its asks for pictures, and its
 /// control.
 pub fn client_gone(home: &Home, client: ClientId) {
-    if let Some(Browser(driver)) = &home.browser {
-        driver.client_gone(client);
+    if let Some(Browser { driver, controls }) = &home.browser {
+        controls.client_gone(driver, client);
     }
 }
 
@@ -627,6 +641,7 @@ mod helpers {
             // Wikipedia's "Bitcoin" comes to 5.6 MB, and its list of
             // Falcon 9 launches to 26 MB.
             max_read: 64 << 20,
+            waiting: WAITING.to_owned(),
         }
     }
 
