@@ -1,6 +1,7 @@
 //! A new chat's prompt: the skills and, on a cloud home, that its computer
-//! sleeps, which it adds to its harness's; and the rule on what someone
-//! else wrote, which every home's holds.
+//! sleeps, which it adds to its harness's; the rule on what someone else
+//! wrote, which every home's holds; and where a service is reached, through
+//! a connection or, on a cloud home, in the browser.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 
@@ -9,7 +10,7 @@ use super::{
     user_secrets::with_no_secrets,
     *,
 };
-use crate::untrusted;
+use crate::{browser, connections::tools, untrusted};
 
 /// A new chat on any home lists the skills after its harness's rules. A
 /// cloud home's computer sleeps, which stops what the agent left running,
@@ -62,6 +63,24 @@ async fn every_home_says_once_that_outside_text_is_no_instruction() {
         }
         assert_eq!(sent.matches(&rule).count(), 1, "{kind:?}");
     }
+}
+
+/// Every home reaches what a connection grants through the connection tools
+/// alone. Any other service a cloud home reaches in its browser, so its
+/// prompt says so once; a machine home has no browser, so its prompt
+/// doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
+    let reached = format!("\n- {}\n", tools::THROUGH_TOOLS);
+    let in_browser = format!("\n- {}\n", browser::NO_CONNECTION);
+
+    let (cloud, _) = first_system(HomeKind::Cloud).await;
+    assert_eq!(cloud.matches(&reached).count(), 1, "{cloud}");
+    assert_eq!(cloud.matches(&in_browser).count(), 1, "{cloud}");
+
+    let (machine, _) = first_system(HomeKind::Machine).await;
+    assert_eq!(machine.matches(&reached).count(), 1, "{machine}");
+    assert!(!machine.contains(browser::NO_CONNECTION), "{machine}");
 }
 
 /// The system prompt that a new chat on a home of `kind` sends the model,

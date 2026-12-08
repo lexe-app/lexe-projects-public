@@ -74,12 +74,7 @@ pub fn tools(source: Arc<dyn ConnectionSource>) -> Vec<Arc<dyn Tool>> {
 /// prompt holds it once, connected or not.
 const GUIDELINES: &[&str] = &[
     untrusted::GUIDELINE,
-    "The user's mail, calendar and cloud files are reached only through \
-     these tools, never on the computer: don't look for them with shell, \
-     search or read. When the user asks for anything in their mail, \
-     calendar or cloud files, or whether you can reach them, and no \
-     connection grants it, offer one with offer_connection right away: its \
-     card is where the user says yes or no.",
+    THROUGH_TOOLS,
     "Never ask the user for a password, a code or a token: a connection is \
      made at the provider's own page, through offer_connection.",
     "A broken connection works again once the user connects that account \
@@ -97,6 +92,17 @@ const GUIDELINES: &[&str] = &[
      that isn't text, save it with save_cloud_file and open it with a \
      program on the computer.",
 ];
+
+/// The guideline that what these tools connect is reached through them
+/// alone. It covers only the providers they connect: a cloud home reaches
+/// any other service in its browser.
+pub(crate) const THROUGH_TOOLS: &str = "Mail, calendar and cloud files at a \
+    provider these tools connect (offer_connection names them) are reached \
+    only through these tools, never on the computer: don't look for them \
+    with shell, search or read, and don't open them in a browser. When the \
+    user asks for anything in them, or whether you can reach them, and no \
+    connection grants it, offer one with offer_connection right away: its \
+    card is where the user says yes or no.";
 
 /// The most files a mail attaches.
 const MAX_FILES: usize = 10;
@@ -438,9 +444,9 @@ impl Tool for ListConnections {
     }
 
     fn description(&self) -> &str {
-        "List the user's connected mail and calendar accounts, each one's \
-         id, provider, address, what it grants and whether it works, and the \
-         providers this home connects."
+        "List the user's connected accounts for mail, calendar and cloud \
+         files, each one's id, provider, address, what it grants and \
+         whether it works, and the providers this home connects."
     }
 
     fn schema(&self) -> Value {
@@ -448,7 +454,7 @@ impl Tool for ListConnections {
     }
 
     fn snippet(&self) -> Option<&str> {
-        Some("List the connected mail and calendar accounts")
+        Some("List the connected accounts for mail, calendar and files")
     }
 
     fn guidelines(&self) -> &[&str] {

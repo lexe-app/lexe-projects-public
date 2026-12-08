@@ -194,11 +194,26 @@ const GUIDELINES: &[&str] = &[
      secrets is for, a prompt for a code, a test of whether you are human \
      or a payment detail, hand it to them with browser_hand_over. Never ask \
      for a password or a code in chat, and never guess one.",
+    NO_CONNECTION,
     "The user may be watching your browser, and may take its mouse and \
      keys, so a page can change between your calls.",
     "Before an act that spends money, sends anything to others or can't be \
      undone, say what it will do and get the user's yes first.",
 ];
+
+/// The guideline for a service that no tool connects, such as a mail
+/// provider other than those `offer_connection` names: the browser reaches
+/// it, and its sign-in is handed over.
+pub const NO_CONNECTION: &str = "A service with no connection here, such as \
+    another mail provider, a chat app or any site behind a sign-in, is still \
+    within your reach: use it in your browser. Don't answer that you can't \
+    connect it, and don't ask the user to forward or paste what your browser \
+    can reach. Say in a line that it has no connection here and that you'll \
+    use your browser instead, open it with browser_open, and where it asks to \
+    sign in, hand it over with browser_hand_over. Once the user has signed \
+    in, do what they asked there; your browser keeps the sign-in. Before you \
+    send a mail or a message from a page, ask the user, unless they asked for \
+    exactly that.";
 
 /// Goes to a page in the chat's tab, and answers its top.
 struct BrowserOpen(Arc<Driver>);
