@@ -321,11 +321,11 @@ pub enum HostdErrorKind {
     /// The key service holds as many deposits as it may, so it takes no new
     /// owner's.
     DepositsFull = 223,
-    /// The host holds deposits for the key service, so it takes no tenant
-    /// until hostd restarts.
+    /// The host holds cached keys for the KMS, so it takes no tenant until
+    /// it reboots.
     KeyHost = 224,
-    /// The host runs tenants, so its key service takes and gives nothing
-    /// until hostd restarts.
+    /// The host runs tenants, so its KMS takes and gives nothing until it
+    /// reboots.
     TenantHost = 225,
     /// The key host handed all it held to another, so it holds nothing and
     /// takes nothing.
@@ -339,6 +339,9 @@ pub enum HostdErrorKind {
     /// The key host is taking over from another, so it serves no client
     /// until it has, or its takeover expires: retry in a minute.
     TakingOver = 229,
+    /// The host's TPM records neither role, or recording one failed, so it
+    /// takes neither: no tenant, and nothing for the KMS.
+    RoleUnrecorded = 230,
 }
 
 /// An empty body: `{}`.

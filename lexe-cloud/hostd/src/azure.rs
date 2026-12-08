@@ -16,7 +16,7 @@ use der::{Decode, Encode};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::hcl::HclReport;
 use lexe_cloud_core::{
-    attest::AzureCvmEvidence, measure::AzureCvmMeasurements,
+    attest::AzureCvmEvidence, measure::Sha256Digest, role::ROLE_PCR,
 };
 use lexe_sha256::sha256;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,9 @@ pub struct AzureCvm {
     imds: reqwest::Client,
     /// The VM's data disks as IMDS last listed them, and when.
     data_disks: tokio::sync::Mutex<Option<(Instant, Arc<StorageProfile>)>>,
-    /// Serializes TPM quotes, so requests queue rather than load the vTPM.
+    /// Serializes TPM quotes and the role register's commands, so that
+    /// requests queue rather than load the vTPM, and no quote reads the
+    /// register as it changes.
     tpm_lock: tokio::sync::Mutex<()>,
 }
 
@@ -51,6 +53,9 @@ impl AzureCvm {
     const AK_CERT_NV_INDEX: u32 = 0x01c1_01d0;
     /// The persistent handle of the vTPM's attestation key (AK).
     const AK_HANDLE: u32 = 0x8100_0003;
+    /// The PCRs every quote covers, ascending: the OS identity's
+    /// (`AzureCvmMeasurements::PCRS`) and the role register.
+    const QUOTED_PCRS: [u8; 4] = [4, ROLE_PCR, 9, 11];
 
     /// IMDS exchanges a TD report for a TD quote from the host's quoting
     /// enclave.
@@ -94,7 +99,7 @@ impl AzureCvm {
         let boot = self.boot_evidence().await?;
         let tpm_quote = {
             let _locked_tpm = self.tpm_lock.lock().await;
-            let pcrs = &AzureCvmMeasurements::PCRS;
+            let pcrs = &Self::QUOTED_PCRS;
             tpm::quote(Self::AK_HANDLE, pcrs, qualifying_data)
                 .await
                 .context("TPM quote failed")?
@@ -105,6 +110,21 @@ impl AzureCvm {
             ak_cert_chain: boot.ak_cert_chain.clone(),
             tpm_quote,
         })
+    }
+
+    /// What the role register reads.
+    pub async fn read_role_register(&self) -> anyhow::Result<Sha256Digest> {
+        let _locked_tpm = self.tpm_lock.lock().await;
+        tpm::pcr_read(ROLE_PCR).await
+    }
+
+    /// Extends the role register with `digest`.
+    pub async fn extend_role_register(
+        &self,
+        digest: &Sha256Digest,
+    ) -> anyhow::Result<()> {
+        let _locked_tpm = self.tpm_lock.lock().await;
+        tpm::pcr_extend(ROLE_PCR, digest).await
     }
 
     /// The user data the VM was created with, in which the control plane
@@ -299,6 +319,8 @@ fn ak_cert_chain(
 
 #[cfg(test)]
 mod test {
+    use lexe_cloud_core::measure::AzureCvmMeasurements;
+
     use super::*;
 
     const HCL_REPORT: &[u8] =
@@ -336,6 +358,16 @@ mod test {
             serde_json::json!({ "dataDisks": [{ "lun": "x", "name": "a" }] });
         let bad = serde_json::from_value::<StorageProfile>(bad).unwrap();
         bad.lun("a").unwrap_err();
+    }
+
+    /// A quote covers the OS identity and the role register, ascending, as
+    /// `tpm2_quote` takes them.
+    #[test]
+    fn quotes_cover_the_os_and_the_role() {
+        let mut pcrs = AzureCvmMeasurements::PCRS.to_vec();
+        pcrs.push(ROLE_PCR);
+        pcrs.sort();
+        assert_eq!(pcrs, AzureCvm::QUOTED_PCRS);
     }
 
     #[test]

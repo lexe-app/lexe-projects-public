@@ -7,7 +7,7 @@ use lexe_cloud_core::{
     measure::{AzureCvmMeasurements, Sha256Digest},
 };
 
-use crate::azure::AzureCvm;
+use crate::{azure::AzureCvm, role::Register};
 
 /// Every blob of fake evidence, so that it reads as fake once decoded.
 pub const FAKE_EVIDENCE: &[u8] =
@@ -26,6 +26,14 @@ impl Platform {
         match self {
             Self::AzureCvm(azure) => azure.prefetch().await,
             Self::Fake => Ok(()),
+        }
+    }
+
+    /// The register the host's role is recorded in, if it has one.
+    pub fn role_register(&self) -> Option<Register> {
+        match self {
+            Self::AzureCvm(azure) => Some(Register::Tpm(azure.clone())),
+            Self::Fake => None,
         }
     }
 

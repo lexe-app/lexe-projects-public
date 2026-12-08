@@ -26,6 +26,37 @@ pub async fn nv_read(index: u32) -> anyhow::Result<Vec<u8>> {
     command::run(cmd, None, TIMEOUT).await
 }
 
+/// Reads PCR `index` of the SHA-256 bank.
+// Rust replacement: `tss-esapi`'s `Context::pcr_read`.
+pub async fn pcr_read(index: u8) -> anyhow::Result<Sha256Digest> {
+    let dir = tempfile::tempdir().context("Failed to create a temp dir")?;
+    let path = dir.path().join("pcr");
+    let mut cmd = Command::new("tpm2_pcrread");
+    cmd.args(["--tcti", TCTI])
+        .args(["--pcrs_format", "values"])
+        .arg("--output")
+        .arg(&path)
+        .arg(format!("sha256:{index}"));
+    command::run(cmd, None, TIMEOUT).await?;
+
+    let value = tokio::fs::read(&path).await?;
+    let value = <[u8; 32]>::try_from(value.as_slice())
+        .with_context(|| format!("{} bytes for PCR {index}", value.len()))?;
+    Ok(Sha256Digest::new(value))
+}
+
+/// `TPM2_PCR_Extend` of PCR `index`'s SHA-256 bank with `digest`.
+// Rust replacement: `tss-esapi`'s `Context::pcr_extend`.
+pub async fn pcr_extend(
+    index: u8,
+    digest: &Sha256Digest,
+) -> anyhow::Result<()> {
+    let mut cmd = Command::new("tpm2_pcrextend");
+    cmd.args(["--tcti", TCTI])
+        .arg(format!("{index}:sha256={digest}"));
+    command::run(cmd, None, TIMEOUT).await.map(|_| ())
+}
+
 /// `TPM2_Quote` with the key at persistent `handle` over the SHA-256 bank of
 /// `pcrs` (ascending), with the values of those PCRs. Checked with
 /// [`check_quote`].

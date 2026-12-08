@@ -111,7 +111,7 @@ pub async fn provision_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ProvisionKeyRequest>,
 ) -> Result<LxJson<ProvisionKeyResponse>, HostdApiError> {
-    state.role.take(Role::TenantHost)?;
+    state.role.take(Role::TenantHost).await?;
     let data_disk = state.tenants.data_disk(&request).await?;
     let tenant_id = request.tenant_id;
     let response = state.provision_keys.issue(request, data_disk)?;

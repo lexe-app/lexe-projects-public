@@ -155,6 +155,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         Arc::new(key_service)
     });
 
+    let role = HostRole::start(platform.role_register()).await;
     let state = RouterState {
         platform,
         release: Arc::new(release),
@@ -164,7 +165,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         sessions: Arc::new(Sessions::new(host_key.clone())),
         provision_keys: Arc::new(ProvisionKeys::new(host_key)),
         key_service,
-        role: Arc::new(HostRole::default()),
+        role: Arc::new(role),
         vnc,
         audio,
         browser,

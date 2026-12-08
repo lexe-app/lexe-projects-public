@@ -1064,14 +1064,14 @@ impl VerifiedTarget {
 /// The host's key service, or 404 `NoKeyService` without one. Unless
 /// `reads_only`, the host is a key host from then on, or else 409
 /// `TenantHost` if it runs tenants.
-fn key_service(
+async fn key_service(
     state: &RouterState,
     reads_only: bool,
 ) -> Result<&Arc<KeyService>, HostdApiError> {
     let key_service = state.key_service.as_ref();
     let key_service = key_service.ok_or(HostdApiError::NoKeyService)?;
     if !reads_only {
-        state.role.take(Role::KeyHost)?;
+        state.role.take(Role::KeyHost).await?;
     }
     Ok(key_service)
 }
@@ -1081,7 +1081,9 @@ pub async fn deposit_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<DepositKeyRequest>,
 ) -> Result<LxJson<DepositKeyResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false)?.deposit_key(request)?))
+    Ok(LxJson(
+        key_service(&state, false).await?.deposit_key(request)?,
+    ))
 }
 
 /// `POST /keys/deposit`
@@ -1089,7 +1091,7 @@ pub async fn deposit(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedDeposit>,
 ) -> Result<LxJson<DepositResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false)?.deposit(&sealed)?))
+    Ok(LxJson(key_service(&state, false).await?.deposit(&sealed)?))
 }
 
 /// `POST /keys/records`, which any host with a key service answers.
@@ -1097,7 +1099,7 @@ pub async fn records(
     State(state): State<RouterState>,
     LxJson(request): LxJson<RecordsRequest>,
 ) -> Result<LxJson<RecordsResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, true)?.records(&request)?))
+    Ok(LxJson(key_service(&state, true).await?.records(&request)?))
 }
 
 /// `POST /keys/release/begin`
@@ -1105,7 +1107,7 @@ pub async fn release_begin(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ReleaseBeginRequest>,
 ) -> Result<LxJson<ReleaseBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false)?.begin(&request)?))
+    Ok(LxJson(key_service(&state, false).await?.begin(&request)?))
 }
 
 /// `POST /keys/release`
@@ -1125,7 +1127,7 @@ pub async fn takeover_begin(
     _: ControlPlane,
     State(state): State<RouterState>,
 ) -> Result<LxJson<TakeoverBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false)?.takeover_begin()?))
+    Ok(LxJson(key_service(&state, false).await?.takeover_begin()?))
 }
 
 /// `POST /keys/handoff/begin`, with the control plane's token.
@@ -1133,7 +1135,7 @@ pub async fn handoff_begin(
     _: ControlPlane,
     State(state): State<RouterState>,
 ) -> Result<LxJson<HandoffBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false)?.handoff_begin()?))
+    Ok(LxJson(key_service(&state, false).await?.handoff_begin()?))
 }
 
 /// `POST /keys/takeover/key`, with the control plane's token.
@@ -1181,7 +1183,7 @@ pub async fn forget(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ForgetRequest>,
 ) -> Result<LxJson<Empty>, HostdApiError> {
-    key_service(&state, false)?.forget(&request)?;
+    key_service(&state, false).await?.forget(&request)?;
     Ok(LxJson(Empty {}))
 }
 
@@ -1189,7 +1191,7 @@ pub async fn forget(
 pub async fn handoffs(
     State(state): State<RouterState>,
 ) -> Result<LxJson<Handoffs>, HostdApiError> {
-    Ok(LxJson(key_service(&state, true)?.handoffs()?))
+    Ok(LxJson(key_service(&state, true).await?.handoffs()?))
 }
 
 /// Runs `f` with the host's key service, as a key host, off the async
@@ -1199,7 +1201,7 @@ async fn off_runtime<T: Send + 'static>(
     state: &RouterState,
     f: impl FnOnce(&KeyService) -> Result<T, KeyServiceError> + Send + 'static,
 ) -> Result<T, HostdApiError> {
-    let key_service = key_service(state, false)?.clone();
+    let key_service = key_service(state, false).await?.clone();
     let done = tokio::task::spawn_blocking(move || f(&key_service));
     Ok(done.await.expect("The key service panicked")?)
 }

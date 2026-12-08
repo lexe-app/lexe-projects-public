@@ -35,7 +35,7 @@ use crate::{
     load::Load,
     platform::Platform,
     provision::{self, ProvisionKeyError, ProvisionKeys},
-    role::{HostRole, WrongRole},
+    role::{HostRole, RoleError, WrongRole},
     session::{self, Sessions},
     tenants::{TenantError, Tenants},
 };
@@ -84,7 +84,8 @@ pub struct RouterState {
     pub provision_keys: Arc<ProvisionKeys>,
     /// If the image names a target policy.
     pub key_service: Option<Arc<KeyService>>,
-    /// Whether it runs tenants or holds deposits, once it has done either.
+    /// Whether it runs tenants or holds cached keys, once it has done either:
+    /// until the host reboots on Azure, where its TPM records it.
     pub role: Arc<HostRole>,
     pub vnc: Servers,
     pub audio: Servers,
@@ -232,7 +233,7 @@ pub(crate) async fn provision_tenant(
     state: &RouterState,
     request: ProvisionRequest,
 ) -> Result<TenantStatus, HostdApiError> {
-    state.role.take(Role::TenantHost)?;
+    state.role.take(Role::TenantHost).await?;
     let wait = request.wait;
     let tenants = state.tenants.clone();
     let (claimed_tx, claimed_rx) = oneshot::channel();
@@ -343,8 +344,8 @@ pub(crate) enum HostdApiError {
     /// The host runs no key service.
     NoKeyService,
     KeyService(KeyServiceError),
-    /// The host is the other kind.
-    WrongRole(WrongRole),
+    /// The host is the other kind, or can't say which it is.
+    Role(RoleError),
 }
 
 impl From<TenantError> for HostdApiError {
@@ -353,9 +354,9 @@ impl From<TenantError> for HostdApiError {
     }
 }
 
-impl From<WrongRole> for HostdApiError {
-    fn from(e: WrongRole) -> Self {
-        Self::WrongRole(e)
+impl From<RoleError> for HostdApiError {
+    fn from(e: RoleError) -> Self {
+        Self::Role(e)
     }
 }
 
@@ -447,10 +448,13 @@ impl IntoResponse for HostdApiError {
                 }
                 (kind, err.to_string())
             }
-            Self::WrongRole(err) => {
-                let kind = match err.0 {
-                    Role::KeyHost => HostdErrorKind::KeyHost,
-                    Role::TenantHost => HostdErrorKind::TenantHost,
+            Self::Role(err) => {
+                let kind = match &err {
+                    RoleError::Wrong(WrongRole(Role::KeyHost)) =>
+                        HostdErrorKind::KeyHost,
+                    RoleError::Wrong(WrongRole(Role::TenantHost)) =>
+                        HostdErrorKind::TenantHost,
+                    RoleError::Unrecorded => HostdErrorKind::RoleUnrecorded,
                 };
                 (kind, err.to_string())
             }
@@ -473,8 +477,8 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
         | NoKeyService | NoDeposit | NoDepositKey | NoReleaseNonce
         | NoHandoff => StatusCode::NOT_FOUND,
         ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
-        Conflict | KeyHost | TenantHost | HandedOff | NotEmpty =>
-            StatusCode::CONFLICT,
+        Conflict | KeyHost | TenantHost | RoleUnrecorded | HandedOff
+        | NotEmpty => StatusCode::CONFLICT,
         TenantSlept => StatusCode::GONE,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
         NoDesktop => StatusCode::BAD_GATEWAY,
