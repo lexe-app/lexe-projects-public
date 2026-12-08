@@ -250,6 +250,31 @@ impl HostClient {
         send(self.client.get(url).bearer_auth(token)).await
     }
 
+    /// Makes the host a KMS host, with the host's control-plane bearer
+    /// token: its TPM records the role, which its attestation then proves.
+    /// An error, as a timeout, may pass if asked again; a refusal won't.
+    pub async fn take_kms(
+        &self,
+        control_token: &ControlToken,
+    ) -> anyhow::Result<TakeKms> {
+        let url = format!("{}/keys/kms", self.url);
+        let token = control_token.expose_secret();
+        let response = self.client.post(url).bearer_auth(token).send().await?;
+        let status = response.status();
+        let e = match read::<Empty>(response).await {
+            Ok(Empty {}) => return Ok(TakeKms::Taken),
+            Err(e) => e,
+        };
+        let hostd_status = e.downcast_ref::<HostdError>().map(|e| e.status);
+        match hostd_status {
+            Some(status) if status.is_client_error() => Ok(TakeKms::Refused(e)),
+            // A route the host's release lacks has no error of hostd's.
+            None if status == reqwest::StatusCode::NOT_FOUND =>
+                Ok(TakeKms::NoRoute),
+            _ => Err(e),
+        }
+    }
+
     /// Stops a tenant and closes its volumes, with the host's control-plane
     /// bearer token.
     pub async fn sleep(
@@ -262,6 +287,18 @@ impl HostClient {
         let request = self.client.post(url).bearer_auth(token);
         send::<Empty>(request).await.map(|Empty {}| ())
     }
+}
+
+/// What a host answered [`HostClient::take_kms`].
+#[derive(Debug)]
+pub enum TakeKms {
+    /// It is a KMS host, as its TPM records.
+    Taken,
+    /// Its release has no `POST /keys/kms`: it predates hosts recording
+    /// their role.
+    NoRoute,
+    /// It refused, in hostd's words, as a tenant host does.
+    Refused(anyhow::Error),
 }
 
 fn build_client(
