@@ -655,13 +655,13 @@ mod test {
         let named = account("ada@example.com (Google)");
         let searched = title("search_cloud_files", named, done, dropbox);
         assert_eq!(searched.0, "Searched Google Drive");
-        // An address alone names no provider, nor does Microsoft a drive.
+        let named = account("ada@example.com (Microsoft)");
+        let searched = title("search_cloud_files", named, done, dropbox);
+        assert_eq!(searched.0, "Searched OneDrive");
+        // An address alone names no provider.
         let named = account("ada@example.com");
         let searched = title("search_cloud_files", named, done, dropbox);
         assert_eq!(searched.0, "Searched Dropbox");
-        let named = account("ada@example.com (Microsoft)");
-        let searched = title("search_cloud_files", named, done, dropbox);
-        assert_eq!(searched.0, "Searched your cloud files");
         let searched = title("search_cloud_files", account(""), done, None);
         assert_eq!(searched.0, "Searched your cloud files");
 

@@ -1037,8 +1037,9 @@ impl ConnectionProvider {
     pub fn drive(self) -> Option<&'static str> {
         match self {
             Self::Google => Some("Google Drive"),
+            Self::Microsoft => Some("OneDrive"),
             Self::Dropbox => Some("Dropbox"),
-            Self::Microsoft | Self::Unknown => None,
+            Self::Unknown => None,
         }
     }
 
@@ -1046,7 +1047,7 @@ impl ConnectionProvider {
     pub fn grants(self) -> &'static [Grant] {
         match self {
             Self::Google => &[Grant::Mail, Grant::Calendar, Grant::Files],
-            Self::Microsoft => &[Grant::Mail, Grant::Calendar],
+            Self::Microsoft => &[Grant::Mail, Grant::Calendar, Grant::Files],
             Self::Dropbox => &[Grant::Files],
             Self::Unknown => &[],
         }

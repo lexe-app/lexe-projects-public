@@ -1057,7 +1057,7 @@ async fn the_list_says_how_to_mend() {
     let list = world.run("list_connections", json!({})).await.unwrap();
     let providers = json!({
         "google": ["mail", "calendar", "files"],
-        "microsoft": ["mail", "calendar"],
+        "microsoft": ["mail", "calendar", "files"],
     });
     assert_eq!(list["providers"], providers);
     let mend = &list["connections"][0]["mend"];

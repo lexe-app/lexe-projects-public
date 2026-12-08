@@ -4537,9 +4537,8 @@ mod test {
     /// grants.
     fn ready(providers: &[ConnectionProvider]) -> ConnectableView {
         let grants = |provider| match provider {
-            ConnectionProvider::Google =>
+            ConnectionProvider::Google | ConnectionProvider::Microsoft =>
                 vec![Grant::Mail, Grant::Calendar, Grant::Files],
-            ConnectionProvider::Microsoft => vec![Grant::Mail, Grant::Calendar],
             ConnectionProvider::Dropbox => vec![Grant::Files],
             ConnectionProvider::Unknown => Vec::new(),
         };
