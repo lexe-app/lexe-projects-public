@@ -1,6 +1,7 @@
-//! "Cloud"'s files: a small tree on its computer, which its sessions list,
-//! read and change a moment after they are asked, as a real cloud home's do.
-//! "Work laptop", a machine home, refuses, as a real one does.
+//! The fake homes' files, which their sessions list, read and change a
+//! moment after they are asked, as a real home's do: "Cloud"'s, a small tree
+//! on its computer; "Work laptop"'s, the two folders it shares, one to read
+//! only, beneath the list of them.
 
 use std::{borrow::Cow, ops::Range};
 
@@ -14,11 +15,15 @@ use lexe_bot_core::{
 
 use super::*;
 
-/// A home's files, by path from the agent's working directory, each folder
-/// listed as well as what is in it; and the uploads under way.
+/// A home's files, by path from the agent's working directory or on a
+/// computer from its home folder, each folder listed as well as what is in
+/// it; and the uploads under way.
 #[derive(Default)]
 pub(super) struct Tree {
     entries: BTreeMap<String, Content>,
+    /// On a computer, the folders it shares, as `<folders>` shows them,
+    /// each with whether to read only; none on a cloud home.
+    shares: Vec<(&'static str, bool)>,
     uploads: BTreeMap<UploadId, Upload>,
 }
 
@@ -83,6 +88,19 @@ fn seed() -> Vec<(&'static str, Content)> {
             },
         ),
         ("server.log", server_log::content()),
+    ]
+}
+
+/// What "Work laptop" starts with, by path from its home folder: in the two
+/// folders it shares, and in one it doesn't.
+fn laptop_seed() -> Vec<(&'static str, Content)> {
+    let text = |text: &'static str| Content::File(text.as_bytes().into());
+    vec![
+        ("Documents/acme/brief.md", text(BRIEF)),
+        ("Documents/data.csv", text(DATA)),
+        ("Downloads/archive.zip", Content::File(ARCHIVE.into())),
+        ("lexe.bot/notes/2026-11-18.md", text(DAY)),
+        ("lexe.bot/todo.md", text(QUESTIONS)),
     ]
 }
 
@@ -335,8 +353,7 @@ impl Ctx {
             ctx.platform.sleep(Self::LATENCY).await;
             let mut world = ctx.lock();
             let fake = world.home(home);
-            let machine = fake.kind == HomeKind::Machine;
-            let answer = fake.files.answer(message, machine);
+            let answer = fake.files.answer(message);
             if let Some(answer) = answer {
                 ctx.send(&mut world, home, answer);
             }
@@ -347,8 +364,23 @@ impl Ctx {
 impl Tree {
     /// "Cloud"'s files as it starts, and the folders that hold them.
     pub(super) fn cloud() -> Self {
+        Self::seeded(seed())
+    }
+
+    /// "Work laptop"'s files as it starts: its own folder, which it shares
+    /// to change, and `~/Documents`, which it shares to read only.
+    pub(super) fn laptop() -> Self {
+        let shares = vec![("~/lexe.bot", false), ("~/Documents", true)];
+        Self {
+            shares,
+            ..Self::seeded(laptop_seed())
+        }
+    }
+
+    /// A tree of `seed`, and the folders that hold it.
+    fn seeded(seed: Vec<(&'static str, Content)>) -> Self {
         let mut entries = BTreeMap::new();
-        for (path, content) in seed() {
+        for (path, content) in seed {
             let mut folder = parent(path);
             while !folder.is_empty() {
                 entries.entry(folder.to_owned()).or_insert(Content::Folder);
@@ -358,7 +390,7 @@ impl Tree {
         }
         Self {
             entries,
-            uploads: BTreeMap::new(),
+            ..Self::default()
         }
     }
 
@@ -389,24 +421,16 @@ impl Tree {
         }
     }
 
-    /// The answer to `message`, a home's: a machine home's refuses.
-    fn answer(&mut self, message: ToHome, machine: bool) -> Option<ToClient> {
-        let refused =
-            || "Files aren't available on this computer yet.".to_owned();
+    /// The answer to `message`, a home's.
+    fn answer(&mut self, message: ToHome) -> Option<ToClient> {
         let answer = match message {
             ToHome::ListFiles { request, path } => ToClient::Files {
                 request,
-                outcome: match machine {
-                    true => FilesOutcome::Failed { why: refused() },
-                    false => self.list(&path),
-                },
+                outcome: self.list(&path),
             },
             ToHome::ReadFile { request, path } => ToClient::File {
                 request,
-                outcome: match machine {
-                    true => FileOutcome::Failed { why: refused() },
-                    false => self.read(&path),
-                },
+                outcome: self.read(&path),
             },
             ToHome::ReadFileRange {
                 request,
@@ -415,12 +439,9 @@ impl Tree {
                 len,
             } => ToClient::FileRange {
                 request,
-                outcome: match machine {
-                    true => FileRangeOutcome::Failed { why: refused() },
-                    false => self
-                        .read_range(&path, offset, len)
-                        .unwrap_or_else(|why| FileRangeOutcome::Failed { why }),
-                },
+                outcome: self
+                    .read_range(&path, offset, len)
+                    .unwrap_or_else(|why| FileRangeOutcome::Failed { why }),
             },
             ToHome::WriteFile {
                 request,
@@ -432,27 +453,24 @@ impl Tree {
                 replace,
             } => ToClient::FileWritten {
                 request,
-                outcome: match machine {
-                    true => FileWrittenOutcome::Failed { why: refused() },
-                    false => {
-                        let written = self
-                            .write(&path, upload, offset, data, last, replace);
-                        if written.is_err() {
-                            self.uploads.remove(&upload);
-                        }
-                        written.unwrap_or_else(|why| {
-                            FileWrittenOutcome::Failed { why }
-                        })
+                outcome: {
+                    let written =
+                        self.write(&path, upload, offset, data, last, replace);
+                    if written.is_err() {
+                        self.uploads.remove(&upload);
                     }
+                    written.unwrap_or_else(|why| FileWrittenOutcome::Failed {
+                        why,
+                    })
                 },
             },
             ToHome::MakeFolder { request, path } => ToClient::FileChanged {
                 request,
-                outcome: changed(machine, || self.make_folder(&path)),
+                outcome: changed(self.make_folder(&path)),
             },
             ToHome::RenameFile { request, from, to } => ToClient::FileChanged {
                 request,
-                outcome: changed(machine, || self.rename(&from, &to)),
+                outcome: changed(self.rename(&from, &to)),
             },
             ToHome::RemoveFile {
                 request,
@@ -460,19 +478,28 @@ impl Tree {
                 recursive,
             } => ToClient::FileChanged {
                 request,
-                outcome: changed(machine, || self.remove(&path, recursive)),
+                outcome: changed(self.remove(&path, recursive)),
             },
             _ => return None,
         };
         Some(answer)
     }
 
-    /// The folder at `path`: folders first, then by name.
+    /// The folder at `path`: folders first, then by name. On a computer,
+    /// `""` is the list of the folders it shares.
     fn list(&self, path: &str) -> FilesOutcome {
-        let path = resolve(path);
+        if path.is_empty() && !self.shares.is_empty() {
+            return self.shared_list();
+        }
         let failed = |why: &str| FilesOutcome::Failed {
             why: why.to_owned(),
         };
+        let (share, read_only) = match self.share(path) {
+            Ok(Some((share, read_only))) => (Some(share.to_owned()), read_only),
+            Ok(None) => (None, false),
+            Err(why) => return failed(&why),
+        };
+        let path = resolve(path);
         match self.entries.get(&path) {
             Some(Content::Denied) =>
                 return failed(
@@ -501,18 +528,37 @@ impl Tree {
         });
         let more = matches!(self.entries.get(&path), Some(Content::Partial));
         FilesOutcome::Listed {
-            path,
+            path: self.shown(path),
             entries,
             more,
+            share,
+            read_only,
+        }
+    }
+
+    /// The list of the folders a computer shares, which can't change.
+    fn shared_list(&self) -> FilesOutcome {
+        let entries = self.shares.iter().map(|(share, _)| FileEntry {
+            name: (*share).to_owned(),
+            kind: FileKind::Dir,
+            size: None,
+        });
+        FilesOutcome::Listed {
+            path: String::new(),
+            entries: entries.collect(),
+            more: false,
             share: None,
-            read_only: false,
+            read_only: true,
         }
     }
 
     /// The file at `path`, if a `file` message carries it.
     fn read(&mut self, path: &str) -> FileOutcome {
-        let path = resolve(path);
-        let size = match self.size(&path) {
+        if let Err(why) = self.share(path) {
+            return FileOutcome::Failed { why };
+        }
+        let resolved = resolve(path);
+        let size = match self.size(&resolved) {
             Ok(size) => size,
             Err(why) => return FileOutcome::Failed { why },
         };
@@ -520,9 +566,13 @@ impl Tree {
             let limit = MAX_FILE_LEN;
             return FileOutcome::TooLarge { size, limit };
         }
-        match self.read_range(&path, 0, size) {
+        match self.read_range(path, 0, size) {
             Ok(FileRangeOutcome::Read { size, data, .. }) =>
-                FileOutcome::Read { path, size, data },
+                FileOutcome::Read {
+                    path: self.shown(resolved),
+                    size,
+                    data,
+                },
             _ => FileOutcome::Failed {
                 why: "Couldn't read this file.".to_owned(),
             },
@@ -536,6 +586,7 @@ impl Tree {
         offset: u64,
         len: u64,
     ) -> Result<FileRangeOutcome, String> {
+        self.share(path)?;
         let path = resolve(path);
         let size = self.size(&path)?;
         let range = offset.min(size)..offset.saturating_add(len).min(size);
@@ -562,6 +613,7 @@ impl Tree {
         last: bool,
         replace: bool,
     ) -> Result<FileWrittenOutcome, String> {
+        self.check_shared(path, false)?;
         let path = resolve(path);
         if offset == 0 {
             self.check_new(&path, replace)?;
@@ -591,6 +643,7 @@ impl Tree {
 
     /// Makes a folder at `path`.
     fn make_folder(&mut self, path: &str) -> Result<(), String> {
+        self.check_shared(path, false)?;
         let path = resolve(path);
         self.check_new(&path, false)?;
         self.entries.insert(path, Content::Folder);
@@ -599,6 +652,8 @@ impl Tree {
 
     /// Renames what is at `from` to `to`, with all a folder holds.
     fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        self.check_shared(from, true)?;
+        self.check_shared(to, false)?;
         let (from, to) = (resolve(from), resolve(to));
         self.check_changeable(&from)?;
         if to == from || to.starts_with(&format!("{from}/")) {
@@ -616,6 +671,7 @@ impl Tree {
     /// Removes what is at `path`: a folder only if empty, unless
     /// `recursive`.
     fn remove(&mut self, path: &str, recursive: bool) -> Result<(), String> {
+        self.check_shared(path, true)?;
         let path = resolve(path);
         self.check_changeable(&path)?;
         if !recursive && self.children(&path).next().is_some() {
@@ -631,6 +687,52 @@ impl Tree {
         self.entries
             .extract_if(.., |at, _| at == path || at.starts_with(&under))
             .collect()
+    }
+
+    /// On a computer, the folder it shares that holds `path` and whether to
+    /// read only, or why `path` is refused; `None` on a cloud home.
+    fn share(
+        &self,
+        path: &str,
+    ) -> Result<Option<(&'static str, bool)>, String> {
+        if self.shares.is_empty() {
+            return Ok(None);
+        }
+        let resolved = resolve(path);
+        let holds = |share: &str| {
+            let share = resolve(share);
+            resolved == share || resolved.starts_with(&format!("{share}/"))
+        };
+        let share = self.shares.iter().find(|(share, _)| holds(share));
+        match share {
+            Some(share) if path.starts_with(['~', '/']) => Ok(Some(*share)),
+            _ =>
+                Err(format!("{path} is not in a folder this computer shares.")),
+        }
+    }
+
+    /// Fails unless what is at `path` may change, and if `moves`, be
+    /// renamed or removed: on a computer, in a folder it shares to change,
+    /// and not that folder itself.
+    fn check_shared(&self, path: &str, moves: bool) -> Result<(), String> {
+        if !self.shares.is_empty() && !path.starts_with(['~', '/']) {
+            return Err(TOP.to_owned());
+        }
+        match self.share(path)? {
+            Some((_, true)) => Err(READ_ONLY.to_owned()),
+            Some((share, false))
+                if moves && resolve(share) == resolve(path) =>
+                Err(SHARE.to_owned()),
+            _ => Ok(()),
+        }
+    }
+
+    /// `path`, resolved, as the home answers it: on a computer, from `~`.
+    fn shown(&self, path: String) -> String {
+        match self.shares.is_empty() {
+            true => path,
+            false => format!("~/{path}"),
+        }
     }
 
     /// The size of the file at `path`, or why it can't be read.
@@ -695,16 +797,16 @@ impl Tree {
 
 /// Why the computer refuses a change in a folder the agent may not open.
 const DENIED: &str = "The computer doesn't let the agent change this folder.";
+/// Why a change to the list of a computer's shared folders fails.
+const TOP: &str = "The list of shared folders can't be changed from here.";
+/// Why renaming or removing a shared folder fails.
+const SHARE: &str = "A shared folder can't be renamed or removed from here.";
+/// Why a change in a folder shared to read only fails.
+const READ_ONLY: &str = "This computer shares this folder to read only, so \
+                         nothing in it can be changed from here.";
 
-/// What a change came to: a machine home's refuses.
-fn changed(
-    machine: bool,
-    change: impl FnOnce() -> Result<(), String>,
-) -> FileChangedOutcome {
-    let result = match machine {
-        true => Err("Files aren't available on this computer yet.".to_owned()),
-        false => change(),
-    };
+/// What a change came to.
+fn changed(result: Result<(), String>) -> FileChangedOutcome {
     match result {
         Ok(()) => FileChangedOutcome::Done,
         Err(why) => FileChangedOutcome::Failed { why },

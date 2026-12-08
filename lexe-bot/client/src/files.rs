@@ -76,8 +76,13 @@ pub struct HomeFilesView {
 pub struct FolderView {
     /// As asked until the home answers, then as it resolved: relative to
     /// the agent's working directory, empty for that directory, or
-    /// absolute.
+    /// absolute. On a computer, empty for the list of the folders it
+    /// shares, else from `~` or absolute.
     pub path: String,
+    /// On a computer, the shared folder that holds `path`, which a trail
+    /// shows whole: as the home's listing said, or until it lists, as the
+    /// folder it replaced implies.
+    pub share: Option<String>,
     pub state: FolderState,
 }
 
@@ -90,10 +95,13 @@ pub enum FolderState {
     /// Asked of the home, or to be once its session opens.
     Loading,
     /// Folders first, then by name. `more` says the folder holds others
-    /// besides, which aren't shown.
+    /// besides, which aren't shown. `read_only` says nothing in it may be
+    /// changed: the list of a computer's shared folders, or one it shares
+    /// to read only.
     Listed {
         entries: Vec<FileEntryView>,
         more: bool,
+        read_only: bool,
     },
     /// As `why` says, for the user.
     Failed { why: String },
@@ -230,6 +238,8 @@ pub(crate) enum Call {
 #[derive(Default)]
 struct HomeFiles {
     folder: Option<Asked<FolderState>>,
+    /// On a computer, the shared folder that holds `folder`.
+    share: Option<String>,
     file: Option<Asked<FileState>>,
 }
 
@@ -424,6 +434,7 @@ impl AccountState {
     /// Lists the folder at `path` on `home`, in the place of the one shown.
     pub fn list_files(&mut self, home: HomeId, path: String) -> Vec<Effect> {
         let files = self.files.homes.entry(home).or_default();
+        files.share = files.share_of(&path);
         files.folder = Some(Asked::new(path, FolderState::Loading));
         self.send_files(home)
     }
@@ -507,7 +518,7 @@ impl AccountState {
         request: u64,
         outcome: FilesOutcome,
     ) {
-        let Some(folder) = self.folder_asked(home, request) else {
+        let Some((folder, held)) = self.folder_asked(home, request) else {
             return;
         };
         folder.state = match outcome {
@@ -515,10 +526,12 @@ impl AccountState {
                 path,
                 entries,
                 more,
-                ..
+                share,
+                read_only,
             } => {
                 let root = path.is_empty();
                 folder.path = path;
+                *held = share;
                 let entries = entries.into_iter().map(|entry| FileEntryView {
                     hidden: FileEntryView::is_hidden(&entry.name, root),
                     name: entry.name,
@@ -532,6 +545,7 @@ impl AccountState {
                 FolderState::Listed {
                     entries: entries.collect(),
                     more,
+                    read_only,
                 }
             }
             FilesOutcome::Failed { why } => FolderState::Failed { why },
@@ -570,7 +584,7 @@ impl AccountState {
     /// for fails, if it still waits for it.
     pub fn files_unanswered(&mut self, home: HomeId, request: u64) {
         let why = || helpers::UNANSWERED.to_owned();
-        if let Some(folder) = self.folder_asked(home, request) {
+        if let Some((folder, _)) = self.folder_asked(home, request) {
             folder.state = FolderState::Failed { why: why() };
         }
         if let Some(file) = self.file_asked(home, request) {
@@ -582,15 +596,18 @@ impl AccountState {
         }
     }
 
-    /// `home`'s folder, if it waits for `request`'s answer.
+    /// `home`'s folder and the share that holds it, if the folder waits for
+    /// `request`'s answer.
     fn folder_asked(
         &mut self,
         home: HomeId,
         request: u64,
-    ) -> Option<&mut Asked<FolderState>> {
-        let folder = self.files.homes.get_mut(&home)?.folder.as_mut()?;
+    ) -> Option<(&mut Asked<FolderState>, &mut Option<String>)> {
+        let files = self.files.homes.get_mut(&home)?;
+        let folder = files.folder.as_mut()?;
         let loading = matches!(folder.state, FolderState::Loading);
-        (loading && folder.request == Some(request)).then_some(folder)
+        let waits = loading && folder.request == Some(request);
+        waits.then_some((folder, &mut files.share))
     }
 
     /// `home`'s file, if it waits for `request`'s answer.
@@ -617,6 +634,7 @@ impl AccountState {
         };
         let folder = files.folder.as_ref().map(|folder| FolderView {
             path: folder.path.clone(),
+            share: files.share.clone(),
             state: folder.state.clone(),
         });
         let file = files.file.as_ref().map(|file| FileView {
@@ -641,6 +659,42 @@ impl Call {
             Self::Write { answer, .. } => answer.send(Err(error)).is_ok(),
             Self::Change(answer) => answer.send(Err(error)).is_ok(),
         };
+    }
+}
+
+impl HomeFiles {
+    /// The shared folder that holds `path` on a computer, as the folder
+    /// shown implies: the one that holds that folder too, or if that is the
+    /// list of them, the deepest it lists that holds `path`.
+    fn share_of(&self, path: &str) -> Option<String> {
+        let holds = |share: &str| {
+            let rest = path.strip_prefix(share);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        if let Some(share) = &self.share
+            && holds(share)
+        {
+            return Some(share.clone());
+        }
+        // Of the folders at `""`, a computer's list alone is read only.
+        let top = self
+            .folder
+            .as_ref()
+            .filter(|folder| folder.path.is_empty())?;
+        let FolderState::Listed {
+            entries,
+            read_only: true,
+            ..
+        } = &top.state
+        else {
+            return None;
+        };
+        entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .filter(|share| holds(share))
+            .max_by_key(|share| share.len())
+            .map(str::to_owned)
     }
 }
 

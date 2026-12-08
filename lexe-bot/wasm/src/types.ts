@@ -902,7 +902,7 @@ export type FolderRequestState = { "kind": "asked" } | { "kind": "answering", al
 /**
  * Where a folder's listing is, tagged by its `kind`.
  */
-export type FolderState = { "kind": "loading" } | { "kind": "listed", entries: Array<FileEntryView>, more: boolean, } | { "kind": "failed", why: string, };
+export type FolderState = { "kind": "loading" } | { "kind": "listed", entries: Array<FileEntryView>, more: boolean, read_only: boolean, } | { "kind": "failed", why: string, };
 
 /**
  * A folder on a home's computer.
@@ -911,9 +911,16 @@ export type FolderView = {
 /**
  * As asked until the home answers, then as it resolved: relative to
  * the agent's working directory, empty for that directory, or
- * absolute.
+ * absolute. On a computer, empty for the list of the folders it
+ * shares, else from `~` or absolute.
  */
-path: string, state: FolderState, };
+path: string, 
+/**
+ * On a computer, the shared folder that holds `path`, which a trail
+ * shows whole: as the home's listing said, or until it lists, as the
+ * folder it replaced implies.
+ */
+share: string | null, state: FolderState, };
 
 /**
  * What a connection gives the agent.

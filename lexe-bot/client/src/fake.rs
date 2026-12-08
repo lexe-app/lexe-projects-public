@@ -5700,7 +5700,7 @@ impl FakeHome {
             update: None,
             files: match kind {
                 HomeKind::Cloud => files::Tree::cloud(),
-                _ => files::Tree::default(),
+                _ => files::Tree::laptop(),
             },
             tabs: BTreeMap::new(),
         }

@@ -10,7 +10,7 @@ use lexe_bot_core::session::{
 };
 
 use super::*;
-use crate::files::{FileState, FolderState};
+use crate::files::{FileEntryView, FileState, FolderState, FolderView};
 
 /// What `home`'s folder and file show.
 fn shown(w: &Watch, home: HomeId) -> (Option<FolderState>, Option<FileState>) {
@@ -81,6 +81,7 @@ async fn asks_once_open_and_fails_unanswered() {
     let empty = Some(FolderState::Listed {
         entries: Vec::new(),
         more: false,
+        read_only: false,
     });
     watch.until("listed", |w| shown(w, cloud).0 == empty).await;
 
@@ -155,6 +156,110 @@ async fn marks_hidden_entries() {
         };
         watch.until(&format!("{path:?} listed"), marked).await;
     }
+}
+
+/// On a computer, a folder shows the shared folder that holds it and whether
+/// it may change: as the home answers, and while it loads or if it fails, as
+/// the folder it replaced implies. An answer that says neither, as an older
+/// home's, reads as a cloud home's.
+#[tokio::test]
+async fn shows_the_shared_folder_that_holds_a_folder() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (received, sends) = lexebot_heard(&platform, &client, home);
+    watch.until("online", online(home)).await;
+    let folder = |w: &Watch| -> Option<FolderView> {
+        let shown = w.homes.iter().find(|h| h.id == home.to_string())?;
+        shown.files.folder.clone()
+    };
+    // Lists `path`; waits until it loads, in `share` as it implies, and
+    // answers `outcome`, which shows in `share` after.
+    let mut step = async |path: &str,
+                          loading: Option<&str>,
+                          outcome: FilesOutcome,
+                          after: FolderView| {
+        received.lock().unwrap().clear();
+        client.dispatch(Intent::ListFiles {
+            home: home.to_string(),
+            path: path.to_owned(),
+        });
+        let request = listing_asked(&received).await;
+        let loading = FolderView {
+            path: path.to_owned(),
+            share: loading.map(str::to_owned),
+            state: FolderState::Loading,
+        };
+        watch
+            .until(path, |w| folder(w).as_ref() == Some(&loading))
+            .await;
+        let answer = ToClient::Files { request, outcome };
+        sends.lock().unwrap().push(answer);
+        let after = |w: &Watch| folder(w).as_ref() == Some(&after);
+        watch.until(&format!("{path} answered"), after).await;
+    };
+    // A listing of the folders `dirs`, as the home answers it and as it
+    // shows.
+    let listed = |path: &str, share: Option<&str>, read_only, dirs: &[&str]| {
+        let share = share.map(str::to_owned);
+        let entries = dirs.iter().map(|&name| FileEntry {
+            name: name.to_owned(),
+            kind: FileKind::Dir,
+            size: None,
+        });
+        let outcome = FilesOutcome::Listed {
+            path: path.to_owned(),
+            entries: entries.collect(),
+            more: false,
+            share: share.clone(),
+            read_only,
+        };
+        let entries = dirs.iter().map(|&name| FileEntryView {
+            name: name.to_owned(),
+            kind: crate::files::FileKind::Dir,
+            size: None,
+            hidden: false,
+        });
+        let state = FolderState::Listed {
+            entries: entries.collect(),
+            more: false,
+            read_only,
+        };
+        let path = path.to_owned();
+        (outcome, FolderView { path, share, state })
+    };
+
+    let shares = ["~/lexe.bot", "~/code", "~/code/lib"];
+    let (outcome, after) = listed("", None, true, &shares);
+    step("", None, outcome, after).await;
+
+    // The deepest shared folder that holds it.
+    let src = "~/code/lib/src";
+    let (outcome, after) = listed(src, Some("~/code/lib"), true, &[]);
+    step(src, Some("~/code/lib"), outcome, after).await;
+
+    // Kept up to the shared folder, and through a failure.
+    let why = "~/code/lib is not in a folder this computer shares.";
+    let outcome = FilesOutcome::Failed {
+        why: why.to_owned(),
+    };
+    let after = FolderView {
+        path: "~/code/lib".to_owned(),
+        share: Some("~/code/lib".to_owned()),
+        state: FolderState::Failed {
+            why: why.to_owned(),
+        },
+    };
+    step("~/code/lib", Some("~/code/lib"), outcome, after).await;
+
+    // Out of it, the trail knows no shared folder until the home says.
+    let (outcome, after) = listed("~/code", Some("~/code"), false, &[]);
+    step("~/code", None, outcome, after).await;
+
+    // An older home's answer, which says neither.
+    let json = r#"{"kind":"listed","path":"notes","entries":[],"more":false}"#;
+    let outcome = serde_json::from_str::<FilesOutcome>(json).unwrap();
+    let (_, after) = listed("notes", None, false, &[]);
+    step("notes", None, outcome, after).await;
 }
 
 /// A computer's files, as a `lexebot` that takes calls serves them: a file

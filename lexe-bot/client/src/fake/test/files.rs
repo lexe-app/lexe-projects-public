@@ -65,7 +65,7 @@ async fn lists_and_reads_the_cloud_homes_files() {
     list("");
     ui.until("the top folder", listed("Cloud", "")).await;
     let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
-    let FolderState::Listed { entries, more } = folder.state else {
+    let FolderState::Listed { entries, more, .. } = folder.state else {
         panic!("Not listed: {folder:?}");
     };
     let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
@@ -152,7 +152,7 @@ async fn lists_the_odd_cases() {
     };
 
     let notes = listing("notes").await;
-    let FolderState::Listed { entries, more } = notes else {
+    let FolderState::Listed { entries, more, .. } = notes else {
         panic!("Not listed: {notes:?}");
     };
     let kinds = entries
@@ -175,11 +175,12 @@ async fn lists_the_odd_cases() {
     let empty = FolderState::Listed {
         entries: Vec::new(),
         more: false,
+        read_only: false,
     };
     assert_eq!(drafts, empty);
 
     let daily = listing("notes/daily").await;
-    let FolderState::Listed { entries, more } = daily else {
+    let FolderState::Listed { entries, more, .. } = daily else {
         panic!("Not listed: {daily:?}");
     };
     assert_eq!((entries.len(), more), (2, true));
@@ -210,27 +211,86 @@ async fn lists_once_the_home_wakes() {
     assert!(matches!(folder.state, FolderState::Listed { .. }));
 }
 
-/// A machine home shows no files yet, and changes none.
+/// A machine home's files are the folders it shares: their list at the top,
+/// which can't change, and beneath each, its files, as on a cloud home, but
+/// unchanged in one shared to read only. What no shared folder holds is
+/// refused.
 #[tokio::test(start_paused = true)]
-async fn a_machine_home_shows_none() {
+async fn a_machine_home_shows_its_shares() {
     // A scenario whose machine home is paired.
     let client = client(Scenario::SandboxInForce);
     let mut ui = Ui::new(&client);
     ui.until("online", online("Work laptop")).await;
+    ui.until("taking calls", |m| files(m, "Work laptop").changes_files)
+        .await;
     let home = home_id(&ui.mirror, "Work laptop");
-    let path = String::new();
-    client.dispatch(Intent::ListFiles {
+    let list = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ListFiles { home, path });
+    };
+    let shown = |ui: &Ui| {
+        let folder = files(&ui.mirror, "Work laptop").folder.clone();
+        let folder = folder.expect("A folder");
+        let FolderState::Listed {
+            entries, read_only, ..
+        } = folder.state
+        else {
+            panic!("Not listed: {folder:?}");
+        };
+        let names = entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        (folder.share, read_only, names)
+    };
+
+    list("");
+    ui.until("the shares", listed("Work laptop", "")).await;
+    let names = vec!["~/lexe.bot".to_owned(), "~/Documents".to_owned()];
+    assert_eq!(shown(&ui), (None, true, names));
+
+    list("~/Documents/acme/");
+    ui.until("acme", listed("Work laptop", "~/Documents/acme"))
+        .await;
+    let share = Some("~/Documents".to_owned());
+    assert_eq!(shown(&ui), (share, true, vec!["brief.md".to_owned()]));
+
+    list("~/lexe.bot");
+    ui.until("its own", listed("Work laptop", "~/lexe.bot"))
+        .await;
+    let share = Some("~/lexe.bot".to_owned());
+    let names = vec!["notes".to_owned(), "todo.md".to_owned()];
+    assert_eq!(shown(&ui), (share, false, names));
+
+    list("~/Downloads");
+    ui.until("refused", listed("Work laptop", "~/Downloads"))
+        .await;
+    let folder = files(&ui.mirror, "Work laptop").folder.clone().unwrap();
+    let why = "~/Downloads is not in a folder this computer shares.";
+    let why = why.to_owned();
+    assert_eq!(folder.state, FolderState::Failed { why });
+
+    let path = "~/Documents/data.csv".to_owned();
+    client.dispatch(Intent::ReadFile {
         home: home.clone(),
         path,
     });
-    ui.until("refused", listed("Work laptop", "")).await;
-    let folder = files(&ui.mirror, "Work laptop").folder.clone().unwrap();
-    let why = "Files aren't available on this computer yet.".to_owned();
-    assert_eq!(folder.state, FolderState::Failed { why: why.clone() });
+    ui.until("the data", read("Work laptop", "~/Documents/data.csv"))
+        .await;
+    let file = files(&ui.mirror, "Work laptop").file.clone().unwrap();
+    assert!(matches!(file.state, FileState::Text { .. }));
 
-    let path = "notes".to_owned();
-    let refused = client.make_folder(home, path).await.unwrap_err();
-    assert_eq!(refused.message, why);
+    let path = |path: &str| path.to_owned();
+    let made = client.make_folder(home.clone(), path("~/lexe.bot/drafts"));
+    made.await.unwrap();
+    let refused = |result: Result<(), ErrorView>| result.unwrap_err().message;
+    let made = client.make_folder(home.clone(), path("~/Documents/new"));
+    let read_only = "This computer shares this folder to read only, so \
+                     nothing in it can be changed from here.";
+    assert_eq!(refused(made.await), read_only);
+    let made = client.make_folder(home.clone(), path("new"));
+    let top = "The list of shared folders can't be changed from here.";
+    assert_eq!(refused(made.await), top);
+    let removed = client.remove_file(home, path("~/lexe.bot"), true);
+    let share = "A shared folder can't be renamed or removed from here.";
+    assert_eq!(refused(removed.await), share);
 }
 
 /// The cloud home's tree takes the calls: a file read by ranges, the log
