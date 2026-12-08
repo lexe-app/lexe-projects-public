@@ -2,6 +2,7 @@
 //! backend. No I/O and no async runtime, so that it builds for wasm32.
 //!
 //! - [`api`]: the backend's HTTP API models and its signed requests.
+//! - [`attach`]: adding a machine to the account from a signed-in device.
 //! - [`browser`]: the agent's browser, as the clients show it: the hand-over,
 //!   and a call waiting for the user.
 //! - [`deploy`]: each deployment's origins and release keys.
@@ -30,6 +31,7 @@
 #![cfg_attr(test, recursion_limit = "256")]
 
 pub mod api;
+pub mod attach;
 pub mod browser;
 pub mod deploy;
 pub mod folders;

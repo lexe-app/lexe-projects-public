@@ -22,6 +22,10 @@
 //!                ├─ "mark key" || home    → MarkKey: signs the cloud
 //!                │                          home's mark (`mark.rs`)
 //!                └─ "cache secret"        → CacheSecret
+//!
+//! AttachSecret K ─┬─ "flow id" → AttachFlow: names a flow that adds a
+//!                 │              machine to the account (`attach.rs`)
+//!                 └─ "psk"     → the flow's Noise pre-shared key
 //! ```
 //!
 //! Every arrow but Argon2id's is HKDF-SHA256: extract with the source's
@@ -34,6 +38,7 @@
 
 use std::{fmt, str::FromStr};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::keys::{HostSecret, RootSecret};
 use lexe_crypto::{
@@ -49,7 +54,7 @@ use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::{ids::HomeId, seal::LogKey};
+use crate::{attach::AttachFlow, ids::HomeId, seal::LogKey};
 
 // --- Password --- //
 
@@ -533,6 +538,56 @@ impl HomeKey {
     }
 }
 
+// --- Attaching a machine --- //
+
+/// The secret `K` of a flow that adds a machine to the account
+/// ([`attach`](crate::attach)): 16 random bytes that the machine draws, and
+/// that travel only in its link's fragment, as unpadded base64url.
+pub struct AttachSecret(Secret<[u8; 16]>);
+
+impl AttachSecret {
+    /// We salt the HKDF for domain separation purposes.
+    const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::AttachSecret");
+    /// The path of a flow's link, under the web client's origin.
+    pub const LINK_PATH: &str = "/add";
+
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self(Secret::new(rng.gen_bytes()))
+    }
+
+    /// The flow's id at the backend's mailbox.
+    pub fn derive_flow_id(&self) -> AttachFlow {
+        AttachFlow::new(self.derive(b"flow id"))
+    }
+
+    /// The pre-shared key of the flow's handshake.
+    pub fn derive_psk(&self) -> Secret<[u8; 32]> {
+        Secret::new(self.derive(b"psk"))
+    }
+
+    /// The flow's link at the web client's `origin`, as
+    /// `https://lexe.bot/add#<K>`.
+    pub fn link(&self, origin: &str) -> SecretString {
+        let origin = origin.trim_end_matches('/');
+        let fragment = URL_SAFE_NO_PAD.encode(self.0.expose_secret());
+        SecretString::new(format!("{origin}{}#{fragment}", Self::LINK_PATH))
+    }
+
+    /// The secret of `text`: a flow's link, or its fragment alone. `None`
+    /// if it carries none.
+    pub fn from_link(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let fragment = text.rsplit_once('#').map_or(text, |(_, after)| after);
+        let bytes = SecretVec::new(URL_SAFE_NO_PAD.decode(fragment).ok()?);
+        let secret = <[u8; 16]>::try_from(bytes.expose_secret().as_slice());
+        Some(Self(Secret::new(secret.ok()?)))
+    }
+
+    fn derive(&self, label: &[u8]) -> [u8; 32] {
+        helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
+    }
+}
+
 // --- Boilerplate: ExposeSecret / FromStr / serde / redacted Debug --- //
 
 /// `ExposeSecret` for the secrets of 32 bytes.
@@ -613,6 +668,7 @@ macro_rules! impl_debug_redacted {
 
 impl_debug_redacted!(
     AgentSecret,
+    AttachSecret,
     AuthSecret,
     BotSeed,
     CacheSecret,
@@ -689,7 +745,7 @@ mod helpers {
     /// HKDF-SHA256 of `ikm` with `salt`, expanded with `info` to 32 bytes.
     pub(super) fn derive_32(
         salt: &[u8; 32],
-        ikm: &[u8; 32],
+        ikm: &[u8],
         info: &[&[u8]],
     ) -> [u8; 32] {
         let prk = hkdf::Prk::extract(salt, ikm);
@@ -1021,6 +1077,51 @@ mod test {
             hex::encode(a.derive_cache_secret().expose_secret()),
             "716b5ecb7d7bdfa91dcc1772da3293a9c93b42ec920bdd6b4527d2852968243d",
         );
+    }
+
+    /// A machine and a device that derive these differently never meet.
+    /// Recomputed independently with Python's `hmac`.
+    #[test]
+    fn attach_secret_snapshots() {
+        let k = AttachSecret(Secret::new([7; 16]));
+        assert_eq!(
+            serde_json::to_string(&k.derive_flow_id()).unwrap(),
+            "\"ea08a93b74b618d542171494476b5f165ed75c9a276ea4a405cc16555b7ef4bb\"",
+        );
+        assert_eq!(
+            hex::encode(k.derive_psk().expose_secret()),
+            "45543bfa15584e1b310eb1df39ef9dc99fe57147e0b033bb101e24979bd688ff",
+        );
+        let link = k.link("https://lexe.bot/");
+        assert_eq!(
+            link.expose_secret(),
+            "https://lexe.bot/add#BwcHBwcHBwcHBwcHBwcHBw",
+        );
+        assert_eq!(format!("{k:?}"), "AttachSecret(..)");
+    }
+
+    #[test]
+    fn attach_secrets_come_back_from_their_links() {
+        let k = AttachSecret::from_rng(&mut FastRng::from_u64(1));
+        let link = k.link("http://127.0.0.1:5173").expose_secret().clone();
+        let (_, fragment) = link.rsplit_once('#').unwrap();
+        let pasted = format!(" {link}\n");
+        for text in [link.as_str(), fragment, &pasted] {
+            let back = AttachSecret::from_link(text).unwrap();
+            assert_eq!(back.0.expose_secret(), k.0.expose_secret());
+        }
+
+        // Empty, short, long, padded, or not base64url.
+        let refused = [
+            "https://lexe.bot/add",
+            "BwcHBwcHBwcHBwcHBwcH",
+            "BwcHBwcHBwcHBwcHBwcHBwc",
+            "#BwcHBwcHBwcHBwcHBwcHBw==",
+            "+wcHBwcHBwcHBwcHBwcHBw",
+        ];
+        for text in refused {
+            assert!(AttachSecret::from_link(text).is_none(), "{text}");
+        }
     }
 
     #[test]

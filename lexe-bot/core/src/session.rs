@@ -1774,15 +1774,15 @@ impl Confirmer {
     }
 }
 
-/// The Noise handshake, with snow.
-mod noise {
+/// The Noise handshake, with snow, which [`attach`](crate::attach) runs too.
+pub(crate) mod noise {
     use super::*;
 
     const PARAMS: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
     const PROLOGUE: &[u8] = b"lexe.bot/session/v1";
     /// Noise's limit on a message, and the length of its AEAD tag.
-    pub(super) const MAX_LEN: usize = 65_535;
-    pub(super) const TAG_LEN: usize = 16;
+    pub(crate) const MAX_LEN: usize = 65_535;
+    pub(crate) const TAG_LEN: usize = 16;
     /// Each handshake message: an ephemeral key, and an empty payload's tag.
     pub(super) const HANDSHAKE_LEN: usize = 32 + TAG_LEN;
 
@@ -1793,18 +1793,30 @@ mod noise {
         home: &HomeId,
         role: Role,
     ) -> HandshakeState {
+        let prologue = [PROLOGUE, home.as_slice()].concat();
+        let initiator = role == Role::Client;
+        with_psk(rng, psk.expose_secret(), &prologue, initiator)
+    }
+
+    /// An `NNpsk0` handshake under `psk` and `prologue`, as its initiator or
+    /// its responder.
+    pub(crate) fn with_psk<R: Crng>(
+        rng: &mut R,
+        psk: &[u8; 32],
+        prologue: &[u8],
+        initiator: bool,
+    ) -> HandshakeState {
         let params = PARAMS.parse::<NoiseParams>().expect("Valid params");
         let seed = Secret::new(rng.gen_bytes());
         let resolver = SeededResolver(Cell::new(Some(seed)));
-        let prologue = [PROLOGUE, home.as_slice()].concat();
         let builder = snow::Builder::with_resolver(params, Box::new(resolver))
-            .prologue(&prologue)
+            .prologue(prologue)
             .expect("Set once")
-            .psk(0, psk.expose_secret())
+            .psk(0, psk)
             .expect("Set once");
-        match role {
-            Role::Client => builder.build_initiator(),
-            Role::Home => builder.build_responder(),
+        match initiator {
+            true => builder.build_initiator(),
+            false => builder.build_responder(),
         }
         .expect("The builder has what NNpsk0 needs")
     }

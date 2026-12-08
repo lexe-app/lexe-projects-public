@@ -109,6 +109,15 @@
 //! - `GET /v1/relay/client?home=<id>&wait=true` ([`RelayClientQuery`]),
 //!   account: a WebSocket of [`TokenMessage`], then the session's binary
 //!   messages.
+//! - `POST /v1/attach/1`, public: [`AttachWrite`] → [`Empty`], which opens the
+//!   flow ([`attach`](crate::attach)).
+//! - `GET /v1/attach/1?flow=<hex>` ([`AttachQuery`]), account: →
+//!   [`AttachRead`].
+//! - `POST /v1/attach/2`, account: [`AttachWrite`] → [`Empty`].
+//! - `GET /v1/attach/2?flow=<hex>` ([`AttachQuery`]), public: → [`AttachRead`].
+//! - `POST /v1/attach/3`, public: [`AttachWrite`] → [`Empty`].
+//! - `GET /v1/attach/3?flow=<hex>` ([`AttachQuery`]), account: →
+//!   [`AttachRead`], which ends the flow.
 //!
 //! Browsers can't set a WebSocket's headers, so its first message carries
 //! the token. A failed request answers with a 4xx or 5xx status and an
@@ -136,6 +145,7 @@ use serde_json::{Map, Value};
 use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
+    attach::{AttachFlow, AttachMessage},
     ids::{AccountNumber, HomeId, ModelId},
     keys::{AuthSecret, KdfParams, SealedSeed},
     log::{ConnectionProvider, HomeKind, Usage},
@@ -1183,6 +1193,33 @@ impl LiveMessage {
 
 impl AppendRequest {
     pub const MAX_RECORDS: usize = 64;
+}
+
+// --- Attaching a machine --- //
+
+/// `POST /v1/attach/{n}`: writes message `n` of flow `flow`, once.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttachWrite {
+    pub flow: AttachFlow,
+    /// At most [`AttachMessage::MAX_LEN`] bytes.
+    pub message: AttachMessage,
+}
+
+/// `GET /v1/attach/{n}?flow=<hex>`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttachQuery {
+    pub flow: AttachFlow,
+}
+
+/// Message `n` of a flow, which a read waits for up to
+/// [`Self::WAIT_SECS`]: none if it hasn't come by then.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttachRead {
+    pub message: Option<AttachMessage>,
+}
+
+impl AttachRead {
+    pub const WAIT_SECS: u64 = 20;
 }
 
 // --- Homes --- //
