@@ -240,10 +240,10 @@ in
             f"systemctl start container@{slot}",
             f"lexe-cloud-tenant run {slot} -- iptables -I nixos-fw -j nixos-fw-accept",
             f"systemd-run -M {slot} --unit=lexe-cloud-stand-ins ${listen}"
-            " [::]:5901 [::]:5902 [::]:3300",
+            " [::]:5901 [::]:5902 [::]:5903 [::]:3300",
         )
     for address in tenants.values():
-        for port in [5901, 5902, 3300]:
+        for port in [5901, 5902, 5903, 3300]:
             host.wait_until_succeeds(reaches(address, port))
 
     # The host forwards IPv6, and slot1's tenant has an address and a

@@ -407,6 +407,7 @@ in
             "lexe-cloud-desktop.service",
             "lexebot-computer.service",
             "lexe-cloud-audio.socket",
+            "lexe-cloud-browser.service",
             "tinfoil-proxy.service",
             "claude-code-router.path",
         ]:
@@ -421,7 +422,7 @@ in
             lock_brave_elsewhere(slot)
         arrived = time.monotonic()
         brought = timed(f"systemctl start lexe-cloud-bring-in@{slot.name}")
-        status, ports = host.execute(f"timeout 60 ${waitPorts} {slot.address} 3300 5901")
+        status, ports = host.execute(f"timeout 60 ${waitPorts} {slot.address} 3300 5901 5903")
         if status != 0:
             for command in [
                 f"findmnt -R /run/systemd/nspawn/propagate/{slot.name}",

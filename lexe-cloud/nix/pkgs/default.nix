@@ -4,6 +4,7 @@
 {
   lexebot = pkgs.callPackage ./lexebot { };
   claude-code = pkgs.callPackage ./claude-code { };
+  lexe-cloud-client = pkgs.callPackage ./lexe-cloud-client { };
   lexe-cloud-hostd = pkgs.callPackage ./lexe-cloud-hostd { };
   lexe-cloud-measure = pkgs.callPackage ./lexe-cloud-measure { };
   lexe-cloud-tenant = pkgs.callPackage ./lexe-cloud-tenant { };

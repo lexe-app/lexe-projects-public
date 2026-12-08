@@ -2,9 +2,10 @@
 # debootstrapped Ubuntu base: the `agent` user (uid 1000, password-less
 # sudo, home on the tenant's LUKS volume), an Xfce desktop on TigerVNC's
 # Xvnc on port 5901 with Brave as its browser, its sound as Opus on port
-# 5902, and a basic toolbox. Only the host reaches the two ports: hostd
-# serves them to the tenant's owner, end to end encrypted
-# (hostd/src/desktop.rs, hostd/src/audio.rs).
+# 5902, the browser service on port 5903, and a basic toolbox. From
+# outside the tenant, only the host reaches the three ports: hostd serves
+# them to the tenant's owner, end to end encrypted (hostd/src/desktop.rs,
+# hostd/src/audio.rs, hostd/src/browser.rs).
 # The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
 # their generic Linux binaries, and only a host switched in place has a
 # nix-daemon, for `nix shell` / `nix profile`.
@@ -15,9 +16,12 @@
   ...
 }:
 let
+  lexePkgs = import ../pkgs { inherit pkgs; };
   uid = 1000;
   # Where the desktop's sound is served. It must match hostd/src/audio.rs.
   audioPort = 5902;
+  # Where the browser service listens. It must match hostd/src/browser.rs.
+  browserPort = 5903;
 
   # Chromium's own sandbox works in a tenant: renderers get nested user
   # and pid namespaces with seccomp. /dev/shm in a container is small.
@@ -224,8 +228,12 @@ in
     settings.Resolve.LLMNR = false;
   };
   # VNC's port opens once the session is up (`openVnc`). The encoder needs
-  # no session: PipeWire runs in the agent's user manager, which lingers.
-  networking.firewall.allowedTCPPorts = [ audioPort ];
+  # no session: PipeWire runs in the agent's user manager, which lingers;
+  # nor does the browser service.
+  networking.firewall.allowedTCPPorts = [
+    audioPort
+    browserPort
+  ];
 
   services.xserver.desktopManager.xfce = {
     enable = true;
@@ -420,6 +428,25 @@ in
         "! rtpopuspay dtx=true ! rtpstreampay"
         "! fdsink fd=1 sync=false"
       ];
+    };
+  };
+
+  # The browser service, for the CLI's `lexe-cloud browser`: one request
+  # per connection. Like lexe.bot's tool server, it takes no credentials:
+  # hostd reaches it for the tenant's owner, and so does any program in
+  # the tenant, as it can any browser it starts there.
+  systemd.services.lexe-cloud-browser = {
+    description = "lexe.cloud browser service (on :${toString browserPort})";
+    # Once the home is in, as all that runs as the agent.
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network.target" ];
+    serviceConfig = {
+      User = "agent";
+      Group = "agent";
+      WorkingDirectory = "/home/agent";
+      Restart = "always";
+      RestartSec = 2;
+      ExecStart = "${lib.getExe lexePkgs.lexe-cloud-client} browser serve --listen 0.0.0.0:${toString browserPort}";
     };
   };
 

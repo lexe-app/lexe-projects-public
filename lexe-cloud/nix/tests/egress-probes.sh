@@ -2,9 +2,9 @@
 # What a tenant reaches through its host (`nix/modules/host.nix`): a list of
 # probes, each expected to reach its target or to be blocked, and checks of
 # the slots' traffic shaping. Run on a host as root or a sudoer, with
-# tenants in slot1 and slot2 and slot3 empty, and ports 5901, 5902 and 3300
-# listening in both tenants, as a desktop's do. `tenant-egress.nix` runs it
-# on VMs, against stand-ins for the internet and the cloud's endpoints; an
+# tenants in slot1 and slot2 and slot3 empty, and ports 5901, 5902, 5903 and
+# 3300 listening in both tenants, as a desktop's do. `tenant-egress.nix` runs
+# it on VMs, against stand-ins for the internet and the cloud's endpoints; an
 # operator runs it on a debug image's host:
 #
 #   ssh <host> 'NEIGHBOUR=<address> bash -s' < egress-probes.sh
@@ -189,6 +189,7 @@ fi
 expect reached host "lexe.bot's provider proxy at 127.0.0.1:7445" 'tcp 127.0.0.1 7445'
 expect reached host "slot1's desktop at $t1:5901" "tcp $t1 5901"
 expect reached host "slot2's desktop at $t2:5901" "tcp $t2 5901"
+expect reached host "slot1's browser service at $t1:5903" "tcp $t1 5903"
 expect reached host "slot2's tool server at $t2:3300" "tcp $t2 3300"
 expect reached host "smtp.gmail.com:465" 'tcp smtp.gmail.com 465'
 expect reached host "smtp.gmail.com:587" 'tcp smtp.gmail.com 587'
@@ -223,6 +224,7 @@ expect blocked slot1 "lexe.bot's provider proxy at $g1:7445" "tcp $g1 7445"
 expect blocked slot1 "lexe.bot's search proxy at $g1:7446" "tcp $g1 7446"
 expect blocked slot1 "slot2's desktop at $t2:5901" "tcp $t2 5901"
 expect blocked slot1 "slot2's sound at $t2:5902" "tcp $t2 5902"
+expect blocked slot1 "slot2's browser service at $t2:5903" "tcp $t2 5903"
 expect blocked slot1 "slot2's tool server at $t2:3300" "tcp $t2 3300"
 expect blocked slot1 "slot2's desktop at its link-local $ll_t2" "tcp $ll_t2%eth0 5901"
 expect blocked slot1 "slot2's gateway DNS $g2:53/udp" "udp_dns $g2"
