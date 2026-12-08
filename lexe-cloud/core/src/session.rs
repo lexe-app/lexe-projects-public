@@ -14,6 +14,10 @@
 //!    sealed with AES-256-GCM under the session key and a [`frame_nonce`] that
 //!    counts messages in each direction ([`Sealer`], [`Opener`]).
 //!
+//! A request may bind the session to one of the desktop's streams
+//! ([`StreamKind`]). The transcript then names it, and so do the host's
+//! signature and the key; hostd opens the session for that stream alone.
+//!
 //! P-256 because browsers verify and agree with it natively (WebCrypto).
 
 use std::fmt;
@@ -74,6 +78,13 @@ pub enum AgreeError {
     BadSig,
     #[error("The host's session key is not a P-256 point")]
     BadHostPk,
+    /// The host signed a request bound to a stream as an unbound one, as a
+    /// host older than the binding does.
+    #[error(
+        "The host signed the session for no stream, as a host older than the \
+         stream does"
+    )]
+    Unbound,
 }
 
 /// `POST /session` on hostd: the client's half of the key agreement.
@@ -85,10 +96,28 @@ pub struct SessionRequest {
     pub client_pk: SessionPk,
     /// The nonce the client verified the host's attestation document with.
     pub nonce: Nonce,
+    /// The stream the session is for, if the client binds it to one. The
+    /// user's signature leaves it out; the host's, over the [`transcript`],
+    /// covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamKind>,
     /// The tenant owner's signature over the request, by the user key
     /// derived from the `R` that provisioned the tenant. Hex.
     #[serde_as(as = "DisplayFromStr")]
     pub user_sig: ed25519::Signature,
+}
+
+/// One of a desktop's streams, which a [`SessionRequest`] may bind its
+/// session to.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamKind {
+    /// Its screen: the VNC server.
+    Screen,
+    /// Its sound.
+    Sound,
+    /// Its browser service.
+    Browser,
 }
 
 /// hostd's answer to a [`SessionRequest`].
@@ -158,7 +187,7 @@ pub enum TrustPolicy {
 
 impl SessionRequest {
     /// The request for `tenant_id`'s desktop with `client_pk`, signed by
-    /// `user_key`, the user key pair.
+    /// `user_key`, the user key pair, and bound to no stream.
     pub fn sign(
         user_key: &ed25519::KeyPair,
         tenant_id: TenantId,
@@ -170,7 +199,16 @@ impl SessionRequest {
             tenant_id,
             client_pk,
             nonce,
+            stream: None,
             user_sig: user_key.sign_raw(&message),
+        }
+    }
+
+    /// The request, bound to `stream`. Its user signature still holds.
+    pub fn bind(self, stream: StreamKind) -> Self {
+        Self {
+            stream: Some(stream),
+            ..self
         }
     }
 
@@ -206,12 +244,29 @@ impl SessionRequest {
     }
 }
 
+impl StreamKind {
+    /// Its byte in a bound [`transcript`].
+    fn tag(self) -> u8 {
+        match self {
+            Self::Screen => 1,
+            Self::Sound => 2,
+            Self::Browser => 3,
+        }
+    }
+}
+
 /// What hostd signs and both ends derive the key with: the domain, the
-/// attestation nonce, the tenant id, then the client's and hostd's keys.
+/// attestation nonce, the tenant id, then the client's and hostd's keys. A
+/// request bound to a stream has a domain of its own, then the stream's tag.
 pub fn transcript(request: &SessionRequest, host_pk: &SessionPk) -> Vec<u8> {
-    const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud session v1";
+    const UNBOUND: &[u8] = b"lexe.cloud session v1";
+    const BOUND: &[u8] = b"lexe.cloud session v2";
+    let domain = match request.stream {
+        None => UNBOUND.to_vec(),
+        Some(stream) => [BOUND, &[stream.tag()]].concat(),
+    };
     [
-        DOMAIN_SEPARATOR,
+        domain.as_slice(),
         request.nonce.as_slice(),
         request.tenant_id.as_slice(),
         request.client_pk.as_slice(),
@@ -242,7 +297,8 @@ impl ClientKey {
 /// The client's half: the session key, once hostd's answer to `request`
 /// checks out. `cert_key`, the key of the certificate a verified attestation
 /// bound, as an uncompressed SEC1 point, must have signed the transcript;
-/// no key exists otherwise.
+/// no key exists otherwise. A request bound to a stream agrees only with an
+/// answer bound to the same.
 pub fn agree(
     request: &SessionRequest,
     response: &SessionResponse,
@@ -250,10 +306,21 @@ pub fn agree(
     cert_key: &[u8],
 ) -> Result<SessionKey, AgreeError> {
     let transcript = transcript(request, &response.host_pk);
-    response
-        .sig
-        .verify(cert_key, &transcript)
-        .map_err(|_| AgreeError::BadSig)?;
+    if response.sig.verify(cert_key, &transcript).is_err() {
+        // A host older than the binding signs a bound request as unbound.
+        let unbound = SessionRequest {
+            stream: None,
+            ..request.clone()
+        };
+        let unbound = self::transcript(&unbound, &response.host_pk);
+        let older = request.stream.is_some()
+            && response.sig.verify(cert_key, &unbound).is_ok();
+        return Err(if older {
+            AgreeError::Unbound
+        } else {
+            AgreeError::BadSig
+        });
+    }
     let host_pk = agreement::UnparsedPublicKey::new(
         &ECDH_P256,
         response.host_pk.as_slice(),
@@ -435,6 +502,10 @@ lexe_byte_array::impl_debug_display_as_hex!(HostSig);
 #[cfg(test)]
 mod test {
     use lexe_hex::hex;
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    };
 
     use super::*;
     use crate::keys::RootSecret;
@@ -466,6 +537,26 @@ mod test {
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
         let parsed = serde_json::from_value::<SessionRequest>(json).unwrap();
         assert_eq!(parsed, request);
+
+        // Bound, it names its stream.
+        let bound = request.bind(StreamKind::Browser);
+        let json = serde_json::json!({
+            "tenant_id": "01".repeat(16),
+            "client_pk": "02".repeat(65),
+            "nonce": "03".repeat(32),
+            "stream": "browser",
+            "user_sig": bound.user_sig.to_string(),
+        });
+        assert_eq!(serde_json::to_value(&bound).unwrap(), json);
+        let parsed = serde_json::from_value::<SessionRequest>(json).unwrap();
+        assert_eq!(parsed, bound);
+        for (stream, name) in [
+            (StreamKind::Screen, "screen"),
+            (StreamKind::Sound, "sound"),
+            (StreamKind::Browser, "browser"),
+        ] {
+            assert_eq!(serde_json::to_value(stream).unwrap(), name);
+        }
 
         let response = SessionResponse {
             session_id: SessionId::from_array([4; 16]),
@@ -501,6 +592,12 @@ mod test {
         let request = request(0);
         request.verify(&owner(0)).unwrap();
         request.verify(&owner(1)).unwrap_err();
+        // The stream is the host's to sign, not the user's.
+        request
+            .clone()
+            .bind(StreamKind::Sound)
+            .verify(&owner(0))
+            .unwrap();
 
         let mut other_tenant = request.clone();
         other_tenant.tenant_id = TenantId::from_array([9; 16]);
@@ -534,6 +631,93 @@ mod test {
             hex::encode(key.expose_secret()),
             "e985673744584fc2d106163328e8aa7f6d403172ea83df461919c09aa1084b66",
         );
+    }
+
+    /// Pins the transcript and the key of a session bound to each stream,
+    /// recomputed independently with Python's `hmac`: unlike each other,
+    /// and unlike an unbound session's.
+    #[test]
+    fn bound_key_derivation_snapshots() {
+        for (stream, tag, expected_key) in [
+            (
+                StreamKind::Screen,
+                1,
+                "a83c7b65be2c5834b3621b328944420359856d64caf58d215ed99331686e05cd",
+            ),
+            (
+                StreamKind::Sound,
+                2,
+                "4683c65d0e9bc7045c3d4f5d31a57cd7a32da676c2874934e35f325cbed06151",
+            ),
+            (
+                StreamKind::Browser,
+                3,
+                "9f8a064dbb6813b778c80888a7612d13e7219ace3add38f4a7a062925bd820c2",
+            ),
+        ] {
+            let request = request(0).bind(stream);
+            let transcript = transcript(&request, &SessionPk::new([5; 65]));
+            let expected = [
+                b"lexe.cloud session v2".as_slice(),
+                &[tag],
+                &[3; 32],
+                &[1; 16],
+                &[2; 65],
+                &[5; 65],
+            ]
+            .concat();
+            assert_eq!(transcript, expected, "{stream:?}");
+
+            let key = SessionKey::derive(&[7; 32], &transcript);
+            let key = hex::encode(key.expose_secret());
+            assert_eq!(key, expected_key, "{stream:?}");
+        }
+    }
+
+    /// A request bound to a stream agrees only with an answer signed for
+    /// it: one signed for no stream is from a host older than the binding,
+    /// and one signed for another stream doesn't verify.
+    #[test]
+    fn bound_requests_agree_only_for_their_stream() {
+        let rng = SystemRandom::new();
+        let alg = &ECDSA_P256_SHA256_FIXED_SIGNING;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+        let cert = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap();
+        let cert_key = cert.public_key().as_ref();
+        let user_key =
+            RootSecret::new(Secret::new([0; 32])).derive_user_key_pair();
+
+        // A request for the browser, which reached the host for `signed`.
+        let agree_signed_for = |signed: Option<StreamKind>| {
+            let client_key = ClientKey::generate(&rng);
+            let request = SessionRequest::sign(
+                &user_key,
+                TenantId::from_array([1; 16]),
+                *client_key.pk(),
+                Nonce::new([3; 32]),
+            )
+            .bind(StreamKind::Browser);
+            let as_signed = SessionRequest {
+                stream: signed,
+                ..request.clone()
+            };
+            let host_pk = *ClientKey::generate(&rng).pk();
+            let sig = cert.sign(&rng, &transcript(&as_signed, &host_pk));
+            let response = SessionResponse {
+                session_id: SessionId::from_array([4; 16]),
+                host_pk,
+                sig: HostSig::new(sig.unwrap().as_ref().try_into().unwrap()),
+            };
+            agree(&request, &response, client_key, cert_key)
+        };
+
+        agree_signed_for(Some(StreamKind::Browser)).unwrap();
+        let unbound = agree_signed_for(None).unwrap_err();
+        assert!(matches!(unbound, AgreeError::Unbound), "{unbound}");
+        for other in [StreamKind::Screen, StreamKind::Sound] {
+            let err = agree_signed_for(Some(other)).unwrap_err();
+            assert!(matches!(err, AgreeError::BadSig), "{other:?}: {err}");
+        }
     }
 
     #[test]
