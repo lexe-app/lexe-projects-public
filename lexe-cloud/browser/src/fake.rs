@@ -9,7 +9,7 @@
 //! frame.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     mem,
     ops::Range,
     path::{Path, PathBuf},
@@ -132,6 +132,9 @@ struct Fake {
     /// The element whose name shows what each field holds, as a page's
     /// script may show it.
     echoes: HashMap<i64, i64>,
+    /// What each field makes of what is typed into it, as a page's
+    /// `maxlength` or script may change it.
+    reshapes: HashMap<i64, fn(&str) -> String>,
     /// Whether the driver catches file choosers, and the files it set.
     catching: bool,
     files: Vec<Vec<String>>,
@@ -140,6 +143,9 @@ struct Fake {
     /// Whether a mouse button's press or a key's down is left unanswered,
     /// as by a page busy in its handler.
     holding_presses: bool,
+    /// The elements whose accessibility node goes unread: a read of it is
+    /// left unanswered, as by a page that keeps its renderer busy.
+    holding_reads: HashSet<i64>,
     /// Whether it never draws its pages anew, so that a picture of one goes
     /// unanswered.
     undrawn: bool,
@@ -302,6 +308,11 @@ impl FakeBrowser {
         self.0.lock().unwrap().pdfs.push(url.to_owned());
     }
 
+    /// Has field `id` hold what `reshape` makes of what is typed into it.
+    pub fn reshape(&self, id: i64, reshape: fn(&str) -> String) {
+        self.0.lock().unwrap().reshapes.insert(id, reshape);
+    }
+
     /// Has element `id` be a password field, which holds
     /// [`Self::PASSWORD`].
     pub fn set_password(&self, id: i64) {
@@ -428,6 +439,12 @@ impl FakeBrowser {
         self.0.lock().unwrap().holding_presses = true;
     }
 
+    /// Has each read of element `id`'s accessibility node be left
+    /// unanswered, as by a page that keeps its renderer busy.
+    pub fn hold_reads(&self, id: i64) {
+        self.0.lock().unwrap().holding_reads.insert(id);
+    }
+
     /// Makes it never draw its pages anew, as for a page whose code holds up
     /// its drawing.
     pub fn never_draw(&self) {
@@ -437,6 +454,16 @@ impl FakeBrowser {
     /// The kind of each input event it was sent, in order.
     pub fn inputs(&self) -> Vec<String> {
         self.0.lock().unwrap().inputs.clone()
+    }
+
+    /// What field `id` holds, in a page that has it.
+    pub fn value_of(&self, id: i64) -> Option<String> {
+        let fake = self.0.lock().unwrap();
+        let nodes =
+            fake.sites.values().filter_map(|site| site.nodes.as_array());
+        let mut nodes = nodes.flatten();
+        let field = nodes.find(|node| node["backendDOMNodeId"] == json!(id))?;
+        field["value"]["value"].as_str().map(str::to_owned)
     }
 
     /// Each command of `method` it was sent, whole, in order.
@@ -910,6 +937,9 @@ impl Fake {
                 result(json!({ "nodes": nodes.cloned().unwrap_or(json!([])) }))
             }
             "Accessibility.getPartialAXTree" => {
+                if self.holding_reads.contains(&node_id) {
+                    return (Vec::new(), false);
+                }
                 let relatives = params["fetchRelatives"] == json!(true);
                 match self.partial_in(session, node_id, relatives) {
                     Some(nodes) => result(json!({ "nodes": nodes })),
@@ -1321,12 +1351,14 @@ impl Fake {
         found
     }
 
-    /// Sets the value of the focused field to `text`, which its echo, if
-    /// it has one, shows.
+    /// Sets the value of the focused field to `text`, as the field makes
+    /// it, which its echo, if it has one, shows.
     fn set_value(&mut self, text: &str) {
         let Some(focused) = self.focused else {
             return;
         };
+        let reshaped = self.reshapes.get(&focused).map(|reshape| reshape(text));
+        let text = reshaped.as_deref().unwrap_or(text);
         let echo = self.echoes.get(&focused).copied();
         for site in self.sites.values_mut() {
             let nodes = site.nodes.as_array_mut().into_iter().flatten();

@@ -56,7 +56,23 @@ pub enum Typed {
 
 /// A text, as a secret, that goes only into a field whose page and frame
 /// the caller's check admits, and only while that field holds the focus.
-/// No error or answer of the driver's carries it, and it has no `Debug`.
+/// No error of the driver's carries it, and it has no `Debug`.
+///
+/// The field is marked before the text goes in, and from then on, while the
+/// tab lives, reads as a password field in that act's answer and every later
+/// one: what it holds, as typed or as the page changed it, never shows as its
+/// value, and, if 4 characters or more, shows as `•••` in each name in the
+/// field's frame. A tab marks 100 fields at most, past which nothing is
+/// typed.
+///
+/// This hides what the field holds, not wherever the page or the browser
+/// moves it. These may still show it: a copy the page makes, in its text or
+/// another field; the next page's address, where a form puts its fields; a
+/// name in another frame; and, under 4 characters, any name. And the marks
+/// are a connection's: one new to a browser that ran on, as after the
+/// computer slept or the driver's process restarted, has none, and a browser
+/// that restarts and restores its session fills the fields again, as new
+/// ones.
 pub struct Guarded {
     text: String,
     admit: Box<dyn Admit>,
@@ -115,6 +131,8 @@ struct Thing {
     /// Whether one can type into it.
     editable: bool,
     readonly: bool,
+    /// How its session's names show ([`Open::names`]).
+    names: Names,
 }
 
 /// An option of a list.
@@ -150,8 +168,9 @@ enum Hit {
     It,
     /// Something that holds it, so the point is not on it.
     Around,
-    /// Something else, which covers it, named.
-    Over(String),
+    /// Something else, which covers it: its nearest node with a name, if
+    /// one has.
+    Over(Option<Box<AxNode>>),
 }
 
 /// A frame of another process, as its tab shows it.
@@ -476,12 +495,13 @@ impl Open {
         for (x, y) in points {
             let shown = &metrics.css_visual_viewport;
             let hit = Self::hit(cdp, session, node, (x, y), shown, &mut around);
-            let mut hit = hit.await;
+            // What it reached, and the session of the frame it is in.
+            let mut hit = (session, hit.await);
             let in_tab = (x + dx, y + dy);
             // A frame of another process knows nothing of what its tab shows
             // over it, so the tab's own hit test must find the frame's
             // `iframe` at the point too.
-            if let Some(Hit::It) = hit
+            if let (_, Some(Hit::It)) = hit
                 && let Some(remote) = &remote
             {
                 let (owner, shown) = (remote.owner, &remote.shown);
@@ -493,26 +513,29 @@ impl Open {
                     shown,
                     &mut around_owner,
                 );
-                hit = hit_in_tab.await;
+                hit = (&tab.session, hit_in_tab.await);
             }
             match hit {
-                Some(Hit::It) => return Ok(in_tab),
-                Some(Hit::Around) | None => (),
-                Some(Hit::Over(it)) => {
-                    over.get_or_insert(it);
+                (_, Some(Hit::It)) => return Ok(in_tab),
+                (_, Some(Hit::Around) | None) => (),
+                (on, Some(Hit::Over(it))) => {
+                    over.get_or_insert((on, it));
                 }
             }
         }
-        Err(match over {
-            Some(over) => helpers::refusal(
-                "Something else shows where a click on it would land, so it \
-                 wasn't clicked: over_it says what. Close or act on that \
-                 first.",
-                Named::Over,
-                over,
-            ),
-            None => DriverError::Failed(Self::UNREACHED.to_owned()),
-        })
+        let Some((on, over)) = over else {
+            return Err(DriverError::Failed(Self::UNREACHED.to_owned()));
+        };
+        let names = Self::names(cdp, &tab.refs, on).await?;
+        let over = over.map_or("something without a name".to_owned(), |it| {
+            names.label(&it)
+        });
+        Err(helpers::refusal(
+            "Something else shows where a click on it would land, so it \
+             wasn't clicked: over_it says what. Close or act on that first.",
+            Named::Over,
+            over,
+        ))
     }
 
     /// Waits until the browser has drawn `tab` anew, for [`Self::DRAWN`] at
@@ -564,7 +587,7 @@ impl Open {
             return Some(Hit::Around);
         }
 
-        let named = chain.iter().find(|ax| {
+        let named = chain.into_iter().find(|ax| {
             !ax.ignored
                 && ax.name.as_ref().is_some_and(|name| {
                     name.value
@@ -573,10 +596,7 @@ impl Open {
                         .is_some_and(|name| !name.trim().is_empty())
                 })
         });
-        let over = named.map_or("something without a name".to_owned(), |ax| {
-            Text::label(ax)
-        });
-        Some(Hit::Over(over))
+        Some(Hit::Over(named.map(Box::new)))
     }
 
     /// `node`'s accessibility node, then its ancestors, each at most once,
@@ -759,10 +779,8 @@ impl Open {
                         && property.value.value == Some(Value::Bool(true))
                 })
             };
-            let name = ax.name.as_ref().and_then(|name| name.value.as_ref());
-            let name = name.and_then(Value::as_str).unwrap_or_default();
             Some(ListOption {
-                name: name.to_owned(),
+                name: thing.names.name(ax).into_owned(),
                 disabled: flag("disabled"),
                 selected: flag("selected"),
                 node: ax.backend_dom_node_id?,
@@ -912,6 +930,34 @@ impl Open {
         cdp.call(on, &back).await.map_err(helpers::failed)?;
         Ok(())
     }
+
+    /// The [`Names`] of `session`'s frames, by what its fields that `refs`
+    /// marks hold now, failing if one that isn't gone can't be read, so that
+    /// no name shows its value.
+    async fn names(
+        cdp: &Cdp,
+        refs: &Refs,
+        session: &SessionId,
+    ) -> Result<Names, DriverError> {
+        let mut fields = Vec::new();
+        for node in refs.secrets_of(session) {
+            let tree = accessibility::GetPartialAxTree {
+                backend_node_id: node,
+                fetch_relatives: false,
+            };
+            let tree = match cdp.call(Some(session), &tree).await {
+                Ok(tree) => tree,
+                // The browser has no such node: a field gone holds nothing.
+                Err(CdpError::Refused { .. }) => continue,
+                Err(error) => return Err(helpers::failed(error)),
+            };
+            let nodes = tree.nodes.into_iter();
+            fields.extend(
+                nodes.filter(|ax| ax.backend_dom_node_id == Some(node)),
+            );
+        }
+        Ok(Names::new(&fields))
+    }
 }
 
 impl Thing {
@@ -925,6 +971,7 @@ impl Thing {
         let gone = || DriverError::Failed(Open::GONE.to_owned());
         let found = tab.refs.node(&main.loader_id, reference);
         let (session, node) = found.map_err(DriverError::Failed)?.clone();
+        let names = Open::names(cdp, &tab.refs, &session).await?;
         let on = Some(&session);
         let tree = accessibility::GetPartialAxTree {
             backend_node_id: node,
@@ -949,7 +996,7 @@ impl Thing {
         let role = ax.role.as_ref().and_then(|role| role.value.as_ref());
         let role = role.and_then(Value::as_str).unwrap_or_default();
         Ok(Self {
-            label: Text::label(ax),
+            label: names.label(ax),
             role: role.to_owned(),
             tag: described.node.node_name,
             disabled: flag("disabled"),
@@ -959,6 +1006,7 @@ impl Thing {
             readonly: flag("readonly"),
             session,
             node,
+            names,
         })
     }
 
@@ -1005,10 +1053,14 @@ impl Guarded {
     /// drops the text if that frame lost the focus by then. Any other
     /// thing's is the tab's, which gives it to whichever frame holds the
     /// focus.
+    ///
+    /// The thing is marked in the tab's references before the text goes
+    /// in ([`Refs::hide`]), so that it reads hidden even if the insertion
+    /// fails half-way, and nothing goes in if it can't be.
     async fn type_into(
         &self,
         cdp: &Arc<Cdp>,
-        tab: &Tab,
+        tab: &mut Tab,
         main: &page::Frame,
         thing: &Thing,
     ) -> Result<(), DriverError> {
@@ -1019,6 +1071,8 @@ impl Guarded {
         self.still_focused(cdp, tab, thing, &frame).await?;
         Open::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
         self.still_focused(cdp, tab, thing, &frame).await?;
+        let hidden = tab.refs.hide(&thing.session, thing.node);
+        hidden.map_err(DriverError::Failed)?;
         let insert = input::InsertText {
             text: self.text.clone(),
         };

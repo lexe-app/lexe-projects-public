@@ -10,12 +10,18 @@
 //! - What one can act on is followed by a reference, as `[e3]`, which stays its
 //!   own while its document lives (`Refs`).
 //! - Ignored nodes and wrappers without a name are folded away. A password
-//!   field's value never shows, also once the page makes the field plain.
+//!   field's value never shows, also once the page makes the field plain, nor
+//!   does the value of a field a secret went into (`Refs::hide`), which shows
+//!   as `•••` in its frame's names instead (`Names`).
 //!
 //! A frame's document, of the page's process or of another, is made lines on
 //! its own (`FrameText`), which show under its `iframe` (`Text::new`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -79,9 +85,24 @@ pub(crate) struct Refs {
     /// The fields seen as password fields. A page may make one plain, to
     /// show what was typed, so a field stays one while its document lives.
     passwords: HashSet<(SessionId, BackendNodeId)>,
+    /// The fields a secret went into, read as password fields are, but kept
+    /// while the tab lives rather than its document ([`Refs::hide`]).
+    secrets: HashSet<(SessionId, BackendNodeId)>,
     /// Whether the page changed in a way they don't follow, as by a
     /// person's input, since the page was last read.
     stale: bool,
+}
+
+/// The current values of a frame's fields a secret went into, which its
+/// names show as `•••`, each where it is at least [`Names::MIN_HIDDEN`]
+/// characters long. Every name that a page's lines or an act's answer shows
+/// comes through [`Names::name`]. The values are read for this alone: they
+/// are kept no longer than the read or the act that read them, and are never
+/// logged or answered.
+#[derive(Default)]
+pub(crate) struct Names {
+    /// Longest first, so that a value within another is hidden whole.
+    hidden: Vec<String>,
 }
 
 struct Line {
@@ -147,18 +168,6 @@ impl Text {
             }
         }
         (changed, fewer)
-    }
-
-    /// `node` as its line names it, as `button "Add to cart"`.
-    pub(crate) fn label(node: &AxNode) -> String {
-        let role = helpers::string(&node.role);
-        match helpers::string(&node.name).trim() {
-            "" => role.to_owned(),
-            name => {
-                let name = helpers::quoted(name, Walk::MAX_NAME);
-                format!("{role} {name}")
-            }
-        }
     }
 
     /// The lines of `view` that hold `query`, ignoring case, by number,
@@ -280,6 +289,11 @@ impl FrameText {
         let session = &frame.session;
         let passwords = frame.passwords.iter().map(|id| (session.clone(), *id));
         refs.passwords.extend(passwords);
+        let secrets = refs.secrets_of(session).collect::<HashSet<_>>();
+        let names = Names::new(frame.nodes.iter().filter(|node| {
+            node.backend_dom_node_id
+                .is_some_and(|id| secrets.contains(&id))
+        }));
         let nodes = frame.nodes.iter();
         let nodes = nodes.map(|node| (node.node_id.as_str(), node)).collect();
         let origin = Url::parse(url)
@@ -288,6 +302,7 @@ impl FrameText {
         let mut walk = Walk {
             frame,
             nodes,
+            names,
             origin,
             refs,
             lines: Vec::new(),
@@ -339,6 +354,15 @@ impl Refs {
     /// What a stale reference says.
     const STALE: &str = "That reference is of a page that has changed: read \
                          the page again for its references now.";
+    /// The most fields a secret went into that a tab keeps hidden.
+    pub(crate) const MAX_SECRETS: usize = 100;
+    /// What a secret says that would go into a field past
+    /// [`Self::MAX_SECRETS`].
+    pub(crate) const TOO_MANY: &str = "This tab hides as many fields that \
+                                       secrets went into as it can, so \
+                                       the secret wasn't typed: close the \
+                                       tab with browser_tabs, then open \
+                                       the page anew.";
 
     /// Forgets the references unless they are of `document`, the main
     /// frame's.
@@ -350,6 +374,48 @@ impl Refs {
             self.by_ref.clear();
             self.passwords.clear();
         }
+    }
+
+    /// Reads `node` of `session`'s frames as a password field from now on,
+    /// while the tab lives, as a secret is about to go into it. Fails, for
+    /// a model to read, if the tab hides [`Self::MAX_SECRETS`] fields
+    /// already.
+    ///
+    /// The mark outlives the field's document, which Back may bring back
+    /// whole, with the secret in the field. A stale mark can only hide too
+    /// much: it hides whatever node later has the same session and node id,
+    /// if one does, and a mark only ever hides.
+    pub(crate) fn hide(
+        &mut self,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<(), String> {
+        let key = (session.clone(), node);
+        if !self.secrets.contains(&key)
+            && self.secrets.len() >= Self::MAX_SECRETS
+        {
+            return Err(Self::TOO_MANY.to_owned());
+        }
+        self.secrets.insert(key);
+        Ok(())
+    }
+
+    /// The fields of `session`'s frames that a secret went into, but for
+    /// password fields, whose values are never read.
+    pub(crate) fn secrets_of(
+        &self,
+        session: &SessionId,
+    ) -> impl Iterator<Item = BackendNodeId> {
+        let of = self.secrets.iter().filter(move |key| {
+            key.0 == *session && !self.passwords.contains(*key)
+        });
+        of.map(|(_, node)| *node)
+    }
+
+    /// Whether `node` of `session`'s frames reads as a password field.
+    fn hides(&self, session: &SessionId, node: BackendNodeId) -> bool {
+        let key = (session.clone(), node);
+        self.passwords.contains(&key) || self.secrets.contains(&key)
     }
 
     /// Whether they are of `document`, the main frame's.
@@ -395,11 +461,57 @@ impl Refs {
     }
 }
 
+impl Names {
+    /// The shortest value hidden in names: a shorter one would blank
+    /// ordinary words.
+    pub(crate) const MIN_HIDDEN: usize = 4;
+    /// What a hidden value shows as.
+    const HIDDEN: &str = "\u{2022}\u{2022}\u{2022}";
+
+    /// Hides the current values of `fields`, fields a secret went into.
+    pub(crate) fn new<'a>(
+        fields: impl IntoIterator<Item = &'a AxNode>,
+    ) -> Self {
+        let values = fields
+            .into_iter()
+            .map(|field| helpers::string(&field.value));
+        let values =
+            values.filter(|value| value.chars().count() >= Self::MIN_HIDDEN);
+        let mut hidden = values.map(str::to_owned).collect::<Vec<_>>();
+        hidden.sort_by_key(|value| Reverse(value.len()));
+        Self { hidden }
+    }
+
+    /// `node`'s name, with each hidden value in it shown as `•••`.
+    pub(crate) fn name<'a>(&self, node: &'a AxNode) -> Cow<'a, str> {
+        let mut name = Cow::Borrowed(helpers::string(&node.name));
+        for value in &self.hidden {
+            if name.contains(value.as_str()) {
+                name = Cow::Owned(name.replace(value.as_str(), Self::HIDDEN));
+            }
+        }
+        name
+    }
+
+    /// `node` as its line names it, as `button "Add to cart"`.
+    pub(crate) fn label(&self, node: &AxNode) -> String {
+        let role = helpers::string(&node.role);
+        match self.name(node).trim() {
+            "" => role.to_owned(),
+            name => {
+                let name = helpers::quoted(name, Walk::MAX_NAME);
+                format!("{role} {name}")
+            }
+        }
+    }
+}
+
 /// A walk through a frame's document, which writes its lines.
 struct Walk<'a> {
     frame: &'a Frame,
     /// Its nodes, by id.
     nodes: HashMap<&'a str, &'a AxNode>,
+    names: Names,
     /// The page's origin, as `https://example.com`, whose addresses are
     /// shown by their path.
     origin: Option<String>,
@@ -442,12 +554,12 @@ impl Walk<'_> {
             return self.children(node, run);
         }
         let role = helpers::string(&node.role);
-        let raw_name = helpers::string(&node.name);
+        let raw_name = self.names.name(node);
         let name = raw_name.trim();
         let depth = run.depth;
         match role {
             "InlineTextBox" | "ListMarker" | "MenuListPopup" => (),
-            "StaticText" => run.push_text(raw_name),
+            "StaticText" => run.push_text(&raw_name),
             "LineBreak" if run.row => run.push_space(),
             "LineBreak" => self.flush(run),
             // Nothing to say of it.
@@ -616,8 +728,8 @@ impl Walk<'_> {
 
         let value = helpers::string(&node.value);
         let session = &self.frame.session;
-        let seen = |id| self.refs.passwords.contains(&(session.clone(), id));
-        let password = node.backend_dom_node_id.is_some_and(seen)
+        let hidden = |id| self.refs.hides(session, id);
+        let password = node.backend_dom_node_id.is_some_and(hidden)
             // As Chromium shows a password's value, should the field's
             // type be unknown.
             || (!value.is_empty() && value.chars().all(|c| c == '\u{2022}'));

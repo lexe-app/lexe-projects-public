@@ -48,13 +48,32 @@
 //!   `Debug`). Before the first checks pass, the act sends the page no input,
 //!   and neither scrolls to nor focuses its field. A page refused at a later
 //!   check has seen its field scrolled to, clicked and focused, and, at the
-//!   second, the select-all's keys, but nothing of the text. The driver adds
-//!   the text to no answer, but an act's answer reads the page anew, which
-//!   shows a field's value unless it is a password field: a text typed into
-//!   another field comes back in that answer. lexebot's tests
+//!   second, the select-all's keys, but nothing of the text. lexebot's tests
 //!   `browser::act::test::a_secret_goes_only_to_its_sites`,
 //!   `browser::act::test::a_moved_cursor_gets_nothing` and
 //!   `browser::act::test::a_secret_is_typed_by_its_name` hold the rest.
+//! - The driver adds a [`Guarded`](driver::act::Guarded) text to no answer. Its
+//!   field is marked before the text goes in, and from then on, while the tab
+//!   lives, reads as a password field in that act's answer and every later one:
+//!   what the field holds, as typed or as the page changed it, never shows as
+//!   its value, and, if 4 characters or more, shows as `•••` in each name in
+//!   the field's frame
+//!   (`driver::test::a_field_a_secret_went_into_reads_as_a_password_field`,
+//!   `driver::test::a_hidden_field_stays_hidden_in_its_tab`,
+//!   `driver::test::a_hidden_value_shows_as_dots_in_names`,
+//!   `page::test::a_field_a_secret_went_into_is_hidden_in_its_frame`). That
+//!   value is read for this alone and kept no longer than the read or the act
+//!   that read it, which no test holds, and no log line carries it
+//!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`). A tab
+//!   marks 100 fields at most, past which nothing is typed
+//!   (`driver::test::a_secret_past_the_hidden_fields_cap_isnt_typed`). This
+//!   hides what the field holds, not wherever the page or the browser moves it.
+//!   These may still show it: a copy the page makes, in its text or another
+//!   field; the next page's address, where a form puts its fields; a name in
+//!   another frame; and, under 4 characters, any name. And the marks are a
+//!   connection's: one new to a browser that ran on, as after the computer
+//!   slept or lexebot restarted, has none, and a browser that restarts and
+//!   restores its session fills the fields again, as new ones.
 //! - The file of tabs ([`driver::Config::tabs_file`]) is untrusted: the agent's
 //!   shell can write it. 64 KiB of it at most is read, and it is refused whole
 //!   if larger, if it doesn't parse, or if the driver couldn't have written it;

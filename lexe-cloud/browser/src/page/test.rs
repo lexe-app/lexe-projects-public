@@ -152,6 +152,60 @@ fn a_password_field_made_plain_stays_hidden() {
 }
 
 #[test]
+fn a_field_a_secret_went_into_is_hidden_in_its_frame() {
+    // A frame of another process holds the fields, the secret cut short in
+    // one, whose elements' ids are the main frame's too.
+    let main = vec![
+        node(1, "RootWebArea", "", &[2, 3]),
+        with(
+            node(2, "textbox", "Note", &[]),
+            "value",
+            json!("k7q-Quokka-secret"),
+        ),
+        node(3, "Iframe", "Sign in", &[]),
+    ];
+    let other = || {
+        vec![
+            node(1, "RootWebArea", "", &[2, 3, 4]),
+            with(
+                node(2, "textbox", "Key", &[]),
+                "value",
+                json!("k7q-Quokka-secret"),
+            ),
+            with(node(3, "textbox", "Cut", &[]), "value", json!("k7q-Quo")),
+            node(4, "checkbox", "Remind me k7q-Quokka-secret, k7q-Quo", &[]),
+        ]
+    };
+    let s2 = SessionId("s2".to_owned());
+    let mut refs = Refs::default();
+    refs.hide(&s2, BackendNodeId(2)).unwrap();
+    refs.hide(&s2, BackendNodeId(3)).unwrap();
+    let read = |refs: &mut Refs| {
+        let main = frame("s1", main.clone(), &[]);
+        let mut other = frame("s2", other(), &[]);
+        other.owner = Some((SessionId("s1".to_owned()), BackendNodeId(3)));
+        read_with(&[main, other], refs).view(View::Full)
+    };
+
+    let dots = "\u{2022}\u{2022}\u{2022}";
+    let shown = [
+        "textbox \"Note\" value=\"k7q-Quokka-secret\" [e1]".to_owned(),
+        "frame \"Sign in\"".to_owned(),
+        "  textbox \"Key\" password [e2]".to_owned(),
+        "  textbox \"Cut\" password [e3]".to_owned(),
+        format!("  checkbox \"Remind me {dots}, {dots}\" [e4]"),
+    ];
+    refs.keep_for(&LoaderId("l1".to_owned()));
+    assert_eq!(read(&mut refs), shown);
+    refs.keep_for(&LoaderId("l2".to_owned()));
+    let renumbered = shown.map(|line| {
+        let line = line.replace("[e1]", "[e5]").replace("[e2]", "[e6]");
+        line.replace("[e3]", "[e7]").replace("[e4]", "[e8]")
+    });
+    assert_eq!(read(&mut refs), renumbered);
+}
+
+#[test]
 fn a_frame_shows_under_its_iframe() {
     // The main frame holds a frame of its process and one of another, whose
     // elements' ids are the main frame's too.

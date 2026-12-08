@@ -19,7 +19,11 @@ use tokio::{
 use super::*;
 use crate::{
     cdp::Command,
-    driver::{Config, act::Act, test::config},
+    driver::{
+        Config, Shown,
+        act::{Act, Guarded, Typed},
+        test::{Anywhere, config},
+    },
     fake::{FakeBrowser, MemoryMachine, Reaction, Site, node},
     machine::{
         Connection, Exec, ExecOutput, ExitStatus, FileRead, MachineError,
@@ -976,6 +980,28 @@ async fn a_real_browser_is_seen_and_handled() {
         lines.iter().any(|line| line.contains("Sent Quokka")),
         "{lines:?}"
     );
+
+    // A secret typed into that plain field reads as a password's.
+    let field = lines.iter().find(|line| line.contains("textbox \"Name\""));
+    let (_, reference) = field.unwrap().rsplit_once('[').unwrap();
+    let secret = Guarded::new("k7q-Quokka-secret".to_owned(), Anywhere);
+    let act = Act::Type {
+        reference: reference.trim_end_matches(']').to_owned(),
+        text: Typed::Guarded(secret),
+        enter: false,
+    };
+    let say = &mut |_: &str| ();
+    let computer = &*real.computer;
+    let typed = real.driver.act(computer, session(1), act, say).await;
+    let Shown::Changed { changed, .. } = typed.unwrap().shown else {
+        panic!("Another page");
+    };
+    let line = changed.iter().find(|(_, line)| line.contains("\"Name\""));
+    assert!(line.unwrap().1.contains(" password "), "{changed:?}");
+    let shown = |line: &str| line.contains("k7q");
+    assert!(!changed.iter().any(|(_, line)| shown(line)), "{changed:?}");
+    let lines = real.read(1).await;
+    assert!(!lines.iter().any(|line| shown(line)), "{lines:?}");
 
     // A person's click on a file chooser, a dialog and a download opens no
     // window, and the page goes on.

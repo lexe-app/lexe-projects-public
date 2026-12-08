@@ -444,9 +444,9 @@ async fn a_secrets_new_sites_reach_the_next_turn() {
 
 /// A secret typed into a field of a page of its site reaches the page
 /// whole, and the model never has it: neither the answer nor a later read
-/// that meets it in the plain field, or in the page's own words, which
-/// each show it as `[secret]`, in the chat, the log and the model's
-/// requests.
+/// shows it, in the chat, the log and the model's requests. The driver
+/// reads the plain field it went into as a password field, and shows it as
+/// `•••` in the page's own words.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_secret_typed_into_a_page_is_scrubbed() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -496,10 +496,16 @@ async fn a_secret_typed_into_a_page_is_scrubbed() {
     let answer = result("t1");
     assert!(answer.contains("The secret shop-login"), "{answer}");
     let read = result("r1");
-    assert!(read.contains(r#"value=\"[secret]\""#), "{read}");
-    assert!(read.contains("Typed: [secret]"), "{read}");
+    assert!(
+        read.contains(r#"textbox \"Email\" password [e1]"#),
+        "{read}"
+    );
+    assert!(read.contains("Typed: \u{2022}\u{2022}\u{2022}"), "{read}");
     let requests = format!("{:?}", endpoint.requests());
-    assert!(requests.contains("Typed: [secret]"), "{requests}");
+    assert!(
+        requests.contains("Typed: \u{2022}\u{2022}\u{2022}"),
+        "{requests}"
+    );
     let records = test_utils::records(&world.backend, &world.account);
     for shown in [format!("{shown:?}"), requests, format!("{records:?}")] {
         assert!(!shown.contains(VALUE), "{shown}");

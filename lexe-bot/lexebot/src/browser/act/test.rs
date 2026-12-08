@@ -24,6 +24,7 @@ use crate::{
         computer::fake_browser,
         test::{URL, run_in},
     },
+    secrets,
     user_secrets::Kept,
 };
 
@@ -949,6 +950,12 @@ async fn a_secret_is_typed_by_its_name() {
     let answer = rig.call("browser_type", input).await.unwrap();
     assert_eq!(answer["typed"], typed);
     assert_eq!(rig.browser.sent("Input.insertText").len(), 2);
+    // The field then reads as a password field: its line holds neither the
+    // secret nor the mark that hides a kept value.
+    let said = answer.to_string();
+    assert!(!said.contains(SECRET), "{answer}");
+    assert!(!said.contains(secrets::Secrets::MARKER), "{answer}");
+    assert!(said.contains(r#"textbox \"Search\" password"#), "{answer}");
     let sent = rig.browser.methods();
     let inserted = sent.iter().rposition(|m| m == "Input.insertText");
     let keys = sent.iter().rposition(|m| m == "Input.dispatchKeyEvent");
@@ -1546,19 +1553,16 @@ async fn a_real_browser_types_a_secret() {
     };
     let typed_answer = "The secret local-password, which you don't see.";
 
-    // Into a password field and a plain one, each whole: the page shows
-    // what each holds.
+    // Into a password field and a plain one, each whole, as the page
+    // says.
     let page = open("/signin").await;
     for field in ["textbox \"Password\"", "textbox \"Email\""] {
         let answer = typed(&page, field, "accounts.localhost").await.unwrap();
         assert_eq!(answer["typed"], typed_answer, "{answer}");
     }
     let shown = read().await;
-    assert!(
-        shown.contains(&format!("Password holds {SECRET}.")),
-        "{shown}"
-    );
-    assert!(shown.contains(&format!("Email holds {SECRET}.")), "{shown}");
+    assert!(shown.contains("Password holds the secret."), "{shown}");
+    assert!(shown.contains("Email holds the secret."), "{shown}");
 
     // In a frame of its site, and in a frame of another of its sites,
     // which another process shows, once the call names that site; never
@@ -1579,8 +1583,8 @@ async fn a_real_browser_types_a_secret() {
         assert_eq!(answer["typed"], typed_answer, "{answer}");
     }
     let shown = read().await;
-    assert!(shown.contains(&format!("Near holds {SECRET}.")), "{shown}");
-    assert!(shown.contains(&format!("Far holds {SECRET}.")), "{shown}");
+    assert!(shown.contains("Near holds the secret."), "{shown}");
+    assert!(shown.contains("Far holds the secret."), "{shown}");
     let why = typed(&page, "textbox \"Elsewhere\"", "127.0.0.1")
         .await
         .unwrap_err();
@@ -1605,11 +1609,14 @@ async fn serve_sign_ins() -> (SocketAddr, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let port = addr.port();
-    // Each shows what its field holds, as a page may.
+    // Each says whether its field holds the secret, whole, as a page's
+    // own check may: the driver hides what a field holds once a secret
+    // went into it.
     let field = |name: &str, kind: &str| {
         format!(
             "<label>{name} <input type={kind} oninput=\"{name}Held.\
-             textContent = '{name} holds ' + this.value + '.'\"></label>\
+             textContent = '{name} holds ' + (this.value == '{SECRET}' \
+             ? 'the secret' : 'something else') + '.'\"></label>\
              <p id={name}Held>{name} holds nothing.</p>"
         )
     };

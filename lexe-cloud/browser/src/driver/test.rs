@@ -564,6 +564,8 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     let text = "text-k7q";
     let typed = "typed-k7q";
     let secret = "secret-k7q";
+    let hidden = "hidden-k7q";
+    let changed = "HIDDEN-K7Q";
     let file = "file-k7q.pdf";
     let dialog = "dialog-k7q";
     let endpoint = "endpoint-k7q";
@@ -576,6 +578,8 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
         text,
         typed,
         secret,
+        hidden,
+        changed,
         file,
         dialog,
         endpoint,
@@ -601,7 +605,7 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
         Ok(Box::new(stream) as Connection)
     });
 
-    // A page of the marks, with two fields, a button that downloads a file
+    // A page of the marks, with three fields, a button that downloads a file
     // and one that opens a dialog.
     let address = format!("https://{host}/{path}");
     let field = |id: usize, name: &str| {
@@ -613,11 +617,12 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     };
     let (report, warn) = (format!("Report {text}"), format!("Warn {text}"));
     let nodes = vec![
-        node(1, "RootWebArea", title, &[2, 3, 4, 5]),
+        node(1, "RootWebArea", title, &[2, 3, 4, 5, 6]),
         field(2, "Name"),
         field(3, "Password"),
         node(4, "button", &report, &[]),
         node(5, "button", &warn, &[]),
+        field(6, "Key"),
     ];
     let site = Site {
         title: title.to_owned(),
@@ -625,6 +630,7 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     };
     browser.serve(&address, site);
     browser.set_password(3);
+    browser.reshape(6, |text| text.to_uppercase());
     browser.on_click(4, vec![Reaction::Download(file.to_owned())]);
     let alert = Reaction::Dialog("alert".to_owned(), dialog.to_owned());
     browser.on_click(5, vec![alert]);
@@ -668,6 +674,11 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     act(type_into("Password", Typed::Guarded(guarded)))
         .await
         .unwrap();
+    let guarded = Guarded::new(hidden.to_owned(), Anywhere);
+    act(type_into("Key", Typed::Guarded(guarded)))
+        .await
+        .unwrap();
+    assert_eq!(browser.value_of(6).as_deref(), Some(changed));
     act(Act::Press(Key::named("Tab").unwrap())).await.unwrap();
     let dialogs = act(click(&warn)).await.unwrap().happened.dialogs;
     assert_eq!(dialogs.kept[0].message, dialog);
@@ -801,6 +812,319 @@ async fn a_secret_isnt_typed_once_the_page_moves_elsewhere() {
     assert_eq!(inserts(), 1);
 }
 
+/// A field a secret went into reads as a password field from then on, in
+/// the act's answer and each later read, whatever the page makes of what it
+/// holds, and once its type changes. Another field, and a text typed
+/// plainly, read as before.
+#[tokio::test]
+async fn a_field_a_secret_went_into_reads_as_a_password_field() {
+    // Two fields, and a button that makes the first a search field.
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let page = |key: Value| {
+        let nodes = vec![
+            node(1, "RootWebArea", "Keys", &[2, 3, 4]),
+            key,
+            field(3, "textbox", "Note"),
+            node(4, "button", "Search", &[]),
+        ];
+        Site {
+            title: "Keys".to_owned(),
+            nodes: Value::Array(nodes),
+        }
+    };
+    browser.serve(url, page(field(2, "textbox", "Key")));
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let (key, note) = (reference(&lines, "Key"), reference(&lines, "Note"));
+    let hidden_line = "textbox \"Key\" password [e1]";
+
+    // The secret as typed, then as the page upper-cases it and cuts it.
+    let reshapes: [Option<fn(&str) -> String>; 3] = [
+        None,
+        Some(|text| text.to_uppercase()),
+        Some(|text| text.chars().take(7).collect()),
+    ];
+    let held = ["k7q-Quokka-secret", "K7Q-QUOKKA-SECRET", "k7q-Quo"];
+    for (reshape, held) in reshapes.into_iter().zip(held) {
+        if let Some(reshape) = reshape {
+            browser.reshape(2, reshape);
+        }
+        let typed = type_into(&driver, on, &key, guarded("k7q-Quokka-secret"));
+        let answer = said(&typed.await.unwrap());
+        assert_eq!(browser.value_of(2).as_deref(), Some(held));
+        assert!(!answer.to_lowercase().contains("k7q"), "{answer}");
+        let read = read(&driver, on, None).await.unwrap();
+        let seen = shown(&read);
+        assert!(!seen.to_lowercase().contains("k7q"), "{seen}");
+        assert!(read.text.find(View::Full, held).is_empty());
+        assert!(seen.contains(hidden_line), "{seen}");
+    }
+
+    // A text typed plainly into the other field shows.
+    let typed = type_into(&driver, on, &note, Typed::Text("Quokka".to_owned()));
+    let answer = said(&typed.await.unwrap());
+    assert!(
+        answer.contains("textbox \"Note\" value=\"Quokka\" [e2]"),
+        "{answer}"
+    );
+    let lines = read(&driver, on, None).await.unwrap().text.view(View::Full);
+    let plain = [hidden_line, "textbox \"Note\" value=\"Quokka\" [e2]"];
+    assert_eq!(lines[..2], plain);
+
+    // The page makes the field a search field.
+    let held = browser.value_of(2).unwrap();
+    let mut search = field(2, "searchbox", "Key");
+    search["value"] = json!({ "value": held });
+    let page = page(search);
+    browser.on_click(4, vec![Reaction::Change(page.nodes)]);
+    let search = reference(&lines, "Search");
+    let click = Act::Click { reference: search };
+    let clicked = driver.act(on, None, click, &mut |_| ()).await.unwrap();
+    let answer = said(&clicked);
+    assert!(
+        answer.contains("searchbox \"Key\" password [e1]"),
+        "{answer}"
+    );
+    assert!(!answer.to_lowercase().contains("k7q"), "{answer}");
+    let seen = shown(&read(&driver, on, None).await.unwrap());
+    assert!(!seen.to_lowercase().contains("k7q"), "{seen}");
+}
+
+/// A field a secret went into stays hidden while its tab lives, though the
+/// tab goes to another document and back to the field's.
+#[tokio::test]
+async fn a_hidden_field_stays_hidden_in_its_tab() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let next = "https://example.com/next";
+    let nodes = vec![
+        node(1, "RootWebArea", "Keys", &[2, 3]),
+        field(2, "textbox", "Key"),
+        node(3, "link", "Next", &[]),
+    ];
+    let site = Site {
+        title: "Keys".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    serve(&browser, next, "Next");
+    browser.on_click(3, vec![Reaction::Go(next.to_owned())]);
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let key = reference(&lines, "Key");
+    let typed = type_into(&driver, on, &key, guarded("k7q-Quokka-secret"));
+    typed.await.unwrap();
+
+    // Another document, then Back to the field's.
+    let click = Act::Click {
+        reference: reference(&lines, "Next"),
+    };
+    driver.act(on, None, click, &mut |_| ()).await.unwrap();
+    assert_eq!(read(&driver, on, None).await.unwrap().title, "Next");
+    let back = driver.act(on, None, Act::Back, &mut |_| ()).await.unwrap();
+    let answer = said(&back);
+    assert!(answer.contains("textbox \"Key\" password"), "{answer}");
+    assert!(!answer.contains("k7q"), "{answer}");
+    let seen = shown(&read(&driver, on, None).await.unwrap());
+    assert!(seen.contains("textbox \"Key\" password"), "{seen}");
+    assert!(!seen.contains("k7q"), "{seen}");
+}
+
+/// The fields a secret went into are read at each act on a thing of their
+/// frames, for their values to hide in names: one gone holds nothing, but
+/// one that can't be read fails the act, whose error carries nothing of the
+/// value.
+#[tokio::test(start_paused = true)]
+async fn a_hidden_field_that_cant_be_read_fails_the_act() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let next = "https://example.com/next";
+    let nodes = vec![
+        node(1, "RootWebArea", "Codes", &[2, 3, 4]),
+        field(2, "textbox", "Code"),
+        node(3, "button", "Copy", &[]),
+        node(4, "link", "Next", &[]),
+    ];
+    let site = Site {
+        title: "Codes".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    let nodes = vec![
+        node(1, "RootWebArea", "Next", &[5]),
+        node(5, "button", "Done", &[]),
+    ];
+    let site = Site {
+        title: "Next".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(next, site);
+    browser.echo(2, 3);
+    browser.on_click(4, vec![Reaction::Go(next.to_owned())]);
+    let driver = test_driver();
+    let on = &*computer;
+    let click = |reference| Act::Click { reference };
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let code = reference(&lines, "Code");
+    let typed = type_into(&driver, on, &code, guarded("k7q-Quokka-secret"));
+    typed.await.unwrap();
+
+    // Gone in the next document.
+    let link = click(reference(&lines, "Next"));
+    driver.act(on, None, link, &mut |_| ()).await.unwrap();
+    let lines = read(&driver, on, None).await.unwrap().text.view(View::Full);
+    let done = click(reference(&lines, "Done"));
+    let done = driver.act(on, None, done, &mut |_| ()).await.unwrap();
+    assert_eq!(done.did.unwrap(), "button \"Done\"");
+
+    // Back, where its read goes unanswered.
+    driver.act(on, None, Act::Back, &mut |_| ()).await.unwrap();
+    let lines = read(&driver, on, None).await.unwrap().text.view(View::Full);
+    let copy = click(reference(&lines, "Typed: \u{2022}\u{2022}\u{2022}"));
+    browser.hold_reads(2);
+    let copied = driver.act(on, None, copy, &mut |_| ()).await;
+    let Err(DriverError::Failed(why)) = copied else {
+        panic!("Clicked");
+    };
+    assert_eq!(why, "The browser didn't answer in time");
+    assert!(!why.contains("k7q"));
+}
+
+/// A field's value that a secret went into shows as `•••` in the names of
+/// its frame, its own too, as the browser computes them from it, typed or
+/// changed: in the page's lines, an act's label of the field and a
+/// refusal's. A value too short to hide in names shows in them.
+#[tokio::test]
+async fn a_hidden_value_shows_as_dots_in_names() {
+    // A field named by itself, a field in a checkbox's label, and a
+    // field for a short value named by itself, as the page's
+    // `aria-labelledby` and `<label>` make their names.
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let nodes = vec![
+        node(1, "RootWebArea", "Codes", &[2, 3, 4, 5]),
+        field(2, "textbox", "Code"),
+        field(3, "textbox", "Every"),
+        node(4, "checkbox", "Remind me", &[]),
+        field(5, "textbox", "Pin"),
+    ];
+    let site = Site {
+        title: "Codes".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    browser.echo(2, 2);
+    browser.echo(3, 4);
+    browser.echo(5, 5);
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let (code, every) = (reference(&lines, "Code"), reference(&lines, "Every"));
+    let pin = reference(&lines, "Pin");
+
+    // Typed, then upper-cased by the page.
+    let named = [
+        "textbox \"Typed: \u{2022}\u{2022}\u{2022}\" password [e1]",
+        "checkbox \"Typed: \u{2022}\u{2022}\u{2022}\" [e3]",
+    ];
+    for reshape in [None, Some(str::to_uppercase as fn(&str) -> String)] {
+        if let Some(reshape) = reshape {
+            browser.reshape(2, reshape);
+            browser.reshape(3, reshape);
+        }
+        for field in [&code, &every] {
+            let typed = guarded("k7q-Quokka-secret");
+            type_into(&driver, on, field, typed).await.unwrap();
+        }
+        let read = read(&driver, on, None).await.unwrap();
+        let seen = shown(&read);
+        assert!(!seen.to_lowercase().contains("k7q"), "{seen}");
+        for line in named {
+            assert!(seen.contains(line), "{seen}");
+        }
+        assert!(read.text.find(View::Full, "k7q").is_empty());
+    }
+
+    // An act's label of the field, and a refusal's.
+    let typed = type_into(&driver, on, &code, guarded("k7q-Quokka-secret"));
+    let did = typed.await.unwrap().did.unwrap();
+    assert_eq!(did, "textbox \"Typed: \u{2022}\u{2022}\u{2022}\"");
+    let choose = Act::Choose {
+        reference: code,
+        option: "One".to_owned(),
+    };
+    let refused = driver.act(on, None, choose, &mut |_| ()).await;
+    let Err(DriverError::Refused { words, .. }) = refused else {
+        panic!("Chosen");
+    };
+    assert_eq!(words, did);
+
+    // Three characters: hidden as the value, not in names.
+    type_into(&driver, on, &pin, guarded("x9z")).await.unwrap();
+    let read = read(&driver, on, None).await.unwrap();
+    let lines = read.text.view(View::Full).join("\n");
+    assert!(
+        lines.contains("textbox \"Typed: x9z\" password [e4]"),
+        "{lines}"
+    );
+    assert_eq!(lines.matches("x9z").count(), 1, "{lines}");
+}
+
+/// A tab hides 100 fields that secrets went into at most: a secret for
+/// another field is refused, and nothing typed, while one for a field
+/// hidden already goes in.
+#[tokio::test]
+async fn a_secret_past_the_hidden_fields_cap_isnt_typed() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let nodes = vec![
+        node(1, "RootWebArea", "Keys", &[2, 3]),
+        field(2, "textbox", "Key"),
+        field(3, "textbox", "Other"),
+    ];
+    let site = Site {
+        title: "Keys".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let (key, other) = (reference(&lines, "Key"), reference(&lines, "Other"));
+    type_into(&driver, on, &key, guarded("k7q-key"))
+        .await
+        .unwrap();
+
+    // The tab's other hidden fields, to the cap.
+    {
+        let mut state = driver.state.lock().await;
+        let open = state.open.as_mut().unwrap();
+        let target = open.sessions.in_use[&None].clone();
+        let tab = open.tabs.get_mut(&target).unwrap();
+        let elsewhere = SessionId("elsewhere".to_owned());
+        for id in 1..Refs::MAX_SECRETS {
+            let id = dom::BackendNodeId(id as i64);
+            tab.refs.hide(&elsewhere, id).unwrap();
+        }
+    }
+
+    let inserts = || browser.sent("Input.insertText").len();
+    let typed = type_into(&driver, on, &other, guarded("k7q-other")).await;
+    let Err(DriverError::Failed(why)) = typed else {
+        panic!("Typed");
+    };
+    assert_eq!(why, Refs::TOO_MANY);
+    assert_eq!(inserts(), 1);
+    assert_eq!(browser.value_of(3), None);
+    type_into(&driver, on, &key, guarded("k7q-again"))
+        .await
+        .unwrap();
+    assert_eq!(inserts(), 2);
+}
+
 fn test_driver() -> Driver {
     Driver::new(config())
 }
@@ -845,7 +1169,7 @@ impl Admit for NotElsewhere {
 }
 
 /// A check that admits every page and field.
-struct Anywhere;
+pub(super) struct Anywhere;
 
 impl Admit for Anywhere {
     fn page(&self, _url: &str) -> Result<(), String> {
@@ -855,6 +1179,66 @@ impl Admit for Anywhere {
     fn field(&self, _url: &str) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// An editable field.
+fn field(id: usize, role: &str, name: &str) -> Value {
+    let mut field = node(id, role, name, &[]);
+    let editable = json!({ "value": "plaintext" });
+    field["properties"] = json!([{ "name": "editable", "value": editable }]);
+    field
+}
+
+/// `text`, as a secret any page may take.
+fn guarded(text: &str) -> Typed {
+    Typed::Guarded(Guarded::new(text.to_owned(), Anywhere))
+}
+
+/// The reference of the first of `lines` that names `thing`, as `e3`.
+fn reference(lines: &[String], thing: &str) -> String {
+    let named = format!("\"{thing}\"");
+    let line = lines.iter().find(|line| line.contains(&named)).unwrap();
+    let (_, rest) = line.rsplit_once('[').unwrap();
+    rest.trim_end_matches(']').to_owned()
+}
+
+/// Types `text` into the thing of `reference` in session `None`'s tab.
+async fn type_into(
+    driver: &Driver,
+    computer: &dyn Machine,
+    reference: &str,
+    text: Typed,
+) -> Result<Outcome, DriverError> {
+    let act = Act::Type {
+        reference: reference.to_owned(),
+        text,
+        enter: false,
+    };
+    driver.act(computer, None, act, &mut |_| ()).await
+}
+
+/// All an act's answer says of the page: what it acted on, and the page's
+/// address, title and lines, or the lines that changed.
+fn said(outcome: &Outcome) -> String {
+    let mut said = outcome.did.clone().unwrap_or_default();
+    match &outcome.shown {
+        Shown::Page { loaded, .. } => said.push_str(&shown(loaded)),
+        Shown::Changed { changed, .. } =>
+            for (_, line) in changed {
+                said.push('\n');
+                said.push_str(line);
+            },
+        Shown::Nothing => (),
+    }
+    said
+}
+
+/// All a read shows: the page's address and title, and its lines in each
+/// view.
+fn shown(loaded: &Loaded) -> String {
+    let full = loaded.text.view(View::Full).join("\n");
+    let actions = loaded.text.view(View::Actions).join("\n");
+    format!("{}\n{}\n{full}\n{actions}", loaded.url, loaded.title)
 }
 
 /// The config of the tests' driver: lexe.bot's, but for its browser.

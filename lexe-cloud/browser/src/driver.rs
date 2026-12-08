@@ -60,7 +60,7 @@ use super::{
         target::{self, TargetId, TargetInfo},
     },
     machine::{Exec, ExecOutput, ExitStatus, Machine, MachineError},
-    page::{Frame, FrameText, Refs, Text, View},
+    page::{Frame, FrameText, Names, Refs, Text, View},
 };
 
 pub mod act;
