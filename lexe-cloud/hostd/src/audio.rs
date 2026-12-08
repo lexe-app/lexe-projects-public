@@ -94,7 +94,7 @@ mod test {
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
         hostd_api::HostdErrorKind,
-        session::{Direction, SessionId},
+        session::{Direction, Opener, Sealer, SessionId},
     };
     use tokio::{net::TcpListener, sync::Notify};
     use tokio_tungstenite::tungstenite::{
@@ -107,7 +107,7 @@ mod test {
             Client, FakeHost, SOUND, agree, fake_host, fake_host_with,
             provision, refused, stream_url,
         },
-        session::{Opener, Sealer, test::tenant},
+        session::test::tenant,
     };
 
     /// Opens the sound with `session_id`.

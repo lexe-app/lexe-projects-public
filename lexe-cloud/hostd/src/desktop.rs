@@ -24,7 +24,7 @@ use axum::{
 use lexe_cloud_core::{
     hostd_api::TenantState,
     ids::TenantId,
-    session::{Direction, SessionId, SessionKey},
+    session::{Direction, Opener, Sealer, SessionId, SessionKey},
 };
 use serde::Deserialize;
 use tokio::{
@@ -36,7 +36,7 @@ use tokio::{
 use crate::{
     api::RouterState,
     extract::{LxPath, LxQuery},
-    session::{Opener, Sealer, SessionError},
+    session::SessionError,
 };
 
 /// Where Xvnc listens in every tenant (`tenant.nix`).

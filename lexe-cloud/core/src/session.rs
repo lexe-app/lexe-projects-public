@@ -11,7 +11,7 @@
 //!    the ECDH shared secret and the transcript.
 //! 3. The tenant's VNC stream runs over a WebSocket whose every message is
 //!    sealed with AES-256-GCM under the session key and a [`frame_nonce`] that
-//!    counts messages in each direction.
+//!    counts messages in each direction ([`Sealer`], [`Opener`]).
 //!
 //! P-256 because browsers verify and agree with it natively (WebCrypto).
 
@@ -21,7 +21,10 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, hkdf};
 use lexe_serde::hexstr_or_bytes;
 use lexe_std::array;
-use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use ring::{
+    aead::{self, AES_256_GCM, Aad, LessSafeKey, UnboundKey},
+    signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey},
+};
 use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_with::{DisplayFromStr, serde_as};
@@ -91,6 +94,26 @@ pub enum Direction {
     ClientToHost = 0,
     HostToClient = 1,
 }
+
+/// Seals the messages one end sends, in order.
+pub struct Sealer {
+    key: LessSafeKey,
+    direction: Direction,
+    counter: u64,
+}
+
+/// Opens the messages the other end sends, in order: a dropped, reordered,
+/// replayed or reflected message fails to open, as a forged one does.
+pub struct Opener {
+    key: LessSafeKey,
+    direction: Direction,
+    counter: u64,
+}
+
+/// A message that failed to open. The channel is then unusable.
+#[derive(Debug, thiserror::Error)]
+#[error("Bad desktop frame")]
+pub struct BadFrame;
 
 /// How a web client decides whether to trust a host, as the control plane
 /// serves it beside the attestation document. Tagged by its `kind`.
@@ -213,6 +236,63 @@ pub fn frame_nonce(direction: Direction, counter: u64) -> [u8; 12] {
     nonce[0] = direction as u8;
     nonce[4..].copy_from_slice(&counter.to_be_bytes());
     nonce
+}
+
+impl Sealer {
+    /// Seals the messages sent in `direction`.
+    pub fn new(key: &SessionKey, direction: Direction) -> Self {
+        Self {
+            key: aead_key(key),
+            direction,
+            counter: 0,
+        }
+    }
+
+    /// The next message: `payload`, encrypted, then the 16-byte tag.
+    pub fn seal(&mut self, payload: &[u8]) -> Vec<u8> {
+        let nonce = frame_nonce(self.direction, self.counter);
+        let nonce = aead::Nonce::assume_unique_for_key(nonce);
+        self.counter = self.counter.checked_add(1).expect("2^64 messages");
+
+        let tag_len = AES_256_GCM.tag_len();
+        let mut message = Vec::with_capacity(payload.len() + tag_len);
+        message.extend_from_slice(payload);
+        self.key
+            .seal_in_place_append_tag(nonce, Aad::empty(), &mut message)
+            .expect("Only fails for messages longer than 64 GiB");
+        message
+    }
+}
+
+impl Opener {
+    /// Opens the messages sent in `direction`.
+    pub fn new(key: &SessionKey, direction: Direction) -> Self {
+        Self {
+            key: aead_key(key),
+            direction,
+            counter: 0,
+        }
+    }
+
+    /// The payload of the next message.
+    pub fn open(&mut self, mut message: Vec<u8>) -> Result<Vec<u8>, BadFrame> {
+        let nonce = frame_nonce(self.direction, self.counter);
+        let nonce = aead::Nonce::assume_unique_for_key(nonce);
+        let payload_len = self
+            .key
+            .open_in_place(nonce, Aad::empty(), &mut message)
+            .map_err(|_| BadFrame)?
+            .len();
+        self.counter = self.counter.checked_add(1).expect("2^64 messages");
+        message.truncate(payload_len);
+        Ok(message)
+    }
+}
+
+fn aead_key(key: &SessionKey) -> LessSafeKey {
+    let key = UnboundKey::new(&AES_256_GCM, key.expose_secret())
+        .expect("AES-256 keys are 32 bytes");
+    LessSafeKey::new(key)
 }
 
 impl SessionPk {
@@ -408,6 +488,48 @@ mod test {
             frame_nonce(Direction::ClientToHost, u64::MAX),
             [0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
         );
+    }
+
+    /// Pins the framing, which the web client reimplements with WebCrypto.
+    /// The frontend's `session.test.ts` pins the same message.
+    #[test]
+    fn frame_snapshot() {
+        let key = SessionKey::derive(&[7; 32], b"transcript");
+        let mut sealer = Sealer::new(&key, Direction::HostToClient);
+        sealer.seal(b"first");
+        let second = sealer.seal(b"second");
+        assert_eq!(
+            hex::encode(&second),
+            "6ee8f7e2994181a3c9db43ddbe856689e6e075bb3780",
+        );
+    }
+
+    #[test]
+    fn frames_open_once_in_order_and_one_way() {
+        let key = SessionKey::derive(&[7; 32], b"transcript");
+        let mut sealer = Sealer::new(&key, Direction::ClientToHost);
+        let first = sealer.seal(b"first");
+        let second = sealer.seal(b"second");
+
+        // Reordered or reflected.
+        let mut opener = Opener::new(&key, Direction::ClientToHost);
+        opener.open(second.clone()).unwrap_err();
+        let mut reflected = Opener::new(&key, Direction::HostToClient);
+        reflected.open(first.clone()).unwrap_err();
+
+        // Replayed or tampered.
+        let mut opener = Opener::new(&key, Direction::ClientToHost);
+        assert_eq!(opener.open(first.clone()).unwrap(), b"first");
+        opener.open(first).unwrap_err();
+        let mut tampered = second;
+        tampered[0] ^= 1;
+        opener.open(tampered).unwrap_err();
+
+        // Under another key.
+        let other = SessionKey::derive(&[8; 32], b"transcript");
+        let mut sealer = Sealer::new(&other, Direction::ClientToHost);
+        let mut opener = Opener::new(&key, Direction::ClientToHost);
+        opener.open(sealer.seal(b"first")).unwrap_err();
     }
 
     #[test]
