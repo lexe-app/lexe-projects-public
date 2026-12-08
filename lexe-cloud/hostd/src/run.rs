@@ -35,9 +35,6 @@ use crate::{
     tls,
 };
 
-/// How long in-flight requests may take to finish once shutdown starts.
-const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
-
 pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     let release = fs::read(&args.release_file)
         .context("Failed to read the release file")?;
@@ -176,6 +173,8 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         load: Arc::new(Load::new("/".into(), args.slots)),
     };
 
+    // In-flight requests have this long to finish once shutdown starts.
+    const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
     let handle = axum_server::Handle::new();
     LxTask::spawn("graceful shutdown", {
         let handle = handle.clone();

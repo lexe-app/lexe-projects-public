@@ -55,22 +55,28 @@ fn main() -> anyhow::Result<()> {
     rt.block_on(async {
         let shutdown = NotifyOnce::new();
         task::spawn_ctrlc_shutdown(&shutdown).detach();
-        spawn_sigterm_shutdown(&shutdown)?.detach();
+        helpers::spawn_sigterm_shutdown(&shutdown)?.detach();
 
         run::run(args, shutdown).await
     })
 }
 
-/// Shuts down on SIGTERM as on Ctrl+C, so that `kill` too sleeps every
-/// tenant: with `--platform none`, hostd's own children are the services,
-/// which would outlive it otherwise.
-fn spawn_sigterm_shutdown(shutdown: &NotifyOnce) -> anyhow::Result<LxTask<()>> {
-    let mut sigterm = signal::unix::signal(SignalKind::terminate())
-        .context("Failed to handle SIGTERM")?;
-    let shutdown = shutdown.clone();
-    Ok(LxTask::spawn("sigterm handler", async move {
-        sigterm.recv().await;
-        tracing::info!("SIGTERM received, starting graceful shutdown");
-        shutdown.send();
-    }))
+mod helpers {
+    use super::*;
+
+    /// Shuts down on SIGTERM as on Ctrl+C, so that `kill` too sleeps every
+    /// tenant: with `--platform none`, hostd's own children are the services,
+    /// which would outlive it otherwise.
+    pub(super) fn spawn_sigterm_shutdown(
+        shutdown: &NotifyOnce,
+    ) -> anyhow::Result<LxTask<()>> {
+        let mut sigterm = signal::unix::signal(SignalKind::terminate())
+            .context("Failed to handle SIGTERM")?;
+        let shutdown = shutdown.clone();
+        Ok(LxTask::spawn("sigterm handler", async move {
+            sigterm.recv().await;
+            tracing::info!("SIGTERM received, starting graceful shutdown");
+            shutdown.send();
+        }))
+    }
 }
