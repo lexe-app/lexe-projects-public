@@ -22,6 +22,7 @@ lexe-byte-array = { workspace = true }
 lexe-cloud-attest = { path = "../attest", default-features = false, features = [
     "fetch",
 ] }
+lexe-cloud-browser = { path = "../browser" }
 lexe-cloud-core = { path = "../core" }
 lexe-crypto = { workspace = true }
 lexe-hex = { workspace = true }
@@ -33,6 +34,7 @@ lexe-tokio = { workspace = true }
 # --- WORKSPACE --- #
 
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 dcap-qvl = { workspace = true }
 futures-util = { workspace = true, features = ["sink", "std"] }
@@ -48,9 +50,11 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
+    "fs",
     "io-util",
     "macros",
     "net",
+    "process",
     "rt",
     "sync",
     "time",

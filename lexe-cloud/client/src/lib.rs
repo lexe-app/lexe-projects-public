@@ -45,6 +45,7 @@ use crate::tls::{PinnedVerifier, RecordingVerifier};
 pub mod browser;
 pub mod cache;
 pub mod cloud;
+pub mod computer;
 pub mod desktop;
 pub mod sealed;
 pub mod service;

@@ -2231,11 +2231,13 @@ name = "lexe-cloud-client"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "dcap-qvl",
  "futures-util",
  "lexe-byte-array",
  "lexe-cloud-attest",
+ "lexe-cloud-browser",
  "lexe-cloud-core",
  "lexe-crypto",
  "lexe-hex",
