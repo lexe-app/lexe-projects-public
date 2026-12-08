@@ -13,6 +13,16 @@
 //! host whose image names a target policy, it runs the key service
 //! ([`key_service`]).
 
+use anyhow::Context;
+use clap::Parser;
+use lexe_tokio::{
+    notify_once::NotifyOnce,
+    task::{self, LxTask},
+};
+use tokio::signal::{self, unix::SignalKind};
+
+use crate::cli::Args;
+
 mod api;
 mod audio;
 mod azure;
@@ -33,16 +43,6 @@ mod storage;
 mod tenants;
 mod tls;
 mod tpm;
-
-use anyhow::Context;
-use clap::Parser;
-use lexe_tokio::{
-    notify_once::NotifyOnce,
-    task::{self, LxTask},
-};
-use tokio::signal::{self, unix::SignalKind};
-
-use crate::cli::Args;
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
