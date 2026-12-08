@@ -1,22 +1,29 @@
 use std::{
-    collections::BTreeSet, env, fs, path::Path, process, time::Duration,
+    collections::BTreeSet,
+    env, fs, io,
+    ops::Range,
+    path::{Path, PathBuf},
+    process::{self, Stdio},
+    time::Duration,
 };
 
+use async_trait::async_trait;
 use axum::{Router, http::header, response::Html, routing::get};
-use lexe_bot_agent::computer::{
-    local::LocalComputer, remote::RemoteComputer, server,
-};
-use lexe_bot_core::session::ComputerState;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+};
 
 use super::*;
 use crate::browser::{
     cdp::Command,
-    computer::AsMachine,
     driver::{Config, act::Act, test::config},
     fake::{FakeBrowser, MemoryMachine, Reaction, Site},
+    machine::{
+        Connection, Exec, ExecOutput, ExitStatus, FileRead, MachineError,
+    },
     page::View,
     test::node,
 };
@@ -1126,6 +1133,11 @@ struct Real {
     site: String,
 }
 
+/// This computer, as the browser's, with `home` as its home directory.
+struct LocalMachine {
+    home: PathBuf,
+}
+
 /// A picture a device was shown, or `same` (`len` 0).
 #[derive(Debug)]
 struct Seen {
@@ -1159,19 +1171,16 @@ impl Real {
     /// A real browser's driver, on a computer whose home is `home`.
     async fn new(home: &Path) -> Self {
         let site = Self::serve().await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let local = LocalComputer::new(home.to_owned());
-        let serving = server::serve(listener, Arc::new(local));
-        LxTask::spawn_unlogged("computer server", serving).detach();
-        let computer = RemoteComputer::new(addr, ComputerState::Ready);
+        let computer = LocalMachine {
+            home: home.to_owned(),
+        };
         Self {
             driver: Arc::new(Driver::new(Config {
                 command: env::var(Self::COMMAND_VAR).unwrap(),
                 display: Self::display(),
                 ..config()
             })),
-            computer: Arc::new(AsMachine(Arc::new(computer))),
+            computer: Arc::new(computer),
             site,
         }
     }
@@ -1377,5 +1386,115 @@ impl Real {
         let windows = listed.lines().map(str::trim);
         let windows = windows.filter(|line| line.starts_with("0x"));
         windows.map(str::to_owned).collect()
+    }
+}
+
+#[async_trait]
+impl Machine for LocalMachine {
+    async fn ready(&self) -> Result<(), MachineError> {
+        Ok(())
+    }
+
+    async fn exec(&self, exec: Exec) -> Result<ExecOutput, MachineError> {
+        let Some((program, args)) = exec.argv.split_first() else {
+            return Err(MachineError::Other("An empty command".to_owned()));
+        };
+        let mut child = tokio::process::Command::new(program)
+            .args(args)
+            .current_dir(&self.home)
+            .envs(exec.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| MachineError::Other(format!("{program}: {e}")))?;
+        let mut stdin = child.stdin.take().unwrap();
+        let writing = async move {
+            // A command that exits without reading it all is no error.
+            let _ = stdin.write_all(&exec.stdin).await;
+        };
+        // Past its timeout, the child is dropped, which kills it.
+        let output = child.wait_with_output();
+        let output = async {
+            match exec.timeout {
+                Some(timeout) => time::timeout(timeout, output).await.ok(),
+                None => Some(output.await),
+            }
+        };
+        let ((), output) = tokio::join!(writing, output);
+        let Some(output) = output else {
+            return Ok(ExecOutput {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                status: Some(ExitStatus::Killed),
+            });
+        };
+        let output = output.map_err(|e| MachineError::Other(e.to_string()))?;
+        let status = match output.status.code() {
+            Some(code) => ExitStatus::Code(code),
+            None => ExitStatus::Killed,
+        };
+        Ok(ExecOutput {
+            stdout: output.stdout,
+            stderr: output.stderr,
+            status: Some(status),
+        })
+    }
+
+    async fn read(
+        &self,
+        path: &Path,
+        range: Option<Range<u64>>,
+    ) -> Result<FileRead, MachineError> {
+        let path = self.home.join(path);
+        let data = fs::read(&path).map_err(|e| Self::error(&path, e))?;
+        let size = data.len() as u64;
+        let data = match range {
+            Some(range) => {
+                let end = range.end.min(size) as usize;
+                let start = (range.start as usize).min(end);
+                data[start..end].to_vec()
+            }
+            None => data,
+        };
+        Ok(FileRead { data, size })
+    }
+
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), MachineError> {
+        let path = self.home.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| Self::error(parent, e))?;
+        }
+        fs::write(&path, data).map_err(|e| Self::error(&path, e))
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), MachineError> {
+        let (from, to) = (self.home.join(from), self.home.join(to));
+        fs::rename(&from, to).map_err(|e| Self::error(&from, e))
+    }
+
+    async fn connect(&self, port: u16) -> Result<Connection, MachineError> {
+        let stream = TcpStream::connect(("127.0.0.1", port)).await;
+        let stream = stream.map_err(|e| MachineError::Other(e.to_string()))?;
+        Ok(Box::new(stream))
+    }
+}
+
+impl LocalMachine {
+    /// `error`, of the file at `path`, as the machine's.
+    fn error(path: &Path, error: io::Error) -> MachineError {
+        let path = path.to_owned();
+        match error.kind() {
+            io::ErrorKind::NotFound => MachineError::NotFound(path),
+            io::ErrorKind::PermissionDenied =>
+                MachineError::PermissionDenied(path),
+            io::ErrorKind::AlreadyExists => MachineError::Exists(path),
+            _ => MachineError::Other(error.to_string()),
+        }
     }
 }
