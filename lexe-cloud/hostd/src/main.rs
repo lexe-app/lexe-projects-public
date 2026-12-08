@@ -1,17 +1,7 @@
-//! The daemon inside a lexe.cloud host image: serves the attestation
-//! document, receives the user's root secret over attested TLS, derives
-//! disk keys, runs tenants and brokers desktop sessions.
-//!
-//! So far it serves the attestation document over its own TLS endpoint,
-//! whose certificate the document binds ([`api`]), on provision opens a
-//! tenant's volumes ([`storage`]) and starts it in a slot ([`tenants`]), and
-//! serves each tenant's desktop and its sound to its owner end to end
-//! ([`session`], [`desktop`], [`audio`]). Clients that reach it through the
-//! control plane's relay provision with a request sealed to a key it signed
-//! ([`provision`]). It runs each tenant's service, if it asks for one
-//! ([`services`]), and reports its load to the control plane ([`load`]). On a
-//! host whose image names a target policy, it runs the key service
-//! ([`key_service`]).
+//! The daemon inside a lexe.cloud host image. It serves the attestation
+//! document, receives each tenant's host secret, derives disk keys from it,
+//! runs tenants and brokers desktop sessions. On a host whose image names a
+//! target policy, it also runs the key service.
 
 use anyhow::Context;
 use clap::Parser;
@@ -64,9 +54,9 @@ fn main() -> anyhow::Result<()> {
 mod helpers {
     use super::*;
 
-    /// Shuts down on SIGTERM as on Ctrl+C, so that `kill` too sleeps every
-    /// tenant: with `--platform none`, hostd's own children are the services,
-    /// which would outlive it otherwise.
+    /// Shuts down gracefully on SIGTERM, as on Ctrl+C, which sleeps every
+    /// tenant. Otherwise, with `--platform none`, a hostd stopped by `kill`
+    /// would leave the tenants' services, its own children, running.
     pub(super) fn spawn_sigterm_shutdown(
         shutdown: &NotifyOnce,
     ) -> anyhow::Result<LxTask<()>> {

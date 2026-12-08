@@ -67,9 +67,8 @@ pub enum PlatformArg {
     None,
 }
 
-/// `--service`: a name, as a [`TenantService`] has, and maybe `=<command>`.
-///
-/// [`TenantService`]: lexe_cloud_core::hostd_api::TenantService
+/// Parses `--service <name>[=<command>]`, checking the name as a
+/// [`TenantService`] does.
 fn parse_service(arg: &str) -> anyhow::Result<(String, Option<String>)> {
     let (name, command) = match arg.split_once('=') {
         Some((name, command)) => (name, Some(command.to_owned())),

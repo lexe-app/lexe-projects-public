@@ -158,6 +158,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         );
         Arc::new(key_service)
     });
+
     let state = RouterState {
         platform,
         release: Arc::new(release),
@@ -173,7 +174,6 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         load: Arc::new(Load::new("/".into(), args.slots)),
     };
 
-    // In-flight requests have this long to finish once shutdown starts.
     const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
     let handle = axum_server::Handle::new();
     LxTask::spawn("graceful shutdown", {
@@ -186,9 +186,8 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     })
     .detach();
 
-    // Without Nagle's algorithm on its connections, so that the desktop's
-    // small messages, a sound packet or a key's echo, go at once rather than
-    // wait on a delayed ACK.
+    // Disable Nagle's algorithm, which would hold the desktop's small
+    // messages, such as a sound packet or a key's echo, for a delayed ACK.
     let tls = RustlsAcceptor::new(RustlsConfig::from_config(tls_config))
         .acceptor(NoDelayAcceptor::new());
     let listen = args.listen;
