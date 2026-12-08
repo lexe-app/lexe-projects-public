@@ -503,7 +503,7 @@ impl Tree {
         match self.entries.get(&path) {
             Some(Content::Denied) =>
                 return failed(
-                    "The computer doesn't let the agent open this folder.",
+                    "The computer doesn't let lexe.bot open this folder.",
                 ),
             _ if !self.is_folder(&path) => return failed("No such folder."),
             _ => (),
@@ -796,7 +796,7 @@ impl Tree {
 }
 
 /// Why the computer refuses a change in a folder the agent may not open.
-const DENIED: &str = "The computer doesn't let the agent change this folder.";
+const DENIED: &str = "The computer doesn't let lexe.bot change this folder.";
 /// Why a change to the list of a computer's shared folders fails.
 const TOP: &str = "The list of shared folders can't be changed from here.";
 /// Why renaming or removing a shared folder fails.

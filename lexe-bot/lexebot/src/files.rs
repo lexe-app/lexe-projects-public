@@ -829,10 +829,10 @@ impl Act {
             | ComputerError::Unshared(_)
             | ComputerError::ReadOnly(_) => match self {
                 Self::List | Self::Read => format!(
-                    "The computer doesn't let the agent open this {what}."
+                    "The computer doesn't let lexe.bot open this {what}."
                 ),
                 _ =>
-                    "The computer doesn't let the agent change this.".to_owned(),
+                    "The computer doesn't let lexe.bot change this.".to_owned(),
             },
             ComputerError::Exists(_) =>
                 "Something is already there.".to_owned(),
