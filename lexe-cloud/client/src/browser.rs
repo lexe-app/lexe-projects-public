@@ -99,6 +99,9 @@ pub enum Step {
     Switch { number: u32 },
     /// Closes tab `number`. Answers [`Tabs`].
     Close { number: u32 },
+    /// The session's tab, as [`Step::Tabs`] lists it, its page unread: its
+    /// title and address. Answers [`Tab`].
+    Page,
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -356,6 +359,7 @@ impl Step {
             Self::Tabs => "tabs",
             Self::Switch { .. } => "switch",
             Self::Close { .. } => "close",
+            Self::Page => "page",
             Self::Unknown => "unknown",
         }
     }

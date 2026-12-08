@@ -221,6 +221,26 @@ async fn sessions_have_tabs_of_their_own() {
     assert_eq!(left.collect::<Vec<_>>(), [("Next", Some(InUse::Here))]);
 }
 
+/// A session's page is named, its title and address, without a read, once
+/// the session has a tab.
+#[tokio::test]
+async fn a_page_is_named_unread() {
+    let rig = Rig::new();
+    let error = rig.take::<Tab>("s", Step::Page).await.unwrap_err();
+    assert_eq!(
+        (error.kind, error.msg.as_str()),
+        (ErrorKind::Failed, NO_TAB)
+    );
+
+    rig.open("s", SHOP).await;
+    rig.open("t", NEXT).await;
+    let tab = rig.take::<Tab>("s", Step::Page).await.unwrap();
+    assert_eq!((tab.title.as_str(), tab.url.as_str()), ("Shop", SHOP));
+    assert_eq!(tab.in_use, Some(InUse::Here));
+    let tab = rig.take::<Tab>("t", Step::Page).await.unwrap();
+    assert_eq!(tab.title, "Next");
+}
+
 /// A refusal carries the page's words it was refused over, and what they
 /// are.
 #[tokio::test]

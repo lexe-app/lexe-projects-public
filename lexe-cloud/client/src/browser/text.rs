@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::{
     Acted, Happened, InUse, Named, Page, Pong, Read, Saved, Shown, Step,
-    StepError, Tabs,
+    StepError, Tab, Tabs,
 };
 
 /// The text of `ok`, the answer to `step`.
@@ -31,9 +31,25 @@ pub fn answer(
             read(&serde_json::from_value(ok)?, lines)
         }
         Step::Tabs | Step::Close { .. } => tabs(&serde_json::from_value(ok)?),
+        Step::Page => {
+            let tab = serde_json::from_value::<Tab>(ok)?;
+            format!("{}\n{}\n", tab.title, tab.url)
+        }
         Step::Unknown => format!("{ok}\n"),
     };
     Ok(text)
+}
+
+/// The title of the page a [`Step::Page`] answered, alone.
+pub fn title(ok: serde_json::Value) -> serde_json::Result<String> {
+    let tab = serde_json::from_value::<Tab>(ok)?;
+    Ok(format!("{}\n", tab.title))
+}
+
+/// The address of the page a [`Step::Page`] answered, alone.
+pub fn url(ok: serde_json::Value) -> serde_json::Result<String> {
+    let tab = serde_json::from_value::<Tab>(ok)?;
+    Ok(format!("{}\n", tab.url))
 }
 
 pub fn pong(pong: &Pong) -> String {
@@ -324,6 +340,20 @@ mod test {
         );
         let empty = Read { total: 0, ..none };
         assert_eq!(read(&empty, Lines::Thing), "(The page shows no text.)\n");
+    }
+
+    #[test]
+    fn a_page_prints_its_title_and_address() {
+        let tab = serde_json::json!({
+            "number": 2,
+            "title": "Shop",
+            "url": "https://shop.example.com/",
+            "in_use": "here",
+        });
+        let page = answer(&Step::Page, tab.clone()).unwrap();
+        assert_eq!(page, "Shop\nhttps://shop.example.com/\n");
+        assert_eq!(title(tab.clone()).unwrap(), "Shop\n");
+        assert_eq!(url(tab).unwrap(), "https://shop.example.com/\n");
     }
 
     #[test]

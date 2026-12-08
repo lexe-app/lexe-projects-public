@@ -61,6 +61,9 @@ const IDLE: Duration = Duration::from_secs(60 * 60);
 /// The most bytes of a page's trees a read takes, as lexe.bot's agent's:
 /// Wikipedia's "Bitcoin" comes to 5.6 MB.
 const MAX_READ: usize = 64 << 20;
+/// What a step about the session's tab says when it has none.
+const NO_TAB: &str = "The session has no tab: open a page, or switch to a \
+                      tab, first";
 /// What a step would say as it waits for a person's hand on its tab, which
 /// only lexe.bot's view gives: the service has none.
 const WAITING: &str = "Waiting for the browser's tab to be let go";
@@ -228,6 +231,12 @@ impl Service {
             Step::Close { number } => {
                 let listed = driver.close(computer, session, number, say).await;
                 json(tabs(listed?))
+            }
+            Step::Page => {
+                let listed = driver.tabs(computer, session, say).await?;
+                let mut tabs = tabs(listed).tabs.into_iter();
+                let here = tabs.find(|tab| tab.in_use == Some(InUse::Here));
+                json(here.ok_or_else(|| failed(NO_TAB))?)
             }
             Step::Unknown => {
                 let msg = "This service doesn't know the step";

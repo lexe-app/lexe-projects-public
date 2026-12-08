@@ -19,7 +19,7 @@ use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
         self, DEFAULT_SESSION, PROTOCOL_VERSION, ReadStep, Reply, Request,
-        Step, View,
+        Step, View, text,
     },
     cache,
     cloud::CloudClient,
@@ -230,6 +230,10 @@ enum GetCommand {
         #[command(flatten)]
         step: StepArgs,
     },
+    /// Print the page's title.
+    Title(StepArgs),
+    /// Print the page's address.
+    Url(StepArgs),
 }
 
 #[derive(clap::Args)]
@@ -747,6 +751,10 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             };
             (step, Step::Read(within))
         }
+        BrowserCommand::Get(GetCommand::Title(step)) =>
+            return take(step, Step::Page, |_, ok| text::title(ok)).await,
+        BrowserCommand::Get(GetCommand::Url(step)) =>
+            return take(step, Step::Page, |_, ok| text::url(ok)).await,
         BrowserCommand::Click {
             reference: Reference(reference),
             step,
@@ -772,12 +780,17 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             step,
         }) => (step, Step::Close { number }),
     };
-    take(args, step).await
+    take(args, step, text::answer).await
 }
 
 /// Takes `step` in the browser in your desktop, as `args` say, and prints
-/// its answer: an error if it failed.
-async fn take(args: StepArgs, step: Step) -> anyhow::Result<()> {
+/// its answer as `print` writes it, or as JSON with `--json`: an error if it
+/// failed.
+async fn take(
+    args: StepArgs,
+    step: Step,
+    print: fn(&Step, serde_json::Value) -> serde_json::Result<String>,
+) -> anyhow::Result<()> {
     let StepArgs { call, session } = args;
     let began = Instant::now();
     let computer = computer(&call.computer)?;
@@ -806,12 +819,12 @@ async fn take(args: StepArgs, step: Step) -> anyhow::Result<()> {
     match reply {
         Reply::Ok(_) if call.json => Ok(()),
         Reply::Ok(ok) => {
-            let text = browser::text::answer(&request.step, ok)
+            let text = print(&request.step, ok)
                 .context("The browser service's answer is malformed")?;
             print!("{text}");
             Ok(())
         }
-        Reply::Error(e) => bail!("{}", browser::text::error(&e)),
+        Reply::Error(e) => bail!("{}", text::error(&e)),
     }
 }
 
