@@ -1,8 +1,8 @@
 //! Unattended wakes: this device leaves the cloud home's host secret with
 //! lexe.cloud's key service, sealed to a key host it verified, so that
 //! lexe.bot's backend may have lexe.cloud wake the cloud home with nobody
-//! present, as its routines need; and it takes it back once the user no
-//! longer wants that (`lexe_cloud_core::key_service`).
+//! present, as its routines need; and it takes it back as the account is
+//! deleted (`lexe_cloud_core::key_service`).
 //!
 //! A deposit is the key host's that holds it. The log pins that host by its
 //! certificate key, new at every start of its hostd, so that every device of
@@ -14,8 +14,8 @@
 //! with no handoff is an earlier copy, which nobody can withdraw and which
 //! lasts until it expires.
 //!
-//! A device checks when it connects to the cloud home, when the wish turns
-//! on or off, and at most once a day otherwise, each time in a task of its
+//! A device checks when it connects to the cloud home, as the account is
+//! deleted, and at most once a day otherwise, each time in a task of its
 //! own, so that nothing waits for it. A check that fails shows only in the
 //! settings, and is tried again at the next.
 
@@ -107,7 +107,7 @@ impl Ctx {
     /// meanwhile, in a task of their own.
     ///
     /// [`DepositCheck::ask`]: crate::account::DepositCheck::ask
-    pub(super) fn run_deposit_checks(&self) {
+    fn run_deposit_checks(&self) {
         let ctx = self.clone();
         self.spawn_task(Box::pin(
             async move { while ctx.check_deposit().await {} },
@@ -204,14 +204,13 @@ impl Ctx {
         Ok(())
     }
 
-    /// Leaves the deposit, as `/app` and lexe.cloud's CLI do, if the user
-    /// wants unattended wakes and the key host offered now holds no copy
-    /// of ours, or one past half its life or of another config, unless a
-    /// later build laid that config out; or takes it back if the user
-    /// doesn't, or the account is being deleted.
+    /// Leaves the deposit, as `/app` and lexe.cloud's CLI do, if the key
+    /// host offered now holds no copy of ours, or one past half its life or
+    /// of another config, unless a later build laid that config out; or
+    /// takes it back if the account is being deleted.
     async fn try_check_deposit(&self) -> Result<(), TaskError> {
         let now = self.now_secs();
-        let (wish, home, pin) = self.read_account(|account| {
+        let (deleting, home, pin) = self.read_account(|account| {
             let state = &account.state;
             let home = state.model.homes().find(|home| {
                 *home.home_kind == HomeKind::Cloud && !home.retired
@@ -227,11 +226,10 @@ impl Ctx {
             });
             let deleting =
                 matches!(account.deletion, Some(AccountDeletion::Deleting));
-            let wish = state.unattended() && !deleting;
-            (wish, home.map(|h| h.home), pin.cloned())
+            (deleting, home.map(|h| h.home), pin.cloned())
         })?;
         let Some(home) = home else { return Ok(()) };
-        if !wish && pin.is_none() {
+        if deleting && pin.is_none() {
             return Ok(());
         }
 
@@ -240,7 +238,7 @@ impl Ctx {
         let token = self.cloud_token().await?;
         let desktop = self.cloud.get::<Desktop>("/desktop", Some(&token));
         let desktop = desktop.await?;
-        if wish {
+        if !deleting {
             let disk = Self::disk_key(desktop.data_disk_id);
             let opened = self.platform.load(disk).await?.is_some();
             self.update_account(|account| {
@@ -300,7 +298,7 @@ impl Ctx {
             self.record_deposit(here.clone(), None)?;
         }
 
-        if !wish {
+        if deleting {
             if held.is_some() {
                 self.leave(&token, &attested, None).await?;
                 self.record_deposit(here, None)?;

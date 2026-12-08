@@ -125,8 +125,8 @@ pub struct DepositCheck {
     /// Why this device's last check failed.
     pub failed: Option<ErrorView>,
     /// Whether this device saw the cloud home's disk open, which it must
-    /// before it deposits. `None` until a check with the wish on looks, or
-    /// this device sees the disk open.
+    /// before it deposits. `None` until a check looks, or this device sees
+    /// the disk open.
     pub opened: Option<bool>,
     /// This device wakes the cloud home, or follows its start after a wake
     /// of its own, and checks the deposit once the disk opens.
@@ -1855,20 +1855,13 @@ impl AccountState {
     }
 
     /// What becomes of `routine` if it runs once, and its time passed before
-    /// `now` without a run. With unattended wakes off, no home runs a
-    /// routine, though it runs once they are on, however late.
+    /// `now` without a run. Its home runs it late unless it is off.
     fn missed(&self, routine: &Routine, now: u64) -> Option<MissedView> {
         let Schedule::At { at } = *routine.schedule else {
             return None;
         };
-        if at > now || self.done(routine) {
-            return None;
-        }
-        match (routine.enabled, self.unattended()) {
-            (false, _) => Some(MissedView::WontRun { at }),
-            (true, false) => Some(MissedView::RunsWhenOn { at }),
-            (true, true) => None,
-        }
+        let missed = at <= now && !routine.enabled && !self.done(routine);
+        missed.then_some(MissedView::WontRun { at })
     }
 
     /// Whether `routine` runs once and has run, at its time or later. The
@@ -2260,16 +2253,15 @@ impl AccountState {
         written.or(self.model.settings())
     }
 
-    /// The `settings` record that sets `model`, `mode`, `send`,
-    /// `unattended` and `memory`. It is the latest with those changed, so
-    /// that the rest, and what this version doesn't know, is written back as
-    /// it was read.
+    /// The `settings` record that sets `model`, `mode`, `send` and
+    /// `memory`, and `unattended` to `true`. It is the latest with those
+    /// changed, so that the rest, and what this version doesn't know, is
+    /// written back as it was read.
     pub fn new_settings(
         &self,
         model: Option<ModelId>,
         mode: Mode,
         send: LogSendMode,
-        unattended: bool,
         memory: bool,
     ) -> Settings {
         let Some(latest) = self.settings() else {
@@ -2277,7 +2269,7 @@ impl AccountState {
                 model,
                 mode: mode.into(),
                 send: send.into(),
-                unattended,
+                unattended: true,
                 wallet_budget: None,
                 memory,
                 rest: Map::new(),
@@ -2290,7 +2282,7 @@ impl AccountState {
             model,
             mode,
             send,
-            unattended,
+            unattended: true,
             memory,
             ..latest.clone()
         }
@@ -2857,22 +2849,6 @@ impl AccountState {
         }
     }
 
-    /// Whether the user wants homes to work with nobody present.
-    pub fn unattended(&self) -> bool {
-        self.settings().is_some_and(|settings| settings.unattended)
-    }
-
-    /// Whether enabled routines are paused, as the user wants no work while
-    /// away. An account that never wrote its settings has that wish off,
-    /// but during the first sync they may be still unread, so until it is
-    /// over, none is paused without them.
-    fn routines_paused(&self) -> bool {
-        match self.settings() {
-            Some(settings) => !settings.unattended,
-            None => !self.first_sync,
-        }
-    }
-
     pub fn settings_view(&self) -> SettingsView {
         let (deposit, earlier_deposits) = self.deposit_views();
         let settings = self.settings();
@@ -2883,7 +2859,6 @@ impl AccountState {
             model: model.map(|model| model.0.clone()),
             mode: helpers::approval_mode(mode),
             send: SendView::new(helpers::send_mode(send)),
-            unattended: settings.is_some_and(|s| s.unattended),
             memory: settings.is_none_or(|s| s.memory),
             deposit,
             earlier_deposits,
@@ -2919,31 +2894,30 @@ impl AccountState {
             .map(|(_, expires_at)| EarlierDepositView { expires_at });
         let earlier = earlier.collect::<Vec<_>>();
 
-        let wish = self.unattended();
+        let cloud = self
+            .homes()
+            .into_iter()
+            .any(|h| !h.retired && *h.home_kind == LogHomeKind::Cloud);
         let working = check.working.is_some();
         let not_kept = |reason| DepositView::NotKept { reason };
         let deposit = match (pin, check.opened) {
-            // A check with the wish off takes the copy back. One with the
-            // wish on leaves it again only past half its life, so the copy
-            // shows kept while that check runs.
-            (Some(_), _) if !wish && working => DepositView::Working,
+            // A check leaves the copy again only past half its life, so the
+            // copy shows kept while that check runs.
             (Some((_, expires_at)), _) => DepositView::Kept { expires_at },
-            // With the wish on and no copy, a check leaves one only if this
-            // device saw the disk open, so until it knows, the line says
-            // nothing.
-            (None, None) if wish && working => DepositView::Checking,
-            (None, Some(true)) if wish && working => DepositView::Working,
+            _ if !cloud => DepositView::NoCloudHome,
+            // With no copy, a check leaves one only if this device saw the
+            // disk open, so until it knows, the line says nothing.
+            (None, None) if working => DepositView::Checking,
+            (None, Some(true)) if working => DepositView::Working,
             // A disk never opened opens in a wake of this device's.
-            (None, Some(false)) if wish && check.waking => DepositView::Working,
-            (None, Some(false)) if wish => not_kept(NotKeptReason::NeverOpened),
-            (None, _) if wish => match &check.failed {
+            (None, Some(false)) if check.waking => DepositView::Working,
+            (None, Some(false)) => not_kept(NotKeptReason::NeverOpened),
+            (None, _) => match &check.failed {
                 Some(error) => not_kept(NotKeptReason::Failed {
                     error: error.clone(),
                 }),
                 None => not_kept(NotKeptReason::Waiting),
             },
-            _ if !earlier.is_empty() => not_kept(NotKeptReason::TurnedOff),
-            _ => DepositView::Off,
         };
         (deposit, earlier)
     }
@@ -3010,12 +2984,6 @@ impl AccountState {
             .unwrap_or_default()
     }
 
-    /// The homes with a routine that is on.
-    pub fn routine_homes(&self) -> BTreeSet<HomeId> {
-        let routines = self.model.routines().filter(|r| r.enabled);
-        routines.map(|routine| routine.home).collect()
-    }
-
     /// Every routine not deleted, as last asked for or written, at `now` in
     /// unix milliseconds.
     pub fn routine_views(&self, now: u64) -> Vec<RoutineView> {
@@ -3036,7 +3004,6 @@ impl AccountState {
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
-        let paused = self.routines_paused();
         let view = |(routine, pending): (&Routine, bool)| {
             let done = self.done(routine);
             RoutineView {
@@ -3054,7 +3021,6 @@ impl AccountState {
                 name: routine.name.clone(),
                 chat: routine.chat.map(|chat| chat.to_string()),
                 enabled: routine.enabled,
-                paused: routine.enabled && paused && !done,
                 done,
                 auto: routine.auto,
                 pending,
@@ -3062,11 +3028,10 @@ impl AccountState {
                 last_run: self.model.last_run(&routine.id),
                 waiting: self.waiting(routine),
                 missed: self.missed(routine, now),
-                // With the wish off, no device has it run. A home with no
-                // computer leaves no alarm, and only a device makes it one.
+                // A home with no computer leaves no alarm, and only a device
+                // makes it one.
                 waits_for_device: routine.enabled
                     && !done
-                    && self.unattended()
                     && (self.has_no_computer(&routine.home)
                         || self.alarms.get(&routine.home).is_some_and(
                             |outcome| {
@@ -4536,77 +4501,6 @@ mod test {
             let amount = credit::signed_words(total_micro);
             assert_eq!(view.amount, Some(amount), "{kind:?} {micro}");
         }
-    }
-
-    /// An enabled routine is paused while the settings say the user wants no
-    /// work while away, or once the first sync is over without settings, as
-    /// an account that never wrote them has that wish off. While the first
-    /// sync may still read them, none is.
-    #[test]
-    fn a_routine_is_paused_once_the_settings_are_known() {
-        let account = Keys::from_seed_bytes([1; 32]).account;
-        let machine_key = ed25519::KeyPair::from_seed(&[4; 32]);
-        let device = WriterId::from_array([5; 16]);
-        let apply = |state: &mut AccountState, seq, signed| {
-            state.apply(seq, Some(signed), None, false).unwrap();
-        };
-        let record = |writer, n, body| Record {
-            v: Record::VERSION,
-            epoch: 0,
-            writer,
-            n,
-            at: 0,
-            body,
-        };
-        // A first sync reads the machine home's routine.
-        let first_sync = || {
-            let (mut state, _, machine) = with_homes();
-            state.first_sync = true;
-            let routine = Routine {
-                id: RoutineId::from_array([6; 16]),
-                home: machine,
-                schedule: Schedule::At { at: 0 }.into(),
-                prompt: "Water the plants".to_owned(),
-                name: None,
-                chat: None,
-                enabled: true,
-                auto: false,
-                deleted: false,
-                rest: Map::new(),
-            };
-            let body = Body::Routine { routine, re: None };
-            let writer = WriterId::from_array(machine.to_array());
-            let unsigned = record(writer, 0, body);
-            apply(&mut state, 3, SignedRecord::sign(&machine_key, unsigned));
-            state
-        };
-        let settings = |n, unattended| {
-            let body = Body::Settings(Settings {
-                model: None,
-                mode: Mode::default().into(),
-                send: Default::default(),
-                unattended,
-                wallet_budget: None,
-                memory: true,
-                rest: Map::new(),
-            });
-            SignedRecord::sign(&account, record(device, n, body))
-        };
-        let paused = |state: &AccountState| state.routine_views(0)[0].paused;
-
-        // Unknown, then known on, then known off.
-        let mut state = first_sync();
-        assert!(!paused(&state));
-        apply(&mut state, 4, settings(2, true));
-        assert!(!paused(&state));
-        apply(&mut state, 5, settings(3, false));
-        assert!(paused(&state));
-
-        // Never written, which the sync's going live shows.
-        let mut state = first_sync();
-        assert!(!paused(&state));
-        state.set_sync(SyncState::Live);
-        assert!(paused(&state));
     }
 
     /// The account's credit, its plan in `state`, with `used_micro` drawn on

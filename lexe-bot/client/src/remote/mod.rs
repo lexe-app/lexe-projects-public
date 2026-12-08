@@ -448,7 +448,6 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.delete_home(home).await })
             }
-            Effect::CheckDeposit => return ctx.run_deposit_checks(),
             Effect::Credits { read, before } => {
                 let ctx = ctx.clone();
                 Box::pin(

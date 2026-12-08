@@ -711,10 +711,8 @@ state: DeletionState | null, };
 
 /**
  * The cloud home's key with lexe.cloud's key service, tagged by its `kind`.
- * A UI words the line under the unattended switch from this and the wish
- * together.
  */
-export type DepositView = { "kind": "off" } | { "kind": "kept", expires_at: number, } | { "kind": "checking" } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
+export type DepositView = { "kind": "no_cloud_home" } | { "kind": "kept", expires_at: number, } | { "kind": "checking" } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
 
 /**
  * A cloud computer's disk: the filesystem that holds the agent's home.
@@ -1133,7 +1131,7 @@ model: string | null,
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
  * message with files may have no text.
  */
-attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, unattended: boolean, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
+attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
 
 /**
  * What a mailed link does.
@@ -1276,7 +1274,7 @@ changed: MemoryChange | null, };
  * What becomes of a routine that runs once, whose time `at`, in unix
  * milliseconds, passed and that never ran, tagged by its `kind`.
  */
-export type MissedView = { "kind": "runs_when_on", at: number, } | { "kind": "wont_run", at: number, };
+export type MissedView = { "kind": "wont_run", at: number, };
 
 /**
  * A model a user may choose, for a chat or as the default.
@@ -1314,7 +1312,7 @@ export type NextComputer = "with_plan" | "when_used";
 /**
  * Why the key host offered now holds no copy, tagged by its `kind`.
  */
-export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" } | { "kind": "turned_off" };
+export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" };
 
 /**
  * The NWC wallets the user may pick, each of which a UI connects the one
@@ -1627,14 +1625,8 @@ name: string | null,
  */
 chat: string | null, enabled: boolean, 
 /**
- * Enabled, but not run while the user wants no work while away: its
- * switch reads "Paused", not "On".
- */
-paused: boolean, 
-/**
- * It runs once, and has run, so it won't again: it is never paused
- * and waits for no device, and its row shows when it ran, not a
- * switch.
+ * It runs once, and has run, so it won't again: it waits for no
+ * device, and its row shows when it ran, not a switch.
  */
 done: boolean, 
 /**
@@ -1664,10 +1656,9 @@ waiting: WaitingView | null,
  */
 missed: MissedView | null, 
 /**
- * The user wants unattended wakes, and its home's alarm found
- * lexe.cloud keeping no copy of the cloud home's key, or the cloud home
- * never opened, or it has no computer, so the routine waits for a
- * device to connect.
+ * Its home's alarm found lexe.cloud keeping no copy of the cloud home's
+ * key, or the cloud home never opened, or it has no computer, so the
+ * routine waits for a device to connect.
  */
 waits_for_device: boolean, };
 
@@ -1885,10 +1876,6 @@ export type SettingsView = {
  * default model.
  */
 model: string | null, mode: ApprovalMode, send: SendView, 
-/**
- * Whether homes may work with nobody present, as routines need.
- */
-unattended: boolean, 
 /**
  * Whether a new chat starts with its home's memory, and the agent may
  * change it. Off, each home's memory stays as it is, and the user may

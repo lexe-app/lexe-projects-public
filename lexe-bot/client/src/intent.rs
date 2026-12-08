@@ -368,7 +368,6 @@ pub enum Intent {
         model: Option<String>,
         mode: ApprovalMode,
         send: SendMode,
-        unattended: bool,
         memory: bool,
     },
     /// Sets `home`'s memory to `text`; the empty text clears it. It holds at

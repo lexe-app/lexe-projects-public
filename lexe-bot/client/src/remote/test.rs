@@ -5797,7 +5797,8 @@ fn machine_home(
 /// A setting the user changes leaves the rest of the latest settings, which
 /// a later device wrote, as it was read: fields this version doesn't know,
 /// and a mode and a `send` it shows as `ask`, until the user picks another.
-/// A `send` turned back to `ask` is written as an older device writes it.
+/// A `send` turned back to `ask` is written as an older device writes it,
+/// and `unattended` is written `true`, whatever the record said.
 #[tokio::test]
 async fn a_setting_changed_keeps_what_a_later_device_wrote() {
     let (client, platform) = client();
@@ -5834,7 +5835,6 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
         model: Some(model.to_owned()),
         mode,
         send,
-        unattended: false,
         memory: true,
     };
     let ask = SendMode::Ask;
@@ -5842,6 +5842,7 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
     let kimi = |s: &Servers| written(s)["model"] == "kimi-k2.5";
     servers_hold(&platform, "the new model", kimi).await;
     later["model"] = json!("kimi-k2.5");
+    later["unattended"] = json!(true);
     assert_eq!(written(&platform.servers()), later);
 
     client.dispatch(set("kimi-k2.5", ApprovalMode::Auto, ask));
@@ -6132,7 +6133,6 @@ async fn turns_memory_off_and_on() {
         model: None,
         mode: ApprovalMode::Ask,
         send: SendMode::Ask,
-        unattended: false,
         memory,
     };
     watch.until("the settings", |w| shown(w).is_some()).await;
@@ -6171,17 +6171,6 @@ fn new_data_disk() -> DataDiskId {
 async fn saw_the_disk_open(platform: &TestPlatform) {
     let disk = format!("cloud-disk:{}", data_disk());
     platform.store(disk, Some(vec![1])).await.unwrap();
-}
-
-/// Turns unattended wakes on or off.
-fn unattended(on: bool) -> Intent {
-    Intent::SetSettings {
-        model: None,
-        mode: ApprovalMode::Ask,
-        send: SendMode::Ask,
-        unattended: on,
-        memory: true,
-    }
 }
 
 fn deposit(w: &Watch) -> Option<DepositView> {
@@ -6245,9 +6234,34 @@ fn connected_wallet(kind: WireWalletKind, name: &str) -> WalletStatus {
     }
 }
 
-/// A device signed up, on a dev stack, with the cloud home shown.
+/// A device signed up, on a dev stack, with the cloud home shown. Its
+/// daily deposit check is a day away, as if just made, so only a session's
+/// opening and the disk seen open check the deposit.
 async fn signed_up() -> (Client, Arc<TestPlatform>, Watch) {
     let (client, platform) = client();
+    let day_away = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 24 * 60 * 60;
+    let last = json!({ "at": day_away, "failed": null }).to_string();
+    let key = Ctx::LAST_CHECK.to_owned();
+    platform.store(key, Some(last.into_bytes())).await.unwrap();
+    sign_up_shown(client, platform).await
+}
+
+/// A device signed up as by [`signed_up`], but whose daily deposit check
+/// runs at once, and every second after.
+async fn signed_up_to_check() -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform) = client();
+    sign_up_shown(client, platform).await
+}
+
+/// `client`, signed up, with the cloud home shown.
+async fn sign_up_shown(
+    client: Client,
+    platform: Arc<TestPlatform>,
+) -> (Client, Arc<TestPlatform>, Watch) {
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -6255,18 +6269,16 @@ async fn signed_up() -> (Client, Arc<TestPlatform>, Watch) {
     (client, platform, watch)
 }
 
-/// With unattended wakes on, only a device that saw the cloud home's disk
-/// open leaves the cloud home's key with the key host, and pins it in the
-/// log with its config's digest. It checks again daily, never on the
-/// homes' poll, and deposits again once the copy is past half its life.
-/// Off takes it back.
+/// Only a device that saw the cloud home's disk open leaves the cloud
+/// home's key with the key host, and pins it in the log with its config's
+/// digest. It checks again daily, never on the homes' poll, and deposits
+/// again once the copy is past half its life.
 #[tokio::test]
 async fn keeps_the_cloud_homes_key() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     let never_opened = Some(DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     });
-    client.dispatch(unattended(true));
     watch
         .until("never opened", |w| deposit(w) == never_opened)
         .await;
@@ -6308,27 +6320,15 @@ async fn keeps_the_cloud_homes_key() {
         state.expires_at -= 16 * 24 * 60 * 60;
     }
     servers_hold(&platform, "a new deposit", |s| s.deposits == 2).await;
-
-    client.dispatch(unattended(false));
-    watch
-        .until("off", |w| deposit(w) == Some(DepositView::Off))
-        .await;
-    assert!(platform.servers().key_host.held.is_none());
 }
 
-/// With unattended wakes on before the first wake, the device leaves the
-/// cloud home's key once its follower sees the disk open, without waiting
-/// for another connect or the daily check, which this device had just made.
+/// At the first wake, the device leaves the cloud home's key once its
+/// follower sees the disk open, without waiting for another connect or the
+/// daily check, which this device had just made.
 #[tokio::test]
 async fn deposits_once_the_first_wakes_disk_opens() {
-    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
-    let never_opened = Some(DepositView::NotKept {
-        reason: NotKeptReason::NeverOpened,
-    });
-    client.dispatch(unattended(true));
-    watch
-        .until("never opened", |w| deposit(w) == never_opened)
-        .await;
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
 
     // The first wake: its disk attaches, and the tenant runs.
     platform.servers().disk = Some(DataDiskState::Absent);
@@ -6347,7 +6347,8 @@ async fn deposits_once_the_first_wakes_disk_opens() {
 /// that ends without seeing the disk open leaves it waiting for a wake.
 #[tokio::test]
 async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
-    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
     let never_opened = Some(DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     });
@@ -6360,12 +6361,6 @@ async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
             (check.working.is_none(), check.opened, deposit)
         })
     };
-    client.dispatch(unattended(true));
-    watch
-        .until("never opened", |w| deposit(w) == never_opened)
-        .await;
-    poll_until("the first check's end", async || check().0).await;
-
     // The first wake: the home comes online before its disk attaches.
     let ends = platform.servers().check_ends;
     platform.servers().disk = Some(DataDiskState::Absent);
@@ -6388,36 +6383,35 @@ async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
     assert_eq!(platform.servers().deposits, 0);
 }
 
-/// Switched on, the deposit's line says nothing until the first check finds
+/// The deposit's line says nothing while a check runs, until it finds
 /// whether this device saw the cloud home's disk open, here that it didn't.
 #[tokio::test]
-async fn says_nothing_of_the_deposit_until_the_first_check_answers() {
-    let (client, _platform, mut watch, _home) = signed_up_after_a_check().await;
+async fn says_nothing_of_the_deposit_while_a_check_runs() {
+    let (_client, _platform, mut watch) = signed_up_to_check().await;
     let never_opened = DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     };
-    let from = watch.deposits.len();
-    client.dispatch(unattended(true));
     watch
         .until("never opened", |w| {
             deposit(w).as_ref() == Some(&never_opened)
         })
         .await;
-    assert_eq!(
-        watch.deposits[from..],
-        [DepositView::Checking, never_opened]
-    );
+    // A check that ran before the log took the cloud home's record ends
+    // knowing nothing, so the finding follows the last check.
+    let shown = &watch.deposits;
+    let last = [DepositView::Checking, never_opened];
+    assert!(shown.ends_with(&last), "{shown:?}");
 }
 
 /// From the start of a wake of this device's, the deposit's line reads as
 /// the copy being left, as the wake lets this device see the disk open.
 #[tokio::test]
 async fn shows_the_deposit_left_from_this_devices_wake() {
-    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
     let never_opened = Some(DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     });
-    client.dispatch(unattended(true));
     watch
         .until("never opened", |w| deposit(w) == never_opened)
         .await;
@@ -6438,11 +6432,11 @@ async fn shows_the_deposit_left_from_this_devices_wake() {
 /// a wake again.
 #[tokio::test]
 async fn asks_for_a_wake_again_once_this_devices_wake_fails() {
-    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
     let never_opened = DepositView::NotKept {
         reason: NotKeptReason::NeverOpened,
     };
-    client.dispatch(unattended(true));
     watch
         .until("never opened", |w| {
             deposit(w).as_ref() == Some(&never_opened)
@@ -6476,8 +6470,14 @@ async fn asks_for_a_wake_again_once_this_devices_wake_fails() {
 /// the check that left it ends, before the log takes its record.
 #[tokio::test]
 async fn shows_the_deposit_kept_before_the_log_has_it() {
-    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
-    client.dispatch(unattended(true));
+    let (client, platform, mut watch) = signed_up_to_check().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let never_opened = Some(DepositView::NotKept {
+        reason: NotKeptReason::NeverOpened,
+    });
+    watch
+        .until("never opened", |w| deposit(w) == never_opened)
+        .await;
     platform.servers().disk = Some(DataDiskState::Absent);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
@@ -6506,24 +6506,27 @@ async fn shows_the_deposit_kept_before_the_log_has_it() {
 /// deposit without waiting for the daily check.
 #[tokio::test]
 async fn checks_again_when_asked_during_a_check() {
-    let (client, platform, mut watch, home) = signed_up_after_a_check().await;
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
 
-    // A check that finds the disk never opened, held as it ends.
+    // The first wake: the home comes online before its disk attaches, and
+    // the check its session's opening starts finds the disk never opened,
+    // held as it ends.
     let ends = {
         let mut servers = platform.servers();
         servers.hold_check_ends = true;
+        servers.disk = Some(DataDiskState::Absent);
         servers.check_ends
     };
-    client.dispatch(unattended(true));
-    servers_hold(&platform, "a check's end", |s| s.check_ends > ends).await;
-
-    // The first wake's disk opens meanwhile, and the follower asks for a
-    // check right after it marks the disk.
-    platform.servers().disk = Some(DataDiskState::Absent);
+    lexebot_up(&platform, &client, home);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
     provisioned(&platform, 1).await;
+    servers_hold(&platform, "a check's end", |s| s.check_ends > ends).await;
+
+    // The disk opens meanwhile, and the follower asks for a check right
+    // after it marks the disk.
     platform.servers().attach_blank_disk();
     until_disk_known(&platform).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -6533,33 +6536,12 @@ async fn checks_again_when_asked_during_a_check() {
     assert_eq!(platform.servers().deposits, 1);
 }
 
-/// A signed-up device, its daily deposit check a day away, as if just made,
-/// and its cloud home, shown.
-async fn signed_up_after_a_check() -> (Client, Arc<TestPlatform>, Watch, HomeId)
-{
-    let (client, platform) = client();
-    let day_away = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 24 * 60 * 60;
-    let last = json!({ "at": day_away, "failed": null }).to_string();
-    let key = Ctx::LAST_CHECK.to_owned();
-    platform.store(key, Some(last.into_bytes())).await.unwrap();
-    let mut watch = Watch::new(&client);
-    sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    watch.until("the cloud home", shows(home)).await;
-    (client, platform, watch, home)
-}
-
 /// A check before the log takes the last check's record counts that record,
 /// and leaves the deposit no second time.
 #[tokio::test]
 async fn deposits_once_while_the_log_lacks_the_record() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    client.dispatch(unattended(true));
     platform.servers().disk = Some(DataDiskState::Absent);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
@@ -6617,10 +6599,9 @@ async fn shows_a_chat_waiting_for_you() {
     watch.until("answered", |w| waiting(w).is_none()).await;
 }
 
-/// A routine that was to run once and never did says what becomes of it:
-/// while unattended wakes are off, it runs once they are on, unless it is
-/// off. One that ran, or whose time is ahead, says nothing, and one that ran
-/// is done, so never paused.
+/// A routine that was to run once and never did says, if it is off, that
+/// it won't run. One that is on, which its home runs late, one that ran,
+/// and one whose time is ahead say nothing, and one that ran is done.
 #[tokio::test]
 async fn says_what_becomes_of_a_missed_routine() {
     let (client, platform, mut watch) = signed_up().await;
@@ -6653,59 +6634,19 @@ async fn says_what_becomes_of_a_missed_routine() {
     // In the order of their ids.
     let missed =
         |w: &Watch| w.routines.iter().map(|r| r.missed).collect::<Vec<_>>();
-    let runs_when_on = Some(MissedView::RunsWhenOn { at: past });
     let wont_run = Some(MissedView::WontRun { at: past });
-    let off = vec![None, runs_when_on, wont_run, None];
-    watch.until("missed", |w| missed(w) == off).await;
-    // Each one's (done, paused).
-    let shown = watch.routines.iter().map(|r| (r.done, r.paused));
-    let paused = [(true, false), (false, true), (false, false), (false, true)];
-    assert_eq!(shown.collect::<Vec<_>>(), paused);
-
-    client.dispatch(unattended(true));
-    let on = vec![None, None, wont_run, None];
-    watch.until("unattended", |w| missed(w) == on).await;
+    let shown = vec![None, None, wont_run, None];
+    watch.until("missed", |w| missed(w) == shown).await;
+    let done = watch.routines.iter().map(|r| r.done).collect::<Vec<_>>();
+    assert_eq!(done, [true, false, false, false]);
 }
 
-/// Turning unattended wakes on wakes the cloud home if a routine of its is
-/// on, as no home leaves an alarm while they are off.
-#[tokio::test]
-async fn unattended_wakes_wake_a_routines_home() {
-    let (client, platform, mut watch) = signed_up().await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    let routine = Routine {
-        id: RoutineId::from_array([1; 16]),
-        home,
-        schedule: Schedule::At {
-            at: 4_000_000_000_000,
-        }
-        .into(),
-        prompt: "Water the plants".to_owned(),
-        name: None,
-        chat: None,
-        enabled: true,
-        auto: false,
-        deleted: false,
-        rest: Map::new(),
-    };
-    let body = Body::Routine { routine, re: None };
-    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
-    watch.until("the routine", |w| w.routines.len() == 1).await;
-    assert_eq!(platform.servers().wakes, 0);
-
-    client.dispatch(unattended(true));
-    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
-}
-
-/// With unattended wakes on, saving a routine that is on wakes its cloud
-/// home, which writes it and leaves its alarm.
+/// Saving a routine that is on wakes its cloud home, which writes it and
+/// leaves its alarm.
 #[tokio::test]
 async fn saving_a_routine_wakes_its_home() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    client.dispatch(unattended(true));
-    let on = |w: &Watch| w.settings.as_ref().is_some_and(|s| s.unattended);
-    watch.until("unattended", on).await;
     assert_eq!(platform.servers().wakes, 0);
 
     client.dispatch(Intent::SaveRoutine {
@@ -6724,8 +6665,8 @@ async fn saving_a_routine_wakes_its_home() {
 }
 
 /// A run by hand asks the routine's home for it and wakes the home, as a
-/// message does, with unattended wakes off; its row reads `running` until
-/// the home answers. A run of a routine that is off is refused unsent.
+/// message does; its row reads `running` until the home answers. A run of a
+/// routine that is off is refused unsent.
 #[tokio::test]
 async fn running_a_routine_by_hand_wakes_its_home() {
     let (client, platform, mut watch) = signed_up().await;
@@ -7056,13 +6997,11 @@ async fn a_chat_change_wakes_its_home() {
     }
 }
 
-/// A routine waits for a device while the user wants unattended wakes and
-/// its home's alarm finds lexe.cloud keeping no copy of the cloud home's key.
-/// With the wish off, it is paused instead.
+/// A routine waits for a device while its home's alarm finds lexe.cloud
+/// keeping no copy of the cloud home's key.
 #[tokio::test]
 async fn a_routine_waits_for_a_device() {
-    let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(unattended(true));
+    let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let routine = Routine {
         id: RoutineId::from_array([1; 16]),
@@ -7078,28 +7017,17 @@ async fn a_routine_waits_for_a_device() {
     };
     let body = Body::Routine { routine, re: None };
     Writer::of(&client).write(&mut platform.servers(), home.into(), body);
-    // Whether it waits for a device, and whether it is paused.
-    let waits = |w: &Watch| {
-        let routine = w.routines.first()?;
-        Some((routine.waits_for_device, routine.paused))
-    };
+    let waits =
+        |w: &Watch| w.routines.first().map(|routine| routine.waits_for_device);
     watch
-        .until("the routine", |w| waits(w) == Some((false, false)))
+        .until("the routine", |w| waits(w) == Some(false))
         .await;
 
     platform.servers().alarm = Some(AlarmStatus {
         at: 0,
         outcome: Some(AlarmOutcome::NoDeposit),
     });
-    watch
-        .until("waits", |w| waits(w) == Some((true, false)))
-        .await;
-
-    // With the wish off, no device has it run.
-    client.dispatch(unattended(false));
-    watch
-        .until("paused", |w| waits(w) == Some((false, true)))
-        .await;
+    watch.until("waits", |w| waits(w) == Some(true)).await;
 }
 
 /// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the
@@ -7107,9 +7035,8 @@ async fn a_routine_waits_for_a_device() {
 /// on the same VM dropped the copy as it started.
 #[tokio::test]
 async fn moves_to_a_new_key_host() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     saw_the_disk_open(&platform).await;
-    client.dispatch(unattended(true));
     watch.until("kept", kept).await;
 
     let earlier = |n: usize| {
@@ -7135,20 +7062,6 @@ async fn moves_to_a_new_key_host() {
     let model = Writer::of(&client).read(&platform.servers());
     let dropped = model.deposits().iter().filter(|d| d.held.is_none());
     assert_eq!(dropped.count(), 1);
-}
-
-/// A deposit that lexe.cloud handed off to a new key host is followed
-/// there: turning unattended wakes off takes it back from the new key host,
-/// and leaves no earlier copy.
-#[tokio::test]
-async fn withdraws_a_deposit_from_the_key_host_it_moved_to() {
-    let (client, platform, mut watch) = deposited_then_handed_off().await;
-    client.dispatch(unattended(false));
-    servers_hold(&platform, "withdrawn", |s| s.key_host.held.is_none()).await;
-    watch
-        .until("off", |w| deposit(w) == Some(DepositView::Off))
-        .await;
-    assert_eq!(platform.servers().deposits, 2);
 }
 
 /// Deleting the account takes the deposit back from the key host that holds
@@ -7213,13 +7126,11 @@ async fn replaces_a_deposit_on_the_key_host_it_moved_to() {
     watch.until("replaced", replaced).await;
 }
 
-/// A device signed up with unattended wakes on and the deposit kept, whose
-/// key host then hands it off to a new one, as lexe.cloud does when it rolls
-/// its key hosts.
+/// A device signed up with the deposit kept, whose key host then hands it
+/// off to a new one, as lexe.cloud does when it rolls its key hosts.
 async fn deposited_then_handed_off() -> (Client, Arc<TestPlatform>, Watch) {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     saw_the_disk_open(&platform).await;
-    client.dispatch(unattended(true));
     watch.until("kept", kept).await;
     platform.servers().hand_off();
     (client, platform, watch)
@@ -7230,7 +7141,8 @@ async fn deposited_then_handed_off() -> (Client, Arc<TestPlatform>, Watch) {
 /// it by; the device shows why.
 #[tokio::test]
 async fn refuses_a_key_host_that_fails_a_check() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (_client, platform, mut watch) = signed_up_to_check().await;
+    platform.servers().key_host.forges = true;
     saw_the_disk_open(&platform).await;
     let failed = |w: &Watch| match deposit(w) {
         Some(DepositView::NotKept {
@@ -7239,8 +7151,6 @@ async fn refuses_a_key_host_that_fails_a_check() {
         _ => None,
     };
 
-    platform.servers().key_host.forges = true;
-    client.dispatch(unattended(true));
     watch.until("failed", |w| failed(w).is_some()).await;
     let error = failed(&watch).unwrap();
     assert!(error.contains("failed a check of its records"), "{error}");
@@ -7270,7 +7180,6 @@ async fn deposits_only_with_a_key_host_its_log_proves() {
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     saw_the_disk_open(&platform).await;
-    client.dispatch(unattended(true));
     let failed = |w: &Watch| {
         let reason = Some(DepositView::NotKept {
             reason: NotKeptReason::Failed {
@@ -7361,12 +7270,11 @@ async fn leaves_a_deposit_of_its_version_and_config() {
     assert_eq!(last.held, Some(held));
 }
 
-/// A device signed up with unattended wakes on, and its pin of the cloud
-/// home's deposit once the log holds it.
+/// A device signed up, and its pin of the cloud home's deposit once the
+/// log holds it.
 async fn deposited() -> (Client, Arc<TestPlatform>, Watch, Deposit) {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     saw_the_disk_open(&platform).await;
-    client.dispatch(unattended(true));
     watch.until("kept", kept).await;
     let writer = Writer::of(&client);
     let pin = |s: &Servers| writer.read(s).deposits().last().cloned();
@@ -13018,14 +12926,13 @@ async fn delete_unread(platform: &TestPlatform) {
 /// leaves the key again for it.
 #[tokio::test]
 async fn makes_a_deleted_computer_before_its_wake() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let wake = || Intent::Wake {
         home: home.to_string(),
     };
 
     // The first computer: its disk opens, and the key is left for it.
-    client.dispatch(unattended(true));
     platform.servers().disk = Some(DataDiskState::Absent);
     client.dispatch(wake());
     provisioned(&platform, 1).await;
@@ -13080,9 +12987,8 @@ async fn makes_a_computer_a_stale_status_hid() {
 }
 
 /// Only the user's use makes a cloud home with no computer one: an answer
-/// does, while turning unattended wakes on and saving a routine don't. A
-/// wake that finds the home has none then fails nothing, and the home
-/// shows as the server says.
+/// does, while saving a routine doesn't. A wake that finds the home has
+/// none then fails nothing, and the home shows as the server says.
 #[tokio::test]
 async fn only_the_users_use_makes_a_computer() {
     let (client, platform, mut watch) = signed_up().await;
@@ -13093,15 +12999,6 @@ async fn only_the_users_use_makes_a_computer() {
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
 
     delete_unread(&platform).await;
-    client.dispatch(unattended(true));
-    let waking = |w: &Watch| matches!(state(w), Some(HomeState::Waking { .. }));
-    watch.until("waking", waking).await;
-    servers_hold(&platform, "no computer", |s| s.computerless_wakes == 1).await;
-    platform.servers().hold_homes = false;
-    let no_computer =
-        |w: &Watch| matches!(state(w), Some(HomeState::NoComputer { .. }));
-    watch.until("no computer", no_computer).await;
-
     client.dispatch(Intent::SaveRoutine {
         id: None,
         home: home.to_string(),
@@ -13114,7 +13011,13 @@ async fn only_the_users_use_makes_a_computer() {
         enabled: true,
         auto: false,
     });
-    watch.until("saved", |w| w.routines.len() == 2).await;
+    let waking = |w: &Watch| matches!(state(w), Some(HomeState::Waking { .. }));
+    watch.until("waking", waking).await;
+    servers_hold(&platform, "no computer", |s| s.computerless_wakes == 1).await;
+    platform.servers().hold_homes = false;
+    let no_computer =
+        |w: &Watch| matches!(state(w), Some(HomeState::NoComputer { .. }));
+    watch.until("no computer", no_computer).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     {
         let servers = platform.servers();
@@ -13143,26 +13046,19 @@ async fn a_send_during_a_read_makes_a_computer() {
     let home = *platform.servers().homes.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     platform.servers().delete_desktop(DELETED_AT);
-    let routine = Routine {
-        id: RoutineId::from_array([1; 16]),
-        home,
-        schedule: Schedule::At {
+
+    client.dispatch(Intent::SaveRoutine {
+        id: None,
+        home: home.to_string(),
+        schedule: ScheduleView::At {
             at: 4_000_000_000_000,
-        }
-        .into(),
+        },
         prompt: "Water the plants".to_owned(),
         name: None,
         chat: None,
         enabled: true,
         auto: false,
-        deleted: false,
-        rest: Map::new(),
-    };
-    let body = Body::Routine { routine, re: None };
-    Writer::of(&client).write(&mut platform.servers(), home.into(), body);
-    watch.until("the routine", |w| w.routines.len() == 1).await;
-
-    client.dispatch(unattended(true));
+    });
     client.dispatch(Intent::Send {
         chat: None,
         text: "Hi".to_owned(),
@@ -13227,11 +13123,11 @@ async fn says_a_home_has_no_computer() {
     assert!(!matches!(cloud(&watch).state, HomeState::NoComputer { .. }));
 }
 
-/// While the user wants unattended wakes, a routine on a cloud home with no
-/// computer waits for a device, until one makes the home a new one.
+/// A routine on a cloud home with no computer waits for a device, until one
+/// makes the home a new one.
 #[tokio::test]
 async fn a_routine_waits_for_a_new_computer() {
-    let (client, platform, mut watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let routine = Routine {
         id: RoutineId::from_array([1; 16]),
@@ -13259,9 +13155,6 @@ async fn a_routine_waits_for_a_new_computer() {
         matches!(state, Some(HomeState::NoComputer { .. }))
     };
     watch.until("no computer", no_computer).await;
-    assert!(!waits(&watch));
-
-    client.dispatch(unattended(true));
     watch.until("waits", waits).await;
 
     client.dispatch(Intent::Wake {
@@ -13611,7 +13504,7 @@ async fn an_old_relay_has_a_wake_try_again_once_it_is_done() {
 #[tokio::test]
 async fn asks_for_an_attestation_by_post() {
     for old_attest in [false, true] {
-        let (client, platform, mut watch) = signed_up().await;
+        let (client, platform, mut watch) = signed_up_to_check().await;
         let home = *platform.servers().homes.keys().next().unwrap();
         platform.servers().old_attest = old_attest;
         client.dispatch(Intent::Wake {
@@ -13619,7 +13512,6 @@ async fn asks_for_an_attestation_by_post() {
         });
         provisioned(&platform, 1).await;
         saw_the_disk_open(&platform).await;
-        client.dispatch(unattended(true));
         watch.until("kept", kept).await;
 
         let servers = platform.servers();
@@ -13723,11 +13615,11 @@ async fn a_wake_answered_with_its_host_ready_reads_no_desktop() {
             home: home.to_string(),
         });
         provisioned(&platform, 1).await;
-        lexebot_up(&platform, &client, home);
-        watch.until("online", online(home)).await;
-
+        // The deposit check that the session's opening starts reads it too.
         let reads = platform.servers().desktop_reads.len();
         assert_eq!(reads > 0, old_wake, "{reads} reads");
+        lexebot_up(&platform, &client, home);
+        watch.until("online", online(home)).await;
     }
 }
 
@@ -13769,7 +13661,11 @@ async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let wakes = platform.servers().wakes;
-    readied_by_reads(&platform);
+    {
+        let mut servers = platform.servers();
+        servers.place_after = Some(u32::MAX);
+        servers.old_wake = true;
+    }
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -13777,7 +13673,17 @@ async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
     lexebot_up(&platform, &client, home);
     watch.until("online", state_is(home, ONLINE)).await;
 
-    // The wake's host is placed, and the wake finds the session open.
+    // The deposit check that the session's opening starts reads the desktop
+    // too, so the host is placed only once that check is done. The next
+    // read is then the wake's, which finds the session open.
+    poll_until("the opening's check", async || {
+        client.inner().read(|state| {
+            let account = &state.session.account().unwrap().state;
+            account.deposit_check.working.is_none()
+        })
+    })
+    .await;
+    platform.servers().placing = 1;
     servers_hold(&platform, "placed", |s| s.placing == 0).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     platform.servers().lexebots.remove(&home);
@@ -13836,12 +13742,6 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
     for routine in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        if routine {
-            client.dispatch(unattended(true));
-            let on =
-                |w: &Watch| w.settings.as_ref().is_some_and(|s| s.unattended);
-            watch.until("unattended", on).await;
-        }
         tokio::time::pause();
         let wakes = platform.servers().wakes;
         {

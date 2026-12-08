@@ -328,9 +328,9 @@ pub enum Scenario {
     /// stopped at its first action for an approval nobody gave, and the
     /// cloud home asleep since.
     RoutineWaits,
-    /// Signed in, with unattended wakes off, and two routines on the cloud
-    /// home that ran never, though each was to run once, an hour or two ago:
-    /// one on and one off.
+    /// Signed in, with two routines on the cloud home that ran never, though
+    /// each was to run once, an hour or two ago: one on, which runs once the
+    /// cloud home wakes, and one off.
     RoutineMissed,
     /// Signed in, with the plan broken and the cloud home's computer
     /// deleted three days ago, so that it gets a new one with the plan.
@@ -939,8 +939,6 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.credit_page(read, before).await }),
             Effect::DeleteHome(home) =>
                 Box::pin(async move { ctx.delete_home(home).await }),
-            Effect::CheckDeposit =>
-                Box::pin(async move { ctx.check_deposit().await }),
             Effect::Pair { home, code } =>
                 Box::pin(async move { ctx.pair(home, code).await }),
             Effect::Pay { n, purchase } =>
@@ -2105,40 +2103,6 @@ impl Ctx {
         ErrorView::unreachable("lexe.cloud")
     }
 
-    /// Leaves the cloud home's key with the pretend key host, or takes it
-    /// back, as the user wants, a while later; or, in
-    /// [`Scenario::DepositFailed`], fails to.
-    async fn check_deposit(&self) {
-        let Some(client) = self.client.upgrade() else {
-            return;
-        };
-        self.platform.sleep(Self::LATENCY).await;
-        let now = self.platform.now_ms();
-        let failed = self.scenario == Scenario::DepositFailed;
-        let mut written = None;
-        client.update_account(|account| {
-            let state = &mut account.state;
-            let check = &mut state.deposit_check;
-            check.working = None;
-            check.now = now / 1000;
-            check.failed = failed.then(Self::deposit_failed);
-            if failed {
-                return;
-            }
-            let held = state.unattended().then(|| World::held(now / 1000));
-            let body = Body::Deposit(Deposit {
-                key_host: World::key_host(KEY_HOST),
-                held,
-            });
-            written = state.write(now, body, &account.keys).ok();
-        });
-        if let Some(record) = written {
-            self.lock().uploads.push(record);
-            self.platform.sleep(Self::LATENCY).await;
-            self.upload();
-        }
-    }
-
     /// Why a code isn't mailed.
     fn too_many_codes() -> ErrorView {
         let message = "Too many codes were sent. Try again in an hour.";
@@ -2217,16 +2181,14 @@ impl Ctx {
         }
     }
 
-    /// Runs, as each awake cloud home does while the user wants unattended
-    /// wakes, its routines that run once and whose time passed without a
-    /// run. The fake runs no other routine.
+    /// Runs, as each awake cloud home does, its routines that run once and
+    /// whose time passed without a run. The fake runs no other routine.
     fn run_missed(&self, world: &mut World) {
         let now = self.platform.now_ms();
         let mut runs = Vec::new();
         for home in world.homes.values() {
             let model = &home.model;
-            let unattended = model.settings().is_some_and(|s| s.unattended);
-            if home.kind != HomeKind::Cloud || !home.awake || !unattended {
+            if home.kind != HomeKind::Cloud || !home.awake {
                 continue;
             }
             for routine in model.routines().filter(|r| r.enabled) {
@@ -4942,24 +4904,14 @@ impl World {
         cloud.expect("Seeded").deleted = Some(DeletedDesktop { at, replaced });
     }
 
-    /// Unattended wakes off, and two routines on the cloud home that were to
-    /// run once, an hour and two before `now`: one on, whose runs go ahead
-    /// without asking, and one off.
+    /// Two routines on the cloud home that were to run once, an hour and two
+    /// before `now`: one on, whose runs go ahead without asking, and one
+    /// off.
     fn routine_missed(&mut self, now: u64) {
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
         let hour = 60 * 60 * 1000;
         let saved = now - 24 * hour;
-        let settings = Settings {
-            model: None,
-            mode: Mode::default().into(),
-            send: Default::default(),
-            unattended: false,
-            wallet_budget: None,
-            memory: true,
-            rest: Map::new(),
-        };
-        self.write(self.device, saved, Body::Settings(settings));
         let routines = [("Water the plants", 1, true), ("Call Mom", 2, false)];
         for (prompt, hours, on) in routines {
             let routine = Routine {
@@ -5258,7 +5210,7 @@ impl World {
             model: None,
             mode: Mode::Auto.into(),
             send: SendMode::Auto.into(),
-            unattended: false,
+            unattended: true,
             wallet_budget: None,
             memory: true,
             rest: Map::new(),
@@ -8551,8 +8503,7 @@ mod test {
 
     /// The deposit scenarios show where the cloud home's key is kept, and
     /// earlier copies, or that the routines of a cloud home whose key isn't
-    /// kept wait for a device; turning unattended wakes off takes it back,
-    /// and on leaves it again.
+    /// kept wait for a device.
     #[tokio::test(start_paused = true)]
     async fn keeps_the_cloud_homes_key() {
         let open = async |scenario| {
@@ -8595,19 +8546,8 @@ mod test {
         let settings = ui.mirror.settings.clone().unwrap();
         assert_eq!(settings.earlier_deposits.len(), 1);
 
-        let (client, mut ui) = open(Scenario::DepositKept).await;
+        let (_client, ui) = open(Scenario::DepositKept).await;
         assert!(kept(&ui.mirror));
-        let set = |unattended| Intent::SetSettings {
-            model: None,
-            mode: ApprovalMode::Ask,
-            send: SendMode::Ask,
-            unattended,
-            memory: true,
-        };
-        client.dispatch(set(false));
-        ui.until("off", |m| deposit(m) == DepositView::Off).await;
-        client.dispatch(set(true));
-        ui.until("kept", kept).await;
     }
 
     /// A machine home shows its sandbox as its `lexebot` says: none before it
@@ -10059,9 +9999,9 @@ mod test {
         ui.until("done", |m| run(m) == Some(RunView::Idle)).await;
     }
 
-    /// A routine that was to run once and never did says what becomes of
-    /// it: while unattended wakes are off, it runs once they are on, unless
-    /// it is off.
+    /// A routine that was to run once and never did says, if it is off, that
+    /// it won't run. One that is on says nothing, as its home runs it once
+    /// it wakes.
     #[tokio::test(start_paused = true)]
     async fn says_what_becomes_of_a_missed_routine() {
         let client = client(Scenario::RoutineMissed);
@@ -10076,16 +10016,16 @@ mod test {
             };
             (at, routine.missed)
         };
-        let (at, on) = missed("Water the plants");
-        assert_eq!(on, Some(MissedView::RunsWhenOn { at }));
+        let (_, on) = missed("Water the plants");
+        assert_eq!(on, None);
         let (at, off) = missed("Call Mom");
         assert_eq!(off, Some(MissedView::WontRun { at }));
     }
 
-    /// Turning unattended wakes on wakes the cloud home, which runs the
-    /// routine it missed while they were off, but not the one that is off.
+    /// Once woken, the cloud home runs the routine it missed while asleep,
+    /// but not the one that is off.
     #[tokio::test(start_paused = true)]
-    async fn runs_a_missed_routine_once_on() {
+    async fn runs_a_missed_routine_once_awake() {
         use crate::view::HomeKind;
 
         let client = client(Scenario::RoutineMissed);
@@ -10093,18 +10033,14 @@ mod test {
         ui.until("the routines", |m| m.routines.len() == 2).await;
         let cloud = |m: &Mirror| {
             let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
-            cloud.unwrap().state.clone()
+            cloud.unwrap().clone()
         };
-        assert_eq!(cloud(&ui.mirror), HomeState::Asleep);
+        let asleep = cloud(&ui.mirror);
+        assert_eq!(asleep.state, HomeState::Asleep);
 
-        client.dispatch(Intent::SetSettings {
-            model: None,
-            mode: ApprovalMode::Ask,
-            send: SendMode::Ask,
-            unattended: true,
-            memory: true,
-        });
-        ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
+        client.dispatch(Intent::Wake { home: asleep.id });
+        ui.until("woken", |m| cloud(m).state != HomeState::Asleep)
+            .await;
         let routine = |m: &Mirror, prompt: &str| {
             let routine = m.routines.iter().find(|r| r.prompt == prompt);
             routine.unwrap().clone()
@@ -10213,8 +10149,7 @@ mod test {
         assert!(ui.errors.is_empty(), "{:?}", ui.errors);
     }
 
-    /// While the user wants unattended wakes, as the fake's does, a routine
-    /// on the cloud home with no computer waits for a device.
+    /// A routine on the cloud home with no computer waits for a device.
     #[tokio::test(start_paused = true)]
     async fn a_routine_waits_for_a_new_computer() {
         use crate::view::HomeKind;
@@ -11038,7 +10973,6 @@ mod test {
             model: None,
             mode: ApprovalMode::Ask,
             send: SendMode::Ask,
-            unattended: true,
             memory: false,
         });
         client.dispatch(send("Remember this too"));
@@ -11103,7 +11037,6 @@ mod test {
             model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask),
-            unattended: true,
             memory: false,
             deposit: DepositView::NotKept {
                 reason: NotKeptReason::Waiting,
@@ -11114,12 +11047,11 @@ mod test {
             model: asking.model.clone(),
             mode: asking.mode,
             send: asking.send.mode,
-            unattended: asking.unattended,
             memory: asking.memory,
         });
         assert_eq!(Mirror::snapshot(&client).settings, Some(asking));
 
-        // With unattended wakes on, it wakes its home, which writes it.
+        // It wakes its home, which writes it.
         let home = ui.mirror.homes[0].id.clone();
         let schedule = ScheduleView::Cron {
             expr: "0 9 * * *".to_owned(),

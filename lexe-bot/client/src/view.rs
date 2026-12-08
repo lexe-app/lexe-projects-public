@@ -379,8 +379,6 @@ pub struct SettingsView {
     pub model: Option<String>,
     pub mode: ApprovalMode,
     pub send: SendView,
-    /// Whether homes may work with nobody present, as routines need.
-    pub unattended: bool,
     /// Whether a new chat starts with its home's memory, and the agent may
     /// change it. Off, each home's memory stays as it is, and the user may
     /// still edit or clear it.
@@ -394,27 +392,25 @@ pub struct SettingsView {
 }
 
 /// The cloud home's key with lexe.cloud's key service, tagged by its `kind`.
-/// A UI words the line under the unattended switch from this and the wish
-/// together.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DepositView {
-    /// The wish is off, and no copy lives anywhere this account knows of.
-    Off,
+    /// The account has no cloud home, so there is no key to leave. A UI
+    /// says nothing.
+    NoCloudHome,
     /// The key host offered now holds a copy until `expires_at`, in unix
-    /// seconds: with the wish off, until a device withdraws it.
+    /// seconds.
     Kept { expires_at: u64 },
-    /// The wish is on, with no copy, and a check runs that doesn't know yet
-    /// whether this device saw the cloud home's disk open, so whether it may
-    /// leave one. A UI says nothing yet.
+    /// With no copy, a check runs that doesn't know yet whether this device
+    /// saw the cloud home's disk open, so whether it may leave one. A UI
+    /// says nothing yet.
     Checking,
-    /// This device is depositing it or withdrawing it, or wakes the cloud
-    /// home whose disk it never saw open, to deposit it once the disk opens.
+    /// This device is depositing it, or wakes the cloud home whose disk it
+    /// never saw open, to deposit it once the disk opens.
     Working,
-    /// The key host offered now holds no copy, though the wish is on, or
-    /// is off with copies left in `earlier_deposits`.
+    /// The key host offered now holds no copy.
     NotKept { reason: NotKeptReason },
 }
 
@@ -431,8 +427,6 @@ pub enum NotKeptReason {
     Failed { error: ErrorView },
     /// No device has deposited it yet: this one does at its next check.
     Waiting,
-    /// The wish is off.
-    TurnedOff,
 }
 
 /// A copy on a key host that can no longer be reached.
@@ -540,12 +534,8 @@ pub struct RoutineView {
     /// The chat it posts to; `None` for a new chat each time.
     pub chat: Option<String>,
     pub enabled: bool,
-    /// Enabled, but not run while the user wants no work while away: its
-    /// switch reads "Paused", not "On".
-    pub paused: bool,
-    /// It runs once, and has run, so it won't again: it is never paused
-    /// and waits for no device, and its row shows when it ran, not a
-    /// switch.
+    /// It runs once, and has run, so it won't again: it waits for no
+    /// device, and its row shows when it ran, not a switch.
     pub done: bool,
     /// Its runs go ahead without asking, whatever the approval mode.
     pub auto: bool,
@@ -561,10 +551,9 @@ pub struct RoutineView {
     /// For a routine that runs once, what becomes of it if its time passed
     /// and it never ran.
     pub missed: Option<MissedView>,
-    /// The user wants unattended wakes, and its home's alarm found
-    /// lexe.cloud keeping no copy of the cloud home's key, or the cloud home
-    /// never opened, or it has no computer, so the routine waits for a
-    /// device to connect.
+    /// Its home's alarm found lexe.cloud keeping no copy of the cloud home's
+    /// key, or the cloud home never opened, or it has no computer, so the
+    /// routine waits for a device to connect.
     pub waits_for_device: bool,
 }
 
@@ -586,8 +575,6 @@ pub struct WaitingView {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MissedView {
-    /// It runs once the user wants unattended wakes again.
-    RunsWhenOn { at: u64 },
     /// It is off, so it won't run.
     WontRun { at: u64 },
 }
@@ -1962,8 +1949,7 @@ pub enum HomeKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HomeState {
     /// The cloud desktop sleeps. `wake` wakes it, as do focus, the answer a
-    /// turn waits for, and, while unattended wakes are on, a routine of its
-    /// that is on, as it is saved or they turn on.
+    /// turn waits for, and a routine of its that is on, as it is saved.
     Asleep,
     /// The cloud home's computer was deleted, at unix second `deleted_at`,
     /// and it has none, in place of `asleep`. Its chats are kept, its files

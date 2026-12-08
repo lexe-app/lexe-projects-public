@@ -105,12 +105,6 @@ pub(crate) enum Effect {
     },
     /// Deletes machine home `home` once the log has it retired.
     DeleteHome(HomeId),
-    /// Runs the check of the cloud home's deposit with lexe.cloud's key
-    /// service that [`DepositCheck::ask`] started: leaves it, or takes it
-    /// back, as the user wants.
-    ///
-    /// [`DepositCheck::ask`]: crate::account::DepositCheck::ask
-    CheckDeposit,
     /// Reads a page of the credit history for read `read`: the first, or the
     /// one after `before`.
     Credits {
@@ -1647,7 +1641,6 @@ impl Account {
                 model,
                 mode,
                 send,
-                unattended,
                 memory,
             } => {
                 let mode = match mode {
@@ -1659,25 +1652,10 @@ impl Account {
                     SendMode::Auto => LogSendMode::Auto,
                 };
                 let model = model.map(ModelId);
-                let settings =
-                    state.new_settings(model, mode, send, unattended, memory);
-                let changed = state.unattended() != unattended;
+                let settings = state.new_settings(model, mode, send, memory);
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
-                let mut effects = vec![Effect::Append(vec![record])];
-                // The check is asked for in the change's own update, or the
-                // deposit's line would read the new wish with no check.
-                let check = changed && state.deposit_check.ask(now / 1000);
-                effects.extend(check.then_some(Effect::CheckDeposit));
-                // No home leaves an alarm while unattended wakes are off, so
-                // once they are on, each with a routine on wakes to run what
-                // it missed and leave its alarm.
-                if changed && unattended {
-                    let homes = state.routine_homes().into_iter();
-                    let ready = |home| Effect::Ready { home, make: false };
-                    effects.extend(homes.map(ready));
-                }
-                return Ok(effects);
+                return Ok(vec![Effect::Append(vec![record])]);
             }
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken.
@@ -1853,8 +1831,8 @@ impl Account {
         // answered, so it wakes the home, and is the user's use, which makes
         // a computer.
         // A disconnect, which only its home can do, wakes it too, as does a
-        // routine on while unattended wakes are, for its home to leave its
-        // alarm, but neither makes a computer.
+        // routine on, for its home to leave its alarm, but neither makes a
+        // computer.
         let ready = match &request {
             Request::NewChat { .. }
             | Request::Send { .. }
@@ -1870,9 +1848,7 @@ impl Account {
             Request::Disconnect { .. } =>
                 Some(Effect::Ready { home, make: false }),
             Request::Routine(routine)
-                if routine.enabled
-                    && !routine.deleted
-                    && state.unattended() =>
+                if routine.enabled && !routine.deleted =>
                 Some(Effect::Ready { home, make: false }),
             Request::Routine(_) | Request::Unknown => None,
         };
