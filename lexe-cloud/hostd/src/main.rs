@@ -16,6 +16,7 @@
 mod api;
 mod audio;
 mod azure;
+mod cli;
 mod command;
 mod desktop;
 mod extract;
@@ -35,8 +36,6 @@ mod tpm;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    net::SocketAddr,
-    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -46,11 +45,8 @@ use axum_server::{
     accept::NoDelayAcceptor,
     tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
-use clap::{Parser, ValueEnum};
-use lexe_cloud_core::{
-    hostd_api::{ControlToken, TenantService},
-    key_service::TargetPolicy,
-};
+use clap::Parser;
+use lexe_cloud_core::{hostd_api::ControlToken, key_service::TargetPolicy};
 use lexe_sha256::sha256;
 use lexe_tokio::{
     notify_once::NotifyOnce,
@@ -63,6 +59,7 @@ use crate::{
     api::{Release, RouterState},
     audio::Audio,
     azure::AzureCvm,
+    cli::{Args, PlatformArg},
     desktop::Vnc,
     key_service::KeyService,
     load::Load,
@@ -77,80 +74,6 @@ use crate::{
 
 /// How long in-flight requests may take to finish once shutdown starts.
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
-
-#[derive(Parser)]
-#[command(version, about = "lexe.cloud host daemon")]
-struct Args {
-    /// Where the evidence comes from. `none` serves fake evidence, for
-    /// development off a TEE.
-    #[arg(long, value_enum)]
-    platform: PlatformArg,
-    /// PEM bundle of the Azure vTPM CA certificates: the root and the
-    /// intermediates above the vTPM's AK certificate.
-    #[arg(long, required_if_eq("platform", "azure-cvm"))]
-    azure_vtpm_ca: Option<PathBuf>,
-    /// The release the host runs, as JSON. The image's Nix module writes it.
-    #[arg(long, default_value = "/etc/lexe-cloud/release.json")]
-    release_file: PathBuf,
-    /// The socket address of the attested TLS endpoint.
-    #[arg(long, default_value = "0.0.0.0:7443")]
-    listen: SocketAddr,
-    /// A tenant slot: a container the host declares. Repeated for each.
-    #[arg(long = "slot")]
-    slots: Vec<String>,
-    /// The directory of attached data disks, one entry per disk.
-    #[arg(long, default_value = "/dev/disk/azure/scsi1")]
-    data_disks: PathBuf,
-    /// The control plane's bearer token, which listing and sleeping tenants
-    /// take. Without it, an Azure host reads it from its user data; without
-    /// either, nothing may list or sleep tenants.
-    #[arg(long)]
-    control_token_file: Option<PathBuf>,
-    /// With `--platform none`: the VNC server that every tenant's desktop
-    /// shows.
-    #[arg(long, default_value = "127.0.0.1:5901")]
-    fake_desktop: SocketAddr,
-    /// With `--platform none`: the sound encoder that every tenant's desktop
-    /// plays.
-    #[arg(long, default_value = "127.0.0.1:5902")]
-    fake_audio: SocketAddr,
-    /// A tenant service the host has, repeated for each: its name, which
-    /// names its unit (`lexe-cloud-service-<name>@<slot>.service`). With
-    /// `--platform none`, `<name>=<command>`: hostd runs the command, with
-    /// `sh -c`, as the service.
-    #[arg(long = "service", value_parser = parse_service)]
-    services: Vec<(String, Option<String>)>,
-    /// A `TargetPolicy` as JSON, which the image's Nix module writes: with
-    /// it, the host runs the key service, which releases deposits only to
-    /// hosts that pass it. `{"kind": "fake"}` is for `--platform none` only.
-    #[arg(long)]
-    key_service: Option<PathBuf>,
-    /// The most owners the key service holds at once, with a deposit or
-    /// only records of one.
-    #[arg(long, default_value_t = 4096, requires = "key_service")]
-    max_deposits: usize,
-    /// How many days the key service holds a deposit before it drops it.
-    #[arg(long, default_value_t = 30, requires = "key_service")]
-    deposit_days: u64,
-}
-
-#[derive(Copy, Clone, ValueEnum)]
-enum PlatformArg {
-    AzureCvm,
-    None,
-}
-
-/// `--service`: a name, as a [`TenantService`] has, and maybe `=<command>`.
-///
-/// [`TenantService`]: lexe_cloud_core::hostd_api::TenantService
-fn parse_service(arg: &str) -> anyhow::Result<(String, Option<String>)> {
-    let (name, command) = match arg.split_once('=') {
-        Some((name, command)) => (name, Some(command.to_owned())),
-        None => (arg, None),
-    };
-    TenantService::new(name.to_owned(), serde_json::Value::Null)?;
-    Ok((name.to_owned(), command))
-}
 
 /// Shuts down on SIGTERM as on Ctrl+C, so that `kill` too sleeps every
 /// tenant: with `--platform none`, hostd's own children are the services,
