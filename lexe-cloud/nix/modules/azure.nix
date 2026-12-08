@@ -35,6 +35,12 @@
   services.waagent = {
     enable = true;
     settings = {
+      # State in memory, so that the agent reads nothing from the disk.
+      # Its daemon runs the newest agent in `Lib.Dir` whenever the conf
+      # has an `AutoUpdate.UpdateToLatestVersion` line, even `n`, and the
+      # module always writes one.
+      Lib.Dir = "/run/waagent";
+      Pid.File = "/run/waagent.pid";
       Provisioning.Agent = "disabled";
       Provisioning.Enable = false;
       ResourceDisk.Format = false;
