@@ -40,8 +40,10 @@
 //!   a field the caller's check ([`driver::act::Admit`]) admits: the check
 //!   admits the tab's page and the field's frame first, and once the field is
 //!   clicked, and again after its select-all, the field must still hold the
-//!   focus, in that frame, which the check must still admit. A refusal types
-//!   none of it, and no error, log line or `Debug` carries it
+//!   focus, in that frame, and the check must still admit that frame and the
+//!   tab's page, at the address its main frame has then
+//!   (`driver::test::a_secret_isnt_typed_once_the_page_moves_elsewhere`). A
+//!   refusal types none of it, and no error, log line or `Debug` carries it
 //!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`; it has no
 //!   `Debug`). Before the first checks pass, the act sends the page no input,
 //!   and neither scrolls to nor focuses its field. A page refused at a later

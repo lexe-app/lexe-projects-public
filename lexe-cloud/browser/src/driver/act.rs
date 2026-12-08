@@ -996,8 +996,9 @@ impl Guarded {
 
     /// Replaces what `thing` holds with the text, in one insertion, if
     /// the check admits the tab's page, whose main frame is `main`, and
-    /// the thing's own frame, and the thing holds the focus once focused
-    /// and again after the select-all.
+    /// the thing's own frame; and if, once focused and again after the
+    /// select-all, the thing holds the focus and the check still admits
+    /// both, as they are then.
     ///
     /// The text goes on the thing's own session. A thing in a frame of a
     /// process of its own has a session of its own, where the browser
@@ -1015,9 +1016,9 @@ impl Guarded {
         let frame = self.frame_of(cdp, main, thing).await?;
 
         Open::click_and_focus(cdp, tab, thing).await?;
-        self.still_focused(cdp, thing, &frame).await?;
+        self.still_focused(cdp, tab, thing, &frame).await?;
         Open::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
-        self.still_focused(cdp, thing, &frame).await?;
+        self.still_focused(cdp, tab, thing, &frame).await?;
         let insert = input::InsertText {
             text: self.text.clone(),
         };
@@ -1054,19 +1055,26 @@ impl Guarded {
         Err(DriverError::Failed(Open::GONE.to_owned()))
     }
 
-    /// Fails unless `thing` holds the page's focus, in `frame`, whose
-    /// address the check still admits.
+    /// Fails unless `thing` holds the page's focus, in `frame`, and the
+    /// check still admits the frame's address and the tab's page, at the
+    /// address its main frame has now.
     async fn still_focused(
         &self,
         cdp: &Cdp,
+        tab: &Tab,
         thing: &Thing,
         frame: &page::FrameId,
     ) -> Result<(), DriverError> {
         let moved = || DriverError::Failed(Self::MOVED.to_owned());
         let now = FieldFrame::read(cdp, thing).await.map_err(|_| moved())?;
+        // The page as the browser has it now, as the field's node may
+        // outlive the page it was checked on.
+        let tree = cdp.call(Some(&tab.session), &page::GetFrameTree {});
+        let main = tree.await.map_err(|_| moved())?.frame_tree.frame;
         let held = now.focused
             && now.id == *frame
-            && self.admit.field(&now.url).is_ok();
+            && self.admit.field(&now.url).is_ok()
+            && self.admit.page(&main.url).is_ok();
         held.then_some(()).ok_or_else(moved)
     }
 }

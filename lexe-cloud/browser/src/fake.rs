@@ -57,6 +57,9 @@ pub enum Reaction {
     Change(Value),
     /// The tab goes to the address, as a link does.
     Go(String),
+    /// The tab's address becomes the address in the same document, as the
+    /// page's script may make it: the page and its frames stay.
+    Push(String),
     /// A tab opens on the address, as a link to a new tab does.
     NewTab(String),
     /// A dialog of the kind opens, saying the message, which holds the page
@@ -320,7 +323,7 @@ impl FakeBrowser {
         self.0.lock().unwrap().clicks.insert(id, reactions);
     }
 
-    /// Has a press of `key` do `reactions`.
+    /// Has a press of `key` do `reactions`; a select-all presses `a`.
     pub fn on_key(&self, key: &str, reactions: Vec<Reaction>) {
         let mut fake = self.0.lock().unwrap();
         fake.keys.insert(key.to_owned(), reactions);
@@ -1060,14 +1063,16 @@ impl Fake {
                 let select_all = commands.is_some_and(|commands| {
                     commands.contains(&json!("selectAll"))
                 });
-                if key == "Backspace" || select_all {
+                if key == "Backspace" {
                     // What it typed then replaces the field's value.
-                    if key == "Backspace" {
-                        self.set_value("");
-                    }
+                    self.set_value("");
                     return (vec![result(json!({}))], false);
                 }
-                self.choose_by_key(session, key);
+                // A select-all chooses no option: what it typed then
+                // replaces the field's value.
+                if !select_all {
+                    self.choose_by_key(session, key);
+                }
                 let reactions = self.keys.get(key).cloned().unwrap_or_default();
                 let focused = self.focused.unwrap_or_default();
                 return (
@@ -1127,9 +1132,18 @@ impl Fake {
         })
     }
 
-    /// The frame tree of `session`'s tab.
+    /// The frame tree of `session`'s tab, or of its frame of another
+    /// process: that frame alone, named as its session is.
     fn frame_tree(&mut self, session: &str) -> Option<Value> {
-        let tab = self.tab_mut(session)?.clone();
+        let (tab, remote) = self.attached(session)?;
+        let tab = tab.clone();
+        if remote {
+            let frame = json!({
+                "id": session, "loaderId": "l",
+                "url": self.url_in(session)?, "mimeType": "text/html",
+            });
+            return Some(json!({ "frame": frame, "childFrames": [] }));
+        }
         let mime_type = match self.pdfs.contains(&tab.url) {
             true => "application/pdf",
             false => "text/html",
@@ -1413,6 +1427,7 @@ impl Fake {
                     Vec::new()
                 }
                 Reaction::Go(url) => self.go(session, &url, true),
+                Reaction::Push(url) => self.go_within(session, &url),
                 Reaction::NewTab(url) => {
                     let opener = Self::target_of(session).unwrap_or_default();
                     let opener = opener.to_owned();
@@ -1453,6 +1468,34 @@ impl Fake {
             self.held = sent.split_off(at + 1);
         }
         sent
+    }
+
+    /// What `session`'s tab sends as its page's script gives it the address
+    /// `url` in the same document, which keeps the page and its frames.
+    fn go_within(&mut self, session: &str, url: &str) -> Vec<Value> {
+        let Some(tab) = self.tab_mut(session) else {
+            return Vec::new();
+        };
+        let from = tab.url.clone();
+        tab.url = url.to_owned();
+        tab.history.truncate(tab.at + 1);
+        tab.history.push(url.to_owned());
+        tab.at = tab.history.len() - 1;
+        let frame = tab.target.clone();
+        if let Some(site) = self.sites.get(&from).cloned() {
+            self.sites.insert(url.to_owned(), site);
+        }
+        if let Some(frames) = self.frames.get(&from).cloned() {
+            self.frames.insert(url.to_owned(), frames);
+        }
+        if let Some(remote) = self.remotes.get(&from).cloned() {
+            self.remotes.insert(url.to_owned(), remote);
+        }
+        vec![json!({
+            "method": "Page.navigatedWithinDocument",
+            "sessionId": session,
+            "params": { "frameId": frame, "url": url },
+        })]
     }
 
     /// What `session`'s tab sends as it goes to `url`, as a link or its

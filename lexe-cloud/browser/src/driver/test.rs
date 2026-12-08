@@ -734,6 +734,73 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     }
 }
 
+/// A secret goes in only while the check still admits the tab's page, at
+/// its main frame's address as the browser has it then: a page that changes
+/// its address in the same document, as its field is focused or as the
+/// field's text is selected, gets nothing.
+#[tokio::test]
+async fn a_secret_isnt_typed_once_the_page_moves_elsewhere() {
+    // A page whose element 5 holds a frame of another process, whose
+    // element 2 is a field.
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let frame_url = "https://example.com/login";
+    let elsewhere = "https://example.com/elsewhere";
+    let site = |title: &str, nodes| Site {
+        title: title.to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    let page = vec![
+        node(1, "RootWebArea", "Framed", &[5]),
+        node(5, "Iframe", "Sign in", &[]),
+    ];
+    browser.serve(url, site("Framed", page));
+    let mut field = node(2, "textbox", "Password", &[]);
+    let editable = json!({ "value": "plaintext" });
+    field["properties"] = json!([{ "name": "editable", "value": editable }]);
+    let frame = vec![node(1, "RootWebArea", "Sign in", &[2]), field];
+    browser.serve(frame_url, site("Sign in", frame));
+    browser.serve_remote(url, 5, frame_url);
+    let driver = test_driver();
+    let on = &*computer;
+
+    // Types the secret into the frame's field, on the page opened anew.
+    let typed = async || {
+        let loaded = open(&driver, on, url).await.unwrap();
+        let lines = loaded.text.view(View::Full);
+        let line = lines.iter().find(|line| line.contains("Password"));
+        let (_, rest) = line.unwrap().rsplit_once('[').unwrap();
+        let guarded = Guarded::new("hunter3".to_owned(), NotElsewhere);
+        let act = Act::Type {
+            reference: rest.trim_end_matches(']').to_owned(),
+            text: Typed::Guarded(guarded),
+            enter: false,
+        };
+        driver.act(on, None, act, &mut |_| ()).await
+    };
+    let inserts = || browser.sent("Input.insertText").len();
+
+    // As the field is focused, then as its text is selected.
+    let moved = "The page moved the cursor: nothing was typed.";
+    browser.on_click(2, vec![Reaction::Push(elsewhere.to_owned())]);
+    let Err(DriverError::Failed(why)) = typed().await else {
+        panic!("Typed");
+    };
+    assert_eq!(why, moved);
+    browser.on_click(2, Vec::new());
+    browser.on_key("a", vec![Reaction::Push(elsewhere.to_owned())]);
+    let Err(DriverError::Failed(why)) = typed().await else {
+        panic!("Typed");
+    };
+    assert_eq!(why, moved);
+    assert_eq!(inserts(), 0);
+
+    // A page that stays gets it.
+    browser.on_key("a", Vec::new());
+    typed().await.unwrap();
+    assert_eq!(inserts(), 1);
+}
+
 fn test_driver() -> Driver {
     Driver::new(config())
 }
@@ -758,6 +825,22 @@ impl io::Write for Captured {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// A check that refuses a page or a field at an address of `elsewhere`.
+struct NotElsewhere;
+
+impl Admit for NotElsewhere {
+    fn page(&self, url: &str) -> Result<(), String> {
+        match url.contains("elsewhere") {
+            true => Err("It is elsewhere.".to_owned()),
+            false => Ok(()),
+        }
+    }
+
+    fn field(&self, url: &str) -> Result<(), String> {
+        self.page(url)
     }
 }
 
