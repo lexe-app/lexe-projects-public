@@ -17,9 +17,10 @@ use async_trait::async_trait;
 use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
-        Account, AlarmRequest, AppendRequest, AppendResponse, AuthRequest,
-        AuthResponse, BotErrorKind, ConnectReturn, ErrorCode, ErrorData,
-        ErrorResponse, FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        Account, AlarmRequest, AppendRequest, AppendResponse, AttachQuery,
+        AttachRead, AttachWrite, AuthRequest, AuthResponse, BotErrorKind,
+        ConnectReturn, Empty, ErrorCode, ErrorData, ErrorResponse,
+        FlowResponse, HomeConnectQuery, HomeConnectRequest,
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
@@ -27,6 +28,7 @@ use lexe_bot_core::{
         SignedPayload, SignedRequest, SlowRequest, StartTimings, TokenMessage,
         UsageReport, VaultResponse,
     },
+    attach::{AttachFlow, AttachMessage},
     ids::{BlobHash, HomeId},
     seal::{MAX_BLOB_LEN, MAX_RECORD_LEN, SealedBlob},
     vault::MAX_VAULT_LEN,
@@ -487,6 +489,48 @@ impl Backend {
         body: &LoginFinishRequest,
     ) -> Result<LoginFinishResponse, BackendError> {
         Self::post_public(url, "/v1/login/finish", body).await
+    }
+
+    /// Opens an `attach` flow with its message 1, as a machine that has no
+    /// account yet and takes no key.
+    pub async fn attach_open(
+        url: &str,
+        write: &AttachWrite,
+    ) -> Result<(), BackendError> {
+        Self::post_public::<_, Empty>(url, "/v1/attach/1", write).await?;
+        Ok(())
+    }
+
+    /// Message 2 of `flow`, which the backend waits up to
+    /// [`AttachRead::WAIT_SECS`] for: none if it hasn't come by then. Takes
+    /// no key. An error doesn't quote the URL, whose query names the flow.
+    pub async fn attach_reply(
+        url: &str,
+        flow: AttachFlow,
+    ) -> Result<Option<AttachMessage>, BackendError> {
+        let base = url.trim_end_matches('/');
+        let read = async {
+            let query = AttachQuery { flow };
+            let url = format!("{base}/v1/attach/2");
+            let response = Self::http().get(url).query(&query).send().await?;
+            Self::parse::<AttachRead>(response, Self::MAX_BODY).await
+        };
+        match read.await {
+            Ok(read) => Ok(read.message),
+            Err(BackendError::Http(e)) =>
+                Err(BackendError::Http(e.without_url())),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes message 3 of an `attach` flow, the machine's answer. Takes no
+    /// key.
+    pub async fn attach_answer(
+        url: &str,
+        write: &AttachWrite,
+    ) -> Result<(), BackendError> {
+        Self::post_public::<_, Empty>(url, "/v1/attach/3", write).await?;
+        Ok(())
     }
 
     /// Forgets home `home`, which then no longer counts against the

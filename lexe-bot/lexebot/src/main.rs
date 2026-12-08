@@ -93,13 +93,24 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:3300")]
         listen: SocketAddr,
     },
-    /// Makes this machine a home of your account: asks for its email or
-    /// number, its password and, by email, a code mailed there, and keeps
-    /// what the home needs here.
+    /// Makes this machine a home of your account, which you approve on a
+    /// device where you are signed in, keeps what the home needs here, and
+    /// installs its service.
     Login {
         /// lexe.bot's backend.
         #[arg(long, default_value = Origins::STAGING.backend)]
         backend: String,
+        /// lexe.bot's web client, where the link to approve opens; the
+        /// backend's origin unless given.
+        #[arg(long)]
+        web: Option<String>,
+        /// Signs in here instead, with your account's email or number, its
+        /// password and, by email, a code mailed there; installs no service.
+        #[arg(long, conflicts_with_all = ["web", "no_service"])]
+        password: bool,
+        /// Installs no service: `lexebot install` does later.
+        #[arg(long)]
+        no_service: bool,
         /// The model provider's OpenAI-style endpoint, which sees every
         /// turn's plaintext.
         #[arg(long, default_value = Proxy::TINFOIL_URL)]
@@ -243,17 +254,27 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<Exit> {
         }
         Command::Login {
             backend,
+            web,
+            password,
+            no_service,
             provider,
             name,
         } => {
+            let web = web.unwrap_or_else(|| backend.clone());
             let login = Login {
                 backend_url: backend,
                 provider_url: provider,
                 name: name.unwrap_or_else(Login::host_name),
             };
-            cli::login(&state_dir()?, &login, VAULT_KIND)
-                .await
-                .map_err(cli::reworded)
+            let state_dir = state_dir()?;
+            let service = (!no_service).then_some(args.service);
+            let logged_in = match password {
+                true => cli::login(&state_dir, &login, VAULT_KIND).await,
+                false =>
+                    cli::attach(&state_dir, &login, &web, VAULT_KIND, service)
+                        .await,
+            };
+            logged_in.map_err(cli::reworded)
         }
         Command::Logout => cli::logout(&state_dir()?, args.service, VAULT_KIND)
             .await

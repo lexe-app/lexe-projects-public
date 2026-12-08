@@ -47,8 +47,7 @@ A machine home runs on the user's own Mac or Linux machine.
 ```sh
 nix build --impure --expr 'let lock = builtins.fromJSON (builtins.readFile ../lexe-cloud/flake.lock); in (import ../lexe-cloud/nix/pkgs { pkgs = import (builtins.fetchTree lock.nodes.nixpkgs.locked) { }; }).lexebot'
 # Install result/bin/'s files together, then:
-lexebot login     # make this machine a home: asks for the account and password
-lexebot install   # a user service that runs the home while you're logged in
+lexebot login     # make this machine a home, approved on a signed-in device
 lexebot status    # the service, the home, its sandbox and its model
 lexebot chat      # a chat in the terminal
 lexebot --help    # the rest: logout, uninstall, update, pair, send, logs...

@@ -1,5 +1,6 @@
-//! `lexebot login` and `lexebot logout`: making this machine a home of the
-//! account, and unmaking it.
+//! `lexebot login --password` and `lexebot logout`: making this machine a
+//! home of the account, and unmaking it. [`attach`] makes it one from a
+//! signed-in device instead, without the password.
 //!
 //! Both act as a device of the account: they take its password, open its
 //! seed as a client does, and sign the log's `home` record for this machine
@@ -12,7 +13,7 @@
 //! A login that fails once the backend may have heard of its home removes
 //! nothing, unless the backend surely refused it, as the log may name the
 //! home with the only key it has: `login.json` records it, and the next
-//! `lexebot login` finishes it.
+//! `lexebot login --password` finishes it.
 //!
 //! The account key's type doesn't zero its memory when dropped, so the key
 //! lives on in the process, which its caller keeps from dumping core, until
@@ -53,6 +54,9 @@ use crate::{
     time,
     vault::{Changed, Kept, Vault, VaultKind},
 };
+
+/// `lexebot login`: adding this machine from a signed-in device.
+pub mod attach;
 
 /// Where `lexebot login` makes a home, and how.
 pub struct Login {
@@ -210,6 +214,17 @@ pub struct Unfinished {
     pub kept: bool,
 }
 
+impl Unfinished {
+    /// Refuses another login while this one is unfinished.
+    pub fn refusal(&self) -> anyhow::Error {
+        let home = self.config.home;
+        anyhow!(
+            "A login of home {home} is unfinished; `lexebot login --password` \
+             finishes it"
+        )
+    }
+}
+
 /// What a state directory holds.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Found {
@@ -280,14 +295,10 @@ pub async fn login(
     match find(locked)? {
         Found::Nothing => (),
         Found::Home(home) => return Err(already_home(locked, &home.config)),
-        Found::Unfinished(Unfinished { config, .. }) => bail!(
-            "A login of home {} is unfinished; `lexebot login` finishes it",
-            config.home,
-        ),
+        Found::Unfinished(unfinished) => return Err(unfinished.refusal()),
     }
     ensure_private(&login.backend_url)?;
     ensure_private(&login.provider_url)?;
-    let state_dir = locked.dir();
     let url = &login.backend_url;
     let unlocked = async {
         let asked = by.number();
@@ -322,21 +333,9 @@ pub async fn login(
         home_key: HomeKey::from_rng(&mut rng),
     };
 
-    // The login is recorded before the key is kept, so that a crash leaves
-    // no key that nothing records, and the key before anything names the
-    // home, so that nothing names a home whose key is lost.
-    if let Err(e) = helpers::record(state_dir, &unfinished) {
-        return Err(helpers::undo(locked, None, e));
-    }
-    let vault = locked.vault(home);
-    let json = helpers::config_json(&unfinished.config);
-    if let Err(e) = vault.store(&kept, &json) {
-        return Err(helpers::undo(locked, None, e));
-    }
-    unfinished.kept = true;
-    if let Err(e) = helpers::record(state_dir, &unfinished) {
-        return Err(helpers::undo(locked, Some(&vault), e));
-    }
+    // The key is kept before anything names the home, so that nothing names
+    // a home whose key is lost.
+    helpers::keep(locked, &mut unfinished, &kept)?;
     helpers::add(locked, &unfinished, account_key, &kept, false).await
 }
 
@@ -665,7 +664,10 @@ mod helpers {
                 Err(e) => return Err(e).context("Failed to log in"),
             }
         }
-        bail!("Wrong or expired code; `lexebot login` again mails a new one")
+        bail!(
+            "Wrong or expired code; `lexebot login --password` again mails a \
+             new one"
+        )
     }
 
     /// Whether the backend answered `e`, an error of kind `kind`.
@@ -800,7 +802,37 @@ mod helpers {
             Err(Failed::Other(e)) => return Err(unfinished_error(e)),
         }
 
+        write_config(locked.dir(), config)?;
+        Ok(config.clone())
+    }
+
+    /// Keeps `kept` in the vault of `unfinished`'s home, which `login.json`
+    /// records before and after, so that a crash leaves no key that nothing
+    /// records. Undoes what it did if it fails.
+    pub(super) fn keep(
+        locked: &Locked,
+        unfinished: &mut Unfinished,
+        kept: &Kept,
+    ) -> anyhow::Result<()> {
         let state_dir = locked.dir();
+        if let Err(e) = record(state_dir, unfinished) {
+            return Err(undo(locked, None, e));
+        }
+        let vault = locked.vault(unfinished.config.home);
+        let json = config_json(&unfinished.config);
+        if let Err(e) = vault.store(kept, &json) {
+            return Err(undo(locked, None, e));
+        }
+        unfinished.kept = true;
+        record(state_dir, unfinished).map_err(|e| undo(locked, Some(&vault), e))
+    }
+
+    /// Writes `config.json` for `config` in `state_dir`, which finishes the
+    /// login, then removes the login's record.
+    pub(super) fn write_config(
+        state_dir: &Path,
+        config: &HomeConfig,
+    ) -> anyhow::Result<()> {
         // A machine new to lexebot shares no folder yet.
         Folders::create_empty(state_dir)
             .context("Failed to write the shared folders")
@@ -810,8 +842,7 @@ mod helpers {
         start::create_whole(&path, &json)
             .with_context(|| format!("Failed to write {}", path.display()))
             .map_err(unfinished_error)?;
-        start::remove_file(&state_dir.join(MachineFiles::LOGIN))?;
-        Ok(config.clone())
+        start::remove_file(&state_dir.join(MachineFiles::LOGIN))
     }
 
     /// The bytes login writes to `config.json` for `config`, which the
@@ -840,10 +871,10 @@ mod helpers {
         }
     }
 
-    fn unfinished_error(e: anyhow::Error) -> anyhow::Error {
+    pub(super) fn unfinished_error(e: anyhow::Error) -> anyhow::Error {
         e.context(
             "The login is unfinished, and the backend may have its home; \
-             `lexebot login` again finishes it",
+             `lexebot login --password` finishes it",
         )
     }
 
@@ -853,22 +884,31 @@ mod helpers {
         config: &HomeConfig,
         secret: &AgentSecret,
     ) -> anyhow::Result<(u32, Option<Home>)> {
+        let log = reader(config, secret);
+        log.catch_up().await.context("Failed to read the log")?;
         let id = config.home;
+        Ok((log.epoch(), log.read(|model| model.home(&id).cloned())))
+    }
+
+    /// The log of `config`'s account, read with its `secret` from the
+    /// start once caught up.
+    pub(super) fn reader(
+        config: &HomeConfig,
+        secret: &AgentSecret,
+    ) -> Arc<HomeLog> {
         let agent =
             Backend::new(&config.backend_url, secret.derive_agent_key_pair());
         // It only reads, so it signs nothing.
         let unused = HomeKey::from_rng(&mut SysRng::new());
-        let log = HomeLog::new(
-            WriterId::from(id),
+        HomeLog::new(
+            WriterId::from(config.home),
             unused,
             secret.derive_log_key(),
             config.account_pk,
             Arc::new(agent),
             None,
             Limits::default(),
-        );
-        log.catch_up().await.context("Failed to read the log")?;
-        Ok((log.epoch(), log.read(|model| model.home(&id).cloned())))
+        )
     }
 
     /// The epoch of `config`'s account's log, read with its `secret`.

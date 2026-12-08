@@ -17,7 +17,7 @@
 //!
 //! ```sh
 //! cargo run -p lexebot --features test-utils --example fake-backend -- /tmp/lexebot --login /tmp/password
-//! lexebot --state-dir /tmp/lexebot login --backend <its URL>
+//! lexebot --state-dir /tmp/lexebot login --password --backend <its URL>
 //! ```
 
 use std::{env, fs, net::SocketAddr, path::PathBuf};
@@ -64,7 +64,9 @@ async fn main() {
         println!(
             "Fake backend at {url}, account {number}. In another terminal:"
         );
-        println!("  lexebot --state-dir {dir} login --backend {url}");
+        println!(
+            "  lexebot --state-dir {dir} login --password --backend {url}"
+        );
         tokio::signal::ctrl_c().await.unwrap();
         return;
     }

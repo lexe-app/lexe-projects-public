@@ -2460,6 +2460,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "fast_qr",
  "flate2",
  "futures-util",
  "image",

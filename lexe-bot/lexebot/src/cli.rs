@@ -7,21 +7,24 @@ use std::{
     collections::{BTreeSet, VecDeque},
     env,
     fs::File,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, IsTerminal, Write},
     path::{self, Path},
+    process,
     time::Duration,
 };
 
 use anyhow::{Context, anyhow, bail};
+use fast_qr::{ECL, QRBuilder};
 use lexe_bot_agent::harness::HarnessError;
 use lexe_bot_core::{
     api::HomeConfig,
+    attach::AttachFlow,
     ids::{AccountNumber, ChatId, NodeId},
     log::{Mode, Node, Outcome, Part, Payload, RecordRef, Request},
     session::{DeltaField, Run, RunState, ToClient, ToHome},
 };
 use lexe_crypto::rng::SysRng;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     net::{
@@ -38,6 +41,7 @@ use crate::{
     },
     login::{
         self, CodeAsk, Found, Leaving, Locked, Login, SignInBy, Unfinished,
+        attach::{self, Added},
     },
     memory,
     proxy::State,
@@ -260,8 +264,8 @@ pub fn reworded(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// `lexebot login`: asks for the account's email or number and its
-/// password, and by email for the code mailed there, then makes this
+/// `lexebot login --password`: asks for the account's email or number and
+/// its password, and by email for the code mailed there, then makes this
 /// machine a home; or finishes the login that began to.
 pub async fn login(
     state_dir: &Path,
@@ -339,6 +343,83 @@ pub async fn login(
     );
     println!("`lexebot install` runs it whenever you are logged in here.");
     Ok(())
+}
+
+/// `lexebot login`: adds this machine to the account of a device where its
+/// user is signed in, which opens the link it shows on the web client at
+/// `web_url`. Then it installs the service, named `service`, unless there
+/// is none to install, and on Linux offers to keep it running after logout.
+pub async fn attach(
+    state_dir: &Path,
+    options: &Login,
+    web_url: &str,
+    vault_kind: VaultKind,
+    service: Option<Option<String>>,
+) -> anyhow::Result<()> {
+    start::ensure_socket_fits(state_dir)?;
+    // The agent secret lives in this process until it exits.
+    memory::guard()?;
+    start::create_state_dir(state_dir)?;
+    let locked = Locked::take(state_dir, vault_kind)?;
+    let added = attach::login(&locked, options, web_url, &mut Terminal).await?;
+    drop(locked);
+
+    let Added { name, .. } = added;
+    let name = helpers::shown(&name);
+    println!("This computer is on your account as \"{name}\".");
+    println!(
+        "Use it from lexe.bot on any device. To let another device in, run"
+    );
+    println!("`lexebot pair` here.");
+    let Some(service) = service else {
+        println!("`lexebot install` runs it whenever you are logged in here.");
+        return Ok(());
+    };
+    install(state_dir, service)?;
+    if cfg!(target_os = "linux") {
+        helpers::offer_linger()?;
+    }
+    Ok(())
+}
+
+/// The terminal, where `lexebot login` shows its link and asks for a yes.
+struct Terminal;
+
+impl attach::Person for Terminal {
+    fn show(&mut self, link: &SecretString) {
+        let link = link.expose_secret();
+        let minutes = AttachFlow::LIFE_SECS / 60;
+        println!(
+            "Open this link on a phone or computer where you are signed in to"
+        );
+        println!("lexe.bot:");
+        println!();
+        println!("  {link}");
+        println!();
+        match helpers::qr_code(link) {
+            Some(code) => print!("{code}"),
+            None => println!("(Its QR code shows here on a terminal.)"),
+        }
+        println!();
+        println!(
+            "Waiting for you to approve it there. The link works for {minutes} \
+             minutes."
+        );
+    }
+
+    fn approves(&mut self, account: AccountNumber) -> anyhow::Result<bool> {
+        println!();
+        println!("Add this computer to account {account}?");
+        let typed = helpers::ask(
+            "Check that your device shows the same account number, then type \
+             yes: ",
+        )?;
+        let yes = typed == "yes";
+        if yes {
+            println!("Added. Waiting for your device to finish…");
+        }
+        Ok(yes)
+    }
 }
 
 /// `lexebot logout`: retires the home with the account's password, once its
@@ -968,6 +1049,58 @@ mod helpers {
         let mut line = String::new();
         io::BufReader::new(tty).read_line(&mut line)?;
         Ok(line.trim().to_owned())
+    }
+
+    /// `text` as a QR code of Unicode half blocks, two rows of modules to a
+    /// line, black on white whatever the terminal's colors; none unless
+    /// stdout is a terminal.
+    pub(super) fn qr_code(text: &str) -> Option<String> {
+        /// The light modules a reader needs around the code.
+        const QUIET: usize = 4;
+
+        if !io::stdout().is_terminal() {
+            return None;
+        }
+        let qr = QRBuilder::new(text).ecl(ECL::M).build().ok()?;
+        let size = qr.size;
+        // Whether the module at `row` and `col` of the code with its quiet
+        // zone is dark: a coordinate in the zone wraps past `size`.
+        let dark = |row: usize, col: usize| {
+            let (row, col) = (row.wrapping_sub(QUIET), col.wrapping_sub(QUIET));
+            row < size && col < size && qr.data[row * size + col].value()
+        };
+        let side = size + 2 * QUIET;
+        let mut drawn = String::new();
+        for row in (0..side).step_by(2) {
+            drawn.push_str("\x1b[30;107m");
+            for col in 0..side {
+                drawn.push(match (dark(row, col), dark(row + 1, col)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => ' ',
+                });
+            }
+            drawn.push_str("\x1b[0m\n");
+        }
+        Some(drawn)
+    }
+
+    /// Offers to keep the home running once its user logs out, as Linux
+    /// stops a user's services then, unless `loginctl enable-linger`.
+    pub(super) fn offer_linger() -> anyhow::Result<()> {
+        let prompt =
+            "Keep it running after you log out of this computer? [y/N] ";
+        let typed = ask(prompt)?;
+        if !matches!(typed.to_lowercase().as_str(), "y" | "yes") {
+            return Ok(());
+        }
+        let status = process::Command::new("loginctl")
+            .arg("enable-linger")
+            .status()
+            .context("Failed to run loginctl")?;
+        anyhow::ensure!(status.success(), "loginctl enable-linger {status}");
+        Ok(())
     }
 
     /// Asks the terminal for the account's password, without echoing it.

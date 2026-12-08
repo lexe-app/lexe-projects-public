@@ -46,6 +46,7 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 clap = { workspace = true }
+fast_qr = { workspace = true }
 flate2 = { workspace = true }
 futures-util = { workspace = true, features = ["sink", "std"] }
 # The pictures the agent shows, decoded and made anew.

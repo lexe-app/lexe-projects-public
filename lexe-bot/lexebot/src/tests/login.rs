@@ -769,7 +769,9 @@ async fn wrong_codes_stop_the_login_and_leave_nothing() {
         .unwrap_err();
     assert_eq!(asks, SignInBy::CODE_TRIES);
     assert!(
-        error.to_string().contains("`lexebot login` again"),
+        error
+            .to_string()
+            .contains("`lexebot login --password` again"),
         "{error}"
     );
     drop(locked);
