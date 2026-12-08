@@ -806,7 +806,9 @@ impl Ctx {
         let relayed = self.relayed_attestation(&path, nonce).await?;
         self.time_wake(home, |t| &mut t.attestation_ms);
         let host = "The cloud home's host";
-        let attested = self.verify_attestation(relayed, nonce, host).await?;
+        let attested = self
+            .verify_attestation(relayed, nonce, host, Expect::AnyHost)
+            .await?;
         self.time_wake(home, |t| &mut t.verified_ms);
         Ok(attested)
     }
@@ -818,9 +820,10 @@ impl Ctx {
         path: &str,
         nonce: Nonce,
         host: &str,
+        expect: Expect,
     ) -> Result<Attested, TaskError> {
         let relayed = self.relayed_attestation(path, nonce).await?;
-        self.verify_attestation(relayed, nonce, host).await
+        self.verify_attestation(relayed, nonce, host, expect).await
     }
 
     /// The attestation that lexe.cloud relays at `path`, for `nonce`.
@@ -857,6 +860,7 @@ impl Ctx {
         relayed: RelayedAttestation,
         nonce: Nonce,
         host: &str,
+        expect: Expect,
     ) -> Result<Attested, TaskError> {
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
@@ -906,7 +910,7 @@ impl Ctx {
                     &nonce,
                     &tls_cert,
                     release_policy,
-                    Expect::AnyHost,
+                    expect,
                     &collateral,
                     now,
                 )

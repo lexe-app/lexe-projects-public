@@ -26,6 +26,7 @@ use lexe_bot_core::{
     log::{Body, Deposit as DepositRecord, HeldDeposit, HomeKind, KeyHost},
 };
 use lexe_byte_array::ByteArray;
+use lexe_cloud_attest::Expect;
 use lexe_cloud_core::{
     attest::Nonce,
     key_service::{
@@ -250,8 +251,9 @@ impl Ctx {
         }
 
         let nonce = Nonce::new(SysRng::new().gen_bytes());
+        let host = "lexe.cloud's key host";
         let attested = self
-            .verify_relayed("/keys/attest", nonce, "lexe.cloud's key host")
+            .verify_relayed("/keys/attest", nonce, host, Expect::KeyHost)
             .await?;
         let here = KeyHost {
             cert_key: attested.host_pk.clone(),
