@@ -25,6 +25,7 @@ use crate::{
     start::{self, MachineFiles},
 };
 
+pub(crate) mod ask;
 pub(crate) mod request;
 
 /// The agent's own folder, in the home folder: always shared to change.
@@ -280,7 +281,7 @@ impl Folders {
     /// `lexebot`'s own, or no root holds it, so it is open already. A place
     /// of `lexebot`'s own that it holds stays closed.
     pub fn refusal(&self, real: &Path) -> Option<String> {
-        let shown = real.display();
+        let shown = helpers::escaped(real);
         if !real.is_absolute() || !real.is_dir() {
             return Some(format!("{shown} isn't an existing folder"));
         }
@@ -576,23 +577,28 @@ mod helpers {
     }
 
     /// `path` as the agent reads it: from `~` in the home folder at `home`,
-    /// with any control character escaped, so that a folder's name can't
-    /// end a line of the prompt.
+    /// [`escaped`].
     pub(super) fn shown(home: &Path, path: &Path) -> String {
-        let shown = match path.strip_prefix(home) {
+        match path.strip_prefix(home) {
             Ok(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
-            Ok(rel) => format!("~/{}", rel.display()),
-            Err(_) => path.display().to_string(),
-        };
+            Ok(rel) => format!("~/{}", escaped(rel)),
+            Err(_) => escaped(path),
+        }
+    }
+
+    /// `path` with every control character escaped, newline and tab
+    /// included, so that a folder's name can't break its line.
+    pub(super) fn escaped(path: &Path) -> String {
+        let shown = path.display().to_string();
         if !shown.contains(char::is_control) {
             return shown;
         }
-        shown.chars().fold(String::new(), |mut escaped, c| {
+        shown.chars().fold(String::new(), |mut text, c| {
             match c.is_control() {
-                true => escaped.extend(c.escape_default()),
-                false => escaped.push(c),
+                true => text.extend(c.escape_default()),
+                false => text.push(c),
             }
-            escaped
+            text
         })
     }
 

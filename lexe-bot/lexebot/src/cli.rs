@@ -35,7 +35,10 @@ use tokio::{
 
 use crate::{
     backend,
-    folders::{self, Access, Folders, Share},
+    folders::{
+        Access, Share,
+        ask::{self, Asker, Named},
+    },
     local::{
         self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
     },
@@ -46,6 +49,7 @@ use crate::{
     memory,
     proxy::State,
     release,
+    sandbox::Machine,
     service::{Service, Unit},
     start::{self, MachineConfig, MachineFiles, Place, RunLock},
     time,
@@ -275,6 +279,7 @@ pub async fn login(
     start::ensure_socket_fits(state_dir)?;
     // The account key lives in this process until it exits.
     memory::guard()?;
+    let listed = state_dir.join(MachineFiles::FOLDERS).exists();
     start::create_state_dir(state_dir)?;
     let locked = Locked::take(state_dir, vault_kind)?;
     let (config, name) = match login::find(&locked)? {
@@ -341,6 +346,7 @@ pub async fn login(
     println!(
         "This machine is now home {home}, \"{name}\", of account {account}."
     );
+    ask_to_share(state_dir, listed);
     println!("`lexebot install` runs it whenever you are logged in here.");
     Ok(())
 }
@@ -359,6 +365,7 @@ pub async fn attach(
     start::ensure_socket_fits(state_dir)?;
     // The agent secret lives in this process until it exits.
     memory::guard()?;
+    let listed = state_dir.join(MachineFiles::FOLDERS).exists();
     start::create_state_dir(state_dir)?;
     let locked = Locked::take(state_dir, vault_kind)?;
     let added = attach::login(&locked, options, web_url, &mut Terminal).await?;
@@ -371,6 +378,7 @@ pub async fn attach(
         "Use it from lexe.bot on any device. To let another device in, run"
     );
     println!("`lexebot pair` here.");
+    ask_to_share(state_dir, listed);
     let Some(service) = service else {
         println!("`lexebot install` runs it whenever you are logged in here.");
         return Ok(());
@@ -380,6 +388,21 @@ pub async fn attach(
         helpers::offer_linger()?;
     }
     Ok(())
+}
+
+/// Asks at the end of a login what to share with the agent, before the
+/// service starts, as [`ask::after_login`] does. The login is done, so a
+/// failure here only says so.
+fn ask_to_share(state_dir: &Path, listed: bool) {
+    let ask = || -> anyhow::Result<()> {
+        let home = env::var_os("HOME").context("HOME is not set")?;
+        let machine = Machine::of(Path::new(&home), state_dir);
+        ask::after_login(&machine, listed, &mut Terminal)
+    };
+    if let Err(e) = ask() {
+        println!("No folder was shared: {e:#}");
+        println!("Share one with: lexebot folders add <dir>");
+    }
 }
 
 /// The terminal, where `lexebot login` shows its link and asks for a yes.
@@ -419,6 +442,20 @@ impl attach::Person for Terminal {
             println!("Added. Waiting for your device to finish…");
         }
         Ok(yes)
+    }
+}
+
+impl Asker for Terminal {
+    fn terminal(&self) -> bool {
+        io::stdin().is_terminal() && io::stdout().is_terminal()
+    }
+
+    fn say(&mut self, line: &str) {
+        println!("{}", helpers::shown(line));
+    }
+
+    fn ask(&mut self, prompt: &str) -> anyhow::Result<String> {
+        helpers::ask(&helpers::shown(prompt))
     }
 }
 
@@ -708,35 +745,21 @@ pub async fn share(
     access: Access,
     yes: bool,
 ) -> anyhow::Result<()> {
-    let path = path::absolute(dir)?;
-    let shown = path.display();
-    let real = path
-        .canonicalize()
-        .with_context(|| format!("{shown} isn't an existing folder"))?;
     let home = env::var_os("HOME").context("HOME is not set")?;
-    let mut warnings = Vec::new();
-    if path.ancestors().any(Path::is_symlink) {
-        warnings.push(format!("{shown} is a link to {}.", real.display()));
-    }
-    if Folders::guarded(Path::new(&home), &real) {
-        warnings.push(folders::GUARDED_WARNING.to_owned());
-    }
-    if !yes && !warnings.is_empty() {
-        println!("{}", warnings.join("\n"));
-        let asked = format!("Share {} with the agent? [y/N] ", real.display());
-        if helpers::ask(&asked)? != "y" {
-            bail!("Not shared");
-        }
+    let named =
+        Named::new(Path::new(&home), dir).map_err(anyhow::Error::msg)?;
+    if !yes && !named.confirmed(&mut Terminal)? {
+        bail!("Not shared");
     }
 
     let request = LocalRequest::Share {
-        path: real.clone(),
+        path: named.real.clone(),
         access,
     };
     let shared = helpers::folders(socket, request).await?;
-    let share = shared.into_iter().find(|share| share.path == real);
+    let share = shared.into_iter().find(|share| share.path == named.real);
     let share = share.context("lexebot didn't share it")?;
-    let path = helpers::shown(&share.path.to_string_lossy()).into_owned();
+    let path = named.shown();
     println!("Shared {path}, to {}.", share.access.shown());
     Ok(())
 }
