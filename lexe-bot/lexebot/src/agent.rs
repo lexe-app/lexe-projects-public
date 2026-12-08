@@ -592,8 +592,9 @@ impl Tool for GuardedSearch {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let path = input.get("path").and_then(Value::as_str).unwrap_or("");
-        self.hidden.check(&helpers::tool_path(path))?;
         let computer = cx.computer().await?;
+        self.hidden
+            .check(&computer.expand_home(tools::model_path(path)))?;
         let excluding = Excluding {
             computer,
             hidden: self.hidden.clone(),
@@ -645,6 +646,10 @@ impl Computer for Excluding<'_> {
             }
         });
         Ok(ExecStream::new(events))
+    }
+
+    fn expand_home(&self, path: &Path) -> PathBuf {
+        self.computer.expand_home(path)
     }
 
     async fn read(
@@ -744,18 +749,6 @@ impl Hidden {
 
 mod helpers {
     use super::*;
-
-    /// `path` as the agent's tools take it: `~` is the home, and a leading
-    /// `@` goes.
-    pub(super) fn tool_path(path: &str) -> PathBuf {
-        let path = path.strip_prefix('@').unwrap_or(path);
-        match path.strip_prefix('~') {
-            Some("") => PathBuf::new(),
-            Some(rest) if rest.starts_with('/') =>
-                PathBuf::from(rest.trim_start_matches('/')),
-            _ => PathBuf::from(path),
-        }
-    }
 
     /// The user's home directory, where a machine's agent works.
     pub(super) fn home_dir() -> PathBuf {
@@ -882,8 +875,8 @@ mod test {
     }
 
     /// A search on a machine with a whitelist starts in the bounds'
-    /// `workdir`, refuses a path that no share holds, and drops what it
-    /// finds there.
+    /// `workdir`, takes `~` as the home folder, refuses a path that no share
+    /// holds, and drops what it finds there.
     #[tokio::test]
     async fn unshared_places_are_kept_from_search() {
         let temp = tempfile::tempdir().unwrap();
@@ -924,15 +917,17 @@ mod test {
         let computer = LocalComputer::fenced(home.clone(), fence);
 
         let closed = closed.display().to_string();
-        for path in [closed.as_str(), "../closed", ".."] {
+        for path in [closed.as_str(), "../closed", "..", "~", "~/closed"] {
             let input = serde_json::json!({ "pattern": "hex", "path": path });
             let found = search(&guarded, &computer, input).await;
             let refused = found.unwrap_err().to_string();
             assert!(refused.contains("call request_folder"), "{refused}");
         }
-        let input = serde_json::json!({ "pattern": "hex" });
-        let found = search(&guarded, &computer, input).await.unwrap();
-        assert!(found.contains("notes.txt"), "{found}");
+        for path in [None, Some("~/shared")] {
+            let input = serde_json::json!({ "pattern": "hex", "path": path });
+            let found = search(&guarded, &computer, input).await.unwrap();
+            assert!(found.contains("notes.txt"), "{found}");
+        }
 
         let lines = b"../closed/notes.txt\x001:the hex\nnotes.txt\x001:hex\n";
         let kept = hidden.kept(lines);

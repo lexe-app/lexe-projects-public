@@ -4,7 +4,10 @@
 //! models have been tuned against (see `THIRD-PARTY.md`); and `ask_user`,
 //! which asks the user to choose.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
@@ -17,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    computer::{Computer, ComputerError},
+    computer::{self, Computer, ComputerError},
     harness::TurnSink,
 };
 
@@ -306,16 +309,17 @@ fn args<T: DeserializeOwned>(input: Value) -> Result<T, ToolError> {
         .map_err(|e| ToolError::Failed(format!("Invalid arguments: {e}")))
 }
 
-/// A path as the model meant it: `~` is the home directory, against which
-/// the computer resolves a relative path, and a leading `@` is dropped.
+/// A path as the model gave it, less a leading `@`, for the computer to
+/// resolve.
+pub fn model_path(path: &str) -> &Path {
+    Path::new(path.strip_prefix('@').unwrap_or(path))
+}
+
+/// [`model_path`] on a computer whose commands start in its home directory:
+/// without a leading `~`.
 pub fn path(path: &str) -> PathBuf {
-    let path = path.strip_prefix('@').unwrap_or(path);
-    match path.strip_prefix('~') {
-        Some("") => PathBuf::new(),
-        Some(rest) if rest.starts_with('/') =>
-            PathBuf::from(rest.trim_start_matches('/')),
-        _ => PathBuf::from(path),
-    }
+    let path = model_path(path);
+    computer::in_home(path).unwrap_or(path).to_owned()
 }
 
 /// `at`, in unix milliseconds, as the model is told a time: its weekday,
@@ -382,6 +386,8 @@ mod test {
 
     #[test]
     fn paths_are_read_as_meant() {
+        assert_eq!(model_path("@src/main.rs"), Path::new("src/main.rs"));
+        assert_eq!(model_path("~/notes.txt"), Path::new("~/notes.txt"));
         assert_eq!(path("a/b.txt"), PathBuf::from("a/b.txt"));
         assert_eq!(path("/etc/hosts"), PathBuf::from("/etc/hosts"));
         assert_eq!(path("~"), PathBuf::new());

@@ -5,7 +5,7 @@ use lexe_bot_core::log::{Gate, Mode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::tools::{Tool, ToolContext, ToolError, args, changes, path};
+use crate::tools::{Tool, ToolContext, ToolError, args, changes, model_path};
 
 pub struct WriteTool;
 
@@ -66,7 +66,9 @@ impl Tool for WriteTool {
             content,
         } = args(input)?;
         let computer = cx.computer().await?;
-        computer.write(&path(&shown), content.as_bytes()).await?;
+        computer
+            .write(model_path(&shown), content.as_bytes())
+            .await?;
         Ok(format!("Successfully wrote to {shown}"))
     }
 }

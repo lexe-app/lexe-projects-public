@@ -407,8 +407,9 @@ impl SaveFile {
 
         // As save_attachment does, and with the same gap: a file made
         // between this check and the write is replaced.
-        let (shown, path) = (&input.path, agent_tools::path(&input.path));
-        match computer.read(&path, Some(0..0)).await {
+        let shown = &input.path;
+        let path = agent_tools::model_path(shown);
+        match computer.read(path, Some(0..0)).await {
             Err(ComputerError::NotFound(_)) => (),
             Ok(_) =>
                 return Err(failed(format!(
@@ -429,7 +430,7 @@ impl SaveFile {
             }
             error => failed(cloud::unfetched(&opened, error)),
         })?;
-        computer.write(&path, &fetched.data).await?;
+        computer.write(path, &fetched.data).await?;
 
         let mut answer = opened.answer();
         answer["saved"] = json!(shown);

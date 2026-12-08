@@ -748,6 +748,47 @@ async fn commands_reach_only_what_is_shared() {
     assert_eq!(world.shell("pwd -P").await.unwrap(), own);
 }
 
+/// With only `~/docs` shared, so that commands start in `~/lexe.bot`, the
+/// file tools and `search` take `~` as the home folder, and a relative path
+/// as from `~/lexe.bot`.
+#[tokio::test]
+async fn tilde_is_the_home_folder() {
+    let world = World::new(false).await;
+    let home = &world.home;
+    let own = home.join("lexe.bot");
+    for dir in [home.join("docs"), own.join("docs")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(home.join("docs/note.txt"), "the home's note").unwrap();
+    fs::write(own.join("docs/note.txt"), "lexe.bot's note").unwrap();
+    fs::write(own.join("notes.txt"), "lexe.bot's notes").unwrap();
+    let folders = world.folders();
+    folders.unshare(home).unwrap();
+    folders
+        .share(&home.join("docs"), folders::Access::Read)
+        .unwrap();
+
+    let read = world.call("read", json!({ "path": "~/docs/note.txt" }));
+    assert_eq!(read.await.unwrap(), "the home's note");
+    let read = world.call("read", json!({ "path": "notes.txt" }));
+    assert_eq!(read.await.unwrap(), "lexe.bot's notes");
+    let listed = world.call("list", json!({ "path": "~" })).await;
+    let refused = listed.unwrap_err();
+    assert!(refused.contains("call request_folder"), "{refused}");
+    let write = json!({ "path": "~/lexe.bot/x.txt", "content": "x" });
+    world.call("write", write).await.unwrap();
+    assert_eq!(fs::read_to_string(own.join("x.txt")).unwrap(), "x");
+
+    let search = |path| {
+        let input = json!({ "pattern": "note", "path": path });
+        world.call("search", input)
+    };
+    let found = search("~/docs").await.unwrap();
+    assert!(found.contains("the home's note"), "{found}");
+    let refused = search("~").await.unwrap_err();
+    assert!(refused.contains("call request_folder"), "{refused}");
+}
+
 /// With the whole home folder shared, a guarded place in it stays closed,
 /// its files and its sockets, until it is shared by name.
 #[tokio::test]

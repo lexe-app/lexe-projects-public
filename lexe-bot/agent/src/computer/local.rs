@@ -33,7 +33,7 @@ use tokio::{
 };
 
 use crate::computer::{
-    Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
+    self, Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
     ExecEvent, ExecStream, ExitStatus, FileRead,
     local::reach::{Reach, Whitelist},
 };
@@ -43,7 +43,8 @@ pub mod reach;
 
 /// This machine. Commands run with `lexebot`'s environment, under the agent's
 /// home directory. They start, and relative paths resolve, in the working
-/// directory: the bounds' `workdir`, or else the home directory.
+/// directory: the bounds' `workdir`, or else the home directory. A path
+/// from `~` is from the home directory.
 ///
 /// Each command leads a session of its own, without a terminal. What it
 /// leaves running in the background keeps running once it exits. On its
@@ -146,9 +147,13 @@ impl LocalComputer {
         }
     }
 
-    /// `path`, resolved against the working directory.
+    /// `path`, resolved: after a leading `~`, against the home directory,
+    /// and otherwise against the working directory.
     fn path(&self, path: &Path) -> PathBuf {
-        self.workdir().join(path)
+        match computer::in_home(path) {
+            Some(rest) => self.home.join(rest),
+            None => self.workdir().join(path),
+        }
     }
 
     /// The bounds' `workdir`, or else the home directory.
@@ -235,6 +240,15 @@ impl Computer for LocalComputer {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(helpers::run(child, cmd.timeout, tx));
         Ok(ExecStream::new(Events(rx)))
+    }
+
+    fn expand_home(&self, path: &Path) -> PathBuf {
+        let at_home = self.fence.bounds.borrow().workdir.is_none();
+        match computer::in_home(path) {
+            Some(rest) if at_home => rest.to_owned(),
+            Some(rest) => self.home.join(rest),
+            None => path.to_owned(),
+        }
     }
 
     async fn read(
@@ -1443,7 +1457,8 @@ mod test {
     }
 
     /// A command that names no directory starts in the bounds' `workdir`,
-    /// and a relative path resolves there.
+    /// and a relative path resolves there, but one from `~` in the home
+    /// directory.
     #[tokio::test]
     async fn a_command_starts_in_the_workdir() {
         let temp = tempfile::tempdir().unwrap();
@@ -1458,12 +1473,16 @@ mod test {
             bounds: bounds.fixed(),
             ..Fence::default()
         };
-        let computer = LocalComputer::fenced(home, fence);
+        let computer = LocalComputer::fenced(home.clone(), fence);
         let (stdout, _, _) =
             computer.exec(sh("pwd -P")).await.unwrap().output().await;
         assert_eq!(stdout, format!("{}\n", own.display()).into_bytes());
 
         computer.write(Path::new("note"), b"hi").await.unwrap();
         assert_eq!(fs::read(own.join("note")).unwrap(), b"hi");
+        computer.write(Path::new("~/note"), b"home").await.unwrap();
+        assert_eq!(fs::read(home.join("note")).unwrap(), b"home");
+        let expanded = computer.expand_home(Path::new("~/note"));
+        assert_eq!(expanded, home.join("note"));
     }
 }

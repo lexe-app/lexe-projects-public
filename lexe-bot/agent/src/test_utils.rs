@@ -31,8 +31,8 @@ pub mod endpoint;
 
 use crate::{
     computer::{
-        Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
-        ExecEvent, ExecStream, ExitStatus, FileRead,
+        self, Computer, ComputerError, Connection, DirEntry, Disk, EntryKind,
+        Exec, ExecEvent, ExecStream, ExitStatus, FileRead,
     },
     harness::{
         Ask, AttachError, Control, Harness, HarnessError, SinkError, Turn,
@@ -520,7 +520,7 @@ impl Tool for Inbox {
 /// A computer held in memory: files and the directories made in maps,
 /// commands answered by a handler, each kept for the test to read, and a
 /// disk the test sets, as it may set writes to fail. As a real one, it acts
-/// once it is ready.
+/// once it is ready. Its commands start in its home directory.
 pub struct MemoryComputer(Mutex<Memory>);
 
 struct Memory {
@@ -758,11 +758,16 @@ impl Computer for MemoryComputer {
         Ok(ExecStream::new(Events(events)))
     }
 
+    fn expand_home(&self, path: &Path) -> PathBuf {
+        computer::in_home(path).unwrap_or(path).to_owned()
+    }
+
     async fn read(
         &self,
         path: &Path,
         range: Option<Range<u64>>,
     ) -> Result<FileRead, ComputerError> {
+        let path = &self.expand_home(path);
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         let memory = &mut *memory;
@@ -789,6 +794,7 @@ impl Computer for MemoryComputer {
         path: &Path,
         data: &[u8],
     ) -> Result<(), ComputerError> {
+        let path = &self.expand_home(path);
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         if let Some(error) = &memory.refuse_writes {
@@ -804,6 +810,7 @@ impl Computer for MemoryComputer {
         path: &Path,
         data: &[u8],
     ) -> Result<(), ComputerError> {
+        let path = &self.expand_home(path);
         self.ready().await?;
         if self.0.lock().unwrap().panic_on_append {
             panic!("An append panicked, as the test asked");
@@ -828,6 +835,7 @@ impl Computer for MemoryComputer {
     }
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        let path = &self.expand_home(path);
         self.ready().await?;
         if self.0.lock().unwrap().panic_on_list {
             panic!("A listing panicked, as the test asked");
@@ -870,6 +878,7 @@ impl Computer for MemoryComputer {
     }
 
     async fn create_dir(&self, path: &Path) -> Result<(), ComputerError> {
+        let path = &self.expand_home(path);
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         if memory.kind(path).is_some() {
@@ -886,6 +895,7 @@ impl Computer for MemoryComputer {
         to: &Path,
         replace: bool,
     ) -> Result<(), ComputerError> {
+        let (from, to) = (&self.expand_home(from), &self.expand_home(to));
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         let kind = memory.uprooted(from)?;
@@ -923,6 +933,7 @@ impl Computer for MemoryComputer {
         path: &Path,
         recursive: bool,
     ) -> Result<(), ComputerError> {
+        let path = &self.expand_home(path);
         self.ready().await?;
         let mut memory = self.0.lock().unwrap();
         if memory.uprooted(path)? == EntryKind::Dir

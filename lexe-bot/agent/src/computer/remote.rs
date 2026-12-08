@@ -1,7 +1,11 @@
 //! A computer reached over TCP, through the tool server on it.
 
 use std::{
-    ffi::OsStr, net::SocketAddr, ops::Range, path::Path, time::Duration,
+    ffi::OsStr,
+    net::SocketAddr,
+    ops::Range,
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -9,8 +13,8 @@ use lexe_bot_core::session::ComputerState;
 use tokio::{net::TcpStream, sync::watch};
 
 use crate::computer::{
-    Computer, ComputerError, Connection, DirEntry, Disk, Exec, ExecStream,
-    FileRead,
+    self, Computer, ComputerError, Connection, DirEntry, Disk, Exec,
+    ExecStream, FileRead,
     protocol::{self, Call, Reply},
 };
 
@@ -88,6 +92,10 @@ impl Computer for RemoteComputer {
     }
 
     async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
+        let cmd = Exec {
+            cwd: cmd.cwd.map(|cwd| self.expand_home(&cwd)),
+            ..cmd
+        };
         let mut stream = self.call(&Call::from(cmd)).await?;
         helpers::ok(helpers::reply(&mut stream).await?)?;
         // Each reply is an event, until the exit. Dropping the stream hangs
@@ -104,13 +112,20 @@ impl Computer for RemoteComputer {
         Ok(ExecStream::new(events))
     }
 
+    // Commands start in the tool server's home directory. compat: An older
+    // tool server takes `~` for a folder's name, so each call sends its
+    // paths expanded.
+    fn expand_home(&self, path: &Path) -> PathBuf {
+        computer::in_home(path).unwrap_or(path).to_owned()
+    }
+
     async fn read(
         &self,
         path: &Path,
         range: Option<Range<u64>>,
     ) -> Result<FileRead, ComputerError> {
         let call = Call::Read {
-            path: path.to_owned(),
+            path: self.expand_home(path),
             range: range.as_ref().map(|range| (range.start, range.end)),
         };
         let (data, size) = match self.call_once(&call).await? {
@@ -138,7 +153,7 @@ impl Computer for RemoteComputer {
         data: &[u8],
     ) -> Result<(), ComputerError> {
         let call = Call::Write {
-            path: path.to_owned(),
+            path: self.expand_home(path),
             data: data.to_vec(),
         };
         self.call_once(&call).await.and_then(helpers::ok)
@@ -150,7 +165,7 @@ impl Computer for RemoteComputer {
         data: &[u8],
     ) -> Result<(), ComputerError> {
         let call = Call::Append {
-            path: path.to_owned(),
+            path: self.expand_home(path),
             data: data.to_vec(),
         };
         self.call_once(&call).await.and_then(helpers::ok)
@@ -158,7 +173,7 @@ impl Computer for RemoteComputer {
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
         let call = Call::List {
-            path: path.to_owned(),
+            path: self.expand_home(path),
         };
         match self.call_once(&call).await? {
             Reply::Entries { entries } =>
@@ -169,7 +184,7 @@ impl Computer for RemoteComputer {
 
     async fn create_dir(&self, path: &Path) -> Result<(), ComputerError> {
         let call = Call::CreateDir {
-            path: path.to_owned(),
+            path: self.expand_home(path),
         };
         self.call_once(&call).await.and_then(helpers::ok)
     }
@@ -181,8 +196,8 @@ impl Computer for RemoteComputer {
         replace: bool,
     ) -> Result<(), ComputerError> {
         let call = Call::Rename {
-            from: from.to_owned(),
-            to: to.to_owned(),
+            from: self.expand_home(from),
+            to: self.expand_home(to),
             replace,
         };
         self.call_once(&call).await.and_then(helpers::ok)
@@ -194,7 +209,7 @@ impl Computer for RemoteComputer {
         recursive: bool,
     ) -> Result<(), ComputerError> {
         let call = Call::Remove {
-            path: path.to_owned(),
+            path: self.expand_home(path),
             recursive,
         };
         self.call_once(&call).await.and_then(helpers::ok)
@@ -414,6 +429,10 @@ mod test {
 
         async fn exec(&self, _: Exec) -> Result<ExecStream, ComputerError> {
             Err(ComputerError::Unavailable)
+        }
+
+        fn expand_home(&self, path: &Path) -> PathBuf {
+            path.to_owned()
         }
 
         async fn read(

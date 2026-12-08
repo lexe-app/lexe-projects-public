@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     computer::{ComputerError, EntryKind},
-    tools::{Tool, ToolContext, ToolError, args, path, truncate},
+    tools::{Tool, ToolContext, ToolError, args, model_path, truncate},
 };
 
 /// How many entries are shown unless the model asks for more.
@@ -72,7 +72,7 @@ impl Tool for ListTool {
             limit.map_or(DEFAULT_LIMIT, |limit| limit.max(1.0) as usize);
 
         let computer = cx.computer().await?;
-        let mut entries = match computer.list(&path(shown)).await {
+        let mut entries = match computer.list(model_path(shown)).await {
             Ok(entries) => entries,
             Err(ComputerError::NotFound(_)) =>
                 return Err(ToolError::Failed(format!(

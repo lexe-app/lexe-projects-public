@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    computer::{Exec, ExecEvent, ExitStatus},
+    computer::{Computer, Exec, ExecEvent, ExitStatus},
     tools::{self, Tool, ToolContext, ToolError, args, truncate},
 };
 
@@ -109,16 +109,20 @@ impl Tool for SearchTool {
         let limit = input
             .limit
             .map_or(DEFAULT_LIMIT, |limit| limit.max(1.0) as usize);
-        Self::search(cx, Self::command(&input), limit).await
+        let computer = cx.computer().await?;
+        let exec = Self::command(&input, computer);
+        Self::search(computer, exec, limit).await
     }
 }
 
 impl SearchTool {
-    /// The command that searches as `input` asks: ripgrep where there is one,
-    /// else grep, each printing a NUL after a file's name.
-    fn command(input: &Input) -> Exec {
+    /// The command that searches as `input` asks on `computer`: ripgrep
+    /// where there is one, else grep, each printing a NUL after a file's
+    /// name.
+    fn command(input: &Input, computer: &dyn Computer) -> Exec {
         let path = input.path.as_deref().filter(|path| !path.is_empty());
-        let path = tools::path(path.unwrap_or("."));
+        let path = tools::model_path(path.unwrap_or("."));
+        let path = computer.expand_home(path);
         let path = path.to_string_lossy();
         let path = if path.is_empty() { "." } else { &path };
 
@@ -189,11 +193,11 @@ impl SearchTool {
 
     /// Runs `exec`, a search, reading up to `limit` matches.
     async fn search(
-        cx: &mut ToolContext<'_>,
+        computer: &dyn Computer,
         exec: Exec,
         limit: usize,
     ) -> Result<String, ToolError> {
-        let mut events = cx.computer().await?.exec(exec).await?;
+        let mut events = computer.exec(exec).await?;
         let mut results = Results::new(limit);
         let mut errors = Vec::new();
         // Ends early once there are more matches than wanted, which kills it.
@@ -351,13 +355,11 @@ impl Results {
 
 #[cfg(test)]
 mod test {
-    use lexe_bot_core::ids::NodeId;
-    use lexe_byte_array::ByteArray;
+    use lexe_bot_core::session::ComputerState;
 
     use super::*;
     use crate::{
-        computer::{Computer, local::LocalComputer},
-        test_utils::RecordingSink,
+        computer::local::LocalComputer, test_utils::MemoryComputer,
         tools::test::failure,
     };
 
@@ -400,14 +402,16 @@ mod test {
     #[test]
     fn arguments_are_quoted_for_the_shell() {
         assert_eq!(SearchTool::quote("it's"), r"'it'\''s'");
-        let exec = SearchTool::command(&input(json!({
+        let input = input(json!({
             "pattern": "a'b",
             "path": "~/src",
             "glob": "*.rs",
             "ignoreCase": true,
             "literal": true,
             "context": 2,
-        })));
+        }));
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let exec = SearchTool::command(&input, &computer);
         let script = &exec.argv[2];
         assert!(
             script.contains(
@@ -441,14 +445,11 @@ mod test {
             json: Value,
             path_env: Option<&str>,
         ) -> Result<String, ToolError> {
-            let mut exec = SearchTool::command(&input(json));
+            let mut exec = SearchTool::command(&input(json), computer);
             if let Some(path_env) = path_env {
                 exec.env.push(("PATH".to_owned(), path_env.to_owned()));
             }
-            let mut sink = RecordingSink::default();
-            let item = NodeId::from_array([1; 16]);
-            let mut cx = ToolContext::new(computer, &mut sink, item);
-            SearchTool::search(&mut cx, exec, DEFAULT_LIMIT).await
+            SearchTool::search(computer, exec, DEFAULT_LIMIT).await
         }
         let search = |json, path_env| search_with(&computer, json, path_env);
 
@@ -469,11 +470,11 @@ mod test {
                     println!(\"Hello\");"
             );
 
-            let found = search(
-                json!({ "pattern": "bye", "path": "notes.txt" }),
-                path_env,
-            );
-            assert_eq!(found.await.unwrap(), "notes.txt:2: bye");
+            for path in ["notes.txt", "~/notes.txt"] {
+                let found =
+                    search(json!({ "pattern": "bye", "path": path }), path_env);
+                assert_eq!(found.await.unwrap(), "notes.txt:2: bye");
+            }
             let found = search(json!({ "pattern": "nothing here" }), path_env);
             assert_eq!(found.await.unwrap(), "No matches found");
             let found =

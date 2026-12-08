@@ -26,7 +26,9 @@ pub mod server;
 /// them in one frame, in base64, a third larger than they are.
 pub const MAX_WRITE: u64 = 32 << 20;
 
-/// The machine the agent's tools act on.
+/// The machine the agent's tools act on. A path it is given is from where
+/// commands start, unless it is absolute or starts with `~`, the home
+/// directory.
 #[async_trait]
 pub trait Computer: Send + Sync {
     /// Where it is now.
@@ -38,6 +40,11 @@ pub trait Computer: Send + Sync {
 
     /// Starts `cmd`. Dropping the stream kills it.
     async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError>;
+
+    /// `path` with a leading `~` expanded, as an argument of a command
+    /// takes it: dropped where commands start in the home directory, and
+    /// otherwise made the home directory's absolute path.
+    fn expand_home(&self, path: &Path) -> PathBuf;
 
     /// The file at `path`, or the bytes of it in `range`, with its size.
     async fn read(
@@ -98,6 +105,12 @@ pub trait Computer: Send + Sync {
     async fn connect(&self, port: u16) -> Result<Connection, ComputerError>;
 }
 
+/// The rest of `path` after a leading `~`, the home directory, if it has
+/// one.
+pub fn in_home(path: &Path) -> Option<&Path> {
+    path.strip_prefix("~").ok()
+}
+
 /// A stream to a port of the computer, from [`Computer::connect`].
 pub type Connection = Box<dyn Duplex>;
 
@@ -112,7 +125,7 @@ pub struct Exec {
     /// The program and its arguments, as for `execve`: a shell command is
     /// `["sh", "-c", command]`.
     pub argv: Vec<String>,
-    /// The working directory; `None` for the agent's home directory.
+    /// The working directory; `None` for where commands start.
     pub cwd: Option<PathBuf>,
     /// Set on top of the computer's environment.
     pub env: Vec<(String, String)>,

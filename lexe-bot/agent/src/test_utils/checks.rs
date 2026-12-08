@@ -131,6 +131,16 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     );
     assert!(computer.list(Path::new("nowhere")).await.is_err());
 
+    // A path from `~` is from the home directory.
+    let read = computer
+        .read(Path::new("~/docs/a.txt"), None)
+        .await
+        .unwrap();
+    assert_eq!(read.data, b"hello");
+    assert_eq!(computer.list(Path::new("~")).await.unwrap().len(), 2);
+    let expanded = computer.expand_home(Path::new("~/docs"));
+    assert_eq!(home.join(expanded), home.join("docs"));
+
     // Appended to, in a directory that exists.
     let path = Path::new;
     computer
@@ -174,7 +184,7 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     assert!(computer.list(path("docs/sub")).await.is_err());
     computer.remove(path("docs/a.txt"), false).await.unwrap();
     assert!(computer.list(path("docs")).await.unwrap().is_empty());
-    for home in [path(""), home] {
+    for home in [path(""), path("~"), home] {
         let removed = computer.remove(home, true).await;
         assert!(matches!(removed, Err(ComputerError::PermissionDenied(_))));
         let renamed = computer.rename(home, path("moved"), false).await;

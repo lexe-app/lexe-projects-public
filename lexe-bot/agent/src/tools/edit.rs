@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::tools::{Tool, ToolContext, ToolError, args, changes, path, read};
+use crate::tools::{
+    Tool, ToolContext, ToolError, args, changes, model_path, read,
+};
 
 pub struct EditTool;
 
@@ -120,12 +122,9 @@ impl Tool for EditTool {
             return Err(ToolError::Failed(msg.to_owned()));
         }
         let computer = cx.computer().await?;
-        let path = path(&shown);
+        let path = model_path(&shown);
         // One byte past the cap tells a file over it.
-        let raw = computer
-            .read(&path, Some(0..read::MAX_FILE + 1))
-            .await?
-            .data;
+        let raw = computer.read(path, Some(0..read::MAX_FILE + 1)).await?.data;
         if u64::try_from(raw.len()).is_ok_and(|len| len > read::MAX_FILE) {
             return Err(ToolError::Failed(format!(
                 "{shown} is too large to edit. Use shell to change it."
@@ -155,7 +154,7 @@ impl Tool for EditTool {
             false => edited,
         };
         computer
-            .write(&path, format!("{bom}{edited}").as_bytes())
+            .write(path, format!("{bom}{edited}").as_bytes())
             .await?;
         let n = edits.len();
         Ok(format!("Successfully replaced {n} block(s) in {shown}."))

@@ -43,7 +43,8 @@ impl Tool for ShellTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bash command in the home directory. Returns stdout and \
+        "Execute a bash command. It starts in the home directory, unless the \
+         prompt names another folder for commands. Returns stdout and \
          stderr. Output is truncated to last 2000 lines or 50KB (whichever \
          is hit first). Optionally provide a timeout in seconds. The exit \
          status is reported for you: a command that exits non-zero has the \
@@ -267,8 +268,9 @@ mod test {
     fn the_description_says_the_status_is_reported() {
         let line = ShellTool::exited("N");
         let said = format!(
-            "Execute a bash command in the home directory. Returns stdout and \
-             stderr. Output is truncated to last 2000 lines or 50KB \
+            "Execute a bash command. It starts in the home directory, unless \
+             the prompt names another folder for commands. Returns stdout \
+             and stderr. Output is truncated to last 2000 lines or 50KB \
              (whichever is hit first). Optionally provide a timeout in \
              seconds. The exit status is reported for you: a command that \
              exits non-zero has the line \"{line}\" after its output, and \

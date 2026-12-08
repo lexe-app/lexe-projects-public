@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
-    computer::local::reach::Reach,
+    computer::{self, local::reach::Reach},
     tools::{Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
@@ -237,10 +237,8 @@ mod helpers {
         if dotted || path.chars().any(misleads) {
             return None;
         }
-        match path.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') =>
-                Some(home.join(rest.trim_start_matches('/'))),
-            Some(_) => None,
+        match computer::in_home(Path::new(path)) {
+            Some(rest) => Some(home.join(rest)),
             None => path.starts_with('/').then(|| PathBuf::from(path)),
         }
     }

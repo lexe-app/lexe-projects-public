@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::tools::{
-    Tool, ToolContext, ToolError, args, path,
+    Tool, ToolContext, ToolError, args, model_path,
     truncate::{self, Limit},
 };
 
@@ -82,7 +82,10 @@ impl Tool for ReadTool {
             limit,
         } = args(input)?;
         let computer = cx.computer().await?;
-        let data = computer.read(&path(&shown), Some(0..MAX_FILE)).await?.data;
+        let data = computer
+            .read(model_path(&shown), Some(0..MAX_FILE))
+            .await?
+            .data;
         if data[..data.len().min(BINARY_CHECK)].contains(&0) {
             let size = truncate::size(data.len());
             return Ok(format!(

@@ -1175,8 +1175,9 @@ impl SaveAttachment {
         // so nothing is saved over one. However, `Computer` has no write that
         // only creates, so a file made between this check and the write, such
         // as by a program left running on the computer, is replaced.
-        let (shown, path) = (&input.path, agent_tools::path(&input.path));
-        match computer.read(&path, Some(0..0)).await {
+        let shown = &input.path;
+        let path = agent_tools::model_path(shown);
+        match computer.read(path, Some(0..0)).await {
             Err(ComputerError::NotFound(_)) => (),
             Ok(_) =>
                 return Err(ToolError::Failed(format!(
@@ -1185,7 +1186,7 @@ impl SaveAttachment {
                 ))),
             Err(error) => return Err(error.into()),
         }
-        computer.write(&path, &data).await?;
+        computer.write(path, &data).await?;
         let saved = json!({
             "account": account,
             "saved": shown,
@@ -2498,7 +2499,7 @@ mod helpers {
         shown: &str,
         (verb, done): (&str, &str),
     ) -> Result<Regular, ToolError> {
-        let path = agent_tools::path(shown);
+        let path = agent_tools::model_path(shown);
         let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
             return Err(ToolError::Failed(format!("{shown} isn't a file")));
         };
@@ -2510,7 +2511,11 @@ mod helpers {
         let entry = entries.into_iter().find(|entry| entry.name == name);
         let why = match entry.map(|entry| (entry.kind, entry.size)) {
             Some((EntryKind::File, size)) =>
-                return Ok(Regular { name, path, size }),
+                return Ok(Regular {
+                    name,
+                    path: path.to_owned(),
+                    size,
+                }),
             None => "nothing is there".to_owned(),
             Some((EntryKind::Dir, _)) => "it is a directory".to_owned(),
             Some((EntryKind::Symlink, _)) =>
