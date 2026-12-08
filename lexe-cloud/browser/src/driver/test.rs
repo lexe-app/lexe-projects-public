@@ -546,15 +546,7 @@ fn a_refusals_debug_leaves_out_the_pages_words() {
 /// a click takes.
 #[tokio::test(start_paused = true)]
 async fn no_log_line_carries_a_pages_or_a_persons_words() {
-    let captured = Captured::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(Level::TRACE)
-        .with_span_events(FmtSpan::FULL)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let (captured, _logging) = Captured::start();
 
     // Each found nowhere else.
     let host = "host-k7q.example";
@@ -1186,10 +1178,25 @@ pub(super) fn test_driver() -> Driver {
 
 /// What a subscriber wrote.
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Captured(Arc<Mutex<Vec<u8>>>);
 
 impl Captured {
-    fn lines(&self) -> Vec<String> {
+    /// What a subscriber of every level and target writes while the guard
+    /// lives, on this thread.
+    pub(super) fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+        let captured = Self::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(Level::TRACE)
+            .with_span_events(FmtSpan::FULL)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        (captured, guard)
+    }
+
+    pub(super) fn lines(&self) -> Vec<String> {
         let bytes = self.0.lock().unwrap();
         let text = String::from_utf8_lossy(&bytes);
         text.lines().map(str::to_owned).collect()
@@ -1310,7 +1317,7 @@ pub(super) fn config() -> Config {
     }
 }
 
-fn serve(browser: &FakeBrowser, url: &str, title: &str) {
+pub(super) fn serve(browser: &FakeBrowser, url: &str, title: &str) {
     let root = json!({
         "nodeId": "1", "ignored": false, "role": { "value": "RootWebArea" },
         "name": { "value": title }, "childIds": [], "backendDOMNodeId": 1,

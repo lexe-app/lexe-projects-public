@@ -1,17 +1,18 @@
 //! Drives the browser of a computer, Brave or another Chromium, over its
 //! DevTools protocol.
 //!
-//! lexe.bot's `lexebot` drives its homes' browsers with this crate, and
-//! relies on these promises. Each names the tests that hold it, or says that
-//! none does:
+//! lexe.bot's `lexebot` drives its homes' browsers with this crate, and the
+//! browser service in `lexe-cloud-client` drives a desktop's, for the CLI.
+//! lexebot relies on these promises. Each names the tests that hold it, or
+//! says that none does:
 //!
 //! - No log line carries a page's address, title or text, anything typed, a
 //!   file's name or a DevTools endpoint's id
 //!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`). A
 //!   refusal's `Debug` leaves out the page's words
 //!   (`driver::test::a_refusals_debug_leaves_out_the_pages_words`).
-//! - A password field's value is never read
-//!   (`page::test::a_passwords_value_never_shows`,
+//! - A password field's value is never read, but by the steps of `raw-page`
+//!   (below) (`page::test::a_passwords_value_never_shows`,
 //!   `page::test::a_password_field_made_plain_stays_hidden`).
 //! - A hostile page can make no step panic, hang or grow without bound. No test
 //!   gives a step a page made to break it; the bounds each have one:
@@ -52,12 +53,12 @@
 //!   `browser::act::test::a_secret_goes_only_to_its_sites`,
 //!   `browser::act::test::a_moved_cursor_gets_nothing` and
 //!   `browser::act::test::a_secret_is_typed_by_its_name` hold the rest.
-//! - The driver adds a [`Guarded`](driver::act::Guarded) text to no answer. Its
-//!   field is marked before the text goes in, and from then on, while the tab
-//!   lives, reads as a password field in that act's answer and every later one:
-//!   what the field holds, as typed or as the page changed it, never shows as
-//!   its value, and, if 4 characters or more, shows as `•••` in each name in
-//!   the field's frame
+//! - The driver adds a [`Guarded`](driver::act::Guarded) text to no answer but
+//!   those of the steps of `raw-page` (below). Its field is marked before the
+//!   text goes in, and from then on, while the tab lives, reads as a password
+//!   field in that act's answer and every later one: what the field holds, as
+//!   typed or as the page changed it, never shows as its value, and, if 4
+//!   characters or more, shows as `•••` in each name in the field's frame
 //!   (`driver::test::a_field_a_secret_went_into_reads_as_a_password_field`,
 //!   `driver::test::a_hidden_field_stays_hidden_in_its_tab`,
 //!   `driver::test::a_hidden_value_shows_as_dots_in_names`,
@@ -91,6 +92,23 @@
 //!   comes back only as a tab at a web address or a blank one
 //!   (`driver::test::a_kept_tab_not_at_a_web_address_isnt_given_back`). The
 //!   shell may still swap which session has which of those tabs.
+//! - The steps of the feature `raw-page` read the page as it is, beyond a
+//!   read's lines: a picture of it (`Driver::screenshot`), what a script of the
+//!   caller's gives in it (`Driver::eval`), and whether a selector matches in
+//!   it (`Driver::selects`). They reach what the lines leave out, a password
+//!   field's value and a `Guarded` text in its field among it. No crate that a
+//!   released `lexebot` is built with turns the feature on: only the CLI's
+//!   service, `lexe-cloud-client`, does. No crate depends on that but the root
+//!   workspace's `lexe-cloud/backend`, which shares its code, and no crate of
+//!   lexe.bot's reaches it, by any path, but through that one: lexe.bot's
+//!   backend, in its tests, and its end-to-end tests, which build a `lexebot`
+//!   with the feature on. A released `lexebot` is built as that package alone,
+//!   so it contains none of these steps, and lexe.bot's source names none
+//!   (`test::raw_page_is_the_clis_alone`, `test::raw_page_holes_are_found`). A
+//!   build of a whole workspace turns the feature on for each crate in it. What
+//!   they give goes to the caller alone: no log line carries it
+//!   (`driver::raw::test::no_log_line_carries_what_a_raw_step_reads`), and no
+//!   file is written of it, by the code.
 //!
 //! A change that touches one of these needs lexe.bot's reading.
 //!
@@ -106,3 +124,5 @@ pub mod driver;
 pub mod fake;
 pub mod machine;
 pub mod page;
+#[cfg(test)]
+mod test;

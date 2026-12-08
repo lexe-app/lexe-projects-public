@@ -11,6 +11,11 @@ publish = false
 workspace = true
 
 [features]
+# The steps that read the page as it is, beyond a read's lines: a picture of
+# it, a script's result in it, and whether a selector matches in it. For the
+# CLI's service alone: lexe.bot's agent has none of them (the crate's
+# promises).
+raw-page = []
 # The fake browser and the computer it runs on, for other crates' tests.
 test-utils = []
 
@@ -46,4 +51,5 @@ tokio = { workspace = true, features = [
     "rt",
     "test-util",
 ] }
+toml = { workspace = true }
 tracing-subscriber = { workspace = true }

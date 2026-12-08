@@ -1504,6 +1504,160 @@ pub mod accessibility {
     }
 }
 
+/// The commands that only the steps of the feature `raw-page` send, of
+/// each domain, which read the page as it is.
+#[cfg(any(test, feature = "raw-page"))]
+pub mod raw {
+    use serde_json::Value;
+
+    use super::*;
+
+    /// `Page.captureScreenshot` of a PNG, of the viewport or of `clip`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CaptureScreenshot {
+        pub format: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub clip: Option<Clip>,
+        pub capture_beyond_viewport: bool,
+    }
+
+    /// A part of the page, in CSS pixels.
+    #[derive(Serialize)]
+    pub struct Clip {
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+        pub scale: f64,
+    }
+
+    /// The picture, as the browser's base64.
+    #[derive(Deserialize)]
+    pub struct Screenshot {
+        pub data: String,
+    }
+
+    impl Command for CaptureScreenshot {
+        const METHOD: &'static str = "Page.captureScreenshot";
+        type Returns = Screenshot;
+    }
+
+    /// `Page.getLayoutMetrics`, for the size of the whole page.
+    #[derive(Serialize)]
+    pub struct GetContentSize {}
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct ContentMetrics {
+        pub css_content_size: ContentSize,
+    }
+
+    /// The page's size, in CSS pixels.
+    #[derive(Debug, Deserialize)]
+    pub struct ContentSize {
+        pub width: f64,
+        pub height: f64,
+    }
+
+    impl Command for GetContentSize {
+        const METHOD: &'static str = "Page.getLayoutMetrics";
+        type Returns = ContentMetrics;
+    }
+
+    /// A node's id in the `DOM` domain's view of the document, which a
+    /// `DOM.getDocument` gives anew. 0 is none.
+    #[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct NodeId(pub i64);
+
+    /// `DOM.getDocument`, the main frame's, without its children.
+    #[derive(Serialize)]
+    pub struct GetDocument {
+        pub depth: i32,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct Document {
+        pub root: Root,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Root {
+        pub node_id: NodeId,
+    }
+
+    impl Command for GetDocument {
+        const METHOD: &'static str = "DOM.getDocument";
+        type Returns = Document;
+    }
+
+    /// `DOM.querySelector`: the first node under `node_id` that `selector`
+    /// matches.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct QuerySelector {
+        pub node_id: NodeId,
+        pub selector: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Selected {
+        pub node_id: NodeId,
+    }
+
+    impl Command for QuerySelector {
+        const METHOD: &'static str = "DOM.querySelector";
+        type Returns = Selected;
+    }
+
+    /// `Runtime.evaluate` of `expression` in the main frame, its result
+    /// given as JSON, once a promise it gives settles.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Evaluate {
+        pub expression: String,
+        pub return_by_value: bool,
+        pub await_promise: bool,
+        pub user_gesture: bool,
+        /// How long it may run before the browser ends it, in ms; not
+        /// counting the wait for a promise.
+        pub timeout: f64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Evaluated {
+        pub result: RemoteObject,
+        pub exception_details: Option<ExceptionDetails>,
+    }
+
+    /// A value of the page's.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RemoteObject {
+        /// As JSON, unless it is `undefined` or has no JSON.
+        pub value: Option<Value>,
+        /// What has no JSON, as `NaN`, `-0` or `1n`.
+        pub unserializable_value: Option<String>,
+        pub description: Option<String>,
+    }
+
+    /// What the expression threw.
+    #[derive(Deserialize)]
+    pub struct ExceptionDetails {
+        pub text: String,
+        pub exception: Option<RemoteObject>,
+    }
+
+    impl Command for Evaluate {
+        const METHOD: &'static str = "Runtime.evaluate";
+        type Returns = Evaluated;
+    }
+}
+
 mod helpers {
     use super::*;
 

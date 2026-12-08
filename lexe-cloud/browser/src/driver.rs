@@ -66,6 +66,8 @@ use super::{
 pub mod act;
 mod download;
 pub mod live;
+#[cfg(any(test, feature = "raw-page"))]
+mod raw;
 #[cfg(test)]
 mod test;
 

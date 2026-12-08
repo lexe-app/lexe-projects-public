@@ -183,6 +183,8 @@ tokio = { version = "1" }
 # WebSockets over tokio: the clients' and lexebot's to the backend, and
 # axum's, as a client in hostd's tests.
 tokio-tungstenite = { version = "0.29", default-features = false }
+# TOML, as the browser crate's tests read the workspaces' manifests
+toml = "0.9"
 # `Service` and `Layer`-based async middleware
 tower = { version = "0.5" }
 # Scoped, structured logging for asynchronous systems

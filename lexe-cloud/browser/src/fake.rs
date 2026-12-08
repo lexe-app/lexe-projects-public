@@ -151,6 +151,14 @@ struct Fake {
     /// Whether it never draws its pages anew, so that a picture of one goes
     /// unanswered.
     undrawn: bool,
+    /// The size of each whole page, in CSS pixels, if not
+    /// [`FakeBrowser::CONTENT`].
+    content: Option<(f64, f64)>,
+    /// The selectors that match a node of any page.
+    selected: HashSet<String>,
+    /// What each script evaluated answers, as `Runtime.evaluate`'s result;
+    /// `undefined` if none.
+    evaluated: Option<Value>,
     /// The kind of each input event it was sent, in order.
     inputs: Vec<String>,
     /// What it does with a download: `allowAndName` saves it, and any
@@ -233,7 +241,9 @@ impl FakeBrowser {
     /// Each tab's viewport, in CSS pixels, and the widest frame of it.
     pub(crate) const VIEWPORT: (u32, u32) = (640, 400);
     /// The data of each picture asked of a page, in place of a JPEG's.
-    pub(crate) const SCREENSHOT: &str = "screenshot-of-the-page";
+    pub const SCREENSHOT: &str = "screenshot-of-the-page";
+    /// The size of each whole page, in CSS pixels.
+    pub(crate) const CONTENT: (u32, u32) = (640, 30_000);
 
     /// A browser on a computer, which runs it.
     pub fn on_machine() -> (Self, Arc<MemoryMachine>) {
@@ -457,6 +467,25 @@ impl FakeBrowser {
     /// its drawing.
     pub fn never_draw(&self) {
         self.0.lock().unwrap().undrawn = true;
+    }
+
+    /// Makes each whole page `width` by `height` CSS pixels, as its styles
+    /// may.
+    pub fn set_content(&self, width: f64, height: f64) {
+        self.0.lock().unwrap().content = Some((width, height));
+    }
+
+    /// Has `selector` match a node of any page from now on. One with `[[`
+    /// in it is refused, as the browser refuses one it can't read.
+    pub fn select(&self, selector: &str) {
+        self.0.lock().unwrap().selected.insert(selector.to_owned());
+    }
+
+    /// Has each script evaluated from now on answer `answer`, as
+    /// `Runtime.evaluate`'s result, with its `result` and any
+    /// `exceptionDetails`.
+    pub fn on_eval(&self, answer: Value) {
+        self.0.lock().unwrap().evaluated = Some(answer);
     }
 
     /// The kind of each input event it was sent, in order.
@@ -873,9 +902,17 @@ impl Fake {
                 });
                 let mut shown = viewport.clone();
                 shown["scale"] = json!(1);
+                let (width, height) = self.content.unwrap_or_else(|| {
+                    let (width, height) = FakeBrowser::CONTENT;
+                    (width.into(), height.into())
+                });
+                let content = json!({
+                    "x": 0, "y": 0, "width": width, "height": height,
+                });
                 result(json!({
                     "cssLayoutViewport": viewport,
                     "cssVisualViewport": shown,
+                    "cssContentSize": content,
                 }))
             }
             "Page.navigate" =>
@@ -1178,6 +1215,22 @@ impl Fake {
             }
             "Page.captureScreenshot" =>
                 result(json!({ "data": FakeBrowser::SCREENSHOT })),
+            "DOM.getDocument" => result(json!({
+                "root": { "nodeId": 1, "nodeType": 9, "nodeName": "#document" },
+            })),
+            "DOM.querySelector" => {
+                let selector = params["selector"].as_str().unwrap_or_default();
+                let matches = self.selected.contains(selector);
+                match selector.contains("[[") {
+                    true => error("DOM Error while querying"),
+                    false =>
+                        result(json!({ "nodeId": i64::from(matches) * 2 })),
+                }
+            }
+            "Runtime.evaluate" => {
+                let undefined = json!({ "result": { "type": "undefined" } });
+                result(self.evaluated.clone().unwrap_or(undefined))
+            }
             "Network.enable"
             | "Page.enable"
             | "Target.activateTarget"
