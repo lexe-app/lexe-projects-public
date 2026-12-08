@@ -3,7 +3,8 @@
 //! its owner agreed ([`session`](crate::session)). hostd ends the encryption
 //! rather than the tenant: it is in the measured image already, and the
 //! tenant's VNC server is reachable from the host alone. The desktop's sound
-//! ([`audio`](crate::audio)) goes the same way, one way.
+//! ([`audio`](crate::audio)) goes the same way, one way, through the same
+//! [`open`].
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -48,6 +49,9 @@ const MAX_PAYLOAD: usize = 64 * 1024;
 /// The largest message the client may send: a pasted clipboard is the
 /// largest thing a VNC client sends.
 const MAX_MESSAGE: usize = 1024 * 1024;
+/// How long connecting to a tenant's server may take. A container on the
+/// host's own veth accepts at once, or refuses.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a desktop's client may send nothing, not even a ping, before
 /// hostd takes it for gone: twice the 30 s at which the control plane's
 /// relay pings (its `KEEPALIVE`).
@@ -60,13 +64,36 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// connect. It ends a tenant's start, so it is short.
 const START_POLL: Duration = Duration::from_millis(50);
 
-/// Where the tenants' VNC servers are.
+/// The desktop: Xvnc, both ways.
+const DESKTOP: TenantStream = TenantStream {
+    name: "desktop",
+    port: VNC_PORT,
+    max_message: MAX_MESSAGE,
+    flow: Flow::Both,
+    unreachable: SessionError::NoDesktop,
+};
+
+/// Where the tenants' servers of one stream are: their VNC servers, or
+/// their sound's encoders.
 #[derive(Copy, Clone, Debug)]
-pub enum Vnc {
+pub enum Servers {
     /// In each slot's container, at the address nixos-containers gives it.
     Containers,
-    /// One VNC server shows every tenant's desktop: `--platform none`'s.
+    /// One server for every tenant: `--platform none`'s.
     Fake(SocketAddr),
+}
+
+/// One of a tenant's streams, each over a WebSocket of its own.
+pub struct TenantStream {
+    /// What it carries, for the logs.
+    pub name: &'static str,
+    /// Where its server listens in every tenant (`tenant.nix`).
+    pub port: u16,
+    /// The largest message the client may send.
+    pub max_message: usize,
+    pub flow: Flow,
+    /// The error for a server that doesn't answer.
+    pub unreachable: fn(anyhow::Error) -> SessionError,
 }
 
 /// Which way a tenant's stream goes over its WebSocket.
@@ -92,22 +119,38 @@ pub async fn desktop(
     LxQuery(SessionQuery { session }): LxQuery<SessionQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
+    open(&state, state.vnc, &DESKTOP, tenant_id, session, upgrade).await
+}
+
+/// Opens `tenant_id`'s `stream`, whose server is among `servers`, with
+/// `session`: the session opens once, the tenant must run, and its server
+/// must answer before the socket opens.
+pub async fn open(
+    state: &RouterState,
+    servers: Servers,
+    stream: &'static TenantStream,
+    tenant_id: TenantId,
+    session: SessionId,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, SessionError> {
     let upgrade =
         upgrade.map_err(|e| SessionError::BadRequest(e.body_text()))?;
 
     let key = state.sessions.open(&session, &tenant_id)?;
-    let slot = running_slot(&state, &tenant_id).await?;
-    let vnc = connect(state.vnc, &slot)
+    let slot = running_slot(state, &tenant_id).await?;
+    let server = servers
+        .connect(&slot, stream.port)
         .await
-        .map_err(SessionError::NoDesktop)?;
+        .map_err(stream.unreachable)?;
 
-    tracing::info!("Opening the desktop of tenant {tenant_id}");
-    let response = upgrade.max_message_size(MAX_MESSAGE).on_upgrade(
+    let name = stream.name;
+    tracing::info!("Opening the {name} of tenant {tenant_id}");
+    let response = upgrade.max_message_size(stream.max_message).on_upgrade(
         move |socket| async move {
-            match serve(socket, vnc, &key, Flow::Both).await {
-                Ok(()) => tracing::info!("Closed the desktop of {tenant_id}"),
+            match serve(socket, server, &key, stream.flow).await {
+                Ok(()) => tracing::info!("Closed the {name} of {tenant_id}"),
                 Err(e) =>
-                    tracing::warn!("Closed the desktop of {tenant_id}: {e:#}"),
+                    tracing::warn!("Closed the {name} of {tenant_id}: {e:#}"),
             }
         },
     );
@@ -115,7 +158,7 @@ pub async fn desktop(
 }
 
 /// The slot of `tenant_id`, if it runs.
-pub async fn running_slot(
+async fn running_slot(
     state: &RouterState,
     tenant_id: &TenantId,
 ) -> Result<String, SessionError> {
@@ -130,8 +173,8 @@ pub async fn running_slot(
 
 /// Waits until the VNC server of the tenant in `slot` accepts connections,
 /// for at most [`START_TIMEOUT`].
-pub async fn wait_for_desktop(vnc: Vnc, slot: &str) -> anyhow::Result<()> {
-    let addr = vnc_addr(vnc, slot).await?;
+pub async fn wait_for_desktop(vnc: Servers, slot: &str) -> anyhow::Result<()> {
+    let addr = vnc.addr(slot, VNC_PORT).await?;
     let accepts = async {
         loop {
             let connect = TcpStream::connect(addr);
@@ -149,15 +192,31 @@ pub async fn wait_for_desktop(vnc: Vnc, slot: &str) -> anyhow::Result<()> {
         })
 }
 
-/// Connects to the VNC server of the tenant in `slot`.
-async fn connect(vnc: Vnc, slot: &str) -> anyhow::Result<TcpStream> {
-    connect_stream(vnc_addr(vnc, slot).await?).await
+impl Servers {
+    /// Connects to the server of the tenant in `slot`, at `port` in its
+    /// container, within [`CONNECT_TIMEOUT`].
+    async fn connect(self, slot: &str, port: u16) -> anyhow::Result<TcpStream> {
+        let addr = self.addr(slot, port).await?;
+        tokio::time::timeout(CONNECT_TIMEOUT, connect_stream(addr))
+            .await
+            .with_context(|| format!("Timed out connecting to {addr}"))?
+    }
+
+    /// Where the server of the tenant in `slot` listens, at `port` in its
+    /// container.
+    async fn addr(self, slot: &str, port: u16) -> anyhow::Result<SocketAddr> {
+        match self {
+            Self::Containers =>
+                Ok(SocketAddr::new(container_ip(slot).await?, port)),
+            Self::Fake(addr) => Ok(addr),
+        }
+    }
 }
 
 /// Connects to a tenant's stream at `addr` without Nagle's algorithm, so
 /// that small messages, a key or a click, go at once rather than wait on a
 /// delayed ACK.
-pub async fn connect_stream(addr: SocketAddr) -> anyhow::Result<TcpStream> {
+async fn connect_stream(addr: SocketAddr) -> anyhow::Result<TcpStream> {
     let stream = TcpStream::connect(addr)
         .await
         .with_context(|| format!("Failed to connect to {addr}"))?;
@@ -167,17 +226,8 @@ pub async fn connect_stream(addr: SocketAddr) -> anyhow::Result<TcpStream> {
     Ok(stream)
 }
 
-/// Where the VNC server of the tenant in `slot` listens.
-async fn vnc_addr(vnc: Vnc, slot: &str) -> anyhow::Result<SocketAddr> {
-    match vnc {
-        Vnc::Containers =>
-            Ok(SocketAddr::new(container_ip(slot).await?, VNC_PORT)),
-        Vnc::Fake(addr) => Ok(addr),
-    }
-}
-
 /// The address of the container in `slot`.
-pub async fn container_ip(slot: &str) -> anyhow::Result<IpAddr> {
+async fn container_ip(slot: &str) -> anyhow::Result<IpAddr> {
     let path = format!("{CONTAINERS_CONF_DIR}/{slot}.conf");
     let conf = tokio::fs::read_to_string(&path)
         .await
@@ -193,7 +243,7 @@ pub async fn container_ip(slot: &str) -> anyhow::Result<IpAddr> {
 /// silent for [`SILENCE_TIMEOUT`], or a message fails to open, which closes
 /// the socket with a policy violation. Returning drops the socket and the
 /// stream.
-pub async fn serve(
+async fn serve(
     socket: WebSocket,
     stream: TcpStream,
     key: &SessionKey,
@@ -307,7 +357,6 @@ pub(crate) mod test {
     use super::*;
     use crate::{
         api::{self, Release},
-        audio::Audio,
         load,
         platform::Platform,
         provision::ProvisionKeys,
@@ -382,13 +431,13 @@ pub(crate) mod test {
 
     pub(crate) async fn fake_host() -> FakeHost {
         let audio_closed = Arc::new(Notify::new());
-        let audio = Audio::Fake(sound_server(audio_closed.clone()).await);
+        let audio = Servers::Fake(sound_server(audio_closed.clone()).await);
         fake_host_with(audio, audio_closed).await
     }
 
     /// A fake host whose sound is `audio`.
     pub(crate) async fn fake_host_with(
-        audio: Audio,
+        audio: Servers,
         audio_closed: Arc<Notify>,
     ) -> FakeHost {
         let host_key = host_key();
@@ -411,7 +460,7 @@ pub(crate) mod test {
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
             key_service: None,
             role: Arc::new(HostRole::default()),
-            vnc: Vnc::Fake(echo_server(vnc_closed.clone()).await),
+            vnc: Servers::Fake(echo_server(vnc_closed.clone()).await),
             audio,
             load: Arc::new(load::test::fixture()),
         });
@@ -554,7 +603,7 @@ pub(crate) mod test {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let vnc = Vnc::Fake(addr);
+        let vnc = Servers::Fake(addr);
         let waiting = LxTask::spawn("wait", wait_for_desktop(vnc, "slot1"));
         tokio::time::sleep(START_POLL * 3).await;
         assert!(!waiting.is_finished());
@@ -570,7 +619,7 @@ pub(crate) mod test {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let started = Instant::now();
-        let err = wait_for_desktop(Vnc::Fake(addr), "slot1")
+        let err = wait_for_desktop(Servers::Fake(addr), "slot1")
             .await
             .unwrap_err();
         assert!(err.to_string().contains("did not start"), "{err}");

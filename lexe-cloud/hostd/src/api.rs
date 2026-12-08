@@ -27,8 +27,8 @@ use tokio::sync::oneshot;
 use tower::{BoxError, ServiceBuilder};
 
 use crate::{
-    audio::{self, Audio},
-    desktop::{self, Vnc},
+    audio,
+    desktop::{self, Servers},
     extract::{LxJson, LxPath, LxQuery},
     key_service::{self, KeyService, KeyServiceError},
     load::Load,
@@ -85,8 +85,8 @@ pub struct RouterState {
     pub key_service: Option<Arc<KeyService>>,
     /// Whether it runs tenants or holds deposits, once it has done either.
     pub role: Arc<HostRole>,
-    pub vnc: Vnc,
-    pub audio: Audio,
+    pub vnc: Servers,
+    pub audio: Servers,
     pub load: Arc<Load>,
 }
 
@@ -536,8 +536,8 @@ mod test {
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
             key_service: None,
             role: Arc::new(HostRole::default()),
-            vnc: Vnc::Fake(([127, 0, 0, 1], 5901).into()),
-            audio: Audio::Fake(([127, 0, 0, 1], 5902).into()),
+            vnc: Servers::Fake(([127, 0, 0, 1], 5901).into()),
+            audio: Servers::Fake(([127, 0, 0, 1], 5902).into()),
             load: Arc::new(load::test::fixture()),
         }
     }

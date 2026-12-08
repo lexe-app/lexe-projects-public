@@ -6,9 +6,6 @@
 //! the moment hostd connects (`tenant.nix`); hostd seals what it reads and
 //! parses none of it. Nothing goes the other way.
 
-use std::{net::SocketAddr, time::Duration};
-
-use anyhow::Context;
 use axum::{
     extract::{
         State,
@@ -17,11 +14,10 @@ use axum::{
     response::Response,
 };
 use lexe_cloud_core::ids::TenantId;
-use tokio::net::TcpStream;
 
 use crate::{
     api::RouterState,
-    desktop::{self, Flow, SessionQuery},
+    desktop::{self, Flow, SessionQuery, TenantStream},
     extract::{LxPath, LxQuery},
     session::SessionError,
 };
@@ -31,18 +27,14 @@ const AUDIO_PORT: u16 = 5902;
 /// The largest message the client may send: it sends hostd nothing but
 /// pings and its close.
 const MAX_MESSAGE: usize = 1024;
-/// How long connecting to a tenant's encoder may take. A container on the
-/// host's own veth accepts at once, or refuses.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Where the tenants' sound encoders are.
-#[derive(Copy, Clone, Debug)]
-pub enum Audio {
-    /// In each slot's container, beside its VNC server.
-    Containers,
-    /// One encoder plays every tenant's sound: `--platform none`'s.
-    Fake(SocketAddr),
-}
+/// The sound: the encoder's, one way.
+const AUDIO: TenantStream = TenantStream {
+    name: "sound",
+    port: AUDIO_PORT,
+    max_message: MAX_MESSAGE,
+    flow: Flow::ToClient,
+    unreachable: SessionError::NoSound,
+};
 
 /// `GET /tenants/{tenant_id}/audio?session=<id>`
 pub async fn audio(
@@ -51,44 +43,13 @@ pub async fn audio(
     LxQuery(SessionQuery { session }): LxQuery<SessionQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
-    let upgrade =
-        upgrade.map_err(|e| SessionError::BadRequest(e.body_text()))?;
-
-    let key = state.sessions.open(&session, &tenant_id)?;
-    let slot = desktop::running_slot(&state, &tenant_id).await?;
-    let encoder = connect(state.audio, &slot)
+    desktop::open(&state, state.audio, &AUDIO, tenant_id, session, upgrade)
         .await
-        .map_err(SessionError::NoSound)?;
-
-    tracing::info!("Opening the sound of tenant {tenant_id}");
-    let response = upgrade.max_message_size(MAX_MESSAGE).on_upgrade(
-        move |socket| async move {
-            match desktop::serve(socket, encoder, &key, Flow::ToClient).await {
-                Ok(()) => tracing::info!("Closed the sound of {tenant_id}"),
-                Err(e) =>
-                    tracing::warn!("Closed the sound of {tenant_id}: {e:#}"),
-            }
-        },
-    );
-    Ok(response)
-}
-
-/// Connects to the encoder of the tenant in `slot`, which starts sending at
-/// once.
-async fn connect(audio: Audio, slot: &str) -> anyhow::Result<TcpStream> {
-    let addr = match audio {
-        Audio::Containers =>
-            SocketAddr::new(desktop::container_ip(slot).await?, AUDIO_PORT),
-        Audio::Fake(addr) => addr,
-    };
-    tokio::time::timeout(CONNECT_TIMEOUT, desktop::connect_stream(addr))
-        .await
-        .with_context(|| format!("Timed out connecting to {addr}"))?
 }
 
 #[cfg(test)]
 mod test {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use futures_util::{SinkExt, StreamExt};
     use lexe_byte_array::ByteArray;
@@ -103,9 +64,12 @@ mod test {
 
     use super::*;
     use crate::{
-        desktop::test::{
-            Client, FakeHost, SOUND, agree, fake_host, fake_host_with,
-            provision, refused, stream_url,
+        desktop::{
+            Servers,
+            test::{
+                Client, FakeHost, SOUND, agree, fake_host, fake_host_with,
+                provision, refused, stream_url,
+            },
         },
         session::test::tenant,
     };
@@ -209,7 +173,7 @@ mod test {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let audio = Audio::Fake(addr);
+        let audio = Servers::Fake(addr);
         let host = fake_host_with(audio, Arc::new(Notify::new())).await;
         provision(&host).await;
         let (_, session) = agree(&host).await;

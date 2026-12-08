@@ -23,7 +23,7 @@ use tokio::process::Command;
 use crate::{
     azure::AzureCvm,
     command,
-    desktop::{self, Vnc},
+    desktop::{self, Servers},
     services::{ChildServices, ServiceStart, SystemdServices},
     storage::{self, DataDisk, NewVolume, OpenError},
     tenants::TenantError,
@@ -220,7 +220,7 @@ impl Runner {
     ) -> Result<(), TenantError> {
         match self {
             Self::Systemd(_) =>
-                desktop::wait_for_desktop(Vnc::Containers, slot).await?,
+                desktop::wait_for_desktop(Servers::Containers, slot).await?,
             Self::Fake(fake) => fake.fails_at(StartStep::Desktop)?,
         }
         Ok(())

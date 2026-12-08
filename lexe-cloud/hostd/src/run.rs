@@ -21,10 +21,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     api::{self, Release, RouterState},
-    audio::Audio,
     azure::AzureCvm,
     cli::{Args, PlatformArg},
-    desktop::Vnc,
+    desktop::Servers,
     key_service::KeyService,
     load::Load,
     platform::Platform,
@@ -73,7 +72,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
             let services = SystemdServices::new(names);
             let runner = SystemdRunner::new(args.data_disks, azure, services);
             let runner = Runner::Systemd(runner);
-            (platform, runner, Vnc::Containers, Audio::Containers)
+            (platform, runner, Servers::Containers, Servers::Containers)
         }
         PlatformArg::None => {
             tracing::warn!(
@@ -90,8 +89,8 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
             let tenant_addr = args.fake_desktop.ip();
             let services = ChildServices::new(commands, tenant_addr)?;
             let runner = Runner::Fake(FakeRunner::new(services)?);
-            let vnc = Vnc::Fake(args.fake_desktop);
-            (Platform::Fake, runner, vnc, Audio::Fake(args.fake_audio))
+            let vnc = Servers::Fake(args.fake_desktop);
+            (Platform::Fake, runner, vnc, Servers::Fake(args.fake_audio))
         }
     };
 
