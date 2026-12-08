@@ -16,7 +16,9 @@ use clap::{Parser, Subcommand};
 use lexe_bot_core::{deploy::Origins, ids::ChatId};
 use lexebot::{
     agent::{self, RealWiring},
-    cli, logging,
+    cli,
+    folders::Access,
+    logging,
     login::Login,
     proxy::Proxy,
     release,
@@ -122,6 +124,12 @@ enum Command {
     Status,
     /// Shows a code to pair a device with this machine's home.
     Pair,
+    /// Lists the folders of this computer you share with the agent, or
+    /// shares or stops sharing one.
+    Folders {
+        #[command(subcommand)]
+        change: Option<FoldersChange>,
+    },
     /// Lists the chats.
     Chats,
     /// Chats in the terminal: with chat `chat`, or a new one.
@@ -136,6 +144,24 @@ enum Command {
     },
     /// Follows the daemon's log.
     Logs,
+}
+
+/// A change to the folders you share with the agent.
+#[derive(Subcommand)]
+enum FoldersChange {
+    /// Shares the folder `dir` with the agent, or changes how. Asks first
+    /// if it is a link, or holds keys or logins.
+    Add {
+        dir: PathBuf,
+        /// For the agent to read, but not change.
+        #[arg(long)]
+        read_only: bool,
+        /// Shares without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Stops sharing the folder shared as `dir`.
+    Remove { dir: PathBuf },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -238,6 +264,24 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<Exit> {
         Command::Status =>
             cli::status(&state_dir()?, args.service, VAULT_KIND).await,
         Command::Pair => cli::pair(&socket()?).await,
+        Command::Folders { change: None } => cli::folders(&socket()?).await,
+        Command::Folders {
+            change:
+                Some(FoldersChange::Add {
+                    dir,
+                    read_only,
+                    yes,
+                }),
+        } => {
+            let access = match read_only {
+                true => Access::Read,
+                false => Access::Change,
+            };
+            cli::share(&socket()?, &dir, access, yes).await
+        }
+        Command::Folders {
+            change: Some(FoldersChange::Remove { dir }),
+        } => cli::unshare(&socket()?, &dir).await,
         Command::Chats => cli::chats(&socket()?).await,
         Command::Chat { chat } => cli::chat(&socket()?, chat).await,
         Command::Send { chat, text } =>

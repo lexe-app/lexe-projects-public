@@ -28,6 +28,10 @@ use crate::{
 /// The agent's own folder, in the home folder: always shared to change.
 pub const OWN: &str = "lexe.bot";
 
+/// What the user reads before sharing a guarded place.
+pub const GUARDED_WARNING: &str =
+    "This folder holds keys or logins: whoever reads them can act as you.";
+
 /// A machine home's shared folders, and its computer's bounds, which each
 /// change of them rebuilds.
 #[derive(Debug)]
@@ -147,6 +151,16 @@ impl Folders {
     pub fn whitelist_for(machine: &Machine, shared: &[Share]) -> Whitelist {
         let home = helpers::real(&machine.home);
         helpers::whitelist(&machine.drives, &home, shared)
+    }
+
+    /// Whether the real path `real` is, or is in, a place that holds keys
+    /// or logins, in the home folder at `home`.
+    pub fn guarded(home: &Path, real: &Path) -> bool {
+        let home = helpers::real(home);
+        let guarded = GUARDED.iter().chain(&GUARDED_HERE);
+        let mut places =
+            guarded.flat_map(|rel| helpers::places(&home, rel, true));
+        places.any(|place| real.starts_with(place))
     }
 
     /// Writes the empty list to `state_dir`, as login does on a machine
@@ -272,6 +286,16 @@ impl Folders {
         *shared = changed;
         self.bounds.send_replace(bounds);
         Ok(())
+    }
+}
+
+impl Access {
+    /// What the agent may do, in words.
+    pub fn shown(self) -> &'static str {
+        match self {
+            Self::Read => "read only",
+            Self::Change => "read and change",
+        }
     }
 }
 
@@ -468,7 +492,11 @@ mod helpers {
     /// `home`: its real path, and a link's own path too, as replacing a link
     /// writes there. A missing place has its plain path if `missing`, and
     /// none otherwise.
-    fn places(home: &Path, rel: &str, missing: bool) -> Vec<PathBuf> {
+    pub(super) fn places(
+        home: &Path,
+        rel: &str,
+        missing: bool,
+    ) -> Vec<PathBuf> {
         let path = home.join(rel);
         match path.canonicalize() {
             Ok(real) if real == path => vec![real],
@@ -673,6 +701,24 @@ mod test {
         assert!(unshared.contains("the agent's own"), "{unshared}");
         folders.unshare(&docs).unwrap();
         assert_eq!(folders.list(), [own]);
+    }
+
+    /// A guarded place, and what is in it, is guarded, though missing or
+    /// reached through a link; what holds it isn't.
+    #[test]
+    fn guarded_places_are_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let keys = home.join("keys");
+        fs::create_dir(&keys).unwrap();
+        symlink(&keys, home.join(".ssh")).unwrap();
+
+        for guarded in [&keys, &keys.join("id"), &home.join(".aws")] {
+            assert!(Folders::guarded(&home, guarded), "{guarded:?}");
+        }
+        for open in [&home, &home.join("keys-old"), &home.join(".config")] {
+            assert!(!Folders::guarded(&home, open), "{open:?}");
+        }
     }
 
     /// A change to the list holds for the next file call, and commands

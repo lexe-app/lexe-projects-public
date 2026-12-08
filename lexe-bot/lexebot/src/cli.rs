@@ -5,9 +5,10 @@ use std::{
     borrow::Cow,
     cmp::Reverse,
     collections::{BTreeSet, VecDeque},
+    env,
     fs::File,
     io::{self, BufRead, Write},
-    path::Path,
+    path::{self, Path},
     time::Duration,
 };
 
@@ -31,6 +32,7 @@ use tokio::{
 
 use crate::{
     backend,
+    folders::{self, Access, Folders, Share},
     local::{
         self, About, ChatSummary, FromCli, LocalReply, LocalRequest, ToCli,
     },
@@ -606,6 +608,67 @@ pub async fn pair(socket: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `lexebot folders`: the folders shared with the agent, its own first.
+pub async fn folders(socket: &Path) -> anyhow::Result<()> {
+    let shared = helpers::folders(socket, LocalRequest::Folders).await?;
+    for Share { path, access } in shared {
+        let path = helpers::shown(&path.to_string_lossy()).into_owned();
+        println!("{path}  {}", access.shown());
+    }
+    Ok(())
+}
+
+/// `lexebot folders add`: shares the folder `dir` to `access`. If it is a
+/// link, or holds keys or logins, only once the user types `y`, unless
+/// `yes`.
+pub async fn share(
+    socket: &Path,
+    dir: &Path,
+    access: Access,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let path = path::absolute(dir)?;
+    let shown = path.display();
+    let real = path
+        .canonicalize()
+        .with_context(|| format!("{shown} isn't an existing folder"))?;
+    let home = env::var_os("HOME").context("HOME is not set")?;
+    let mut warnings = Vec::new();
+    if path.ancestors().any(Path::is_symlink) {
+        warnings.push(format!("{shown} is a link to {}.", real.display()));
+    }
+    if Folders::guarded(Path::new(&home), &real) {
+        warnings.push(folders::GUARDED_WARNING.to_owned());
+    }
+    if !yes && !warnings.is_empty() {
+        println!("{}", warnings.join("\n"));
+        let asked = format!("Share {} with the agent? [y/N] ", real.display());
+        if helpers::ask(&asked)? != "y" {
+            bail!("Not shared");
+        }
+    }
+
+    let request = LocalRequest::Share {
+        path: real.clone(),
+        access,
+    };
+    let shared = helpers::folders(socket, request).await?;
+    let share = shared.into_iter().find(|share| share.path == real);
+    let share = share.context("lexebot didn't share it")?;
+    let path = helpers::shown(&share.path.to_string_lossy()).into_owned();
+    println!("Shared {path}, to {}.", share.access.shown());
+    Ok(())
+}
+
+/// `lexebot folders remove`: stops sharing the folder shared as `dir`.
+pub async fn unshare(socket: &Path, dir: &Path) -> anyhow::Result<()> {
+    let path = path::absolute(dir)?;
+    let request = LocalRequest::Unshare { path: path.clone() };
+    helpers::folders(socket, request).await?;
+    println!("Stopped sharing {}.", path.display());
+    Ok(())
+}
+
 /// `lexebot chats`.
 pub async fn chats(socket: &Path) -> anyhow::Result<()> {
     let mut conn = Connection::open(socket).await?;
@@ -879,6 +942,21 @@ mod helpers {
             println!("Stopping lexebot (pid {pid}).");
             // SAFETY: Only sends a signal.
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        })
+        .await
+    }
+
+    /// Sends `request` to `lexebot` at `socket`, and returns the folders
+    /// shared once it is done.
+    pub(super) async fn folders(
+        socket: &Path,
+        request: LocalRequest,
+    ) -> anyhow::Result<Vec<Share>> {
+        let mut conn = Connection::open(socket).await?;
+        conn.send(request).await?;
+        conn.reply(|reply| match reply {
+            LocalReply::Folders { shared } => Some(shared.clone()),
+            _ => None,
         })
         .await
     }
