@@ -38,8 +38,8 @@ use lexe_bot_core::{
 use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
-    agent_memory, home::Home, log::HeadMove, tap::Tap, time, title,
-    user_secrets,
+    agent_memory, folders::Folders, home::Home, log::HeadMove, tap::Tap, time,
+    title, user_secrets,
 };
 
 /// What a chat's lane may need besides the model.
@@ -51,6 +51,8 @@ pub struct Rules<'a> {
     pub tap: &'a Tap,
     /// What the home says to refuse a request of a kind it doesn't know.
     pub too_old: &'static str,
+    /// A machine home's shared folders.
+    pub folders: Option<&'a Folders>,
 }
 
 impl<'a> Rules<'a> {
@@ -60,7 +62,18 @@ impl<'a> Rules<'a> {
             account_pk: &home.config.account_pk,
             tap: &home.tap,
             too_old: home.too_old(),
+            folders: home.folders.as_deref(),
         }
+    }
+
+    /// The sections that end the system prompt of each request of a turn,
+    /// read once as the turn starts: on a cloud home `<secrets>`, and on a
+    /// machine home `<folders>`.
+    pub fn sections(&self, model: &Model) -> Vec<(String, String)> {
+        let mut sections = user_secrets::sections(model, &self.home);
+        let folders = self.folders.map(|folders| folders.section());
+        sections.extend(folders.map(|section| ("folders".to_owned(), section)));
+        sections
     }
 
     /// The model a turn runs on: the first of `chat_model` and the account's
@@ -177,7 +190,7 @@ impl TurnPlan {
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
-            sections: user_secrets::sections(model, &rules.home),
+            sections: rules.sections(model),
         }
     }
 }

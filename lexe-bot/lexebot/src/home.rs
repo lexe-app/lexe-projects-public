@@ -43,7 +43,6 @@ use crate::{
     tap::Tap,
     timings::StartClock,
     update::{NotDownloaded, Update},
-    user_secrets,
 };
 
 /// A running home. See the crate docs.
@@ -278,13 +277,14 @@ impl Home {
         let path = model.path(chat).into_iter().cloned().collect();
         let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
+        let rules = Rules::of(self);
         Turn {
             path,
             prompt: agent_memory::prompt(model, self.id(), prompt),
-            model: Rules::of(self).turn_model(model, wanted),
+            model: rules.turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),
-            sections: user_secrets::sections(model, &self.id()),
+            sections: rules.sections(model),
         }
     }
 

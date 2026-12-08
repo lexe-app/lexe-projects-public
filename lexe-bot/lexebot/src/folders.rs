@@ -188,6 +188,45 @@ impl Folders {
         [own].into_iter().chain(shared).collect()
     }
 
+    /// The `<folders>` section's text: the folders shared, as the list is
+    /// now, and how the agent asks for another.
+    pub fn section(&self) -> String {
+        let shown = |path: &Path| helpers::shown(&self.home, path);
+        let own = shown(&helpers::own(&self.home));
+        let shared = self.shared.lock().unwrap().clone();
+        let mut lines = vec![
+            helpers::SHARED.to_owned(),
+            format!("- {own}: yours, to read and change. {}", helpers::OWN_USE),
+        ];
+        lines.extend(shared.iter().map(|share| {
+            let path = shown(&share.path);
+            format!("- {path}: to {}.", share.access.shown())
+        }));
+
+        // The guarded places that a share holds, but doesn't name.
+        let whitelist = self.whitelist();
+        let closed = GUARDED.iter().chain(&GUARDED_HERE).filter(|rel| {
+            let Ok(real) = self.home.join(rel).canonicalize() else {
+                return false;
+            };
+            let held = shared.iter().any(|share| real.starts_with(&share.path));
+            held && whitelist.reach(&real) == Reach::None
+        });
+        let closed = closed.map(|rel| format!("~/{rel}")).collect::<Vec<_>>();
+        if !closed.is_empty() {
+            let closed = closed.join(", ");
+            lines.push(format!(
+                "Closed inside them, unless shared by name: {closed}."
+            ));
+        }
+
+        lines.push(helpers::CLOSED.to_owned());
+        if self.bounds.borrow().workdir.is_some() {
+            lines.push(format!("Commands start in {own}."));
+        }
+        lines.join("\n")
+    }
+
     /// The agent's reach at the real path `real`, as the list is now.
     pub fn reach(&self, real: &Path) -> Reach {
         self.whitelist().reach(real)
@@ -403,6 +442,20 @@ const TOOLS: [(&str, Reach); 42] = [
 mod helpers {
     use super::*;
 
+    /// How the `<folders>` section starts.
+    pub(super) const SHARED: &str = "You work on the user's own computer, \
+        in the folders the user shares with you:";
+
+    /// What `~/lexe.bot` is for.
+    pub(super) const OWN_USE: &str = "Keep your own files here.";
+
+    /// What the `<folders>` section says of the rest.
+    pub(super) const CLOSED: &str = "The rest of the user's home folder, \
+        and other drives, are closed to you: a file tool refuses them and a \
+        command finds them missing or forbidden. If the task needs a folder \
+        that is not shared, call request_folder: the user decides, on the \
+        computer itself. Look for no other way in.";
+
     /// The bounds of the agent of a home whose user's home folder is at the
     /// real path `home`, for `shared`, its commands run in `sandbox`'s
     /// sandbox if any: they start in `~/lexe.bot` if the agent can't read
@@ -518,6 +571,27 @@ mod helpers {
     pub(super) fn own(home: &Path) -> PathBuf {
         let own = home.join(OWN);
         own.canonicalize().unwrap_or(own)
+    }
+
+    /// `path` as the agent reads it: from `~` in the home folder at `home`,
+    /// with any control character escaped, so that a folder's name can't
+    /// end a line of the prompt.
+    pub(super) fn shown(home: &Path, path: &Path) -> String {
+        let shown = match path.strip_prefix(home) {
+            Ok(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
+            Ok(rel) => format!("~/{}", rel.display()),
+            Err(_) => path.display().to_string(),
+        };
+        if !shown.contains(char::is_control) {
+            return shown;
+        }
+        shown.chars().fold(String::new(), |mut escaped, c| {
+            match c.is_control() {
+                true => escaped.extend(c.escape_default()),
+                false => escaped.push(c),
+            }
+            escaped
+        })
     }
 
     /// `path`'s real path, or `path` if it can't be resolved.
@@ -701,6 +775,43 @@ mod test {
         assert!(unshared.contains("the agent's own"), "{unshared}");
         folders.unshare(&docs).unwrap();
         assert_eq!(folders.list(), [own]);
+    }
+
+    /// The `<folders>` section lists the shares, `~/lexe.bot` first, names
+    /// the guarded places a share holds but doesn't name, and says where
+    /// commands start while the home folder is closed.
+    #[test]
+    fn the_section_says_what_is_shared() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = machine(temp.path());
+        let home = &machine.home;
+        for dir in ["dev/site", "Documents", ".ssh", "a\nb"] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let shared = vec![
+            share(&home.join("dev/site"), Access::Change),
+            share(&home.join("Documents"), Access::Read),
+            share(&home.join("a\nb"), Access::Read),
+        ];
+        let folders = folders(&machine, shared);
+        let (start, rest) = (helpers::SHARED, helpers::CLOSED);
+        let own = "- ~/lexe.bot: yours, to read and change. Keep your own \
+            files here.";
+        let shares = "- ~/dev/site: to read and change.\n\
+            - ~/Documents: to read only.\n\
+            - ~/a\\nb: to read only.";
+        let section = format!(
+            "{start}\n{own}\n{shares}\n{rest}\nCommands start in ~/lexe.bot."
+        );
+        assert_eq!(folders.section(), section);
+
+        folders.share(home, Access::Change).unwrap();
+        let closed = "Closed inside them, unless shared by name: ~/.ssh.";
+        let section = format!(
+            "{start}\n{own}\n{shares}\n- ~: to read and change.\n\
+             {closed}\n{rest}"
+        );
+        assert_eq!(folders.section(), section);
     }
 
     /// A guarded place, and what is in it, is guarded, though missing or
