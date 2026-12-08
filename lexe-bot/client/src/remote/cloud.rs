@@ -428,16 +428,18 @@ impl Ctx {
             }
             // lexe.bot's absence, which the sync says, is no failure of the
             // home's: it shows as before its state was known, until the
-            // homes are read again.
+            // homes are read again, or connecting if it rejoins.
             Err(e) if e.bot_unreachable() => {
-                self.lock().starting.remove(&home);
+                if self.end_start(home) {
+                    return self.set_home_state(home, HomeState::Connecting);
+                }
                 self.update_account(|account| {
                     account.state.home_states.remove(&home);
                     account.state.starting_over.remove(&home);
                 });
             }
             Err(e) => {
-                self.lock().starting.remove(&home);
+                self.end_start(home);
                 // lexe.cloud's relay passes on the host's own error, whose
                 // code says when no slot is free, and lexe.bot's own kind
                 // says when lexe.cloud has no host free; each answers any

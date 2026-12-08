@@ -5139,6 +5139,178 @@ async fn a_session_tries_again_once_lexe_bot_is_back() {
         .expect("Online at once");
 }
 
+/// A home whose session closes as lexe.bot restarts, and whose `lexebot`
+/// joins the relay again only after its session's first try since was
+/// refused, shows connecting until it is online, never asleep, with no read
+/// of the homes to say it is up: whether the relay held that try or refused
+/// it at once, and however long lexe.bot was away.
+#[tokio::test]
+async fn a_home_that_rejoins_after_lexe_bot_restarts_shows_online() {
+    let cases = [
+        (false, Duration::ZERO),
+        (true, Duration::ZERO),
+        (false, Duration::from_secs(10)),
+    ];
+    for (old_relay, away) in cases {
+        let (client, platform, mut watch) = signed_up().await;
+        let (home, tries) =
+            lose_the_relay(&client, &platform, &mut watch).await;
+        platform.servers().old_relay = old_relay;
+        tokio::time::sleep(away).await;
+        platform.servers().bot_down = None;
+
+        let tried = |s: &Servers| s.relayed[&home] > tries;
+        servers_hold(&platform, "a try", tried).await;
+        tokio::time::sleep(RELAY_WAIT + Duration::from_millis(100)).await;
+        lexebot_up(&platform, &client, home);
+        let online = |s: &HomeState| matches!(s, HomeState::Online { .. });
+        let done = |s: &HomeState| online(s) || asleep(s);
+        let shown = shown_until(&mut watch, home, done).await;
+        let case = (old_relay, away);
+        assert!(!shown.iter().any(asleep), "{case:?}: {shown:?}");
+        tokio::time::resume();
+    }
+}
+
+/// A home whose session closes as lexe.bot restarts, and whose `lexebot`
+/// never joins the relay again, is tried for a while, then shows asleep, as
+/// a cloud home not up does, with no failure's words.
+#[tokio::test]
+async fn a_home_that_does_not_rejoin_shows_asleep_unfailed() {
+    let (client, platform, mut watch) = signed_up().await;
+    let (home, tries) = lose_the_relay(&client, &platform, &mut watch).await;
+    platform.servers().bot_down = None;
+
+    let shown = shown_until(&mut watch, home, asleep).await;
+    let quiet = |s: &HomeState| {
+        !failed(s) && !matches!(s, HomeState::Unreachable { .. })
+    };
+    assert!(shown.iter().all(quiet), "{shown:?}");
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+    assert!(platform.servers().relayed[&home] >= tries + 2);
+}
+
+/// A cloud home whose computer goes to sleep, or starts to, which closes its
+/// session, shows asleep at once, by a read of its desktop, and its session
+/// tries it no more.
+#[tokio::test]
+async fn a_home_whose_computer_sleeps_shows_asleep_at_once() {
+    for sleeping_reads in [0, 1] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        lexebot_up(&platform, &client, home);
+        watch.until("online", state_is(home, ONLINE)).await;
+        tokio::time::pause();
+        let tries = platform.servers().relayed[&home];
+        {
+            let mut servers = platform.servers();
+            servers.asleep = sleeping_reads == 0;
+            servers.sleeping_reads = sleeping_reads;
+            servers.lexebots.remove(&home);
+        }
+
+        let shown = shown_until(&mut watch, home, asleep).await;
+        assert!(!shown.iter().any(failed), "{sleeping_reads}: {shown:?}");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(platform.servers().relayed[&home], tries);
+        tokio::time::resume();
+    }
+}
+
+/// A home whose session closes as lexe.bot goes out of reach, and whose
+/// computer goes to sleep before lexe.bot is back, is woken by this client
+/// for a send that waits on it, with no act of the user's.
+#[tokio::test]
+async fn a_home_that_slept_while_lexe_bot_was_away_wakes_for_a_send() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let (home, _) = lose_the_relay(&client, &platform, &mut watch).await;
+    // After the read of the desktop as the session closed.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    {
+        let mut servers = platform.servers();
+        servers.hold_homes = false;
+        servers.asleep = true;
+    }
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Hi".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    platform.servers().bot_down = None;
+    provisioned(&platform, 1).await;
+    lexebot_up(&platform, &client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+}
+
+/// A home whose session closes as lexe.bot restarts, and which focus wakes
+/// while it is up and joins the relay again, shows the wake's steps until it
+/// is online, never asleep or failed, and is given no computer and no
+/// provision: whether the wake ran while lexe.bot was away or once it was
+/// back.
+#[tokio::test]
+async fn a_home_woken_as_it_rejoins_shows_online() {
+    for away in [true, false] {
+        let (client, platform, mut watch) = signed_up_with_credit().await;
+        platform.servers().tenant = Some(TenantState::Running);
+        let (home, _) = lose_the_relay(&client, &platform, &mut watch).await;
+        let focus = || client.dispatch(Intent::Focus { chat: None });
+        let waking = |s: &HomeState| matches!(s, HomeState::Waking { .. });
+        let mut shown = Vec::new();
+        if away {
+            focus();
+            shown.extend(shown_until(&mut watch, home, waking).await);
+            shown.extend(shown_until(&mut watch, home, |s| !waking(s)).await);
+        }
+        platform.servers().bot_down = None;
+        if !away {
+            focus();
+            servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
+        }
+
+        lexebot_up(&platform, &client, home);
+        let online = |s: &HomeState| matches!(s, HomeState::Online { .. });
+        let done = |s: &HomeState| online(s) || asleep(s) || failed(s);
+        shown.extend(shown_until(&mut watch, home, done).await);
+        assert!(shown.last().is_some_and(online), "{away}: {shown:?}");
+        assert!(!shown.iter().any(asleep), "{away}: {shown:?}");
+        assert!(watch.errors.is_empty(), "{away}: {:?}", watch.errors);
+        let made = {
+            let servers = platform.servers();
+            (servers.makes, servers.provisioned.len())
+        };
+        assert_eq!(made, (0, 0), "{away}");
+        tokio::time::resume();
+    }
+}
+
+/// Brings the cloud home online, then takes lexe.bot down, and the home's
+/// `lexebot` off the relay with it, until the home shows connecting, with
+/// the reads of the homes held and time paused. Returns the home, and how
+/// many times a client reached it through the relay by then.
+async fn lose_the_relay(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+) -> (HomeId, u32) {
+    let home = *platform.servers().homes.keys().next().unwrap();
+    lexebot_up(platform, client, home);
+    watch.until("online", state_is(home, ONLINE)).await;
+    tokio::time::pause();
+    let tries = {
+        let mut servers = platform.servers();
+        servers.hold_homes = true;
+        servers.kill_bot(Down::Unanswered);
+        servers.lexebots.remove(&home);
+        servers.relayed[&home]
+    };
+    let connecting = state_is(home, HomeState::Connecting);
+    watch.until("connecting", connecting).await;
+    (home, tries)
+}
+
 /// While lexe.bot is out of reach, focus has the sync try again at once,
 /// though no sooner than 5 s after the last try it made sooner, and the
 /// sync's own tries keep their pace.

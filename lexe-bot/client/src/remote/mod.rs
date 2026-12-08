@@ -61,7 +61,7 @@ use crate::{
         accounts::{AwaitingCode, EmailFlow},
         http::{ApiError, Http, Server},
         outbox::Keep,
-        sessions::Command,
+        sessions::{Command, Start},
     },
     search,
     view::{AttachmentView, ErrorKind, ErrorView, HomeState, ModelView},
@@ -127,9 +127,9 @@ struct Shared {
     /// The cloud homes waking, each by one task, with whether a wake asked
     /// for since makes a computer, if one was.
     waking: BTreeMap<HomeId, Option<bool>>,
-    /// The cloud homes this client woke, by when, in unix milliseconds,
-    /// their `lexebot` should be up.
-    starting: BTreeMap<HomeId, u64>,
+    /// The homes whose `lexebot` should join the relay soon: the cloud homes
+    /// this client woke, and the homes whose session closed after it opened.
+    starting: BTreeMap<HomeId, Start>,
     /// The sessions that try their home or wait to try it again, each until
     /// told that the home is up.
     session_retries: BTreeMap<HomeId, oneshot::Sender<()>>,

@@ -91,6 +91,18 @@ enum Ended {
     Stopped,
 }
 
+/// A home whose `lexebot` this client expects to join the relay soon, so
+/// that its session waits for the home rather than take its absence for
+/// sleep.
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub(super) struct Start {
+    /// By when, in unix milliseconds.
+    by: u64,
+    /// Whether it joins again after its session closed, rather than starts
+    /// after this client woke it, so that not joining fails nothing.
+    rejoin: bool,
+}
+
 impl Ctx {
     /// Where the device keeps the [`MadeHome`].
     pub(super) const MADE_HOME: &str = "made-home";
@@ -100,6 +112,14 @@ impl Ctx {
     const START_GRACE: Duration = match cfg!(test) {
         true => Duration::from_secs(2),
         false => Duration::from_secs(60),
+    };
+    /// How long a home whose session closed after it opened has to join the
+    /// relay again, from the session's next try. `lexebot` tries the relay
+    /// again at most 30 s apart, as its `Backoff` says, and connects within
+    /// a few seconds.
+    const REJOIN_GRACE: Duration = match cfg!(test) {
+        true => Duration::from_secs(2),
+        false => Duration::from_secs(35),
     };
     /// What sets when a session with a home that is starting is tried
     /// again, as [`Self::start_retry_at`] says.
@@ -382,7 +402,29 @@ impl Ctx {
             return;
         }
         let by = self.platform.now_ms() + Self::START_GRACE.as_millis() as u64;
-        self.lock().starting.insert(home, by);
+        let start = Start { by, rejoin: false };
+        self.lock().starting.insert(home, start);
+    }
+
+    /// A rejoin whose grace runs from the next try of its home's session,
+    /// at most `wait` from now.
+    fn rejoin_after(&self, wait: Duration) -> Start {
+        let grace = (wait + Self::REJOIN_GRACE).as_millis() as u64;
+        let by = self.platform.now_ms() + grace;
+        Start { by, rejoin: true }
+    }
+
+    /// The home can't join the relay while lexe.bot is out of reach, so the
+    /// grace of `home`, if it rejoins, runs again from its session's next
+    /// try, at most `wait` from now.
+    fn defer_rejoin(&self, home: HomeId, wait: Duration) {
+        let rejoin = self.rejoin_after(wait);
+        let mut shared = self.lock();
+        if let Some(start) = shared.starting.get_mut(&home)
+            && start.rejoin
+        {
+            *start = rejoin;
+        }
     }
 
     /// Has `home`'s session, if it waits to try again, try at once. For
@@ -439,8 +481,30 @@ impl Ctx {
 
     /// Whether `home` is still starting, after this client woke it.
     pub(super) fn is_starting(&self, home: HomeId) -> bool {
-        let by = self.lock().starting.get(&home).copied();
-        by.is_some_and(|by| self.platform.now_ms() < by)
+        self.starting(home).is_some_and(|start| !start.rejoin)
+    }
+
+    /// Whether `home` is still starting, or rejoining after its session
+    /// closed, so that its `lexebot` should join the relay soon.
+    fn is_joining(&self, home: HomeId) -> bool {
+        self.starting(home).is_some()
+    }
+
+    /// The start or rejoin of `home`, unless its grace is over.
+    fn starting(&self, home: HomeId) -> Option<Start> {
+        let start = self.lock().starting.get(&home).copied()?;
+        (self.platform.now_ms() < start.by).then_some(start)
+    }
+
+    /// Ends the start of `home`, whose wake ended without it up, unless the
+    /// home rejoins, which a wake doesn't end. Returns whether it does.
+    pub(super) fn end_start(&self, home: HomeId) -> bool {
+        let mut shared = self.lock();
+        let rejoins = shared.starting.get(&home).is_some_and(|s| s.rejoin);
+        if !rejoins {
+            shared.starting.remove(&home);
+        }
+        rejoins
     }
 
     /// Whether this client wakes `home` now.
@@ -450,33 +514,35 @@ impl Ctx {
 
     /// Ends `home`'s session of `epoch`, which didn't connect, and returns
     /// whether this client had started the home, or `None` if the home is
-    /// still waking or starting. A wake on another thread may expect the home
-    /// to start and connect it at any moment, so its start is read and the
-    /// session ended under one lock. The wake then finds either the home
-    /// starting, for this session to try again, or no session, and opens one.
+    /// still waking, starting or rejoining. A wake on another thread may
+    /// expect the home to start and connect it at any moment, so its start
+    /// is read and the session ended under one lock. The wake then finds
+    /// either the home starting, for this session to try again, or no
+    /// session, and opens one.
     fn end_unconnected(&self, home: HomeId, epoch: u64) -> Option<bool> {
         let now = self.platform.now_ms();
         let mut shared = self.lock();
         if shared.waking.contains_key(&home)
-            || shared.starting.get(&home).is_some_and(|&by| now < by)
+            || shared.starting.get(&home).is_some_and(|s| now < s.by)
         {
             return None;
         }
         if shared.epoch == epoch {
             shared.sessions.remove(&home);
         }
-        Some(shared.starting.remove(&home).is_some())
+        let start = shared.starting.remove(&home);
+        Some(start.is_some_and(|start| !start.rejoin))
     }
 
-    /// Whether `home`, which is starting, is a cloud home whose computer
-    /// went to sleep since, so that it can't connect, and no wake expects it
-    /// to start. If so, its start and its session of `epoch` end, under one
-    /// lock, as in [`Self::end_unconnected`].
+    /// Whether `home`, which is starting or rejoining, is a cloud home whose
+    /// computer went to sleep since, so that it can't connect, and no wake
+    /// expects it to start. If so, its start and its session of `epoch` end,
+    /// under one lock, as in [`Self::end_unconnected`].
     async fn start_slept(&self, home: HomeId, epoch: u64) -> bool {
         if !self.is_cloud(home) || self.is_waking(home) {
             return false;
         }
-        let by = self.lock().starting.get(&home).copied();
+        let start = self.lock().starting.get(&home).copied();
         let read = self.read_desktop().await;
         if !read.is_ok_and(|desktop| desktop.is_none_or(|d| d.asleep())) {
             return false;
@@ -485,7 +551,7 @@ impl Ctx {
         // expects the home to start.
         let mut shared = self.lock();
         if shared.waking.contains_key(&home)
-            || shared.starting.get(&home).copied() != by
+            || shared.starting.get(&home).copied() != start
         {
             return false;
         }
@@ -624,12 +690,17 @@ impl Ctx {
                     };
                     return self.leave_session(home, state);
                 }
+                // The home went, or lexe.bot did, and either may be back
+                // soon, so the home has a grace to join again, unless its
+                // computer went to sleep. A start it had is over.
                 Ok(Ended::Closed { useful: true }) => {
-                    // The home started, if it was starting, and is reached
-                    // again, or found asleep.
-                    self.lock().starting.remove(&home);
-                    self.set_home_state(home, HomeState::Connecting);
                     backoff = Duration::from_secs(1);
+                    let rejoin = self.rejoin_after(backoff);
+                    self.lock().starting.insert(home, rejoin);
+                    self.set_home_state(home, HomeState::Connecting);
+                    if self.start_slept(home, epoch).await {
+                        return self.show_slept(home);
+                    }
                 }
                 // Connecting shows before the start over ends, which an
                 // online home shows as connecting too.
@@ -644,7 +715,8 @@ impl Ctx {
                 }
                 Ok(Ended::Closed { useful: false }) => (),
                 // The sync says so, and the home shows as it did.
-                Err(e) if e.bot_unreachable() => (),
+                Err(e) if e.bot_unreachable() =>
+                    self.defer_rejoin(home, backoff),
                 Err(e) if !self.lock().failed_starts.contains(&home) => self
                     .set_home_state(
                         home,
@@ -662,8 +734,9 @@ impl Ctx {
     }
 
     /// One session with `home`, until its socket closes. While the home
-    /// wakes or starts, the session asks the relay to hold it until the home
-    /// joins. `scheduled` if it is a try of a starting home's schedule.
+    /// wakes, starts or rejoins, the session asks the relay to hold it until
+    /// the home joins. `scheduled` if it is a try of a starting home's
+    /// schedule.
     async fn session(
         &self,
         home: HomeId,
@@ -672,7 +745,7 @@ impl Ctx {
     ) -> Result<Ended, TaskError> {
         let token = self.token().await?;
         let base = self.ws_base();
-        let wait = self.is_waking(home) || self.is_starting(home);
+        let wait = self.is_waking(home) || self.is_joining(home);
         let wait = if wait { "&wait=true" } else { "" };
         let url = format!("{base}/v1/relay/client?home={home}{wait}");
         let connected =
@@ -685,7 +758,7 @@ impl Ctx {
         // opens. lexe.bot's absence is the sync's to show, so any other home
         // shows connecting only once lexe.bot answers.
         let failed = self.lock().failed_starts.contains(&home);
-        let starting = self.is_waking(home) || self.is_starting(home);
+        let starting = self.is_waking(home) || self.is_joining(home);
         if !scheduled && !starting && !failed {
             self.show_connecting(home);
         }
