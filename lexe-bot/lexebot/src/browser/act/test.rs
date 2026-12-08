@@ -22,8 +22,8 @@ use crate::{
     browser::{
         cdp::Cdp,
         computer::fake_browser,
-        fake::{FakeBrowser, Reaction, Site},
-        test::{URL, node, run_in},
+        fake::{FakeBrowser, Reaction, Site, node},
+        test::{URL, run_in},
     },
     user_secrets::Kept,
 };

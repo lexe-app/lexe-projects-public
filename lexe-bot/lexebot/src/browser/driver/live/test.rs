@@ -20,12 +20,11 @@ use super::*;
 use crate::browser::{
     cdp::Command,
     driver::{Config, act::Act, test::config},
-    fake::{FakeBrowser, MemoryMachine, Reaction, Site},
+    fake::{FakeBrowser, MemoryMachine, Reaction, Site, node},
     machine::{
         Connection, Exec, ExecOutput, ExitStatus, FileRead, MachineError,
     },
     page::View,
-    test::node,
 };
 
 const URL: &str = "https://example.com/";

@@ -1783,6 +1783,18 @@ impl Machine for MemoryMachine {
     }
 }
 
+/// Element `id`'s node, `role "name"`, over the nodes `children`.
+pub fn node(id: usize, role: &str, name: &str, children: &[usize]) -> Value {
+    json!({
+        "nodeId": id.to_string(),
+        "ignored": false,
+        "role": { "value": role },
+        "name": { "value": name },
+        "childIds": children.iter().map(usize::to_string).collect::<Vec<_>>(),
+        "backendDOMNodeId": id,
+    })
+}
+
 mod helpers {
     use super::*;
 

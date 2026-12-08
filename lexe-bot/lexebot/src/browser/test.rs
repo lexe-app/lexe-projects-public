@@ -27,7 +27,7 @@ use tokio::{net::TcpListener, time};
 use super::*;
 use crate::browser::{
     computer::fake_browser,
-    fake::{Arrival, FakeBrowser, Site},
+    fake::{Arrival, FakeBrowser, Site, node},
 };
 
 pub(super) const URL: &str = "https://example.com/quokkas";
@@ -100,23 +100,6 @@ fn serve_frames(browser: &FakeBrowser, texts: &[&str]) {
         nodes: Value::Array(nodes),
     };
     browser.serve(URL, site);
-}
-
-/// Element `id`'s node, `role "name"`, over the nodes `children`.
-pub(super) fn node(
-    id: usize,
-    role: &str,
-    name: &str,
-    children: &[usize],
-) -> Value {
-    json!({
-        "nodeId": id.to_string(),
-        "ignored": false,
-        "role": { "value": role },
-        "name": { "value": name },
-        "childIds": children.iter().map(usize::to_string).collect::<Vec<_>>(),
-        "backendDOMNodeId": id,
-    })
 }
 
 /// What `tool` answers for `input`, its JSON or why it failed, and what it
