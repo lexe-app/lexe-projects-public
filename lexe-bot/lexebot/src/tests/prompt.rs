@@ -1,7 +1,7 @@
 //! A new chat's prompt: the skills and, on a cloud home, that its computer
-//! sleeps, which it adds to its harness's; the rule on what someone else
-//! wrote, which every home's holds; and where a service is reached, through
-//! a connection or, on a cloud home, in the browser.
+//! is its own and sleeps, which it adds to its harness's; the rule on what
+//! someone else wrote, which every home's holds; and where a service is
+//! reached, through a connection or, on a cloud home, in the browser.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 
@@ -10,15 +10,16 @@ use super::{
     user_secrets::with_no_secrets,
     *,
 };
-use crate::{browser, connections::tools, untrusted};
+use crate::{agent::Site, browser, connections::tools, untrusted};
 
 /// A new chat on any home lists the skills after its harness's rules. A
-/// cloud home's computer sleeps, which stops what the agent left running,
-/// and a machine doesn't, so a cloud home's then says so, and a machine
-/// home's doesn't. The memory comes after both, and on a cloud home,
-/// the `<secrets>` section last.
+/// cloud home's computer is the agent's own and sleeps, which stops what
+/// the agent left running, while a machine is the user's and doesn't
+/// sleep. So a cloud home's then says both, once, and a machine home's
+/// neither. The memory comes after both, and on a cloud home, the
+/// `<secrets>` section last.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_sleep() {
+async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
     let skills = "Skills are your own methods for tasks that need more than \
                   a habit. Before you start a task one covers, read it with \
                   read_skill, and follow it where it differs from what you \
@@ -34,16 +35,20 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_sleep() {
                  turn what must be finished, make a routine of what is for \
                  later, and don't tell the user that something keeps \
                  running after you answer.";
-    let computer = format!("\n\n<computer>\n{sleep}\n</computer>");
+    let not_theirs = Site::NOT_THEIRS;
+    let computer =
+        format!("\n\n<computer>\n{not_theirs}\n\n{sleep}\n</computer>");
 
     let (sent, harness) = first_system(HomeKind::Cloud).await;
     let expected = format!("{harness}{skills}{computer}");
     assert_eq!(sent, with_no_secrets(&with_memory(&expected, "Likes tea")));
+    assert_eq!(sent.matches(not_theirs).count(), 1, "{sent}");
     let (sent, harness) = first_system(HomeKind::Machine).await;
     assert_eq!(
         sent,
         with_memory(&format!("{harness}{skills}"), "Likes tea")
     );
+    assert!(!sent.contains(not_theirs), "{sent}");
     assert!(harness.ends_with("</rules>"), "{harness}");
     let listed = "\n- read_skill: Read one of your skills\n";
     assert!(harness.contains(listed), "{harness}");

@@ -108,6 +108,17 @@ pub enum Site {
 }
 
 impl Site {
+    /// What a cloud home's agent is told of whose computer it works on: its
+    /// own, which holds none of the user's files, so that it doesn't answer
+    /// for the user's own machine.
+    pub(crate) const NOT_THEIRS: &str = "This computer is your own, in the \
+    cloud. It is not the user's laptop, desktop or phone, and it holds none \
+    of their files unless they were put here. When the user asks about a \
+    folder or a program on their own machine, such as \"my Documents \
+    folder\", say that you can only see your cloud computer, and that they \
+    can add their own computer under Settings, \"Add a computer\", for you \
+    to work in the folders they share there.";
+
     /// What a cloud home's agent is told of its computer's sleep, which stops
     /// the processes it left running. Its times are the backend's and
     /// lexe.cloud's to change, so it names none.
@@ -126,7 +137,8 @@ impl Site {
         let mut prompt = harness.prompt();
         AgentHarness::add_section(&mut prompt, "skills", &skills::section());
         if let Self::Cloud(_) = self {
-            AgentHarness::add_section(&mut prompt, "computer", Self::SLEEP);
+            let computer = [Self::NOT_THEIRS, Self::SLEEP].join("\n\n");
+            AgentHarness::add_section(&mut prompt, "computer", &computer);
         }
         prompt
     }
