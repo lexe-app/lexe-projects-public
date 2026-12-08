@@ -21,8 +21,8 @@ image, provisions tenants and answers clients.
   initrd, and its boot, pinning the whole OS.
 - hostd answers a nonce with a report: a TDX quote, chained to Intel's
   root; the vTPM's attestation key certificate, chained to Microsoft's,
-  proving the host runs in Azure; and that key's TPM quote over PCRs 4, 9
-  and 11, the nonce and the hash of hostd's TLS certificate.
+  proving the host runs in Azure; and that key's TPM quote over PCRs 4, 8,
+  9 and 11, the nonce and the hash of hostd's TLS certificate.
 - A release log names each image, and a client trusts only an image that
   is in it. The log is built for independent witnesses to cosign, so that
   Lexe cannot show one user a release that others do not see. No witness
@@ -34,9 +34,12 @@ image, provisions tenants and answers clients.
   secret derived from it, which cannot sign as the user; the keys of the
   tenant's encrypted disks derive from that and exist only in memory while
   it runs.
-- A user may leave their host secret with a key host, which runs no
+- A user may leave their host secret with a KMS host, which runs no
   tenants, so their desktop can wake unattended; it releases the secret
-  only to a host it has verified, for that desktop.
+  only to a host it has verified, for that desktop. A host records its
+  role in PCR 8 until it reboots, and a client trusts a KMS host only if
+  its quote shows that role. A reboot leaves a host nothing it can read:
+  `/` is in memory, and `/var` is encrypted under a key made at each boot.
 
 ## Guide to this directory
 
@@ -71,14 +74,16 @@ alone.
 
 `lexe-cloud-attest` checks a host's report: the TDX quote against Intel's
 root, the attestation key's certificate against Microsoft's, and the TPM
-quote that key signed over the nonce and PCRs 4, 9 and 11, whose values
-must be those of a trusted release. hostd serves a report for a nonce at
-`/attest?nonce=<hex>`. From this directory, with a report in `doc.json`:
+quote that key signed over the nonce and PCRs 4, 8, 9 and 11. PCRs 4, 9
+and 11 must be those of a trusted release; PCR 8 records the host's role,
+which `--kms-host` requires to be a KMS host's. hostd serves a report for
+a nonce at `/attest?nonce=<hex>`. From this directory, with a report in
+`doc.json`:
 
 ```sh
 cargo run -p lexe-cloud-attest -- inspect doc.json
 cargo run -p lexe-cloud-attest -- verify doc.json --nonce <hex> \
-  --tls-cert <sha256 hex> --manifest releases.json [--allow-debug]
+  --tls-cert <sha256 hex> --manifest releases.json [--allow-debug] [--kms-host]
 ```
 
 `inspect` prints every field of a report, unverified. `--tls-cert` is the
