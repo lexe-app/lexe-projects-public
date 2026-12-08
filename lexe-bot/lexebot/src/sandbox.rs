@@ -23,7 +23,7 @@ use std::{
 use lexe_bot_agent::computer::local::{Access, Bounds, Fence, Protected};
 use lexe_bot_core::session::SandboxState;
 
-use crate::service::Service;
+use crate::{folders::Folders, service::Service};
 
 /// What walls a machine home's agent off from what `lexebot` keeps.
 #[derive(Clone, Debug)]
@@ -33,6 +33,9 @@ pub struct Walls {
     pub sandbox: Sandbox,
     /// Variables each command in the sandbox runs with.
     pub env: Vec<(String, String)>,
+    /// The folders the user shares, which bound the agent's reach in the
+    /// folders the user governs; `None` for all but the protected places.
+    pub folders: Option<Arc<Folders>>,
 }
 
 /// Whether a machine home's commands run in the sandbox.
@@ -50,6 +53,8 @@ pub enum Sandbox {
 pub struct Machine {
     /// The user's home directory.
     pub home: PathBuf,
+    /// The roots besides the home directory, where other drives mount.
+    pub drives: Vec<PathBuf>,
     pub state_dir: PathBuf,
     /// `lexebot`'s binaries: this one, the one its service runs, as the
     /// service names it, which may be a link, and the `tinfoil-proxy` it
@@ -78,10 +83,15 @@ pub struct Machine {
 }
 
 impl Walls {
-    /// The walls of the home with `machine`'s paths: its commands in the
-    /// sandbox, if `sandbox` and the probe finds it holds.
-    pub async fn build(machine: &Machine, sandbox: bool) -> Self {
+    /// The walls of the home with `machine`'s paths, around the folders its
+    /// user shares: its commands in the sandbox, if `sandbox` and the probe
+    /// finds it holds. Fails if the list of folders can't be read.
+    pub async fn build(
+        machine: &Machine,
+        sandbox: bool,
+    ) -> anyhow::Result<Self> {
         let protected = protected(machine);
+        let shared = Folders::read(machine)?;
         let sandbox = match sandbox {
             true => Sandbox::start(machine, &protected).await,
             false => Sandbox::Off("lexebot runs with --no-sandbox".to_owned()),
@@ -99,25 +109,36 @@ impl Walls {
                 Vec::new()
             }
         };
-        Self {
+        let in_force = matches!(sandbox, Sandbox::InForce(_));
+        let folders =
+            Folders::new(machine, protected.clone(), shared, in_force)?;
+        Ok(Self {
             protected,
             sandbox,
             env,
-        }
+            folders: Some(Arc::new(folders)),
+        })
     }
 
     /// The fence of the home's computer.
     pub fn fence(&self) -> Fence {
-        let bounds = Bounds {
-            sandbox: match &self.sandbox {
-                Sandbox::InForce(wrapper) => Some(Arc::new(wrapper.clone())),
-                Sandbox::Off(_) => None,
-            },
-            ..Bounds::default()
+        let bounds = match &self.folders {
+            Some(folders) => folders.bounds(),
+            None => {
+                let bounds = Bounds {
+                    sandbox: match &self.sandbox {
+                        Sandbox::InForce(wrapper) =>
+                            Some(Arc::new(wrapper.clone())),
+                        Sandbox::Off(_) => None,
+                    },
+                    ..Bounds::default()
+                };
+                bounds.fixed()
+            }
         };
         Fence {
             protected: self.protected.clone(),
-            bounds: bounds.fixed(),
+            bounds,
             env: self.env.clone(),
             loopback_closed: true,
         }
@@ -143,6 +164,9 @@ impl Walls {
 }
 
 impl Machine {
+    /// Where other drives mount.
+    const DRIVES: [&str; 4] = ["/Volumes", "/media", "/mnt", "/run/media"];
+
     /// This machine's, for the home at `state_dir`, its user's home
     /// directory `home`.
     pub fn of(home: &Path, state_dir: &Path) -> Self {
@@ -175,6 +199,7 @@ impl Machine {
             #[cfg(target_os = "linux")]
             bus: env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
             home,
+            drives: Self::DRIVES.map(PathBuf::from).into(),
             state_dir: state_dir.to_owned(),
             programs,
         }
@@ -300,11 +325,20 @@ impl Sandbox {
     /// Starts the sandbox around `protected` on `machine`, and probes that a
     /// command in it can't see the state directory's files.
     async fn start(machine: &Machine, protected: &[Protected]) -> Self {
-        let wrapper = match helpers::wrapper(machine, protected) {
+        let wrapper = match Self::wrapper(machine, protected) {
             Ok(wrapper) => wrapper,
             Err(why) => return Self::Off(why),
         };
         Self::probe(wrapper, &machine.state_dir).await
+    }
+
+    /// The program, and its arguments, that run a command in the sandbox
+    /// around `protected` on `machine`.
+    pub fn wrapper(
+        machine: &Machine,
+        protected: &[Protected],
+    ) -> Result<Vec<String>, String> {
+        helpers::wrapper(machine, protected)
     }
 
     /// `wrapper`'s sandbox, if a command in it sees nothing of `state_dir`,

@@ -30,6 +30,7 @@ pub mod cli;
 pub mod connections;
 mod cron;
 mod files;
+pub mod folders;
 mod home;
 mod html;
 mod hub;

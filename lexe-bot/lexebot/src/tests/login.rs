@@ -190,6 +190,12 @@ async fn logout_retires_only_this_machine() {
     )
     .await
     .unwrap();
+    // A machine new to lexebot shares no folder yet.
+    let folders = dir.join(start::MachineFiles::FOLDERS);
+    let folders = serde_json::from_slice::<serde_json::Value>(
+        &fs::read(folders).unwrap(),
+    );
+    assert_eq!(folders.unwrap(), json!({ "version": 1, "shared": [] }));
 
     // `config.json` changed to name another machine home, or the cloud home.
     let mut device = Device::new(&account);

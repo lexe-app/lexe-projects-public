@@ -30,6 +30,7 @@ use tokio::{
 };
 
 use crate::{
+    folders::{Access, Share},
     home::Home,
     hub::{ClientId, Hub, Outbound},
     logging,
@@ -66,6 +67,13 @@ pub enum LocalRequest {
     Path { chat: ChatId },
     /// The daemon's latest log lines, and those to come.
     Logs,
+    /// The folders shared with the agent.
+    Folders,
+    /// Shares the folder at `path` to `access`, or changes the access it is
+    /// shared to.
+    Share { path: PathBuf, access: Access },
+    /// Stops sharing the folder shared at exactly `path`.
+    Unshare { path: PathBuf },
 }
 
 /// A line to the CLI.
@@ -117,6 +125,10 @@ pub enum LocalReply {
     },
     Log {
         line: String,
+    },
+    /// The folders shared with the agent, `~/lexe.bot` first.
+    Folders {
+        shared: Vec<Share>,
     },
     Error {
         message: String,
@@ -411,6 +423,27 @@ impl Conn {
                 let lines =
                     recent.into_iter().map(|line| LocalReply::Log { line });
                 return lines.map(ToCli::Local).collect();
+            }
+            FromCli::Local(
+                request @ (LocalRequest::Folders
+                | LocalRequest::Share { .. }
+                | LocalRequest::Unshare { .. }),
+            ) => {
+                let Some(folders) = &home.folders else {
+                    return error("This home shares no folders".to_owned());
+                };
+                let changed = match request {
+                    LocalRequest::Share { path, access } =>
+                        folders.share(&path, access).map(drop),
+                    LocalRequest::Unshare { path } => folders.unshare(&path),
+                    _ => Ok(()),
+                };
+                if let Err(why) = changed {
+                    return error(why);
+                }
+                LocalReply::Folders {
+                    shared: folders.list(),
+                }
             }
         };
         vec![ToCli::Local(reply)]

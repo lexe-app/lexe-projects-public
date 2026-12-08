@@ -652,7 +652,7 @@ impl Running {
         let site = match &place {
             Place::Machine { state_dir, .. } => {
                 let walls = wiring.walls(state_dir, proxy_program.as_deref());
-                Site::Machine(walls.await)
+                Site::Machine(walls.await?)
             }
             Place::Cloud { computer } => Site::Cloud(*computer),
         };
@@ -660,10 +660,13 @@ impl Running {
         let prompt = site.prompt(&*harness);
         let (computer, watching) = wiring.computer(&site);
         let watching = watching.map(|watch| tasks.spawn(watch));
-        let (sandbox_off, sandbox) = match &site {
-            Site::Machine(walls) =>
-                (walls.off().map(str::to_owned), Some(walls.state())),
-            Site::Cloud(_) => (None, None),
+        let (sandbox_off, sandbox, folders) = match &site {
+            Site::Machine(walls) => (
+                walls.off().map(str::to_owned),
+                Some(walls.state()),
+                walls.folders.clone(),
+            ),
+            Site::Cloud(_) => (None, None, None),
         };
         let marks = match &place {
             Place::Machine { .. } => None,
@@ -691,6 +694,7 @@ impl Running {
             secrets,
             connections,
             sandbox_off,
+            folders,
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
             in_use: InUse::default(),

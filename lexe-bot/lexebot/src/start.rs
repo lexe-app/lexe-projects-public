@@ -363,6 +363,8 @@ impl MachineFiles {
     pub const HOME_KEY: &str = "home-key";
     /// The [`HomeConfig`], JSON.
     pub const CONFIG: &str = "config.json";
+    /// The folders the user shares with the agent, JSON.
+    pub const FOLDERS: &str = "folders.json";
     /// The paired devices' keys.
     pub const PAIRED: &str = "paired.json";
     /// The log's ciphertext, as a cache.

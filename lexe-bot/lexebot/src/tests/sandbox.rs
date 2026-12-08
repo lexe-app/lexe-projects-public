@@ -66,6 +66,12 @@ impl World {
         fs::write(state_dir.join("secret"), "the secret").unwrap();
         let socket =
             UnixListener::bind(state_dir.join("lexebot.sock")).unwrap();
+        // The whole home shared, as a home from before the list keeps it.
+        let shared = json!({
+            "version": 1,
+            "shared": [{ "path": home, "access": "change" }],
+        });
+        fs::write(state_dir.join("folders.json"), shared.to_string()).unwrap();
         // The user's places that a test touches, in this home instead.
         let machine = Machine {
             tmux: vec![home.join("tmux")],
@@ -74,7 +80,9 @@ impl World {
             config: home.join(".config"),
             ..Machine::of(&home, &state_dir)
         };
-        let walls = Walls::build(&adjust(&home, machine), sandbox).await;
+        let walls = Walls::build(&adjust(&home, machine), sandbox)
+            .await
+            .unwrap();
         let tools = agent::machine_tools(&home, &walls, tools::builtin());
         let computer = LocalComputer::fenced(home.clone(), walls.fence());
         Self {

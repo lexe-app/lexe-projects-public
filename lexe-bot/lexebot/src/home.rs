@@ -29,6 +29,7 @@ use crate::{
     browser::{self, Browser},
     connections::{Connections, flow},
     files::{self, InFlight, Piece, Uploads},
+    folders::Folders,
     hub::{ClientId, Hub},
     in_use::InUse,
     lanes::LaneKey,
@@ -73,6 +74,9 @@ pub struct Home {
     /// Why a machine home's sandbox is off, if it is: every call that runs
     /// a program then asks for approval, whatever the mode.
     pub sandbox_off: Option<String>,
+    /// A machine home's shared folders; `None` on the cloud, and where a
+    /// test's agent reaches all but the protected places.
+    pub folders: Option<Arc<Folders>>,
     /// The turns the user stopped, by their openers, whose acks the log
     /// doesn't show yet.
     pub stopped_turns: Mutex<BTreeSet<RecordRef>>,

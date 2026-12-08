@@ -47,6 +47,7 @@ use serde_json::Map;
 
 use crate::{
     backend::{self, Backend, BackendError, Gone},
+    folders::Folders,
     log::HomeLog,
     start::{self, Limits, MachineConfig, MachineFiles},
     time,
@@ -539,8 +540,10 @@ mod helpers {
         MachineFiles::CONFIG,
         MachineFiles::LOGIN,
     ];
-    /// What the machine's service makes there, which outlives a home.
-    const SERVICE_FILES: [&str; 3] = [
+    /// What the machine's service makes there, and the folders its user
+    /// shares, which outlive a home.
+    const SERVICE_FILES: [&str; 4] = [
+        MachineFiles::FOLDERS,
         MachineFiles::LOG,
         MachineFiles::SERVICE,
         MachineFiles::RUN_LOCK,
@@ -798,6 +801,10 @@ mod helpers {
         }
 
         let state_dir = locked.dir();
+        // A machine new to lexebot shares no folder yet.
+        Folders::create_empty(state_dir)
+            .context("Failed to write the shared folders")
+            .map_err(unfinished_error)?;
         let json = config_json(config);
         let path = state_dir.join(MachineFiles::CONFIG);
         start::create_whole(&path, &json)

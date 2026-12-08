@@ -1,0 +1,701 @@
+//! A machine home's shared folders: those the user shares with its agent,
+//! as `folders.json` in the state directory keeps them, and `~/lexe.bot`,
+//! the agent's own, always. With the places that hold keys or logins, which
+//! are guarded, and those programs need, they make the whitelist that bounds
+//! the agent in the folders the user governs: the home folder, and those
+//! other drives mount in. Only the local socket changes the list, so only
+//! the machine's user can.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Context, bail};
+use lexe_bot_agent::computer::local::{
+    Bounds, Protected, Wrapper,
+    reach::{Place, PlaceKind, Reach, Whitelist},
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use crate::{
+    sandbox::{Machine, Sandbox},
+    start::{self, MachineFiles},
+};
+
+/// The agent's own folder, in the home folder: always shared to change.
+pub const OWN: &str = "lexe.bot";
+
+/// A machine home's shared folders, and its computer's bounds, which each
+/// change of them rebuilds.
+#[derive(Debug)]
+pub struct Folders {
+    /// The user's home folder, by its real path.
+    home: PathBuf,
+    /// The machine's other roots, where drives mount.
+    drives: Vec<PathBuf>,
+    /// `folders.json`.
+    file: PathBuf,
+    /// `lexebot`'s own places, which no share opens.
+    protected: Vec<Protected>,
+    /// The machine whose sandbox commands run in, `None` while it is off.
+    sandbox: Option<Machine>,
+    /// What the file holds, which a change writes whole before it holds.
+    shared: Mutex<Vec<Share>>,
+    bounds: watch::Sender<Bounds>,
+}
+
+/// A folder the user shares.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    /// Its absolute real path.
+    pub path: PathBuf,
+    pub access: Access,
+}
+
+/// What a share lets the agent do.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", from = "String")]
+pub enum Access {
+    /// Read and list it. An access this version doesn't know reads so.
+    Read,
+    /// Also add to, change, rename and remove what it holds.
+    Change,
+}
+
+/// `folders.json`.
+#[derive(Serialize, Deserialize)]
+struct List {
+    version: u32,
+    shared: Vec<Share>,
+}
+
+impl Folders {
+    /// The folders `shared` on `machine`, whose commands run in its sandbox
+    /// if `sandboxed`, `protected` its walls' protected places.
+    pub fn new(
+        machine: &Machine,
+        protected: Vec<Protected>,
+        shared: Vec<Share>,
+        sandboxed: bool,
+    ) -> anyhow::Result<Self> {
+        let home = helpers::real(&machine.home);
+        let sandbox = sandboxed.then(|| machine.clone());
+        let bounds = helpers::bounds(
+            &machine.drives,
+            &home,
+            &protected,
+            sandbox.as_ref(),
+            &shared,
+        )
+        .map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            home,
+            drives: machine.drives.clone(),
+            file: machine.state_dir.join(MachineFiles::FOLDERS),
+            protected,
+            sandbox,
+            shared: Mutex::new(shared),
+            bounds: watch::channel(bounds).0,
+        })
+    }
+
+    /// The folders shared on `machine`, and `~/lexe.bot` made if missing.
+    /// A home from before the list, whose `config.json` is there but not its
+    /// list, keeps its reach: it gets a list that shares the home folder,
+    /// each guarded place, and each other root there is, to change.
+    pub fn read(machine: &Machine) -> anyhow::Result<Vec<Share>> {
+        let (home, state_dir) = (&machine.home, &machine.state_dir);
+        let own = home.join(OWN);
+        fs::create_dir_all(&own)
+            .with_context(|| format!("Failed to make {}", own.display()))?;
+        let file = state_dir.join(MachineFiles::FOLDERS);
+        let shown = file.display();
+        let data = match fs::read(&file) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !state_dir.join(MachineFiles::CONFIG).exists() {
+                    return Ok(Vec::new());
+                }
+                let shared =
+                    helpers::kept(&machine.drives, &helpers::real(home));
+                helpers::write(&file, &shared)
+                    .with_context(|| format!("Failed to write {shown}"))?;
+                return Ok(shared);
+            }
+            Err(e) => bail!("Failed to read {shown}: {e}"),
+        };
+        let list =
+            serde_json::from_slice::<List>(&data).with_context(|| {
+                format!("{shown} doesn't parse, so no folder can be shared")
+            })?;
+        if list.version != 1 {
+            let version = list.version;
+            bail!("{shown} is of version {version}, newer than lexebot reads");
+        }
+        if let Some(share) = list.shared.iter().find(|s| !s.path.is_absolute())
+        {
+            let path = share.path.display();
+            bail!("{shown} shares {path}, which isn't an absolute path");
+        }
+        Ok(list.shared)
+    }
+
+    /// Writes the empty list to `state_dir`, as login does on a machine
+    /// that has none, unless one is there.
+    pub fn create_empty(state_dir: &Path) -> io::Result<()> {
+        let file = state_dir.join(MachineFiles::FOLDERS);
+        match start::create_whole(&file, &helpers::json(&[])) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            created => created,
+        }
+    }
+
+    /// The bounds as they are, and as each change makes them.
+    pub fn bounds(&self) -> watch::Receiver<Bounds> {
+        self.bounds.subscribe()
+    }
+
+    /// The shared folders, `~/lexe.bot` first.
+    pub fn list(&self) -> Vec<Share> {
+        let own = Share {
+            path: helpers::own(&self.home),
+            access: Access::Change,
+        };
+        let shared = self.shared.lock().unwrap().clone();
+        [own].into_iter().chain(shared).collect()
+    }
+
+    /// The agent's reach at the real path `real`, as the list is now.
+    pub fn reach(&self, real: &Path) -> Reach {
+        self.whitelist().reach(real)
+    }
+
+    /// The whitelist, as the list is now.
+    pub fn whitelist(&self) -> Arc<Whitelist> {
+        let whitelist = self.bounds.borrow().whitelist.clone();
+        whitelist.unwrap_or_default()
+    }
+
+    /// Shares the folder at `path` to `access`, or changes the access it is
+    /// shared to, and returns the share, by its real path. Refuses, in
+    /// words, what [`Self::refusal`] says.
+    pub fn share(&self, path: &Path, access: Access) -> Result<Share, String> {
+        let real = helpers::real(path);
+        if let Some(why) = self.refusal(&real) {
+            return Err(why);
+        }
+        let share = Share { path: real, access };
+        self.change(|shared| {
+            match shared.iter_mut().find(|s| s.path == share.path) {
+                Some(shared) => shared.access = access,
+                None => shared.push(share.clone()),
+            }
+            Ok(())
+        })?;
+        Ok(share)
+    }
+
+    /// Stops sharing the folder shared at exactly `path`.
+    pub fn unshare(&self, path: &Path) -> Result<(), String> {
+        let shown = path.display();
+        if path == helpers::own(&self.home) {
+            return Err(format!("{shown} is the agent's own, always shared"));
+        }
+        self.change(|shared| {
+            let before = shared.len();
+            shared.retain(|share| share.path != path);
+            match shared.len() < before {
+                true => Ok(()),
+                false => Err(format!("{shown} isn't shared")),
+            }
+        })
+    }
+
+    /// Why the folder at the real path `real` can't be shared, if it can't:
+    /// it isn't an existing folder, it is or is inside a place of
+    /// `lexebot`'s own, or no root holds it, so it is open already. A place
+    /// of `lexebot`'s own that it holds stays closed.
+    pub fn refusal(&self, real: &Path) -> Option<String> {
+        let shown = real.display();
+        if !real.is_absolute() || !real.is_dir() {
+            return Some(format!("{shown} isn't an existing folder"));
+        }
+        if real.to_str().is_none() {
+            return Some(format!("{shown} isn't UTF-8, which lexebot needs"));
+        }
+        if self
+            .protected
+            .iter()
+            .any(|place| real.starts_with(&place.path))
+        {
+            return Some(format!("{shown} is lexebot's own, never shared"));
+        }
+        if !self.whitelist().governs(real) {
+            return Some(format!("{shown} is already open to the agent"));
+        }
+        if real == helpers::own(&self.home) {
+            return Some(format!("{shown} is the agent's own, always shared"));
+        }
+        None
+    }
+
+    /// Changes the list with `change`, then writes it whole and rebuilds
+    /// the bounds, unless either fails, which leaves it as it was.
+    fn change(
+        &self,
+        change: impl FnOnce(&mut Vec<Share>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut shared = self.shared.lock().unwrap();
+        let mut changed = shared.clone();
+        change(&mut changed)?;
+        let sandbox = self.sandbox.as_ref();
+        let bounds = helpers::bounds(
+            &self.drives,
+            &self.home,
+            &self.protected,
+            sandbox,
+            &changed,
+        )?;
+        helpers::write(&self.file, &changed).map_err(|e| {
+            tracing::warn!("Failed to write the list of shared folders: {e}");
+            "lexebot couldn't save the list".to_owned()
+        })?;
+        *shared = changed;
+        self.bounds.send_replace(bounds);
+        Ok(())
+    }
+}
+
+impl From<String> for Access {
+    fn from(access: String) -> Self {
+        match access.as_str() {
+            "change" => Self::Change,
+            _ => Self::Read,
+        }
+    }
+}
+
+impl From<Access> for Reach {
+    fn from(access: Access) -> Self {
+        match access {
+            Access::Read => Self::Read,
+            Access::Change => Self::Change,
+        }
+    }
+}
+
+/// The places that hold keys or logins, from the home folder, on every
+/// system.
+const GUARDED: [&str; 3] = [".ssh", ".aws", ".gnupg"];
+
+/// The places that hold keys or logins on this system: its keychains, and
+/// the browsers' profiles, whose cookies are the user's logins everywhere.
+#[cfg(target_os = "macos")]
+const GUARDED_HERE: [&str; 12] = [
+    "Library/Keychains",
+    "Library/Safari",
+    "Library/Cookies",
+    "Library/Containers/com.apple.Safari",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera",
+];
+#[cfg(not(target_os = "macos"))]
+const GUARDED_HERE: [&str; 8] = [
+    ".local/share/keyrings",
+    ".mozilla",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    ".config/vivaldi",
+    ".config/opera",
+];
+
+/// What programs need, from the home folder: what holds them or their
+/// settings, to read, and their caches, to change. Where a program keeps
+/// keys or tokens is left out, and so closed. The `shell` tool's `bash -c`
+/// reads no start-up file of the home folder. Cargo locks its caches with
+/// the files beside them.
+const TOOLS: [(&str, Reach); 42] = [
+    (".gitconfig", Reach::Read),
+    (".config/git", Reach::Read),
+    (".cargo/bin", Reach::Read),
+    (".cargo/config.toml", Reach::Read),
+    (".cargo/env", Reach::Read),
+    (".rustup", Reach::Read),
+    (".nvm", Reach::Read),
+    (".volta", Reach::Read),
+    (".bun", Reach::Read),
+    (".deno", Reach::Read),
+    (".pyenv", Reach::Read),
+    (".rbenv", Reach::Read),
+    (".asdf", Reach::Read),
+    (".local/bin", Reach::Read),
+    (".local/share/mise", Reach::Read),
+    (".config/mise", Reach::Read),
+    (".tool-versions", Reach::Read),
+    ("go/bin", Reach::Read),
+    (".nix-profile", Reach::Read),
+    (".nix-defexpr", Reach::Read),
+    (".nix-channels", Reach::Read),
+    (".local/state/nix", Reach::Read),
+    (".config/nix", Reach::Read),
+    (".sdkman", Reach::Read),
+    ("Library/Python", Reach::Read),
+    (".local/lib", Reach::Read),
+    (".local/pipx", Reach::Read),
+    (".config/pip", Reach::Read),
+    (".cache", Reach::Change),
+    ("Library/Caches", Reach::Change),
+    (".cargo/registry", Reach::Change),
+    (".cargo/git", Reach::Change),
+    (".cargo/.package-cache", Reach::Change),
+    (".cargo/.package-cache-mutate", Reach::Change),
+    (".cargo/.global-cache", Reach::Change),
+    (".npm", Reach::Change),
+    (".pnpm-store", Reach::Change),
+    ("Library/pnpm", Reach::Change),
+    (".yarn", Reach::Change),
+    (".gradle", Reach::Change),
+    (".m2", Reach::Change),
+    ("go/pkg", Reach::Change),
+];
+
+mod helpers {
+    use super::*;
+
+    /// The bounds of the agent of a home whose user's home folder is at the
+    /// real path `home`, for `shared`, its commands run in `sandbox`'s
+    /// sandbox if any: they start in `~/lexe.bot` if the agent can't read
+    /// the home folder.
+    pub(super) fn bounds(
+        drives: &[PathBuf],
+        home: &Path,
+        protected: &[Protected],
+        sandbox: Option<&Machine>,
+        shared: &[Share],
+    ) -> Result<Bounds, String> {
+        let whitelist = whitelist(drives, home, shared);
+        let sandbox = match sandbox {
+            Some(machine) => {
+                let wrapper = Sandbox::wrapper(machine, protected)?;
+                Some(Arc::new(wrapper) as Arc<dyn Wrapper>)
+            }
+            None => None,
+        };
+        let workdir = (whitelist.reach(home) == Reach::None).then(|| own(home));
+        Ok(Bounds {
+            sandbox,
+            whitelist: Some(Arc::new(whitelist)),
+            workdir,
+        })
+    }
+
+    /// The whitelist for `shared` and `~/lexe.bot`, with the guarded and
+    /// tool places there are, the user's home folder at the real path
+    /// `home` and the other roots at `drives`. A guarded place is guarded
+    /// though missing, so that a command that makes it can't then use it.
+    pub(super) fn whitelist(
+        drives: &[PathBuf],
+        home: &Path,
+        shared: &[Share],
+    ) -> Whitelist {
+        let roots = [home.to_owned()].into_iter().chain(roots(drives));
+        let roots = roots.collect();
+        let own = Share {
+            path: own(home),
+            access: Access::Change,
+        };
+        let shared = shared.iter().chain([&own]).map(|share| Place {
+            path: share.path.clone(),
+            kind: PlaceKind::Shared(share.access.into()),
+        });
+        let guarded = GUARDED.iter().chain(&GUARDED_HERE);
+        let guarded = guarded.flat_map(|rel| {
+            let paths = places(home, rel, true);
+            paths.into_iter().map(|path| Place {
+                path,
+                kind: PlaceKind::Guarded,
+            })
+        });
+        let tools = TOOLS.iter().flat_map(|(rel, reach)| {
+            let paths = places(home, rel, false);
+            paths.into_iter().map(|path| Place {
+                path,
+                kind: PlaceKind::Tool(*reach),
+            })
+        });
+        Whitelist {
+            roots,
+            places: shared.chain(guarded).chain(tools).collect(),
+        }
+    }
+
+    /// The list a home from before the list gets, which keeps its reach:
+    /// the home folder at the real path `home`, each guarded place there,
+    /// and each other root, to change.
+    pub(super) fn kept(drives: &[PathBuf], home: &Path) -> Vec<Share> {
+        let guarded = GUARDED.iter().chain(&GUARDED_HERE);
+        let guarded = guarded.flat_map(|rel| places(home, rel, false));
+        [home.to_owned()]
+            .into_iter()
+            .chain(guarded.filter(|path| !path.is_symlink()))
+            .chain(drives.iter().filter_map(|dir| dir.canonicalize().ok()))
+            .map(|path| Share {
+                path,
+                access: Access::Change,
+            })
+            .collect()
+    }
+
+    /// The paths of the place `rel` in the home folder at the real path
+    /// `home`: its real path, and a link's own path too, as replacing a link
+    /// writes there. A missing place has its plain path if `missing`, and
+    /// none otherwise.
+    fn places(home: &Path, rel: &str, missing: bool) -> Vec<PathBuf> {
+        let path = home.join(rel);
+        match path.canonicalize() {
+            Ok(real) if real == path => vec![real],
+            Ok(real) => vec![path, real],
+            Err(_) if missing || path.is_symlink() => vec![path],
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The roots at `drives`: each by its real path if it is there, and
+    /// else by its own, so that a drive mounted there later is governed
+    /// too.
+    fn roots(drives: &[PathBuf]) -> impl Iterator<Item = PathBuf> {
+        let real = |dir: &PathBuf| dir.canonicalize().unwrap_or(dir.clone());
+        drives.iter().map(real)
+    }
+
+    /// `~/lexe.bot`, in the home folder at the real path `home`.
+    pub(super) fn own(home: &Path) -> PathBuf {
+        let own = home.join(OWN);
+        own.canonicalize().unwrap_or(own)
+    }
+
+    /// `path`'s real path, or `path` if it can't be resolved.
+    pub(super) fn real(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_owned())
+    }
+
+    /// Writes `shared` to `file` whole, for its owner alone.
+    pub(super) fn write(file: &Path, shared: &[Share]) -> io::Result<()> {
+        start::write_whole(file, &json(shared))
+    }
+
+    /// The file's bytes for `shared`.
+    pub(super) fn json(shared: &[Share]) -> Vec<u8> {
+        let list = List {
+            version: 1,
+            shared: shared.to_vec(),
+        };
+        serde_json::to_vec_pretty(&list).expect("Serializes")
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use lexe_bot_agent::computer::{
+        Computer, ComputerError,
+        local::{self, Fence, LocalComputer},
+    };
+    use serde_json::json;
+
+    use super::*;
+
+    /// A machine whose home folder, with `~/lexe.bot`, and state directory
+    /// are in `temp`.
+    fn machine(temp: &Path) -> Machine {
+        let home = temp.canonicalize().unwrap().join("home");
+        let state_dir = home.join(".lexe-bot");
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::create_dir(home.join(OWN)).unwrap();
+        Machine::of(&home, &state_dir)
+    }
+
+    /// The folders `shared` on `machine`, its state directory protected.
+    fn folders(machine: &Machine, shared: Vec<Share>) -> Folders {
+        let protected = vec![Protected {
+            path: machine.state_dir.clone(),
+            access: local::Access::None,
+        }];
+        Folders::new(machine, protected, shared, false).unwrap()
+    }
+
+    fn share(path: &Path, access: Access) -> Share {
+        Share {
+            path: path.to_owned(),
+            access,
+        }
+    }
+
+    /// A root where drives mount is governed though missing, so that a drive
+    /// mounted there later is closed until the user shares it.
+    #[test]
+    fn a_missing_drive_root_is_governed() {
+        let temp = tempfile::tempdir().unwrap();
+        // A stand-in for `/run/media`, which the first drive makes.
+        let root = temp.path().canonicalize().unwrap().join("media");
+        let machine = Machine {
+            drives: vec![root.clone()],
+            ..machine(temp.path())
+        };
+        let whitelist = folders(&machine, Vec::new()).whitelist();
+
+        let drive = root.join("disk");
+        fs::create_dir_all(&drive).unwrap();
+        assert_eq!(whitelist.reach(&drive), Reach::None);
+        assert_eq!(whitelist.reach(&drive.join("notes.txt")), Reach::None);
+    }
+
+    /// A home from before the list gets one that keeps its reach, written
+    /// for its owner alone, and a second start changes nothing.
+    #[test]
+    fn a_home_from_before_the_list_keeps_its_reach() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = machine(temp.path());
+        let (home, state_dir) = (&machine.home, &machine.state_dir);
+        fs::create_dir(home.join(".ssh")).unwrap();
+        fs::write(state_dir.join(MachineFiles::CONFIG), "{}").unwrap();
+
+        let shared = Folders::read(&machine).unwrap();
+        let ssh = home.join(".ssh");
+        let kept = [share(home, Access::Change), share(&ssh, Access::Change)];
+        assert_eq!(shared[..2], kept);
+        // Then the other roots there are.
+        let roots = &shared[2..];
+        assert!(roots.iter().all(|root| root.access == Access::Change));
+        assert!(roots.iter().all(|root| !root.path.starts_with(home)));
+        let file = state_dir.join(MachineFiles::FOLDERS);
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+
+        let written = fs::read(&file).unwrap();
+        assert_eq!(Folders::read(&machine).unwrap(), shared);
+        assert_eq!(fs::read(&file).unwrap(), written);
+    }
+
+    /// A machine that logs in shares nothing; a list is never replaced,
+    /// and one that doesn't parse fails the start; an access this version
+    /// doesn't know reads as read.
+    #[test]
+    fn a_new_machine_shares_nothing_and_a_list_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = machine(temp.path());
+        let state_dir = &machine.state_dir;
+        let file = state_dir.join(MachineFiles::FOLDERS);
+        let read = || Folders::read(&machine);
+
+        assert_eq!(read().unwrap(), []);
+        assert!(!file.exists());
+        Folders::create_empty(state_dir).unwrap();
+        fs::write(state_dir.join(MachineFiles::CONFIG), "{}").unwrap();
+        assert_eq!(read().unwrap(), []);
+
+        fs::write(&file, "{").unwrap();
+        let error = read().unwrap_err().to_string();
+        assert!(error.contains("doesn't parse"), "{error}");
+        Folders::create_empty(state_dir).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+
+        let list = json!({
+            "version": 1,
+            "shared": [{ "path": "/x", "access": "write" }],
+        });
+        fs::write(&file, list.to_string()).unwrap();
+        assert_eq!(read().unwrap(), [share(Path::new("/x"), Access::Read)]);
+    }
+
+    /// Sharing refuses what isn't an existing folder, `lexebot`'s own
+    /// places, what is open already and `~/lexe.bot`; a link is shared by
+    /// its real path, sharing again changes the access, and a share is
+    /// removed by its exact path.
+    #[test]
+    fn sharing_refuses_what_cant_be_shared() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = machine(temp.path());
+        let (home, state_dir) = (&machine.home, &machine.state_dir);
+        let docs = home.join("docs");
+        let outside = home.parent().unwrap().join("outside");
+        for dir in [&docs, &outside, &state_dir.join("sub")] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(home.join("plain"), "plain").unwrap();
+        symlink(&docs, home.join("to-docs")).unwrap();
+        let folders = folders(&machine, Vec::new());
+
+        let refused = |path: &Path| folders.share(path, Access::Read).err();
+        let refusals = [
+            (home.join("gone"), "isn't an existing folder"),
+            (home.join("plain"), "isn't an existing folder"),
+            (state_dir.clone(), "lexebot's own"),
+            (state_dir.join("sub"), "lexebot's own"),
+            (outside, "already open"),
+            (home.join(OWN), "the agent's own"),
+        ];
+        for (path, why) in refusals {
+            let refusal = refused(&path).unwrap();
+            assert!(refusal.contains(why), "{path:?}: {refusal}");
+        }
+
+        let shared = folders.share(&home.join("to-docs"), Access::Read);
+        assert_eq!(shared.unwrap(), share(&docs, Access::Read));
+        folders.share(&docs, Access::Change).unwrap();
+        let own = share(&home.join(OWN), Access::Change);
+        let listed = [own.clone(), share(&docs, Access::Change)];
+        assert_eq!(folders.list(), listed);
+        assert_eq!(Folders::read(&machine).unwrap(), listed[1..]);
+
+        let unshared = folders.unshare(&home.join("to-docs")).unwrap_err();
+        assert!(unshared.contains("isn't shared"), "{unshared}");
+        let unshared = folders.unshare(&home.join(OWN)).unwrap_err();
+        assert!(unshared.contains("the agent's own"), "{unshared}");
+        folders.unshare(&docs).unwrap();
+        assert_eq!(folders.list(), [own]);
+    }
+
+    /// A change to the list holds for the next file call, and commands
+    /// start in `~/lexe.bot` while the home folder is closed.
+    #[tokio::test]
+    async fn a_change_holds_for_the_next_call() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = machine(temp.path());
+        let home = &machine.home;
+        let docs = home.join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("a"), "doc").unwrap();
+        let folders = folders(&machine, Vec::new());
+        let fence = Fence {
+            bounds: folders.bounds(),
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home.clone(), fence);
+        let file = &docs.join("a");
+
+        let read = computer.read(file, None).await;
+        assert!(matches!(read, Err(ComputerError::Unshared(_))), "{read:?}");
+        assert_eq!(folders.bounds().borrow().workdir, Some(home.join(OWN)));
+
+        folders.share(&docs, Access::Read).unwrap();
+        assert_eq!(computer.read(file, None).await.unwrap().data, b"doc");
+        let written = computer.write(file, b"x").await;
+        assert!(matches!(written, Err(ComputerError::ReadOnly(_))));
+
+        folders.share(home, Access::Read).unwrap();
+        assert_eq!(folders.bounds().borrow().workdir, None);
+    }
+}

@@ -321,7 +321,11 @@ impl Wiring for Tapped {
         RealWiring::default().connect(url)
     }
 
-    async fn walls(&self, state_dir: &Path, proxy: Option<&Path>) -> Walls {
+    async fn walls(
+        &self,
+        state_dir: &Path,
+        proxy: Option<&Path>,
+    ) -> anyhow::Result<Walls> {
         self.0.walls(state_dir, proxy).await
     }
 

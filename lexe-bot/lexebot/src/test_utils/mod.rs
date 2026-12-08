@@ -444,8 +444,8 @@ impl Wiring for TestWiring {
         Arc::new(|_| Arc::new(FixedProvider))
     }
 
-    async fn walls(&self, _: &Path, _: Option<&Path>) -> Walls {
-        no_walls()
+    async fn walls(&self, _: &Path, _: Option<&Path>) -> anyhow::Result<Walls> {
+        Ok(no_walls())
     }
 
     fn harness(
@@ -475,8 +475,8 @@ impl Wiring for EndpointWiring {
         Arc::new(|_| Arc::new(FixedProvider))
     }
 
-    async fn walls(&self, _: &Path, _: Option<&Path>) -> Walls {
-        no_walls()
+    async fn walls(&self, _: &Path, _: Option<&Path>) -> anyhow::Result<Walls> {
+        Ok(no_walls())
     }
 
     fn harness(
@@ -511,8 +511,8 @@ impl Wiring for TapWiring {
         RealWiring::default().connect(url)
     }
 
-    async fn walls(&self, _: &Path, _: Option<&Path>) -> Walls {
-        no_walls()
+    async fn walls(&self, _: &Path, _: Option<&Path>) -> anyhow::Result<Walls> {
+        Ok(no_walls())
     }
 
     fn harness(
@@ -541,6 +541,7 @@ fn no_walls() -> Walls {
         protected: Vec::new(),
         sandbox: Sandbox::Off("A test's wiring".to_owned()),
         env: Vec::new(),
+        folders: None,
     }
 }
 
