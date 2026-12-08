@@ -467,7 +467,12 @@ impl Renderer<'_> {
         // The log takes an approval only of a gated call.
         let approval = gate.and_then(|_| approval(node, rest));
         let allowed = approval.map(|(allow, _)| allow);
-        let result = result(call, rest);
+        // A stopped turn leaves a gated call waiting, which the next message
+        // ends as not approved, so it shows that way already.
+        let result = result(call, rest).or_else(|| {
+            let waited = gate.is_some() && approval.is_none();
+            (waited && self.stopped(node, rest)).then_some((&[][..], true))
+        });
 
         if name == connections::helpers::OFFER_CONNECTION
             && let Some(offer) = self.offer(
@@ -621,7 +626,7 @@ impl Renderer<'_> {
         };
         // An offer goes ahead without waiting while a connection gives
         // what it offers already. One that waits has a result without an
-        // approval only once a message moves past it.
+        // approval only once a message moves past it or its turn is stopped.
         let state = match (allowed, result.is_some(), gate) {
             (Some(false), ..) => OfferState::Declined,
             (Some(true), ..) => connected(true)?,
@@ -659,7 +664,7 @@ impl Renderer<'_> {
         let computer = self.state.model.home(&home)?.name.clone();
         // The call reads the list once allowed, and fails if it doesn't
         // share the folder. One that waits has a result without an
-        // approval only once a message moves past it.
+        // approval only once a message moves past it or its turn is stopped.
         let state = match (allowed, result) {
             (Some(false), _) | (None, Some(_)) => FolderRequestState::NotNow,
             (Some(true), Some((_, false))) => FolderRequestState::Shared,
@@ -830,6 +835,19 @@ impl Renderer<'_> {
         let key = request_key("end", end.re);
         let branches = None;
         self.push(key, None, BlockContent::TurnEnd { outcome, branches });
+    }
+
+    /// Whether the turn of `node`, which the path goes on from with `rest`,
+    /// was stopped.
+    fn stopped(&self, node: &Node, rest: &[&Node]) -> bool {
+        let turn = rest
+            .iter()
+            .take_while(|next| !matches!(next.payload, Payload::User { .. }));
+        let last = turn.last().map_or(node.id, |last| last.id);
+        let ends = self.state.turn_ends.get(&self.chat);
+        let end = ends
+            .and_then(|ends| ends.iter().rfind(|end| end.head == Some(last)));
+        end.is_some_and(|end| matches!(end.outcome, TurnOutcome::Stopped))
     }
 
     /// Where `node` sits among the siblings of its chat.
@@ -1866,6 +1884,65 @@ pub(crate) mod test {
             assert!(matches!(plain, Some(BlockContent::ToolCall { .. })));
         }
         assert!(log.keys().contains(&approval_key(id(4))));
+    }
+
+    /// A gated call that a stopped turn left waiting shows as the next
+    /// message leaves it, asking nothing: a folder request "Not now", an
+    /// offer passed by, and any other call failed, with no approval. The
+    /// stop's notice stays.
+    #[test]
+    fn a_stopped_turn_leaves_nothing_to_answer() {
+        let folder = r#"{"path":"~/docs","access":"read"}"#;
+        let shell = Payload::ToolCall {
+            call: "call_shell".to_owned(),
+            name: "shell".to_owned(),
+            input: r#"{"command":"uname -s"}"#.to_owned(),
+            gate: Some(Gate::Approval),
+            reason: None,
+        };
+        let answerable = |content: &BlockContent| match content {
+            BlockContent::Approval { state, .. } =>
+                !matches!(state, ApprovalState::Answered { .. }),
+            BlockContent::FolderRequest { state, .. } => matches!(
+                state,
+                FolderRequestState::Asked
+                    | FolderRequestState::Answering { .. }
+            ),
+            BlockContent::Offer { state, .. } => *state == OfferState::Waiting,
+            _ => false,
+        };
+        for kind in ["folder", "offer", "shell"] {
+            let mut log = started();
+            let sent = ask_turn(&mut log, message("Look"));
+            log.user(id(3), "Look", sent);
+            match kind {
+                "folder" =>
+                    log.request_folder(id(4), folder, Some(GateReason::Share)),
+                "offer" => log.offer(id(4), "mail", Some(Gate::Approval)),
+                _ => log.node(id(4), shell.clone(), None),
+            }
+            ack(&mut log, sent, Outcome::Stopped);
+
+            let blocks = log.blocks();
+            assert!(
+                !blocks.iter().any(|b| answerable(&b.content)),
+                "{blocks:?}"
+            );
+            let shown = [id(3).to_string(), id(4).to_string()];
+            let end = request_key("end", sent);
+            assert_eq!(log.keys()[2..], [&shown[..], &[end]].concat());
+            match (kind, log.block(id(4))) {
+                ("folder", Some(BlockContent::FolderRequest { state, .. })) =>
+                    assert_eq!(state, FolderRequestState::NotNow),
+                ("offer", Some(BlockContent::Offer { state, .. })) =>
+                    assert_eq!(state, OfferState::MovedOn),
+                (
+                    "shell",
+                    Some(BlockContent::ToolCall { status, output, .. }),
+                ) => assert_eq!((status, output), (ToolStatus::Failed, vec![])),
+                (kind, other) => panic!("{kind}: {other:?}"),
+            }
+        }
     }
 
     /// An offer that names a provider, or an account there, shows that
