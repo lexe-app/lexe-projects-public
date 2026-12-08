@@ -19,6 +19,10 @@
 //!   tenant's owner.
 //! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's desktop, a
 //!   WebSocket sealed under the session's key.
+//! - `GET /tenants/{tenant_id}/audio?session=<id>` and `GET
+//!   /tenants/{tenant_id}/browser?session=<id>`: its sound and its browser
+//!   service, likewise, each under a session of its own. A session bound to a
+//!   stream opens only that one; the browser opens only a bound one.
 //! - On a host with a key service ([`key_service`](crate::key_service)): `POST
 //!   /keys/deposit/key`, `POST /keys/deposit`, `POST /keys/records`, `POST
 //!   /keys/release/begin` and `POST /keys/release`; with the control plane's
