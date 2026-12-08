@@ -25,6 +25,8 @@ use crate::{
     start::{self, MachineFiles},
 };
 
+pub(crate) mod request;
+
 /// The agent's own folder, in the home folder: always shared to change.
 pub const OWN: &str = "lexe.bot";
 
@@ -628,7 +630,7 @@ mod test {
 
     /// A machine whose home folder, with `~/lexe.bot`, and state directory
     /// are in `temp`.
-    fn machine(temp: &Path) -> Machine {
+    pub(super) fn machine(temp: &Path) -> Machine {
         let home = temp.canonicalize().unwrap().join("home");
         let state_dir = home.join(".lexe-bot");
         fs::create_dir_all(&state_dir).unwrap();
@@ -637,7 +639,7 @@ mod test {
     }
 
     /// The folders `shared` on `machine`, its state directory protected.
-    fn folders(machine: &Machine, shared: Vec<Share>) -> Folders {
+    pub(super) fn folders(machine: &Machine, shared: Vec<Share>) -> Folders {
         let protected = vec![Protected {
             path: machine.state_dir.clone(),
             access: local::Access::None,
@@ -645,7 +647,7 @@ mod test {
         Folders::new(machine, protected, shared, false).unwrap()
     }
 
-    fn share(path: &Path, access: Access) -> Share {
+    pub(super) fn share(path: &Path, access: Access) -> Share {
         Share {
             path: path.to_owned(),
             access,

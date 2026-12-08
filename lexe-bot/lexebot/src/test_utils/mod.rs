@@ -18,7 +18,7 @@ pub mod site;
 
 use std::{
     env, fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -54,7 +54,7 @@ use self::backend::{FakeBackend, Password};
 use crate::{
     agent::{self, Agent, RealWiring, Site, Watch, Wiring},
     proxy::Proxy,
-    sandbox::{Sandbox, Walls},
+    sandbox::{Machine, Sandbox, Walls},
     start::MachineFiles,
     tap::{Connect, Tap},
     title,
@@ -493,6 +493,48 @@ impl Wiring for EndpointWiring {
 
     fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
         (self.computer.clone(), None)
+    }
+}
+
+/// As [`EndpointWiring`], on a machine whose user's home folder is `home`:
+/// the home has the machine's walls, with the sandbox off, and its tools.
+pub struct MachineWiring {
+    pub endpoint: EndpointWiring,
+    pub home: PathBuf,
+}
+
+#[async_trait]
+impl Wiring for MachineWiring {
+    fn connect(&self, url: &str) -> Connect {
+        self.endpoint.connect(url)
+    }
+
+    async fn walls(
+        &self,
+        state_dir: &Path,
+        _: Option<&Path>,
+    ) -> anyhow::Result<Walls> {
+        Walls::build(&Machine::of(&self.home, state_dir), false).await
+    }
+
+    fn harness(
+        &self,
+        tap: Arc<Tap>,
+        tools: Vec<Arc<dyn Tool>>,
+        site: &Site,
+    ) -> Arc<dyn Agent> {
+        let tools = match site {
+            Site::Machine(walls) => {
+                let tools = agent::with_builtin(tools);
+                agent::machine_tools(&self.home, walls, tools)
+            }
+            Site::Cloud(_) => tools,
+        };
+        self.endpoint.harness(tap, tools, site)
+    }
+
+    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
+        self.endpoint.computer(site)
     }
 }
 

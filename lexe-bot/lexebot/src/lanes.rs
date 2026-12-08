@@ -17,9 +17,12 @@ use std::{
 
 use async_trait::async_trait;
 use futures_util::FutureExt;
-use lexe_bot_agent::harness::{
-    Approval, Ask, AttachError, HarnessError, SinkError, Steer, TurnControl,
-    TurnEnd, TurnHandle, TurnSink,
+use lexe_bot_agent::{
+    computer::local::Bounds,
+    harness::{
+        Approval, Ask, AttachError, HarnessError, SinkError, Steer,
+        TurnControl, TurnEnd, TurnHandle, TurnSink,
+    },
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
@@ -35,6 +38,7 @@ use tokio::{
 use crate::{
     connections::tools,
     files,
+    folders::request,
     home::Home,
     log::{Append, AppendError},
     mark::Marks,
@@ -186,6 +190,8 @@ struct ChatLane {
     /// Stops from the chat's sessions.
     stops: mpsc::UnboundedReceiver<()>,
     applied: watch::Receiver<u64>,
+    /// Changes of the list of shared folders, if the home keeps one.
+    folders: Option<watch::Receiver<Bounds>>,
     rng: SysRng,
 }
 
@@ -202,6 +208,7 @@ impl ChatLane {
     ) -> Self {
         Self {
             applied: home.log.subscribe(),
+            folders: home.folders.as_ref().map(|folders| folders.bounds()),
             home,
             chat,
             stops,
@@ -243,7 +250,7 @@ impl ChatLane {
             let requests = next.requests();
             let result = match next {
                 Plan::Done => break,
-                Plan::Wait { suspended } => match self.offer_approval() {
+                Plan::Wait { suspended } => match self.approval() {
                     Some(_) if !checked => self.home.log.checked().await,
                     Some(approve) => {
                         let chat = Some(self.chat);
@@ -261,16 +268,21 @@ impl ChatLane {
     }
 
     /// The approval the home writes for the chat, if it waits at an offer
-    /// of a connection that the log now shows.
-    fn offer_approval(&self) -> Option<Request> {
+    /// of a connection that the log now shows, or at a request for a folder
+    /// that the list now shares.
+    fn approval(&self) -> Option<Request> {
         let home = self.home.id();
         let chat = self.chat;
-        let approval = |model: &_| tools::offer_approval(model, &home, chat);
-        self.home.log.read(approval)
+        let folders = self.home.folders.as_deref();
+        self.home.log.read(|model| {
+            let folder = || request::approval(model, chat, folders?);
+            tools::offer_approval(model, &home, chat).or_else(folder)
+        })
     }
 
-    /// Waits for the log to change. A stop ends the turn that waits for an
-    /// approval, `suspended`'s, if any, and is dropped otherwise.
+    /// Waits for the log, or the list of shared folders, to change. A stop
+    /// ends the turn that waits for an approval, `suspended`'s, if any, and
+    /// is dropped otherwise.
     async fn wait(
         &mut self,
         suspended: Option<RecordRef>,
@@ -281,6 +293,7 @@ impl ChatLane {
         }
         tokio::select! {
             _ = self.applied.changed() => (),
+            () = helpers::listed(&mut self.folders) => (),
             Some(()) = self.stops.recv() =>
                 if let Some(opener) = suspended {
                     self.end_stopped(opener).await?;
@@ -858,6 +871,17 @@ impl ChatSink {
 
 mod helpers {
     use super::*;
+
+    /// Waits for a change of the list of shared folders that `folders`
+    /// watches, for good if there is none.
+    pub(super) async fn listed(folders: &mut Option<watch::Receiver<Bounds>>) {
+        let Some(bounds) = folders else {
+            return future::pending().await;
+        };
+        if bounds.changed().await.is_err() {
+            future::pending().await
+        }
+    }
 
     /// Fails each request pending in `key`'s lane, which panicked, so that
     /// none waits for good or panics the next lane too: a turn with

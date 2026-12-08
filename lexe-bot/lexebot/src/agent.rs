@@ -40,6 +40,7 @@ use tokio::{net::TcpListener, sync::watch};
 
 use crate::{
     connections::{self, OAuthProvider},
+    folders::request::RequestFolder,
     sandbox::{Machine, Walls},
     skills,
     tap::{Connect, Tap},
@@ -242,6 +243,8 @@ pub fn with_builtin(
 /// file call sees. While the sandbox is off, each tool that runs a program,
 /// `search` and `read_page` as well as `shell`, asks for approval whatever
 /// the mode, as nothing then keeps its processes from what `lexebot` keeps.
+/// Where the walls keep a list of shared folders, `request_folder` comes
+/// last.
 pub fn machine_tools(
     home: &Path,
     walls: &Walls,
@@ -261,7 +264,11 @@ pub fn machine_tools(
             false => tool,
         }
     };
-    tools.into_iter().map(guarded).collect()
+    let request = walls
+        .folders
+        .clone()
+        .map(|folders| Arc::new(RequestFolder(folders)) as Arc<dyn Tool>);
+    tools.into_iter().map(guarded).chain(request).collect()
 }
 
 #[async_trait]
