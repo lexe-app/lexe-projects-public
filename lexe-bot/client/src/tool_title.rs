@@ -222,7 +222,7 @@ impl ToolTitle {
 
 /// `text` as a title shows it: on one line, without direction marks or
 /// zero-width spaces, cut to [`ToolTitle::MAX_DETAIL_CHARS`] characters.
-fn clipped(text: &str) -> String {
+pub(crate) fn clipped(text: &str) -> String {
     // `one_line` keeps the direction marks and zero-width spaces for a
     // chat's title, which right-to-left text may need, but they could make
     // a path or a command read as other than it is.

@@ -214,7 +214,37 @@ grant: Grant,
  * The provider whose button alone it shows, if the call names one
  * or an account there; else it shows every provider's.
  */
-provider: ConnectionProvider | null, state: OfferState, } | { "kind": "question", 
+provider: ConnectionProvider | null, state: OfferState, } | { "kind": "folder_request", 
+/**
+ * The call's node, which `approve` names.
+ */
+call: string, 
+/**
+ * The folder, as the call gives it.
+ */
+path: string, 
+/**
+ * Whether it asks to change the folder, not only to read it.
+ */
+change: boolean, 
+/**
+ * What the agent says it needs the folder for, in its words: on one
+ * line, cut at 200 characters.
+ */
+why: string | null, 
+/**
+ * The name of the computer, where the user runs `command`.
+ */
+computer: string, 
+/**
+ * `lexebot folders add` with the folder, quoted for a shell, and
+ * `--read-only` unless the call asks to change it.
+ */
+command: string, 
+/**
+ * The keys-or-logins line, for a folder that holds them.
+ */
+warning: string | null, state: FolderRequestState, } | { "kind": "question", 
 /**
  * The call's node.
  */
@@ -851,6 +881,11 @@ upload: string,
  * The bytes the home holds of it, which the next piece starts at.
  */
 taken: number, };
+
+/**
+ * Where a request for a folder is, tagged by its `kind`.
+ */
+export type FolderRequestState = { "kind": "asked" } | { "kind": "answering", allow: boolean, } | { "kind": "shared" } | { "kind": "not_shared" } | { "kind": "not_now" };
 
 /**
  * Where a folder's listing is, tagged by its `kind`.

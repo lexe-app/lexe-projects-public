@@ -1202,6 +1202,31 @@ pub enum BlockContent {
         provider: Option<ConnectionProvider>,
         state: OfferState,
     },
+    /// The agent asks the user to share a folder of the computer, by a
+    /// gated `request_folder` call: a card of the folder and the access it
+    /// asks for, the agent's `why`, and `command`, with a copy button. "I've
+    /// shared it" sends `approve` with `allow`, and "Not now" without. An
+    /// approval shares nothing: only `command` does, run on the computer,
+    /// and then the home approves the call itself.
+    FolderRequest {
+        /// The call's node, which `approve` names.
+        call: String,
+        /// The folder, as the call gives it.
+        path: String,
+        /// Whether it asks to change the folder, not only to read it.
+        change: bool,
+        /// What the agent says it needs the folder for, in its words: on one
+        /// line, cut at 200 characters.
+        why: Option<String>,
+        /// The name of the computer, where the user runs `command`.
+        computer: String,
+        /// `lexebot folders add` with the folder, quoted for a shell, and
+        /// `--read-only` unless the call asks to change it.
+        command: String,
+        /// The keys-or-logins line, for a folder that holds them.
+        warning: Option<String>,
+        state: FolderRequestState,
+    },
     /// The agent asks the user to choose, by an `ask_user` call that ran: a
     /// card of the question, as plain text, and a button for each option,
     /// which sends the option's text as a message. The core cleans both, and
@@ -1545,6 +1570,25 @@ pub enum ApprovalState {
         /// The device that answered, by its name, if this client knows it.
         by: Option<String>,
     },
+}
+
+/// Where a request for a folder is, tagged by its `kind`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FolderRequestState {
+    /// It waits for the user, and the turn for it.
+    Asked,
+    /// An answer is on its way: this device's, which the home hasn't taken
+    /// yet, or one whose call hasn't run yet.
+    Answering { allow: bool },
+    /// The list shares the folder as asked, so the turn went on.
+    Shared,
+    /// The user said they shared it, but the list doesn't share it.
+    NotShared,
+    /// The user said "Not now", or sent a message instead.
+    NotNow,
 }
 
 /// Where an offer of a connection is, tagged by its `kind`.

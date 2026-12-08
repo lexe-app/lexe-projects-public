@@ -50,6 +50,7 @@ mod email;
 mod export;
 #[cfg(feature = "fake")]
 pub mod fake;
+mod folders;
 mod keys;
 mod live_output;
 mod picture;

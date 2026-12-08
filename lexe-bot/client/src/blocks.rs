@@ -27,12 +27,14 @@ use lexe_bot_core::{
 use crate::{
     account::{AccountState, LiveItem, MarkdownField},
     connections,
+    folders::{self, Asked},
     live_view::LiveView,
     markdown::{self, MdBlock},
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        OfferState, OrderView, OutputPart, PictureView, ProductView,
-        QuestionState, RunView, ToolStatus, ToolTitle, TurnOutcome,
+        FolderRequestState, OfferState, OrderView, OutputPart, PictureView,
+        ProductView, QuestionState, RunView, ToolStatus, ToolTitle,
+        TurnOutcome,
     },
 };
 
@@ -478,6 +480,13 @@ impl Renderer<'_> {
         {
             return self.push(node.id.to_string(), Some(node.at), offer);
         }
+        if name == folders::REQUEST_FOLDER
+            && let Some((_, reason)) = gate
+            && let Some(request) =
+                self.folder_request(node, input, allowed, result, reason)
+        {
+            return self.push(node.id.to_string(), Some(node.at), request);
+        }
         if name == Question::TOOL
             && let Some((_, false)) = result
             && let Some(question) = self.question(node, input, rest)
@@ -630,6 +639,46 @@ impl Renderer<'_> {
             home: home.to_string(),
             grant: connections::helpers::grant_view(offer.grant)?,
             provider: provider.map(connections::helpers::provider_view),
+            state,
+        })
+    }
+
+    /// A gated `request_folder` call's card, from its `input`, whether its
+    /// approval `allowed` it, its result if it has one, and why it asks:
+    /// none if its input isn't one its home asks with.
+    fn folder_request(
+        &self,
+        node: &Node,
+        input: &str,
+        allowed: Option<bool>,
+        result: Option<(&[Part], bool)>,
+        reason: Option<GateReason>,
+    ) -> Option<BlockContent> {
+        let asked = Asked::parse(input)?;
+        let home = self.state.chat_home(&self.chat)?;
+        let computer = self.state.model.home(&home)?.name.clone();
+        // The call reads the list once allowed, and fails if it doesn't
+        // share the folder. One that waits has a result without an
+        // approval only once a message moves past it.
+        let state = match (allowed, result) {
+            (Some(false), _) | (None, Some(_)) => FolderRequestState::NotNow,
+            (Some(true), Some((_, false))) => FolderRequestState::Shared,
+            (Some(true), Some((_, true))) => FolderRequestState::NotShared,
+            (Some(true), None) => FolderRequestState::Answering { allow: true },
+            (None, None) => match self.state.answering(&self.chat, node.id) {
+                Some(allow) => FolderRequestState::Answering { allow },
+                None => FolderRequestState::Asked,
+            },
+        };
+        let guarded = reason == Some(GateReason::ShareGuarded);
+        Some(BlockContent::FolderRequest {
+            call: node.id.to_string(),
+            command: asked.command(),
+            path: asked.path,
+            change: asked.change,
+            why: asked.why,
+            computer,
+            warning: guarded.then(|| asks_why(reason)).flatten(),
             state,
         })
     }
@@ -1593,15 +1642,20 @@ pub(crate) mod test {
 
         /// Writes the home's approval of offer `call`, as node `node`.
         fn settle(&mut self, call: NodeId, node: NodeId) {
+            self.approve(call, true, node);
+        }
+
+        /// Writes the home's answer to `call`, as node `node`.
+        fn approve(&mut self, call: NodeId, allow: bool, node: NodeId) {
             let approve = Request::Approve {
                 call,
-                allow: true,
+                allow,
                 sig: None,
             };
             let re = self.write(home().into(), asks(Some(chat()), approve));
             let approval = Payload::Approval {
                 call,
-                allow: true,
+                allow,
                 sig: None,
             };
             self.node(node, approval, Some(re));
@@ -1706,6 +1760,112 @@ pub(crate) mod test {
             let plain = plain.map(|block| &block.content);
             assert!(matches!(plain, Some(BlockContent::ToolCall { .. })));
         }
+    }
+
+    impl Log {
+        /// Writes `request_folder` call `node` with `input`, which waits for
+        /// an approval if there is a `reason`.
+        fn request_folder(
+            &mut self,
+            node: NodeId,
+            input: &str,
+            reason: Option<GateReason>,
+        ) {
+            let payload = Payload::ToolCall {
+                call: format!("call_{node}"),
+                name: "request_folder".to_owned(),
+                input: input.to_owned(),
+                gate: reason.map(|_| Gate::Approval),
+                reason,
+            };
+            self.node(node, payload, None);
+        }
+
+        /// Writes the result of `call`, failed or not, as node `node`.
+        fn result(&mut self, call: NodeId, node: NodeId, is_error: bool) {
+            let result = Payload::ToolResult {
+                call: format!("call_{call}"),
+                output: Vec::new(),
+                is_error,
+            };
+            self.node(node, result, None);
+        }
+    }
+
+    /// A gated `request_folder` call shows as a card, not as an approval,
+    /// with the command that shares its folder. Allowed, it reads "Shared"
+    /// once its result does, and "Not shared yet" once the result fails;
+    /// denied or passed by, "Not now". One that didn't ask, or whose input
+    /// this client doesn't take, is a plain call.
+    #[test]
+    fn a_request_for_a_folder_shows_as_a_card() {
+        let mut log = started();
+        let input = serde_json::json!({
+            "path": "~/My Docs",
+            "access": "read",
+            "why": "To read\nthe notes",
+        });
+        let input = &input.to_string();
+        log.request_folder(id(3), input, Some(GateReason::ShareGuarded));
+        assert!(!log.keys().contains(&approval_key(id(3))));
+        let card = |state| BlockContent::FolderRequest {
+            call: id(3).to_string(),
+            path: "~/My Docs".to_owned(),
+            change: false,
+            why: Some("To read the notes".to_owned()),
+            computer: "Cloud".to_owned(),
+            command: "lexebot folders add ~/'My Docs' --read-only".to_owned(),
+            warning: asks_why(Some(GateReason::ShareGuarded)),
+            state,
+        };
+        assert_eq!(log.block(id(3)), Some(card(FolderRequestState::Asked)));
+
+        // "I've shared it", on its way, then written, then the result.
+        let approve = Request::Approve {
+            call: id(3),
+            allow: true,
+            sig: None,
+        };
+        log.state
+            .write(0, asks(Some(chat()), approve), &keys())
+            .unwrap();
+        let answering = FolderRequestState::Answering { allow: true };
+        assert_eq!(log.block(id(3)), Some(card(answering)));
+        log.approve(id(3), true, id(4));
+        assert_eq!(log.block(id(3)), Some(card(answering)));
+        log.result(id(3), id(5), false);
+        let shared = card(FolderRequestState::Shared);
+        assert_eq!(log.block(id(3)), Some(shared));
+
+        let ended = [
+            (Some(true), FolderRequestState::NotShared),
+            (Some(false), FolderRequestState::NotNow),
+            (None, FolderRequestState::NotNow),
+        ];
+        for (allow, ended) in ended {
+            let mut log = started();
+            log.request_folder(id(3), input, Some(GateReason::Share));
+            if let Some(allow) = allow {
+                log.approve(id(3), allow, id(4));
+            }
+            log.result(id(3), id(5), true);
+            let Some(BlockContent::FolderRequest { state, warning, .. }) =
+                log.block(id(3))
+            else {
+                panic!("A card");
+            };
+            assert_eq!((state, warning), (ended, None), "{allow:?}");
+        }
+
+        let mut log = started();
+        log.request_folder(id(3), input, None);
+        let relative = r#"{"path":"docs","access":"read"}"#;
+        log.request_folder(id(4), relative, Some(GateReason::Share));
+        for node in [id(3), id(4)] {
+            let plain = log.block(node);
+            assert!(matches!(plain, Some(BlockContent::ToolCall { .. })));
+        }
+        assert!(log.keys().contains(&approval_key(id(4))));
     }
 
     /// An offer that names a provider, or an account there, shows that
