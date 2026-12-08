@@ -444,7 +444,7 @@ action: string, };
 export type ConnectBy = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet | null, } | { "kind": "pasted" };
 
 /**
- * A flow this device runs that connects the user's mail or calendar.
+ * A flow this device runs that connects the user's mail, calendar or files.
  */
 export type ConnectFlowView = { provider: ConnectionProvider, grants: Array<Grant>, 
 /**
@@ -466,14 +466,19 @@ export type ConnectState = { "kind": "starting" } | { "kind": "open", link: Secr
 export type ConnectView = { by: ConnectBy, state: ConnectState, };
 
 /**
+ * A provider a home connects, and what a connection there can grant.
+ */
+export type ConnectableProvider = { provider: ConnectionProvider, grants: Array<Grant>, };
+
+/**
  * What a home can connect, tagged by its `kind`.
  */
-export type ConnectableView = { "kind": "ready", providers: Array<ConnectionProvider>, } | { "kind": "unavailable", why: string, };
+export type ConnectableView = { "kind": "ready", providers: Array<ConnectableProvider>, } | { "kind": "unavailable", why: string, };
 
 /**
  * Where a connection is.
  */
-export type ConnectionProvider = "google" | "microsoft" | "unknown";
+export type ConnectionProvider = "google" | "microsoft" | "dropbox" | "unknown";
 
 /**
  * Whether a connection works, tagged by its `kind`.
@@ -481,7 +486,7 @@ export type ConnectionProvider = "google" | "microsoft" | "unknown";
 export type ConnectionState = { "kind": "connected" } | { "kind": "broken", why: string, } | { "kind": "disconnected", revoked: boolean, } | { "kind": "unknown" };
 
 /**
- * A home's connection to the user's mail or calendar at a provider.
+ * A home's connection to the user's mail, calendar or files at a provider.
  */
 export type ConnectionView = { 
 /**
@@ -771,7 +776,7 @@ mark: boolean, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere";
 
 /**
  * An entry of a folder.
@@ -866,7 +871,7 @@ path: string, state: FolderState, };
 /**
  * What a connection gives the agent.
  */
-export type Grant = "mail" | "calendar";
+export type Grant = "mail" | "calendar" | "files";
 
 /**
  * Why a home halted, and starting it over, in words for the user.
@@ -995,9 +1000,9 @@ update: HomeUpdate | null,
  */
 files_gone_before: number | null, 
 /**
- * Its connections to the user's mail and calendar, as the log says,
- * by address. Of the disconnected, only the last shows, so that the
- * user sees it went, and only while no other is to its account.
+ * Its connections to the user's mail, calendar and files, as the log
+ * says, by address. Of the disconnected, only the last shows, so that
+ * the user sees it went, and only while no other is to its account.
  */
 connections: Array<ConnectionView>, 
 /**

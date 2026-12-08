@@ -4,7 +4,10 @@
 //! come, so that the title says what the call acts on as soon as that
 //! argument is whole.
 
-use lexe_bot_core::{skills, text};
+use lexe_bot_core::{
+    log::{Connection, ConnectionProvider},
+    skills, text,
+};
 use serde_json::{Map, Value};
 
 use crate::view::{ToolStatus, ToolTitle, one_line};
@@ -27,11 +30,14 @@ impl ToolTitle {
     /// The title of a call of tool `name`, none until its home says it,
     /// with arguments `input`, a JSON object, at `status`: "working" words
     /// in any status but done, as the status says which. The input is read
-    /// whole, except while the call is being written.
+    /// whole, except while the call is being written. `files_at` is the
+    /// provider of the cloud files of the call's home, if one alone has
+    /// them.
     pub(crate) fn of(
         name: Option<&str>,
         input: &str,
         status: ToolStatus,
+        files_at: Option<ConnectionProvider>,
     ) -> Self {
         let args = match status {
             ToolStatus::Writing => partial_args(input),
@@ -53,6 +59,9 @@ impl ToolTitle {
                 detail: None,
             };
         };
+        if let Some(title) = Self::of_cloud_file(&name, arg, done, files_at) {
+            return title;
+        }
         let (action, detail) = match name.as_str() {
             // The fake's names for `read` and `write`.
             "read" | "read_file" => (words("Reading", "Read"), arg("path")),
@@ -173,10 +182,41 @@ impl ToolTitle {
                 (name, gist.find(|value| !value.is_empty()))
             }
         };
-        Self {
-            action: action.to_owned(),
-            detail: detail.map(clipped).filter(|detail| !detail.is_empty()),
-        }
+        Self::new(action.to_owned(), detail)
+    }
+
+    /// The title of a call of cloud file tool `tool`, if it is one, which
+    /// names the drive of the provider its `account` names, else of
+    /// `files_at`.
+    fn of_cloud_file<'a>(
+        tool: &str,
+        arg: impl Fn(&str) -> Option<&'a str>,
+        done: bool,
+        files_at: Option<ConnectionProvider>,
+    ) -> Option<Self> {
+        let (working, finished, detail) = match tool {
+            "search_cloud_files" => ("Searching", "Searched", arg("query")),
+            "list_cloud_folder" => ("Looking in", "Looked in", None),
+            "read_cloud_file" => ("Reading from", "Read from", None),
+            "save_cloud_file" => ("Saving from", "Saved from", arg("path")),
+            "upload_cloud_file" => {
+                let file = arg("name").or_else(|| arg("path"));
+                ("Uploading to", "Uploaded to", file)
+            }
+            _ => return None,
+        };
+        let named = arg("account").and_then(|a| Connection::parse_name(a).1);
+        let drive = named.or(files_at).and_then(ConnectionProvider::drive);
+        let drive = drive.unwrap_or("your cloud files");
+        let verb = if done { finished } else { working };
+        Some(Self::new(format!("{verb} {drive}"), detail))
+    }
+
+    /// A title of `action`, with `detail` as [`clipped`] shows it, if that
+    /// isn't empty.
+    fn new(action: String, detail: Option<&str>) -> Self {
+        let detail = detail.map(clipped).filter(|detail| !detail.is_empty());
+        Self { action, detail }
     }
 }
 
@@ -480,7 +520,7 @@ mod test {
         status: ToolStatus,
     ) -> (String, Option<String>) {
         let ToolTitle { action, detail } =
-            ToolTitle::of(Some(name), input, status);
+            ToolTitle::of(Some(name), input, status, None);
         (action, detail)
     }
 
@@ -577,6 +617,57 @@ mod test {
         assert_eq!(handing, ("Handing over".to_owned(), task.clone()));
         let handed = shown("browser_hand_over", input, done);
         assert_eq!(handed, ("Handed over".to_owned(), task));
+    }
+
+    /// A cloud file call names the drive of the provider its account names,
+    /// else of the home's files where one provider alone has them, else
+    /// none. An upload shows its file's new name, else the file it uploads.
+    #[test]
+    fn a_cloud_file_title_names_its_drive() {
+        let title = |name: &str, input: Value, status, files_at| {
+            let input = input.to_string();
+            let title = ToolTitle::of(Some(name), &input, status, files_at);
+            (title.action, title.detail)
+        };
+        let (running, done) = (ToolStatus::Running, ToolStatus::Done);
+        let dropbox = Some(ConnectionProvider::Dropbox);
+
+        // Each tool's words, working and done, at Dropbox.
+        let words = [
+            ("search_cloud_files", "Searching", "Searched", "query"),
+            ("list_cloud_folder", "Looking in", "Looked in", "-"),
+            ("read_cloud_file", "Reading from", "Read from", "-"),
+            ("save_cloud_file", "Saving from", "Saved from", "path"),
+            ("upload_cloud_file", "Uploading to", "Uploaded to", "name"),
+        ];
+        for (name, working, finished, arg) in words {
+            let input = serde_json::json!({ "id": "f1", arg: "a\n b" });
+            let detail = (arg != "-").then(|| "a b".to_owned());
+            for (status, verb) in [(running, working), (done, finished)] {
+                let action = format!("{verb} Dropbox");
+                let shown = title(name, input.clone(), status, dropbox);
+                assert_eq!(shown, (action, detail.clone()), "{name}");
+            }
+        }
+
+        let account =
+            |a: &str| serde_json::json!({ "account": a, "query": "tax" });
+        let named = account("ada@example.com (Google)");
+        let searched = title("search_cloud_files", named, done, dropbox);
+        assert_eq!(searched.0, "Searched Google Drive");
+        // An address alone names no provider, nor does Microsoft a drive.
+        let named = account("ada@example.com");
+        let searched = title("search_cloud_files", named, done, dropbox);
+        assert_eq!(searched.0, "Searched Dropbox");
+        let named = account("ada@example.com (Microsoft)");
+        let searched = title("search_cloud_files", named, done, dropbox);
+        assert_eq!(searched.0, "Searched your cloud files");
+        let searched = title("search_cloud_files", account(""), done, None);
+        assert_eq!(searched.0, "Searched your cloud files");
+
+        let path = serde_json::json!({ "path": "out/report.pdf" });
+        let uploaded = title("upload_cloud_file", path, done, dropbox);
+        assert_eq!(uploaded.1.as_deref(), Some("out/report.pdf"));
     }
 
     /// A skill read shows the skill's name only as a built-in skill's is
@@ -689,8 +780,11 @@ mod test {
             detail: None,
         };
         let input = r#"{"path":"a"}"#;
-        assert_eq!(ToolTitle::of(None, input, ToolStatus::Writing), working);
-        assert_eq!(ToolTitle::of(Some("\u{202E}"), "{}", done), working);
+        assert_eq!(
+            ToolTitle::of(None, input, ToolStatus::Writing, None),
+            working
+        );
+        assert_eq!(ToolTitle::of(Some("\u{202E}"), "{}", done, None), working);
     }
 
     /// A detail is plain text on one line, its control characters and the
@@ -699,21 +793,22 @@ mod test {
     #[test]
     fn a_detail_is_one_line_of_plain_text() {
         let input = r#"{"command":"  echo a\n\tb \u202ereversed\u0007 "}"#;
-        let shown = ToolTitle::of(Some("shell"), input, ToolStatus::Done);
+        let shown = ToolTitle::of(Some("shell"), input, ToolStatus::Done, None);
         assert_eq!(shown.detail.as_deref(), Some("echo a b reversed"));
 
         let long = "語".repeat(ToolTitle::MAX_DETAIL_CHARS + 1);
         let input = serde_json::json!({ "command": long }).to_string();
-        let detail = ToolTitle::of(Some("shell"), &input, ToolStatus::Done)
-            .detail
-            .unwrap();
+        let detail =
+            ToolTitle::of(Some("shell"), &input, ToolStatus::Done, None)
+                .detail
+                .unwrap();
         assert_eq!(detail.chars().count(), ToolTitle::MAX_DETAIL_CHARS);
         assert!(detail.ends_with("語…"));
         let exact = "語".repeat(ToolTitle::MAX_DETAIL_CHARS);
         assert_eq!(clipped(&exact), exact);
 
         let name = "do\u{2066}_this\u{200F}\nnow";
-        let shown = ToolTitle::of(Some(name), "{}", ToolStatus::Done);
+        let shown = ToolTitle::of(Some(name), "{}", ToolStatus::Done, None);
         assert_eq!(shown.action, "do_this now");
     }
 
@@ -724,7 +819,7 @@ mod test {
     fn a_detail_drops_unseen_marks() {
         let detail = |path: &str| {
             let input = serde_json::json!({ "path": path }).to_string();
-            ToolTitle::of(Some("read"), &input, ToolStatus::Done).detail
+            ToolTitle::of(Some("read"), &input, ToolStatus::Done, None).detail
         };
         for mark in [
             '\u{061C}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{2060}',
@@ -751,6 +846,7 @@ mod test {
                 Some("write"),
                 &input[..cut],
                 ToolStatus::Writing,
+                None,
             );
             assert_eq!(shown.action, "Writing");
             shown.detail
@@ -775,7 +871,7 @@ mod test {
         let fits = at(max - r#"{"content":"","path":"a.md"}"#.len());
         let past = at(max);
         let detail = |input: &str, status| {
-            ToolTitle::of(Some("write"), input, status).detail
+            ToolTitle::of(Some("write"), input, status, None).detail
         };
         let written = detail(&fits, ToolStatus::Writing);
         assert_eq!(written.as_deref(), Some("a.md"));
@@ -806,7 +902,7 @@ mod test {
     #[test]
     fn a_name_given_twice_reads_as_its_last() {
         let detail = |input: &str, status| {
-            ToolTitle::of(Some("write"), input, status).detail
+            ToolTitle::of(Some("write"), input, status, None).detail
         };
         let input = r#"{"path":"old.md","path":"new.md","content":"#;
         let second = input.find("new.md").unwrap();
@@ -950,8 +1046,8 @@ mod test {
             let bytes = String::from_utf8_lossy(&bytes);
             let input = format!("{{\"a\":\"{input}{bytes}");
             for status in [ToolStatus::Writing, ToolStatus::Done] {
-                let _ = ToolTitle::of(name.as_deref(), &input, status);
-                let _ = ToolTitle::of(name.as_deref(), &input[1..], status);
+                let _ = ToolTitle::of(name.as_deref(), &input, status, None);
+                let _ = ToolTitle::of(name.as_deref(), &input[1..], status, None);
             }
         }
     }

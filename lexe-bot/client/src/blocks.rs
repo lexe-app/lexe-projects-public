@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use lexe_bot_core::{
     browser::{self, HandOver},
     ids::{ChatId, NodeId},
-    log::{Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    log::{self, Gate, GateReason, Node, Part, Payload, RecordRef, Request},
     order::Order,
     pictures::Pictures,
     products::Products,
@@ -52,6 +52,7 @@ impl AccountState {
             markdown: &mut markdown,
             titles: &mut titles,
             chat,
+            files_at: self.files_at(&chat),
             cloud,
             open: self.turn_open(&chat),
             blocks: Vec::new(),
@@ -125,6 +126,7 @@ impl AccountState {
         now: u64,
         blocks: &mut [Block],
     ) -> Option<Vec<Block>> {
+        let files_at = self.files_at(&chat);
         let live = self
             .live
             .iter_mut()
@@ -142,7 +144,7 @@ impl AccountState {
             let changed = self.show_live_output(chat, call);
             return Some(changed.then(|| call.clone()).into_iter().collect());
         }
-        let Some(mut block) = live_block(live, field) else {
+        let Some(mut block) = live_block(live, field, files_at) else {
             return Some(Vec::new());
         };
         // A block not there yet adds a key. A call's first text takes the
@@ -211,7 +213,7 @@ impl AccountState {
                     action: browser::WAITING.to_owned(),
                     detail: None,
                 },
-                false => ToolTitle::of(Some(name), input, *status),
+                false => ToolTitle::of(Some(name), input, *status, None),
             }
         });
         let titled = titled.filter(|titled| titled != title);
@@ -236,6 +238,8 @@ struct Renderer<'a> {
     /// [`AccountState::titles`].
     titles: &'a mut HashMap<(NodeId, bool), ToolTitle>,
     chat: ChatId,
+    /// [`AccountState::files_at`] of the chat.
+    files_at: Option<log::ConnectionProvider>,
     /// Whether the chat's home is a cloud home, whose browser calls a live
     /// view shows.
     cloud: bool,
@@ -287,7 +291,9 @@ impl Renderer<'_> {
                 DeltaField::Text,
                 DeltaField::ToolInput,
             ];
-            let blocks = fields.into_iter().filter_map(|f| live_block(live, f));
+            let blocks = fields
+                .into_iter()
+                .filter_map(|f| live_block(live, f, self.files_at));
             self.blocks.extend(blocks);
         }
         for send in sends {
@@ -874,7 +880,9 @@ impl Renderer<'_> {
         }
         self.titles
             .entry(key)
-            .or_insert_with(|| ToolTitle::of(Some(name), input, status))
+            .or_insert_with(|| {
+                ToolTitle::of(Some(name), input, status, self.files_at)
+            })
             .clone()
     }
 
@@ -887,7 +895,11 @@ impl Renderer<'_> {
 /// its input's, shown from its name on, and its output shows in that block,
 /// so the output has none of its own. Its reasoning streams until its text
 /// or a call begins.
-fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
+fn live_block(
+    live: &LiveItem,
+    field: DeltaField,
+    files_at: Option<log::ConnectionProvider>,
+) -> Option<Block> {
     let node = live.id.to_string();
     let (key, content) = match field {
         DeltaField::Reasoning if !live.reasoning.text().is_empty() => (
@@ -913,8 +925,8 @@ fn live_block(live: &LiveItem, field: DeltaField) -> Option<Block> {
             let name =
                 (!live.tool_name.is_empty()).then(|| live.tool_name.clone());
             let status = ToolStatus::Writing;
-            let title =
-                ToolTitle::of(name.as_deref(), &live.tool_input, status);
+            let input = &live.tool_input;
+            let title = ToolTitle::of(name.as_deref(), input, status, files_at);
             let content = BlockContent::ToolCall {
                 node: node.clone(),
                 name,
@@ -3624,7 +3636,7 @@ pub(crate) mod test {
             |name: Option<&str>, input: &str| BlockContent::ToolCall {
                 node: id(4).to_string(),
                 name: name.map(str::to_owned),
-                title: ToolTitle::of(name, input, ToolStatus::Writing),
+                title: ToolTitle::of(name, input, ToolStatus::Writing, None),
                 input: input.to_owned(),
                 status: ToolStatus::Writing,
                 exit_code: None,

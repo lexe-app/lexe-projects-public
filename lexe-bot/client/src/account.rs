@@ -3812,7 +3812,9 @@ mod test {
     use lexe_crypto::ed25519;
 
     use super::*;
-    use crate::view::{ConnectableView, ConnectionProvider, Grant};
+    use crate::view::{
+        ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
+    };
 
     /// Focus wakes a cloud home before the credit is read. While a read or
     /// the kept credit says the account may spend nothing, it has the
@@ -3889,16 +3891,12 @@ mod test {
         let (mut state, cloud, machine) = with_homes();
         let can =
             |state: &AccountState, home| state.home_connect_view(home).can;
-        let ready = |providers: &[ConnectionProvider]| {
-            let providers = providers.to_vec();
-            Some(ConnectableView::Ready { providers })
-        };
         let both = [ConnectionProvider::Google, ConnectionProvider::Microsoft];
         let google = [ConnectionProvider::Google];
         assert_eq!(can(&state, cloud), None);
 
         state.cloud_connectable = Some(vec![LogProvider::Google]);
-        assert_eq!(can(&state, cloud), ready(&google));
+        assert_eq!(can(&state, cloud), Some(ready(&google)));
         assert_eq!(can(&state, machine), None);
         let asked = state.connect_home(
             cloud,
@@ -3911,7 +3909,7 @@ mod test {
 
         state.cloud_connectable =
             Some(vec![LogProvider::Google, LogProvider::Microsoft]);
-        assert_eq!(can(&state, cloud), ready(&both));
+        assert_eq!(can(&state, cloud), Some(ready(&both)));
         let online = HomeState::Online {
             computer: ComputerView::Ready,
         };
@@ -3933,13 +3931,70 @@ mod test {
             why: why.to_owned(),
         };
         assert_eq!(can(&state, cloud), Some(unavailable));
-        assert_eq!(can(&state, machine), ready(&google));
+        assert_eq!(can(&state, machine), Some(ready(&google)));
 
         state.session_ended(cloud);
         state.session_ended(machine);
         state.set_home_state(cloud, HomeState::Asleep);
-        assert_eq!(can(&state, cloud), ready(&both));
+        assert_eq!(can(&state, cloud), Some(ready(&both)));
         assert_eq!(can(&state, machine), None);
+    }
+
+    /// A home's form offers what the home says each provider grants there,
+    /// less any grant this version doesn't know. An older home says none,
+    /// so it is shown mail and calendar at Google and Microsoft alone, an
+    /// offer of files there offers no provider, and a flow for files is
+    /// refused before it is sent.
+    #[test]
+    fn a_home_offers_what_it_says_each_provider_grants() {
+        let (mut state, _, machine) = with_homes();
+        let said = |state: &mut AccountState, said: serde_json::Value| {
+            let said = serde_json::from_value(said).unwrap();
+            let message = ToClient::Connections { state: said };
+            state.on_message(machine, message, 0);
+            state.home_connect_view(machine).can
+        };
+
+        let older = serde_json::json!({
+            "state": "ready",
+            "providers": ["google", "microsoft", "dropbox"],
+        });
+        let grants = vec![Grant::Mail, Grant::Calendar];
+        let at = |provider| ConnectableProvider {
+            provider,
+            grants: grants.clone(),
+        };
+        let providers = vec![
+            at(ConnectionProvider::Google),
+            at(ConnectionProvider::Microsoft),
+        ];
+        let shown = said(&mut state, older);
+        assert_eq!(shown, Some(ConnectableView::Ready { providers }));
+        let files = state.connect_home(
+            machine,
+            ConnectionProvider::Google,
+            vec![Grant::Mail, Grant::Files],
+        );
+        let refused = files.err().map(|error| error.message);
+        let refused = refused.as_deref();
+        assert_eq!(refused, Some("This home can't connect that at Google"));
+
+        let newer = serde_json::json!({
+            "state": "ready",
+            "providers": ["google"],
+            "connectable": [{
+                "provider": "google",
+                "grants": ["mail", "calendar", "files", "photos"],
+            }],
+        });
+        let google = [ConnectionProvider::Google];
+        assert_eq!(said(&mut state, newer), Some(ready(&google)));
+        let files = state.connect_home(
+            machine,
+            ConnectionProvider::Google,
+            vec![Grant::Files],
+        );
+        assert!(files.is_ok());
     }
 
     /// A cloud home whose connections are starting can connect what the
@@ -3963,10 +4018,8 @@ mod test {
         }
         let can =
             |state: &AccountState, home| state.home_connect_view(home).can;
-        let both =
-            vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
-        let ready = ConnectableView::Ready { providers: both };
-        assert_eq!(can(&state, cloud), Some(ready));
+        let both = [ConnectionProvider::Google, ConnectionProvider::Microsoft];
+        assert_eq!(can(&state, cloud), Some(ready(&both)));
         assert_eq!(can(&state, machine), None);
 
         let microsoft = ConnectionProvider::Microsoft;
@@ -4478,6 +4531,24 @@ mod test {
             wallet: None,
             card_subscription: false,
         }
+    }
+
+    /// What a home that connects `providers` offers, with each one's
+    /// grants.
+    fn ready(providers: &[ConnectionProvider]) -> ConnectableView {
+        let grants = |provider| match provider {
+            ConnectionProvider::Google =>
+                vec![Grant::Mail, Grant::Calendar, Grant::Files],
+            ConnectionProvider::Microsoft => vec![Grant::Mail, Grant::Calendar],
+            ConnectionProvider::Dropbox => vec![Grant::Files],
+            ConnectionProvider::Unknown => Vec::new(),
+        };
+        let providers = providers.iter().map(|&provider| ConnectableProvider {
+            provider,
+            grants: grants(provider),
+        });
+        let providers = providers.collect();
+        ConnectableView::Ready { providers }
     }
 
     /// An account with a cloud home and a machine home, the selected one,

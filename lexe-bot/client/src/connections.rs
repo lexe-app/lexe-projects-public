@@ -1,12 +1,12 @@
-//! The user's mail and calendar, connected to its homes: each home's
+//! The user's mail, calendar and files, connected to its homes: each home's
 //! connections, as the log says; what it can connect, as its session says,
 //! or the account for a cloud home whose session isn't open; and the flow
 //! this device runs on it.
 
 use lexe_bot_core::{
-    ids::{ConnectFlowId, ConnectionId, HomeId},
+    ids::{ChatId, ConnectFlowId, ConnectionId, HomeId},
     log::{self, Connection, HomeKind, Request, model::Model},
-    session::{ConnectOutcome, ConnectionsState, ToHome},
+    session::{ConnectOutcome, Connectable, ConnectionsState, ToHome},
 };
 use lexe_crypto::rng::SysRng;
 
@@ -15,14 +15,14 @@ use crate::{
     client::Effect,
     intent::Secret,
     view::{
-        ConnectFlowView, ConnectState, ConnectableView, ConnectionProvider,
-        ConnectionState, ConnectionView, ErrorKind, ErrorView, Grant,
-        HomeConnectView, HomeState,
+        ConnectFlowView, ConnectState, ConnectableProvider, ConnectableView,
+        ConnectionProvider, ConnectionState, ConnectionView, ErrorKind,
+        ErrorView, Grant, HomeConnectView, HomeState,
     },
 };
 
-/// A flow this device runs that connects the user's mail or calendar to a
-/// home.
+/// A flow this device runs that connects the user's mail, calendar or files
+/// to a home.
 pub(crate) struct ConnectFlow {
     pub id: ConnectFlowId,
     pub provider: log::ConnectionProvider,
@@ -60,9 +60,19 @@ impl AccountState {
         }
         match self.can_connect(home) {
             Some(Err(why)) => return Err(other(why)),
-            Some(Ok(providers)) if !providers.contains(&provider) =>
-                return Err(other("This home can't connect that provider")),
-            _ => (),
+            Some(Ok(connectable)) => {
+                let at = connectable.iter().find(|c| c.provider == provider);
+                let Some(at) = at else {
+                    return Err(other("This home can't connect that provider"));
+                };
+                let mut wire = grants.iter().map(|g| helpers::wire_grant(*g));
+                if !wire.all(|grant| at.grants.contains(&grant)) {
+                    let name = provider.name();
+                    let why = format!("This home can't connect that at {name}");
+                    return Err(other(&why));
+                }
+            }
+            None => (),
         }
 
         let mut effects = self.dismiss_home_flow(home);
@@ -232,11 +242,7 @@ impl AccountState {
             id: connection.id.to_string(),
             provider: helpers::provider_view(connection.provider),
             address: connection.address.clone(),
-            grants: connection
-                .grants
-                .iter()
-                .filter_map(|grant| helpers::grant_view(*grant))
-                .collect(),
+            grants: helpers::grant_views(&connection.grants),
             state: helpers::state_view(&connection.state),
             also_on,
             revoke_at: helpers::revoke_at(
@@ -246,24 +252,34 @@ impl AccountState {
         }
     }
 
-    /// What `home` can connect, or `Err` with why it can't, as its session
-    /// last said. A cloud home whose session isn't open, as while it sleeps,
-    /// can connect what the account says the backend does, as can one whose
-    /// connections are starting, which a flow waits for. None while unknown,
-    /// as in the moment between a session's open and its home's first word.
+    /// What `home` can connect, each provider with what it grants there, or
+    /// `Err` with why it can't, as its session last said. A cloud home whose
+    /// session isn't open, as while it sleeps, can connect what the account
+    /// says the backend does, as can one whose connections are starting,
+    /// which a flow waits for. None while unknown, as in the moment between
+    /// a session's open and its home's first word.
     fn can_connect(
         &self,
         home: HomeId,
-    ) -> Option<Result<&[log::ConnectionProvider], &str>> {
+    ) -> Option<Result<Vec<Connectable>, &str>> {
+        // The account names the providers alone, so a cloud home not heard
+        // from is shown what this version grants at each. A grant the home
+        // can't connect is refused there, in words.
         let from_account = || {
             let found = self.home(&home);
             let cloud = found.is_some_and(|h| *h.home_kind == HomeKind::Cloud);
-            let backend = self.cloud_connectable.as_deref();
-            backend.filter(|_| cloud).map(Ok)
+            let backend = self.cloud_connectable.as_ref().filter(|_| cloud)?;
+            let connectable = backend.iter().map(|&provider| Connectable {
+                provider,
+                grants: provider.grants().to_vec(),
+            });
+            Some(Ok(connectable.collect()))
         };
         match self.connectable.get(&home) {
-            Some(ConnectionsState::Ready { providers, .. }) =>
-                Some(Ok(providers)),
+            Some(ConnectionsState::Ready {
+                providers,
+                connectable,
+            }) => Some(Ok(helpers::connectable(providers, connectable))),
             Some(ConnectionsState::Starting) => from_account(),
             Some(ConnectionsState::Unavailable { why }) => Some(Err(why)),
             Some(ConnectionsState::Unknown) => None,
@@ -280,11 +296,14 @@ impl AccountState {
     /// What `home` can connect, and the flow this device runs on it.
     pub fn home_connect_view(&self, home: HomeId) -> HomeConnectView {
         let can = self.can_connect(home).map(|can| match can {
-            Ok(providers) => ConnectableView::Ready {
-                providers: providers
+            Ok(connectable) => ConnectableView::Ready {
+                providers: connectable
                     .iter()
-                    .map(|provider| helpers::provider_view(*provider))
-                    .filter(|p| *p != ConnectionProvider::Unknown)
+                    .filter(|c| c.provider != log::ConnectionProvider::Unknown)
+                    .map(|c| ConnectableProvider {
+                        provider: helpers::provider_view(c.provider),
+                        grants: helpers::grant_views(&c.grants),
+                    })
                     .collect(),
             },
             Err(why) => ConnectableView::Unavailable {
@@ -293,14 +312,27 @@ impl AccountState {
         });
         let flow = self.connect_flows.get(&home).map(|flow| ConnectFlowView {
             provider: helpers::provider_view(flow.provider),
-            grants: flow
-                .grants
-                .iter()
-                .filter_map(|grant| helpers::grant_view(*grant))
-                .collect(),
+            grants: helpers::grant_views(&flow.grants),
             state: flow.state.clone(),
         });
         HomeConnectView { can, flow }
+    }
+
+    /// The provider of `chat`'s home's cloud files, if one alone has them:
+    /// that of each of its connections, not disconnected, that grants them.
+    pub(crate) fn files_at(
+        &self,
+        chat: &ChatId,
+    ) -> Option<log::ConnectionProvider> {
+        let home = self.chat_home(chat)?;
+        let mut providers = self
+            .model
+            .connections()
+            .filter(|c| c.home == home && !c.state.is_disconnected())
+            .filter(|c| c.grants.contains(&log::Grant::Files))
+            .map(|c| c.provider);
+        let first = providers.next()?;
+        providers.all(|provider| provider == first).then_some(first)
     }
 }
 
@@ -355,6 +387,39 @@ pub(crate) mod helpers {
     /// The tool by which the agent offers to connect the user's mail or
     /// calendar, which shows as a card.
     pub(crate) const OFFER_CONNECTION: &str = "offer_connection";
+
+    /// What a home that says no grants of its own, an older one, connects
+    /// at Google and Microsoft: every home has connected mail and calendar
+    /// there since before homes said what each provider grants.
+    const OLDER_HOME_GRANTS: &[log::Grant] =
+        &[log::Grant::Mail, log::Grant::Calendar];
+
+    /// What a home that said `providers` and `said` can connect: each
+    /// provider with the grants it said that this version knows, or an
+    /// older home's, left out where that is none.
+    pub(super) fn connectable(
+        providers: &[log::ConnectionProvider],
+        said: &[Connectable],
+    ) -> Vec<Connectable> {
+        let grants = |provider| -> Vec<log::Grant> {
+            if said.is_empty() {
+                return match provider {
+                    log::ConnectionProvider::Google
+                    | log::ConnectionProvider::Microsoft =>
+                        OLDER_HOME_GRANTS.to_vec(),
+                    _ => Vec::new(),
+                };
+            }
+            let said = said.iter().filter(|c| c.provider == provider);
+            let grants = said.flat_map(|c| c.grants.iter().copied());
+            grants.filter(|g| *g != log::Grant::Unknown).collect()
+        };
+        let connectable = providers.iter().map(|&provider| Connectable {
+            provider,
+            grants: grants(provider),
+        });
+        connectable.filter(|c| !c.grants.is_empty()).collect()
+    }
 
     /// What an `offer_connection` call offers to connect: its `kind`, and
     /// the provider and the account it names, if any.
@@ -462,8 +527,9 @@ pub(crate) mod helpers {
                 "https://account.live.com/consent/Manage",
             log::ConnectionProvider::Microsoft =>
                 "https://myapps.microsoft.com",
-            log::ConnectionProvider::Dropbox
-            | log::ConnectionProvider::Unknown => return None,
+            log::ConnectionProvider::Dropbox =>
+                "https://www.dropbox.com/account/connected_apps",
+            log::ConnectionProvider::Unknown => return None,
         };
         Some(url.to_owned())
     }
@@ -474,8 +540,8 @@ pub(crate) mod helpers {
         match provider {
             log::ConnectionProvider::Google => ConnectionProvider::Google,
             log::ConnectionProvider::Microsoft => ConnectionProvider::Microsoft,
-            log::ConnectionProvider::Dropbox
-            | log::ConnectionProvider::Unknown => ConnectionProvider::Unknown,
+            log::ConnectionProvider::Dropbox => ConnectionProvider::Dropbox,
+            log::ConnectionProvider::Unknown => ConnectionProvider::Unknown,
         }
     }
 
@@ -486,6 +552,8 @@ pub(crate) mod helpers {
             ConnectionProvider::Google => Some(log::ConnectionProvider::Google),
             ConnectionProvider::Microsoft =>
                 Some(log::ConnectionProvider::Microsoft),
+            ConnectionProvider::Dropbox =>
+                Some(log::ConnectionProvider::Dropbox),
             ConnectionProvider::Unknown => None,
         }
     }
@@ -495,14 +563,24 @@ pub(crate) mod helpers {
         match grant {
             log::Grant::Mail => Some(Grant::Mail),
             log::Grant::Calendar => Some(Grant::Calendar),
-            log::Grant::Files | log::Grant::Unknown => None,
+            log::Grant::Files => Some(Grant::Files),
+            log::Grant::Unknown => None,
         }
+    }
+
+    /// The grants of `grants` this version knows.
+    pub(super) fn grant_views(grants: &[log::Grant]) -> Vec<Grant> {
+        grants
+            .iter()
+            .filter_map(|grant| grant_view(*grant))
+            .collect()
     }
 
     pub(super) fn wire_grant(grant: Grant) -> log::Grant {
         match grant {
             Grant::Mail => log::Grant::Mail,
             Grant::Calendar => log::Grant::Calendar,
+            Grant::Files => log::Grant::Files,
         }
     }
 

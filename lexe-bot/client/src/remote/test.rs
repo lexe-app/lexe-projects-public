@@ -14766,11 +14766,15 @@ async fn connects_a_home_by_its_own_flow() {
         let flow = home_connect(w, cloud)?.flow.as_ref()?;
         Some(flow.state.clone())
     };
-    let can = |w: &Watch| home_connect(w, cloud).and_then(|c| c.can.clone());
-    let connectable = |providers: &[ConnectionProvider]| {
-        let providers = providers.to_vec();
-        Some(ConnectableView::Ready { providers })
+    let can = |w: &Watch| {
+        let can = home_connect(w, cloud)?.can.as_ref()?;
+        let ConnectableView::Ready { providers } = can else {
+            return None;
+        };
+        Some(providers.iter().map(|p| p.provider).collect::<Vec<_>>())
     };
+    let connectable =
+        |providers: &[ConnectionProvider]| Some(providers.to_vec());
 
     let both = [ConnectionProvider::Google, ConnectionProvider::Microsoft];
     watch

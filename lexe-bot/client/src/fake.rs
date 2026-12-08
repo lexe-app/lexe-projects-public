@@ -376,6 +376,11 @@ pub enum Scenario {
     /// As `MailConnected`, in `auto` mode with mail and invites sent
     /// without asking, and a chat where the agent sent a mail unasked.
     SendAuto,
+    /// Signed in, with the cloud home awake and the user's mail and files
+    /// at Google and files at Dropbox connected to it, and a chat where the
+    /// agent found, read and saved a file from Dropbox, then uploaded it to
+    /// Google Drive.
+    FilesConnected,
     /// Signed in, with the cloud home awake and the user's mail and
     /// calendar at Google connected to it, broken: Google refused the grant.
     ConnectionBroken,
@@ -589,6 +594,17 @@ impl Client {
                 if scenario == Scenario::SendAuto {
                     world.sends_unasked(cloud, now);
                 }
+            }
+            Scenario::FilesConnected => {
+                let cloud = world.wake_cloud();
+                let at = now - day * 1000;
+                let google = ConnectionProvider::Google;
+                let grants = vec![Grant::Mail, Grant::Files];
+                let state = ConnectionState::Connected;
+                world.connect(cloud, at, google, grants, state.clone());
+                let dropbox = ConnectionProvider::Dropbox;
+                world.connect(cloud, at, dropbox, vec![Grant::Files], state);
+                world.files_moved(cloud, now);
             }
             Scenario::ConnectionBroken => {
                 let cloud = world.wake_cloud();
@@ -1868,6 +1884,7 @@ impl Ctx {
             | Scenario::ConnectionsNone
             | Scenario::MailConnected
             | Scenario::SendAuto
+            | Scenario::FilesConnected
             | Scenario::ConnectionBroken
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
@@ -2019,6 +2036,7 @@ impl Ctx {
             | Scenario::ConnectionsNone
             | Scenario::MailConnected
             | Scenario::SendAuto
+            | Scenario::FilesConnected
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
@@ -3103,6 +3121,7 @@ impl Ctx {
             Scenario::ConnectionFails => {
                 let at = match provider {
                     ConnectionProvider::Microsoft => "Microsoft",
+                    ConnectionProvider::Dropbox => "Dropbox",
                     _ => "Google",
                 };
                 let why =
@@ -3124,6 +3143,7 @@ impl Ctx {
     fn flow_url(flow: ConnectFlowId, provider: ConnectionProvider) -> String {
         let host = match provider {
             ConnectionProvider::Microsoft => "login.microsoftonline.invalid",
+            ConnectionProvider::Dropbox => "www.dropbox.invalid",
             _ => "accounts.google.invalid",
         };
         format!("https://{host}/authorize?state=fake-{flow}")
@@ -3887,6 +3907,7 @@ impl Ctx {
         if !granted {
             let reply = match kind {
                 Grant::Calendar => script::OFFER_CALENDAR_REPLY,
+                Grant::Files => script::OFFER_FILES_REPLY,
                 _ => script::OFFER_MAIL_REPLY,
             };
             self.assistant(home, chat, None, reply).await?;
@@ -5124,6 +5145,26 @@ impl World {
         seed.tool_call("shell", &input, gate, unsandboxed);
     }
 
+    /// A chat on `home` from a few minutes before `now` where the agent
+    /// found, read and saved a file from Dropbox, then uploaded it to Google
+    /// Drive, as [`Scenario::FilesConnected`] has it.
+    fn files_moved(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::FILES_ASK, "Lisbon's plan");
+        seed.assistant(None, "");
+        for (name, input, output) in script::files_moved() {
+            let call = seed.tool_call(name, &input, None, None);
+            seed.tool_result(&call, &output, false);
+        }
+        seed.node(Payload::Effect {
+            what: "Uploaded a file".to_owned(),
+            detail: script::files_uploaded(),
+        });
+        seed.assistant(None, script::FILES_REPLY);
+        seed.ack(Outcome::Done);
+    }
+
     /// `auto` mode with `send: auto`, and a chat on `home` from a few minutes
     /// before `now` where the agent sent a mail without asking.
     fn sends_unasked(&mut self, home: HomeId, now: u64) {
@@ -5506,6 +5547,7 @@ impl World {
         state.cloud_connectable = Some(vec![
             ConnectionProvider::Google,
             ConnectionProvider::Microsoft,
+            ConnectionProvider::Dropbox,
         ]);
         state.models = script::models();
         state.sync = SyncState::Live;
@@ -5559,6 +5601,7 @@ impl FakeHome {
                 HomeKind::Cloud => ConnectionsState::ready(vec![
                     ConnectionProvider::Google,
                     ConnectionProvider::Microsoft,
+                    ConnectionProvider::Dropbox,
                 ]),
                 _ => ConnectionsState::Unavailable {
                     why: "Only lexe.bot's cloud home connects mail and \
@@ -5874,8 +5917,9 @@ mod script {
         ids::ModelId,
         log::Grant,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
 
+    use super::EMAIL;
     use crate::view::ModelView;
 
     /// The model the fake agent claims to be.
@@ -6594,6 +6638,9 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const OFFER_CALENDAR_REPLY: &str =
         "I can't see your calendar yet. Connect it, and I'll look.";
 
+    pub(super) const OFFER_FILES_REPLY: &str =
+        "I can't see your files yet. Connect them, and I'll look.";
+
     pub(super) const ALREADY_CONNECTED: &str = "Connected.";
 
     pub(super) const CONNECTED_REPLY: &str = "Thanks, it's connected. (The \
@@ -6610,6 +6657,19 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
 
     pub(super) const UNSANDBOXED_COMMAND: &str =
         "cat ~/notes/week-47/*.md > ~/notes/summary.md";
+
+    pub(super) const FILES_ASK: &str = "Save my Lisbon plan from Dropbox to \
+                                        the computer, and put a copy in \
+                                        Google Drive";
+
+    pub(super) const FILES_TEXT: &str =
+        "Day 1: the tram to Belém. Day 2: Sintra.";
+
+    pub(super) const FILES_PATH: &str = "trips/lisbon.txt";
+
+    pub(super) const FILES_REPLY: &str = "Saved it as trips/lisbon.txt, and \
+                                          put a copy at the top of your \
+                                          Google Drive.";
 
     pub(super) const LATE_ASK: &str = "Tell Sam I'm ten minutes late";
 
@@ -6734,16 +6794,77 @@ There are 7 files. I'd sort them like this:
 
 I'll email this to the team.";
 
-    /// What a message asks the agent to read: the user's mail or calendar,
-    /// if it names it.
+    /// What a message asks the agent to read: the user's mail, calendar or
+    /// files, if it names it.
     pub(super) fn wants(text: &str) -> Option<Grant> {
         if text.contains("mail") {
             Some(Grant::Mail)
         } else if text.contains("calendar") {
             Some(Grant::Calendar)
+        } else if ["files", "drive", "dropbox"]
+            .iter()
+            .any(|w| text.contains(w))
+        {
+            Some(Grant::Files)
         } else {
             None
         }
+    }
+
+    /// The calls of [`World::files_moved`](super::World::files_moved)'s
+    /// chat, each with its input and output.
+    pub(super) fn files_moved() -> [(&'static str, String, String); 4] {
+        let dropbox = &format!("{EMAIL} (Dropbox)");
+        let google = &format!("{EMAIL} (Google)");
+        let at = |account: &str, drive: &str| json!({ "account": account, "drive": drive });
+        let file = json!({
+            "id": "id:lisbon",
+            "name": "Lisbon.txt",
+            "kind": "file",
+            "size": FILES_TEXT.len(),
+            "place": "/Trips",
+        });
+
+        let search = json!({ "account": dropbox, "query": "Lisbon" });
+        let mut found = at(dropbox, "Dropbox");
+        found["items"] = json!([file]);
+        let read = json!({ "account": dropbox, "id": "id:lisbon" });
+        let mut text = at(dropbox, "Dropbox");
+        text["file"] = file.clone();
+        text["text"] = json!(FILES_TEXT);
+        let save = json!({
+            "account": dropbox,
+            "id": "id:lisbon",
+            "path": FILES_PATH,
+        });
+        let mut saved = at(dropbox, "Dropbox");
+        saved["saved"] = json!(FILES_PATH);
+        saved["file"] = file;
+        saved["size"] = json!(FILES_TEXT.len());
+        let upload = json!({ "account": google, "path": FILES_PATH });
+        let mut uploaded = at(google, "Google Drive");
+        uploaded["uploaded"] =
+            json!({ "id": "f-lisbon", "name": "Lisbon.txt", "kind": "file" });
+        [
+            ("search_cloud_files", search, found),
+            ("read_cloud_file", read, text),
+            ("save_cloud_file", save, saved),
+            ("upload_cloud_file", upload, uploaded),
+        ]
+        .map(|(name, input, output)| {
+            (name, input.to_string(), output.to_string())
+        })
+    }
+
+    /// The effect of [`files_moved`]'s upload.
+    pub(super) fn files_uploaded() -> Value {
+        json!({
+            "account": format!("{EMAIL} (Google)"),
+            "drive": "Google Drive",
+            "name": "Lisbon.txt",
+            "size": FILES_TEXT.len(),
+            "id": "f-lisbon",
+        })
     }
 
     /// The models the fake offers: the default, which is the cheapest and
@@ -7888,6 +8009,38 @@ mod test {
         assert!(!has(&ui.mirror, approval));
     }
 
+    /// A chat that moved a file between the user's drives titles each call
+    /// with the drive its account names, as the two share an address.
+    #[tokio::test(start_paused = true)]
+    async fn shows_a_file_moved_between_drives() {
+        let client = client(Scenario::FilesConnected);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let plan = |c: &&ChatSummary| c.title == "Lisbon's plan";
+        let chat = ui.mirror.chats.iter().find(plan);
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let effect = |b: &BlockContent| matches!(b, BlockContent::Effect { what, .. } if what == "Uploaded a file");
+        ui.until("the effect", |m| has(m, effect)).await;
+        let titles =
+            ui.mirror
+                .blocks
+                .iter()
+                .filter_map(|block| match &block.content {
+                    BlockContent::ToolCall { title, .. } =>
+                        Some(title.action.as_str()),
+                    _ => None,
+                });
+        let titles = titles.collect::<Vec<_>>();
+        let moved = [
+            "Searched Dropbox",
+            "Read from Dropbox",
+            "Saved from Dropbox",
+            "Uploaded to Google Drive",
+        ];
+        assert_eq!(titles, moved);
+    }
+
     /// A chat on a machine whose sandbox is off waits at a command that
     /// asks first for it, in `auto` mode, and its approval says why.
     /// Approved, it runs.
@@ -7955,12 +8108,17 @@ mod test {
         let client = client(Scenario::OfferWaiting);
         let mut ui = Ui::new(&client);
         let cloud = open_offer(&client, &mut ui).await;
-        let providers = vec![
+        let can = cloud_connect(&ui.mirror).and_then(|h| h.connect.can.clone());
+        let Some(ConnectableView::Ready { providers }) = &can else {
+            panic!("Ready: {can:?}");
+        };
+        let providers = providers.iter().map(|p| p.provider);
+        let all = [
             view::ConnectionProvider::Google,
             view::ConnectionProvider::Microsoft,
+            view::ConnectionProvider::Dropbox,
         ];
-        let can = cloud_connect(&ui.mirror).and_then(|h| h.connect.can.clone());
-        assert_eq!(can, Some(ConnectableView::Ready { providers }));
+        assert!(providers.eq(all));
 
         client.dispatch(Intent::Connect {
             home: cloud.clone(),
@@ -8677,6 +8835,7 @@ mod test {
             ("connections_none", Scenario::ConnectionsNone),
             ("mail_connected", Scenario::MailConnected),
             ("send_auto", Scenario::SendAuto),
+            ("files_connected", Scenario::FilesConnected),
             ("connection_broken", Scenario::ConnectionBroken),
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),

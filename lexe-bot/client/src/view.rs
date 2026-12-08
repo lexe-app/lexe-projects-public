@@ -206,7 +206,7 @@ pub enum AccountDeletion {
     /// Stretching the password, which takes a few seconds on purpose.
     Stretching,
     /// Once lexe.bot takes the password, having each home disconnect its
-    /// connections to the user's mail and calendar, for up to a minute.
+    /// connections to the user's mail, calendar and files, for up to a minute.
     /// Once the account is deleted, the notice names each that wasn't
     /// revoked, with where to take its access away.
     Disconnecting,
@@ -1185,10 +1185,11 @@ pub enum BlockContent {
         /// the tool has it ask.
         why: Option<String>,
     },
-    /// The agent offers to connect the user's mail or calendar, by an
+    /// The agent offers to connect the user's mail, calendar or files, by an
     /// `offer_connection` call, which a connection answers: a card with a
-    /// button for each provider `home`'s `connect` can connect, and "Not
-    /// now". A button sends `connect`; the home's `connect` shows its flow.
+    /// button for each provider of `home`'s `connect` that grants it, and
+    /// "Not now". A button sends `connect`; the home's `connect` shows its
+    /// flow.
     Offer {
         /// The call's node, which "Not now"'s `approve`, with `allow` false,
         /// names.
@@ -1642,9 +1643,9 @@ pub struct HomeView {
     /// For a cloud home on a new computer, when the one before was deleted,
     /// in unix seconds: its files from before then are gone.
     pub files_gone_before: Option<u64>,
-    /// Its connections to the user's mail and calendar, as the log says,
-    /// by address. Of the disconnected, only the last shows, so that the
-    /// user sees it went, and only while no other is to its account.
+    /// Its connections to the user's mail, calendar and files, as the log
+    /// says, by address. Of the disconnected, only the last shows, so that
+    /// the user sees it went, and only while no other is to its account.
     pub connections: Vec<ConnectionView>,
     /// What it can connect, and the flow this device runs on it.
     pub connect: HomeConnectView,
@@ -1696,7 +1697,7 @@ pub enum MemoryAuthor {
     User,
 }
 
-/// A home's connection to the user's mail or calendar at a provider.
+/// A home's connection to the user's mail, calendar or files at a provider.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -1726,6 +1727,7 @@ pub struct ConnectionView {
 pub enum ConnectionProvider {
     Google,
     Microsoft,
+    Dropbox,
     /// A provider this version doesn't know.
     Unknown,
 }
@@ -1738,6 +1740,8 @@ pub enum ConnectionProvider {
 pub enum Grant {
     Mail,
     Calendar,
+    /// The user's cloud files.
+    Files,
 }
 
 /// Whether a connection works, tagged by its `kind`.
@@ -1779,13 +1783,22 @@ pub struct HomeConnectView {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectableView {
-    /// It connects each of `providers`, with either grant.
-    Ready { providers: Vec<ConnectionProvider> },
+    /// It connects each of `providers`, with any of the grants each has.
+    Ready { providers: Vec<ConnectableProvider> },
     /// It connects nothing, nor uses its connections, as `why` says.
     Unavailable { why: String },
 }
 
-/// A flow this device runs that connects the user's mail or calendar.
+/// A provider a home connects, and what a connection there can grant.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectableProvider {
+    pub provider: ConnectionProvider,
+    pub grants: Vec<Grant>,
+}
+
+/// A flow this device runs that connects the user's mail, calendar or files.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
