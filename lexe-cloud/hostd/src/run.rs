@@ -150,13 +150,16 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
     let host_key = Arc::new(host_key);
     let key_service = key_service_policy.map(|policy| {
+        const SECS_PER_DAY: u64 = 24 * 60 * 60;
         tracing::info!("Running the key service");
+        let deposit_lifetime =
+            Duration::from_secs(args.deposit_days * SECS_PER_DAY);
         let key_service = KeyService::new(
             host_key.clone(),
             policy,
             release.version.clone(),
             args.max_deposits,
-            Duration::from_secs(args.deposit_days * 24 * 60 * 60),
+            deposit_lifetime,
         );
         Arc::new(key_service)
     });
