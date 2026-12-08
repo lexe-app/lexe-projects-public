@@ -23,7 +23,7 @@
 
 use std::{io, time::Duration};
 
-use lexe_cloud_browser::driver::act::Act;
+use lexe_cloud_browser::driver::{Driver, act::Act};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -60,6 +60,16 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(240);
 pub const MAX_WAIT: Duration = Duration::from_secs(50);
 /// The farthest a [`Step::Scroll`] turns the wheel each way, in pixels.
 pub const MAX_SCROLL: i32 = Act::MAX_SCROLL;
+/// The longest selector a [`Step::WaitForSelector`] takes, in bytes.
+pub const MAX_SELECTOR: usize = Driver::MAX_SELECTOR;
+/// The longest script a [`Step::Eval`] takes, in bytes.
+pub const MAX_SCRIPT: usize = Driver::MAX_SCRIPT;
+/// The tallest picture of a whole page a [`Step::Screenshot`] takes, in CSS
+/// pixels.
+pub const MAX_SHOT_HEIGHT: f64 = Driver::MAX_SHOT_HEIGHT;
+/// The widest picture of a whole page a [`Step::Screenshot`] takes, in CSS
+/// pixels.
+pub const MAX_SHOT_WIDTH: f64 = Driver::MAX_SHOT_WIDTH;
 
 /// One step for the browser to take.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -148,6 +158,23 @@ pub enum Step {
     /// for `timeout_ms` at most, up to [`MAX_WAIT`]. Answers [`Acted`], with
     /// the page, or fails as [`ErrorKind::TimedOut`].
     WaitForLoad { timeout_ms: u32 },
+    /// Asks every half second whether `selector`, of [`MAX_SELECTOR`] bytes
+    /// at most, matches a node of the page in the session's tab, until it
+    /// does, for `timeout_ms` at most, up to [`MAX_WAIT`]. Answers [`Tab`],
+    /// as [`Step::Page`] does, or fails as [`ErrorKind::TimedOut`].
+    WaitForSelector { selector: String, timeout_ms: u32 },
+    /// A PNG of the page in the session's tab: of what shows, or, if
+    /// `full`, of the whole page, to its first [`MAX_SHOT_WIDTH`] by
+    /// [`MAX_SHOT_HEIGHT`] pixels.
+    /// Answers [`Screenshot`].
+    Screenshot {
+        #[serde(default)]
+        full: bool,
+    },
+    /// Runs `script`, of [`MAX_SCRIPT`] bytes at most, in the main frame of
+    /// the page in the session's tab. Answers [`Evaluated`], or fails with
+    /// what it threw.
+    Eval { script: String },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -185,6 +212,21 @@ pub enum View {
 pub enum Reply {
     Ok(serde_json::Value),
     Error(StepError),
+}
+
+/// What a [`Step::Screenshot`] answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Screenshot {
+    /// The PNG, as base64.
+    pub png: String,
+}
+
+/// What a [`Step::Eval`] answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Evaluated {
+    /// What the script gave, once a promise it gave settled, as JSON:
+    /// `null` for `undefined`, and a string for what has no JSON, as `NaN`.
+    pub value: serde_json::Value,
 }
 
 /// What a [`Step::Ping`] answers.
@@ -417,6 +459,9 @@ impl Step {
             Self::Page => "page",
             Self::WaitForText { .. } => "wait_for_text",
             Self::WaitForLoad { .. } => "wait_for_load",
+            Self::WaitForSelector { .. } => "wait_for_selector",
+            Self::Screenshot { .. } => "screenshot",
+            Self::Eval { .. } => "eval",
             Self::Unknown => "unknown",
         }
     }

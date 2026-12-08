@@ -2,24 +2,27 @@
 //! what they run, and reach the browser in a computer through lexe.cloud.
 
 use std::{
+    env,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
     str::FromStr,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, anyhow, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand, ValueEnum};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
-        self, DEFAULT_SESSION, MAX_SCROLL, MAX_WAIT, PROTOCOL_VERSION,
-        ReadStep, Reply, Request, Step, View, text,
+        self, DEFAULT_SESSION, MAX_SCRIPT, MAX_SCROLL, MAX_WAIT,
+        PROTOCOL_VERSION, ReadStep, Reply, Request, Screenshot, Step, View,
+        text,
     },
     cache,
     cloud::CloudClient,
@@ -194,10 +197,26 @@ enum BrowserCommand {
     },
     /// Scroll the page, or what holds a thing, with the mouse's wheel.
     Scroll(ScrollArgs),
+    /// Take a picture of the page, as a PNG, and print where it went.
+    Screenshot {
+        /// The file to write, which must not exist; else a new one in the
+        /// temporary folder.
+        path: Option<PathBuf>,
+        /// The whole page, to its first 4,096 pixels across and 16,384 down,
+        /// rather than what shows.
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        step: StepArgs,
+    },
+    /// Run a script in the page, and print what it gives: a string as it
+    /// is, anything else as JSON.
+    Eval(EvalArgs),
     /// The browser's tabs: each session uses one.
     #[command(subcommand)]
     Tab(TabCommand),
-    /// Wait for a text on the page, for its load, or for a time.
+    /// Wait for a text on the page, its load, a selector's match, or a
+    /// time.
     Wait(WaitArgs),
 }
 
@@ -287,6 +306,19 @@ struct FillArgs {
     step: StepArgs,
 }
 
+#[derive(clap::Args)]
+struct EvalArgs {
+    /// The script, as JavaScript: its last expression is what it gives,
+    /// once a promise it gives settles.
+    #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
+    script: Option<String>,
+    /// Read the script from stdin.
+    #[arg(long)]
+    stdin: bool,
+    #[command(flatten)]
+    step: StepArgs,
+}
+
 /// Which way a scroll goes, and how far.
 #[derive(clap::Args)]
 struct ScrollArgs {
@@ -343,25 +375,31 @@ enum TabCommand {
     },
 }
 
-/// What a wait waits for: a text on the page, its load, or a time.
+/// What a wait waits for: a text on the page, its load, a selector's match,
+/// or a time.
 #[derive(clap::Args)]
 struct WaitArgs {
     /// Wait this many milliseconds, here, taking no step.
     #[arg(
-        required_unless_present_any = ["text", "load"],
-        conflicts_with_all = ["text", "load"],
+        required_unless_present_any = ["text", "load", "selector"],
+        conflicts_with_all = ["text", "load", "selector"],
         value_parser = parse_wait_ms,
     )]
     ms: Option<u32>,
     /// Wait until a line of the page holds this text, ignoring case, and
     /// print those lines.
-    #[arg(long, conflicts_with = "load")]
+    #[arg(long, conflicts_with_all = ["load", "selector"])]
     text: Option<String>,
     /// Wait until the page has loaded, then gone quiet, and print its title
     /// and address.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "selector")]
     load: bool,
-    /// How long to wait for the text or the load, in milliseconds.
+    /// Wait until this CSS selector matches on the page, and print its
+    /// title and address.
+    #[arg(long)]
+    selector: Option<String>,
+    /// How long to wait for the text, the load or the selector, in
+    /// milliseconds.
     #[arg(long, default_value = "25000", value_parser = parse_wait_ms)]
     timeout: u32,
     /// Taken by a time too, which waits here, so that every `browser`
@@ -921,18 +959,42 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             number: TabNumber(number),
             step,
         }) => (step, Step::Close { number }),
+        BrowserCommand::Screenshot { path, full, step } =>
+            return screenshot(step, path, full).await,
+        BrowserCommand::Eval(EvalArgs {
+            script,
+            stdin,
+            step,
+        }) => {
+            // clap takes one of the two.
+            let script = match (script, stdin) {
+                (Some(script), _) => script,
+                (None, _) => {
+                    let what = "the script from stdin";
+                    let script = read_at_most(io::stdin(), MAX_SCRIPT, what)?;
+                    String::from_utf8(script)
+                        .context("Failed to read the script from stdin")?
+                }
+            };
+            (step, Step::Eval { script })
+        }
         BrowserCommand::Wait(WaitArgs {
             ms,
             text,
             load,
+            selector,
             timeout: timeout_ms,
             step,
         }) => {
-            // clap takes one of the three.
-            let wait = match (text, load) {
-                (Some(text), _) => Step::WaitForText { text, timeout_ms },
-                (None, true) => Step::WaitForLoad { timeout_ms },
-                (None, false) => {
+            // clap takes one of the four.
+            let wait = match (text, load, selector) {
+                (Some(text), _, _) => Step::WaitForText { text, timeout_ms },
+                (None, true, _) => Step::WaitForLoad { timeout_ms },
+                (None, false, Some(selector)) => Step::WaitForSelector {
+                    selector,
+                    timeout_ms,
+                },
+                (None, false, None) => {
                     let ms =
                         Duration::from_millis(ms.unwrap_or_default().into());
                     tokio::time::sleep(ms).await;
@@ -945,6 +1007,35 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
     take(args, step, text::answer).await
 }
 
+/// Takes a picture of the page, as `args` say, writes it to `path`, or a
+/// new file in the temporary folder, and prints where.
+async fn screenshot(
+    args: StepArgs,
+    path: Option<PathBuf>,
+    full: bool,
+) -> anyhow::Result<()> {
+    let Some(ok) = answer(args, Step::Screenshot { full }).await? else {
+        return Ok(());
+    };
+    let malformed = "The browser service's answer is malformed";
+    let shot = serde_json::from_value::<Screenshot>(ok).context(malformed)?;
+    let png = STANDARD.decode(shot.png).context(malformed)?;
+    let path = path.unwrap_or_else(|| {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let millis = since.unwrap_or_default().as_millis();
+        env::temp_dir().join(format!("lexe-cloud-screenshot-{millis}.png"))
+    });
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| format!("Failed to create {}", path.display()))?;
+    file.write_all(&png)
+        .with_context(|| format!("Failed to write {}", path.display()))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
 /// Takes `step` in the browser in your desktop, as `args` say, and prints
 /// its answer as `print` writes it, or as JSON with `--json`: an error if it
 /// failed.
@@ -953,6 +1044,21 @@ async fn take(
     step: Step,
     print: fn(&Step, serde_json::Value) -> serde_json::Result<String>,
 ) -> anyhow::Result<()> {
+    let Some(ok) = answer(args, step.clone()).await? else {
+        return Ok(());
+    };
+    let text = print(&step, ok)
+        .context("The browser service's answer is malformed")?;
+    print!("{text}");
+    Ok(())
+}
+
+/// Takes `step` in the browser in your desktop, as `args` say: its answer,
+/// unless `--json` printed it, or an error if it failed.
+async fn answer(
+    args: StepArgs,
+    step: Step,
+) -> anyhow::Result<Option<serde_json::Value>> {
     let StepArgs { call, session } = args;
     let began = Instant::now();
     let computer = computer(&call.computer)?;
@@ -979,13 +1085,8 @@ async fn take(
         println!("{}", serde_json::to_string(&reply)?);
     }
     match reply {
-        Reply::Ok(_) if call.json => Ok(()),
-        Reply::Ok(ok) => {
-            let text = print(&request.step, ok)
-                .context("The browser service's answer is malformed")?;
-            print!("{text}");
-            Ok(())
-        }
+        Reply::Ok(_) if call.json => Ok(None),
+        Reply::Ok(ok) => Ok(Some(ok)),
         Reply::Error(e) => bail!("{}", text::error(&e)),
     }
 }
@@ -1030,6 +1131,23 @@ fn web_address(address: String) -> String {
         true => address,
         false => format!("https://{address}"),
     }
+}
+
+/// What `read` gives, `what`, refused beyond `max` bytes without reading
+/// more.
+fn read_at_most(
+    read: impl Read,
+    max: usize,
+    what: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    read.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read {what}"))?;
+    if bytes.len() > max {
+        bail!("Refused {what}: it is over {max} bytes");
+    }
+    Ok(bytes)
 }
 
 /// A wait's time in milliseconds, within [`MAX_WAIT`].
@@ -1165,12 +1283,14 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 
 #[cfg(test)]
 mod test {
+    use std::io;
+
     use clap::{CommandFactory, Parser};
     use lexe_cloud_core::hostd_api::ProvisionWait;
 
     use super::{
         Args, BrowserCommand, Command, KeysCommand, NO_PIN, Reference,
-        TabCommand, TabNumber, parse_cert_key, parse_wait,
+        TabCommand, TabNumber, parse_cert_key, parse_wait, read_at_most,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -1324,6 +1444,31 @@ mod test {
         }
     }
 
+    /// A picture takes a path or none, a script its text or stdin, and a
+    /// wait a selector alone.
+    #[test]
+    fn raw_page_commands_parse() {
+        let shot = browser(&["screenshot", "shot.png", "--full"]).unwrap();
+        let BrowserCommand::Screenshot { path, full, .. } = shot else {
+            panic!("Not a screenshot");
+        };
+        assert_eq!((path.unwrap().to_str(), full), (Some("shot.png"), true));
+        assert!(browser(&["screenshot"]).is_ok());
+        assert!(browser(&["eval", "1 + 1"]).is_ok());
+        assert!(browser(&["eval", "--stdin"]).is_ok());
+        assert!(browser(&["eval"]).is_err());
+        assert!(browser(&["eval", "1", "--stdin"]).is_err());
+        let wait = browser(&["wait", "--selector", "#done"]).unwrap();
+        let BrowserCommand::Wait(wait) = wait else {
+            panic!("Not a wait");
+        };
+        assert_eq!(wait.selector.as_deref(), Some("#done"));
+        for other in [&["--text", "Done"][..], &["--load"], &["2000"]] {
+            let args = [&["wait", "--selector", "#done"][..], other].concat();
+            assert!(browser(&args).is_err(), "{other:?}");
+        }
+    }
+
     /// A check and an uncheck take a reference, and a new tab an address
     /// or none.
     #[test]
@@ -1353,6 +1498,15 @@ mod test {
             parsed,
             Command::Browser(BrowserCommand::Type { .. })
         ));
+    }
+
+    /// A read gives what is within its bound and refuses more, which it stops
+    /// reading a byte past the bound: an endless input ends.
+    #[test]
+    fn reads_stop_past_their_bound() {
+        assert_eq!(read_at_most(&b"abc"[..], 3, "it").unwrap(), b"abc");
+        let error = read_at_most(io::repeat(b'a'), 3, "it").unwrap_err();
+        assert_eq!(error.to_string(), "Refused it: it is over 3 bytes");
     }
 
     /// `--wait` takes the API's names.

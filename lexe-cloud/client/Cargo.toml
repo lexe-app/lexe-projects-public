@@ -36,6 +36,7 @@ lexe-tokio = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 dcap-qvl = { workspace = true }
 futures-util = { workspace = true, features = ["sink", "std"] }

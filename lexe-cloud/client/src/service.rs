@@ -25,10 +25,11 @@ use url::Url;
 
 use crate::{
     browser::{
-        self, Acted, Dialog, Download, ErrorKind, Happened, InUse, Line,
-        MAX_CHANGED_BYTES, MAX_READ_BYTES, MAX_REPLY, MAX_REQUEST, MAX_WAIT,
-        Named, PROTOCOL_VERSION, Page, Pong, Read, ReadStep, Reply, Request,
-        STEP_TIMEOUT, Saved, Shown, Step, StepError, Tab, Tabs, View, Words,
+        self, Acted, Dialog, Download, ErrorKind, Evaluated, Happened, InUse,
+        Line, MAX_CHANGED_BYTES, MAX_READ_BYTES, MAX_REPLY, MAX_REQUEST,
+        MAX_WAIT, Named, PROTOCOL_VERSION, Page, Pong, Read, ReadStep, Reply,
+        Request, STEP_TIMEOUT, Saved, Screenshot, Shown, Step, StepError, Tab,
+        Tabs, View, Words,
     },
     computer::ThisComputer,
 };
@@ -266,12 +267,7 @@ impl Service {
                     driver.open_tab(computer, session, url.as_ref(), say);
                 json(acted(opened.await?))
             }
-            Step::Page => {
-                let listed = driver.tabs(computer, session, say).await?;
-                let mut tabs = tabs(listed).tabs.into_iter();
-                let here = tabs.find(|tab| tab.in_use == Some(InUse::Here));
-                json(here.ok_or_else(|| failed(NO_TAB))?)
-            }
+            Step::Page => json(self.page(session).await?),
             Step::WaitForText { text, timeout_ms } => {
                 let timeout = wait_timeout(timeout_ms)?;
                 json(self.wait_for_text(session, text, timeout).await?)
@@ -287,6 +283,23 @@ impl Service {
                     return Err(timed_out(what, timeout));
                 }
                 json(showing(&loaded, happened))
+            }
+            Step::WaitForSelector {
+                selector,
+                timeout_ms,
+            } => {
+                let timeout = wait_timeout(timeout_ms)?;
+                let waited =
+                    self.wait_for_selector(session, &selector, timeout);
+                json(waited.await?)
+            }
+            Step::Screenshot { full } => {
+                let shot = driver.screenshot(computer, session, full, say);
+                json(Screenshot { png: shot.await? })
+            }
+            Step::Eval { script } => {
+                let value = driver.eval(computer, session, script, say).await?;
+                json(Evaluated { value })
             }
             Step::Unknown => {
                 let msg = "This service doesn't know the step";
@@ -332,6 +345,39 @@ impl Service {
             }
         };
         wait_within(timeout, "No line held the text", waiting).await
+    }
+
+    /// `session`'s tab, as [`Step::Tabs`] lists it.
+    async fn page(&self, session: Option<Session>) -> Result<Tab, StepError> {
+        let say = &mut |_: &str| ();
+        let listed = self.driver.tabs(&*self.computer, session, say).await?;
+        let mut tabs = tabs(listed).tabs.into_iter();
+        let here = tabs.find(|tab| tab.in_use == Some(InUse::Here));
+        here.ok_or_else(|| failed(NO_TAB))
+    }
+
+    /// Asks whether `selector` matches in the page in `session`'s tab,
+    /// every [`WAIT_EVERY`], until it does, for `timeout` at most, a
+    /// question under way included: the tab, as [`Step::Page`] answers it.
+    async fn wait_for_selector(
+        &self,
+        session: Option<Session>,
+        selector: &str,
+        timeout: Duration,
+    ) -> Result<Tab, StepError> {
+        let say = &mut |_: &str| ();
+        let waiting = async move {
+            loop {
+                let computer = &*self.computer;
+                let selects =
+                    self.driver.selects(computer, session, selector, say);
+                if selects.await? {
+                    return self.page(session).await;
+                }
+                tokio::time::sleep(WAIT_EVERY).await;
+            }
+        };
+        wait_within(timeout, "Nothing matched the selector", waiting).await
     }
 
     /// Does `act` in `session`'s tab: an [`Acted`].

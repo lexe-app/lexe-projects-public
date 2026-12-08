@@ -1,6 +1,7 @@
 use std::{env, path::Path, time::Instant};
 
 use axum::{Router, response::Html, routing::get};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use lexe_cloud_browser::fake::{Arrival, FakeBrowser, Reaction, Site, node};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -408,8 +409,68 @@ async fn a_real_browser_takes_the_hands_steps() {
     assert_eq!((loaded.title.as_str(), loaded.loading), ("Pending", false));
 }
 
-/// Serves the pages of [`a_real_browser_takes_the_hands_steps`], and
-/// answers their site.
+/// The steps of `raw-page` on a real browser, on pages served here. Runs
+/// only where `LEXE_CLOUD_BROWSER` names a browser ([`Rig::real`]).
+#[tokio::test]
+#[ignore]
+async fn a_real_browser_reads_the_page_as_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let Some(rig) = Rig::real(home.path()) else {
+        let var = Rig::COMMAND_VAR;
+        println!("Skipped: {var} names no browser");
+        return;
+    };
+    let site = serve_pages().await;
+    let s = "s";
+
+    // Pictures of what shows and of the whole page, which is taller.
+    rig.open(s, &format!("{site}/scroll")).await;
+    let png = async |full| {
+        let shot = Step::Screenshot { full };
+        let shot = rig.take::<Screenshot>(s, shot).await.unwrap();
+        let png = STANDARD.decode(shot.png).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        // The height, from the PNG's header.
+        u32::from_be_bytes(png[20..24].try_into().unwrap())
+    };
+    let (shown, whole) = (png(false).await, png(true).await);
+    println!("Heights: {shown} shown, {whole} whole");
+    assert!(whole > shown + 2_000, "{shown} {whole}");
+
+    // Scripts, as values, a promise, what has no JSON, and a throw.
+    let eval = async |script: &str| {
+        let script = script.to_owned();
+        rig.take::<Evaluated>(s, Step::Eval { script }).await
+    };
+    let value = |script| async move { eval(script).await.unwrap().value };
+    assert_eq!(value("document.title").await, json!("Scroll"));
+    assert_eq!(value("({ a: [1, 'b'] })").await, json!({ "a": [1, "b"] }));
+    let later = "new Promise(done => setTimeout(() => done(42), 200))";
+    assert_eq!(value(later).await, json!(42));
+    assert_eq!(value("0 / 0").await, json!("NaN"));
+    assert_eq!(value("undefined").await, Value::Null);
+    let error = eval("throw new Error('boom')").await.unwrap_err();
+    assert!(
+        error.msg.starts_with("The script threw: Error: boom"),
+        "{error:?}"
+    );
+
+    // A selector that matches once the page adds it, and one that can't.
+    rig.open(s, &format!("{site}/later")).await;
+    let wait = |selector: &str, timeout_ms| Step::WaitForSelector {
+        selector: selector.to_owned(),
+        timeout_ms,
+    };
+    let error = rig.take::<Tab>(s, wait("#late", 300)).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TimedOut);
+    let tab = rig.take::<Tab>(s, wait("p#late", 15_000)).await.unwrap();
+    assert_eq!(tab.title, "Later");
+    let error = rig.take::<Tab>(s, wait("p[[", 1_000)).await.unwrap_err();
+    assert_eq!(error.msg, "The browser can't read that selector.");
+}
+
+/// Serves the pages of [`a_real_browser_takes_the_hands_steps`] and
+/// [`a_real_browser_reads_the_page_as_it_is`], and answers their site.
 async fn serve_pages() -> String {
     let one = "<title>One</title><p><a href=/two>Two</a></p><p>\
                <a href=/pending>Pending</a></p>";
@@ -462,7 +523,13 @@ async fn serve_pages() -> String {
                   \"event.preventDefault()\" ondrop=\"said.textContent = \
                   'Dropped ' + event.dataTransfer.getData('text/plain')\">\
                   Bin</button>";
+    // A line the page adds after 5 s, after `open`'s wait.
+    let later = "<title>Later</title><script>setTimeout(() => { \
+                 const late = document.createElement('p'); late.id = 'late'; \
+                 late.textContent = 'Late'; document.body.append(late) }, \
+                 5000)</script>";
     let router = Router::new()
+        .route("/later", get(Html(later)))
         .route("/native", get(Html(native)))
         .route("/one", get(Html(one)))
         .route("/two", get(Html(two)))
@@ -478,6 +545,58 @@ async fn serve_pages() -> String {
     let serving = async move { axum::serve(listener, router).await };
     LxTask::spawn_unlogged("site server", serving).detach();
     format!("http://{addr}")
+}
+
+/// The steps of `raw-page` reach the browser: a picture, a script, and a
+/// wait for a selector.
+#[tokio::test]
+async fn raw_page_steps_reach_the_browser() {
+    let rig = Rig::new();
+    let shot = Step::Screenshot { full: false };
+    let error = rig.take::<Screenshot>("s", shot.clone()).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    rig.open("s", SHOP).await;
+    let shown = rig.take::<Screenshot>("s", shot).await.unwrap();
+    assert_eq!(shown.png, FakeBrowser::SCREENSHOT);
+    let whole = Step::Screenshot { full: true };
+    rig.take::<Screenshot>("s", whole).await.unwrap();
+    let sent = rig.browser.sent("Page.captureScreenshot");
+    assert_eq!(sent[1]["params"]["clip"]["height"], 16_384.0);
+
+    // A script's result, and what one threw.
+    let eval = |script: &str| Step::Eval {
+        script: script.to_owned(),
+    };
+    let title = json!({ "type": "string", "value": "Shop" });
+    rig.browser.on_eval(json!({ "result": title }));
+    let evaluated = rig.take::<Evaluated>("s", eval("document.title")).await;
+    assert_eq!(evaluated.unwrap().value, json!("Shop"));
+    let exception = json!({ "type": "object", "description": "Error: boom" });
+    let details = json!({ "text": "Uncaught", "exception": exception });
+    rig.browser
+        .on_eval(json!({ "result": {}, "exceptionDetails": details }));
+    let error = rig
+        .take::<Evaluated>("s", eval("boom()"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert_eq!(error.msg, "The script threw: Error: boom");
+
+    // A selector that matches at once, one that never does, and one the
+    // browser can't read.
+    let wait = |selector: &str, timeout_ms| Step::WaitForSelector {
+        selector: selector.to_owned(),
+        timeout_ms,
+    };
+    rig.browser.select("#cart");
+    let tab = rig.take::<Tab>("s", wait("#cart", 5_000)).await.unwrap();
+    assert_eq!((tab.title.as_str(), tab.url.as_str()), ("Shop", SHOP));
+    let error = rig.take::<Tab>("s", wait("#none", 600)).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TimedOut);
+    let error = rig.take::<Tab>("s", wait("a[[", 5_000)).await.unwrap_err();
+    assert_eq!(error.msg, "The browser can't read that selector.");
+    let far = rig.take::<Tab>("s", wait("#cart", 50_001)).await;
+    assert_eq!(far.unwrap_err().kind, ErrorKind::Failed);
 }
 
 /// Sessions have tabs of their own, which a session lists, switches to and
@@ -611,6 +730,12 @@ async fn waits_end_at_their_timeout() {
     })
     .await;
     ends_in_time(Step::WaitForLoad { timeout_ms: 300 }).await;
+    let selector = "p".to_owned();
+    ends_in_time(Step::WaitForSelector {
+        selector,
+        timeout_ms: 300,
+    })
+    .await;
 }
 
 /// What happened over a wait's reads names the first dialogs and counts

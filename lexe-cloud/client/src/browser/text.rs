@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use super::{
-    Acted, Happened, InUse, Named, Page, Pong, Read, Saved, Shown, Step,
-    StepError, Tab, Tabs,
+    Acted, Evaluated, Happened, InUse, Named, Page, Pong, Read, Saved, Shown,
+    Step, StepError, Tab, Tabs,
 };
 
 /// The text of `ok`, the answer to `step`.
@@ -41,11 +41,13 @@ pub fn answer(
         Step::Tabs | Step::Close { .. } => tabs(&serde_json::from_value(ok)?),
         Step::WaitForText { .. } =>
             read(&serde_json::from_value(ok)?, Lines::Found),
-        Step::Page => {
+        Step::Page | Step::WaitForSelector { .. } => {
             let tab = serde_json::from_value::<Tab>(ok)?;
             format!("{}\n{}\n", tab.title, tab.url)
         }
-        Step::Unknown => format!("{ok}\n"),
+        Step::Eval { .. } => evaluated(serde_json::from_value(ok)?),
+        // The CLI writes a picture to a file, and says where.
+        Step::Screenshot { .. } | Step::Unknown => format!("{ok}\n"),
     };
     Ok(text)
 }
@@ -60,6 +62,14 @@ pub fn title(ok: serde_json::Value) -> serde_json::Result<String> {
 pub fn url(ok: serde_json::Value) -> serde_json::Result<String> {
     let tab = serde_json::from_value::<Tab>(ok)?;
     Ok(format!("{}\n", tab.url))
+}
+
+/// What a script gave: a string as it is, and anything else as JSON.
+pub fn evaluated(evaluated: Evaluated) -> String {
+    match evaluated.value {
+        serde_json::Value::String(text) => format!("{text}\n"),
+        value => format!("{value}\n"),
+    }
 }
 
 pub fn pong(pong: &Pong) -> String {
