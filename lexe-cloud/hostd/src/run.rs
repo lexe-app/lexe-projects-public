@@ -53,7 +53,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         "A fake key service policy is for --platform none only"
     );
 
-    let (platform, runner, vnc, audio) = match args.platform {
+    let (platform, runner, vnc, audio, browser) = match args.platform {
         PlatformArg::AzureCvm => {
             let ca_bundle = args.azure_vtpm_ca.expect("clap requires it");
             let ca_bundle = fs::read(&ca_bundle)
@@ -72,7 +72,8 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
             let services = SystemdServices::new(names);
             let runner = SystemdRunner::new(args.data_disks, azure, services);
             let runner = Runner::Systemd(runner);
-            (platform, runner, Servers::Containers, Servers::Containers)
+            let containers = Servers::Containers;
+            (platform, runner, containers, containers, containers)
         }
         PlatformArg::None => {
             tracing::warn!(
@@ -90,7 +91,9 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
             let services = ChildServices::new(commands, tenant_addr)?;
             let runner = Runner::Fake(FakeRunner::new(services)?);
             let vnc = Servers::Fake(args.fake_desktop);
-            (Platform::Fake, runner, vnc, Servers::Fake(args.fake_audio))
+            let audio = Servers::Fake(args.fake_audio);
+            let browser = Servers::Fake(args.fake_browser);
+            (Platform::Fake, runner, vnc, audio, browser)
         }
     };
 
@@ -164,6 +167,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         role: Arc::new(HostRole::default()),
         vnc,
         audio,
+        browser,
         load: Arc::new(Load::new("/".into(), args.slots)),
     };
 

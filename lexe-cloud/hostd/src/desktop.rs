@@ -3,7 +3,8 @@
 //! its owner agreed ([`session`](crate::session)). hostd ends the encryption
 //! rather than the tenant: it is in the measured image already, and the
 //! tenant's VNC server is reachable from the host alone. The desktop's sound
-//! ([`audio`](crate::audio)) goes the same way, one way, through the same
+//! ([`audio`](crate::audio)) goes the same way, one way, and its browser
+//! service ([`browser`](crate::browser)) both ways, through the same
 //! [`open`].
 
 use std::{
@@ -73,8 +74,8 @@ const DESKTOP: TenantStream = TenantStream {
     unreachable: SessionError::NoDesktop,
 };
 
-/// Where the tenants' servers of one stream are: their VNC servers, or
-/// their sound's encoders.
+/// Where the tenants' servers of one stream are: their VNC servers, their
+/// sound's encoders, or their browser services.
 #[derive(Copy, Clone, Debug)]
 pub enum Servers {
     /// In each slot's container, at the address nixos-containers gives it.
@@ -374,8 +375,8 @@ pub(crate) mod test {
     /// What every fake encoder sends as each connection opens.
     pub(crate) const SOUND: &[u8] = b"\x00\x0fan Opus packet";
 
-    /// A fake host, served over plain HTTP, whose desktops echo and whose
-    /// sound is [`SOUND`].
+    /// A fake host, served over plain HTTP, whose desktops and browsers echo
+    /// and whose sound is [`SOUND`].
     pub(crate) struct FakeHost {
         pub addr: SocketAddr,
         /// The public key of its host key.
@@ -386,8 +387,8 @@ pub(crate) mod test {
         pub audio_closed: Arc<Notify>,
     }
 
-    /// A fake VNC server that echoes what it reads, and notifies `closed` as
-    /// each connection ends.
+    /// A fake VNC server or browser service that echoes what it reads, and
+    /// notifies `closed` as each connection ends.
     async fn echo_server(closed: Arc<Notify>) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -430,24 +431,23 @@ pub(crate) mod test {
     }
 
     pub(crate) async fn fake_host() -> FakeHost {
-        let audio_closed = Arc::new(Notify::new());
-        let audio = Servers::Fake(sound_server(audio_closed.clone()).await);
-        fake_host_with(audio, audio_closed).await
+        fake_host_with(|_| ()).await
     }
 
-    /// A fake host whose sound is `audio`.
+    /// A fake host, its state as `change` leaves it.
     pub(crate) async fn fake_host_with(
-        audio: Servers,
-        audio_closed: Arc<Notify>,
+        change: impl FnOnce(&mut RouterState),
     ) -> FakeHost {
         let host_key = host_key();
         let host_key_pk = host_key.public_key().to_vec();
         let vnc_closed = Arc::new(Notify::new());
+        let audio_closed = Arc::new(Notify::new());
+        let browser_closed = Arc::new(Notify::new());
         let tenants = Tenants::new(
             vec!["slot1".to_owned()],
             Runner::Fake(FakeRunner::default()),
         );
-        let router = api::router(RouterState {
+        let mut state = RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
                 version: semver::Version::new(0, 1, 2),
@@ -461,9 +461,12 @@ pub(crate) mod test {
             key_service: None,
             role: Arc::new(HostRole::default()),
             vnc: Servers::Fake(echo_server(vnc_closed.clone()).await),
-            audio,
+            audio: Servers::Fake(sound_server(audio_closed.clone()).await),
+            browser: Servers::Fake(echo_server(browser_closed).await),
             load: Arc::new(load::test::fixture()),
-        });
+        };
+        change(&mut state);
+        let router = api::router(state);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         LxTask::spawn("fake host", async move {
@@ -511,8 +514,8 @@ pub(crate) mod test {
         (key, response.session_id)
     }
 
-    /// The URL of [`tenant`]'s `stream` (`desktop` or `audio`) for
-    /// `session_id`.
+    /// The URL of [`tenant`]'s `stream` (`desktop`, `audio` or `browser`)
+    /// for `session_id`.
     pub(crate) fn stream_url(
         host: &FakeHost,
         stream: &str,
@@ -547,8 +550,8 @@ pub(crate) mod test {
         (socket, sealer, opener, url)
     }
 
-    /// Sends `payload` through the desktop and checks that it echoes.
-    async fn echo(
+    /// Sends `payload` through a stream that echoes, and checks that it does.
+    pub(crate) async fn echo(
         socket: &mut Client,
         sealer: &mut Sealer,
         opener: &mut Opener,

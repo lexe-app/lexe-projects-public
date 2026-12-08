@@ -66,6 +66,8 @@ pub enum SessionError {
     NoDesktop(#[source] anyhow::Error),
     #[error("Failed to reach the desktop's sound")]
     NoSound(#[source] anyhow::Error),
+    #[error("Failed to reach the desktop's browser")]
+    NoBrowser(#[source] anyhow::Error),
 }
 
 impl Sessions {
@@ -165,7 +167,9 @@ impl IntoResponse for SessionError {
             Self::NotOwner => HostdErrorKind::NotOwner,
             Self::NoSession => HostdErrorKind::NoSession,
             Self::NotRunning(_) => HostdErrorKind::NotRunning,
-            Self::NoDesktop(err) | Self::NoSound(err) => {
+            Self::NoDesktop(err)
+            | Self::NoSound(err)
+            | Self::NoBrowser(err) => {
                 tracing::warn!("{self}: {err:#}");
                 HostdErrorKind::NoDesktop
             }

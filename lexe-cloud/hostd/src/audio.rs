@@ -49,7 +49,7 @@ pub async fn audio(
 
 #[cfg(test)]
 mod test {
-    use std::{sync::Arc, time::Duration};
+    use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
     use lexe_byte_array::ByteArray;
@@ -57,7 +57,7 @@ mod test {
         hostd_api::HostdErrorKind,
         session::{Direction, Opener, Sealer, SessionId},
     };
-    use tokio::{net::TcpListener, sync::Notify};
+    use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::{
         self, protocol::frame::coding::CloseCode,
     };
@@ -173,8 +173,8 @@ mod test {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let audio = Servers::Fake(addr);
-        let host = fake_host_with(audio, Arc::new(Notify::new())).await;
+        let host =
+            fake_host_with(|state| state.audio = Servers::Fake(addr)).await;
         provision(&host).await;
         let (_, session) = agree(&host).await;
 

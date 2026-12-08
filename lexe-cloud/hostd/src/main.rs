@@ -16,6 +16,7 @@ use crate::cli::Args;
 mod api;
 mod audio;
 mod azure;
+mod browser;
 mod cli;
 mod command;
 mod desktop;

@@ -41,6 +41,10 @@ pub struct Args {
     /// plays.
     #[arg(long, default_value = "127.0.0.1:5902")]
     pub fake_audio: SocketAddr,
+    /// With `--platform none`: the browser service that every tenant's
+    /// desktop runs.
+    #[arg(long, default_value = "127.0.0.1:5903")]
+    pub fake_browser: SocketAddr,
     /// A tenant service the host has, by name, whose unit is
     /// `lexe-cloud-service-<name>@<slot>.service`. Repeated for each. With
     /// `--platform none`, it is `<name>=<command>`, and hostd runs the
