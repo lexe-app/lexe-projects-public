@@ -35,6 +35,7 @@ use lexe_cloud_core::{
         SealedProvisionRequest,
     },
     release::{ImageRelease, VmPolicy},
+    role::RecordedRole,
     session::TrustPolicy,
 };
 use lexe_crypto::rng::{Crng, SysRng};
@@ -57,6 +58,10 @@ pub struct Verified {
     /// releases.
     pub image: Option<ImageRelease>,
     pub measurements: Option<Measurements>,
+    /// What the host's TPM records of its role, if its quote covers the
+    /// register: `None` for a fake host, and for one whose release predates
+    /// the register.
+    pub role: Option<RecordedRole>,
     /// What proves the host runs in a known cloud, if anything does.
     pub proof_of_cloud: Option<&'static str>,
     /// The TD quote's TCB status, e.g. `UpToDate`.
@@ -95,8 +100,9 @@ pub enum Error {
 /// Verifies `doc_json`, an `AttestationDoc` the host served for `nonce_hex`
 /// on a TLS connection that presented the certificate `cert_der`, against
 /// `policy_json`, a `TrustPolicy`. `collateral_json` is the TD quote's
-/// collateral, or `null` for the `fake` policy. Returns [`Verified`] as JSON,
-/// or throws why the host is not trusted.
+/// collateral, or `null` for the `fake` policy. With `kms_host`, the host
+/// must also be a KMS host, whose TPM records that role. Returns
+/// [`Verified`] as JSON, or throws why the host is not trusted.
 #[wasm_bindgen]
 pub fn verify(
     doc_json: &str,
@@ -104,13 +110,19 @@ pub fn verify(
     cert_der: &[u8],
     policy_json: &str,
     collateral_json: &str,
+    kms_host: bool,
 ) -> Result<String, JsError> {
+    let expect = match kms_host {
+        true => Expect::KeyHost,
+        false => Expect::AnyHost,
+    };
     let verified = verify_at(
         doc_json,
         nonce_hex,
         cert_der,
         policy_json,
         collateral_json,
+        expect,
         now(),
     )?;
     let verified =
@@ -118,13 +130,14 @@ pub fn verify(
     Ok(verified)
 }
 
-/// [`verify`] at `now`.
+/// [`verify`], as a host of the role `expect` names, at `now`.
 pub fn verify_at(
     doc_json: &str,
     nonce_hex: &str,
     cert_der: &[u8],
     policy_json: &str,
     collateral_json: &str,
+    expect: Expect,
     now: SystemTime,
 ) -> Result<Verified, Error> {
     let doc = serde_json::from_str::<AttestationDoc>(doc_json)
@@ -145,7 +158,8 @@ pub fn verify_at(
 
     let pinned;
     let release_policy = match &policy {
-        // Fake evidence proves nothing, so only the binding is checked.
+        // Fake evidence proves nothing, not even a role, so only the binding
+        // is checked.
         TrustPolicy::Fake => {
             lexe_cloud_attest::check_binding(&doc, &nonce, &tls_cert)?;
             return Ok(Verified {
@@ -153,6 +167,7 @@ pub fn verify_at(
                 platform: None,
                 image: None,
                 measurements: None,
+                role: None,
                 proof_of_cloud: None,
                 tcb_status: None,
                 floor: None,
@@ -188,7 +203,7 @@ pub fn verify_at(
         &nonce,
         &tls_cert,
         release_policy,
-        Expect::AnyHost,
+        expect,
         &collateral,
         now,
     )?;
@@ -203,6 +218,7 @@ pub fn verify_at(
         platform: Some(platform),
         image: verified.release,
         measurements: Some(verified.measurements),
+        role: verified.role,
         proof_of_cloud,
         tcb_status: Some(verified.quote.tcb_status.to_string()),
         floor: verified.floor,
@@ -631,8 +647,16 @@ mod test {
         let nonce = "07".repeat(32);
         let fake = r#"{"kind": "fake"}"#;
 
-        let verified =
-            verify_at(&doc, &nonce, &cert_der, fake, "null", now()).unwrap();
+        let verified = verify_at(
+            &doc,
+            &nonce,
+            &cert_der,
+            fake,
+            "null",
+            Expect::AnyHost,
+            now(),
+        )
+        .unwrap();
         assert_eq!(verified.platform, None);
         assert_eq!(verified.tls_spki, spki);
         // The point ends the SPKI, after the P-256 key's fixed prefix.
@@ -640,16 +664,39 @@ mod test {
         assert!(verified.cert_key.starts_with("04"));
         assert!(spki.ends_with(&verified.cert_key));
 
+        // Nor is a role read from it, for a KMS host either.
+        let kms = Expect::KeyHost;
+        let verified =
+            verify_at(&doc, &nonce, &cert_der, fake, "null", kms, now())
+                .unwrap();
+        assert_eq!(verified.role, None);
+
         let (other_cert, _) = hostd_cert();
-        let err = verify_at(&doc, &nonce, &other_cert, fake, "null", now())
-            .unwrap_err();
+        let err = verify_at(
+            &doc,
+            &nonce,
+            &other_cert,
+            fake,
+            "null",
+            Expect::AnyHost,
+            now(),
+        )
+        .unwrap_err();
         assert!(
             matches!(err, Error::Untrusted(VerifyError::TlsCertMismatch)),
             "{err}"
         );
         let other_nonce = "08".repeat(32);
-        let err = verify_at(&doc, &other_nonce, &cert_der, fake, "null", now())
-            .unwrap_err();
+        let err = verify_at(
+            &doc,
+            &other_nonce,
+            &cert_der,
+            fake,
+            "null",
+            Expect::AnyHost,
+            now(),
+        )
+        .unwrap_err();
         assert!(
             matches!(err, Error::Untrusted(VerifyError::NonceMismatch)),
             "{err}"
@@ -667,8 +714,16 @@ mod test {
         })
         .unwrap();
 
-        let err = verify_at(&doc, &nonce, &cert_der, &manifest, "null", now())
-            .unwrap_err();
+        let err = verify_at(
+            &doc,
+            &nonce,
+            &cert_der,
+            &manifest,
+            "null",
+            Expect::AnyHost,
+            now(),
+        )
+        .unwrap_err();
         assert!(matches!(err, Error::NoCollateral), "{err}");
         let err = verify_at(
             &doc,
@@ -676,6 +731,7 @@ mod test {
             &cert_der,
             &manifest,
             AZURE_COLLATERAL,
+            Expect::AnyHost,
             now(),
         )
         .unwrap_err();
@@ -738,6 +794,7 @@ mod test {
             b"lexe-cloud-attest test tls cert",
             &policy,
             AZURE_COLLATERAL,
+            Expect::AnyHost,
             azure_now(),
         )
         .unwrap_err();
