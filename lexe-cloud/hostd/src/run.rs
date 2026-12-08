@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -16,6 +17,7 @@ use lexe_cloud_core::{hostd_api::ControlToken, key_service::TargetPolicy};
 use lexe_sha256::sha256;
 use lexe_tokio::{notify_once::NotifyOnce, task::LxTask};
 use secrecy::ExposeSecret;
+use serde::de::DeserializeOwned;
 
 use crate::{
     api::{self, Release, RouterState},
@@ -36,29 +38,21 @@ use crate::{
 };
 
 pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
-    let release = fs::read(&args.release_file)
-        .context("Failed to read the release file")?;
-    let release = serde_json::from_slice::<Release>(&release)
-        .context("Malformed release file")?;
+    let release = helpers::read_json::<Release>(&args.release_file)?;
     let version = &release.version;
     let kind = if release.debug { "debug" } else { "production" };
     tracing::info!("Release {version}, {kind} image");
 
-    let key_service_policy = match &args.key_service {
-        Some(path) => {
-            let policy = fs::read(path)
-                .context("Failed to read the key service's policy")?;
-            let policy = serde_json::from_slice::<TargetPolicy>(&policy)
-                .context("Malformed key service policy")?;
-            let fake = policy == TargetPolicy::Fake;
-            ensure!(
-                !fake || matches!(args.platform, PlatformArg::None),
-                "A fake key service policy is for --platform none only"
-            );
-            Some(policy)
-        }
-        None => None,
-    };
+    let key_service_policy = args
+        .key_service
+        .as_deref()
+        .map(helpers::read_json::<TargetPolicy>)
+        .transpose()?;
+    let fake_policy = matches!(key_service_policy, Some(TargetPolicy::Fake));
+    ensure!(
+        !fake_policy || matches!(args.platform, PlatformArg::None),
+        "A fake key service policy is for --platform none only"
+    );
 
     let (platform, runner, vnc, audio) = match args.platform {
         PlatformArg::AzureCvm => {
@@ -202,4 +196,18 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     // Tenants live only as long as hostd.
     tenants.sleep_all().await;
     served
+}
+
+mod helpers {
+    use super::*;
+
+    pub(super) fn read_json<T: DeserializeOwned>(
+        path: &Path,
+    ) -> anyhow::Result<T> {
+        let display = path.display();
+        let json = fs::read(path)
+            .with_context(|| format!("Failed to read {display}"))?;
+        serde_json::from_slice(&json)
+            .with_context(|| format!("Failed to parse {display}"))
+    }
 }
