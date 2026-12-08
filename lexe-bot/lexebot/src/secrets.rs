@@ -5,9 +5,11 @@
 //! The agent's tools act as `lexebot`'s user, so on a machine they can read
 //! what `lexebot` keeps there. Taking its secrets out of what the tools return
 //! stops an ungated tool, an accident or a naive injection from carrying
-//! them into the log or to the provider. It doesn't stop a command, run
-//! with approval, that encodes what it reads; only keeping the agent's
-//! processes out of the state directory would.
+//! them into the log or to the provider. A secret is found as it is,
+//! percent-encoded as a URL's query, a form, `encodeURIComponent` or
+//! `secret_request` encodes it, and escaped as in a JSON string. It doesn't
+//! stop a command, run with approval, that encodes what it reads some other
+//! way; only keeping the agent's processes out of the state directory would.
 
 use std::{borrow::Cow, ops::Range, sync::RwLock};
 
@@ -16,9 +18,10 @@ use lexe_bot_core::{
     log::{Part, Payload},
     secret,
 };
+use percent_encoding::AsciiSet;
 use serde_json::Value;
 
-/// The secrets, in lowercase.
+/// The secrets, each also in its encoded forms, in lowercase.
 pub struct Secrets(RwLock<Vec<String>>);
 
 /// Text that streams in pieces, scrubbed as it goes.
@@ -64,12 +67,16 @@ impl Secrets {
         }
     }
 
-    /// Adds `value`, unless it has it, as when the vault is read again.
+    /// Adds `value` and its encoded forms, each unless it has it, as when
+    /// the vault is read again.
     fn push(&self, value: &str) {
-        let value = value.to_ascii_lowercase();
+        let forms = helpers::forms(value);
         let mut values = self.0.write().unwrap();
-        if !values.contains(&value) {
-            values.push(value);
+        for form in forms {
+            let form = form.to_ascii_lowercase();
+            if !values.contains(&form) {
+                values.push(form);
+            }
         }
     }
 
@@ -221,11 +228,80 @@ impl Streamed {
     }
 }
 
+mod helpers {
+    use super::*;
+
+    /// The URL Standard's query percent-encode set, by which a URL's query
+    /// is encoded.
+    const QUERY: &AsciiSet = &percent_encoding::CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'<')
+        .add(b'>');
+    /// The special-query percent-encode set, by which an `http` or `https`
+    /// URL's query is encoded.
+    const SPECIAL_QUERY: &AsciiSet = &QUERY.add(b'\'');
+    /// The component percent-encode set, by which `encodeURIComponent`
+    /// encodes: all but the ASCII alphanumerics and `!'()*-._~`.
+    const COMPONENT: &AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'!')
+        .remove(b'\'')
+        .remove(b'(')
+        .remove(b')')
+        .remove(b'*')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    /// The application/x-www-form-urlencoded percent-encode set, by which a
+    /// form is encoded, though a space there becomes `+`.
+    const FORM: &AsciiSet =
+        &COMPONENT.add(b'!').add(b'\'').add(b'(').add(b')').add(b'~');
+    /// All but RFC 3986's unreserved characters, by which `secret_request`
+    /// encodes a value in a URL.
+    const NON_UNRESERVED: &AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+
+    /// `value`, then it percent-encoded in a form, with a space as `+` and
+    /// as `%20`, by `encodeURIComponent`, in a URL's query and by
+    /// `secret_request`, and each of these escaped as a JSON string, as a
+    /// tool's call and answer hold them.
+    pub(super) fn forms(value: &str) -> Vec<String> {
+        let percent = |set: &'static AsciiSet| {
+            percent_encoding::utf8_percent_encode(value, set).to_string()
+        };
+        let form = percent(FORM);
+        let forms = [
+            value.to_owned(),
+            // `%20` comes only of a space, as a `%` is `%25`.
+            form.replace("%20", "+"),
+            form,
+            percent(COMPONENT),
+            percent(QUERY),
+            percent(SPECIAL_QUERY),
+            percent(NON_UNRESERVED),
+        ];
+        let escaped = forms.clone().map(|form| {
+            let json = Value::String(form).to_string();
+            json[1..json.len() - 1].to_owned()
+        });
+        forms.into_iter().chain(escaped).collect()
+    }
+}
+
 #[cfg(test)]
 mod test {
     use proptest::{prelude::*, sample::Index};
+    use serde_json::json;
 
     use super::*;
+
+    /// A secret that each encoder changes, and each in its own way.
+    const ENCODED: &str = r#"Pass word@1/2+3&4%5'é"6\7~8"#;
 
     fn secrets() -> Secrets {
         let a = "ab".repeat(32);
@@ -284,6 +360,68 @@ mod test {
         ));
     }
 
+    /// A secret goes in each encoded form, its hex in either case, and the
+    /// text around it stays.
+    #[test]
+    fn encoded_secrets_are_scrubbed() {
+        let secrets = Secrets::new([ENCODED.to_owned()]);
+        let forms = [
+            // A form, with a space as `+` and as `%20`.
+            "Pass+word%401%2F2%2B3%264%255%27%C3%A9%226%5C7%7E8",
+            "Pass%20word%401%2F2%2B3%264%255%27%C3%A9%226%5C7%7E8",
+            // `encodeURIComponent`.
+            "Pass%20word%401%2F2%2B3%264%255'%C3%A9%226%5C7~8",
+            // A URL's query, and an `http` URL's.
+            r"Pass%20word@1/2+3&4%5'%C3%A9%226\7~8",
+            r"Pass%20word@1/2+3&4%5%27%C3%A9%226\7~8",
+            // `secret_request`.
+            "Pass%20word%401%2F2%2B3%264%255%27%C3%A9%226%5C7~8",
+            // A JSON string, and the URL's queries in one.
+            r#"Pass word@1/2+3&4%5'é\"6\\7~8"#,
+            r"Pass%20word@1/2+3&4%5'%C3%A9%226\\7~8",
+            r"Pass%20word@1/2+3&4%5%27%C3%A9%226\\7~8",
+        ];
+        for form in forms {
+            for form in [form.to_owned(), form.to_ascii_lowercase()] {
+                let text = format!("q={form}&n=1");
+                assert_eq!(secrets.scrub(&text), "q=[secret]&n=1", "{form}");
+            }
+        }
+    }
+
+    /// A value that no encoder changes is kept alone, and each form of one
+    /// that they change is kept once.
+    #[test]
+    fn each_form_is_kept_once() {
+        let plain = "sk_test_4eC39HqLyjWDarjtT1zdp7dc".to_owned();
+        let secrets = Secrets::new([plain]);
+        let kept = || secrets.0.read().unwrap().len();
+        assert_eq!(kept(), 1);
+        secrets.add(ENCODED);
+        assert_eq!(kept(), 1 + 10);
+        secrets.add_user(ENCODED);
+        assert_eq!(kept(), 1 + 10);
+    }
+
+    /// A tool call's arguments are JSON, which escapes a secret's quote and
+    /// backslash, and the secret goes all the same.
+    #[test]
+    fn a_secret_escaped_in_json_is_scrubbed() {
+        let secrets = Secrets::new([ENCODED.to_owned()]);
+        let mut call = Payload::ToolCall {
+            call: "c1".to_owned(),
+            name: "browser_type".to_owned(),
+            input: json!({ "text": ENCODED }).to_string(),
+            gate: None,
+            reason: None,
+        };
+        secrets.scrub_payload(&mut call);
+        let Payload::ToolCall { input, .. } = call else {
+            unreachable!()
+        };
+        assert_eq!(input, r#"{"text":"[secret]"}"#);
+    }
+
     /// Text that begins no secret streams as it comes.
     #[test]
     fn plain_text_streams_at_once() {
@@ -304,6 +442,18 @@ mod test {
         assert_eq!(streamed.push(&secrets, "key: SK-prov"), "key: ");
         assert_eq!(streamed.push(&secrets, "ider-Key"), "");
         assert_eq!(streamed.finish(&secrets), "SK-provider-Key");
+    }
+
+    /// An encoded secret's start is held as a secret's is, and goes with
+    /// the rest of it as `[secret]`.
+    #[test]
+    fn an_encoded_secrets_start_is_held() {
+        let secrets = Secrets::new([ENCODED.to_owned()]);
+        let mut streamed = Streamed::default();
+        assert_eq!(streamed.push(&secrets, "q=Pass+word%40"), "q=");
+        let rest = "1%2F2%2B3%264%255%27%C3%A9%226%5C7%7E8&n=1";
+        assert_eq!(streamed.push(&secrets, rest), "[secret]&n=1");
+        assert_eq!(streamed.finish(&secrets), "");
     }
 
     /// Secrets that overlap: one begins another, and each repeats itself.

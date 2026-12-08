@@ -2480,6 +2480,7 @@ dependencies = [
  "lexe-sha256",
  "lexe-tokio",
  "libc",
+ "percent-encoding",
  "proptest",
  "reqwest",
  "rpassword",

@@ -9,7 +9,7 @@ use lexe_bot_core::{
     session::{SecretOutcome, SecretValue, ToHome},
     vault::{SecretEntry, Vault, VaultEntry},
 };
-use lexe_cloud_browser::fake::Site;
+use lexe_cloud_browser::fake::{Reaction, Site};
 use serde_json::{Map, Value, json};
 
 use super::{memory::system, routines, *};
@@ -509,6 +509,66 @@ async fn a_secret_typed_into_a_page_is_scrubbed() {
     let records = test_utils::records(&world.backend, &world.account);
     for shown in [format!("{shown:?}"), requests, format!("{records:?}")] {
         assert!(!shown.contains(VALUE), "{shown}");
+    }
+    running.stop().await;
+}
+
+/// A secret typed into a field of a form that the page sends on Enter is in
+/// the next page's address, form-encoded, which a later read shows as
+/// `[secret]`, and nothing shows it otherwise: not the chat, the log or the
+/// model's requests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_a_form_sends_is_scrubbed_from_the_address() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (browser, computer) = fake_browser();
+    world.computer = computer;
+    let url = "https://accounts.example.com/signin";
+    let value = "shop pass@home/1+2&3";
+    let sent = format!("{url}?email=shop+pass%40home%2F1%2B2%263");
+    browser.serve(url, sign_in());
+    browser.serve(&sent, sign_in());
+    browser.on_key("Enter", vec![Reaction::Go(sent.clone())]);
+    let calls = [
+        ("o1", "browser_open", format!(r#"{{"url": "{url}"}}"#)),
+        (
+            "t1",
+            "browser_type",
+            r#"{"ref": "e1", "element": "the email field",
+                "secret": "shop-login", "site": "accounts.example.com",
+                "enter": true}"#
+                .to_owned(),
+        ),
+        ("r1", "browser_read", "{}".to_owned()),
+    ];
+    let replies = calls
+        .iter()
+        .map(|(id, name, input)| Reply::calls("", &[(*id, *name, input)]))
+        .chain([Reply::text("Signed in")]);
+    let endpoint = ScriptedEndpoint::start(replies.collect::<Vec<_>>()).await;
+    let running = world.start_tapped(&endpoint).await;
+    let mut client = Client::new(&running);
+    let site = ["accounts.example.com"];
+    let put = client.put("shop-login", value, &[PAGE], &site).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Sign in");
+    let shown = world
+        .until("the answer", |model| {
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Signed in").then_some(shown)
+        })
+        .await;
+    let read = shown.iter().find(|node| node.starts_with("result r1: "));
+    let read = read.unwrap_or_else(|| panic!("{shown:?}"));
+    let scrubbed = format!("{url}?email=[secret]");
+    assert!(read.contains(&scrubbed), "{read}");
+    let requests = format!("{:?}", endpoint.requests());
+    assert!(requests.contains(&scrubbed), "{requests}");
+    let records = test_utils::records(&world.backend, &world.account);
+    for shown in [format!("{shown:?}"), requests, format!("{records:?}")] {
+        assert!(!shown.contains(value), "{shown}");
+        assert!(!shown.contains("shop+pass"), "{shown}");
     }
     running.stop().await;
 }

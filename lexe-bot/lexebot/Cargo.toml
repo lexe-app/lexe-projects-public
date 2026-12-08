@@ -53,6 +53,7 @@ futures-util = { workspace = true, features = ["sink", "std"] }
 image = { workspace = true }
 jiff = { workspace = true }
 libc = { workspace = true }
+percent-encoding = { workspace = true }
 reqwest = { workspace = true, features = [
     "json",
     "rustls-tls-webpki-roots-no-provider",
