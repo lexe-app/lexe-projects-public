@@ -72,6 +72,7 @@ mod test;
 /// The agent's browser and its tabs.
 pub struct Driver {
     config: Arc<Config>,
+    words: Words,
     state: Arc<AsyncMutex<State>>,
     live: Arc<Live>,
 }
@@ -105,6 +106,33 @@ pub struct Config {
     /// What a call says, once, as it begins to wait for a person's hand on
     /// its session's tab to let go ([`Driver::hold`]).
     pub waiting: String,
+}
+
+/// The caller's words for its steps, which the driver's messages name, each
+/// as it is: lexe.bot's agent's tools ([`Words::LEXEBOT`]), or another
+/// caller's ([`Driver::with_words`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Words {
+    /// The step that chooses an option of a list.
+    pub choose: &'static str,
+    /// The step that closes a tab.
+    pub close: &'static str,
+    /// The step that presses a key.
+    pub key: &'static str,
+    /// The step that opens a page.
+    pub open: &'static str,
+    /// The step that reads the page.
+    pub read: &'static str,
+    /// A sentence on what may read a page too large to read.
+    pub read_large: &'static str,
+    /// A sentence on what may read a PDF.
+    pub read_pdf: &'static str,
+    /// What a session is to the caller.
+    pub session: &'static str,
+    /// The step that makes a tab the session's.
+    pub switch: &'static str,
+    /// The step that lists the tabs.
+    pub tabs: &'static str,
 }
 
 /// Whose tab a call is for: bytes the caller chooses, at most
@@ -280,6 +308,7 @@ struct Open {
     sessions: Sessions,
     downloading: Downloading,
     config: Arc<Config>,
+    words: Words,
     live: Arc<Live>,
 }
 
@@ -339,6 +368,8 @@ struct Tab {
     /// Keeps `frames`, and answers dialogs.
     tracker: LxTask<()>,
     refs: Refs,
+    /// The caller's words, for the messages of the acts in it.
+    words: Words,
     /// Its page's lines as last read, in the full view, of which an act
     /// answers the changes.
     last: Vec<String>,
@@ -393,11 +424,6 @@ impl Driver {
         // place or camera, refused without a window.
         "--deny-permission-prompts",
     ];
-    /// What a session without a tab is told.
-    const NO_TAB: &str = "This chat has no tab in the browser: open a page \
-                          with browser_open, or pick a tab with \
-                          browser_tabs. The browser keeps a few tabs, \
-                          closing those unused longest.";
     /// Starts the browser, `$3` with its arguments after it, in `$1` of the
     /// home directory, then prints its DevTools endpoint once it has one,
     /// from `DevToolsActivePort` or else its log, waiting `$2` tenths of a
@@ -440,9 +466,25 @@ impl Driver {
         exit 1
     "#;
 
+    /// What a session without a tab is told, in lexe.bot's agent's words
+    /// ([`Words::LEXEBOT`]).
+    #[cfg(test)]
+    const NO_TAB: &str = "This chat has no tab in the browser: open a page \
+                          with browser_open, or pick a tab with \
+                          browser_tabs. The browser keeps a few tabs, \
+                          closing those unused longest.";
+
+    /// A driver whose messages use lexe.bot's agent's words
+    /// ([`Words::LEXEBOT`]).
     pub fn new(config: Config) -> Self {
+        Self::with_words(config, Words::LEXEBOT)
+    }
+
+    /// A driver whose messages use `words`.
+    pub fn with_words(config: Config, words: Words) -> Self {
         Self {
             config: Arc::new(config),
+            words,
             state: Arc::default(),
             live: Arc::default(),
         }
@@ -505,7 +547,7 @@ impl Driver {
         let read = async {
             let open = using.open();
             let target = open.session_tab(session).await?;
-            let target = target.ok_or_else(helpers::no_tab)?;
+            let target = target.ok_or_else(|| open.words.no_tab())?;
             let loading = open.arrive(&target).await?;
             open.look(&target, loading).await
         }
@@ -569,7 +611,7 @@ impl Driver {
         let read = async {
             let open = using.open();
             let target = open.session_tab(session).await?;
-            let target = target.ok_or_else(helpers::no_tab)?;
+            let target = target.ok_or_else(|| open.words.no_tab())?;
             // A blank tab, or one of the browser's own pages, has none to
             // come.
             let known = open.sessions.known.get(&target);
@@ -608,7 +650,7 @@ impl Driver {
         let outcome = async {
             let open = using.open();
             let target = open.session_tab(session).await?;
-            let target = target.ok_or_else(helpers::no_tab)?;
+            let target = target.ok_or_else(|| open.words.no_tab())?;
             open.arrive(&target).await?;
             open.act(computer, session, &target, act).await
         }
@@ -816,7 +858,7 @@ impl Driver {
     ) -> Result<(Open, bool), DriverError> {
         let connect = async |endpoint: &Endpoint| {
             let (config, live) = (self.config.clone(), self.live.clone());
-            Open::connect(computer, endpoint, config, live).await
+            Open::connect(computer, endpoint, config, self.words, live).await
         };
         if let Some(endpoint) = Endpoint::read(computer, &self.config).await
             && let Ok(open) = connect(&endpoint).await
@@ -917,6 +959,88 @@ impl Config {
     }
 }
 
+impl Words {
+    /// lexe.bot's agent's tools, whose words [`Driver::new`] uses.
+    pub const LEXEBOT: Self = Self {
+        choose: "browser_choose",
+        close: "browser_tabs",
+        key: "browser_key",
+        open: "browser_open",
+        read: "browser_read",
+        read_large: "read_page may read it.",
+        read_pdf: "The shell can download it, with `curl -LO <url>`, for \
+                   pdftotext to read.",
+        session: "chat",
+        switch: "browser_tabs",
+        tabs: "browser_tabs",
+    };
+
+    /// What a session without a tab is told.
+    fn no_tab(&self) -> DriverError {
+        let Self {
+            open,
+            session,
+            switch,
+            ..
+        } = self;
+        DriverError::Failed(format!(
+            "This {session} has no tab in the browser: open a page with \
+             {open}, or pick a tab with {switch}. The browser keeps a few \
+             tabs, closing those unused longest."
+        ))
+    }
+
+    /// What a tab number that numbers no tab is told.
+    fn no_such_tab(&self, number: u32) -> DriverError {
+        let tabs = self.tabs;
+        let why = format!("There is no tab {number}: {tabs} lists the tabs.");
+        DriverError::Failed(why)
+    }
+
+    /// What a read of a PDF is told.
+    fn pdf(&self) -> DriverError {
+        let Self { read, read_pdf, .. } = self;
+        DriverError::Failed(format!(
+            "The page is a PDF, which {read} doesn't read. {read_pdf}"
+        ))
+    }
+
+    /// What a read of a page too large to read is told.
+    fn too_large(&self) -> DriverError {
+        let read_large = self.read_large;
+        DriverError::Failed(format!(
+            "The page is too large for the browser tools to read. \
+             {read_large}"
+        ))
+    }
+
+    /// What a click is told that would miss its thing at every point.
+    pub(super) fn unreached(&self) -> DriverError {
+        let key = self.key;
+        DriverError::Failed(format!(
+            "Could not find a point of it to click, so it wasn't clicked. \
+             {key} may reach it with Tab, then Enter."
+        ))
+    }
+
+    /// Why a list can't be typed into.
+    pub(super) fn a_list(&self) -> String {
+        let choose = self.choose;
+        format!("It is a list: choose from it with {choose}.")
+    }
+
+    /// What a secret is told that would go into a field past
+    /// [`Refs::MAX_SECRETS`].
+    pub(super) fn too_many_secrets(&self) -> DriverError {
+        let close = self.close;
+        DriverError::Failed(format!(
+            "This tab hides as many fields that secrets went into as it \
+             can, so the secret wasn't typed: close the tab with {close}, \
+             then open the page anew."
+        ))
+    }
+}
+
 impl fmt::Debug for DriverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -991,15 +1115,13 @@ impl Open {
     const MAX_FRAMES: usize = 20;
     /// The most fields of a frame checked for a password's.
     const MAX_FIELDS: usize = 50;
-    /// What a page too large to read says.
-    const TOO_LARGE: &str = "The page is too large for the browser tools to \
-                             read. read_page may read it.";
 
     /// Connects to the browser at `endpoint`, as `config` says.
     async fn connect(
         computer: &dyn Machine,
         endpoint: &Endpoint,
         config: Arc<Config>,
+        words: Words,
         live: Arc<Live>,
     ) -> Result<Self, String> {
         let port = endpoint.port;
@@ -1023,6 +1145,7 @@ impl Open {
             sessions: Sessions::default(),
             downloading,
             config,
+            words,
             live,
         })
     }
@@ -1192,18 +1315,16 @@ impl Open {
     fn numbered(&self, number: u32) -> Result<TargetId, DriverError> {
         let mut known = self.sessions.known.iter();
         let found = known.find(|(_, known)| known.number == number);
-        found.map(|(target, _)| target.clone()).ok_or_else(|| {
-            DriverError::Failed(format!(
-                "There is no tab {number}: browser_tabs lists the tabs."
-            ))
-        })
+        found
+            .map(|(target, _)| target.clone())
+            .ok_or_else(|| self.words.no_such_tab(number))
     }
 
     /// Attaches to `target`'s tab, unless it is, and brings it to the front,
     /// as a call now uses it.
     async fn use_tab(&mut self, target: &TargetId) -> Result<(), DriverError> {
         if !self.tabs.contains_key(target) {
-            let tab = Tab::attach(&self.cdp, target).await;
+            let tab = Tab::attach(&self.cdp, target, self.words).await;
             let tab = tab.map_err(helpers::failed)?;
             self.tabs.insert(target.clone(), tab);
         }
@@ -1267,7 +1388,7 @@ impl Open {
 
     /// `target`'s tab, attached.
     fn tab(&mut self, target: &TargetId) -> Result<&mut Tab, DriverError> {
-        self.tabs.get_mut(target).ok_or_else(helpers::no_tab)
+        self.tabs.get_mut(target).ok_or_else(|| self.words.no_tab())
     }
 
     /// Goes to `url` in `target`'s tab, and waits for the page to settle.
@@ -1391,7 +1512,10 @@ impl Open {
     ) -> Result<Loaded, DriverError> {
         let failed = helpers::failed;
         let cdp = &self.cdp;
-        let tab = self.tabs.get_mut(target).ok_or_else(helpers::no_tab)?;
+        let tab = self
+            .tabs
+            .get_mut(target)
+            .ok_or_else(|| self.words.no_tab())?;
         let on = Some(&tab.session);
         let info = target::GetTargetInfo {
             target_id: tab.target.clone(),
@@ -1404,20 +1528,14 @@ impl Open {
         let tree = cdp.call(on, &page::GetFrameTree {}).await;
         let tree = tree.map_err(failed)?.frame_tree;
         if tree.frame.mime_type == "application/pdf" {
-            return Err(DriverError::Failed(
-                "The page is a PDF, which browser_read doesn't read. The \
-                 shell can download it, with `curl -LO <url>`, for \
-                 pdftotext to read."
-                    .to_owned(),
-            ));
+            return Err(self.words.pdf());
         }
         tab.refs.keep_for(&tree.frame.loader_id);
 
         let mut left = self.config.max_read;
         let main = Self::frame(cdp, &tab.session, None, None, left).await;
         let (main, bytes) = main.map_err(|error| match error {
-            CdpError::TooLarge(_) =>
-                DriverError::Failed(Self::TOO_LARGE.to_owned()),
+            CdpError::TooLarge(_) => self.words.too_large(),
             error => failed(error),
         })?;
         left -= bytes;
@@ -1748,6 +1866,7 @@ impl Tab {
     async fn attach(
         cdp: &Arc<Cdp>,
         target: &TargetId,
+        words: Words,
     ) -> Result<Self, CdpError> {
         let attach = target::AttachToTarget {
             target_id: target.clone(),
@@ -1771,6 +1890,7 @@ impl Tab {
             dialogs,
             tracker,
             refs: Refs::default(),
+            words,
             last: Vec::new(),
             settled: false,
         };
@@ -2008,11 +2128,6 @@ mod helpers {
             error => format!("The browser failed: {error}"),
         };
         DriverError::Failed(why)
-    }
-
-    /// What a session without a tab is told.
-    pub(super) fn no_tab() -> DriverError {
-        DriverError::Failed(Driver::NO_TAB.to_owned())
     }
 
     /// A refusal: `why`, over the page's `words`, which `named` says what

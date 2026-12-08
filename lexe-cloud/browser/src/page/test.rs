@@ -178,8 +178,8 @@ fn a_field_a_secret_went_into_is_hidden_in_its_frame() {
     };
     let s2 = SessionId("s2".to_owned());
     let mut refs = Refs::default();
-    refs.hide(&s2, BackendNodeId(2)).unwrap();
-    refs.hide(&s2, BackendNodeId(3)).unwrap();
+    assert!(refs.hide(&s2, BackendNodeId(2)));
+    assert!(refs.hide(&s2, BackendNodeId(3)));
     let read = |refs: &mut Refs| {
         let main = frame("s1", main.clone(), &[]);
         let mut other = frame("s2", other(), &[]);

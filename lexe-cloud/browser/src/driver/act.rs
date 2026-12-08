@@ -328,11 +328,6 @@ impl Open {
     /// What a thing that shows nowhere says.
     const UNSHOWN: &str = "That thing doesn't show on the page now, so it \
                            can't be acted on: read the page again.";
-    /// What a thing says whose points a click would all miss, landing on
-    /// what holds it.
-    const UNREACHED: &str = "Could not find a point of it to click, so it \
-                             wasn't clicked. browser_key may reach it with \
-                             Tab, then Enter.";
 
     /// Does `act` in `target`'s tab, `session`'s, then waits for what it set
     /// off.
@@ -743,7 +738,7 @@ impl Open {
             }
         }
         let Some((on, over)) = over else {
-            return Err(DriverError::Failed(Self::UNREACHED.to_owned()));
+            return Err(tab.words.unreached());
         };
         let names = Self::names(cdp, &tab.refs, on).await?;
         let over = over.map_or("something without a name".to_owned(), |it| {
@@ -857,7 +852,7 @@ impl Open {
         thing: &Thing,
         text: &str,
     ) -> Result<(), DriverError> {
-        thing.check_typeable()?;
+        thing.check_typeable(&tab.words)?;
         Self::click_and_focus(cdp, tab, thing).await?;
         Self::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
         match text.is_empty() {
@@ -1260,9 +1255,8 @@ impl Thing {
     }
 
     /// Fails, naming the thing, unless one can type into it.
-    fn check_typeable(&self) -> Result<(), DriverError> {
-        let list = "It is a list: choose from it with browser_choose.";
-        self.check(self.tag != "SELECT", list)?;
+    fn check_typeable(&self, words: &Words) -> Result<(), DriverError> {
+        self.check(self.tag != "SELECT", &words.a_list())?;
         self.check(self.editable, "It can't be typed into.")?;
         let disabled = "It is disabled, so it can't be typed into now.";
         self.check(!self.disabled, disabled)?;
@@ -1313,15 +1307,16 @@ impl Guarded {
         main: &page::Frame,
         thing: &Thing,
     ) -> Result<(), DriverError> {
-        thing.check_typeable()?;
+        thing.check_typeable(&tab.words)?;
         let frame = self.frame_of(cdp, main, thing).await?;
 
         Open::click_and_focus(cdp, tab, thing).await?;
         self.still_focused(cdp, tab, thing, &frame).await?;
         Open::press(cdp, &tab.session, Stroke::SELECT_ALL).await?;
         self.still_focused(cdp, tab, thing, &frame).await?;
-        let hidden = tab.refs.hide(&thing.session, thing.node);
-        hidden.map_err(DriverError::Failed)?;
+        if !tab.refs.hide(&thing.session, thing.node) {
+            return Err(tab.words.too_many_secrets());
+        }
         let insert = input::InsertText {
             text: self.text.clone(),
         };

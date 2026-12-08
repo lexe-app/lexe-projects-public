@@ -75,6 +75,19 @@ const NO_TAB: &str = "The session has no tab: open a page, or switch to a \
 /// What a step would say as it waits for a person's hand on its tab, which
 /// only lexe.bot's view gives: the service has none.
 const WAITING: &str = "Waiting for the browser's tab to be let go";
+/// The CLI's words for its commands, which the driver's messages name.
+const WORDS: driver::Words = driver::Words {
+    choose: "`select`",
+    close: "`tab close`",
+    key: "`press`",
+    open: "`open`",
+    read: "`snapshot`",
+    read_large: "`curl` may fetch it from its address, to read as HTML.",
+    read_pdf: "`curl -LO <url>` may fetch it, for a PDF reader to read.",
+    session: "session",
+    switch: "`tab switch`",
+    tabs: "`tab list`",
+};
 
 /// The browser a service drives, and the container it runs in.
 pub struct Service {
@@ -124,7 +137,7 @@ impl Service {
             waiting: WAITING.to_owned(),
         };
         Self {
-            driver: Driver::new(config),
+            driver: Driver::with_words(config, WORDS),
             computer,
         }
     }

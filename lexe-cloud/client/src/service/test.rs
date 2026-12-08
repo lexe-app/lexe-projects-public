@@ -680,6 +680,12 @@ async fn refusals_carry_the_pages_words() {
     let read = Step::Read(ReadStep::default());
     let error = rig.take::<Read>("t", read).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Failed);
+    // In the CLI's words, not lexe.bot's agent's.
+    assert!(
+        error.msg.starts_with("This session has no tab"),
+        "{error:?}"
+    );
+    assert!(error.msg.contains("`tab switch`"), "{error:?}");
 }
 
 /// The dialogs and downloads a step set off come back with its answer.

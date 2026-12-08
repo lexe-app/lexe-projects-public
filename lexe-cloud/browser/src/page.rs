@@ -356,13 +356,6 @@ impl Refs {
                          the page again for its references now.";
     /// The most fields a secret went into that a tab keeps hidden.
     pub(crate) const MAX_SECRETS: usize = 100;
-    /// What a secret says that would go into a field past
-    /// [`Self::MAX_SECRETS`].
-    pub(crate) const TOO_MANY: &str = "This tab hides as many fields that \
-                                       secrets went into as it can, so \
-                                       the secret wasn't typed: close the \
-                                       tab with browser_tabs, then open \
-                                       the page anew.";
 
     /// Forgets the references unless they are of `document`, the main
     /// frame's.
@@ -377,9 +370,8 @@ impl Refs {
     }
 
     /// Reads `node` of `session`'s frames as a password field from now on,
-    /// while the tab lives, as a secret is about to go into it. Fails, for
-    /// a model to read, if the tab hides [`Self::MAX_SECRETS`] fields
-    /// already.
+    /// while the tab lives, as a secret is about to go into it. Whether it
+    /// does: not if the tab hides [`Self::MAX_SECRETS`] fields already.
     ///
     /// The mark outlives the field's document, which Back may bring back
     /// whole, with the secret in the field. A stale mark can only hide too
@@ -389,15 +381,15 @@ impl Refs {
         &mut self,
         session: &SessionId,
         node: BackendNodeId,
-    ) -> Result<(), String> {
+    ) -> bool {
         let key = (session.clone(), node);
         if !self.secrets.contains(&key)
             && self.secrets.len() >= Self::MAX_SECRETS
         {
-            return Err(Self::TOO_MANY.to_owned());
+            return false;
         }
         self.secrets.insert(key);
-        Ok(())
+        true
     }
 
     /// The fields of `session`'s frames that a secret went into, but for

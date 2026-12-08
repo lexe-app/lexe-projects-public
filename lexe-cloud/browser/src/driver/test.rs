@@ -1107,7 +1107,7 @@ async fn a_secret_past_the_hidden_fields_cap_isnt_typed() {
         let elsewhere = SessionId("elsewhere".to_owned());
         for id in 1..Refs::MAX_SECRETS {
             let id = dom::BackendNodeId(id as i64);
-            tab.refs.hide(&elsewhere, id).unwrap();
+            assert!(tab.refs.hide(&elsewhere, id));
         }
     }
 
@@ -1116,13 +1116,68 @@ async fn a_secret_past_the_hidden_fields_cap_isnt_typed() {
     let Err(DriverError::Failed(why)) = typed else {
         panic!("Typed");
     };
-    assert_eq!(why, Refs::TOO_MANY);
+    assert_eq!(why, Words::LEXEBOT.too_many_secrets().to_string());
     assert_eq!(inserts(), 1);
     assert_eq!(browser.value_of(3), None);
     type_into(&driver, on, &key, guarded("k7q-again"))
         .await
         .unwrap();
     assert_eq!(inserts(), 2);
+}
+
+/// [`Driver::new`]'s messages are in lexe.bot's agent's words, as they were
+/// before a caller could give its own, and [`Driver::with_words`]'s in the
+/// words given.
+#[tokio::test]
+async fn messages_are_in_the_callers_words() {
+    let lexebot = Words::LEXEBOT;
+    let said = [
+        (lexebot.no_tab(), Driver::NO_TAB),
+        (
+            lexebot.no_such_tab(4),
+            "There is no tab 4: browser_tabs lists the tabs.",
+        ),
+        (
+            lexebot.pdf(),
+            "The page is a PDF, which browser_read doesn't read. The shell \
+             can download it, with `curl -LO <url>`, for pdftotext to read.",
+        ),
+        (
+            lexebot.too_large(),
+            "The page is too large for the browser tools to read. read_page \
+             may read it.",
+        ),
+        (
+            lexebot.unreached(),
+            "Could not find a point of it to click, so it wasn't clicked. \
+             browser_key may reach it with Tab, then Enter.",
+        ),
+        (
+            lexebot.too_many_secrets(),
+            "This tab hides as many fields that secrets went into as it can, \
+             so the secret wasn't typed: close the tab with browser_tabs, \
+             then open the page anew.",
+        ),
+    ];
+    for (said, was) in said {
+        assert_eq!(said.to_string(), was);
+    }
+    let list = "It is a list: choose from it with browser_choose.";
+    assert_eq!(lexebot.a_list(), list);
+
+    let (_browser, computer) = FakeBrowser::on_machine();
+    let words = Words {
+        open: "`open`",
+        session: "session",
+        switch: "`tab switch`",
+        ..lexebot
+    };
+    let driver = Driver::with_words(config(), words);
+    let why = read(&driver, &*computer, None).await.err().unwrap();
+    let no_tab = "This session has no tab in the browser: open a page with \
+                  `open`, or pick a tab with `tab switch`. The browser keeps \
+                  a few tabs, closing those unused longest.";
+    assert_eq!(why.to_string(), no_tab);
 }
 
 pub(super) fn test_driver() -> Driver {
