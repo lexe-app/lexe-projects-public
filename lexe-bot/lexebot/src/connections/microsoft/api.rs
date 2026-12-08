@@ -70,7 +70,9 @@ impl Service for Graph {
     ];
 
     /// Graph's codes for mail and calendars are Exchange's
-    /// (<https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/responsecode>).
+    /// (<https://learn.microsoft.com/en-us/exchange/client-developer/web-service-reference/responsecode>),
+    /// and those for a drive OneDrive's
+    /// (<https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/errors>).
     /// No Graph page lists `MailboxNotEnabledForRESTAPI`: Microsoft's Q&A
     /// has it for a mailbox that Graph can't reach, such as a work
     /// account's without Exchange Online.
@@ -82,9 +84,14 @@ impl Service for Graph {
         let code = serde_json::from_slice::<ErrorBody>(body).ok()?.error.code;
         let (address, kind) = (call.address, call.kind());
         match code.as_str() {
-            "ErrorAccessDenied" | "AccessDenied"
+            "ErrorAccessDenied" | "AccessDenied" | "accessDenied"
                 if status == StatusCode::FORBIDDEN =>
                 Some(call.ungranted(Self::NAME)),
+            "nameAlreadyExists" => Some(ApiError::Refused(
+                "A file of that name is already there, in lexe.bot's folder \
+                 in OneDrive, so nothing was uploaded: give another `name`"
+                    .to_owned(),
+            )),
             "MailboxNotEnabledForRESTAPI" => Some(ApiError::Refused(format!(
                 "{address} has no Outlook {kind} that lexe.bot can reach: \
                  Microsoft says its mailbox is inactive, deleted, or kept on \

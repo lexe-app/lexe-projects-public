@@ -40,11 +40,13 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 use self::{
     calendar::FakeCalendars,
+    onedrive::Drives,
     outlook::{FakeOutlook, Upload},
 };
 use crate::time;
 
 pub mod calendar;
+pub mod onedrive;
 pub mod outlook;
 
 /// How many items a page holds unless `$top` says, and the most it may.
@@ -145,6 +147,7 @@ struct Inner {
     mailboxes: BTreeMap<String, FakeOutlook>,
     /// Each account's calendars, by key.
     calendars: BTreeMap<String, FakeCalendars>,
+    drives: Drives,
     /// Each upload session not done, by id.
     uploads: BTreeMap<String, Upload>,
     /// Each call to Graph so far.
@@ -197,6 +200,7 @@ impl FakeMicrosoft {
                 refreshes: 0,
                 mailboxes: BTreeMap::new(),
                 calendars: BTreeMap::new(),
+                drives: Drives::default(),
                 uploads: BTreeMap::new(),
                 calls: Vec::new(),
                 failing: Vec::new(),
@@ -210,6 +214,8 @@ impl FakeMicrosoft {
             .route(&format!("{oauth}/token"), post(token))
             .merge(outlook::routes().layer(graph.clone()))
             .merge(outlook::uploads())
+            .merge(onedrive::routes().layer(graph.clone()))
+            .merge(onedrive::downloads())
             .merge(calendar::routes().layer(graph))
             .with_state(state.clone());
         let server = tokio::spawn(async move {
@@ -352,7 +358,10 @@ impl GraphCall {
     /// The scopes it needs one of.
     fn needs(&self) -> &'static [&'static str] {
         let calendar = self.path.starts_with("calendar");
+        let drive = self.path.starts_with("drive");
         match self.method {
+            Method::GET if drive => &["Files.Read", "Files.ReadWrite"],
+            _ if drive => &["Files.ReadWrite.AppFolder", "Files.ReadWrite"],
             Method::GET if calendar =>
                 &["Calendars.Read", "Calendars.ReadWrite"],
             _ if calendar => &["Calendars.ReadWrite"],
@@ -390,7 +399,10 @@ impl Fake {
         let mut needed = call.needs().iter();
         if !needed.any(|scope| granted.is_some_and(|g| g.contains(*scope))) {
             let why = "Access is denied. Check credentials and try again.";
-            let code = "ErrorAccessDenied";
+            let code = match call.path.starts_with("drive") {
+                true => "accessDenied",
+                false => "ErrorAccessDenied",
+            };
             return Err(graph_error(StatusCode::FORBIDDEN, code, why));
         }
         let what = format!("{} {}", call.method, call.path);

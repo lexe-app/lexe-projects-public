@@ -59,6 +59,12 @@ pub trait Drive: Send + Sync {
     fn same_names(&self) -> bool {
         false
     }
+
+    /// Whether an upload goes to lexe.bot's own folder alone, so that one
+    /// to another `folder` is refused.
+    fn app_folder_only(&self) -> bool {
+        false
+    }
 }
 
 /// A page of a search's or a folder's items.

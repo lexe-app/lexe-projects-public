@@ -24,6 +24,7 @@ use crate::{
         drive::{Document, Drive, FetchError, Item, Kind, PAGE, Page, Purpose},
         dropbox::files::DropboxFiles,
         google::drive::GoogleDrive,
+        microsoft::onedrive::OneDrive,
     },
     untrusted,
 };
@@ -116,6 +117,9 @@ impl Reach {
             ConnectionProvider::Dropbox =>
                 DropboxFiles::new(source, connection, http)
                     .map(|drive| Box::new(drive) as Box<dyn Drive>),
+            ConnectionProvider::Microsoft =>
+                OneDrive::new(source, connection, http)
+                    .map(|drive| Box::new(drive) as Box<dyn Drive>),
             _ => return Err(helpers::UNREACHED.to_owned()),
         };
         let drive = drive.map_err(|e| e.to_string())?;
@@ -173,10 +177,10 @@ impl Tool for SearchFiles {
     }
 
     fn description(&self) -> &str {
-        "Search the user's cloud files, at Google Drive or Dropbox, for \
-         words in a name or, where the provider indexes it, the content. \
-         Returns each item's id, name, kind, size, when it changed and its \
-         folder, and `next` while there are more."
+        "Search the user's cloud files, at Google Drive, Dropbox or \
+         OneDrive, for words in a name or, where the provider indexes it, \
+         the content. Returns each item's id, name, kind, size, when it \
+         changed and its folder, and `next` while there are more."
     }
 
     fn schema(&self) -> Value {
@@ -239,10 +243,10 @@ impl Tool for ListFolder {
     }
 
     fn description(&self) -> &str {
-        "List a folder of the user's cloud files, at Google Drive or \
-         Dropbox: the top folder if none is given. Returns each item's id, \
-         name, kind, size and when it changed, and `next` while there are \
-         more."
+        "List a folder of the user's cloud files, at Google Drive, Dropbox \
+         or OneDrive: the top folder if none is given. Returns each item's \
+         id, name, kind, size and when it changed, and `next` while there \
+         are more."
     }
 
     fn schema(&self) -> Value {
@@ -548,6 +552,13 @@ impl UploadFile {
                              folder with list_cloud_folder to find it"
                         )
                     }),
+                    opened.drive.app_folder_only().then(|| {
+                        format!(
+                            "{drive} lets lexe.bot add files to its own \
+                             folder alone, so the file is there, in the \
+                             folder it names"
+                        )
+                    }),
                     opened.drive.same_names().then(|| {
                         format!(
                             "{drive} lets a folder hold two files of one \
@@ -610,10 +621,11 @@ impl Tool for UploadFile {
 
     fn description(&self) -> &str {
         "Upload a file on the computer to the user's cloud files, at Google \
-         Drive or Dropbox, as a new file of at most 20 MiB. It never \
-         replaces a file: where the folder has one of that name already, \
-         Dropbox refuses and Google Drive keeps both. Returns the new \
-         file's id, name and folder."
+         Drive, Dropbox or OneDrive, as a new file of at most 20 MiB. \
+         OneDrive takes it in lexe.bot's own folder alone, so give no \
+         `folder` there. It never replaces a file: where the folder has one \
+         of that name already, Dropbox and OneDrive refuse and Google Drive \
+         keeps both. Returns the new file's id, name and folder."
     }
 
     fn schema(&self) -> Value {
@@ -628,8 +640,9 @@ impl Tool for UploadFile {
                 },
                 "folder": {
                     "type": "string",
-                    "description": "The id of the folder to add it to; the \
-                                    top folder if omitted.",
+                    "description": "The id of the folder to add it to, the \
+                                    top folder if omitted; OneDrive takes \
+                                    none.",
                 },
                 "name": {
                     "type": "string",

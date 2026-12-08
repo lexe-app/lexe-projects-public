@@ -81,7 +81,7 @@ struct Answer {
 /// Resolves a site's name to its public addresses alone, as the client's
 /// resolver, so that every connection the client makes is checked, not a
 /// lookup before it, after which the name could resolve elsewhere.
-pub(super) struct PublicOnly;
+pub(crate) struct PublicOnly;
 
 /// Why a site's name resolved to no public address.
 #[derive(Debug)]
@@ -454,6 +454,12 @@ impl Answer {
 }
 
 impl PublicOnly {
+    /// Whether `error`, a request's, is this resolver's refusal of a name
+    /// that has no public address.
+    pub(crate) fn refused(error: &reqwest::Error) -> bool {
+        helpers::source::<NotPublic>(error).is_some()
+    }
+
     /// The public addresses among `found`, if there are any.
     pub(super) fn public(
         found: impl Iterator<Item = SocketAddr>,

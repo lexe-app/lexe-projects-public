@@ -25,6 +25,7 @@ use super::{
 };
 
 pub mod calendar;
+pub mod onedrive;
 pub mod outlook;
 
 mod api;
@@ -65,6 +66,9 @@ struct Claims {
 }
 
 impl Endpoints {
+    /// Microsoft Graph's own base.
+    pub(super) const GRAPH: &str = "https://graph.microsoft.com";
+
     /// Microsoft's own.
     pub fn real() -> Self {
         let login = "https://login.microsoftonline.com";
@@ -72,7 +76,7 @@ impl Endpoints {
         Self {
             authorize: Url::parse(&authorize).expect("A URL"),
             token: format!("{login}/common/oauth2/v2.0/token"),
-            graph: "https://graph.microsoft.com".to_owned(),
+            graph: Self::GRAPH.to_owned(),
             issuer: login.to_owned(),
         }
     }
@@ -99,6 +103,9 @@ impl Microsoft {
     /// Graph's, by the short names that mean Graph's.
     const MAIL: &[&str] = &["Mail.ReadWrite", "Mail.Send"];
     const CALENDAR: &[&str] = &["Calendars.ReadWrite"];
+    /// Reads everything the account can, and writes to lexe.bot's own
+    /// folder alone.
+    const FILES: &[&str] = &["Files.Read", "Files.ReadWrite.AppFolder"];
     /// How a scope of Graph's begins when given in full, as a token's
     /// answer may give it, or percent-encoded, as the flow's page shows it.
     const GRAPH: &[&str] = &[
@@ -185,7 +192,7 @@ impl Microsoft {
     /// spelled as [`OAuthProvider::scopes`] spells them: Microsoft may give
     /// one of Graph's in full, and in any case.
     fn granted(scope: &str) -> Vec<String> {
-        let needed = Self::MAIL.iter().chain(Self::CALENDAR);
+        let needed = Self::MAIL.iter().chain(Self::CALENDAR).chain(Self::FILES);
         let short = |given: &'_ str| {
             let prefixed = Self::GRAPH.iter().find_map(|prefix| {
                 let (head, rest) = given.split_at_checked(prefix.len())?;
@@ -215,14 +222,16 @@ impl OAuthProvider for Microsoft {
         match grant {
             Grant::Mail => Self::MAIL,
             Grant::Calendar => Self::CALENDAR,
-            Grant::Files | Grant::Unknown => &[],
+            Grant::Files => Self::FILES,
+            Grant::Unknown => &[],
         }
     }
 
     fn api_base(&self, grant: Grant) -> Option<&str> {
         match grant {
-            Grant::Mail | Grant::Calendar => Some(&self.endpoints.graph),
-            Grant::Files | Grant::Unknown => None,
+            Grant::Mail | Grant::Calendar | Grant::Files =>
+                Some(&self.endpoints.graph),
+            Grant::Unknown => None,
         }
     }
 
@@ -419,6 +428,16 @@ mod test {
         ];
         let expected = expected.map(|(k, v)| (k.to_owned(), v.to_owned()));
         assert_eq!(query, BTreeMap::from(expected));
+
+        // Files ask to read the drive, and to write the app's folder alone.
+        let url = microsoft.authorize_url(&[Grant::Files], "s", "c", &any);
+        let url = Url::parse(&url).unwrap();
+        let scope = url.query_pairs().find(|(k, _)| k == "scope").unwrap().1;
+        assert_eq!(
+            scope,
+            "openid profile email offline_access Files.Read \
+             Files.ReadWrite.AppFolder"
+        );
     }
 
     /// A hint adds the account it suggests as `login_hint`, and nothing

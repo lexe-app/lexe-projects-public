@@ -174,6 +174,26 @@ impl<S: Service> Api<S> {
         Self::read(reply)
     }
 
+    /// GETs `link` as [`Self::get_link`] does, if it is under `path`'s own
+    /// URL, so that a link the model gives back names no other call.
+    pub(super) async fn get_link_under<T: DeserializeOwned>(
+        &self,
+        link: &str,
+        path: &[&str],
+    ) -> Result<T, ApiError> {
+        let own = self.url(path, &[])?;
+        let url = helpers::under(link, &own).ok_or_else(|| {
+            let name = S::NAME;
+            ApiError::Refused(format!(
+                "{name} gave no such page: `page` is the `next` of the call \
+                 before"
+            ))
+        })?;
+        let max = Self::MAX_BODY;
+        let reply = self.call(Method::GET, url, &[], None, max).await?;
+        Self::read(reply)
+    }
+
     /// GETs `path` with `query` for its content as it came, of at most
     /// `max_body` bytes.
     pub(super) async fn get_bytes(

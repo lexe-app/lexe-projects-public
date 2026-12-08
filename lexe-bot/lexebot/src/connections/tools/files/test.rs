@@ -1,5 +1,5 @@
-//! The cloud file tools over the fakes of Google and of Dropbox, each run
-//! alone. What holds of both providers is tested over each.
+//! The cloud file tools over the fakes of Google, Dropbox and Microsoft,
+//! each run alone. What holds of every provider is tested over each.
 
 use std::{path::Path, sync::Arc};
 
@@ -24,6 +24,7 @@ use crate::{
         connections::FakeConnections,
         dropbox::{DropboxAccount, FakeDropbox},
         google::{FakeGoogle, GoogleAccount},
+        microsoft::{FakeMicrosoft, MicrosoftAccount},
     },
 };
 
@@ -38,12 +39,16 @@ const DROPBOX: &[&str] = &[
     "files.content.read",
     "files.content.write",
 ];
+const ONEDRIVE: &[&str] = &["Files.Read", "Files.ReadWrite.AppFolder"];
 const FOLDER: &str = "application/vnd.google-apps.folder";
 const DOC: &str = "application/vnd.google-apps.document";
 const SHEET: &str = "application/vnd.google-apps.spreadsheet";
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0 a tram";
-const PROVIDERS: [ConnectionProvider; 2] =
-    [ConnectionProvider::Google, ConnectionProvider::Dropbox];
+const PROVIDERS: [ConnectionProvider; 3] = [
+    ConnectionProvider::Google,
+    ConnectionProvider::Dropbox,
+    ConnectionProvider::Microsoft,
+];
 
 /// A fake provider with Ada's account there, connected, and the tools.
 struct World {
@@ -54,6 +59,7 @@ struct World {
 enum Fake {
     Google(FakeGoogle, GoogleAccount),
     Dropbox(FakeDropbox, DropboxAccount),
+    Microsoft(FakeMicrosoft, MicrosoftAccount),
 }
 
 impl World {
@@ -74,6 +80,14 @@ impl World {
                 let token = dropbox.access_token(&ada, DROPBOX);
                 let api = format!("{}/dropbox", dropbox.url);
                 (Fake::Dropbox(dropbox, ada), api, token)
+            }
+            ConnectionProvider::Microsoft => {
+                let microsoft = FakeMicrosoft::start().await;
+                let ada = MicrosoftAccount::personal("ada", "ada@example.com");
+                microsoft.grant(&ada, ONEDRIVE);
+                let token = microsoft.access_token(&ada);
+                let api = format!("{}/microsoft", microsoft.url);
+                (Fake::Microsoft(microsoft, ada), api, token)
             }
             provider => panic!("No fake of {provider:?}"),
         };
@@ -116,6 +130,8 @@ impl World {
                 google.add_drive_file(ada, &parent, name, media_type, data)
             }
             Fake::Dropbox(dropbox, ada) => dropbox.add_file(ada, path, data),
+            Fake::Microsoft(microsoft, ada) =>
+                microsoft.add_drive_file(ada, path, media_type, data),
         }
     }
 
@@ -124,6 +140,11 @@ impl World {
         match &self.fake {
             Fake::Google(google, _) => google.calls(),
             Fake::Dropbox(dropbox, _) => dropbox.calls(),
+            Fake::Microsoft(microsoft, _) => microsoft
+                .calls()
+                .into_iter()
+                .map(|call| format!("{} {}", call.method, call.path))
+                .collect(),
         }
     }
 

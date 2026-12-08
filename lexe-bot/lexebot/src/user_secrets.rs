@@ -16,7 +16,7 @@ use lexe_bot_core::{
 };
 use reqwest::Url;
 
-mod request;
+pub(crate) mod request;
 mod shell;
 #[cfg(test)]
 mod test;
