@@ -1230,6 +1230,12 @@ impl AttachRead {
 pub struct PutHomeRequest {
     pub kind: HomeKind,
     pub name: String,
+    /// Whether the request only adds a machine home, failing with 409
+    /// `Conflict` and changing nothing if the account has a home of this
+    /// id. If not, it may also rename a home of this id and kind.
+    // compat: Absent from clients before it, whose requests may rename.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
 }
 
 /// `PUT /v1/homes/{home}/desktop`: makes the cloud home a desktop, if it
@@ -3003,8 +3009,9 @@ pub enum BotErrorKind {
     BadCode = 119,
     /// Another account took the address since its code was mailed.
     EmailTaken = 120,
-    /// A write raced another: its version isn't the next. Read again, then
-    /// retry.
+    /// A write conflicts with what the server has. Either its version isn't
+    /// the next, as when it raced another, so read again, then retry; or it
+    /// only adds what is there already.
     Conflict = 121,
     /// The program that asked, as its [`Software`] names it, is older than
     /// the backend takes: the user must update it. A client stops all it
@@ -3740,8 +3747,17 @@ mod test {
             &PutHomeRequest {
                 kind: HomeKind::Machine,
                 name: "Max's MacBook".to_owned(),
+                new: false,
             },
             json!({ "kind": "machine", "name": "Max's MacBook" }),
+        );
+        assert_round_trips(
+            &PutHomeRequest {
+                kind: HomeKind::Machine,
+                name: "Max's MacBook".to_owned(),
+                new: true,
+            },
+            json!({ "kind": "machine", "name": "Max's MacBook", "new": true }),
         );
     }
 

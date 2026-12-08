@@ -118,6 +118,52 @@ async fn refuses_a_computer_naming_a_home_of_the_account() {
     assert_eq!(platform.servers().homes[&laptop].name, "Laptop");
 }
 
+/// A computer that names a home the backend has, but this device's view of
+/// the log doesn't show, gets as far as the backend, which refuses to add
+/// it. So it ends as a link that isn't valid, and the device writes no
+/// record. The home keeps its name.
+#[tokio::test]
+async fn ends_as_not_valid_when_the_backend_has_the_home() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    watch.until("live", live).await;
+    // The cloud home's record, which the account appends after sign-up.
+    let appended = |s: &Servers| s.urls.iter().any(|u| u.ends_with("/append"));
+    servers_hold(&platform, "the cloud home's record", appended).await;
+
+    let laptop = HomeId::from_rng(&mut SysRng::new());
+    let put = PutHomeRequest {
+        kind: HomeKind::Machine,
+        name: "Laptop".to_owned(),
+        new: false,
+    };
+    platform.servers().homes.insert(laptop, put);
+    client.dispatch(Intent::OpenAttach {
+        link: computer(&platform, laptop),
+    });
+    let asking = AttachState::Asking {
+        name: NAME.to_owned(),
+    };
+    watch
+        .until("the computer asks", |w| attach(w) == Some(&asking))
+        .await;
+
+    let asked = platform.servers().urls.len();
+    client.dispatch(Intent::ApproveAttach);
+    watch
+        .until("not valid", |w| attach(w) == Some(&AttachState::Expired))
+        .await;
+    tokio::time::sleep(SETTLE).await;
+    let urls = platform.servers().urls[asked..].to_vec();
+    let put = format!("/v1/homes/{laptop}");
+    assert!(urls.iter().any(|url| url.ends_with(&put)), "{urls:?}");
+    let appended = urls.iter().any(|url| url.ends_with("/v1/log/append"));
+    assert!(!appended, "{urls:?}");
+    assert!(!shows(laptop)(&watch));
+    assert_eq!(platform.servers().homes[&laptop].name, "Laptop");
+}
+
 /// Signs up, then locks and unlocks while the log's reads wait, so the
 /// account is unlocked but doesn't follow the log until they are let
 /// through.
@@ -137,7 +183,7 @@ async fn unlocked_behind() -> (Client, Arc<TestPlatform>, Watch) {
 }
 
 /// The link of a computer that asks to be added as `home`, whose first
-/// message the mailbox holds.
+/// message the mailbox holds, and which answers a reply with yes.
 pub(super) fn computer(platform: &TestPlatform, home: HomeId) -> Secret {
     let rng = &mut SysRng::new();
     let secret = AttachSecret::from_rng(rng);
@@ -146,9 +192,12 @@ pub(super) fn computer(platform: &TestPlatform, home: HomeId) -> Secret {
         home_pk: *HomeKey::from_rng(rng).public_key(),
         name: NAME.to_owned(),
     };
-    let (_, message) = MachineAttach::start(rng, &secret, &hello).unwrap();
+    let (machine, message) =
+        MachineAttach::start(rng, &secret, &hello).unwrap();
     let flow = lexe_hex::hex::encode(secret.derive_flow_id().as_bytes());
-    platform.servers().hellos.insert(flow, message);
+    let mut servers = platform.servers();
+    servers.hellos.insert(flow.clone(), message);
+    servers.machines.insert(flow, machine);
     Secret::new(secret.link("http://web.test").expose_secret().clone())
 }
 

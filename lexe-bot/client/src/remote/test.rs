@@ -19,15 +19,15 @@ use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
-        AppendRequest, AppendResponse, AttachRead, AuthResponse, BotErrorKind,
-        ConnectFlow, ConnectStarted, ConnectState as FlowState, CreditEntry,
-        CreditKind as CreditEntryKind, CreditsResponse, DeleteAccountRequest,
-        DeletedDesktop, EmailRequest, ErrorData, ErrorResponse, FlowResponse,
-        HomeConfig, HomeStatus, LinkPurpose as WireLinkPurpose, LinkRequest,
-        LinkResponse, LiveStart, LogEntry, LoginCodeRequest,
-        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, MailedCode, NwcCompleteRequest, NwcPasteRequest,
-        NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
+        AppendRequest, AppendResponse, AttachRead, AttachWrite, AuthResponse,
+        BotErrorKind, ConnectFlow, ConnectStarted, ConnectState as FlowState,
+        CreditEntry, CreditKind as CreditEntryKind, CreditsResponse,
+        DeleteAccountRequest, DeletedDesktop, EmailRequest, ErrorData,
+        ErrorResponse, FlowResponse, HomeConfig, HomeStatus,
+        LinkPurpose as WireLinkPurpose, LinkRequest, LinkResponse, LiveStart,
+        LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
+        LoginStartRequest, LoginStartResponse, MailedCode, NwcCompleteRequest,
+        NwcPasteRequest, NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
         PlanState, PlanStatus, PortalResponse, PutDesktopRequest,
@@ -39,7 +39,7 @@ use lexe_bot_core::{
         WalletKind as WireWalletKind, WalletStanding as WireStanding,
         WalletStatus,
     },
-    attach::AttachMessage,
+    attach::{AttachMessage, MachineAttach},
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
@@ -207,6 +207,10 @@ struct Servers {
     /// The attach mailbox's first messages, by their flow's id in hex, as
     /// each computer posted it.
     hellos: BTreeMap<String, AttachMessage>,
+    /// The computers' ends of those flows, which answer a reply with yes.
+    machines: BTreeMap<String, MachineAttach>,
+    /// The computers' answers, message 3, by their flow's id in hex.
+    answers: BTreeMap<String, AttachMessage>,
     host: Option<FakeHost>,
     /// lexe.cloud's key host, which the control plane offers.
     key_host: FakeKeyHost,
@@ -637,6 +641,8 @@ impl Servers {
             (Method::Delete, path) if path.starts_with("/v1/homes/") =>
                 self.delete_home(bearer, path),
             (Method::Get, "/v1/attach/1") => self.read_hello(bearer, path),
+            (Method::Post, "/v1/attach/2") => self.reply_attach(bearer, &body),
+            (Method::Get, "/v1/attach/3") => self.read_answer(bearer, path),
             (Method::Post, "/v1/log/append") => self.append(bearer, &body, now),
             (Method::Get, "/v1/log/read") =>
                 self.read_log(bearer, path.split_once('?').unwrap().1),
@@ -1411,6 +1417,10 @@ impl Servers {
         let account = bot_account(bearer)?;
         let home = path.trim_start_matches("/v1/homes/").parse().unwrap();
         let request = parse::<PutHomeRequest>(body)?;
+        if request.new && self.homes.contains_key(&home) {
+            let error = "The account has a home of this id";
+            return Err(refused(409, BotErrorKind::Conflict, error));
+        }
         self.owners.insert(home, account);
         let status = HomeStatus {
             home,
@@ -1450,6 +1460,31 @@ impl Servers {
         bot_account(bearer)?;
         let flow = path.split_once("?flow=").map_or("", |(_, flow)| flow);
         let Some(message) = self.hellos.get(flow).cloned() else {
+            return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
+        };
+        let message = Some(message);
+        Ok(json!(AttachRead { message }))
+    }
+
+    /// Takes the device's reply to a flow's computer, which answers yes.
+    /// 404 for a flow without a computer, or one replied to already.
+    fn reply_attach(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+        bot_account(bearer)?;
+        let AttachWrite { flow, message } = parse(body)?;
+        let flow = lexe_hex::hex::encode(flow.as_bytes());
+        let Some(machine) = self.machines.remove(&flow) else {
+            return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
+        };
+        let (_, answering) = machine.read_reply(&message).unwrap();
+        self.answers.insert(flow, answering.answer(true));
+        Ok(json!({}))
+    }
+
+    /// The computer's answer to the flow that `path`'s query names.
+    fn read_answer(&self, bearer: Option<Bearer>, path: &str) -> Answer {
+        bot_account(bearer)?;
+        let flow = path.split_once("?flow=").map_or("", |(_, flow)| flow);
+        let Some(message) = self.answers.get(flow).cloned() else {
             return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
         };
         let message = Some(message);
@@ -5751,6 +5786,7 @@ fn machine_home(
     let put = PutHomeRequest {
         kind: HomeKind::Machine,
         name: name.to_owned(),
+        new: false,
     };
     servers.homes.insert(home, put);
     home
@@ -5977,6 +6013,7 @@ async fn a_deleted_home_keeps_what_a_later_device_wrote() {
         let put = PutHomeRequest {
             kind: HomeKind::Machine,
             name: "Laptop".to_owned(),
+            new: false,
         };
         servers.homes.insert(laptop, put);
     }
@@ -10886,6 +10923,7 @@ async fn opens_sessions_and_pairs() {
             PutHomeRequest {
                 kind: HomeKind::Machine,
                 name: "Laptop".to_owned(),
+                new: false,
             },
         );
         for (home, paired, code) in
@@ -12288,6 +12326,7 @@ async fn reaches_only_the_homes_the_log_names() {
         let put = PutHomeRequest {
             kind: HomeKind::Machine,
             name: "Stranger".to_owned(),
+            new: false,
         };
         servers.homes.insert(stranger, put);
         servers.lexebots.insert(

@@ -83,6 +83,30 @@ pub async fn login(
     web_url: &str,
     person: &mut impl Person,
 ) -> anyhow::Result<Added> {
+    let home = HomeId::from_rng(&mut SysRng::new());
+    login_with(locked, login, web_url, person, home).await
+}
+
+/// [`login`], as home `home`, as a computer that reuses another's id does.
+#[cfg(feature = "test-utils")]
+pub async fn login_as(
+    locked: &Locked,
+    login: &Login,
+    web_url: &str,
+    person: &mut impl Person,
+    home: HomeId,
+) -> anyhow::Result<Added> {
+    login_with(locked, login, web_url, person, home).await
+}
+
+/// [`login`], as home `home`.
+async fn login_with(
+    locked: &Locked,
+    login: &Login,
+    web_url: &str,
+    person: &mut impl Person,
+    home: HomeId,
+) -> anyhow::Result<Added> {
     match super::find(locked)? {
         Found::Nothing => (),
         Found::Home(home) =>
@@ -90,7 +114,7 @@ pub async fn login(
         Found::Unfinished(unfinished) => return Err(unfinished.refusal()),
     }
     let (mut unfinished, kept, device_pk) =
-        match handshake(login, web_url, person).await {
+        match handshake(login, web_url, person, home).await {
             Ok(added) => added,
             Err(e) => {
                 // Nothing is written, so the state directory is empty if
@@ -112,12 +136,14 @@ pub async fn login(
     Ok(Added { config, name })
 }
 
-/// Runs the handshake for `login`, then waits for the log to name the
-/// home: the login to keep, the home's secrets, and the device to pair.
+/// Runs the handshake for `login`, as home `home`, then waits for the log
+/// to name it: the login to keep, the home's secrets, and the device to
+/// pair.
 async fn handshake(
     login: &Login,
     web_url: &str,
     person: &mut impl Person,
+    home: HomeId,
 ) -> anyhow::Result<(Unfinished, Kept, ed25519::PublicKey)> {
     let url = &login.backend_url;
     super::ensure_private(url)?;
@@ -128,7 +154,7 @@ async fn handshake(
     let secret = AttachSecret::from_rng(&mut rng);
     let home_key = HomeKey::from_rng(&mut rng);
     let hello = MachineHello {
-        home: HomeId::from_rng(&mut rng),
+        home,
         home_pk: *home_key.public_key(),
         name: login.name.clone(),
     };

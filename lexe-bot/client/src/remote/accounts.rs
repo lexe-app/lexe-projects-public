@@ -661,6 +661,7 @@ impl Ctx {
         let request = PutHomeRequest {
             kind: HomeKind::Cloud,
             name: Self::CLOUD_HOME_NAME.to_owned(),
+            new: false,
         };
         let path = format!("/homes/{home}");
         self.bot

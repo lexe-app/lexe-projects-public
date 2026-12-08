@@ -99,10 +99,9 @@ impl Ctx {
             }
             let adding = AttachState::Adding { name: name.clone() };
             self.update_account(|a| a.state.attach_moved(n, adding));
-            // A 404 here is the backend's refusal, not the link's end.
             self.add_machine(&hello, &name)
                 .await
-                .map_err(Ended::Failed)?;
+                .map_err(Ended::adding)?;
             Ok(AttachState::Added { name })
         };
         let answered = answered.await;
@@ -117,8 +116,8 @@ impl Ctx {
         self.update_account(|account| account.state.attach_held_out(n));
     }
 
-    /// Registers the machine home `hello` asks for as `name`, then writes
-    /// its `home` record, which the outbox adds to the log.
+    /// Registers the machine home `hello` asks for as `name`, as a new one,
+    /// then writes its `home` record, which the outbox adds to the log.
     async fn add_machine(
         &self,
         hello: &MachineHello,
@@ -129,6 +128,7 @@ impl Ctx {
         let request = PutHomeRequest {
             kind: HomeKind::Machine,
             name: name.to_owned(),
+            new: true,
         };
         let path = format!("/homes/{home}");
         self.bot
@@ -193,6 +193,22 @@ impl From<TaskError> for Ended {
         match e {
             TaskError::Api(e) => e.into(),
             e => Self::Failed(e),
+        }
+    }
+}
+
+impl Ended {
+    /// How adding the computer ended, on `e`. The backend refuses to add a
+    /// home the account has, which this device's view of the log may not
+    /// show yet. The computer named it, so its link isn't valid, as when
+    /// the view shows it. Any other refusal, a 404 among them, is the
+    /// backend's own.
+    fn adding(e: TaskError) -> Self {
+        match &e {
+            TaskError::Api(api)
+                if api.bot_kind() == Some(BotErrorKind::Conflict) =>
+                Self::Expired,
+            _ => Self::Failed(e),
         }
     }
 }

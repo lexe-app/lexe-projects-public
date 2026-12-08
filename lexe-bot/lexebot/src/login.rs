@@ -767,9 +767,12 @@ mod helpers {
         let body = Body::Home(record.clone());
         let sealed = seal_as_device(&account_key, &log_key, epoch, body)?;
         let backend = Backend::new(&config.backend_url, account_key);
+        // A login that resumes puts again the home that its first try may
+        // have added, so this request doesn't only add.
         let put = PutHomeRequest {
             kind: HomeKind::Machine,
             name: name.clone(),
+            new: false,
         };
 
         let added = async {
