@@ -37,7 +37,6 @@ use std::{
     time::Duration,
 };
 
-use lexe_bot_agent::computer::{Computer, ComputerError, Exec, ExitStatus};
 use lexe_bot_core::ids::NodeId;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -60,6 +59,7 @@ use super::{
         browser, dom, network, page,
         target::{self, TargetId, TargetInfo},
     },
+    machine::{Exec, ExecOutput, ExitStatus, Machine, MachineError},
     page::{Frame, FrameText, Refs, Text, View},
 };
 use crate::untrusted;
@@ -97,7 +97,7 @@ pub type Chat = Option<NodeId>;
 pub enum DriverError {
     /// The computer failed.
     #[error(transparent)]
-    Computer(#[from] ComputerError),
+    Computer(#[from] MachineError),
     /// The call failed, as the text says, for a model to read.
     #[error("{0}")]
     Failed(String),
@@ -408,7 +408,7 @@ impl Driver {
     /// person who holds the tab's control.
     pub async fn has_tab(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<bool, DriverError> {
@@ -429,7 +429,7 @@ impl Driver {
     /// while.
     pub async fn open(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         url: &Url,
         say: &mut (dyn FnMut(&str) + Send),
@@ -452,7 +452,7 @@ impl Driver {
     /// last call.
     pub async fn read(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Loaded, Happened), DriverError> {
@@ -473,7 +473,7 @@ impl Driver {
     /// ([`act`]).
     pub async fn act(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         mut act: Act,
         say: &mut (dyn FnMut(&str) + Send),
@@ -497,7 +497,7 @@ impl Driver {
     /// The browser's tabs, by number.
     pub async fn tabs(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Vec<Listed>, DriverError> {
@@ -516,7 +516,7 @@ impl Driver {
     /// reads its page.
     pub async fn switch(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
@@ -538,7 +538,7 @@ impl Driver {
     /// Closes tab `number`, and answers the tabs left.
     pub async fn close(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
@@ -555,7 +555,7 @@ impl Driver {
     /// The whole path on the computer of the file at `path`, which may
     /// start at the home directory, as `~/`.
     async fn file(
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         path: &str,
     ) -> Result<String, DriverError> {
         let script = r#"p=${1#"~/"}; [ -f "$p" ] && realpath -e -- "$p""#;
@@ -571,7 +571,7 @@ impl Driver {
     /// person holds control of its tab.
     async fn using_for(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
@@ -586,7 +586,7 @@ impl Driver {
     /// the tab, which no other chat has from then on.
     async fn using_numbered(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         number: u32,
         say: &mut (dyn FnMut(&str) + Send),
@@ -610,7 +610,7 @@ impl Driver {
     /// `chat`'s tab.
     async fn using_free(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
@@ -627,7 +627,7 @@ impl Driver {
     /// The browser, attached or started, for one call.
     async fn using(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
         let state = self.state.clone().lock_owned().await;
@@ -638,7 +638,7 @@ impl Driver {
     async fn using_locked(
         &self,
         mut state: OwnedMutexGuard<State>,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
         if let Some(closer) = state.closer.take() {
@@ -684,7 +684,7 @@ impl Driver {
     /// whether it attached.
     async fn connect(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Open, bool), DriverError> {
         let connect = async |endpoint: &Endpoint| {
@@ -710,7 +710,7 @@ impl Driver {
     /// Starts the browser, and reads where its DevTools are.
     async fn start(
         &self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
     ) -> Result<Endpoint, DriverError> {
         let tries = (Self::START_SECS * 10).to_string();
         let script = ["sh", "-c", Self::START, "sh", Self::DIR, tries.as_str()];
@@ -722,8 +722,11 @@ impl Driver {
             timeout: Some(Duration::from_secs(Self::START_SECS + 10)),
             ..Exec::default()
         };
-        let (stdout, stderr, status) =
-            computer.exec(exec).await?.output().await;
+        let ExecOutput {
+            stdout,
+            stderr,
+            status,
+        } = computer.exec(exec).await?;
         let command = &self.config.command;
         match status {
             Some(ExitStatus::Code(0)) => {
@@ -805,7 +808,7 @@ impl Open {
     /// Connects to the browser at `endpoint`, to read at most `max_read`
     /// bytes of a page ([`Config::max_read`]).
     async fn connect(
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         endpoint: &Endpoint,
         max_read: usize,
         live: Arc<Live>,
@@ -1075,7 +1078,7 @@ impl Open {
     /// Downloads folder.
     async fn go(
         &mut self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         target: &TargetId,
         url: &Url,
     ) -> Result<Outcome, DriverError> {
@@ -1472,7 +1475,7 @@ impl Kept {
     /// not as [`Self::write`] writes it ([`Self::is_sound`]). An address in
     /// it that isn't kept ([`Self::url`]) is read as empty, which matches no
     /// tab.
-    async fn read(computer: &dyn Computer) -> Option<Self> {
+    async fn read(computer: &dyn Machine) -> Option<Self> {
         let range = Some(0..Self::MAX_FILE + 1);
         let read = computer.read(Path::new(Self::FILE), range).await.ok()?;
         if read.size > Self::MAX_FILE {
@@ -1507,15 +1510,12 @@ impl Kept {
     }
 
     /// Writes it whole: to [`Self::NEW`], then renamed over [`Self::FILE`].
-    async fn write(
-        &self,
-        computer: &dyn Computer,
-    ) -> Result<(), ComputerError> {
+    async fn write(&self, computer: &dyn Machine) -> Result<(), MachineError> {
         let data = serde_json::to_vec(self);
-        let data = data.map_err(|e| ComputerError::Other(e.to_string()))?;
+        let data = data.map_err(|e| MachineError::Other(e.to_string()))?;
         let (new, file) = (Path::new(Self::NEW), Path::new(Self::FILE));
         computer.write(new, &data).await?;
-        computer.rename(new, file, true).await
+        computer.rename(new, file).await
     }
 
     /// The chats it keeps, as those of a browser that has since closed.
@@ -1686,7 +1686,7 @@ impl Dialogs {
 impl Endpoint {
     /// The endpoint the browser wrote, in `DevToolsActivePort` or else in
     /// its log, which may be of a browser that has since closed.
-    async fn read(computer: &dyn Computer) -> Option<Self> {
+    async fn read(computer: &dyn Machine) -> Option<Self> {
         // The log's line comes early, and the log may grow large.
         let first = Some(0..64 << 10);
         for path in [Driver::PORT_FILE, Driver::LOG] {
@@ -1735,7 +1735,7 @@ impl Using {
 
     /// Keeps which tab each chat uses ([`Kept`]), as the call ends, if it
     /// changed. A write that fails leaves the file as it was.
-    async fn keep(&mut self, computer: &dyn Computer) {
+    async fn keep(&mut self, computer: &dyn Machine) {
         let state = &mut *self.state;
         let Some(open) = &mut state.open else {
             return;
@@ -1772,7 +1772,7 @@ mod helpers {
     /// The whole path that `script`, run in the home directory with `args`,
     /// prints, if it does.
     pub(super) async fn path(
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         script: &str,
         args: &[&str],
     ) -> Option<String> {
@@ -1783,8 +1783,8 @@ mod helpers {
             timeout: Some(Duration::from_secs(10)),
             ..Exec::default()
         };
-        let (stdout, _, status) =
-            computer.exec(exec).await.ok()?.output().await;
+        let ExecOutput { stdout, status, .. } =
+            computer.exec(exec).await.ok()?;
         let stdout = String::from_utf8_lossy(&stdout);
         let path = stdout.trim_end_matches('\n');
         let printed =

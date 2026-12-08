@@ -33,7 +33,6 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader};
-use lexe_bot_agent::computer::Computer;
 use lexe_bot_core::{
     browser::WAITING,
     ids::NodeId,
@@ -51,14 +50,17 @@ use tokio::{
 
 use super::{Chat, Driver, State, Tab};
 use crate::{
-    browser::cdp::{
-        Cdp, CdpError, Command, RawEvent, SessionId, dom,
-        input::{
-            DispatchKeyEvent, DispatchMouseEvent, InsertText, KeyEventKind,
-            MouseEventKind,
+    browser::{
+        cdp::{
+            Cdp, CdpError, Command, RawEvent, SessionId, dom,
+            input::{
+                DispatchKeyEvent, DispatchMouseEvent, InsertText, KeyEventKind,
+                MouseEventKind,
+            },
+            page,
+            target::{self, TargetId},
         },
-        page,
-        target::{self, TargetId},
+        machine::Machine,
     },
     hub::ClientId,
 };
@@ -253,7 +255,7 @@ impl Driver {
     /// [`ToHome::BrowserFrame`]: lexe_bot_core::session::ToHome::BrowserFrame
     pub async fn frame(
         self: &Arc<Self>,
-        computer: Arc<dyn Computer>,
+        computer: Arc<dyn Machine>,
         client: ClientId,
         root: Option<NodeId>,
         after: Option<u64>,
@@ -348,7 +350,7 @@ impl Driver {
     /// wide, once `client` may have another, by `deadline`.
     async fn picture(
         self: &Arc<Self>,
-        computer: &Arc<dyn Computer>,
+        computer: &Arc<dyn Machine>,
         client: ClientId,
         chat: Chat,
         after: Option<u64>,
@@ -392,7 +394,7 @@ impl Driver {
     /// as a call does, if no call published it open, by `deadline`.
     async fn viewed(
         self: &Arc<Self>,
-        computer: &Arc<dyn Computer>,
+        computer: &Arc<dyn Machine>,
         chat: Chat,
         width: u32,
         deadline: Instant,
@@ -440,7 +442,7 @@ impl Driver {
     async fn reach(
         self: Arc<Self>,
         state: OwnedMutexGuard<State>,
-        computer: Arc<dyn Computer>,
+        computer: Arc<dyn Machine>,
         chat: Chat,
     ) -> Result<(), &'static str> {
         let using = self.using_locked(state, &*computer, &mut |_| ()).await;

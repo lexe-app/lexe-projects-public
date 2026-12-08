@@ -25,7 +25,10 @@ use lexe_byte_array::ByteArray;
 use tokio::{net::TcpListener, time};
 
 use super::*;
-use crate::browser::fake::{Arrival, FakeBrowser, Site};
+use crate::browser::{
+    computer::fake_browser,
+    fake::{Arrival, FakeBrowser, Site},
+};
 
 pub(super) const URL: &str = "https://example.com/quokkas";
 /// The most bytes of a page a read takes, in the tests of that bound.
@@ -41,7 +44,7 @@ fn tools() -> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
 fn tools_reading(
     max_read: usize,
 ) -> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = fake_browser();
     browser.set_password(4);
     let driver = Arc::new(Driver::new(Config {
         command: "test-browser".to_owned(),

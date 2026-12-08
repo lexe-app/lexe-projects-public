@@ -116,7 +116,7 @@ impl BrowserAct {
             _ => None,
         };
         let chat = cx.chat();
-        let computer = cx.computer().await?;
+        let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         let outcome = self.driver.act(computer, chat, act, &mut say).await;
         let outcome = outcome.map_err(helpers::tool_error)?;

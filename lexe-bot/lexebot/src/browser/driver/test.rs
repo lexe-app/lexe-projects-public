@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-use lexe_bot_agent::{computer::Computer, test_utils::ExecOutput};
 use lexe_byte_array::ByteArray;
 use serde_json::json;
 use tokio::time;
@@ -16,7 +15,7 @@ use crate::browser::fake::{FakeBrowser, Site};
 
 #[tokio::test]
 async fn a_call_starts_the_browser_and_the_next_reuses_it() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let driver = test_driver();
 
@@ -44,7 +43,7 @@ async fn a_call_starts_the_browser_and_the_next_reuses_it() {
 #[tokio::test]
 async fn a_running_browser_is_attached_by_its_file_or_its_log() {
     // By `DevToolsActivePort`.
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let port = browser.run();
     write(&*computer, Driver::PORT_FILE, &FakeBrowser::port_file(port)).await;
@@ -55,7 +54,7 @@ async fn a_running_browser_is_attached_by_its_file_or_its_log() {
     assert_eq!(browser.starts(), 1);
 
     // By its log, for a file not written, or half written.
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let port = browser.run();
     write(&*computer, Driver::PORT_FILE, &format!("{port}\n")).await;
@@ -73,7 +72,7 @@ async fn a_running_browser_is_attached_by_its_file_or_its_log() {
 
 #[tokio::test]
 async fn a_stale_file_starts_a_browser() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     // A browser that has since closed wrote it.
     let stale = FakeBrowser::port_file(39999);
@@ -88,7 +87,7 @@ async fn a_stale_file_starts_a_browser() {
 
 #[tokio::test(start_paused = true)]
 async fn an_unused_browser_is_closed_and_started_again() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let driver = test_driver();
 
@@ -115,7 +114,7 @@ async fn an_unused_browser_is_closed_and_started_again() {
 
 #[tokio::test]
 async fn a_dead_browser_or_a_closed_tab_is_noticed() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     let driver = test_driver();
     open(&driver, &*computer, "https://example.com/")
@@ -147,7 +146,7 @@ async fn a_dead_browser_or_a_closed_tab_is_noticed() {
 
 #[tokio::test]
 async fn a_failed_load_says_so_and_a_download_is_saved() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     browser.serve_download("https://example.com/report");
     let driver = test_driver();
 
@@ -172,11 +171,11 @@ async fn a_failed_load_says_so_and_a_download_is_saved() {
 
 #[tokio::test]
 async fn a_browser_that_cant_start_says_why() {
-    let (_, computer) = FakeBrowser::on_computer();
+    let (_, computer) = FakeBrowser::on_machine();
     computer.on_exec(|_| ExecOutput {
         stdout: Vec::new(),
         stderr: b"Missing X server or $DISPLAY\n".to_vec(),
-        status: ExitStatus::Code(1),
+        status: Some(ExitStatus::Code(1)),
     });
     let driver = test_driver();
     let failed = open(&driver, &*computer, "https://example.com/").await;
@@ -188,7 +187,7 @@ async fn a_browser_that_cant_start_says_why() {
     computer.on_exec(|_| ExecOutput {
         stdout: Vec::new(),
         stderr: Vec::new(),
-        status: ExitStatus::Code(127),
+        status: Some(ExitStatus::Code(127)),
     });
     let failed = open(&driver, &*computer, "https://example.com/").await;
     let Err(DriverError::Failed(why)) = failed else {
@@ -277,7 +276,7 @@ fn an_endpoint_is_read_as_the_browser_writes_it() {
 
 #[tokio::test]
 async fn a_new_driver_gives_each_chat_its_tab_back() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "https://example.org/", "Other");
     let one = Some(NodeId::from_array([1; 16]));
@@ -325,7 +324,7 @@ async fn a_new_driver_gives_each_chat_its_tab_back() {
 
 #[tokio::test]
 async fn the_kept_file_follows_the_chats_tabs() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "https://example.org/", "Other");
     let one = Some(NodeId::from_array([1; 16]));
@@ -431,7 +430,7 @@ async fn a_kept_file_not_as_written_is_none() {
 
     // An address `browser_open` wouldn't open matches no tab, though a new
     // tab shows it.
-    let (_browser, computer) = FakeBrowser::on_computer();
+    let (_browser, computer) = FakeBrowser::on_machine();
     let newtab = kept(1, vec![tab(0, 1, "chrome://newtab/")]);
     write(&*computer, Kept::FILE, &newtab).await;
     let answer = read(&test_driver(), &*computer, None).await;
@@ -441,7 +440,7 @@ async fn a_kept_file_not_as_written_is_none() {
 
 #[tokio::test]
 async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, "https://example.com/", "Example");
     serve(&browser, "chrome://settings/", "Settings");
     let chat = |n: u8| Some(NodeId::from_array([n; 16]));
@@ -499,7 +498,7 @@ fn serve(browser: &FakeBrowser, url: &str, title: &str) {
 
 async fn open(
     driver: &Driver,
-    computer: &dyn Computer,
+    computer: &dyn Machine,
     url: &str,
 ) -> Result<Loaded, DriverError> {
     open_in(driver, computer, None, url).await
@@ -507,7 +506,7 @@ async fn open(
 
 async fn open_in(
     driver: &Driver,
-    computer: &dyn Computer,
+    computer: &dyn Machine,
     chat: Chat,
     url: &str,
 ) -> Result<Loaded, DriverError> {
@@ -521,7 +520,7 @@ async fn open_in(
 
 async fn read(
     driver: &Driver,
-    computer: &dyn Computer,
+    computer: &dyn Machine,
     chat: Chat,
 ) -> Result<Loaded, DriverError> {
     let (loaded, _) = driver.read(computer, chat, &mut |_| ()).await?;
@@ -531,7 +530,7 @@ async fn read(
 /// The tabs' numbers, and which are in use, as `chat` sees them.
 async fn listed(
     driver: &Driver,
-    computer: &dyn Computer,
+    computer: &dyn Machine,
     chat: Chat,
 ) -> Vec<(u32, Option<InUse>)> {
     let listed = driver.tabs(computer, chat, &mut |_| ()).await.unwrap();
@@ -543,7 +542,7 @@ async fn listed(
 /// of [`Kept`], once a driver opened `url` in the chat's tab and the browser
 /// was killed.
 async fn read_kept(url: &str, kept: &str) -> Result<Loaded, DriverError> {
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = FakeBrowser::on_machine();
     serve(&browser, url, "Example");
     open(&test_driver(), &*computer, url).await.unwrap();
     browser.die();
@@ -551,7 +550,7 @@ async fn read_kept(url: &str, kept: &str) -> Result<Loaded, DriverError> {
     read(&test_driver(), &*computer, None).await
 }
 
-async fn write(computer: &dyn Computer, path: &str, text: &str) {
+async fn write(computer: &dyn Machine, path: &str, text: &str) {
     computer
         .write(Path::new(path), text.as_bytes())
         .await

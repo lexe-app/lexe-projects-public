@@ -21,7 +21,6 @@ use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
-use lexe_bot_agent::computer::Connection;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use tokio::{
@@ -32,6 +31,8 @@ use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{self, Message, protocol::WebSocketConfig},
 };
+
+use super::machine::Connection;
 
 /// A connection to a browser's DevTools endpoint. Dropping it closes it.
 pub struct Cdp {

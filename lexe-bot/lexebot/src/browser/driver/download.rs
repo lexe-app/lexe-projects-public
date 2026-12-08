@@ -167,7 +167,7 @@ impl Downloading {
     }
 
     /// Removes the files at `paths`.
-    async fn remove(computer: &dyn Computer, paths: Vec<String>) {
+    async fn remove(computer: &dyn Machine, paths: Vec<String>) {
         if paths.is_empty() {
             return;
         }
@@ -177,9 +177,7 @@ impl Downloading {
             timeout: Some(Duration::from_secs(10)),
             ..Exec::default()
         };
-        if let Ok(removing) = computer.exec(exec).await {
-            removing.output().await;
-        }
+        let _ = computer.exec(exec).await;
     }
 
     /// The names to try for a file the site named `name`, in turn: its
@@ -390,7 +388,7 @@ impl Taking {
     /// downloads. Each done is named as its site named it, or that name
     /// numbered, where no file is; it keeps the browser's name if none of
     /// them is free.
-    pub(super) async fn finish(self, computer: &dyn Computer) -> Downloads {
+    pub(super) async fn finish(self, computer: &dyn Machine) -> Downloads {
         let (call, strays) = {
             let mut watched = self.shared.watched.lock().unwrap();
             (watched.call.take(), mem::take(&mut watched.strays))

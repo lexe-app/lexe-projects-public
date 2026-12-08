@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use self::{
     act::BrowserAct,
+    computer::AsMachine,
     driver::{
         Config, Downloads, Driver, DriverError, Happened, InUse, Listed,
         Loaded, Outcome, Saved, Shown,
@@ -46,9 +47,11 @@ use crate::{
 
 mod act;
 mod cdp;
+pub(crate) mod computer;
 mod driver;
 #[cfg(test)]
 pub(crate) mod fake;
+mod machine;
 mod page;
 #[cfg(test)]
 mod test;
@@ -100,7 +103,7 @@ pub fn frame(
     let home = home.clone();
     // Off the task that reads the session, as the answer may wait.
     tokio::spawn(async move {
-        let computer = home.computer.clone();
+        let computer = Arc::new(AsMachine(home.computer.clone()));
         let frame = driver.frame(computer, client, root, after, max_width);
         let frame = AssertUnwindSafe(frame).catch_unwind();
         let outcome = tokio::select! {
@@ -226,7 +229,7 @@ impl BrowserOpen {
             })?;
 
         let chat = cx.chat();
-        let computer = cx.computer().await?;
+        let computer = &AsMachine(cx.computer().await?);
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
         let outcome = self.0.open(computer, chat, &url, &mut say).await;
@@ -307,7 +310,7 @@ impl BrowserRead {
         let find = input.find.filter(|find| !find.trim().is_empty());
 
         let chat = cx.chat();
-        let computer = cx.computer().await?;
+        let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         let read = self.0.read(computer, chat, &mut say).await;
         let (loaded, happened) = read.map_err(helpers::tool_error)?;
@@ -407,7 +410,7 @@ impl BrowserTabs {
         let input =
             helpers::input::<TabsInput>(input).map_err(ToolError::Failed)?;
         let chat = cx.chat();
-        let computer = cx.computer().await?;
+        let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         // A tab's number is whole.
         let number = |number: f64| number as u32;
@@ -570,7 +573,7 @@ impl Tool for BrowserHandOver {
         }
         HandOver::from_value(input).map_err(ToolError::Failed)?;
         let chat = cx.chat();
-        let computer = cx.computer().await?;
+        let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
         let has_tab = self.0.has_tab(computer, chat, &mut say).await;
         match has_tab.map_err(helpers::tool_error)? {
@@ -631,7 +634,8 @@ mod helpers {
     /// The driver's failure, as a call's.
     pub(super) fn tool_error(error: DriverError) -> ToolError {
         match error {
-            DriverError::Computer(error) => ToolError::Computer(error),
+            DriverError::Computer(error) =>
+                ToolError::Computer(computer::computer_error(error)),
             DriverError::Failed(why) => ToolError::Failed(why),
         }
     }

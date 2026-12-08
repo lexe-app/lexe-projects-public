@@ -3,9 +3,8 @@ use std::{
 };
 
 use axum::{Router, http::header, response::Html, routing::get};
-use lexe_bot_agent::{
-    computer::{local::LocalComputer, remote::RemoteComputer, server},
-    test_utils::MemoryComputer,
+use lexe_bot_agent::computer::{
+    local::LocalComputer, remote::RemoteComputer, server,
 };
 use lexe_bot_core::session::ComputerState;
 use lexe_byte_array::ByteArray;
@@ -16,8 +15,9 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::browser::{
     cdp::Command,
+    computer::AsMachine,
     driver::{Config, act::Act},
-    fake::{FakeBrowser, Reaction, Site},
+    fake::{FakeBrowser, MemoryMachine, Reaction, Site},
     page::View,
     test::node,
 };
@@ -30,13 +30,13 @@ const BUTTON_Y: i32 = 45;
 /// A driver of a fake browser in which chat 1 shows [`URL`].
 struct Rig {
     browser: FakeBrowser,
-    computer: Arc<MemoryComputer>,
+    computer: Arc<MemoryMachine>,
     driver: Arc<Driver>,
 }
 
 impl Rig {
     async fn new() -> Self {
-        let (browser, computer) = FakeBrowser::on_computer();
+        let (browser, computer) = FakeBrowser::on_machine();
         browser.serve(URL, page("Example"));
         browser.serve(HELP, page("Help"));
         let driver = Arc::new(Driver::new(Config {
@@ -64,7 +64,7 @@ impl Rig {
         after: Option<u64>,
         width: u32,
     ) -> BrowserFrameOutcome {
-        let computer = self.computer.clone() as Arc<dyn Computer>;
+        let computer = self.computer.clone() as Arc<dyn Machine>;
         let root = chat(1);
         self.driver
             .frame(computer, client, root, after, width)
@@ -237,7 +237,7 @@ async fn a_first_ask_starts_the_browser_and_restores_the_tab() {
     assert_eq!(framed.view.title, "Example");
 
     // A chat without a page has no view.
-    let computer = rig.computer.clone() as Arc<dyn Computer>;
+    let computer = rig.computer.clone() as Arc<dyn Machine>;
     let closed = BrowserFrameOutcome::Closed {
         why: Live::NO_PAGE.to_owned(),
     };
@@ -574,7 +574,7 @@ async fn an_ask_while_a_call_holds_the_browser_is_answered() {
 #[tokio::test(start_paused = true)]
 async fn an_ask_during_a_chats_first_open_waits_for_its_tab() {
     let rig = Rig::new().await;
-    let computer = rig.computer.clone() as Arc<dyn Computer>;
+    let computer = rig.computer.clone() as Arc<dyn Machine>;
     let frame = || rig.driver.frame(computer.clone(), 1, chat(2), None, 640);
     // Chat 2's first open waits its turn while another call holds the
     // browser, then opens the chat's tab.
@@ -601,7 +601,7 @@ async fn an_ask_during_a_chats_first_open_waits_for_its_tab() {
 #[tokio::test(start_paused = true)]
 async fn an_ask_during_a_first_call_that_fails_waits_then_closes() {
     let rig = Rig::new().await;
-    let computer = rig.computer.clone() as Arc<dyn Computer>;
+    let computer = rig.computer.clone() as Arc<dyn Machine>;
     let frame = || rig.driver.frame(computer.clone(), 1, chat(2), None, 640);
     // Chat 2's first call, a read of the tab it doesn't have, waits its turn
     // past the ask's bound.
@@ -1113,7 +1113,7 @@ async fn settle() {
 /// A driver of a real browser, on a computer here, with [`Real::site`].
 struct Real {
     driver: Arc<Driver>,
-    computer: Arc<dyn Computer>,
+    computer: Arc<dyn Machine>,
     site: String,
 }
 
@@ -1154,7 +1154,7 @@ impl Real {
         let computer = RemoteComputer::new(addr, ComputerState::Ready);
         Self {
             driver: Arc::new(Driver::new(Config::from_env())),
-            computer: Arc::new(computer),
+            computer: Arc::new(AsMachine(Arc::new(computer))),
             site,
         }
     }

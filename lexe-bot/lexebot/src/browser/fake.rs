@@ -1,5 +1,5 @@
 //! A browser for tests, which answers the driver's commands as Chromium
-//! does, over the connections a [`MemoryComputer`] hands out, and starts
+//! does, over the connections a [`MemoryMachine`] hands out, and starts
 //! when the driver runs its start script.
 //!
 //! Its pages are laid out in rows: the thing whose element is `n` shows
@@ -9,20 +9,17 @@
 //! frame.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     mem,
     ops::Range,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
+use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
-use lexe_bot_agent::{
-    computer::{ComputerError, Connection, Exec, ExitStatus},
-    test_utils::{ExecOutput, MemoryComputer},
-};
-use lexe_bot_core::session::ComputerState;
 use serde_json::{Value, json};
 use tokio::{
     io::DuplexStream,
@@ -31,9 +28,19 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::Message;
 
-/// A fake browser, which a [`MemoryComputer`] runs.
+use super::machine::{
+    Connection, Exec, ExecOutput, ExitStatus, FileRead, Machine, MachineError,
+};
+
+/// A fake browser, which a [`MemoryMachine`] runs.
 #[derive(Clone, Default)]
 pub struct FakeBrowser(Arc<Mutex<Fake>>);
+
+/// A computer held in memory, as the driver's tests use one: files in a
+/// map, and commands and connections answered by handlers, each command
+/// kept for the test to read. It is always ready.
+#[derive(Default)]
+pub struct MemoryMachine(Mutex<Memory>);
 
 /// A page a [`FakeBrowser`] shows at an address.
 #[derive(Clone)]
@@ -164,6 +171,18 @@ struct Fake {
     pushes: Vec<UnboundedSender<Value>>,
 }
 
+#[derive(Default)]
+struct Memory {
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    execs: Vec<Exec>,
+    handler: Option<ExecHandler>,
+    connector: Option<ConnectHandler>,
+}
+
+type ExecHandler = Box<dyn Fn(&Exec) -> ExecOutput + Send>;
+type ConnectHandler =
+    Box<dyn Fn(u16) -> Result<Connection, MachineError> + Send>;
+
 /// A screencast of a [`FakeBrowser`]'s tab.
 struct Screencast {
     quality: u64,
@@ -203,10 +222,10 @@ impl FakeBrowser {
     /// Each tab's viewport, in CSS pixels, and the widest frame of it.
     pub const VIEWPORT: (u32, u32) = (640, 400);
 
-    /// A browser on a ready computer, which runs it.
-    pub fn on_computer() -> (Self, Arc<MemoryComputer>) {
+    /// A browser on a computer, which runs it.
+    pub fn on_machine() -> (Self, Arc<MemoryMachine>) {
         let browser = Self::default();
-        let computer = Arc::new(MemoryComputer::new(ComputerState::Ready));
+        let computer = Arc::new(MemoryMachine::default());
         let starting = browser.clone();
         computer.on_exec(move |exec| starting.exec(exec));
         let connecting = browser.clone();
@@ -495,11 +514,11 @@ impl FakeBrowser {
     /// Runs the driver's commands, as `sh` would: its start script, those
     /// for downloads, and the one that finds a file, which finds any but
     /// those named `missing`, in `/home/agent`.
-    fn exec(&self, exec: &Exec) -> ExecOutput {
+    pub fn exec(&self, exec: &Exec) -> ExecOutput {
         let output = |stdout: String, status| ExecOutput {
             stdout: stdout.into_bytes(),
             stderr: Vec::new(),
-            status,
+            status: Some(status),
         };
         let arg = |index: usize| exec.argv.get(index).map(String::as_str);
         if arg(0) == Some("rm") {
@@ -540,11 +559,12 @@ impl FakeBrowser {
         output(Self::port_file(port), ExitStatus::Code(0))
     }
 
-    fn connect(&self, port: u16) -> Result<DuplexStream, ComputerError> {
+    /// A connection to its DevTools at `port`, if it runs there.
+    pub fn connect(&self, port: u16) -> Result<DuplexStream, MachineError> {
         let mut fake = self.0.lock().unwrap();
         if fake.port != Some(port) {
             let why = format!("Can't connect to port {port}: refused");
-            return Err(ComputerError::Other(why));
+            return Err(MachineError::Other(why));
         }
         let (client, server) = tokio::io::duplex(1 << 20);
         let (push, pushed) = mpsc::unbounded_channel();
@@ -1660,6 +1680,106 @@ impl Fake {
         }
         sent.extend(steps);
         sent
+    }
+}
+
+impl MemoryMachine {
+    /// Answers each command with `handler`, which runs under the machine's
+    /// lock and so must not call it.
+    pub fn on_exec(
+        &self,
+        handler: impl Fn(&Exec) -> ExecOutput + Send + 'static,
+    ) {
+        self.0.lock().unwrap().handler = Some(Box::new(handler));
+    }
+
+    /// Answers each connection to a port with `handler`, which runs under
+    /// the machine's lock and so must not call it. Until then, nothing
+    /// listens on any port.
+    pub fn on_connect<H>(&self, handler: H)
+    where
+        H: Fn(u16) -> Result<Connection, MachineError> + Send + 'static,
+    {
+        self.0.lock().unwrap().connector = Some(Box::new(handler));
+    }
+
+    /// The commands run, in order.
+    pub fn execs(&self) -> Vec<Exec> {
+        self.0.lock().unwrap().execs.clone()
+    }
+
+    pub fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().files.get(path.as_ref()).cloned()
+    }
+}
+
+#[async_trait]
+impl Machine for MemoryMachine {
+    async fn ready(&self) -> Result<(), MachineError> {
+        Ok(())
+    }
+
+    async fn exec(&self, exec: Exec) -> Result<ExecOutput, MachineError> {
+        let mut memory = self.0.lock().unwrap();
+        let output = match &memory.handler {
+            Some(handler) => handler(&exec),
+            None => ExecOutput {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                status: Some(ExitStatus::Code(0)),
+            },
+        };
+        memory.execs.push(exec);
+        Ok(output)
+    }
+
+    async fn read(
+        &self,
+        path: &Path,
+        range: Option<Range<u64>>,
+    ) -> Result<FileRead, MachineError> {
+        let memory = self.0.lock().unwrap();
+        let data = memory.files.get(path);
+        let data =
+            data.ok_or_else(|| MachineError::NotFound(path.to_owned()))?;
+        let (len, size) = (data.len(), data.len() as u64);
+        let Some(range) = range else {
+            let data = data.clone();
+            return Ok(FileRead { data, size });
+        };
+        let clamp = |at: u64| usize::try_from(at).unwrap_or(len).min(len);
+        let (start, end) = (clamp(range.start), clamp(range.end));
+        let data = data[start..end.max(start)].to_vec();
+        Ok(FileRead { data, size })
+    }
+
+    async fn write(
+        &self,
+        path: &Path,
+        data: &[u8],
+    ) -> Result<(), MachineError> {
+        let mut memory = self.0.lock().unwrap();
+        memory.files.insert(path.to_owned(), data.to_vec());
+        Ok(())
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), MachineError> {
+        let mut memory = self.0.lock().unwrap();
+        let data = memory.files.remove(from);
+        let data =
+            data.ok_or_else(|| MachineError::NotFound(from.to_owned()))?;
+        memory.files.insert(to.to_owned(), data);
+        Ok(())
+    }
+
+    async fn connect(&self, port: u16) -> Result<Connection, MachineError> {
+        let memory = self.0.lock().unwrap();
+        match &memory.connector {
+            Some(handler) => handler(port),
+            None => Err(MachineError::Other(format!(
+                "Can't connect to port {port}: Connection refused"
+            ))),
+        }
     }
 }
 

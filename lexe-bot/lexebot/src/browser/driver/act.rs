@@ -266,7 +266,7 @@ impl Open {
     /// off.
     pub(super) async fn act(
         &mut self,
-        computer: &dyn Computer,
+        computer: &dyn Machine,
         chat: Chat,
         target: &TargetId,
         act: Act,

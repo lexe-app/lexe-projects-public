@@ -21,6 +21,7 @@ use super::*;
 use crate::{
     browser::{
         cdp::Cdp,
+        computer::fake_browser,
         fake::{FakeBrowser, Reaction, Site},
         test::{URL, node, run_in},
     },
@@ -80,7 +81,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let (browser, computer) = FakeBrowser::on_computer();
+        let (browser, computer) = fake_browser();
         browser.serve(URL, shop("Cart: 0 items"));
         browser.serve(NEXT, next());
         browser.set_password(4);

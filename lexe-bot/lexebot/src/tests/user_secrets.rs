@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::{memory::system, routines, *};
 use crate::{
-    browser::fake::{FakeBrowser, Site},
+    browser::{computer::fake_browser, fake::Site},
     home::Home,
     test_utils::site::FakeSite,
     time,
@@ -451,7 +451,7 @@ async fn a_secrets_new_sites_reach_the_next_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_secret_typed_into_a_page_is_scrubbed() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let (browser, computer) = FakeBrowser::on_computer();
+    let (browser, computer) = fake_browser();
     world.computer = computer;
     let url = "https://accounts.example.com/signin";
     browser.serve(url, sign_in());
