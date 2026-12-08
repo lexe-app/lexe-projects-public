@@ -1,4 +1,4 @@
-use std::{env, path::Path, time::Instant};
+use std::{env, fs, net::SocketAddr, path::Path, time::Instant};
 
 use axum::{Router, response::Html, routing::get};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -296,10 +296,6 @@ async fn a_real_browser_takes_the_hands_steps() {
     };
     let site = serve_pages().await;
     let page = |path: &str| format!("{site}{path}");
-    let has = |lines: &[&str], start: &str| {
-        let has = lines.iter().any(|line| line.starts_with(start));
-        assert!(has, "No {start}: {lines:?}");
-    };
     let s = "s";
 
     // Back, forward, and a reload, which loads the page anew.
@@ -485,8 +481,51 @@ async fn a_real_browser_reads_the_page_as_it_is() {
     assert_eq!(error.msg, "The browser can't read that selector.");
 }
 
-/// Serves the pages of [`a_real_browser_takes_the_hands_steps`] and
-/// [`a_real_browser_reads_the_page_as_it_is`], and answers their site.
+/// Uploads on a real browser, into a file field and through a button that
+/// asks for a file, on a page served here, each file kept in the home until
+/// the session's next. Runs only where `LEXE_CLOUD_BROWSER` names a browser
+/// ([`Rig::real`]).
+#[tokio::test]
+#[ignore]
+async fn a_real_browser_takes_uploads() {
+    let home = tempfile::tempdir().unwrap();
+    let Some(rig) = Rig::real(home.path()) else {
+        let var = Rig::COMMAND_VAR;
+        println!("Skipped: {var} names no browser");
+        return;
+    };
+    let site = serve_pages().await;
+    let s = "s";
+    let upload = async |thing: &str, name: &str, file: &[u8]| {
+        let upload = Step::Upload {
+            reference: rig.reference(s, thing).await,
+            name: name.to_owned(),
+            data: STANDARD.encode(file),
+        };
+        rig.take::<Acted>(s, upload).await.unwrap()
+    };
+    let uploads = home.path().join(UPLOADS);
+
+    rig.open(s, &format!("{site}/upload")).await;
+    let photo = upload("button \"Photo", "photo.png", b"png").await;
+    has(&changed(&photo), "Got photo.png of 3 bytes");
+    let kept = uploads.join("1/photo.png");
+    assert_eq!(fs::read(&kept).unwrap(), b"png");
+    let notes = upload("button \"Choose\"", "notes.txt", b"notes").await;
+    has(&changed(&notes), "Picked notes.txt");
+    assert!(!uploads.join("1").exists());
+    assert_eq!(fs::read(uploads.join("2/notes.txt")).unwrap(), b"notes");
+}
+
+/// Fails unless one of `lines` starts as `start`.
+fn has(lines: &[&str], start: &str) {
+    let has = lines.iter().any(|line| line.starts_with(start));
+    assert!(has, "No {start}: {lines:?}");
+}
+
+/// Serves the pages of [`a_real_browser_takes_the_hands_steps`],
+/// [`a_real_browser_reads_the_page_as_it_is`] and
+/// [`a_real_browser_takes_uploads`], and answers their site.
 async fn serve_pages() -> String {
     let one = "<title>One</title><p><a href=/two>Two</a></p><p>\
                <a href=/pending>Pending</a></p>";
@@ -544,8 +583,16 @@ async fn serve_pages() -> String {
                  const late = document.createElement('p'); late.id = 'late'; \
                  late.textContent = 'Late'; document.body.append(late) }, \
                  5000)</script>";
+    // A file field, and a button that asks for a file with a hidden one.
+    let upload = "<title>Upload</title><p id=said>No file</p><label>Photo \
+                  <input type=file onchange=\"said.textContent = 'Got ' + \
+                  this.files[0].name + ' of ' + this.files[0].size + \
+                  ' bytes'\"></label><button onclick=pick.click()>Choose\
+                  </button><input id=pick type=file hidden onchange=\"\
+                  said.textContent = 'Picked ' + this.files[0].name\">";
     let router = Router::new()
         .route("/later", get(Html(later)))
+        .route("/upload", get(Html(upload)))
         .route("/native", get(Html(native)))
         .route("/one", get(Html(one)))
         .route("/two", get(Html(two)))
@@ -976,7 +1023,7 @@ async fn steps_are_bounded_in_time() {
     let json = serde_json::to_vec(&request).unwrap();
     let started = Instant::now();
     let bound = Duration::from_millis(300);
-    let (kind, reply) = rig.service.step(&json, bound).await;
+    let (kind, reply) = rig.service.step(json, bound).await;
     assert!(started.elapsed() < bound * 3);
     assert_eq!(kind, "click");
     let Reply::Error(error) = reply else {
@@ -994,28 +1041,58 @@ async fn steps_are_bounded_in_time() {
     serde_json::from_slice::<Value>(&tabs.unwrap().data).unwrap();
 }
 
-/// A reply too long is refused whole, never cut.
+/// A reply too long is refused whole, never cut, and its length is its
+/// JSON's.
 #[test]
 fn long_replies_are_refused_whole() {
     let reply = Reply::Ok(json!("a".repeat(100)));
-    let (outcome, json) = frame(&reply, 200);
-    assert_eq!(outcome, "ok");
-    assert_eq!(serde_json::from_slice::<Reply>(&json).unwrap(), reply);
-    let (outcome, json) = frame(&reply, 50);
-    assert_eq!(outcome, "too_large");
-    let Reply::Error(error) = serde_json::from_slice(&json).unwrap() else {
+    let (kept, len) = fitted(reply.clone(), 200);
+    assert_eq!(kept, reply);
+    assert_eq!(len, serde_json::to_vec(&reply).unwrap().len());
+    let (refused, len) = fitted(reply, 50);
+    let Reply::Error(error) = &refused else {
         panic!("expected an error");
     };
     assert_eq!(error.kind, ErrorKind::TooLarge);
+    assert_eq!(len, serde_json::to_vec(&refused).unwrap().len());
+}
+
+/// Serves `rig`'s service within `limits`, at the address it answers.
+async fn serving(rig: &Rig, limits: Limits) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serve = serve_with(listener, rig.service.clone(), limits);
+    LxTask::spawn("browser service", serve).detach();
+    addr
+}
+
+/// A connection to `addr` that sent a request of `len` bytes' length, and
+/// no more.
+async fn stalling(addr: SocketAddr, len: usize) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let len = u32::try_from(len).unwrap();
+    stream.write_all(&len.to_be_bytes()).await.unwrap();
+    stream
+}
+
+/// A connection to `addr` that sent a ping.
+async fn pinging(addr: SocketAddr) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let ping = Request {
+        v: PROTOCOL_VERSION,
+        session: DEFAULT_SESSION.to_owned(),
+        step: Step::Ping,
+    };
+    browser::send(&mut stream, &ping, MAX_REQUEST)
+        .await
+        .unwrap();
+    stream
 }
 
 /// Sends `request` as one frame to a fresh service on `rig`, and reads its
 /// reply.
 async fn call(rig: &Rig, request: &Value) -> Reply {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let serve = serve_with(listener, rig.service.clone(), Limits::SERVICE);
-    LxTask::spawn("browser service", serve).detach();
+    let addr = serving(rig, Limits::SERVICE).await;
     let mut stream = TcpStream::connect(addr).await.unwrap();
     browser::send(&mut stream, request, MAX_REQUEST)
         .await
@@ -1094,10 +1171,7 @@ async fn refused_requests_say_why() {
 #[tokio::test]
 async fn web_requests_are_refused() {
     let rig = Rig::new();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let serve = serve_with(listener, rig.service.clone(), Limits::SERVICE);
-    LxTask::spawn("browser service", serve).detach();
+    let addr = serving(&rig, Limits::SERVICE).await;
 
     // Each HTTP method a page sends, `GET` opening a WebSocket's handshake
     // too, then TLS's first record, as an `https:` fetch opens.
@@ -1129,34 +1203,21 @@ async fn stalled_connections_wait_their_turn() {
     const CONNECTIONS: usize = 4;
     const TIMEOUT: Duration = Duration::from_millis(300);
     let rig = Rig::new();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let limits = Limits {
         connections: CONNECTIONS,
         request: TIMEOUT,
+        upload: TIMEOUT,
         ..Limits::SERVICE
     };
-    let serve = serve_with(listener, rig.service.clone(), limits);
-    LxTask::spawn("browser service", serve).detach();
+    let addr = serving(&rig, limits).await;
 
     // Twice the bound, each declaring the longest request, then a ping.
     let started = Instant::now();
     let mut stalled = Vec::new();
     for _ in 0..2 * CONNECTIONS {
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        let len = u32::try_from(MAX_REQUEST).unwrap();
-        stream.write_all(&len.to_be_bytes()).await.unwrap();
-        stalled.push(stream);
+        stalled.push(stalling(addr, MAX_REQUEST).await);
     }
-    let mut pinger = TcpStream::connect(addr).await.unwrap();
-    let ping = Request {
-        v: PROTOCOL_VERSION,
-        session: DEFAULT_SESSION.to_owned(),
-        step: Step::Ping,
-    };
-    browser::send(&mut pinger, &ping, MAX_REQUEST)
-        .await
-        .unwrap();
+    let mut pinger = pinging(addr).await;
 
     // The first `CONNECTIONS` time out together. Had the rest been read
     // as they came, they would too; they time out a turn later.
@@ -1169,4 +1230,172 @@ async fn stalled_connections_wait_their_turn() {
     let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
     assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
     assert!(started.elapsed() >= 2 * TIMEOUT);
+}
+
+/// Frames past the bytes the service holds wait for their share: a ping
+/// behind two stalled requests that hold it all is answered once they time
+/// out.
+#[tokio::test]
+async fn frames_wait_for_their_share() {
+    const TIMEOUT: Duration = Duration::from_millis(300);
+    let rig = Rig::new();
+    let limits = Limits {
+        held: 2 * MAX_QUICK_REQUEST,
+        request: TIMEOUT,
+        upload: TIMEOUT,
+        ..Limits::SERVICE
+    };
+    let addr = serving(&rig, limits).await;
+
+    let started = Instant::now();
+    let mut stalled = Vec::new();
+    for _ in 0..2 {
+        stalled.push(stalling(addr, MAX_QUICK_REQUEST).await);
+    }
+    // Once they hold their shares.
+    time::sleep(TIMEOUT / 3).await;
+    let mut pinger = pinging(addr).await;
+    let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
+    assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
+    assert!(started.elapsed() >= TIMEOUT);
+    for stream in &mut stalled {
+        let reply = browser::recv::<Reply>(stream, MAX_REPLY).await;
+        assert_eq!(error_kind(reply.unwrap().unwrap()), ErrorKind::BadRequest);
+    }
+}
+
+/// An upload's file goes into the page from a folder of its own, kept
+/// until the session's next upload or its tab's close, or past the most
+/// kept, and gone at once if the page didn't take it.
+#[tokio::test]
+async fn uploads_are_kept_a_while() {
+    let rig = Rig::new();
+    rig.browser.on_click(3, vec![Reaction::Chooser]);
+    let (add, leave) = ("button \"Add to cart\"", "button \"Leave\"");
+    let upload = async |session: &str, thing: &str| {
+        let reference = rig.reference(session, thing).await;
+        let name = "photo.png".to_owned();
+        let data = STANDARD.encode(session);
+        let upload = Step::Upload {
+            reference,
+            name,
+            data,
+        };
+        rig.take::<Acted>(session, upload).await
+    };
+    let folder = |number: u64| format!("{UPLOADS}/{number}");
+
+    // The file, whole, where the page takes it from.
+    rig.open("s", SHOP).await;
+    upload("s", add).await.unwrap();
+    let path = format!("{}/photo.png", folder(1));
+    assert_eq!(rig.browser.files(), [[format!("/home/agent/{path}")]]);
+    let file = rig.service.computer.read(Path::new(&path), None).await;
+    assert_eq!(file.unwrap().data, b"s");
+    assert!(rig.browser.removed().is_empty());
+
+    // One the page didn't take goes, and the session's last stays; the
+    // next takes its place.
+    upload("s", leave).await.unwrap_err();
+    assert_eq!(rig.browser.removed(), [folder(2)]);
+    upload("s", add).await.unwrap();
+    assert_eq!(rig.browser.removed(), [folder(2), folder(1)]);
+
+    // Its tab's close.
+    let page = rig.take::<Tab>("s", Step::Page).await.unwrap();
+    let close = Step::Close {
+        number: page.number,
+    };
+    rig.take::<Tabs>("s", close).await.unwrap();
+    assert_eq!(rig.browser.removed(), [folder(2), folder(1), folder(3)]);
+
+    // The oldest past the most kept, one for each tab.
+    for n in 0..=MAX_UPLOADS {
+        let session = format!("s{n}");
+        rig.open(&session, SHOP).await;
+        upload(&session, add).await.unwrap();
+    }
+    assert_eq!(rig.browser.removed().last(), Some(&folder(4)));
+}
+
+/// An upload cut short at its step's bound leaves its file kept, to go
+/// with the session's next.
+#[tokio::test]
+async fn a_cut_upload_stays_kept() {
+    let rig = Rig::new();
+    rig.open("s", SHOP).await;
+    let reference = rig.reference("s", "button \"Add to cart\"").await;
+    rig.browser.hold_presses();
+    let upload = Step::Upload {
+        reference,
+        name: "photo.png".to_owned(),
+        data: STANDARD.encode("png"),
+    };
+    let request = Request {
+        v: PROTOCOL_VERSION,
+        session: "s".to_owned(),
+        step: upload,
+    };
+    let json = serde_json::to_vec(&request).unwrap();
+    let (_, reply) = rig.service.step(json, Duration::from_millis(300)).await;
+    assert_eq!(error_kind(reply), ErrorKind::Failed);
+    let uploads = rig.service.uploads.lock().await;
+    let kept = uploads
+        .kept
+        .iter()
+        .map(|upload| (upload.folder, upload.tab));
+    assert_eq!(kept.collect::<Vec<_>>(), [(1, None)]);
+}
+
+/// The service takes an upload's file only by a name of its own, as
+/// base64, of [`MAX_UPLOAD`] bytes at most, before it reaches the
+/// container.
+#[tokio::test]
+async fn uploads_are_checked() {
+    let rig = Rig::new();
+    let upload = |name: &str, data: &str| {
+        let step = json!({
+            "kind": "upload",
+            "reference": "e1",
+            "name": name,
+            "data": data,
+        });
+        json!({ "v": 1, "session": "s", "step": step })
+    };
+    let refused =
+        async |name: &str, data: &str| match call(&rig, &upload(name, data))
+            .await
+        {
+            Reply::Error(e) if e.kind == ErrorKind::BadRequest => e.msg,
+            reply => panic!("{name:?}: {reply:?}"),
+        };
+
+    let (long, wide) = ("a".repeat(MAX_FILE_NAME + 1), "é".repeat(101));
+    let names = ["", ".", "..", "a/b", "/etc/passwd", "../a", "a\0b"];
+    for name in names.into_iter().chain([long.as_str(), wide.as_str()]) {
+        let msg = refused(name, "cG5n").await;
+        assert!(msg.starts_with("A file's name"), "{name:?}: {msg}");
+    }
+    check_file_name(&"a".repeat(MAX_FILE_NAME)).unwrap();
+    let msg = refused("photo.png", "not base64").await;
+    assert_eq!(msg, "The file isn't base64");
+    let over = STANDARD.encode(vec![0; MAX_UPLOAD + 1]);
+    let msg = refused("photo.png", &over).await;
+    assert!(msg.starts_with("A file is"), "{msg}");
+    assert_eq!(rig.browser.starts(), 0);
+}
+
+/// The service's start removes the files of its last run's uploads.
+#[tokio::test]
+async fn a_start_removes_the_last_uploads() {
+    let (fake, computer) = FakeBrowser::on_machine();
+    let (command, display) = ("test-browser".to_owned(), ":7".to_owned());
+    let service = Service::on(computer, command, display);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    LxTask::spawn("browser service", serve(listener, service)).detach();
+    let mut pinger = pinging(addr).await;
+    let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
+    assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
+    assert_eq!(fake.removed(), [UPLOADS]);
 }

@@ -4,32 +4,35 @@
 //! [`browser`] says. It logs only each step's kind and how it ended, never a
 //! session's name or what a step carries or answers.
 
-use std::{mem, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque, io, mem, path::Path, sync::Arc, time::Duration,
+};
 
 use anyhow::Context;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use lexe_cloud_browser::{
     driver::{
         self, Config, Downloads, Driver, DriverError, Loaded, Outcome, Session,
         act::{Act, Key, Typed},
     },
-    machine::Machine,
+    machine::{Exec, Machine, MachineError},
     page,
 };
 use lexe_tokio::task::LxTask;
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
 };
 use url::Url;
 
 use crate::{
     browser::{
         self, Acted, Dialog, Download, ErrorKind, Evaluated, Happened, InUse,
-        Line, MAX_CHANGED_BYTES, MAX_READ_BYTES, MAX_REPLY, MAX_REQUEST,
-        MAX_WAIT, Named, PROTOCOL_VERSION, Page, Pong, Read, ReadStep, Reply,
-        Request, STEP_TIMEOUT, Saved, Screenshot, Shown, Step, StepError, Tab,
-        Tabs, View, Words,
+        Line, MAX_CHANGED_BYTES, MAX_FILE_NAME, MAX_READ_BYTES, MAX_REPLY,
+        MAX_REQUEST, MAX_UPLOAD, MAX_WAIT, Named, PROTOCOL_VERSION, Page, Pong,
+        Read, ReadStep, Reply, Request, STEP_TIMEOUT, Saved, Screenshot, Shown,
+        Step, StepError, Tab, Tabs, View, Words,
     },
     computer::ThisComputer,
 };
@@ -42,19 +45,49 @@ mod test;
 /// listener's backlog, until one of them ends: a refusal would fail the
 /// owner's own steps in a burst as surely as a flood's.
 const MAX_CONNECTIONS: usize = 16;
-/// How long a connection may take to send its request.
+/// The most bytes of frames the service holds at once, across its
+/// connections, as shares of a KiB: a request's, from when its length is
+/// read until its step ends, and a reply's, from before it is framed until
+/// it is sent. A connection waits for a share holding none, so no wait
+/// holds up another; a frame longer than the whole takes the whole.
+///
+/// So the service holds at most: 96 MiB of frames; as much again of what
+/// it parsed from requests, which a step holds no longer than its
+/// request's share (an upload's file, decoded, is ¾ of its base64); and
+/// 64 MiB of the browser's answer to the driver's one call at a time
+/// ([`MAX_READ`]): 256 MiB. Its 16 connections held up to 272 MiB of
+/// frames alone with 1 MiB requests, and would hold 640 MiB with the
+/// 24 MiB that an upload's takes. A step's answer, before it is framed, is
+/// outside the budget, as it was before it.
+const MAX_HELD: usize = 96 << 20;
+const _: () = assert!(MAX_REQUEST <= MAX_HELD && MAX_REPLY <= MAX_HELD);
+/// How long a connection may take to send its request's length, then the
+/// rest of a request of up to [`MAX_QUICK_REQUEST`] bytes once the service
+/// has room for it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest request read within [`REQUEST_TIMEOUT`]: an upload's is
+/// longer, and gets [`UPLOAD_TIMEOUT`].
+const MAX_QUICK_REQUEST: usize = 1 << 20;
+/// How long a connection may take to send the rest of a request of up to
+/// [`MAX_REQUEST`] bytes: the 21.3 MiB of a 16 MiB file's base64 in 2
+/// minutes is 1.5 Mbit/s.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a connection may take to take its reply, of up to
 /// [`MAX_REPLY`] bytes.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The browser's directory: its profile, `browser`, its log, `browser.log`,
-/// and which tab each session uses, `tabs.json`. Apart from the profiles of
-/// the Brave a person starts from the desktop (`.config/BraveSoftware`) and
-/// of lexe.bot's agent's (`.local/share/lexe-bot`).
+/// which tab each session uses, `tabs.json`, and the files of uploads,
+/// [`UPLOADS`]. Apart from the profiles of the Brave a person starts from
+/// the desktop (`.config/BraveSoftware`) and of lexe.bot's agent's
+/// (`.local/share/lexe-bot`).
 const DIR: &str = ".local/share/lexe-cloud-browser";
+/// The files of uploads, each in a folder of its own, numbered.
+const UPLOADS: &str = ".local/share/lexe-cloud-browser/uploads";
 /// The most tabs the browser keeps.
 const MAX_TABS: usize = 6;
+/// The most uploads' files kept: one for each tab.
+const MAX_UPLOADS: usize = MAX_TABS;
 /// How long the browser stays open unused by any step. A person signing in
 /// to a site in its window, at the desktop, takes no step, so this is long:
 /// the desktop sleeps sooner unless someone is there.
@@ -94,13 +127,35 @@ const WORDS: driver::Words = driver::Words {
 pub struct Service {
     driver: Driver,
     computer: Arc<dyn Machine>,
+    uploads: Mutex<Uploads>,
 }
 
-/// A service's bounds on each connection.
+/// The files of uploads kept, under [`UPLOADS`], each until its session's
+/// next upload, the close of the tab it went into, or the service's start.
+#[derive(Default)]
+struct Uploads {
+    /// The number of the last one's folder.
+    last: u64,
+    /// The kept, oldest first, [`MAX_UPLOADS`] at most.
+    kept: VecDeque<Upload>,
+}
+
+/// A kept upload's file: its folder's number, its session, and the number
+/// of the tab it went into, once it went in.
+struct Upload {
+    folder: u64,
+    session: Option<Session>,
+    tab: Option<u32>,
+}
+
+/// A service's bounds on each connection, and on the bytes of frames it
+/// holds across them.
 #[derive(Copy, Clone)]
 struct Limits {
     connections: usize,
+    held: usize,
     request: Duration,
+    upload: Duration,
     step: Duration,
     reply: Duration,
 }
@@ -140,17 +195,18 @@ impl Service {
         Self {
             driver: Driver::with_words(config, WORDS),
             computer,
+            uploads: Mutex::default(),
         }
     }
 
     /// Takes the step a request's `json` asks for, within `timeout`: its
-    /// kind, and the reply.
+    /// kind, and the reply. `json` goes once parsed.
     async fn step(
         &self,
-        json: &[u8],
+        json: Vec<u8>,
         timeout: Duration,
     ) -> (&'static str, Reply) {
-        let version = match browser::parse::<Version>(json) {
+        let version = match browser::parse::<Version>(&json) {
             Ok(Version { v }) => v,
             Err(e) => return ("-", bad_request(e.to_string())),
         };
@@ -162,10 +218,11 @@ impl Service {
             let error = StepError::new(ErrorKind::UnknownVersion, msg);
             return ("-", Reply::Error(error));
         }
-        let request = match browser::parse::<Request>(json) {
+        let request = match browser::parse::<Request>(&json) {
             Ok(request) => request,
             Err(e) => return ("-", bad_request(e.to_string())),
         };
+        drop(json);
         let kind = request.step.kind();
         if let Err(e) = browser::check_session(&request.session) {
             return (kind, Reply::Error(e));
@@ -259,7 +316,10 @@ impl Service {
             }
             Step::Close { number } => {
                 let listed = driver.close(computer, session, number, say).await;
-                json(tabs(listed?))
+                let listed = listed?;
+                self.forget_uploads(|upload| upload.tab == Some(number))
+                    .await;
+                json(tabs(listed))
             }
             Step::NewTab { url } => {
                 let url = url.as_deref().map(web_url).transpose()?;
@@ -301,6 +361,11 @@ impl Service {
                 let value = driver.eval(computer, session, script, say).await?;
                 json(Evaluated { value })
             }
+            Step::Upload {
+                reference,
+                name,
+                data,
+            } => self.upload(session, reference, &name, data).await?,
             Step::Unknown => {
                 let msg = "This service doesn't know the step";
                 return Err(StepError::new(ErrorKind::UnknownStep, msg));
@@ -380,6 +445,96 @@ impl Service {
         wait_within(timeout, "Nothing matched the selector", waiting).await
     }
 
+    /// Puts the file `data`, as base64, named `name`, into what `reference`
+    /// names in `session`'s tab: an [`Acted`]. The file is kept in a folder
+    /// of its own under [`UPLOADS`], for the page to read when it sends it,
+    /// in place of the session's last, and of the oldest past
+    /// [`MAX_UPLOADS`].
+    async fn upload(
+        &self,
+        session: Option<Session>,
+        reference: String,
+        name: &str,
+        data: String,
+    ) -> Result<serde_json::Value, StepError> {
+        check_file_name(name)?;
+        let file = STANDARD.decode(data);
+        let file = file.map_err(|_| malformed("The file isn't base64"))?;
+        if file.len() > MAX_UPLOAD {
+            let msg = format!("A file is {MAX_UPLOAD} bytes at most");
+            return Err(malformed(msg));
+        }
+
+        // One upload at a time, so that the kept stay within the bound.
+        // Kept before it is written, so that a step cut short leaves it to
+        // go with the session's next.
+        let mut uploads = self.uploads.lock().await;
+        uploads.last += 1;
+        let folder = uploads.last;
+        uploads.kept.push_back(Upload {
+            folder,
+            session,
+            tab: None,
+        });
+        let past = uploads.kept.len().saturating_sub(MAX_UPLOADS);
+        let oldest = uploads.kept.drain(..past).map(|upload| upload.folder);
+        let oldest = oldest.collect::<Vec<_>>();
+        self.remove_uploads(oldest).await;
+
+        let path = format!("{UPLOADS}/{folder}/{name}");
+        let written = self.computer.write(Path::new(&path), &file).await;
+        drop(file);
+        let acted = match written {
+            Ok(()) => self.act(session, Act::Upload { reference, path }).await,
+            Err(e) => Err(computer_failed(e)),
+        };
+        let tab = match acted {
+            Ok(_) => self.page(session).await.ok(),
+            Err(_) => None,
+        };
+
+        // A file the page didn't take goes at once, and the session's last
+        // stays; one it took replaces the last.
+        let Some(tab) = tab else {
+            self.remove_uploads(uploads.forget(|kept| kept.folder == folder))
+                .await;
+            return acted;
+        };
+        let last =
+            |kept: &Upload| kept.session == session && kept.folder < folder;
+        let last = uploads.forget(last);
+        let this = uploads.kept.back_mut().expect("Kept above");
+        this.tab = Some(tab.number);
+        self.remove_uploads(last).await;
+        acted
+    }
+
+    /// Removes the kept uploads' files that `which` picks.
+    async fn forget_uploads(&self, which: impl Fn(&Upload) -> bool) {
+        let mut uploads = self.uploads.lock().await;
+        self.remove_uploads(uploads.forget(which)).await;
+    }
+
+    /// Removes the folders numbered `folders` under [`UPLOADS`]. One that
+    /// stays, as a removal failed, goes at the service's next start.
+    async fn remove_uploads(&self, folders: impl IntoIterator<Item = u64>) {
+        let paths = folders.into_iter().map(|n| format!("{UPLOADS}/{n}"));
+        let paths = paths.collect::<Vec<_>>();
+        if !paths.is_empty() {
+            self.remove(paths).await;
+        }
+    }
+
+    /// Removes `paths`, with what is in them.
+    async fn remove(&self, paths: Vec<String>) {
+        let rm = ["rm", "-rf", "--"].map(str::to_owned);
+        let exec = Exec {
+            argv: rm.into_iter().chain(paths).collect(),
+            ..Exec::default()
+        };
+        let _ = self.computer.exec(exec).await;
+    }
+
     /// Does `act` in `session`'s tab: an [`Acted`].
     async fn act(
         &self,
@@ -393,20 +548,34 @@ impl Service {
     }
 }
 
+impl Uploads {
+    /// Forgets the kept that `which` picks: their folders' numbers.
+    fn forget(&mut self, which: impl Fn(&Upload) -> bool) -> Vec<u64> {
+        let kept = mem::take(&mut self.kept).into_iter();
+        let (gone, kept) = kept.partition::<Vec<_>, _>(which);
+        self.kept = kept.into();
+        gone.into_iter().map(|upload| upload.folder).collect()
+    }
+}
+
 impl Limits {
     const SERVICE: Self = Self {
         connections: MAX_CONNECTIONS,
+        held: MAX_HELD,
         request: REQUEST_TIMEOUT,
+        upload: UPLOAD_TIMEOUT,
         step: STEP_TIMEOUT,
         reply: REPLY_TIMEOUT,
     };
 }
 
-/// Serves requests on `listener` until accepting fails.
+/// Serves requests on `listener` until accepting fails, once the files of
+/// the uploads of the service's last run are gone.
 pub async fn serve(
     listener: TcpListener,
     service: Service,
 ) -> anyhow::Result<()> {
+    service.remove(vec![UPLOADS.to_owned()]).await;
     serve_with(listener, Arc::new(service), Limits::SERVICE).await
 }
 
@@ -417,58 +586,148 @@ async fn serve_with(
     limits: Limits,
 ) -> anyhow::Result<()> {
     let slots = Arc::new(Semaphore::new(limits.connections));
+    let held = Arc::new(Semaphore::new(limits.held >> 10));
     loop {
         let slot = slots.clone().acquire_owned().await.expect("Never closed");
         let (stream, _) = listener
             .accept()
             .await
             .context("Failed to accept a connection")?;
-        let service = service.clone();
+        let (service, held) = (service.clone(), held.clone());
         let answer = async move {
-            answer(stream, &service, limits).await;
+            answer(stream, &service, &held, limits).await;
             drop(slot);
         };
         LxTask::spawn_unlogged("browser request", answer).detach();
     }
 }
 
-/// Answers the one request on `stream`, then closes it.
-async fn answer(mut stream: TcpStream, service: &Service, limits: Limits) {
-    let read = browser::recv_frame(&mut stream, MAX_REQUEST);
-    let (kind, reply) = match tokio::time::timeout(limits.request, read).await {
-        Ok(Ok(Some(json))) => service.step(&json, limits.step).await,
+/// Answers the one request on `stream`, then closes it, its frames holding
+/// their shares of `held` ([`MAX_HELD`]).
+async fn answer(
+    mut stream: TcpStream,
+    service: &Service,
+    held: &Arc<Semaphore>,
+    limits: Limits,
+) {
+    let (kind, reply) = match request(&mut stream, held, limits).await {
+        // Its share goes once the step ends.
+        Ok(Some((json, _share))) => service.step(json, limits.step).await,
         // It closed before sending a request.
-        Ok(Ok(None)) => return,
-        Ok(Err(e)) => ("-", bad_request(e.to_string())),
-        Err(_) => ("-", bad_request("No request in time")),
+        Ok(None) => return,
+        Err(e) => ("-", bad_request(e.to_string())),
     };
-    let (outcome, frame) = frame(&reply, MAX_REPLY);
+    let (reply, len) = fitted(reply, MAX_REPLY);
+    let outcome = match &reply {
+        Reply::Ok(_) => "ok",
+        Reply::Error(e) => e.kind.name(),
+    };
     eprintln!("{kind}: {outcome}");
 
+    let _share = share(held, len, limits).await;
+    let frame = serde_json::to_vec(&reply).expect("A reply serializes");
+    drop(reply);
     let sent = browser::send_frame(&mut stream, &frame);
     let _ = tokio::time::timeout(limits.reply, sent).await;
 }
 
-/// `reply` as a frame's JSON, and how it ended, as logged: refused whole as
-/// [`ErrorKind::TooLarge`] if longer than `max` bytes.
-fn frame(reply: &Reply, max: usize) -> (&'static str, Vec<u8>) {
-    let json = serde_json::to_vec(reply).expect("A reply serializes");
-    if json.len() <= max {
-        let outcome = match reply {
-            Reply::Ok(_) => "ok",
-            Reply::Error(e) => e.kind.name(),
-        };
-        return (outcome, json);
+/// The request on `stream`, read once its frame has its share of `held`,
+/// with the share; `None` if the stream closed before one started.
+async fn request(
+    stream: &mut TcpStream,
+    held: &Arc<Semaphore>,
+    limits: Limits,
+) -> io::Result<Option<(Vec<u8>, OwnedSemaphorePermit)>> {
+    let late = || io::Error::new(io::ErrorKind::TimedOut, "No request in time");
+    let len = browser::recv_len(stream, MAX_REQUEST);
+    let len = tokio::time::timeout(limits.request, len).await;
+    let Some(len) = len.map_err(|_| late())?? else {
+        return Ok(None);
+    };
+    let share = share(held, len, limits).await;
+    let timeout = match len <= MAX_QUICK_REQUEST {
+        true => limits.request,
+        false => limits.upload,
+    };
+    let json = browser::recv_json(stream, len);
+    let json = tokio::time::timeout(timeout, json)
+        .await
+        .map_err(|_| late())?;
+    Ok(Some((json?, share)))
+}
+
+/// A share of `held` for a frame of `len` bytes, once free: its KiB, or the
+/// whole if it is longer.
+async fn share(
+    held: &Arc<Semaphore>,
+    len: usize,
+    limits: Limits,
+) -> OwnedSemaphorePermit {
+    let kib = len.div_ceil(1 << 10).min(limits.held >> 10);
+    let kib = u32::try_from(kib).expect("Frames are short");
+    held.clone()
+        .acquire_many_owned(kib)
+        .await
+        .expect("Never closed")
+}
+
+/// `reply`, and its JSON's length: refused whole as [`ErrorKind::TooLarge`]
+/// if that is longer than `max` bytes.
+fn fitted(reply: Reply, max: usize) -> (Reply, usize) {
+    let len = json_len(&reply);
+    if len <= max {
+        return (reply, len);
     }
-    let len = json.len();
     let msg = format!("The answer, of {len} bytes, is over a reply's {max}");
     let error = Reply::Error(StepError::new(ErrorKind::TooLarge, msg));
-    let json = serde_json::to_vec(&error).expect("An error serializes");
-    (ErrorKind::TooLarge.name(), json)
+    let len = json_len(&error);
+    (error, len)
+}
+
+/// The length of `reply`'s JSON, which it doesn't write.
+fn json_len(reply: &Reply) -> usize {
+    struct Counted(usize);
+    impl io::Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counted = Counted(0);
+    serde_json::to_writer(&mut counted, reply).expect("A reply serializes");
+    counted.0
 }
 
 fn bad_request(msg: impl Into<String>) -> Reply {
-    Reply::Error(StepError::new(ErrorKind::BadRequest, msg))
+    Reply::Error(malformed(msg))
+}
+
+/// A request the service can't take, as a step's error.
+fn malformed(msg: impl Into<String>) -> StepError {
+    StepError::new(ErrorKind::BadRequest, msg)
+}
+
+/// The container's failure, as a step's.
+fn computer_failed(error: MachineError) -> StepError {
+    StepError::new(ErrorKind::Computer, error.to_string())
+}
+
+/// Fails unless `name` is a file's own name: one part of a path, not empty,
+/// `.` or `..`, of [`MAX_FILE_NAME`] bytes at most.
+fn check_file_name(name: &str) -> Result<(), StepError> {
+    let plain = !matches!(name, "" | "." | "..")
+        && !name.contains(['/', '\0'])
+        && name.len() <= MAX_FILE_NAME;
+    match plain {
+        true => Ok(()),
+        false => Err(malformed(format!(
+            "A file's name is one part of a path, of {MAX_FILE_NAME} bytes \
+             at most, not `.` or `..`"
+        ))),
+    }
 }
 
 fn failed(msg: impl Into<String>) -> StepError {
@@ -544,8 +803,7 @@ fn key_named(name: &str) -> Result<Key, StepError> {
 impl From<DriverError> for StepError {
     fn from(error: DriverError) -> Self {
         match error {
-            DriverError::Computer(e) =>
-                StepError::new(ErrorKind::Computer, e.to_string()),
+            DriverError::Computer(e) => computer_failed(e),
             DriverError::Failed(why) => failed(why),
             DriverError::Refused { why, named, words } => {
                 let named = match named {

@@ -31,12 +31,20 @@ pub mod text;
 
 /// The protocol's version, which every request names.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// The longest request: a step's arguments, such as a URL or text to type.
-pub const MAX_REQUEST: usize = 1 << 20;
+/// The longest request: an upload's, whose file of [`MAX_UPLOAD`] bytes is
+/// 21.3 MiB of base64. Other steps' arguments, such as a URL or text to
+/// type, are short.
+pub const MAX_REQUEST: usize = 24 << 20;
 /// The longest reply: what a page gives back, such as a screenshot.
 pub const MAX_REPLY: usize = 16 << 20;
+/// The largest file a [`Step::Upload`] carries, in bytes.
+pub const MAX_UPLOAD: usize = 16 << 20;
+/// The longest name of a file a [`Step::Upload`] carries, in bytes.
+pub const MAX_FILE_NAME: usize = 200;
+// An upload's file, as base64, and a MiB for the rest of its request.
+const _: () = assert!(MAX_UPLOAD.div_ceil(3) * 4 + (1 << 20) <= MAX_REQUEST);
 // No frame's length starts with a letter, as HTTP does.
-const _: () = assert!(MAX_REQUEST <= MAX_REPLY);
+const _: () = assert!(MAX_REQUEST >> 24 < b'A' as usize);
 const _: () = assert!(MAX_REPLY >> 24 < b'A' as usize);
 /// The longest session name, in bytes.
 pub const MAX_SESSION_NAME: usize = 64;
@@ -175,6 +183,18 @@ pub enum Step {
     /// the page in the session's tab. Answers [`Evaluated`], or fails with
     /// what it threw.
     Eval { script: String },
+    /// Puts a file into the file field `reference` names, or into the
+    /// file chooser a click on it opens: `data`, as base64, of
+    /// [`MAX_UPLOAD`] bytes at most, named `name`, which the page sees.
+    /// The name is one part of a path, of [`MAX_FILE_NAME`] bytes at most,
+    /// not `.` or `..`. The service keeps the file, for the page to read
+    /// when it sends it, until the session's next upload, the close of the
+    /// tab it went into, or the service's start. Answers [`Acted`].
+    Upload {
+        reference: String,
+        name: String,
+        data: String,
+    },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -462,6 +482,7 @@ impl Step {
             Self::WaitForSelector { .. } => "wait_for_selector",
             Self::Screenshot { .. } => "screenshot",
             Self::Eval { .. } => "eval",
+            Self::Upload { .. } => "upload",
             Self::Unknown => "unknown",
         }
     }
@@ -569,23 +590,22 @@ pub async fn recv_frame(
     stream: &mut (impl AsyncRead + Unpin),
     max: usize,
 ) -> io::Result<Option<Vec<u8>>> {
-    let mut json = Vec::new();
-    let started = read_frame(stream, max, &mut json).await?;
-    Ok(started.then_some(json))
+    match recv_len(stream, max).await? {
+        Some(len) => recv_json(stream, len).await.map(Some),
+        None => Ok(None),
+    }
 }
 
-/// [`recv_frame`], into `json`: `false` if the stream ends before a frame
-/// starts. `json` grows only as the frame's bytes arrive, whatever length it
-/// declares.
-async fn read_frame(
+/// Reads a frame's length, at most `max`; `None` if the stream ends before
+/// a frame starts. A stream that opens as an HTTP request is refused.
+pub async fn recv_len(
     stream: &mut (impl AsyncRead + Unpin),
     max: usize,
-    json: &mut Vec<u8>,
-) -> io::Result<bool> {
+) -> io::Result<Option<usize>> {
     let mut len = [0; 4];
     match stream.read_exact(&mut len).await {
         Ok(_) => (),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
     // A method, or its first four characters, with the space after it:
@@ -602,11 +622,31 @@ async fn read_frame(
         let msg = format!("A frame of {len} bytes is too long");
         return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
     }
+    Ok(Some(len))
+}
+
+/// Reads the `len` bytes of JSON of a frame whose length [`recv_len`] read.
+pub async fn recv_json(
+    stream: &mut (impl AsyncRead + Unpin),
+    len: usize,
+) -> io::Result<Vec<u8>> {
+    let mut json = Vec::new();
+    read_json(stream, len, &mut json).await?;
+    Ok(json)
+}
+
+/// [`recv_json`], into `json`, which grows only as the bytes arrive,
+/// whatever length the frame declared.
+async fn read_json(
+    stream: &mut (impl AsyncRead + Unpin),
+    len: usize,
+    json: &mut Vec<u8>,
+) -> io::Result<()> {
     let read = stream.take(len as u64).read_to_end(json).await?;
     if read < len {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Parses a frame's `json` as `T`. The error says where it failed, never
@@ -763,8 +803,9 @@ mod test {
         client.write_all(&[b' '; 1000]).await.unwrap();
 
         // The rest never comes.
+        let len = recv_len(&mut server, MAX_REPLY).await.unwrap().unwrap();
         let mut json = Vec::new();
-        let read = read_frame(&mut server, MAX_REPLY, &mut json);
+        let read = read_json(&mut server, len, &mut json);
         let waited = Duration::from_millis(100);
         tokio::time::timeout(waited, read).await.unwrap_err();
         assert_eq!(json.len(), 1000);

@@ -3,7 +3,7 @@
 
 use std::{
     env,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -20,9 +20,9 @@ use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
-        self, DEFAULT_SESSION, MAX_SCRIPT, MAX_SCROLL, MAX_WAIT,
-        PROTOCOL_VERSION, ReadStep, Reply, Request, Screenshot, Step, View,
-        text,
+        self, Acted, DEFAULT_SESSION, MAX_SCRIPT, MAX_SCROLL, MAX_UPLOAD,
+        MAX_WAIT, PROTOCOL_VERSION, ReadStep, Reply, Request, Screenshot, Step,
+        View, text,
     },
     cache,
     cloud::CloudClient,
@@ -212,6 +212,16 @@ enum BrowserCommand {
     /// Run a script in the page, and print what it gives: a string as it
     /// is, anything else as JSON.
     Eval(EvalArgs),
+    /// Put a file from this computer into a file field, or into the file
+    /// chooser a click on a thing opens. The page sees the file's name.
+    Upload {
+        /// The thing's reference, as the page's lines show it: `e3`.
+        reference: Reference,
+        /// The file, of 16 MiB at most.
+        file: PathBuf,
+        #[command(flatten)]
+        step: StepArgs,
+    },
     /// The browser's tabs: each session uses one.
     #[command(subcommand)]
     Tab(TabCommand),
@@ -978,6 +988,11 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             };
             (step, Step::Eval { script })
         }
+        BrowserCommand::Upload {
+            reference: Reference(reference),
+            file,
+            step,
+        } => return upload(step, reference, &file).await,
         BrowserCommand::Wait(WaitArgs {
             ms,
             text,
@@ -1033,6 +1048,34 @@ async fn screenshot(
     file.write_all(&png)
         .with_context(|| format!("Failed to write {}", path.display()))?;
     println!("{}", path.display());
+    Ok(())
+}
+
+/// Puts `file` into what `reference` names, as `args` say, and prints what
+/// the page did.
+async fn upload(
+    args: StepArgs,
+    reference: String,
+    file: &Path,
+) -> anyhow::Result<()> {
+    let shown = file.display();
+    let name = file.file_name().and_then(|name| name.to_str());
+    let name =
+        name.with_context(|| format!("{shown} has no file name in UTF-8"))?;
+    let opened = File::open(file);
+    let opened = opened.with_context(|| format!("Failed to read {shown}"))?;
+    let data = read_at_most(opened, MAX_UPLOAD, &shown.to_string())?;
+    let step = Step::Upload {
+        reference,
+        name: name.to_owned(),
+        data: STANDARD.encode(data),
+    };
+    let Some(ok) = answer(args, step).await? else {
+        return Ok(());
+    };
+    let malformed = "The browser service's answer is malformed";
+    let acted = serde_json::from_value::<Acted>(ok).context(malformed)?;
+    print!("{}", text::acted(&acted));
     Ok(())
 }
 
@@ -1486,6 +1529,21 @@ mod test {
             };
             assert_eq!(address.as_deref(), args.get(2).copied());
         }
+    }
+
+    /// An upload takes a reference and a file.
+    #[test]
+    fn uploads_take_a_reference_and_a_file() {
+        let upload = browser(&["upload", "@e5", "photo.png"]).unwrap();
+        let BrowserCommand::Upload {
+            reference, file, ..
+        } = upload
+        else {
+            panic!("Not an upload");
+        };
+        assert_eq!(reference.0, "e5");
+        assert_eq!(file.to_str(), Some("photo.png"));
+        assert!(browser(&["upload", "@e5"]).is_err());
     }
 
     /// `type` takes whatever it is given, so that it says to use `fill`,

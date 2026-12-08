@@ -29,7 +29,8 @@ pub fn answer(
         | Step::Scroll { .. }
         | Step::Switch { .. }
         | Step::NewTab { .. }
-        | Step::WaitForLoad { .. } => acted(&serde_json::from_value(ok)?),
+        | Step::WaitForLoad { .. }
+        | Step::Upload { .. } => acted(&serde_json::from_value(ok)?),
         Step::Read(step) => {
             let lines = match (&step.find, &step.within) {
                 (None, None) => Lines::Page,
