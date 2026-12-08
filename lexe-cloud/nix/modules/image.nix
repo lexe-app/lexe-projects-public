@@ -6,10 +6,11 @@
 # command line and every store path; PCR 9 and 11 follow from the same
 # file.
 #
-# `/` is a tmpfs. `/var` is the one persistent writable filesystem, a
-# partition systemd-repart creates in the disk's free space on first boot.
-# It holds instance state that whoever controls the disk can read and
-# change, so nothing on it may be trusted.
+# `/` is a tmpfs. `/var` is a partition systemd-repart creates in the
+# disk's free space on first boot, encrypted under a key made at each boot
+# and never stored, and formatted anew at each boot. So nothing written
+# before a boot is read after it. Whoever controls the disk can still
+# garble what a boot writes there, so nothing on it may be trusted.
 #
 # Builds, besides nixpkgs' `system.build.uki` and `system.build.image`
 # (the raw disk): `system.build.azureImage`, the disk as a fixed VHD, and
@@ -127,24 +128,47 @@ in
   # into space added to the disk later, so VMs get a larger OS disk than
   # the image.
   boot.initrd.systemd.repart.enable = true;
-  # mke2fs would zero /var's 256 MB journal, 2.6 s of the boot, but the
-  # partition is space nothing has written, so it reads as zeros already.
-  # These replace the `-E` options systemd passes; mke2fs takes the last.
-  boot.initrd.systemd.services.systemd-repart.environment.SYSTEMD_REPART_MKFS_OPTIONS_EXT4 =
-    "-E discard,lazy_itable_init=1,lazy_journal_init=1";
   # repart finds the disk through the store's verity device, so it must run
   # after /sysusr/usr is mounted. Upstream orders it after this target,
   # which NixOS's initrd leaves out.
   boot.initrd.systemd.additionalUpstreamUnits = [ "initrd-usr-fs.target" ];
+  # No `Format=`: repart only makes and grows the partition.
   systemd.repart.partitions."30-var" = {
     Type = "linux-generic";
     Label = "var";
-    Format = "ext4";
     SizeMinBytes = "4G";
   };
-  fileSystems."/var" = {
+
+  # A new /var at each boot, so that nothing written before a boot is read
+  # after it. Plain dm-crypt reads no header from the disk, and its key,
+  # from the kernel's RNG, lives only in the device mapper's table.
+  boot.initrd.luks.devices.var = {
     device = "/dev/disk/by-partlabel/var";
+    keyFile = "/dev/urandom";
+    crypttabExtraOpts = [
+      "plain"
+      "cipher=aes-xts-plain64"
+      "size=512"
+      "sector-size=4096"
+    ];
+  };
+  # Under a new key the old blocks read as noise, and nothing parses them:
+  # the mapping gets a new filesystem as it is made, as crypttab's `tmp=`
+  # would, and systemd takes a dm-crypt device as ready only once it holds
+  # one. Mapped whole, once repart has made or grown the partition. No
+  # journal and no inode-table zeroing, as for instance volumes: nothing on
+  # /var outlives a crash, so nothing needs recovering after one.
+  boot.initrd.systemd.storePaths = [ "${pkgs.e2fsprogs}/bin/mke2fs" ];
+  boot.initrd.systemd.services."systemd-cryptsetup@var" = {
+    overrideStrategy = "asDropin";
+    after = [ "systemd-repart.service" ];
+    serviceConfig.ExecStartPost = "${pkgs.e2fsprogs}/bin/mke2fs -t ext4 -F -q -O ^has_journal -E lazy_itable_init=1,nodiscard /dev/mapper/var";
+  };
+  fileSystems."/var" = {
+    device = "/dev/mapper/var";
     fsType = "ext4";
+    options = [ "noinit_itable" ];
+    noCheck = true;
   };
 
   # systemd's boot phases go into PCR 11 too, so a quote also shows how far
