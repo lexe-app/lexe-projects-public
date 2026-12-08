@@ -1,8 +1,8 @@
 //! The key service (`lexe_cloud_core::key_service`), on a host whose image
 //! names a target policy: owners' deposits, kept in memory only, and their
 //! release to other hosts, which it verifies first as a client would, by
-//! that policy alone; and its handoff of all it holds to the key host that
-//! replaces it, which it verifies likewise.
+//! that policy alone; and its handoff of all it holds to the KMS host that
+//! replaces it, which it verifies likewise, and as a KMS host.
 //!
 //! Nothing here outlives hostd: deposits, records, limits, the floor and
 //! the keys and nonces it issued all go when it stops, unless it handed them
@@ -445,9 +445,15 @@ impl KeyService {
         };
 
         let floor = Some(&floor);
-        let target =
-            VerifiedTarget::verify(&self.policy, floor, nonce, target, now)
-                .map_err(KeyServiceError::TargetUntrusted)?;
+        let target = VerifiedTarget::verify(
+            &self.policy,
+            floor,
+            nonce,
+            target,
+            Expect::AnyHost,
+            now,
+        )
+        .map_err(KeyServiceError::TargetUntrusted)?;
 
         let mut state = self.state.lock().unwrap();
         let held = &mut state.serving_clients()?.held;
@@ -544,9 +550,8 @@ impl KeyService {
     ///
     /// 1. The nonce, which this request uses up whatever follows, must be the
     ///    one it issued at the first step; it must hold nothing.
-    /// 2. The old host must pass verification by the policy, as a release's
-    ///    target does, for the nonce, but at any release: a roll moves from an
-    ///    older one.
+    /// 2. The old host must pass verification by the policy as a KMS host, for
+    ///    the nonce, but at any release: a roll moves from an older one.
     /// 3. Signs a fresh key for both nonces and its policy, and keeps it with
     ///    the old host's certificate key, in place of any takeover in progress,
     ///    if it still holds nothing.
@@ -573,9 +578,15 @@ impl KeyService {
             serving.held.check_empty()?;
         }
 
-        let source =
-            VerifiedTarget::verify(&self.policy, None, nonce, source, now)
-                .map_err(KeyServiceError::TargetUntrusted)?;
+        let source = VerifiedTarget::verify(
+            &self.policy,
+            None,
+            nonce,
+            source,
+            Expect::KeyHost,
+            now,
+        )
+        .map_err(KeyServiceError::TargetUntrusted)?;
 
         let rng = &mut SysRng::new();
         let key = TakeoverKey::new(
@@ -598,8 +609,8 @@ impl KeyService {
     ///
     /// 1. The nonce, which this request uses up whatever follows, must be the
     ///    one it issued at the second step.
-    /// 2. The new host must pass verification by the policy, as a release's
-    ///    target does, at no older a release and checkpoint than the floor.
+    /// 2. The new host must pass verification by the policy as a KMS host, at
+    ///    no older a release and checkpoint than the floor.
     /// 3. The new host's attested certificate key must have signed its key for
     ///    both nonces and this host's policy.
     /// 4. Under one lock: the new host's release must be no older than the
@@ -631,9 +642,15 @@ impl KeyService {
         };
 
         let floor = Some(&floor);
-        let target =
-            VerifiedTarget::verify(&self.policy, floor, nonce, target, now)
-                .map_err(KeyServiceError::TargetUntrusted)?;
+        let target = VerifiedTarget::verify(
+            &self.policy,
+            floor,
+            nonce,
+            target,
+            Expect::KeyHost,
+            now,
+        )
+        .map_err(KeyServiceError::TargetUntrusted)?;
         let transcript = key
             .check(nonce, takeover_nonce, &target.host_pk, &self.policy)
             .map_err(|e| KeyServiceError::TargetUntrusted(e.to_string()))?;
@@ -977,13 +994,14 @@ impl<T> Issued<T> {
 }
 
 impl VerifiedTarget {
-    /// Verifies `target` as a client verifies a host, by `policy` and `floor`,
-    /// if any, for `nonce`, at `now`.
+    /// Verifies `target` as a client verifies a host of the role `expect`
+    /// names, by `policy` and `floor`, if any, for `nonce`, at `now`.
     fn verify(
         policy: &TargetPolicy,
         floor: Option<&Floor>,
         nonce: &Nonce,
         target: &TargetAttestation,
+        expect: Expect,
         now: SystemTime,
     ) -> Result<Self, String> {
         let TargetAttestation { doc, tls_cert, .. } = target;
@@ -997,8 +1015,9 @@ impl VerifiedTarget {
             .evidence
             .vm()
             .ok_or("No AK certificate to name the host by")?;
-        let (release, floor) =
-            Self::verify_doc(policy, floor, nonce, &tls_cert, target, now)?;
+        let (release, floor) = Self::verify_doc(
+            policy, floor, nonce, &tls_cert, target, expect, now,
+        )?;
         Ok(Self {
             release,
             host,
@@ -1015,6 +1034,7 @@ impl VerifiedTarget {
         nonce: &Nonce,
         tls_cert: &Sha256Digest,
         target: &TargetAttestation,
+        expect: Expect,
         now: SystemTime,
     ) -> Result<(semver::Version, Option<Floor>), String> {
         let TargetAttestation {
@@ -1025,7 +1045,8 @@ impl VerifiedTarget {
             ..
         } = target;
         let log = match policy {
-            // Fake evidence proves nothing, so only the binding is checked.
+            // Fake evidence proves nothing, not even a role, so only the
+            // binding is checked.
             TargetPolicy::Fake => {
                 lexe_cloud_attest::check_binding(doc, nonce, tls_cert)
                     .map_err(|e| e.to_string())?;
@@ -1045,13 +1066,7 @@ impl VerifiedTarget {
             revocations,
         };
         let verified = lexe_cloud_attest::verify(
-            doc,
-            nonce,
-            tls_cert,
-            policy,
-            Expect::AnyHost,
-            collateral,
-            now,
+            doc, nonce, tls_cert, policy, expect, collateral, now,
         )
         .map_err(|e| e.to_string())?;
         let floor = verified.floor.expect("A logged release has a floor");
@@ -2248,14 +2263,25 @@ mod test {
         serde_json::from_value(json).unwrap()
     }
 
-    /// The real document, as the target's for its own challenge, which binds
-    /// a stand-in certificate hash, so it is checked as
-    /// [`VerifiedTarget::verify_doc`].
+    /// [`verify_azure_3_as`] any host.
     fn verify_azure_3(
         policy: &TargetPolicy,
         floor: &Floor,
         proof: ReleaseProof,
         revocations: Vec<ReleaseProof>,
+    ) -> Result<(semver::Version, Option<Floor>), String> {
+        verify_azure_3_as(policy, floor, proof, revocations, Expect::AnyHost)
+    }
+
+    /// The real document, as the target's for its own challenge, which binds
+    /// a stand-in certificate hash, so it is checked as
+    /// [`VerifiedTarget::verify_doc`], as `expect` names.
+    fn verify_azure_3_as(
+        policy: &TargetPolicy,
+        floor: &Floor,
+        proof: ReleaseProof,
+        revocations: Vec<ReleaseProof>,
+        expect: Expect,
     ) -> Result<(semver::Version, Option<Floor>), String> {
         let doc = serde_json::from_str::<AttestationDoc>(AZURE_3_DOC).unwrap();
         let tls_cert =
@@ -2278,6 +2304,7 @@ mod test {
             &nonce,
             &tls_cert,
             &target,
+            expect,
             now,
         )
     }
@@ -2363,6 +2390,24 @@ mod test {
         log.log = LogDir::init(path, ORIGIN, &log.log_key).unwrap();
         log._dir = dir;
         log.append("0.1.0", image)
+    }
+
+    /// The real document's release, 0.1.0, is one whose hosts record their
+    /// role, yet its quote covers no role register: it passes as a release's
+    /// target, any host, and not as either side of a handoff, a KMS host.
+    #[test]
+    fn handoffs_need_a_recorded_kms_host() {
+        let mut log = Log::new();
+        let proof = log.append("0.1.0", azure_3_image());
+        let policy = log.policy();
+        let floor = floor(0, "0.1.0");
+        let verify = |expect| {
+            verify_azure_3_as(&policy, &floor, proof.clone(), vec![], expect)
+        };
+
+        verify(Expect::AnyHost).unwrap();
+        let err = verify(Expect::KeyHost).unwrap_err();
+        assert!(err.contains("role register"), "{err}");
     }
 
     /// Through the route, under a log policy: a host whose evidence fails,
