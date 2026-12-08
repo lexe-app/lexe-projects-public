@@ -2,6 +2,7 @@
 //! secrets and a test's own server in place of every site.
 
 use std::{
+    iter,
     net::{IpAddr, SocketAddr},
     str::FromStr,
     sync::{Mutex, mpsc},
@@ -43,6 +44,13 @@ const VALUE: &str = "sk/4eC3 9H&x=1#?";
 const ENCODED: &str = "sk%2F4eC3%209H%26x%3D1%23%3F";
 /// `stripe-key`'s sites, as its refusals name them.
 const SITES: &str = "api.stripe.com, files.stripe.com";
+/// The heading of the `<secrets>` section's list.
+const HEADING: &str = "The user's secrets right now. lexe.bot rewrites this \
+    list each time the user sends a message, so it is newer than everything \
+    in the chat below. The user can add, change or delete a secret at any \
+    time, also in the middle of a chat: a secret that you used earlier and \
+    that is not listed here has since been deleted, and you can no longer \
+    use it.";
 
 /// The secrets of a home, each of value [`VALUE`]: `stripe-key` for
 /// requests to [`SITES`] and for programs, `github-token` for requests
@@ -692,14 +700,23 @@ fn each_secret_is_listed_with_its_uses() {
         secret("all", &[request, program, page, unknown], &["a.com"]),
     ];
     let listed = section(kept.iter());
-    let lines = "The user's secrets, as of now. The user can add, \
-                 change or delete one at any time: go by this list, \
-                 not by what was said earlier in the chat.\n\
-                 - stripe-key: for requests to api.stripe.com; programs\n\
-                 - shop-login: for pages on accounts.shop.com, shop.com\n\
-                 - all: for requests to a.com; programs; pages on a.com";
-    assert!(listed.ends_with(lines), "{listed}");
+    let lines = format!(
+        "{HEADING}\n\
+         - stripe-key: for requests to api.stripe.com; programs\n\
+         - shop-login: for pages on accounts.shop.com, shop.com\n\
+         - all: for requests to a.com; programs; pages on a.com"
+    );
+    assert!(listed.ends_with(&lines), "{listed}");
     assert!(listed.contains("call browser_type with the secret's name"));
+}
+
+/// With no secret kept, the `<secrets>` section ends with the heading and a
+/// line saying that the user keeps none.
+#[test]
+fn an_empty_list_says_none_is_kept() {
+    let listed = section(iter::empty::<&UserSecret>());
+    let none = format!("{HEADING}\nNone: the user keeps no secret now.");
+    assert!(listed.ends_with(&none), "{listed}");
 }
 
 mod helpers {

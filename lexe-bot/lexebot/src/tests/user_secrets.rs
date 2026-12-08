@@ -27,9 +27,12 @@ const OTHER: &str = "rk_test_51Hx2PqLyjWDarjtT1zd";
 const SHORT: &str = "pa55word";
 
 /// The heading of the `<secrets>` section's list.
-const HEADING: &str = "The user's secrets, as of now. The user can add, \
-    change or delete one at any time: go by this list, not by what was \
-    said earlier in the chat.";
+const HEADING: &str = "The user's secrets right now. lexe.bot rewrites this \
+    list each time the user sends a message, so it is newer than everything \
+    in the chat below. The user can add, change or delete a secret at any \
+    time, also in the middle of a chat: a secret that you used earlier and \
+    that is not listed here has since been deleted, and you can no longer \
+    use it.";
 
 const REQUEST: SecretUse = SecretUse::Request;
 const PROGRAM: SecretUse = SecretUse::Program;
@@ -399,10 +402,8 @@ async fn a_deleted_secret_leaves_the_next_turns_list() {
     let listed = format!("{HEADING}\n- deploy-key: for programs");
     assert!(first.ends_with(&listed), "{first}");
     let second = secrets_section(&requests[1]);
-    assert!(
-        second.ends_with(&format!("{HEADING}\nNone yet.")),
-        "{second}"
-    );
+    let none = format!("{HEADING}\nNone: the user keeps no secret now.");
+    assert!(second.ends_with(&none), "{second}");
     assert!(!second.contains("deploy-key"), "{second}");
     assert!(requests[1].to_string().contains("deploy-key"));
     running.stop().await;

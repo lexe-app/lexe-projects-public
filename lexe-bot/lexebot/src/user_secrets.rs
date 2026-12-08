@@ -77,9 +77,10 @@ pub fn tools(
     ]
 }
 
-/// The sections that each request of a turn on `home` ends with: on a
-/// cloud home, `<secrets>`, which says how to use them, and lists those
-/// that the log, as `model` reads it, shows it keeping, never a value.
+/// The sections that end the system prompt of each request of a turn on
+/// `home`, read once as the turn starts: on a cloud home, `<secrets>`,
+/// which says how to use them, and lists those that the log, as `model`
+/// reads it, shows it keeping, never a value.
 pub fn sections(model: &Model, home: &HomeId) -> Vec<(String, String)> {
     let kind = model.home(home).map(|home| *home.home_kind);
     if kind != Some(HomeKind::Cloud) {
@@ -132,7 +133,7 @@ pub(crate) fn section<'a>(
 ) -> String {
     let kept = kept.map(helpers::line).collect::<Vec<_>>();
     let kept = match kept.is_empty() {
-        true => "None yet.".to_owned(),
+        true => "None: the user keeps no secret now.".to_owned(),
         false => kept.join("\n"),
     };
     let (rules, heading) = (helpers::RULES, helpers::HEADING);
@@ -167,9 +168,12 @@ mod helpers {
         shows reads as [secret].";
 
     /// The list's heading.
-    pub(super) const HEADING: &str = "The user's secrets, as of now. \
-        The user can add, change or delete one at any time: go by this \
-        list, not by what was said earlier in the chat.";
+    pub(super) const HEADING: &str = "The user's secrets right now. \
+        lexe.bot rewrites this list each time the user sends a message, so \
+        it is newer than everything in the chat below. The user can add, \
+        change or delete a secret at any time, also in the middle of a \
+        chat: a secret that you used earlier and that is not listed here \
+        has since been deleted, and you can no longer use it.";
 
     /// `secret`'s line in the list: its name and uses, with its sites.
     pub(super) fn line(secret: &UserSecret) -> String {
