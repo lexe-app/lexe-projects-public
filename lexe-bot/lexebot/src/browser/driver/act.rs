@@ -508,7 +508,8 @@ impl Open {
                 "Something else shows where a click on it would land, so it \
                  wasn't clicked: over_it says what. Close or act on that \
                  first.",
-                &[("over_it", &over)],
+                Named::Over,
+                over,
             ),
             None => DriverError::Failed(Self::UNREACHED.to_owned()),
         })
@@ -684,7 +685,8 @@ impl Open {
             let names = names.collect::<Vec<_>>();
             return Err(helpers::refusal(
                 "It has no option shown as that: options lists its first.",
-                &[("options", &names.join("\n"))],
+                Named::Options,
+                names.join("\n"),
             ));
         };
         let chosen = &options[index];
@@ -971,7 +973,10 @@ impl Thing {
     fn check(&self, ok: bool, why: &str) -> Result<(), DriverError> {
         match ok {
             true => Ok(()),
-            false => Err(helpers::refusal(why, &[("thing", &self.label)])),
+            false => {
+                let label = self.label.clone();
+                Err(helpers::refusal(why, Named::Thing, label))
+            }
         }
     }
 }

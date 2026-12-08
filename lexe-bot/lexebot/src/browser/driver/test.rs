@@ -516,6 +516,16 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
     assert_eq!(example.title, "Example");
 }
 
+/// A refusal's `Debug`, as a log would print it, leaves out the page's words.
+#[test]
+fn a_refusals_debug_leaves_out_the_pages_words() {
+    let words = "Card 4242 4242 4242 4242".to_owned();
+    let refusal = helpers::refusal("It is read-only.", Named::Thing, words);
+    let debug = format!("{refusal:?}");
+    let want = r#"Refused { why: "It is read-only.", named: Thing, .. }"#;
+    assert_eq!(debug, want);
+}
+
 fn test_driver() -> Driver {
     Driver::new(config())
 }

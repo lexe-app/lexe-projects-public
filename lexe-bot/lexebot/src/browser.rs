@@ -34,7 +34,7 @@ use self::{
     computer::AsMachine,
     driver::{
         Config, Downloads, Driver, DriverError, Happened, InUse, Listed,
-        Loaded, Outcome, Saved, Session, Shown,
+        Loaded, Named, Outcome, Saved, Session, Shown,
     },
     page::View,
 };
@@ -681,12 +681,23 @@ mod helpers {
     /// What a page without text says.
     const EMPTY: &str = "The page shows no text.";
 
-    /// The driver's failure, as a call's.
+    /// The driver's failure, as a call's. A refusal's words, the page's,
+    /// are framed beside its `why`, in the field `why` names.
     pub(super) fn tool_error(error: DriverError) -> ToolError {
         match error {
             DriverError::Computer(error) =>
                 ToolError::Computer(computer::computer_error(error)),
             DriverError::Failed(why) => ToolError::Failed(why),
+            DriverError::Refused { why, named, words } => {
+                let field = match named {
+                    Named::Over => "over_it",
+                    Named::Options => "options",
+                    Named::Thing => "thing",
+                };
+                let mut answer = json!({ "error": why });
+                answer[field] = untrusted::short(&words);
+                ToolError::Failed(answer.to_string())
+            }
         }
     }
 

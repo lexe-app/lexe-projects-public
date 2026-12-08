@@ -40,7 +40,7 @@ use std::{
 use lexe_hex::hex;
 use reqwest::Url;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
     task::JoinHandle,
@@ -62,7 +62,6 @@ use super::{
     machine::{Exec, ExecOutput, ExitStatus, Machine, MachineError},
     page::{Frame, FrameText, Refs, Text, View},
 };
-use crate::untrusted;
 
 pub mod act;
 mod download;
@@ -120,7 +119,7 @@ pub struct Session {
 const SESSION_LEN: usize = 64;
 
 /// Why a call failed.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum DriverError {
     /// The computer failed.
     #[error(transparent)]
@@ -128,6 +127,27 @@ pub enum DriverError {
     /// The call failed, as the text says, for a model to read.
     #[error("{0}")]
     Failed(String),
+    /// The call was refused, as `why` says for a model to read, over the
+    /// page's `words`, which `named` says what they are. The words are the
+    /// page's, so its `Debug` leaves them out.
+    #[error("{why}")]
+    Refused {
+        why: String,
+        named: Named,
+        words: String,
+    },
+}
+
+/// What a refusal's words, the page's, are. Where its `why` names them, a
+/// frame for a model is to use that name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Named {
+    /// What shows where a click would land, which `why` names `over_it`.
+    Over,
+    /// A list's first options, one a line, which `why` names `options`.
+    Options,
+    /// The thing acted on, as [`Outcome::did`] names it.
+    Thing,
 }
 
 /// The page in a tab.
@@ -802,6 +822,21 @@ impl Config {
     /// The browser's log.
     fn log(&self) -> String {
         format!("{}/browser.log", self.dir)
+    }
+}
+
+impl fmt::Debug for DriverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Computer(error) =>
+                f.debug_tuple("Computer").field(error).finish(),
+            Self::Failed(why) => f.debug_tuple("Failed").field(why).finish(),
+            Self::Refused { why, named, .. } => f
+                .debug_struct("Refused")
+                .field("why", why)
+                .field("named", named)
+                .finish_non_exhaustive(),
+        }
     }
 }
 
@@ -1882,14 +1917,15 @@ mod helpers {
         DriverError::Failed(Driver::NO_TAB.to_owned())
     }
 
-    /// A refusal for the model: `why`, and the page's words it names, as
-    /// `named`'s fields, framed.
-    pub(super) fn refusal(why: &str, named: &[(&str, &str)]) -> DriverError {
-        let mut answer = json!({ "error": why });
-        for (field, text) in named {
-            answer[*field] = untrusted::short(text);
-        }
-        DriverError::Failed(answer.to_string())
+    /// A refusal: `why`, over the page's `words`, which `named` says what
+    /// they are.
+    pub(super) fn refusal(
+        why: &str,
+        named: Named,
+        words: String,
+    ) -> DriverError {
+        let why = why.to_owned();
+        DriverError::Refused { why, named, words }
     }
 
     /// Whether `url` is a web address, as `browser_open` opens.
