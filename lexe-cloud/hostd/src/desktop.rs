@@ -295,7 +295,7 @@ pub(crate) mod test {
         hostd_api::{ErrorResponse, HostdErrorKind, ProvisionRequest},
         ids::{DataDiskId, InstanceId},
         measure::Sha256Digest,
-        session::{SessionRequest, SessionResponse},
+        session::{self, SessionRequest, SessionResponse},
     };
     use lexe_tokio::task::LxTask;
     use tokio::{net::TcpListener, time::Instant};
@@ -315,7 +315,7 @@ pub(crate) mod test {
         runner::{FakeRunner, Runner},
         session::{
             Sessions,
-            test::{client, client_key, host_key, root_secret, tenant},
+            test::{client, host_key, root_secret, tenant},
         },
         tenants::Tenants,
     };
@@ -451,12 +451,14 @@ pub(crate) mod test {
 
     /// Agrees a session for [`tenant`] as its owner: its key and id.
     pub(crate) async fn agree(host: &FakeHost) -> (SessionKey, SessionId) {
-        let (request, secret) = client(&root_secret(1));
+        let (request, client_key) = client(&root_secret(1));
         let url = format!("http://{}/session", host.addr);
         let response = post(url, &request).await;
         assert_eq!(response.status(), 200);
         let response = response.json::<SessionResponse>().await.unwrap();
-        let key = client_key(&host.host_key_pk, &request, &response, secret);
+        let cert_key = &host.host_key_pk;
+        let key =
+            session::agree(&request, &response, client_key, cert_key).unwrap();
         (key, response.session_id)
     }
 

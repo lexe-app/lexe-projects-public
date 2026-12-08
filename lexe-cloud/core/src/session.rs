@@ -8,7 +8,8 @@
 //!    ([`SessionRequest`]). hostd answers only the owner of the tenant, with
 //!    its own ephemeral key, signed with the certificate's key over the
 //!    [`transcript`] ([`SessionResponse`]). Both derive the [`SessionKey`] from
-//!    the ECDH shared secret and the transcript.
+//!    the ECDH shared secret and the transcript; [`agree`] is the client's
+//!    half.
 //! 3. The tenant's VNC stream runs over a WebSocket whose every message is
 //!    sealed with AES-256-GCM under the session key and a [`frame_nonce`] that
 //!    counts messages in each direction ([`Sealer`], [`Opener`]).
@@ -23,6 +24,8 @@ use lexe_serde::hexstr_or_bytes;
 use lexe_std::array;
 use ring::{
     aead::{self, AES_256_GCM, Aad, LessSafeKey, UnboundKey},
+    agreement::{self, ECDH_P256, EphemeralPrivateKey},
+    rand::SecureRandom,
     signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey},
 };
 use secrecy::{ExposeSecret, Secret};
@@ -57,6 +60,21 @@ pub struct HostSig([u8; 64]);
 #[derive(Debug, thiserror::Error)]
 #[error("The host's signature does not verify")]
 pub struct BadHostSig;
+
+/// A client's ephemeral half of one session's key agreement.
+pub struct ClientKey {
+    secret: EphemeralPrivateKey,
+    pk: SessionPk,
+}
+
+/// Why a client agreed no key from hostd's answer.
+#[derive(Debug, thiserror::Error)]
+pub enum AgreeError {
+    #[error("The host's session signature does not verify")]
+    BadSig,
+    #[error("The host's session key is not a P-256 point")]
+    BadHostPk,
+}
 
 /// `POST /session` on hostd: the client's half of the key agreement.
 #[serde_as]
@@ -200,6 +218,50 @@ pub fn transcript(request: &SessionRequest, host_pk: &SessionPk) -> Vec<u8> {
         host_pk.as_slice(),
     ]
     .concat()
+}
+
+impl ClientKey {
+    /// A fresh key, for one session.
+    pub fn generate(rng: &dyn SecureRandom) -> Self {
+        let secret = EphemeralPrivateKey::generate(&ECDH_P256, rng)
+            .expect("ECDH key generation only fails without randomness");
+        let pk = secret
+            .compute_public_key()
+            .expect("Computing a public key never fails for P-256");
+        let pk = SessionPk::try_from_slice(pk.as_ref())
+            .expect("P-256 public keys are 65 bytes");
+        Self { secret, pk }
+    }
+
+    /// What the [`SessionRequest`] carries.
+    pub fn pk(&self) -> &SessionPk {
+        &self.pk
+    }
+}
+
+/// The client's half: the session key, once hostd's answer to `request`
+/// checks out. `cert_key`, the key of the certificate a verified attestation
+/// bound, as an uncompressed SEC1 point, must have signed the transcript;
+/// no key exists otherwise.
+pub fn agree(
+    request: &SessionRequest,
+    response: &SessionResponse,
+    client_key: ClientKey,
+    cert_key: &[u8],
+) -> Result<SessionKey, AgreeError> {
+    let transcript = transcript(request, &response.host_pk);
+    response
+        .sig
+        .verify(cert_key, &transcript)
+        .map_err(|_| AgreeError::BadSig)?;
+    let host_pk = agreement::UnparsedPublicKey::new(
+        &ECDH_P256,
+        response.host_pk.as_slice(),
+    );
+    agreement::agree_ephemeral(client_key.secret, &host_pk, |ikm| {
+        SessionKey::derive(ikm, &transcript)
+    })
+    .map_err(|_| AgreeError::BadHostPk)
 }
 
 impl SessionKey {

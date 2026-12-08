@@ -176,7 +176,11 @@ impl IntoResponse for SessionError {
 
 #[cfg(test)]
 pub(crate) mod test {
-    use lexe_cloud_core::{attest::Nonce, keys::RootSecret};
+    use lexe_cloud_core::{
+        attest::Nonce,
+        keys::RootSecret,
+        session::{AgreeError, ClientKey},
+    };
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
     use secrecy::{ExposeSecret, Secret};
 
@@ -208,48 +212,27 @@ pub(crate) mod test {
         Arc::new(HostKey::new(key))
     }
 
-    /// The web client's side: a request for [`tenant`] signed with
-    /// `root_secret`'s user key, and the client's ephemeral secret.
+    /// The client's side (core's): a request for [`tenant`] signed with
+    /// `root_secret`'s user key, and the client's ephemeral key, which
+    /// [`session::agree`] takes with hostd's answer.
     pub(crate) fn client(
         root_secret: &RootSecret,
-    ) -> (SessionRequest, EphemeralPrivateKey) {
-        let rng = SystemRandom::new();
-        let secret = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
-        let client_pk = secret.compute_public_key().unwrap();
+    ) -> (SessionRequest, ClientKey) {
+        let client_key = ClientKey::generate(&SystemRandom::new());
         let request = SessionRequest::sign(
             &root_secret.derive_user_key_pair(),
             tenant(),
-            SessionPk::try_from_slice(client_pk.as_ref()).unwrap(),
+            *client_key.pk(),
             Nonce::new([3; 32]),
         );
-        (request, secret)
-    }
-
-    /// The web client's checks on hostd's answer, and the key it derives.
-    pub(crate) fn client_key(
-        host_key_pk: &[u8],
-        request: &SessionRequest,
-        response: &SessionResponse,
-        secret: EphemeralPrivateKey,
-    ) -> SessionKey {
-        let transcript = session::transcript(request, &response.host_pk);
-        response
-            .sig
-            .verify(host_key_pk, &transcript)
-            .expect("hostd signed the transcript");
-        let host_pk =
-            UnparsedPublicKey::new(&ECDH_P256, response.host_pk.as_slice());
-        agreement::agree_ephemeral(secret, &host_pk, |ikm| {
-            SessionKey::derive(ikm, &transcript)
-        })
-        .unwrap()
+        (request, client_key)
     }
 
     #[test]
     fn owner_agrees_a_key_signed_by_the_host() {
         let host_key = host_key();
         let sessions = Sessions::new(host_key.clone());
-        let (request, secret) = client(&root_secret(1));
+        let (request, client_key) = client(&root_secret(1));
 
         // Not provisioned yet, then provisioned by someone else.
         let err = sessions.agree(&request, None).unwrap_err();
@@ -260,14 +243,42 @@ pub(crate) mod test {
 
         let owner = Some(root_secret(1).derive_user_pk());
         let response = sessions.agree(&request, owner).unwrap();
+        let cert_key = host_key.public_key();
         let key =
-            client_key(host_key.public_key(), &request, &response, secret);
+            session::agree(&request, &response, client_key, cert_key).unwrap();
         let host_side = sessions.open(&response.session_id, &tenant()).unwrap();
         assert_eq!(key.expose_secret(), host_side.expose_secret());
 
         // A session opens once.
         let err = sessions.open(&response.session_id, &tenant()).unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
+    }
+
+    /// A client agrees no key with an answer another key signed, as from
+    /// a host other than the one it verified, or with a request other than
+    /// its own.
+    #[test]
+    fn clients_agree_only_with_the_verified_host() {
+        let other_host = host_key();
+        let host_key = host_key();
+        let sessions = Sessions::new(host_key.clone());
+        let owner = Some(root_secret(1).derive_user_pk());
+
+        let (request, client_key) = client(&root_secret(1));
+        let response = sessions.agree(&request, owner).unwrap();
+        let other_key = other_host.public_key();
+        let err = session::agree(&request, &response, client_key, other_key)
+            .unwrap_err();
+        assert!(matches!(err, AgreeError::BadSig), "{err}");
+
+        let (request, client_key) = client(&root_secret(1));
+        let response = sessions.agree(&request, owner).unwrap();
+        let (other_request, _) = client(&root_secret(1));
+        let cert_key = host_key.public_key();
+        let err =
+            session::agree(&other_request, &response, client_key, cert_key)
+                .unwrap_err();
+        assert!(matches!(err, AgreeError::BadSig), "{err}");
     }
 
     #[test]
