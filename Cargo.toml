@@ -202,6 +202,8 @@ unicode-normalization = { version = "0.1", default-features = false }
 # Generate bindings to the client for the app, at exactly the version that
 # the app's bindings are generated with.
 uniffi = { version = "=0.31.2", default-features = false }
+# URLs, parsed as the WHATWG URL Standard does
+url = "2.5.8"
 # Rust and JavaScript interop, for wasm32, at exactly the version of the
 # `wasm-bindgen` CLI that builds the bindings (`just wasm-build`), from the
 # nixpkgs lexe-cloud's flake pins.

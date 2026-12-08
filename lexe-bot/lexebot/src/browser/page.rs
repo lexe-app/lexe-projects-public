@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
+use url::Url;
 
 use super::cdp::{
     SessionId,
@@ -278,7 +279,7 @@ impl FrameText {
         refs.passwords.extend(passwords);
         let nodes = frame.nodes.iter();
         let nodes = nodes.map(|node| (node.node_id.as_str(), node)).collect();
-        let origin = reqwest::Url::parse(url)
+        let origin = Url::parse(url)
             .ok()
             .map(|url| url.origin().ascii_serialization());
         let mut walk = Walk {

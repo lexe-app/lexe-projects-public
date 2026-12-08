@@ -40,12 +40,12 @@ use lexe_bot_core::{
         BrowserInput, BrowserViewState, KeyAct, PointerAct, PointerButton,
     },
 };
-use reqwest::Url;
 use tokio::{
     sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{self, Instant},
 };
+use url::Url;
 
 use super::{Driver, Session, State, Tab};
 use crate::{

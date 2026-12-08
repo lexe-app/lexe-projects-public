@@ -38,7 +38,6 @@ use std::{
 };
 
 use lexe_hex::hex;
-use reqwest::Url;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 use tokio::{
@@ -46,6 +45,7 @@ use tokio::{
     task::JoinHandle,
     time::{self, Instant},
 };
+use url::Url;
 
 use self::{
     act::Act,
