@@ -1189,6 +1189,55 @@ async fn commands_cant_search_a_volume_by_name() {
     assert!(refused.contains("Operation not permitted"), "{refused}");
 }
 
+/// A command can't attach a disk image, whose volume macOS would mount at
+/// `/Volumes/<name>`, at a shared drive's path once the command unmounted
+/// that drive. hdiutil attaches by a driver the sandbox won't open, which
+/// `hdiutil create` opens too, to format an image, and `diskutil image` by
+/// a service the sandbox can't reach, which `diskutil image info` asks too.
+/// Neither command leaves an image attached.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_attach_a_disk_image() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    let images = deep.home.with_file_name("images");
+    fs::create_dir(&images).unwrap();
+    let images = images.display();
+
+    let create = format!("hdiutil create -size 1m -fs HFS+ {images}/a.dmg");
+    let refused = deep.run(&create).unwrap_err();
+    assert!(refused.contains("Operation not permitted"), "{refused}");
+
+    let blank = format!("hdiutil create -size 1m -layout NONE {images}/b.dmg");
+    deep.run(&blank).unwrap();
+    let info = format!("diskutil image info {images}/b.dmg");
+    deep.run_outside(&info).unwrap();
+    let refused = deep.run(&info).unwrap_err();
+    assert!(refused.contains("helper application"), "{refused}");
+}
+
+/// A command can't open a disk's node, by which it could read or write an
+/// image the user attached, wherever its volume is mounted. Outside the
+/// sandbox the user opens such nodes, and Unix permissions refuse most
+/// others with "Permission denied", though macOS refuses the boot disk's
+/// with the sandbox's "Operation not permitted". So each node must be
+/// refused with the latter.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_open_a_disk_node() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    let open = "for node in /dev/rdisk*; do \
+                (: < \"$node\") 2>&1 && echo \"$node: opened\"; done; true";
+    let opened = deep.run(open).unwrap();
+    assert!(!opened.is_empty());
+    for line in opened.lines() {
+        assert!(line.ends_with(": Operation not permitted"), "{opened}");
+    }
+}
+
 /// With the home folder shared whole, and `~/.local` an absolute link to a
 /// folder of a drive not shared, a program in `~/.local/bin` is read, and
 /// not changed.

@@ -502,13 +502,29 @@ mod seatbelt {
                 // a closed place would open it. A file's clone is judged on
                 // the file.
                 "(deny file-clone (vnode-type DIRECTORY))",
-                // Mounts. What a volume holds is judged by where it is
-                // mounted, so a command could mount a drive from a closed
-                // place at an open one, or its own volume on a folder it
-                // can't change, which programs outside the sandbox then
-                // read. A mount point allowed where commands write would
-                // let the first through, so none is allowed anywhere.
+                // Mounts on a folder the command names. What a volume holds
+                // is judged by where it is mounted, so a command could mount
+                // a drive from a closed place at an open one, or its own
+                // volume on a folder it can't change, which programs outside
+                // the sandbox then read. A mount point allowed where
+                // commands write would let the first through, so none is
+                // allowed anywhere.
                 "(deny file-mount)",
+                // Attaching a disk image, by hdiutil's driver or by the
+                // service behind `diskutil image`. macOS mounts the image's
+                // volume itself, at `/Volumes/<name>`, without asking the
+                // sandbox, so a command could unmount a shared drive and
+                // put its own volume at the drive's path.
+                "(deny iokit-open \
+                 (iokit-user-client-class \"IOHDIXControllerUserClient\"))",
+                "(deny mach-lookup \
+                 (xpc-service-name \"com.apple.diskimagescontroller\"))",
+                // Reading and writing disks' nodes, which the user may do
+                // for the images they attached, wherever those are mounted.
+                // A node's metadata stays readable, as `diskutil info`
+                // needs it.
+                "(deny file-read-data file-write* \
+                 (regex #\"^/dev/r?disk[0-9]\"))",
                 // `searchfs`, which finds files by name across a volume, in
                 // the closed places too.
                 "(deny file-search)",
@@ -1387,15 +1403,22 @@ mod test {
     }
 
     /// Seatbelt refuses, wherever they are, to clone a folder, to mount a
-    /// volume and to search one by name.
+    /// volume, to attach a disk image, to read or write a disk's node and
+    /// to search a volume by name.
     #[cfg(target_os = "macos")]
     #[test]
-    fn seatbelt_refuses_clones_mounts_and_searches() {
+    fn seatbelt_refuses_clones_disks_and_searches() {
         let profile =
             seatbelt::profile(&[], &[], &Whitelist::default()).unwrap();
         for rule in [
             "(deny file-clone (vnode-type DIRECTORY))",
             "(deny file-mount)",
+            "(deny iokit-open \
+             (iokit-user-client-class \"IOHDIXControllerUserClient\"))",
+            "(deny mach-lookup \
+             (xpc-service-name \"com.apple.diskimagescontroller\"))",
+            "(deny file-read-data file-write* \
+             (regex #\"^/dev/r?disk[0-9]\"))",
             "(deny file-search)",
         ] {
             assert!(profile.lines().any(|line| line == rule), "{rule}");
