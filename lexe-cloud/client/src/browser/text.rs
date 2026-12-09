@@ -32,15 +32,14 @@ pub fn answer(
         | Step::WaitForLoad { .. } => acted(&serde_json::from_value(ok)?),
         Step::Read(step) => {
             let lines = match (&step.find, &step.within) {
-                (Some(_), _) => Lines::Found,
-                (None, Some(_)) => Lines::Thing,
                 (None, None) => Lines::Page,
+                _ => Lines::Alone,
             };
             read(&serde_json::from_value(ok)?, lines)
         }
         Step::Tabs | Step::Close { .. } => tabs(&serde_json::from_value(ok)?),
         Step::WaitForText { .. } =>
-            read(&serde_json::from_value(ok)?, Lines::Found),
+            read(&serde_json::from_value(ok)?, Lines::Alone),
         Step::Page | Step::WaitForSelector { .. } => {
             let tab = serde_json::from_value::<Tab>(ok)?;
             format!("{}\n{}\n", tab.title, tab.url)
@@ -121,10 +120,9 @@ pub fn acted(acted: &Acted) -> String {
 pub enum Lines {
     /// The page's, after its title and address.
     Page,
-    /// Those a find matched, each after its number.
-    Found,
-    /// A thing's, alone.
-    Thing,
+    /// Those a find matched, each of which starts with its number, or a
+    /// thing's: alone.
+    Alone,
 }
 
 /// A page's `lines`; where to read on from; and what the page did on its
@@ -145,10 +143,7 @@ pub fn read(read: &Read, lines: Lines) -> String {
         };
     }
     for line in &read.lines {
-        let _ = match lines {
-            Lines::Found => writeln!(text, "{}: {}", line.number, line.text),
-            Lines::Page | Lines::Thing => writeln!(text, "{}", line.text),
-        };
+        let _ = writeln!(text, "{}", line.text);
     }
     if let (Some(next), Some(first), Some(last)) =
         (read.next, read.lines.first(), read.lines.last())
@@ -340,26 +335,26 @@ mod test {
              [e3]\n(Lines 1 to 2 of 5: read on with --from 3.)\n"
         );
         assert_eq!(
-            read(&first, Lines::Thing),
+            read(&first, Lines::Alone),
             "# Shop\n  button \"Add\" [e3]\n(Lines 1 to 2 of 5: read on \
              with --from 3.)\n"
         );
         let found = Read {
-            lines: vec![line(4, "Cart: empty")],
+            lines: vec![line(4, "4 (Shop): Cart: empty")],
             next: None,
             ..first.clone()
         };
-        assert_eq!(read(&found, Lines::Found), "4: Cart: empty\n");
+        assert_eq!(read(&found, Lines::Alone), "4 (Shop): Cart: empty\n");
         let none = Read {
             lines: Vec::new(),
             ..found.clone()
         };
         assert_eq!(
-            read(&none, Lines::Found),
+            read(&none, Lines::Alone),
             "(None of the page's 5 lines.)\n"
         );
         let empty = Read { total: 0, ..none };
-        assert_eq!(read(&empty, Lines::Thing), "(The page shows no text.)\n");
+        assert_eq!(read(&empty, Lines::Alone), "(The page shows no text.)\n");
     }
 
     #[test]

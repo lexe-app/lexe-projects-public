@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, time};
 
 use super::*;
-use crate::browser::{DEFAULT_SESSION, MAX_SCROLL};
+use crate::browser::{DEFAULT_SESSION, MAX_SCROLL, text};
 
 const SHOP: &str = "https://shop.example.com/";
 const NEXT: &str = "https://shop.example.com/next";
@@ -905,6 +905,13 @@ async fn reads_are_bounded() {
         ..ReadStep::default()
     };
     let found = read(find, MAX_READ_BYTES).unwrap();
+    // A found line starts with its number, so the CLI prints it as it is.
+    let first = &found.lines[0];
+    let rest = first.text.strip_prefix(&first.number.to_string());
+    let numbered = |rest: &str| rest.starts_with([':', ' ']);
+    assert!(rest.is_some_and(numbered), "{first:?}");
+    let printed = text::read(&found, text::Lines::Alone);
+    assert_eq!(printed.lines().next(), Some(first.text.as_str()));
     let found = found.lines.iter().map(|line| line.text.as_str());
     assert!(found.clone().any(|line| line.contains("Cart: empty")));
     assert!(found.clone().any(|line| line.contains("Add to cart")));
