@@ -178,19 +178,24 @@ impl DeepHome {
     /// bubblewrap can't run at all, as without user namespaces, which it
     /// says.
     async fn new(whole: bool) -> Option<Self> {
-        Self::with(whole, None).await
+        Self::with(whole, None, |_| ()).await
     }
 
     /// The machine, as [`Self::new`], with the home's folder `linked` an
     /// absolute link to [`Self::local`], which is shared to change too if
     /// `shared`.
     async fn linked(whole: bool, linked: &str, shared: bool) -> Option<Self> {
-        Self::with(whole, Some((linked, shared))).await
+        Self::with(whole, Some((linked, shared)), |_| ()).await
     }
 
     /// The machine, as [`Self::new`], linked as [`Self::linked`] says if
-    /// `link`.
-    async fn with(whole: bool, link: Option<(&str, bool)>) -> Option<Self> {
+    /// `link`, and its home folder as `prepare` leaves it before the
+    /// sandbox is built.
+    async fn with(
+        whole: bool,
+        link: Option<(&str, bool)>,
+        prepare: impl FnOnce(&Path),
+    ) -> Option<Self> {
         #[cfg(target_os = "linux")]
         if let Err(why) = Self::bubblewrap_runs() {
             eprintln!("Skipped, as bubblewrap can't run here: {why}");
@@ -219,6 +224,7 @@ impl DeepHome {
             symlink(&local, home.join(linked)).unwrap();
             shared.extend(share_local.then(|| share(&local)));
         }
+        prepare(&home);
         let list = json!({ "version": 1, "shared": shared });
         fs::write(state_dir.join("folders.json"), list.to_string()).unwrap();
         let machine = Machine::of(&home, &state_dir);
@@ -1036,6 +1042,41 @@ async fn a_home_shared_whole_keeps_a_key_folder_behind_a_link_closed() {
     deep.run(&format!("cat {through}/login")).unwrap_err();
     let keys = keys.display();
     deep.run(&format!("cat {keys}/login")).unwrap_err();
+    // Nor can a command replace the link, on macOS. bubblewrap can't mount
+    // on a link to pin it.
+    #[cfg(target_os = "macos")]
+    deep.run(&format!("mv ~/{linked} ~/moved")).unwrap_err();
+}
+
+/// With the home folder shared whole, a command can't rename a folder above
+/// a key folder, to read the key by another path, and the key stays closed
+/// before and after; it still changes what each folder holds.
+#[tokio::test]
+async fn a_home_shared_whole_pins_the_folders_above_a_key_folder() {
+    let keys = Path::new(DEEP_KEYS);
+    let Some(deep) = DeepHome::with(true, None, |home| {
+        fs::create_dir_all(home.join(keys)).unwrap();
+        fs::write(home.join(keys).join("login"), "the secret").unwrap();
+    })
+    .await
+    else {
+        return;
+    };
+    let login = format!("'~/{DEEP_KEYS}/login'");
+    deep.run(&format!("cat {login}")).unwrap_err();
+
+    let above = keys.ancestors().skip(1);
+    for above in above.filter(|dir| !dir.as_os_str().is_empty()) {
+        let above = format!("'~/{}'", above.display());
+        deep.run(&format!("mv {above} ~/moved")).unwrap_err();
+        assert!(!deep.home.join("moved").exists(), "{above}");
+        deep.run(&format!("cat {login}")).unwrap_err();
+        let change = format!(
+            "mkdir {above}/new && echo hi > {above}/new/file && \
+             mv {above}/new {above}/old && rm -r {above}/old"
+        );
+        deep.run(&change).unwrap();
+    }
 }
 
 /// With the home folder shared whole, and `~/.local` an absolute link to a
@@ -1061,6 +1102,12 @@ async fn a_home_closed_reads_a_tool_behind_a_link() {
     assert_eq!(deep.run("cat ~/.local/bin/tool").unwrap(), "a tool");
     deep.run("echo x >> ~/.local/bin/tool").unwrap_err();
 }
+
+/// A place that holds keys, two folders or more deep in the home folder.
+#[cfg(target_os = "macos")]
+const DEEP_KEYS: &str = "Library/Application Support/Google/Chrome";
+#[cfg(not(target_os = "macos"))]
+const DEEP_KEYS: &str = ".local/share/keyrings";
 
 /// A folder of the home folder, and in it a place that holds keys.
 #[cfg(target_os = "macos")]

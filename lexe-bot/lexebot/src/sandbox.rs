@@ -487,10 +487,13 @@ mod seatbelt {
                     rules.push(format!("(deny file-write* (subpath {path}))")),
             }
         }
-        // Renaming a place's directory, to take it out from under its rule.
+        // Renaming, replacing or removing a directory above a place, to take
+        // the place out from under its rule. Each removes the directory's
+        // own path, which nothing done inside it does, so what it holds can
+        // still change.
         for path in pinned {
             let path = helpers::quoted(path)?;
-            rules.push(format!("(deny file-write* (literal {path}))"));
+            rules.push(format!("(deny file-write-unlink (literal {path}))"));
         }
         rules.extend(
             [
@@ -595,8 +598,8 @@ mod seatbelt {
 /// commands reach it. A command's path through that link resolves to the
 /// place's real path, which the list names too and which is mounted, so the
 /// mount isn't needed; through a relative link it would be the same mount.
-/// A directory pinned there is above a protected link's own path, which
-/// isn't mounted on either, so its pin would add nothing.
+/// A pinned directory is named with the links above it resolved, so it has
+/// none.
 // On every system, so that its tests run on each.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod bubblewrap {
@@ -635,8 +638,8 @@ mod bubblewrap {
         ];
         // Each root and place whose reach differs from its folder's, so
         // that a root is emptied unless shared whole, and each directory
-        // above a protected place that commands reach, made a mount point,
-        // which can't be renamed to take the place out from under its
+        // pinned that commands reach, made a mount point, which can't be
+        // renamed or removed to take the place below out from under its
         // mount. A later mount on a directory covers those under it, so they
         // go shallow to deep. The roots go among them, as a directory above
         // a root is pinned where the user can write its folder, as in `/tmp`.
@@ -750,10 +753,10 @@ mod helpers {
         protected: &[Protected],
         whitelist: &Whitelist,
     ) -> Result<Vec<String>, String> {
-        let pinned = pinned(protected);
         #[cfg(target_os = "macos")]
         {
             let _ = machine;
+            let pinned = pinned(protected, whitelist);
             let profile = seatbelt::profile(protected, &pinned, whitelist)?;
             let program = "/usr/bin/sandbox-exec";
             Ok([program, "-p", &profile, "--"].map(str::to_owned).to_vec())
@@ -764,30 +767,44 @@ mod helpers {
                 return Err(why);
             }
             let bwrap = machine.bwrap.as_ref().map_err(Clone::clone)?;
+            // The guarded places first, so that the directories made above
+            // them are pinned too.
             bubblewrap::make_guarded(whitelist);
+            let pinned = pinned(protected, whitelist);
             bubblewrap::args(bwrap, protected, &pinned, whitelist)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (machine, pinned, whitelist);
+            let _ = (machine, whitelist);
             Err("lexebot has no sandbox for this system".to_owned())
         }
     }
 
-    /// The directories above each protected place that the user could
-    /// rename, as they can write the directory each is in: outermost
-    /// first.
-    fn pinned(protected: &[Protected]) -> Vec<PathBuf> {
-        let mut pinned = protected
+    /// The directories above each protected place, and each path of each
+    /// guarded place of `whitelist`, that the user could rename, as they
+    /// can write the directory each is in: outermost first. Each is named
+    /// by its own path with the links above it resolved, where Seatbelt
+    /// judges a rename and bubblewrap can mount, so a link among them is
+    /// pinned itself, as replacing it would move what is below it.
+    pub(super) fn pinned(
+        protected: &[Protected],
+        whitelist: &Whitelist,
+    ) -> Vec<PathBuf> {
+        let guarded = whitelist
+            .places
             .iter()
-            .flat_map(|place| place.path.ancestors().skip(1))
-            .filter(|dir| {
-                dir.parent().is_some_and(|parent| {
-                    rustix::fs::access(parent, rustix::fs::Access::WRITE_OK)
-                        .is_ok()
-                })
+            .filter(|place| place.kind == PlaceKind::Guarded);
+        let paths = protected.iter().map(|place| &place.path);
+        let mut pinned = paths
+            .chain(guarded.map(|place| &place.path))
+            .flat_map(|path| path.ancestors().skip(1))
+            .filter_map(|dir| {
+                let (parent, name) = dir.parent().zip(dir.file_name())?;
+                let parent = start::resolved(parent);
+                rustix::fs::access(&parent, rustix::fs::Access::WRITE_OK)
+                    .ok()?;
+                Some(parent.join(name))
             })
-            .map(Path::to_owned)
             .collect::<Vec<_>>();
         pinned.sort();
         pinned.dedup();
@@ -1223,6 +1240,135 @@ mod test {
         let [local, cargo, dev] = tools.map(|(plain, _)| plain);
         assert!(emptied.contains(&local) && emptied.contains(&cargo));
         assert!(!emptied.contains(&dev));
+    }
+
+    /// The directories pinned are those above each protected place and each
+    /// path of each guarded place that the user could rename, by their
+    /// paths with the links above them resolved, so that a link is pinned
+    /// itself. Bubblewrap mounts on each that commands reach once, by its
+    /// own reach, shallow to deep among the places.
+    #[test]
+    fn bubblewrap_pins_above_guarded_places() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let (home, media) = (temp.join("home"), temp.join("media"));
+        let h = |rel: &str| home.join(rel);
+        let m = |rel: &str| media.join(rel);
+        let dirs = [
+            ".config/chrome",
+            ".config/systemd/user",
+            ".local/share/keyrings",
+        ];
+        for dir in dirs.map(h).into_iter().chain([m("x/keys")]) {
+            fs::create_dir_all(dir).unwrap();
+        }
+        symlink(m("x"), h("linked")).unwrap();
+        let place = |path: PathBuf, kind| Place { path, kind };
+        let whitelist = Whitelist {
+            roots: vec![home.clone(), media.clone()],
+            places: vec![
+                place(home.clone(), PlaceKind::Shared(Reach::Change)),
+                place(m("x"), PlaceKind::Shared(Reach::Change)),
+                place(h(".local"), PlaceKind::Shared(Reach::Read)),
+                place(h(".config/chrome"), PlaceKind::Guarded),
+                place(h(".local/share/keyrings"), PlaceKind::Guarded),
+                // Behind a link, by its plain and its real path.
+                place(h("linked/keys"), PlaceKind::Guarded),
+                place(m("x/keys"), PlaceKind::Guarded),
+            ],
+        };
+        let protected = [Protected {
+            path: h(".config/systemd/user"),
+            access: Access::Read,
+        }];
+        // Those above the temporary folder vary with the system.
+        let pinned = helpers::pinned(&protected, &whitelist);
+        let pinned = pinned.into_iter().filter(|dir| dir.starts_with(&temp));
+        let pinned = pinned.collect::<Vec<_>>();
+
+        let expected = [
+            temp.clone(),
+            home.clone(),
+            media.clone(),
+            h(".config"),
+            h(".local"),
+            h("linked"),
+            m("x"),
+            h(".config/systemd"),
+            h(".local/share"),
+        ];
+        assert_eq!(pinned, expected);
+
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(program, &protected, &pinned, &whitelist);
+        let shown = |path: &Path| path.display().to_string();
+        let [temp, home, media] = [&temp, &home, &media].map(|dir| shown(dir));
+        let [config, chrome, systemd, user, local, share, keyrings] = [
+            ".config",
+            ".config/chrome",
+            ".config/systemd",
+            ".config/systemd/user",
+            ".local",
+            ".local/share",
+            ".local/share/keyrings",
+        ]
+        .map(|rel| shown(&h(rel)));
+        let [x, keys] = ["x", "x/keys"].map(|rel| shown(&m(rel)));
+        let expected = format!(
+            "--bind {temp} {temp} --bind {home} {home} --tmpfs {media} \
+             --bind {config} {config} --ro-bind {local} {local} \
+             --bind {x} {x} --tmpfs {chrome} --bind {systemd} {systemd} \
+             --ro-bind {share} {share} --tmpfs {keys} --tmpfs {keyrings} \
+             --ro-bind {user} {user} --remount-ro {media} \
+             --remount-ro {chrome} --remount-ro {keys} \
+             --remount-ro {keyrings}"
+        );
+        assert_eq!(mounts(&args.unwrap()).join(" "), expected);
+    }
+
+    /// Seatbelt refuses only to remove each directory pinned, which renaming
+    /// or removing it needs: a link above a guarded place too, and the real
+    /// directories where it leads, but no path through it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_pins_above_guarded_places() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let (home, media) = (temp.join("home"), temp.join("media"));
+        fs::create_dir_all(home.join("Library")).unwrap();
+        fs::create_dir_all(media.join("support/Google")).unwrap();
+        let support = home.join("Library/Application Support");
+        symlink(media.join("support"), &support).unwrap();
+        let chrome = "Google/Chrome";
+        let guarded =
+            [support.join(chrome), media.join("support").join(chrome)];
+        let whitelist = Whitelist {
+            roots: vec![home.clone(), media.clone()],
+            places: guarded
+                .into_iter()
+                .map(|path| Place {
+                    path,
+                    kind: PlaceKind::Guarded,
+                })
+                .collect(),
+        };
+        let pinned = helpers::pinned(&[], &whitelist);
+        let profile = seatbelt::profile(&[], &pinned, &whitelist).unwrap();
+        let pins = |dir: &Path| {
+            let dir = helpers::quoted(dir).unwrap();
+            let rule = format!("(deny file-write-unlink (literal {dir}))");
+            profile.lines().any(|line| line == rule)
+        };
+
+        for dir in [
+            &home.join("Library"),
+            &support,
+            &media.join("support/Google"),
+        ] {
+            assert!(pins(dir), "{dir:?}");
+        }
+        assert!(!pins(&support.join("Google")));
+        assert!(!profile.contains("(deny file-write* (literal"));
     }
 
     /// Bubblewrap mounts, shallow to deep, each root, emptied, and each
