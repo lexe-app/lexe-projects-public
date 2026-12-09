@@ -1079,6 +1079,53 @@ async fn a_home_shared_whole_pins_the_folders_above_a_key_folder() {
     }
 }
 
+/// With the home folder shared whole, a command can't clone a folder above
+/// a key folder, nor the home, which would copy the key folder where it
+/// can read it; it still clones a file.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_home_shared_whole_cant_clone_a_folder_above_a_key_folder() {
+    let keys = Path::new(DEEP_KEYS);
+    let Some(deep) = DeepHome::with(true, None, |home| {
+        fs::create_dir_all(home.join(keys)).unwrap();
+        fs::write(home.join(keys).join("login"), "the secret").unwrap();
+    })
+    .await
+    else {
+        return;
+    };
+    let above = format!("~/{}", keys.parent().unwrap().display());
+    let copy = deep.home.with_file_name("copy");
+    for from in [above, deep.home.display().to_string()] {
+        let clone = helpers::clone(&from, copy.display());
+        let refused = deep.run(&clone).unwrap_err();
+        assert!(refused.contains("Operation not permitted"), "{refused}");
+        assert!(!copy.exists(), "{from}");
+    }
+
+    deep.run(&helpers::clone("~/notes.txt", "~/notes-copy.txt"))
+        .unwrap();
+    let cloned = fs::read_to_string(deep.home.join("notes-copy.txt"));
+    assert_eq!(cloned.unwrap(), "hi");
+}
+
+/// With the home folder not shared, a command can't clone the folder above
+/// it, which would copy the home, and `lexebot`'s state beside it, where it
+/// reads them.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_home_not_shared_cant_clone_the_folder_above_it() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    let above = deep.home.parent().unwrap();
+    let copy = above.with_file_name("copy");
+    let clone = helpers::clone(above.display(), copy.display());
+    let refused = deep.run(&clone).unwrap_err();
+    assert!(refused.contains("Operation not permitted"), "{refused}");
+    assert!(!copy.exists());
+}
+
 /// With the home folder shared whole, and `~/.local` an absolute link to a
 /// folder of a drive not shared, a program in `~/.local/bin` is read, and
 /// not changed.
@@ -1117,6 +1164,21 @@ const KEYS: (&str, &str) = (".local", "share/keyrings");
 
 #[cfg(target_os = "macos")]
 mod helpers {
+    use std::fmt::Display;
+
+    /// A command that clones `from` to `to` by one `clonefile` call, as no
+    /// shell tool clones a folder whole. It fails with the call's error.
+    pub(super) fn clone(from: impl Display, to: impl Display) -> String {
+        format!(
+            "python3 -I -c 'import ctypes, os, sys; \
+             libc = ctypes.CDLL(None, use_errno=True); \
+             paths = map(os.fsencode, sys.argv[1:]); \
+             failed = libc.clonefile(*paths, 0); \
+             sys.exit(failed and os.strerror(ctypes.get_errno()))' \
+             '{from}' '{to}'"
+        )
+    }
+
     /// A launchd job labelled `label` that does nothing.
     pub(super) fn plist(label: &str) -> String {
         format!(

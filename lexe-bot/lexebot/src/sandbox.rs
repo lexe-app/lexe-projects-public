@@ -497,6 +497,11 @@ mod seatbelt {
         }
         rules.extend(
             [
+                // Clones of a folder: `clonefile` copies all a folder holds,
+                // but Seatbelt judges only the folder, so a copy of one above
+                // a closed place would open it. A file's clone is judged on
+                // the file.
+                "(deny file-clone (vnode-type DIRECTORY))",
                 // Jobs that launchd runs outside the sandbox: `launchctl
                 // submit`, `bootstrap`.
                 "(deny job-creation)",
@@ -1369,6 +1374,16 @@ mod test {
         }
         assert!(!pins(&support.join("Google")));
         assert!(!profile.contains("(deny file-write* (literal"));
+    }
+
+    /// Seatbelt refuses to clone any folder, wherever it is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_refuses_cloning_a_folder() {
+        let profile =
+            seatbelt::profile(&[], &[], &Whitelist::default()).unwrap();
+        let rule = "(deny file-clone (vnode-type DIRECTORY))";
+        assert!(profile.lines().any(|line| line == rule));
     }
 
     /// Bubblewrap mounts, shallow to deep, each root, emptied, and each
