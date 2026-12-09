@@ -6849,7 +6849,12 @@ async fn a_turn_wakes_its_home() {
         servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
         provisioned(&platform, 1).await;
 
-        Writer::of(&client).answer(&mut platform.servers(), home);
+        // The request is logged apart from the wake, so it may not be in
+        // the log yet, and an answer answers only what is.
+        let writer = Writer::of(&client);
+        let asked = |s: &Servers| writer.read(s).pending(&home).count() == 1;
+        servers_hold(&platform, "the logged request", asked).await;
+        writer.answer(&mut platform.servers(), home);
         let reply = reply.to_string();
         let answered = |w: &Watch| w.last_reply().is_some_and(|r| r != reply);
         watch
