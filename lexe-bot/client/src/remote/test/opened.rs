@@ -43,6 +43,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         halted: None,
         disk: None,
         changes_files: false,
+        enclaves: None,
     };
     lexebot_greets(&platform, &client, home, vec![status]);
     let online = online(home);

@@ -37,7 +37,7 @@ use lexe_serde::{base64_or_bytes, hexstr_or_bytes};
 use lexe_std::array;
 use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_with::{DisplayFromStr, serde_as};
+use serde_with::{DefaultOnError, DisplayFromStr, serde_as};
 use snow::{
     HandshakeState, TransportState,
     params::{CipherChoice, DHChoice, HashChoice, NoiseParams},
@@ -47,6 +47,7 @@ use snow::{
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::{
+    enclave::Enclaves,
     ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId, UploadId},
     keys::SessionPsk,
     log::{ConnectionProvider, Grant, SecretUse},
@@ -241,6 +242,7 @@ pub enum ToHome {
 }
 
 /// A message from a home, tagged by its `kind`.
+#[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ToClient {
@@ -283,6 +285,12 @@ pub enum ToClient {
         // ignores them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         changes_files: bool,
+        /// What the home's checkers last verified of the enclaves it calls.
+        /// `None` if it isn't [`Enclaves`], so that the status still reads.
+        // compat: Absent from a home older than the field.
+        #[serde_as(as = "DefaultOnError")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enclaves: Option<Enclaves>,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -1891,6 +1899,7 @@ mod test {
 
     use super::*;
     use crate::{
+        enclave::EnclaveCheck,
         keys::{AgentSecret, BotSeed},
         release::Commit,
         secret::SecretField,
@@ -2057,6 +2066,10 @@ mod test {
                 used_bytes: 12 << 30,
             }),
             changes_files: true,
+            enclaves: Some(Enclaves {
+                models: EnclaveCheck::Checking,
+                search: Some(EnclaveCheck::Failed),
+            }),
         }
     }
 
@@ -2700,6 +2713,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    enclaves: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -2759,8 +2773,32 @@ mod test {
             halted: None,
             disk: None,
             changes_files: false,
+            enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
+    }
+
+    /// A status whose `enclaves` isn't the checks still parses, without
+    /// them.
+    #[test]
+    fn a_status_with_unreadable_enclaves_parses() {
+        // Serde reads a list of at most two as the fields of the checks,
+        // so the list here has three.
+        let unreadable =
+            [json!(7), json!("verified"), json!([1, 2, 3]), json!(null)];
+        for enclaves in unreadable {
+            let status = json!({
+                "kind": "status",
+                "computer": "ready",
+                "runs": [],
+                "enclaves": enclaves,
+            });
+            let status = serde_json::from_value::<ToClient>(status).unwrap();
+            assert!(
+                matches!(status, ToClient::Status { enclaves: None, .. }),
+                "{enclaves}"
+            );
+        }
     }
 
     /// A status that names its `lexebot`, from a home that says more beside
@@ -3150,6 +3188,10 @@ mod test {
                         "used_bytes": 12u64 << 30,
                     },
                     "changes_files": true,
+                    "enclaves": {
+                        "models": { "state": "checking" },
+                        "search": { "state": "failed" },
+                    },
                 }),
             ),
             (
@@ -3162,6 +3204,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    enclaves: None,
                 },
                 json!({
                     "kind": "status",
@@ -3184,6 +3227,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    enclaves: None,
                 },
                 json!({
                     "kind": "status",

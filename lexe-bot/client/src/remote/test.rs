@@ -491,6 +491,7 @@ impl FakeLexebot {
             halted: None,
             disk: None,
             changes_files: false,
+            enclaves: None,
         }]
     }
 }

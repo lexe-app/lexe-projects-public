@@ -461,6 +461,7 @@ impl HubState {
             halted: self.halted.clone(),
             disk: self.disk,
             changes_files: true,
+            enclaves: None,
         }
     }
 
@@ -585,6 +586,7 @@ mod test {
             halted: None,
             disk: None,
             changes_files: true,
+            enclaves: None,
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Starting,

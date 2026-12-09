@@ -47,6 +47,7 @@ fn status(update: Option<Release>) -> ToClient {
         halted: None,
         disk: None,
         changes_files: false,
+        enclaves: None,
     }
 }
 

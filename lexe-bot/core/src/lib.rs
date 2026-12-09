@@ -6,6 +6,7 @@
 //! - [`browser`]: the agent's browser, as the clients show it: the hand-over,
 //!   and a call waiting for the user.
 //! - [`deploy`]: each deployment's origins and release keys.
+//! - [`enclave`]: what a home's checkers verified of the enclaves it calls.
 //! - [`folders`]: the command that shares a folder of the user's computer.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
 //!   connections and blobs.
@@ -34,6 +35,7 @@ pub mod api;
 pub mod attach;
 pub mod browser;
 pub mod deploy;
+pub mod enclave;
 pub mod folders;
 pub mod ids;
 pub mod keys;

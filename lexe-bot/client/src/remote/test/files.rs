@@ -440,6 +440,7 @@ async fn serving(
         halted: None,
         disk: None,
         changes_files: takes_calls,
+        enclaves: None,
     };
     lexebot_greets(platform, client, cloud, vec![status]);
     let disk = disk.clone();

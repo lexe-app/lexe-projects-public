@@ -1103,6 +1103,7 @@ impl AccountState {
                 halted,
                 disk,
                 changes_files,
+                enclaves: _,
             } => {
                 self.files_status(home, changes_files);
                 match sandbox {
