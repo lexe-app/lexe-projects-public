@@ -570,6 +570,13 @@ mod seatbelt {
                 // `lexebot` itself never shows.
                 "(deny mach-lookup \
                  (global-name \"com.apple.UNCUserNotification\"))",
+                // Changes to apps' preferences, where a preference can name a
+                // program its app runs later, outside the sandbox. The
+                // preferences service makes a change for a caller that holds
+                // either this right or the right to write the file that
+                // holds the preferences, so with this refused, a command
+                // changes them exactly where it could write that file.
+                "(deny user-preference-write)",
                 // Keystrokes and clicks posted as the user's, which would
                 // drive the apps outside the sandbox. Apple's profile for
                 // its `writeconfig` helper refuses them too, with Apple
@@ -1467,8 +1474,8 @@ mod test {
     }
 
     /// Seatbelt refuses the services by which apps act for a command
-    /// outside the sandbox: Services, Shortcuts and system alerts, and
-    /// input posted as the user's.
+    /// outside the sandbox: Services, Shortcuts, system alerts and
+    /// preference writes, and input posted as the user's.
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_refuses_services_and_input() {
@@ -1486,6 +1493,7 @@ mod test {
              (global-name \"com.apple.siri.VoiceShortcuts.xpc\"))",
             "(deny mach-lookup \
              (global-name \"com.apple.UNCUserNotification\"))",
+            "(deny user-preference-write)",
             "(deny hid-control)",
         ] {
             assert!(profile.lines().any(|line| line == rule), "{rule}");
