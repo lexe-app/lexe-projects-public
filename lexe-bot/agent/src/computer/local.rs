@@ -1377,6 +1377,15 @@ mod test {
             assert_eq!(read.data, b"doc", "{file}");
             assert!(read_only(computer.write(path(file), b"x").await));
         }
+        // The refusal names the real path, here the link's target.
+        let refused = computer.write(path("dev/site/to-doc"), b"x").await;
+        let doc = docs.join("a");
+        let doc = doc.display();
+        let words = format!(
+            "{doc} is shared with you to read only. If the task needs to \
+             change it, call request_folder with access \"change\"."
+        );
+        assert_eq!(refused.unwrap_err().to_string(), words);
         assert_eq!(computer.list(path("docs")).await.unwrap().len(), 1);
         assert!(read_only(computer.append(path("docs/new"), b"x").await));
         assert!(read_only(computer.create_dir(path("docs/made")).await));
