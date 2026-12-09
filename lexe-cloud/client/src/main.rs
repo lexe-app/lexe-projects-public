@@ -481,7 +481,8 @@ enum KeysCommand {
     /// Cache the host secret for a desktop, in place of any cached key there.
     /// Prints the KMS host's identity, which `withdraw` and `records` take,
     /// and the cached key as the KMS host holds it.
-    Deposit(CacheArgs),
+    #[command(alias = "deposit")]
+    Cache(CacheArgs),
     /// Withdraw the cached key from the KMS host that holds it.
     Withdraw(PinnedKmsHostArgs),
     /// Print the cached key and the record of its releases, from the KMS host
@@ -502,12 +503,12 @@ struct KmsHostArgs {
     root_secret_file: PathBuf,
 }
 
-/// The KMS host that holds the cached key, as `keys deposit` printed it.
+/// The KMS host that holds the cached key, as `keys cache` printed it.
 #[derive(clap::Args)]
 struct PinnedKmsHostArgs {
     #[command(flatten)]
     kms_host: KmsHostArgs,
-    /// Its certificate key, as `keys deposit` printed it, or its SPKI in
+    /// Its certificate key, as `keys cache` printed it, or its SPKI in
     /// hex: new at every start of its hostd, so it names the very process
     /// that holds the cached key, or handed it off to a host its links lead
     /// to. Without it, the host is any KMS host, and a cached key made
@@ -615,7 +616,7 @@ async fn main() -> ExitCode {
         Command::Provision(args) => provision(args).await,
         Command::Status(args) => status(args).await,
         Command::Sleep(args) => sleep(args).await,
-        Command::Keys(KeysCommand::Deposit(args)) => cache_key(args).await,
+        Command::Keys(KeysCommand::Cache(args)) => cache_key(args).await,
         Command::Keys(KeysCommand::Withdraw(args)) => withdraw(args).await,
         Command::Keys(KeysCommand::Records(args)) => records(args).await,
         Command::Keys(KeysCommand::Handoffs(args)) => handoffs(args).await,
@@ -751,7 +752,7 @@ async fn check_pinned(
         "This is not the KMS host that holds the cached key, nor one it \
          handed off to: its hostd restarted, which dropped the cached key, \
          or this is another host. The cached key lasts until it expires, at \
-         the `expires_at` `keys deposit` printed."
+         the `expires_at` `keys cache` printed."
     );
     let identity = serde_json::json!({ "key_host": kms_host_id(host) });
     let identity = serde_json::to_string_pretty(&identity)?;
@@ -762,7 +763,7 @@ async fn check_pinned(
     Ok(())
 }
 
-/// The KMS host's identity, as `keys deposit` prints it.
+/// The KMS host's identity, as `keys cache` prints it.
 /// Printed under `key_host`, the old word: people and scripts read it.
 fn kms_host_id(host: &HostClient) -> serde_json::Value {
     let cert_key = hex::encode(host.host_pk());
@@ -770,7 +771,7 @@ fn kms_host_id(host: &HostClient) -> serde_json::Value {
 }
 
 /// A KMS host's certificate key, as `--cert-key` takes it: the uncompressed
-/// P-256 point, in hex, as `keys deposit` prints it and `/app` shows it, or
+/// P-256 point, in hex, as `keys cache` prints it and `/app` shows it, or
 /// the key's DER SPKI, which ends in it.
 fn parse_cert_key(cert_key: &str) -> anyhow::Result<CertKey> {
     /// A P-256 key's SPKI, before its point.
@@ -1487,7 +1488,33 @@ mod test {
         assert!(NO_PIN.contains("can only be withdrawn from where"));
     }
 
-    /// `--cert-key` takes the point `keys deposit` prints, or the key's SPKI.
+    /// `keys deposit`, the old name of `keys cache`, still parses as it,
+    /// but the help lists only `cache`.
+    #[test]
+    fn deposit_is_a_hidden_cache() {
+        let parse = |name: &str| {
+            let id = "01".repeat(16);
+            let line = format!(
+                "lexe-cloud keys {name} https://h:7443 --manifest m.json \
+                 --root-secret-file r.hex --log-policy p.json \
+                 --instance-id {id} --data-disk-id {id}"
+            );
+            let args = Args::try_parse_from(line.split_whitespace()).unwrap();
+            match args.command {
+                Command::Keys(KeysCommand::Cache(cache)) =>
+                    (cache.instance_id, cache.data_disk_id, cache.log_policy),
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(parse("deposit"), parse("cache"));
+
+        let args = Args::command();
+        let keys = args.find_subcommand("keys").unwrap();
+        let cache = keys.find_subcommand("cache").unwrap();
+        assert_eq!(cache.get_visible_aliases().count(), 0);
+    }
+
+    /// `--cert-key` takes the point `keys cache` prints, or the key's SPKI.
     #[test]
     fn cert_keys_parse_in_either_form() {
         let point = format!("04{}", "ab".repeat(64));
