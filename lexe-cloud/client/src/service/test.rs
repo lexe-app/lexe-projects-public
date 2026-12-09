@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, time};
 
 use super::*;
-use crate::browser::{DEFAULT_SESSION, MAX_SCROLL, text};
+use crate::browser::{DEFAULT_SESSION, MAX_FILE_NAME, MAX_SCROLL, text};
 
 const SHOP: &str = "https://shop.example.com/";
 const NEXT: &str = "https://shop.example.com/next";
@@ -282,6 +282,47 @@ async fn the_hands_steps_drive_the_browser() {
     assert_eq!(error.kind, ErrorKind::TimedOut);
 }
 
+/// A downloaded file comes in chunks of [`MAX_CHUNK`] bytes, by its plain
+/// name in the Downloads folder, without the browser.
+#[tokio::test]
+async fn a_download_comes_in_chunks() {
+    let rig = Rig::new();
+    let name = "report (1).pdf";
+    let file = (0..MAX_CHUNK + 3).map(|n| n as u8).collect::<Vec<_>>();
+    let path = format!("{DOWNLOADS}/{name}");
+    rig.service
+        .computer
+        .write(path.as_ref(), &file)
+        .await
+        .unwrap();
+    let download = |name: &str, from| Step::Download {
+        name: name.to_owned(),
+        from,
+    };
+
+    let (size, chunk) = (file.len() as u64, MAX_CHUNK as u64);
+    let first = rig.take::<Chunk>("s", download(name, 0)).await.unwrap();
+    assert_eq!((first.size, first.next), (size, Some(chunk)));
+    let second = rig.take::<Chunk>("s", download(name, chunk)).await;
+    let second = second.unwrap();
+    assert_eq!((second.size, second.next), (size, None));
+    let mut got = STANDARD.decode(first.data).unwrap();
+    got.extend(STANDARD.decode(second.data).unwrap());
+    assert!(got == file);
+    let past = rig.take::<Chunk>("s", download(name, size + 1)).await;
+    let past = past.unwrap();
+    assert_eq!((past.data.as_str(), past.next), ("", None));
+
+    let gone = rig.take::<Chunk>("s", download("gone.pdf", 0)).await;
+    let msg = gone.unwrap_err().msg;
+    assert_eq!(msg, "No file gone.pdf in the Downloads folder");
+    for name in ["", "..", "../.profile", "a/b"] {
+        let error = rig.take::<Chunk>("s", download(name, 0)).await;
+        assert_eq!(error.unwrap_err().kind, ErrorKind::BadRequest, "{name:?}");
+    }
+    assert_eq!(rig.browser.starts(), 0);
+}
+
 /// The steps of [`the_hands_steps_drive_the_browser`] on a real browser, on
 /// pages served here. Runs only where `LEXE_CLOUD_BROWSER` names a browser
 /// ([`Rig::real`]).
@@ -517,6 +558,49 @@ async fn a_real_browser_takes_uploads() {
     assert_eq!(fs::read(uploads.join("2/notes.txt")).unwrap(), b"notes");
 }
 
+/// A file a real browser downloaded from a page served here, over a chunk
+/// long, copied out of the Downloads folder a chunk a step. Runs only where
+/// `LEXE_CLOUD_BROWSER` names a browser ([`Rig::real`]).
+#[tokio::test]
+#[ignore]
+async fn a_real_browser_gives_its_downloads() {
+    let home = tempfile::tempdir().unwrap();
+    let Some(rig) = Rig::real(home.path()) else {
+        let var = Rig::COMMAND_VAR;
+        println!("Skipped: {var} names no browser");
+        return;
+    };
+    let site = serve_pages().await;
+    let s = "s";
+
+    let opened = rig.open(s, &format!("{site}/report")).await;
+    let [download] = &opened.happened.downloads[..] else {
+        panic!("No one download: {opened:?}");
+    };
+    assert!(matches!(download.saved, Saved::Done { .. }), "{download:?}");
+    let name = download.path.rsplit('/').next().unwrap().to_owned();
+    let (mut got, mut from) = (Vec::new(), Some(0));
+    while let Some(at) = from {
+        let step = Step::Download {
+            name: name.clone(),
+            from: at,
+        };
+        let chunk = rig.take::<Chunk>(s, step).await.unwrap();
+        got.extend(STANDARD.decode(chunk.data).unwrap());
+        from = chunk.next;
+    }
+    assert!(got == report(), "{} bytes", got.len());
+}
+
+/// The headers of [`report`], served as a file to save.
+const ATTACHMENT: [(&str, &str); 1] =
+    [("content-disposition", "attachment; filename=\"report.bin\"")];
+
+/// A file a chunk and 5 bytes long.
+fn report() -> Vec<u8> {
+    (0..MAX_CHUNK + 5).map(|n| (n % 251) as u8).collect()
+}
+
 /// Fails unless one of `lines` starts as `start`.
 fn has(lines: &[&str], start: &str) {
     let has = lines.iter().any(|line| line.starts_with(start));
@@ -524,8 +608,9 @@ fn has(lines: &[&str], start: &str) {
 }
 
 /// Serves the pages of [`a_real_browser_takes_the_hands_steps`],
-/// [`a_real_browser_reads_the_page_as_it_is`] and
-/// [`a_real_browser_takes_uploads`], and answers their site.
+/// [`a_real_browser_reads_the_page_as_it_is`],
+/// [`a_real_browser_takes_uploads`] and
+/// [`a_real_browser_gives_its_downloads`], and answers their site.
 async fn serve_pages() -> String {
     let one = "<title>One</title><p><a href=/two>Two</a></p><p>\
                <a href=/pending>Pending</a></p>";
@@ -602,7 +687,8 @@ async fn serve_pages() -> String {
         .route("/drag", get(Html(drag)))
         .route("/check", get(Html(check)))
         .route("/pending", get(Html(pending)))
-        .route("/picture", get(picture));
+        .route("/picture", get(picture))
+        .route("/report", get(|| async { (ATTACHMENT, report()) }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let serving = async move { axum::serve(listener, router).await };
@@ -1376,7 +1462,7 @@ async fn uploads_are_checked() {
         let msg = refused(name, "cG5n").await;
         assert!(msg.starts_with("A file's name"), "{name:?}: {msg}");
     }
-    check_file_name(&"a".repeat(MAX_FILE_NAME)).unwrap();
+    browser::check_file_name(&"a".repeat(MAX_FILE_NAME)).unwrap();
     let msg = refused("photo.png", "not base64").await;
     assert_eq!(msg, "The file isn't base64");
     let over = STANDARD.encode(vec![0; MAX_UPLOAD + 1]);

@@ -39,10 +39,15 @@ pub const MAX_REQUEST: usize = 24 << 20;
 pub const MAX_REPLY: usize = 16 << 20;
 /// The largest file a [`Step::Upload`] carries, in bytes.
 pub const MAX_UPLOAD: usize = 16 << 20;
-/// The longest name of a file a [`Step::Upload`] carries, in bytes.
+/// The longest name of a file a [`Step::Upload`] carries, or a
+/// [`Step::Download`] names, in bytes.
 pub const MAX_FILE_NAME: usize = 200;
+/// The most bytes of a file a [`Step::Download`] answers at once.
+pub const MAX_CHUNK: usize = 8 << 20;
 // An upload's file, as base64, and a MiB for the rest of its request.
 const _: () = assert!(MAX_UPLOAD.div_ceil(3) * 4 + (1 << 20) <= MAX_REQUEST);
+// A download's chunk, as base64, and a MiB for the rest of its reply.
+const _: () = assert!(MAX_CHUNK.div_ceil(3) * 4 + (1 << 20) <= MAX_REPLY);
 // No frame's length starts with a letter, as HTTP does.
 const _: () = assert!(MAX_REQUEST >> 24 < b'A' as usize);
 const _: () = assert!(MAX_REPLY >> 24 < b'A' as usize);
@@ -195,6 +200,15 @@ pub enum Step {
         name: String,
         data: String,
     },
+    /// Bytes of a file the browser downloaded: of `name` in the Downloads
+    /// folder, which ends the path a done [`Download`] gives, from byte
+    /// `from`, [`MAX_CHUNK`] at most. The name is one part of a path, as an
+    /// upload's is. Answers [`Chunk`].
+    Download {
+        name: String,
+        #[serde(default)]
+        from: u64,
+    },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -239,6 +253,18 @@ pub enum Reply {
 pub struct Screenshot {
     /// The PNG, as base64.
     pub png: String,
+}
+
+/// What a [`Step::Download`] answers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Chunk {
+    /// The bytes read, as base64.
+    pub data: String,
+    /// The whole file's size, in bytes.
+    pub size: u64,
+    /// Where the next chunk starts, unless this one reached the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
 }
 
 /// What a [`Step::Eval`] answers.
@@ -483,6 +509,7 @@ impl Step {
             Self::Screenshot { .. } => "screenshot",
             Self::Eval { .. } => "eval",
             Self::Upload { .. } => "upload",
+            Self::Download { .. } => "download",
             Self::Unknown => "unknown",
         }
     }
@@ -521,6 +548,22 @@ pub fn check_session(session: &str) -> Result<(), StepError> {
     if session.is_empty() || session.len() > MAX_SESSION_NAME {
         let msg =
             format!("A session's name is 1 to {MAX_SESSION_NAME} bytes long");
+        return Err(StepError::new(ErrorKind::BadRequest, msg));
+    }
+    Ok(())
+}
+
+/// Whether `name` is a file's own name: one part of a path, not empty, `.`
+/// or `..`, of [`MAX_FILE_NAME`] bytes at most.
+pub fn check_file_name(name: &str) -> Result<(), StepError> {
+    let plain = !matches!(name, "" | "." | "..")
+        && !name.contains(['/', '\0'])
+        && name.len() <= MAX_FILE_NAME;
+    if !plain {
+        let msg = format!(
+            "A file's name is one part of a path, of {MAX_FILE_NAME} bytes at \
+             most, not `.` or `..`"
+        );
         return Err(StepError::new(ErrorKind::BadRequest, msg));
     }
     Ok(())

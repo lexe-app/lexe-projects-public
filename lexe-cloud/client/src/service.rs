@@ -28,8 +28,8 @@ use url::Url;
 
 use crate::{
     browser::{
-        self, Acted, Dialog, Download, ErrorKind, Evaluated, Happened, InUse,
-        Line, MAX_CHANGED_BYTES, MAX_FILE_NAME, MAX_READ_BYTES, MAX_REPLY,
+        self, Acted, Chunk, Dialog, Download, ErrorKind, Evaluated, Happened,
+        InUse, Line, MAX_CHANGED_BYTES, MAX_CHUNK, MAX_READ_BYTES, MAX_REPLY,
         MAX_REQUEST, MAX_UPLOAD, MAX_WAIT, Named, PROTOCOL_VERSION, Page, Pong,
         Read, ReadStep, Reply, Request, STEP_TIMEOUT, Saved, Screenshot, Shown,
         Step, StepError, Tab, Tabs, View, Words,
@@ -84,6 +84,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 const DIR: &str = ".local/share/lexe-cloud-browser";
 /// The files of uploads, each in a folder of its own, numbered.
 const UPLOADS: &str = ".local/share/lexe-cloud-browser/uploads";
+/// The browser's Downloads folder, in the home, as the driver makes it.
+const DOWNLOADS: &str = "Downloads";
 /// The most tabs the browser keeps.
 const MAX_TABS: usize = 6;
 /// The most uploads' files kept: one for each tab.
@@ -366,6 +368,7 @@ impl Service {
                 name,
                 data,
             } => self.upload(session, reference, &name, data).await?,
+            Step::Download { name, from } => self.download(&name, from).await?,
             Step::Unknown => {
                 let msg = "This service doesn't know the step";
                 return Err(StepError::new(ErrorKind::UnknownStep, msg));
@@ -457,7 +460,7 @@ impl Service {
         name: &str,
         data: String,
     ) -> Result<serde_json::Value, StepError> {
-        check_file_name(name)?;
+        browser::check_file_name(name)?;
         let file = STANDARD.decode(data);
         let file = file.map_err(|_| malformed("The file isn't base64"))?;
         if file.len() > MAX_UPLOAD {
@@ -507,6 +510,30 @@ impl Service {
         this.tab = Some(tab.number);
         self.remove_uploads(last).await;
         acted
+    }
+
+    /// The bytes of `name` in [`DOWNLOADS`] from `from`, [`MAX_CHUNK`] at
+    /// most: a [`Chunk`].
+    async fn download(
+        &self,
+        name: &str,
+        from: u64,
+    ) -> Result<serde_json::Value, StepError> {
+        browser::check_file_name(name)?;
+        let path = format!("{DOWNLOADS}/{name}");
+        let range = from..from.saturating_add(MAX_CHUNK as u64);
+        let read = self.computer.read(Path::new(&path), Some(range)).await;
+        let read = read.map_err(|e| match e {
+            MachineError::NotFound(_) =>
+                failed(format!("No file {name} in the Downloads folder")),
+            e => computer_failed(e),
+        })?;
+        let end = from.saturating_add(read.data.len() as u64);
+        Ok(json(Chunk {
+            data: STANDARD.encode(&read.data),
+            size: read.size,
+            next: (end < read.size).then_some(end),
+        }))
     }
 
     /// Removes the kept uploads' files that `which` picks.
@@ -713,21 +740,6 @@ fn malformed(msg: impl Into<String>) -> StepError {
 /// The container's failure, as a step's.
 fn computer_failed(error: MachineError) -> StepError {
     StepError::new(ErrorKind::Computer, error.to_string())
-}
-
-/// Fails unless `name` is a file's own name: one part of a path, not empty,
-/// `.` or `..`, of [`MAX_FILE_NAME`] bytes at most.
-fn check_file_name(name: &str) -> Result<(), StepError> {
-    let plain = !matches!(name, "" | "." | "..")
-        && !name.contains(['/', '\0'])
-        && name.len() <= MAX_FILE_NAME;
-    match plain {
-        true => Ok(()),
-        false => Err(malformed(format!(
-            "A file's name is one part of a path, of {MAX_FILE_NAME} bytes \
-             at most, not `.` or `..`"
-        ))),
-    }
 }
 
 fn failed(msg: impl Into<String>) -> StepError {

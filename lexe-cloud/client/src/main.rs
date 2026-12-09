@@ -5,6 +5,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    mem,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -12,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand, ValueEnum};
 use lexe_byte_array::ByteArray;
@@ -20,9 +21,9 @@ use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
-        self, Acted, DEFAULT_SESSION, MAX_SCRIPT, MAX_SCROLL, MAX_UPLOAD,
-        MAX_WAIT, PROTOCOL_VERSION, ReadStep, Reply, Request, Screenshot, Step,
-        View, text,
+        self, Acted, Chunk, DEFAULT_SESSION, MAX_CHUNK, MAX_SCRIPT, MAX_SCROLL,
+        MAX_UPLOAD, MAX_WAIT, PROTOCOL_VERSION, ReadStep, Reply, Request,
+        Screenshot, Step, View, text,
     },
     cache,
     cloud::CloudClient,
@@ -45,6 +46,9 @@ use lexe_hex::hex;
 use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
+
+/// The largest file `download` copies, unless `--max-size` says otherwise.
+const MAX_DOWNLOAD: u64 = 1 << 30;
 
 /// What a client with no pin can't know of a user's deposits.
 const NO_PIN: &str = "Without --cert-key, this client has no record of a \
@@ -222,6 +226,19 @@ enum BrowserCommand {
         #[command(flatten)]
         step: StepArgs,
     },
+    /// Copy a file the browser downloaded, from the Downloads folder in
+    /// your desktop to this computer, and print where it went.
+    Download {
+        /// The file's name, as the path a step printed for it ends.
+        name: String,
+        /// The file to write, which must not exist; else `<name>` here.
+        path: Option<PathBuf>,
+        /// The largest file to copy, in bytes: 1 GiB by default.
+        #[arg(long, default_value_t = MAX_DOWNLOAD)]
+        max_size: u64,
+        #[command(flatten)]
+        step: StepArgs,
+    },
     /// The browser's tabs: each session uses one.
     #[command(subcommand)]
     Tab(TabCommand),
@@ -244,7 +261,7 @@ struct ServeArgs {
 }
 
 /// Where a call goes, and how its answer prints.
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 struct CallArgs {
     #[command(flatten)]
     computer: ComputerArgs,
@@ -257,7 +274,7 @@ struct CallArgs {
 }
 
 /// A step's call, and the session it is taken in.
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 struct StepArgs {
     #[command(flatten)]
     call: CallArgs,
@@ -427,7 +444,7 @@ struct Reference(String);
 struct TabNumber(u32);
 
 /// Your computer at lexe.cloud, and what its host must prove.
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 struct ComputerArgs {
     /// lexe.cloud's URL.
     #[arg(
@@ -993,6 +1010,12 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
             file,
             step,
         } => return upload(step, reference, &file).await,
+        BrowserCommand::Download {
+            name,
+            path,
+            max_size,
+            step,
+        } => return download(step, name, path, max_size).await,
         BrowserCommand::Wait(WaitArgs {
             ms,
             text,
@@ -1077,6 +1100,98 @@ async fn upload(
     let acted = serde_json::from_value::<Acted>(ok).context(malformed)?;
     print!("{}", text::acted(&acted));
     Ok(())
+}
+
+/// Copies the file `name` from the Downloads folder in your desktop to
+/// `path`, or `<name>` here, a chunk a step, as `args` say, if it is
+/// `max_size` bytes at most, and prints where, or that and its size as JSON
+/// with `--json`.
+async fn download(
+    mut args: StepArgs,
+    name: String,
+    path: Option<PathBuf>,
+    max_size: u64,
+) -> anyhow::Result<()> {
+    browser::check_file_name(&name)?;
+    let path = path.unwrap_or_else(|| PathBuf::from(&name));
+    // The chunks' answers are read here, not printed.
+    let json = mem::take(&mut args.call.json);
+    let malformed = "The browser service's answer is malformed";
+    let fetch = async |from| {
+        let name = name.clone();
+        let ok = answer(args.clone(), Step::Download { name, from }).await?;
+        serde_json::from_value::<Chunk>(ok.context(malformed)?)
+            .context(malformed)
+    };
+    let size = save_download(&path, max_size, fetch).await?;
+    match json {
+        true => print_json(&serde_json::json!({ "path": path, "size": size }))?,
+        false => println!("{}", path.display()),
+    }
+    Ok(())
+}
+
+/// Writes the file whose chunks `fetch` answers, by where each starts, to
+/// `path`, which must not exist: its size. A file left part written is
+/// removed.
+async fn save_download(
+    path: &Path,
+    max_size: u64,
+    fetch: impl AsyncFnMut(u64) -> anyhow::Result<Chunk>,
+) -> anyhow::Result<u64> {
+    let shown = path.display();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("Failed to create {shown}"))?;
+    let copied = copy_download(&mut file, path, max_size, fetch).await;
+    if copied.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    copied
+}
+
+/// Writes the chunks `fetch` answers, in turn, to `file` at `path`: the
+/// file's size, which the first chunk gives, unless it is over `max_size`.
+async fn copy_download(
+    file: &mut File,
+    path: &Path,
+    max_size: u64,
+    mut fetch: impl AsyncFnMut(u64) -> anyhow::Result<Chunk>,
+) -> anyhow::Result<u64> {
+    let malformed = "The browser service's answer is malformed";
+    let mut chunk = fetch(0).await?;
+    // The first chunk's size is the file's, for the whole copy.
+    let size = chunk.size;
+    ensure!(
+        size <= max_size,
+        "The file is {size} bytes, over the limit of {max_size}: a larger \
+         --max-size copies it"
+    );
+    let mut written = 0u64;
+    loop {
+        ensure!(chunk.size == size, "The file changed while it was copied");
+        let data = STANDARD.decode(&chunk.data).context(malformed)?;
+        // A chunk is within its bound and the file's size.
+        let end = written.checked_add(data.len() as u64);
+        let end = end.filter(|&end| data.len() <= MAX_CHUNK && end <= size);
+        written = end.context(malformed)?;
+        file.write_all(&data)
+            .with_context(|| format!("Failed to write {}", path.display()))?;
+        let Some(next) = chunk.next else {
+            ensure!(
+                written == size,
+                "The browser service ended the copy at {written} of {size} \
+                 bytes"
+            );
+            return Ok(size);
+        };
+        // The next chunk starts where this one, which wasn't empty, ended.
+        ensure!(next == written && !data.is_empty(), malformed);
+        eprintln!("{written} of {size} bytes");
+        chunk = fetch(next).await?;
+    }
 }
 
 /// Takes `step` in the browser in your desktop, as `args` say, and prints
@@ -1326,14 +1441,18 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 
 #[cfg(test)]
 mod test {
-    use std::io;
+    use std::{fs, io};
 
+    use anyhow::Context;
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use clap::{CommandFactory, Parser};
+    use lexe_cloud_client::browser::{Chunk, MAX_CHUNK};
     use lexe_cloud_core::hostd_api::ProvisionWait;
 
     use super::{
-        Args, BrowserCommand, Command, KeysCommand, NO_PIN, Reference,
-        TabCommand, TabNumber, parse_cert_key, parse_wait, read_at_most,
+        Args, BrowserCommand, Command, KeysCommand, MAX_DOWNLOAD, NO_PIN,
+        Reference, TabCommand, TabNumber, parse_cert_key, parse_wait,
+        read_at_most, save_download,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -1544,6 +1663,116 @@ mod test {
         assert_eq!(reference.0, "e5");
         assert_eq!(file.to_str(), Some("photo.png"));
         assert!(browser(&["upload", "@e5"]).is_err());
+    }
+
+    /// A download takes a file's name, a path to write, or none, and the
+    /// largest file to copy.
+    #[test]
+    fn downloads_take_a_name_and_a_path() {
+        let parse = |args: &[&str]| {
+            let download = [&["download"][..], args].concat();
+            let BrowserCommand::Download {
+                name,
+                path,
+                max_size,
+                ..
+            } = browser(&download).unwrap()
+            else {
+                panic!("Not a download: {args:?}");
+            };
+            (name, path.map(|path| path.display().to_string()), max_size)
+        };
+        let report = "report (1).pdf";
+        let to = parse(&[report]);
+        assert_eq!(to, (report.to_owned(), None, MAX_DOWNLOAD));
+        let to = parse(&[report, "/tmp/r.pdf", "--max-size", "10"]);
+        let path = Some("/tmp/r.pdf".to_owned());
+        assert_eq!(to, (report.to_owned(), path, 10));
+        assert!(browser(&["download"]).is_err());
+    }
+
+    /// A chunk of a download, as the service answers it.
+    fn chunk(data: &[u8], size: u64, next: Option<u64>) -> Chunk {
+        let data = STANDARD.encode(data);
+        Chunk { data, size, next }
+    }
+
+    /// Saves a download whose chunks the service answers in turn: the
+    /// file's size and bytes, or why it failed, which leaves no file; and
+    /// where each chunk was asked from.
+    async fn save(
+        chunks: Vec<Chunk>,
+        max_size: u64,
+    ) -> (Result<(u64, Vec<u8>), String>, Vec<u64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        let (mut chunks, mut asked) = (chunks.into_iter(), Vec::new());
+        let fetch = async |from| {
+            asked.push(from);
+            chunks.next().context("Asked past the last chunk")
+        };
+        let saved = match save_download(&path, max_size, fetch).await {
+            Ok(size) => Ok((size, fs::read(&path).unwrap())),
+            Err(e) => {
+                assert!(!path.exists(), "{e:#}");
+                Err(format!("{e:#}"))
+            }
+        };
+        (saved, asked)
+    }
+
+    /// A download copies each chunk of a file, or an empty file.
+    #[tokio::test]
+    async fn downloads_copy_each_chunk() {
+        let chunks = vec![chunk(b"abcd", 7, Some(4)), chunk(b"efg", 7, None)];
+        let (saved, asked) = save(chunks, MAX_DOWNLOAD).await;
+        assert_eq!(saved, Ok((7, b"abcdefg".to_vec())));
+        assert_eq!(asked, [0, 4]);
+        let (saved, _) = save(vec![chunk(b"", 0, None)], MAX_DOWNLOAD).await;
+        assert_eq!(saved, Ok((0, Vec::new())));
+    }
+
+    /// A download refuses a service that lies, and removes what it wrote:
+    /// it copies a file of the first chunk's size, up to its own limit.
+    #[tokio::test]
+    async fn downloads_refuse_a_lying_service() {
+        // Over the limit, refused before more is asked for or written.
+        let (saved, asked) = save(vec![chunk(b"abcd", 11, Some(4))], 10).await;
+        let over = "The file is 11 bytes, over the limit of 10: a larger \
+                    --max-size copies it";
+        assert_eq!(saved.unwrap_err(), over);
+        assert_eq!(asked, [0]);
+
+        // A size other than the first chunk's.
+        let chunks = vec![chunk(b"abcd", 7, Some(4)), chunk(b"efgh", 8, None)];
+        let (saved, _) = save(chunks, MAX_DOWNLOAD).await;
+        assert_eq!(saved.unwrap_err(), "The file changed while it was copied");
+
+        // An end before the size: a short last chunk, or none.
+        let ended = |at| {
+            format!("The browser service ended the copy at {at} of 7 bytes")
+        };
+        let chunks = vec![chunk(b"abcd", 7, Some(4)), chunk(b"ef", 7, None)];
+        let (saved, _) = save(chunks, MAX_DOWNLOAD).await;
+        assert_eq!(saved.unwrap_err(), ended(6));
+        let (saved, _) = save(vec![chunk(b"", 7, None)], MAX_DOWNLOAD).await;
+        assert_eq!(saved.unwrap_err(), ended(0));
+
+        let long = vec![0; MAX_CHUNK + 1];
+        let lies = [
+            // A chunk over its bound.
+            vec![chunk(&long, MAX_DOWNLOAD, Some(long.len() as u64))],
+            // A chunk past the file's size.
+            vec![chunk(b"abcdefgh", 7, None)],
+            // A next that makes no progress, or skips.
+            vec![chunk(b"abcd", 7, Some(4)), chunk(b"", 7, Some(4))],
+            vec![chunk(b"abcd", 7, Some(5))],
+        ];
+        let malformed = "The browser service's answer is malformed";
+        for chunks in lies {
+            let (saved, _) = save(chunks, MAX_DOWNLOAD).await;
+            assert_eq!(saved.unwrap_err(), malformed);
+        }
     }
 
     /// `type` takes whatever it is given, so that it says to use `fill`,
