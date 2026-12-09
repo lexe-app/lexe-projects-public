@@ -19,7 +19,7 @@ pub mod site;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use async_trait::async_trait;
@@ -48,7 +48,10 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use secrecy::{ExposeSecret, Secret};
 use serde_json::{Map, Value, json};
-use tracing::subscriber::DefaultGuard;
+use tracing::{
+    Dispatch,
+    subscriber::{DefaultGuard, NoSubscriber},
+};
 
 use self::backend::{FakeBackend, Password};
 use crate::{
@@ -401,6 +404,15 @@ pub struct Lines(Arc<Mutex<Vec<u8>>>);
 impl Lines {
     /// Collects the lines logged on this thread until the guard drops.
     pub fn capture() -> (Self, DefaultGuard) {
+        // While tracing knows of only one dispatcher, the first thread to
+        // reach a callsite decides for every thread whether it logs there,
+        // so another test's thread, which logs nowhere, could turn a
+        // callsite off for this one. With a second dispatcher, each thread's
+        // own decides, so one is kept for good.
+        static SECOND: LazyLock<Dispatch> =
+            LazyLock::new(|| Dispatch::new(NoSubscriber::default()));
+        LazyLock::force(&SECOND);
+
         let lines = Self::default();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
