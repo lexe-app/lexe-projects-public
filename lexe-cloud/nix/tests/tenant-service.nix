@@ -1,4 +1,4 @@
-# Two slots' instances of a tenant service at once, on a VM: each runs as a
+# Two slots' instances of a container service at once, on a VM: each runs as a
 # user of its own, in a PID namespace of its own, and neither sees, reads or
 # signals the other. hostd is a stand-in; the test writes each instance's
 # files where hostd does, and starts it as hostd does.

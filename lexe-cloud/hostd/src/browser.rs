@@ -1,4 +1,4 @@
-//! `GET /tenants/{tenant_id}/browser?session=<id>`: the tenant's browser
+//! `GET /tenants/{tenant_id}/browser?session=<id>`: the container's browser
 //! service (`lexe-cloud browser serve`) over a WebSocket, sealed as its
 //! desktop is ([`desktop`]), under a session of its own. hostd carries the
 //! bytes both ways and parses none of them: the service reads its own
@@ -20,7 +20,7 @@ use crate::{
     session::SessionError,
 };
 
-/// Where the browser service listens in every tenant (`tenant.nix`).
+/// Where the browser service listens in every container (`tenant.nix`).
 const BROWSER_PORT: u16 = 5903;
 /// The largest message the client may send, as the desktop's: the CLI
 /// seals at most 64 KiB of a request in each.
@@ -86,7 +86,7 @@ mod test {
         assert_eq!(body.code, HostdErrorKind::NoSession.code());
     }
 
-    /// A tenant whose browser service doesn't answer is refused before its
+    /// A container whose browser service doesn't answer is refused before its
     /// socket opens, as one whose sound doesn't.
     #[tokio::test]
     async fn a_service_that_does_not_answer_is_refused() {

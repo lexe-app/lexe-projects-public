@@ -25,7 +25,7 @@ use tokio_tungstenite::{
     tungstenite::{self, protocol::WebSocketConfig},
 };
 
-/// How long one request may take. Starting a computer waits for its desktop.
+/// How long one request may take. Starting a container waits for its desktop.
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// How long connecting, or opening a stream, may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

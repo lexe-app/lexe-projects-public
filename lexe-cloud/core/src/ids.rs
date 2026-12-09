@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct HostId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
-/// One tenant's computer as the user sees it. Deleting and recreating
+/// One desktop, as the user sees it. Deleting and recreating
 /// it yields a new instance; its state is disposable.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize, Deserialize)]
 pub struct InstanceId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
-/// A tenant: the container (or, on the dedicated tier, the whole host)
-/// an instance currently runs in.
+/// A container (or, on the dedicated tier, the whole host) that an
+/// instance currently runs in.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize, Deserialize)]
 pub struct ContainerId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);

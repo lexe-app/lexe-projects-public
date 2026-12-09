@@ -1,10 +1,10 @@
-//! The host's tenant slots and the tenants in them. A slot is a container
+//! The host's slots and the containers in them. A slot is a container
 //! the host declares (`lexe-cloud.tenantSlots`). Provisioning claims a free
-//! one for a tenant and starts its tenant service, if it asks for one, then
-//! boots its container on its instance volume while it waits for its data
+//! one for a container and starts its container service, if it asks for one,
+//! then boots it on its instance volume while it waits for its data
 //! disk, and brings the disk in as the container's home.
 //! Nothing outlives hostd: it starts with every slot empty, and sleeps every
-//! tenant when it stops.
+//! container when it stops.
 
 use std::{
     collections::VecDeque,
@@ -39,11 +39,11 @@ use crate::{
     storage::{DataDisk, NewVolume},
 };
 
-/// How long a claimed tenant waits for its data disk. Azure attaches a disk
+/// How long a claimed container waits for its data disk. Azure attaches a disk
 /// in seconds (8 s on staging, `lexe-cloud/doc/EXPERIMENTS.md`), but the
 /// control plane waits up to 10 minutes for an Azure operation.
 const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// How often a tenant waiting for its data disk looks for it: every
+/// How often a container waiting for its data disk looks for it: every
 /// [`DATA_DISK_POLL_EARLY`] in the wait's first [`DATA_DISK_EARLY`], within
 /// which an attach ends, and every [`DATA_DISK_POLL`] after, or after a
 /// failed look-up in the cloud. A look probes each attached disk with
@@ -51,38 +51,38 @@ const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DATA_DISK_EARLY: Duration = Duration::from_secs(30);
 const DATA_DISK_POLL_EARLY: Duration = Duration::from_millis(100);
 const DATA_DISK_POLL: Duration = Duration::from_secs(1);
-/// How many slept tenants hostd remembers, to refuse: far more than a host
+/// How many slept containers hostd remembers, to refuse: far more than a host
 /// has wakes in flight.
 const MAX_SLEPT: usize = 1024;
 
 pub struct Containers {
     runner: Runner,
-    /// Every slot, with its tenant.
+    /// Every slot, with its container.
     slots: Mutex<Vec<Slot>>,
     /// Serializes what starts and stops what is in the slots.
     ops: tokio::sync::Mutex<()>,
-    /// Sent whenever a tenant changes state, for whoever waits on one.
+    /// Sent whenever a container changes state, for whoever waits on one.
     changed: watch::Sender<()>,
     /// Numbers the claims, so that a provisioning task knows whether the
-    /// tenant in its slot is still the one it claimed.
+    /// container in its slot is still the one it claimed.
     claims: AtomicU64,
-    /// The latest [`MAX_SLEPT`] tenants slept. A tenant's id is new at every
-    /// wake, so a request for one of these comes from a wake that is over,
-    /// and is refused.
+    /// The latest [`MAX_SLEPT`] containers slept. A container's id is new at
+    /// every wake, so a request for one of these comes from a wake that is
+    /// over, and is refused.
     slept: Mutex<VecDeque<ContainerId>>,
     /// Set as hostd shuts down, under the `slots` lock, after which nothing
     /// is claimed.
     shutting_down: AtomicBool,
 }
 
-/// Why a tenant did not provision or sleep.
+/// Why a container did not provision or sleep.
 #[derive(Debug, thiserror::Error)]
 pub enum ContainerError {
     #[error("Wrong root secret: the data disk does not open with it")]
     WrongRootSecret,
     #[error("No container {0} on this host")]
     NotFound(ContainerId),
-    /// The request does not fit the host's tenants or attached disks.
+    /// The request does not fit the host's containers or attached disks.
     #[error("{0}")]
     Conflict(String),
     #[error("No free slot on this host")]
@@ -105,7 +105,7 @@ struct Slot {
     container: Option<Container>,
 }
 
-/// A tenant in its slot.
+/// A container in its slot.
 struct Container {
     status: ContainerStatus,
     /// Who opens its desktop, once it has run.
@@ -130,17 +130,17 @@ struct Asked {
 
 /// What a provision request gets in [`Containers::claim_slot`].
 enum Claim {
-    /// The tenant runs already, with this service, and its data disk
+    /// The container runs already, with this service, and its data disk
     /// `formatted` in this wake or not.
     Running {
         status: ContainerStatus,
         service: Option<ContainerService>,
         formatted: bool,
     },
-    /// Another request is provisioning the tenant, which asked for the same
+    /// Another request is provisioning the container, which asked for the same
     /// or not.
     InFlight { status: ContainerStatus, same: bool },
-    /// This slot, now claimed for the tenant.
+    /// This slot, now claimed for the container.
     Claimed { slot: String, claim: u64 },
 }
 
@@ -176,11 +176,11 @@ impl Containers {
         self.runner.reset(&names).await
     }
 
-    /// Provisions `req`'s tenant: claims it a slot and starts its service,
+    /// Provisions `req`'s container: claims it a slot and starts its service,
     /// tells `claimed`, then boots its container and brings its home in
     /// ([`Self::start`]). Returns once it runs, or with why it doesn't.
     ///
-    /// A tenant that runs already is returned as it is, once `req`'s host
+    /// A container that runs already is returned as it is, once `req`'s host
     /// secret opens its disk, if `req` asks for its service, and doesn't
     /// expect an existing disk where this wake formatted one. A request for
     /// one that another provisions waits until that ends, and then goes on
@@ -253,7 +253,7 @@ impl Containers {
         self.start(&slot, claim, req, timer).await
     }
 
-    /// Stops whatever a failed tenant left in `slot`, then starts `req`'s
+    /// Stops whatever a failed container left in `slot`, then starts `req`'s
     /// service there, if it has one. The caller holds `ops`.
     async fn start_service(
         &self,
@@ -278,7 +278,7 @@ impl Containers {
         Ok(())
     }
 
-    /// Boots the container of the tenant `claim` put in `slot` while it waits
+    /// Boots the container `claim` put in `slot` while it waits
     /// for its data disk, then opens the disk as the container's home and
     /// brings it in. Its status gets the steps `timer` timed once the start
     /// ends.
@@ -339,7 +339,7 @@ impl Containers {
         Ok(status)
     }
 
-    /// Boots the container of the tenant `claim` put in `slot` as far as it
+    /// Boots the container `claim` put in `slot` as far as it
     /// boots without its home, on its instance volume, made first unless the
     /// host has it, timing each step, failed or not, with `timer`. Returns
     /// the volume if made, to be placed once the home opens.
@@ -368,7 +368,7 @@ impl Containers {
         started.map(|()| new)
     }
 
-    /// Brings the home of the tenant in `slot`, its data disk `disk`, into
+    /// Brings the home of the container in `slot`, its data disk `disk`, into
     /// its booted container, placing `new`, and waits for its desktop,
     /// timing each step, failed or not, with `timer`.
     async fn bring_home(
@@ -388,9 +388,9 @@ impl Containers {
         desktop
     }
 
-    /// Waits until the data disk of `req`'s tenant, which `claim` put in
+    /// Waits until the data disk of `req`'s container, which `claim` put in
     /// `slot`, is attached, for at most [`DATA_DISK_TIMEOUT`], unless the
-    /// tenant sleeps first, and returns it. A failed look-up in the cloud
+    /// container sleeps first, and returns it. A failed look-up in the cloud
     /// says nothing yet, so the wait goes on.
     async fn wait_for_disk(
         &self,
@@ -426,7 +426,7 @@ impl Containers {
     }
 
     /// Stops whatever `claim` started in `slot`, so that no key outlives
-    /// it, and marks its tenant failed, to show why, unless it slept first.
+    /// it, and marks its container failed, to show why, unless it slept first.
     /// The caller holds `ops`. Returns `err`.
     async fn fail(
         &self,
@@ -475,9 +475,9 @@ impl Containers {
         }
     }
 
-    /// Stops a tenant's service and container and closes its volumes, which
-    /// frees its slot. A tenant still waiting for its data disk stops
-    /// waiting.
+    /// Stops a container's service and the container, and closes its volumes,
+    /// which frees its slot. A container still waiting for its data disk
+    /// stops waiting.
     pub async fn sleep(
         &self,
         container_id: &ContainerId,
@@ -498,7 +498,7 @@ impl Containers {
         Ok(())
     }
 
-    /// Sleeps every tenant, for shutdown, after which nothing is claimed:
+    /// Sleeps every container, for shutdown, after which nothing is claimed:
     /// so no provisioning still in progress takes a slot again.
     pub async fn sleep_all(&self) {
         let container_ids = {
@@ -534,7 +534,7 @@ impl Containers {
         }
     }
 
-    /// Every tenant on the host, as [`Self::status`] gives each.
+    /// Every container on the host, as [`Self::status`] gives each.
     pub async fn list(&self) -> Vec<ContainerStatus> {
         let containers = self
             .slots
@@ -551,7 +551,7 @@ impl Containers {
         checked
     }
 
-    /// The tenant, with whether its service runs. A running tenant whose
+    /// The container, with whether its service runs. A running container whose
     /// container has stopped is marked failed.
     pub async fn status(
         &self,
@@ -562,13 +562,13 @@ impl Containers {
         Some(self.check(container).await)
     }
 
-    /// Who opens the tenant's desktop, once it has run.
+    /// Who opens the container's desktop, once it has run.
     pub fn owner(&self, container_id: &ContainerId) -> Option<UserPk> {
         self.find(container_id, |container| container.owner)
             .flatten()
     }
 
-    /// Calls `f` with tenant `container_id`, if the host has it.
+    /// Calls `f` with container `container_id`, if the host has it.
     fn find<T>(
         &self,
         container_id: &ContainerId,
@@ -615,8 +615,8 @@ impl Containers {
         container
     }
 
-    /// Claims the slot `req`'s tenant gets, waiting for its data disk,
-    /// unless the tenant runs or provisions already.
+    /// Claims the slot `req`'s container gets, waiting for its data disk,
+    /// unless the container runs or provisions already.
     fn claim_slot(
         &self,
         req: &ProvisionRequest,
@@ -680,7 +680,7 @@ impl Containers {
         })
     }
 
-    /// Refuses a tenant slept before, and every tenant once hostd shuts
+    /// Refuses a container slept before, and every container once hostd shuts
     /// down. The caller holds the `slots` lock, under which hostd starts to
     /// shut down.
     fn check_live(
@@ -696,7 +696,7 @@ impl Containers {
         Ok(())
     }
 
-    /// Adds `container_id` to the tenants [`Self::check_live`] refuses.
+    /// Adds `container_id` to the containers [`Self::check_live`] refuses.
     fn remember_slept(&self, container_id: &ContainerId) {
         let mut slept = self.slept.lock().unwrap();
         if slept.len() == MAX_SLEPT {
@@ -705,7 +705,7 @@ impl Containers {
         slept.push_back(*container_id);
     }
 
-    /// The status of the tenant `claim` put in `slot`, unless it has slept.
+    /// The status of the container `claim` put in `slot`, unless it has slept.
     fn claimed_status(
         &self,
         slot: &str,
@@ -717,13 +717,14 @@ impl Containers {
         .flatten()
     }
 
-    /// Whether the tenant `claim` put in `slot` is still there, or has slept.
+    /// Whether the container `claim` put in `slot` is still there, or has
+    /// slept.
     fn holds(&self, slot: &str, claim: u64) -> bool {
         self.with_container(slot, |container| container.claim == claim)
             .unwrap_or(false)
     }
 
-    /// Sets the state of the tenant in `slot` and returns its status.
+    /// Sets the state of the container in `slot` and returns its status.
     fn set_state(&self, slot: &str, state: ContainerState) -> ContainerStatus {
         let status = self
             .with_container(slot, |container| {
@@ -736,8 +737,8 @@ impl Containers {
         status
     }
 
-    /// Sets the start steps of the tenant `claim` put in `slot`, unless it has
-    /// slept.
+    /// Sets the start steps of the container `claim` put in `slot`, unless it
+    /// has slept.
     fn set_steps(&self, slot: &str, claim: u64, steps: StartSteps) {
         self.with_container(slot, |container| {
             if container.claim == claim {
@@ -746,7 +747,7 @@ impl Containers {
         });
     }
 
-    /// Records whether the service of the tenant in `slot` runs.
+    /// Records whether the service of the container in `slot` runs.
     fn set_service_running(&self, slot: &str, running: bool) {
         self.with_container(slot, |container| {
             if let Some(service) = &mut container.status.service {
@@ -790,7 +791,7 @@ impl Containers {
         self.changed.send_replace(());
     }
 
-    /// Calls `f` with the tenant in `slot`, if there is one.
+    /// Calls `f` with the container in `slot`, if there is one.
     fn with_container<T>(
         &self,
         slot: &str,
@@ -802,9 +803,9 @@ impl Containers {
     }
 }
 
-/// The index of the slot a tenant with these ids (tenant, instance and data
-/// disk) has or gets: its own, or else a free one. Refuses ids another
-/// tenant here uses, and a tenant here with other ids.
+/// The index of the slot a container with these ids (container, instance and
+/// data disk) has or gets: its own, or else a free one. Refuses ids another
+/// container here uses, and a container here with other ids.
 fn find_slot(
     slots: &[Slot],
     (container_id, instance_id, data_disk_id): (
@@ -850,7 +851,7 @@ fn now_ms() -> u64 {
     since_epoch.map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Times a tenant's start, from its request, step by step.
+/// Times a container's start, from its request, step by step.
 struct StartTimer {
     last: Instant,
     steps: StartSteps,
@@ -918,7 +919,7 @@ mod test {
         }
     }
 
-    /// Asserts that the host's one tenant failed, saying `why`.
+    /// Asserts that the host's one container failed, saying `why`.
     async fn assert_failed(containers: &Containers, why: &str) {
         let [container] = containers.list().await.try_into().unwrap();
         let ContainerState::Failed { message } = container.state else {
@@ -948,8 +949,8 @@ mod test {
         containers.provision(req, oneshot::channel().0).await
     }
 
-    /// Tenant `n`'s desktop's next wake: a new tenant, on the same instance
-    /// and data disk as [`request`]'s.
+    /// Container `n`'s desktop's next wake: a new container, on the same
+    /// instance and data disk as [`request`]'s.
     fn rewoken(n: u8, root_secret: u8) -> ProvisionRequest {
         ProvisionRequest {
             container_id: ContainerId::from_array([n | 0x80; 16]),
@@ -957,7 +958,7 @@ mod test {
         }
     }
 
-    /// Tenant `n`'s request, with its own instance and data disk.
+    /// Container `n`'s request, with its own instance and data disk.
     fn request(n: u8, root_secret: u8) -> ProvisionRequest {
         ProvisionRequest::new(
             ContainerId::from_array([n; 16]),
@@ -986,7 +987,7 @@ mod test {
         let containers = containers(&["slot1", "slot2"]);
         provision(&containers, &request(1, 1)).await.unwrap();
 
-        // Another tenant on the first one's data disk.
+        // Another container on the first one's data disk.
         let mut req = request(2, 2);
         req.data_disk_id = DataDiskId::from_array([1; 16]);
         let err = provision(&containers, &req).await.unwrap_err();
@@ -1033,7 +1034,7 @@ mod test {
         let err = containers.sleep(&container_id).await.unwrap_err();
         assert!(matches!(err, ContainerError::NotFound(_)), "{err}");
 
-        // At the next wake, a wrong root secret fails the tenant, which
+        // At the next wake, a wrong root secret fails the container, which
         // starts again where it was with the right one. The instance volume
         // the host has already shows it, before the container boots.
         let err = provision(&containers, &rewoken(1, 2)).await.unwrap_err();
@@ -1056,7 +1057,7 @@ mod test {
         assert_eq!(containers.list().await, []);
     }
 
-    /// A tenant's service starts with it, with the secret its host secret
+    /// A container's service starts with it, with the secret its host secret
     /// derives for it, and stops before its container as it sleeps.
     #[tokio::test]
     async fn services_start_with_their_container_and_stop_first() {
@@ -1082,7 +1083,7 @@ mod test {
         assert_eq!(stopped(&containers), ["service slot1", "container slot1"]);
     }
 
-    /// A tenant that fails to start stops its service, which started first.
+    /// A container that fails to start stops its service, which started first.
     #[tokio::test]
     async fn a_failed_container_stops_its_service() {
         let out = tempfile::tempdir().unwrap();
@@ -1129,7 +1130,7 @@ mod test {
         (claimed_rx.await.unwrap(), task)
     }
 
-    /// A tenant whose data disk isn't attached yet has its slot and its
+    /// A container whose data disk isn't attached yet has its slot and its
     /// service at once, and starts once the disk arrives.
     #[tokio::test]
     async fn services_start_before_the_disk_arrives() {
@@ -1160,7 +1161,7 @@ mod test {
     }
 
     /// A blank disk arriving for a request that expects one with data fails
-    /// the tenant, and stops its service.
+    /// the container, and stops its service.
     #[tokio::test]
     async fn a_blank_disk_fails_a_container_that_expects_data() {
         let out = tempfile::tempdir().unwrap();
@@ -1189,7 +1190,7 @@ mod test {
         assert_eq!(disk, DataDiskState::Blank);
     }
 
-    /// A tenant put to sleep while it waits for its disk stops waiting, and
+    /// A container put to sleep while it waits for its disk stops waiting, and
     /// its service stops.
     #[tokio::test]
     async fn sleep_ends_the_wait_for_the_disk() {
@@ -1219,7 +1220,7 @@ mod test {
         (format!("{id}.img"), format!("{id}.{container_id}.new"))
     }
 
-    /// A tenant's container boots while it waits for its data disk, on its
+    /// A container boots while it waits for its data disk, on its
     /// instance volume, made first unless the host has it already, and
     /// placed only once the home opens.
     #[tokio::test(start_paused = true)]
@@ -1252,7 +1253,7 @@ mod test {
         assert_eq!(fake.instance_files(), [placed.as_str()]);
     }
 
-    /// An instance volume made for a start that fails, or ends as its tenant
+    /// An instance volume made for a start that fails, or ends as its container
     /// sleeps, is deleted, and the container booted on it stopped: a wrong
     /// root secret, which only the data disk shows, leaves none for a later
     /// wake to open.
@@ -1286,7 +1287,7 @@ mod test {
         containers.sleep(&right.container_id).await.unwrap();
         let made = fake.instance_files();
 
-        // A new tenant whose disk is blank, but should have data.
+        // A new container whose disk is blank, but should have data.
         let blank = ProvisionRequest {
             expect_existing: true,
             ..request(2, 2)
@@ -1297,7 +1298,7 @@ mod test {
         assert_eq!(fake.instance_files(), made);
         containers.sleep(&blank.container_id).await.unwrap();
 
-        // A new tenant slept while it waits for its disk.
+        // A new container slept while it waits for its disk.
         fake.detach_all();
         let req = request(3, 3);
         let (_, new) = instance_files(&req);
@@ -1338,7 +1339,7 @@ mod test {
         assert_eq!(fake.instance_files(), [placed]);
     }
 
-    /// A disk that never arrives fails its tenant once its time is up.
+    /// A disk that never arrives fails its container once its time is up.
     #[tokio::test(start_paused = true)]
     async fn waits_for_the_disk_only_so_long() {
         let containers = containers(&["slot1"]);
@@ -1384,7 +1385,7 @@ mod test {
         }
     }
 
-    /// A tenant's status times the steps of its start once it runs. A fake
+    /// A container's status times the steps of its start once it runs. A fake
     /// host's runner takes no time.
     #[tokio::test(start_paused = true)]
     async fn a_start_reports_its_steps() {
@@ -1420,7 +1421,7 @@ mod test {
         assert_eq!(containers.list().await, [status]);
     }
 
-    /// A request for a tenant that another provisions waits for it to end,
+    /// A request for a container that another provisions waits for it to end,
     /// and is told it claimed at once if it has the same host secret.
     #[tokio::test]
     async fn requests_for_a_container_in_flight_wait_for_it() {
@@ -1449,7 +1450,7 @@ mod test {
         assert!(matches!(err, ContainerError::WrongRootSecret), "{err}");
     }
 
-    /// A tenant put to sleep stays asleep. Neither a request that waited on
+    /// A container put to sleep stays asleep. Neither a request that waited on
     /// its provisioning nor one that crossed its sleep starts it again.
     #[tokio::test]
     async fn slept_containers_never_come_back() {
@@ -1514,7 +1515,7 @@ mod test {
         assert!(!running.unwrap());
     }
 
-    /// A service that exits shows as not running in its tenant's status.
+    /// A service that exits shows as not running in its container's status.
     #[tokio::test]
     async fn a_crashed_service_shows_in_the_status() {
         let commands = [("crash".to_owned(), "exit 3".to_owned())];
@@ -1536,7 +1537,7 @@ mod test {
         panic!("The service never showed as stopped");
     }
 
-    /// A request for a tenant that runs must ask for its service, with the
+    /// A request for a container that runs must ask for its service, with the
     /// same config. Its owner is then the latest such request's.
     #[tokio::test]
     async fn a_running_container_keeps_its_service() {

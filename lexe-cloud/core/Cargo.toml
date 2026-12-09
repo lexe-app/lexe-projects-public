@@ -24,7 +24,7 @@ lexe-std = { workspace = true }
 # --- WORKSPACE --- #
 
 base64 = { workspace = true }
-# Intel's collateral, which a key host verifies a target's TD quote with.
+# Intel's collateral, which a KMS host verifies a target's TD quote with.
 dcap-qvl = { workspace = true }
 # ECDSA P-256, which checks hostd's signatures (`HostSig`).
 ring = { workspace = true }

@@ -1,6 +1,6 @@
-# The lexe.cloud host and its tenant slots: the system a host switched in
-# place runs, and the one the measured image is built from. The log its key
-# service trusts is its environment's, which the flake sets.
+# The lexe.cloud host and its slots: the system a host switched in
+# place runs, and the one the measured image is built from. The log its KMS
+# trusts is its environment's, which the flake sets.
 { config, ... }:
 {
   networking.hostName = "lexe-cloud-host";
@@ -8,7 +8,7 @@
   lexe-cloud = {
     release.version = "0.0.53";
 
-    # Azure's wire server, also its recursive resolver, which tenants reach
+    # Azure's wire server, also its recursive resolver, which containers reach
     # only through the host's.
     tenantDeniedNetworks = [ "168.63.129.16/32" ];
 
@@ -20,7 +20,7 @@
     };
   };
 
-  # hostd labels each tenant service's secret with the service's name, so
+  # hostd labels each container service's secret with the service's name, so
   # renaming lexe.bot's would change every cloud home's secret.
   assertions = [
     {

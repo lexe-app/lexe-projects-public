@@ -1,12 +1,12 @@
-//! The key service (`lexe_cloud_core::kms`), on a host whose image
-//! names a target policy: owners' deposits, kept in memory only, and their
+//! The KMS (`lexe_cloud_core::kms`), on a host whose image
+//! names a target policy: owners' cached keys, kept in memory only, and their
 //! release to other hosts, which it verifies first as a client would, by
 //! that policy alone; and its handoff of all it holds to the KMS host that
 //! replaces it, which it verifies likewise, and as a KMS host.
 //!
-//! Nothing here outlives hostd: deposits, records, limits, the floor and
+//! Nothing here outlives hostd: cached keys, records, limits, the floor and
 //! the keys and nonces it issued all go when it stops, unless it handed them
-//! off, and a host secret is zeroized as its deposit is replaced, withdrawn,
+//! off, and a host secret is zeroized as its cached key is replaced, withdrawn,
 //! handed off, forgotten or dropped.
 
 use std::{
@@ -55,21 +55,21 @@ use crate::{
     tls::HostKey,
 };
 
-/// How long a deposit key, a release nonce, or a handoff's nonce or key may
+/// How long a sealing key, a release nonce, or a handoff's nonce or key may
 /// wait to be used.
 const ISSUED_TTL: Duration = Duration::from_secs(60);
-/// How many deposit keys, and how many release nonces, may wait at once.
+/// How many sealing keys, and how many release nonces, may wait at once.
 const MAX_PENDING: usize = 16;
 /// How many releases an owner's records keep, the latest.
 const MAX_RECORDS: usize = 64;
 /// The window the release limits count in.
 const LIMIT_WINDOW: Duration = Duration::from_secs(60 * 60);
-/// The most releases of one owner's deposit in [`LIMIT_WINDOW`].
+/// The most releases of one owner's cached key in [`LIMIT_WINDOW`].
 const RELEASES_PER_OWNER: usize = 6;
 /// The most releases to one host, by its VM, in [`LIMIT_WINDOW`]: a shared
 /// host's 4 slots, each woken 4 times.
 const RELEASES_PER_HOST: usize = 16;
-/// How many handoff links a key host keeps, the latest.
+/// How many handoff links a KMS host keeps, the latest.
 const MAX_LINKS: usize = 64;
 
 pub struct Kms {
@@ -80,10 +80,10 @@ pub struct Kms {
     cert_key: CertKey,
     /// What targets must pass, as the image names it.
     policy: TargetPolicy,
-    /// The most owners it holds at once, with a deposit or only records of
-    /// one, so also the most deposits.
+    /// The most owners it holds at once, with a cached key or only records of
+    /// one, so also the most cached keys.
     max_cached_keys: usize,
-    /// How long it holds a deposit before it drops it.
+    /// How long it holds a cached key before it drops it.
     cached_key_lifetime: Duration,
     state: Mutex<KeyState>,
 }
@@ -91,7 +91,7 @@ pub struct Kms {
 #[allow(clippy::large_enum_variant)] // One per hostd
 enum KeyState {
     Serving(Serving),
-    /// It handed all it held to another key host, so it holds nothing and
+    /// It handed all it held to another KMS host, so it holds nothing and
     /// takes nothing until hostd restarts.
     HandedOff {
         /// The links that led to it, oldest first, then its own.
@@ -100,21 +100,21 @@ enum KeyState {
 }
 
 struct Serving {
-    /// Deposit keys issued and not used yet, at most one per owner.
+    /// Sealing keys issued and not used yet, at most one per owner.
     sealing_keys: HashMap<UserPk, Issued<SealingKey>>,
     /// Release nonces issued and not used yet, with their owners.
     release_nonces: HashMap<Nonce, Issued<UserPk>>,
     /// The nonce of its own handoff, issued and not used yet.
     handoff_nonce: Option<Issued<Nonce>>,
-    /// Its takeover from another key host, between its steps.
+    /// Its takeover from another KMS host, between its steps.
     takeover: Option<Issued<Takeover>>,
     held: Holdings,
 }
 
-/// What a handoff moves: the deposits, their records, the limits' counts,
+/// What a handoff moves: the cached keys, their records, the limits' counts,
 /// the floor and the links.
 struct Holdings {
-    /// Owners with a deposit, or with records of one.
+    /// Owners with a cached key, or with records of one.
     owners: HashMap<UserPk, Owner>,
     /// When each host, by its VM, was released to within the window.
     hosts: HashMap<Sha256Digest, VecDeque<Instant>>,
@@ -139,7 +139,7 @@ struct Issued<T> {
 
 #[derive(Default)]
 struct Owner {
-    /// Boxed, so that the deposit stays where it is as the owners' map
+    /// Boxed, so that the cached key stays where it is as the owners' map
     /// grows, and leaves no copy of its secret behind.
     cached_key: Option<Box<HeldCachedKey>>,
     /// The latest releases, oldest first.
@@ -161,7 +161,7 @@ struct VerifiedTarget {
     floor: Option<Floor>,
 }
 
-/// Why the key service refused a request.
+/// Why the KMS refused a request.
 #[derive(Debug, thiserror::Error)]
 pub enum KmsError {
     #[error("Too many sealing keys or release nonces wait to be used")]
@@ -226,9 +226,9 @@ pub enum KmsError {
 }
 
 impl Kms {
-    /// A key service whose host runs `release`, which releases to hosts that
-    /// pass `policy`, and holds at most `max_cached_keys` owners, each deposit
-    /// for `cached_key_lifetime`.
+    /// A KMS whose host runs `release`, which releases to hosts that
+    /// pass `policy`, and holds at most `max_cached_keys` owners, each cached
+    /// key for `cached_key_lifetime`.
     pub fn new(
         host_key: Arc<HostKey>,
         policy: TargetPolicy,
@@ -263,7 +263,7 @@ impl Kms {
         }
     }
 
-    /// Issues a fresh deposit key for `request`'s owner, in place of any it
+    /// Issues a fresh sealing key for `request`'s owner, in place of any it
     /// has.
     pub fn sealing_key(
         &self,
@@ -284,8 +284,8 @@ impl Kms {
         Ok(response)
     }
 
-    /// Opens `sealed` with its owner's deposit key, which then opens nothing
-    /// else whether or not this succeeds, and holds the deposit in place of
+    /// Opens `sealed` with its owner's sealing key, which then opens nothing
+    /// else whether or not this succeeds, and holds the cached key in place of
     /// any the owner had, or withdraws it. Answers with what it then holds,
     /// signed over the key's transcript.
     pub fn cache_key(
@@ -352,7 +352,7 @@ impl Kms {
         })
     }
 
-    /// The owner's deposit and records, for `request`, which the owner must
+    /// The owner's cached key and records, for `request`, which the owner must
     /// have signed.
     pub fn records(
         &self,
@@ -382,7 +382,7 @@ impl Kms {
         })
     }
 
-    /// A nonce for one release of the owner's deposit, if it has one and is
+    /// A nonce for one release of the owner's cached key, if it has one and is
     /// within its limit.
     pub fn begin(
         &self,
@@ -402,24 +402,24 @@ impl Kms {
         Ok(ReleaseBeginResponse { nonce })
     }
 
-    /// Releases the owner's deposit to the target, at `now`, as a provision
+    /// Releases the owner's cached key to the target, at `now`, as a provision
     /// request sealed to the target's provision key. In this order:
     ///
     /// 1. The nonce, which this request uses up whatever follows, must be the
-    ///    owner's; the owner must hold a deposit and be within its limit.
+    ///    owner's; the owner must hold a cached key and be within its limit.
     /// 2. The target must pass verification by the policy, as a client verifies
     ///    a host, for the nonce, at no older a release and checkpoint than the
     ///    floor ([`VerifiedTarget::verify`]).
-    /// 3. Under one lock with what follows: the owner must still hold a
-    ///    deposit, and both the owner and the target's VM be within their
-    ///    limits, and the target's release must be no older than the floor as
-    ///    it is now, which another release may have raised meanwhile.
+    /// 3. Under one lock with what follows: the owner must still hold a cached
+    ///    key, and both the owner and the target's VM be within their limits,
+    ///    and the target's release must be no older than the floor as it is
+    ///    now, which another release may have raised meanwhile.
     /// 4. The provision key must not be for a blank disk, and must be the
-    ///    attested target's, for the request's tenant, the deposit's instance
-    ///    and data disk, and the nonce.
+    ///    attested target's, for the request's container, the cached key's
+    ///    instance and data disk, and the nonce.
     /// 5. Seals the request, which expects an existing data disk and runs the
-    ///    deposit's tenant service, then counts and records the release, and
-    ///    raises the floor, which only ever rises.
+    ///    cached key's container service, then counts and records the release,
+    ///    and raises the floor, which only ever rises.
     pub fn release(
         &self,
         request: &ReleaseRequest,
@@ -751,7 +751,7 @@ impl Kms {
         })
     }
 
-    /// Drops any deposit for each of `request`'s desktops, which the control
+    /// Drops any cached key for each of `request`'s desktops, which the control
     /// plane deleted, as a withdrawal does: its owner keeps its records.
     pub fn forget(&self, request: &ForgetRequest) -> Result<(), KmsError> {
         let forgotten = request.instance_ids.iter().collect::<HashSet<_>>();
@@ -775,7 +775,7 @@ impl KeyState {
     }
 
     /// What it holds while it serves clients, which it doesn't while it takes
-    /// over from another key host: not until it has taken all the other held,
+    /// over from another KMS host: not until it has taken all the other held,
     /// or its takeover expires.
     fn serving_clients(&mut self) -> Result<&mut Serving, KmsError> {
         let serving = self.serving()?;
@@ -788,7 +788,7 @@ impl KeyState {
 }
 
 impl Holdings {
-    /// Drops every deposit that has expired at `now`, in seconds since the
+    /// Drops every cached key that has expired at `now`, in seconds since the
     /// Unix epoch.
     fn drop_expired(&mut self, now: u64) {
         self.drop_cached_keys(
@@ -797,8 +797,8 @@ impl Holdings {
         );
     }
 
-    /// Drops every deposit that `drop` picks, logging `why` for each, and
-    /// every owner then left with neither a deposit nor records.
+    /// Drops every cached key that `drop` picks, logging `why` for each, and
+    /// every owner then left with neither a cached key nor records.
     fn drop_cached_keys(
         &mut self,
         drop: impl Fn(&HeldCachedKey) -> bool,
@@ -814,7 +814,7 @@ impl Holdings {
         self.owners.retain(|_, owner| !empty(owner));
     }
 
-    /// Checks that `owner` holds a deposit, unexpired, and is within its
+    /// Checks that `owner` holds a cached key, unexpired, and is within its
     /// limit at `now`.
     fn check_owner(
         &mut self,
@@ -870,7 +870,7 @@ impl Holdings {
         }
     }
 
-    /// Counts a release of `owner`'s deposit at `now` against both limits,
+    /// Counts a release of `owner`'s cached key at `now` against both limits,
     /// and records it.
     fn record(&mut self, owner: &UserPk, record: ReleaseRecord, now: Instant) {
         self.hosts.entry(record.host).or_default().push_back(now);
@@ -882,7 +882,7 @@ impl Holdings {
         }
     }
 
-    /// How many deposits it holds.
+    /// How many cached keys it holds.
     fn cached_keys(&self) -> usize {
         self.owners
             .values()
@@ -890,8 +890,8 @@ impl Holdings {
             .count()
     }
 
-    /// Checks that it holds no deposit, record or link, as a key host must to
-    /// take over from another.
+    /// Checks that it holds no cached key, record or link, as a KMS host must
+    /// to take over from another.
     fn check_empty(&self) -> Result<(), KmsError> {
         let Self {
             owners,
@@ -906,7 +906,7 @@ impl Holdings {
     }
 
     /// Moves out all it holds at `now`, `unix_now` in seconds since the Unix
-    /// epoch, as a handoff carries it: every deposit unexpired, and every
+    /// epoch, as a handoff carries it: every cached key unexpired, and every
     /// release within its window by how many seconds ago it was sealed. It
     /// keeps its floor.
     fn hand_off(&mut self, unix_now: u64, now: Instant) -> HandoffState {
@@ -943,7 +943,7 @@ impl Holdings {
     }
 
     /// Takes all `state` holds, at `now`, `unix_now` in seconds since the
-    /// Unix epoch: each deposit until the expiry it came with, unless that
+    /// Unix epoch: each cached key until the expiry it came with, unless that
     /// has passed, each release counted from when it was sealed, the floor,
     /// part by part where it is higher, and the links.
     fn take_over(&mut self, state: HandoffState, unix_now: u64, now: Instant) {
@@ -1079,9 +1079,9 @@ impl VerifiedTarget {
 
 // --- Routes --- //
 
-/// The host's key service, or 404 `NoKms` without one. Unless
-/// `reads_only`, the host is a key host from then on, or else 409
-/// `ContainerHost` if it runs tenants.
+/// The host's KMS, or 404 `NoKms` without one. Unless
+/// `reads_only`, the host is a KMS host from then on, or else 409
+/// `ContainerHost` if it runs containers.
 async fn kms_of(
     state: &RouterState,
     reads_only: bool,
@@ -1096,7 +1096,7 @@ async fn kms_of(
 
 /// `POST /keys/kms`, with the control plane's token: makes this host a KMS
 /// host now, before any client asks it for a key, so that its attestation
-/// says so from then on. Again on a KMS host, it does nothing; a tenant host
+/// says so from then on. Again on a KMS host, it does nothing; a container host
 /// refuses it with 409 `ContainerHost`.
 pub async fn kms(
     _: ControlPlane,
@@ -1122,7 +1122,7 @@ pub async fn cache_key(
     Ok(LxJson(kms_of(&state, false).await?.cache_key(&sealed)?))
 }
 
-/// `POST /keys/records`, which any host with a key service answers.
+/// `POST /keys/records`, which any host with a KMS answers.
 pub async fn records(
     State(state): State<RouterState>,
     LxJson(request): LxJson<RecordsRequest>,
@@ -1209,14 +1209,14 @@ pub async fn forget(
     Ok(LxJson(Empty {}))
 }
 
-/// `GET /keys/handoffs`, which any host with a key service answers.
+/// `GET /keys/handoffs`, which any host with a KMS answers.
 pub async fn handoffs(
     State(state): State<RouterState>,
 ) -> Result<LxJson<Handoffs>, HostdApiError> {
     Ok(LxJson(kms_of(&state, true).await?.handoffs()?))
 }
 
-/// Runs `f` with the host's key service, as a key host, off the async
+/// Runs `f` with the host's KMS, as a KMS host, off the async
 /// runtime: verifying a host takes some milliseconds of CPU, and a handoff's
 /// state up to seconds.
 async fn off_runtime<T: Send + 'static>(
@@ -1274,14 +1274,14 @@ mod helpers {
         }
     }
 
-    /// The most a [`SealedHandoff`] may be, as JSON, from a key host that
+    /// The most a [`SealedHandoff`] may be, as JSON, from a KMS host that
     /// holds at most `max_cached_keys`: a state with as many owners of the
-    /// largest size, each with a deposit with a service config of the largest
-    /// size, [`MAX_RECORDS`] records and [`RELEASES_PER_OWNER`] releases,
-    /// each to a host of its own, and [`MAX_LINKS`] links, sealed and in
-    /// base64, with the new link. Each age is within the window, every other
-    /// number the most its type holds, and each version the longest without
-    /// a pre-release or build.
+    /// largest size, each with a cached key with a service config of the
+    /// largest size, [`MAX_RECORDS`] records and [`RELEASES_PER_OWNER`]
+    /// releases, each to a host of its own, and [`MAX_LINKS`] links, sealed
+    /// and in base64, with the new link. Each age is within the window,
+    /// every other number the most its type holds, and each version the
+    /// longest without a pre-release or build.
     pub(super) fn takeover_limit(max_cached_keys: usize) -> usize {
         fn json_len(value: &impl serde::Serialize) -> usize {
             serde_json::to_vec(value).expect("Serializes to JSON").len()
@@ -1388,7 +1388,7 @@ mod test {
     const AZURE_COLLATERAL: &str =
         include_str!("../../attest/tests/fixtures/azure-collateral.json");
 
-    /// A key service, and the host it runs on.
+    /// A KMS, and the host it runs on.
     struct KmsHost {
         service: Kms,
         host: Target,
@@ -1420,7 +1420,7 @@ mod test {
             Self::new(TargetPolicy::Fake, "0.1.0")
         }
 
-        /// The client's half of a deposit by `owner`, through both routes,
+        /// The client's half of a cached key by `owner`, through both routes,
         /// checked as the client checks it.
         fn cache_key(
             &self,
@@ -1449,7 +1449,7 @@ mod test {
             Ok((request, response))
         }
 
-        /// `owner`'s deposit, sealed to the key in `response`.
+        /// `owner`'s cached key, sealed to the key in `response`.
         fn seal(
             &self,
             owner: u8,
@@ -1466,7 +1466,7 @@ mod test {
                 .unwrap()
         }
 
-        /// Runs `f` on what the key service holds while it serves.
+        /// Runs `f` on what the KMS holds while it serves.
         fn serving<T>(&self, f: impl FnOnce(&mut Serving) -> T) -> T {
             f(self.service.state.lock().unwrap().serving().unwrap())
         }
@@ -1484,9 +1484,9 @@ mod test {
             Ok(response.check(&request, host_pk).unwrap())
         }
 
-        /// A release of `owner`'s deposit to `target`, for `container`, with
+        /// A release of `owner`'s cached key to `target`, for `container`, with
         /// the request as `tamper` leaves it. Returns the target's key
-        /// and what the key service sealed to it.
+        /// and what the KMS sealed to it.
         fn release_with(
             &self,
             owner: u8,
@@ -1582,7 +1582,7 @@ mod test {
         }
     }
 
-    /// The control plane's request for a release of `owner`'s deposit to
+    /// The control plane's request for a release of `owner`'s cached key to
     /// `target`, for `container`, with `nonce`, and the target's key.
     fn request_for(
         owner: u8,
@@ -1606,8 +1606,8 @@ mod test {
         root_secret(owner).derive_user_pk()
     }
 
-    /// `owner`'s deposit, for desktop `02…` and disk `03…`, with the tenant
-    /// service `lexebot`.
+    /// `owner`'s cached key, for desktop `02…` and disk `03…`, with the
+    /// container service `lexebot`.
     fn cached_key(owner: u8) -> CachedKey {
         let service = ContainerService::new("lexebot".to_owned(), "cfg".into());
         CachedKey {
@@ -1623,7 +1623,7 @@ mod test {
         InstanceId::from_array([9; 16])
     }
 
-    /// `owner`'s deposit, as [`cached_key`]'s but for [`other_desktop`].
+    /// `owner`'s cached key, as [`cached_key`]'s but for [`other_desktop`].
     fn other_cached_key(owner: u8) -> CachedKey {
         CachedKey {
             instance_id: other_desktop(),
@@ -1667,9 +1667,9 @@ mod test {
         assert_eq!(kms_host.cache_key(1, None).unwrap(), None);
     }
 
-    /// A sealed deposit opens once, with its own owner's key from this key
-    /// service, within a minute: it can't be replayed, swapped between
-    /// owners, or opened by another key host.
+    /// A sealed cached key opens once, with its own owner's key from this
+    /// KMS, within a minute: it can't be replayed, swapped between
+    /// owners, or opened by another KMS host.
     #[test]
     fn cached_keys_open_once_with_their_owners_key() {
         let kms_host = KmsHost::fake();
@@ -1694,7 +1694,7 @@ mod test {
         assert_err(err, |e| matches!(e, KmsError::Open(_)));
         assert_eq!(kms_host.records(2).cached_key, None);
 
-        // Sealed to another key host's key.
+        // Sealed to another KMS host's key.
         let other = KmsHost::fake();
         let (request, response) = other.sealing_key(1).unwrap();
         let sealed = other.seal(1, &request, &response, Some(&cached_key));
@@ -1716,11 +1716,11 @@ mod test {
         let err = kms_host.service.cache_key(&old);
         assert_err(err, |e| matches!(e, KmsError::Open(_)));
 
-        // Every refusal left the first deposit as it was.
+        // Every refusal left the first cached key as it was.
         assert!(kms_host.records(1).cached_key.is_some());
     }
 
-    /// A deposit sealed to the owner's key but signed by anyone else, as
+    /// A cached key sealed to the owner's key but signed by anyone else, as
     /// the control plane or a host that once had the host secret would.
     #[test]
     fn cached_keys_must_be_signed_by_their_owner() {
@@ -1781,7 +1781,7 @@ mod test {
         kms_host.sealing_key(MAX_PENDING as u8).unwrap();
     }
 
-    /// At its most owners, the key service refuses a new owner's deposit if
+    /// At its most owners, the KMS refuses a new owner's cached key if
     /// every owner holds one, and never drops another's for it.
     #[test]
     fn cached_keys_stop_at_the_cap() {
@@ -1801,7 +1801,7 @@ mod test {
         kms_host.cache_key(3, Some(&cached_key(3))).unwrap();
     }
 
-    /// At its most owners, a new owner's deposit takes the place of the
+    /// At its most owners, a new owner's cached key takes the place of the
     /// owner with only records whose latest is oldest, so that a handoff
     /// carries at most that many owners.
     #[test]
@@ -1838,7 +1838,7 @@ mod test {
         assert_err(err, |e| matches!(e, KmsError::CacheFull(3)));
         assert_eq!(owners(&kms_host), pks([1, 4, 5]));
 
-        // A record-only owner that deposits again is no new owner.
+        // A record-only owner that caches again is no new owner.
         kms_host.cache_key(1, None).unwrap();
         kms_host.serving(|s| {
             let held = s.held.owners.entry(owner_pk(1)).or_default();
@@ -1852,7 +1852,7 @@ mod test {
         assert_eq!(owners(&new), pks([1, 4, 5]));
     }
 
-    /// A deposit lasts its lifetime: its state says until when, and then it
+    /// A cached key lasts its lifetime: its state says until when, and then it
     /// is dropped, so no release of it begins.
     #[test]
     fn cached_keys_expire() {
@@ -1875,7 +1875,7 @@ mod test {
         assert_eq!(kms_host.records(1), Records::default());
     }
 
-    /// Forgetting a desktop drops any deposit for it, as a withdrawal does:
+    /// Forgetting a desktop drops any cached key for it, as a withdrawal does:
     /// its owner keeps its records. A desktop with none is no matter.
     #[test]
     fn forgetting_drops_a_deleted_desktops_cached_key() {
@@ -1919,8 +1919,8 @@ mod test {
         assert_err(err, |e| matches!(e, KmsError::NotOwner));
     }
 
-    /// A release seals the deposit to the target's provision key: the
-    /// owner's host secret, for the deposit's desktop and service, expecting
+    /// A release seals the cached key to the target's provision key: the
+    /// owner's host secret, for the cached key's desktop and service, expecting
     /// its disk, and the release shows in the owner's records.
     #[test]
     fn releases_seal_the_cached_key_for_the_target() {
@@ -1968,7 +1968,7 @@ mod test {
     }
 
     /// The nonce must be the owner's, fresh and unused, and the owner must
-    /// hold a deposit, at `begin` and still at the release.
+    /// hold a cached key, at `begin` and still at the release.
     #[test]
     fn releases_need_the_owners_nonce_and_cached_key() {
         let kms_host = KmsHost::fake();
@@ -2031,7 +2031,7 @@ mod test {
     }
 
     /// The target must have answered the nonce, on the connection whose
-    /// certificate signed the provision key, for the deposit's desktop and
+    /// certificate signed the provision key, for the cached key's desktop and
     /// an existing disk, and name its VM.
     #[test]
     fn releases_go_only_to_the_attested_target_for_the_desktop() {
@@ -2047,7 +2047,7 @@ mod test {
             // Another certificate than the document binds.
             |r| r.target.tls_cert = Target::new(b"vm-a").cert,
             // A provision key from another host, or the right host's for
-            // another tenant than the request's.
+            // another container than the request's.
             |r| {
                 let other = Target::new(b"vm-a");
                 let nonce = r.nonce;
@@ -2093,7 +2093,7 @@ mod test {
         });
         assert_err(err, untrusted);
 
-        // A blank disk, which the deposit never formats.
+        // A blank disk, which the cached key never formats.
         let err = kms_host.release_with(1, &target, 7, |r| {
             let nonce = r.nonce;
             r.provision_key =
@@ -2113,7 +2113,7 @@ mod test {
         assert_eq!(kms_host.records(1).releases.len(), 1);
     }
 
-    /// At most [`RELEASES_PER_OWNER`] of an owner's deposit, and
+    /// At most [`RELEASES_PER_OWNER`] of an owner's cached key, and
     /// [`RELEASES_PER_HOST`] to a host's VM, within the hour.
     #[test]
     fn releases_are_limited_per_owner_and_host() {
@@ -2140,7 +2140,7 @@ mod test {
         let err = kms_host.release_with(2, &target, 7, |r| r.nonce = nonce);
         assert_err(err, |e| matches!(e, KmsError::OwnerLimit(_)));
 
-        // The host's limit, whoever's deposits go there.
+        // The host's limit, whoever's cached keys go there.
         let host_left = RELEASES_PER_HOST - 2 * RELEASES_PER_OWNER;
         for _ in 0..host_left {
             kms_host.release(3, &target, 7).unwrap();
@@ -2227,7 +2227,7 @@ mod test {
             }
         }
 
-        /// The key service's policy for this log, with no witnesses.
+        /// The KMS's policy for this log, with no witnesses.
         fn policy(&self) -> TargetPolicy {
             TargetPolicy::Log(LogPolicy {
                 allow_debug: false,
@@ -2345,7 +2345,7 @@ mod test {
             (semver::Version::new(0, 1, 0), Some(floor(1, "0.1.0")))
         );
 
-        // Older than the key host's own release, or a smaller checkpoint
+        // Older than the KMS host's own release, or a smaller checkpoint
         // than it accepted before: stale.
         let err =
             verify_azure_3(&policy, &floor(0, "0.2.0"), proof.clone(), vec![]);
@@ -2592,7 +2592,7 @@ mod test {
         matches!(e, KmsError::TakingOver)
     }
 
-    /// A handoff moves every deposit, record and count, and the floor, to
+    /// A handoff moves every cached key, record and count, and the floor, to
     /// the new host, which then releases them. The old host then holds
     /// nothing and takes nothing, and its links end with its own.
     #[test]
@@ -2608,7 +2608,7 @@ mod test {
         old.cache_key(3, None).unwrap();
         old.serving(|s| s.held.floor = floor(7, "0.3.0"));
         let records = [old.records(1), old.records(2), old.records(3)];
-        // A deposit key issued before the handoff.
+        // A sealing key issued before the handoff.
         let (request, response) = old.sealing_key(2).unwrap();
         let late = old.seal(2, &request, &response, Some(&cached_key(2)));
 
@@ -2673,8 +2673,8 @@ mod test {
         assert_eq!(follow(&old_key, &links), Some(to));
     }
 
-    /// A deposit keeps when it was taken and when it expires, unless it
-    /// expired on the way, and the new host takes every deposit, whatever
+    /// A cached key keeps when it was taken and when it expires, unless it
+    /// expired on the way, and the new host takes every cached key, whatever
     /// its most.
     #[test]
     fn handoffs_keep_each_cached_keys_expiry() {
@@ -2734,7 +2734,7 @@ mod test {
         });
     }
 
-    /// A key host takes over only while it holds nothing: no deposit, record
+    /// A KMS host takes over only while it holds nothing: no cached key, record
     /// or link, at each of the first, third and last steps.
     #[test]
     fn takeovers_need_a_host_that_holds_nothing() {
@@ -2784,7 +2784,7 @@ mod test {
     /// The old host hands off only to a new host that answered its nonce,
     /// once and within the minute, whose attested certificate key signed the
     /// takeover key for both nonces and the old host's own policy. Every
-    /// refusal leaves it serving, with every deposit.
+    /// refusal leaves it serving, with every cached key.
     #[test]
     fn the_old_host_hands_off_only_to_a_verified_new_host() {
         let old = KmsHost::fake();
@@ -2918,7 +2918,7 @@ mod test {
         };
         let (old, new) = (KmsHost::fake(), KmsHost::fake());
         old.cache_key(1, Some(&cached_key(1))).unwrap();
-        // A deposit key issued before the takeover.
+        // A sealing key issued before the takeover.
         let (request, response) = new.sealing_key(2).unwrap();
         let early = new.seal(2, &request, &response, Some(&cached_key(2)));
 
@@ -2943,8 +2943,8 @@ mod test {
         assert!(newer.records(1).cached_key.is_some());
     }
 
-    /// A deposit forgotten before a handoff is not handed off. Forgets reach
-    /// only the key host that holds the deposits: one taking over refuses
+    /// A cached key forgotten before a handoff is not handed off. Forgets reach
+    /// only the KMS host that holds the cached keys: one taking over refuses
     /// them, 503 `TakingOver`, and one that handed off, 409 `HandedOff`, so
     /// the control plane sends them again, to the new host once it serves.
     #[test]
@@ -3050,7 +3050,7 @@ mod test {
         assert!(err.contains("revoked"), "{err}");
     }
 
-    /// A key host keeps the latest [`MAX_LINKS`] links, the new one last.
+    /// A KMS host keeps the latest [`MAX_LINKS`] links, the new one last.
     #[test]
     fn hosts_keep_the_latest_links() {
         let (old, new) = (KmsHost::fake(), KmsHost::fake());
@@ -3079,8 +3079,8 @@ mod test {
 
     // --- A handoff's size --- //
 
-    /// A key host's state, as a handoff moves it: `owners` owners, each with
-    /// a deposit whose service config is `config_len` bytes, `records`
+    /// A KMS host's state, as a handoff moves it: `owners` owners, each with
+    /// a cached key whose service config is `config_len` bytes, `records`
     /// records, and [`RELEASES_PER_OWNER`] releases within the hour, each to
     /// a host of its own; and [`MAX_LINKS`] links. Its times and versions are
     /// the largest that serialize if `largest`, or else ordinary.
@@ -3159,7 +3159,7 @@ mod test {
         kms_host
     }
 
-    /// A handoff of the most deposits, each of the largest size, fits the
+    /// A handoff of the most cached keys, each of the largest size, fits the
     /// limit on a takeover's body, with little to spare.
     #[test]
     fn the_largest_handoff_fits_the_limit() {

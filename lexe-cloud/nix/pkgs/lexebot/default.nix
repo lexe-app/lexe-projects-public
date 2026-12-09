@@ -1,6 +1,6 @@
 # `lexebot`, lexe.bot's home daemon, from the public Cargo workspace
-# (`../workspace-src.nix`). One binary: the image runs it as the tenant
-# service `lexe-bot` (`lexebot run`) and as each tenant's tool server
+# (`../workspace-src.nix`). One binary: the image runs it as the container
+# service `lexe-bot` (`lexebot run`) and as each container's tool server
 # (`lexebot computer`).
 #
 # Beside it is `tinfoil-proxy`, the image's own derivation, which a machine

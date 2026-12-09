@@ -2,7 +2,7 @@
 # password-less sudo, keyed to Max's and Philip's hardware keys (from the
 # Lexe monorepo's nix/identities.nix), teammates' GitHub keys and the
 # lexe-agent key. Production hosts must not import this: an image with a
-# login has a different measurement and should never be released a tenant
+# login has a different measurement and should never be released a container
 # key.
 {
   # sshd as in Lexe's common.nix: a non-standard port, keys only.

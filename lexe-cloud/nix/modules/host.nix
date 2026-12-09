@@ -1,27 +1,27 @@
-# The shared confidential host: tenant slots, each a NixOS container
+# The shared confidential host: slots, each a NixOS container
 # (systemd-nspawn) declared under `lexe-cloud.tenantSlots.<slot>`. Each slot
 # gets its own user namespace (container root is an unprivileged 65536-wide
 # host uid range), a private veth with NAT, an egress policy that lets it
 # reach the internet and nothing else, ceilings on its bandwidth and on its
 # new connections, and cgroup limits. hostd (hostd.nix) puts a provisioned
-# tenant in a free slot: it opens the tenant's instance volume, LUKS2, as
+# container in a free slot: it opens the container's instance volume, LUKS2, as
 # the container's root and starts the container, which boots as far as it
 # does without its home while hostd waits for the data disk. It then opens
 # that, LUKS2 too, at /run/lexe-cloud/homes/<slot>, and brings it into the
 # container at /home/agent. Nothing starts a slot at boot. What runs inside
 # comes from `lexe-cloud.tenantModule`.
 #
-# A tenant service, `lexe-cloud.tenantServices.<name>`, is a program that
-# hostd runs for one tenant, on the host and outside its container: the
-# place for what the tenant's own root user must not reach. Each is a
+# A container service, `lexe-cloud.tenantServices.<name>`, is a program that
+# hostd runs for one container, on the host and outside it: the
+# place for what the container's own root user must not reach. Each is a
 # template unit whose instance is the slot, unprivileged and confined, and
-# reaches only the internet and its own tenant's container.
+# reaches only the internet and its own container.
 #
 # Containers see the host's /nix/store and nix-daemon socket read-only.
-# The socket still accepts connections, so a tenant can build and
+# The socket still accepts connections, so a container can build and
 # substitute into the shared store: that is how the agent installs tools,
-# but it also lets a tenant fill the disk, load the daemon, and see which
-# store paths other tenants have added. Fine for the prototype.
+# but it also lets a container fill the disk, load the daemon, and see which
+# store paths other containers have added. Fine for the prototype.
 {
   config,
   lib,
@@ -36,11 +36,11 @@ let
   # Where hostd mounts the instance volume: the container's root
   # directory. It must match hostd/src/storage.rs.
   containersDir = "/var/lib/nixos-containers";
-  # Where hostd writes each tenant service's files, `<slot>/<name>/`. It must
+  # Where hostd writes each container service's files, `<slot>/<name>/`. It must
   # match hostd/src/services.rs.
   servicesDir = "/run/lexe-cloud/services";
 
-  # Tenants never reach the host's network, each other, or link-local
+  # Containers never reach the host's network, each other, or link-local
   # services such as cloud metadata endpoints (IMDS, 169.254.169.254).
   deniedNetworks = [
     "10.0.0.0/8"
@@ -154,8 +154,8 @@ in
       type = types.attrsOf (types.submodule slotOptions);
       default = { };
       description = ''
-        Tenant slots, each a NixOS container of the same name that hostd
-        starts for a provisioned tenant. A host with one slot is a dedicated
+        Slots, each a NixOS container of the same name that hostd
+        starts for a provisioned container. A host with one slot is a dedicated
         host.
       '';
     };
@@ -163,32 +163,32 @@ in
       type = types.attrsOf (types.submodule serviceOptions);
       default = { };
       description = ''
-        Tenant services, by name: programs hostd runs for one tenant each,
-        on the host and outside the tenant's container, when its client
+        Container services, by name: programs hostd runs for one container each,
+        on the host and outside the container, when its client
         asks for one. A service reads its secret and its client's config
         from `$CREDENTIALS_DIRECTORY/secret` and `config`, and finds its
-        tenant in `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and
+        container in `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and
         `LEXE_CLOUD_TENANT_ADDR`.
       '';
     };
     tenantModule = mkOption {
       type = types.deferredModule;
       default = { };
-      description = "NixOS configuration of every tenant container.";
+      description = "NixOS configuration of every container.";
     };
     tenantDeniedNetworks = mkOption {
       type = types.listOf types.str;
       default = [ ];
       example = [ "168.63.129.16/32" ];
       description = ''
-        IPv4 destinations tenants may not reach besides private, loopback,
+        IPv4 destinations containers may not reach besides private, loopback,
         CGNAT and link-local ranges, e.g. a cloud's platform endpoints.
       '';
     };
     externalInterface = mkOption {
       type = types.str;
       default = "eth0";
-      description = "Interface tenant traffic is masqueraded out of.";
+      description = "Interface container traffic is masqueraded out of.";
     };
   };
 
@@ -266,11 +266,11 @@ in
           root = "${containersDir}/${name}";
         in
         lib.nameValuePair "container@${name}" {
-          # Only on the tenant's instance volume, which hostd mounts: anything
-          # written elsewhere would land on /var in the clear.
+          # Only on the container's instance volume, which hostd mounts:
+          # anything written elsewhere would land on /var in the clear.
           unitConfig.AssertPathIsMountPoint = [ root ];
-          # nspawn creates missing bind-mount parents owned by the tenant's
-          # shifted root, which the mapped root shows as `nobody`; tenant
+          # nspawn creates missing bind-mount parents owned by the container's
+          # shifted root, which the mapped root shows as `nobody`; container
           # root could then not even `useradd -m`. Create them as root.
           # nspawn makes its mount tunnel, which hostd brings the home in
           # through, 0600 unless it is there already, and container root
@@ -283,14 +283,14 @@ in
             install -d -m 755 /run/systemd/nspawn/propagate/${name}
             ${lib.getExe' pkgs.util-linux "umount"} -q /run/systemd/nspawn/unix-export/${name} || true
           '';
-          # The bandwidth ceiling, on the host's end of the veth, which tenant
-          # root can't reconfigure. Downloads leave the host through it and
-          # are shaped, with cake's RTT for long paths so that single flows
-          # fill it. Uploads arrive through it, where they can only be policed,
-          # with 50 ms of burst; they arrive GSO-sized, so the policer's MTU is
-          # the largest GSO packet. The desktop's streams to hostd, its screen
-          # (5901), its sound (5902) and its browser service (5903), are the
-          # user's own and exempt.
+          # The bandwidth ceiling, on the host's end of the veth, which
+          # container root can't reconfigure. Downloads leave the host through
+          # it and are shaped, with cake's RTT for long paths so that single
+          # flows fill it. Uploads arrive through it, where they can only be
+          # policed, with 50 ms of burst; they arrive GSO-sized, so the
+          # policer's MTU is the largest GSO packet. The desktop's streams to
+          # hostd, its screen (5901), its sound (5902) and its browser service
+          # (5903), are the user's own and exempt.
           postStart =
             let
               dev = "ve-${name}";
@@ -308,7 +308,7 @@ in
             MemoryMax = s.memory;
             CPUQuota = s.cpu;
             TasksMax = s.tasks;
-            # A sleep stops the container, whose own shutdown tenant root
+            # A sleep stops the container, whose own shutdown container root
             # could stretch: the host kills it after this. That is 5 s for
             # the desktop's programs and 2 s for its user manager's services
             # (tenant.nix), plus 10 s for the rest of the shutdown, which
@@ -317,16 +317,16 @@ in
           };
         }
       ) cfg.tenantSlots
-      # Each tenant service's template unit, whose instance is a slot. hostd
+      # Each container service's template unit, whose instance is a slot. hostd
       # writes the service's files to `<slot>/<name>/` in `servicesDir`,
-      # starts the unit for the slot's tenant, and stops it before the
-      # tenant's container.
+      # starts the unit for the slot's container, and stops it before the
+      # container.
       // lib.mapAttrs' (
         name: service:
         lib.nameValuePair "${serviceUnit name}@" {
           description = "lexe.cloud container service ${name} in %i";
-          # Nothing of a tenant outlives hostd: the service stops with it, even
-          # if it crashes, and before it when it stops.
+          # Nothing of a container outlives hostd: the service stops with it,
+          # even if it crashes, and before it when it stops.
           bindsTo = [ "lexe-cloud-hostd.service" ];
           after = [ "lexe-cloud-hostd.service" ];
           environment.LEXE_CLOUD_SLOT = "%i";
@@ -397,7 +397,7 @@ in
             # shares with the host to reach the internet, so the host's stay
             # reachable. On the image the only one is systemd-udevd's, which
             # ignores any sender but its own workers. A network namespace of
-            # the service's own, with a veth and the tenants' egress policy,
+            # the service's own, with a veth and the containers' egress policy,
             # would close this.
             TemporaryFileSystem = [
               "/run"
@@ -405,9 +405,9 @@ in
             ];
             BindReadOnlyPaths = [ "/run/nscd/socket" ];
 
-            # The internet, and none of what tenants may not reach: not the
-            # host, the VNet, link-local addresses or other tenants. Its slot's
-            # drop-in allows its own tenant's container, which wins over these.
+            # The internet, and none of what containers may not reach: not the
+            # host, the VNet, link-local addresses or other containers. Its
+            # slot's drop-in allows its own container, which wins over these.
             # Names resolve through the host's NSS (nscd's socket), so it needs
             # no DNS server on the host.
             IPAddressDeny = deniedNetworks ++ [
@@ -421,7 +421,7 @@ in
           };
         }
       ) cfg.tenantServices
-      # Each service's instance in each slot reaches its own tenant's
+      # Each service's instance in each slot reaches its own
       # container.
       // lib.listToAttrs (
         lib.concatLists (
@@ -439,7 +439,7 @@ in
         )
       );
 
-    # Tenants reach the internet through the host. nftables matches
+    # Containers reach the internet through the host. nftables matches
     # interface names with `*`, not iptables' `+`.
     networking.nat = {
       enable = true;
@@ -452,10 +452,10 @@ in
       tables.lexe-cloud = {
         family = "inet";
         content = ''
-          # Tenants reach the internet, except outbound mail and DNS
+          # Containers reach the internet, except outbound mail and DNS
           # resolvers other than the host's, opening at most their slot's
           # `connectionRate` new connections a second. Nothing reaches a
-          # tenant through the host but replies. No IPv6 is routed to them.
+          # container through the host but replies. No IPv6 is routed to them.
           chain forward {
             type filter hook forward priority filter - 10; policy accept;
             iifname "ve-*" oifname "ve-*" drop
@@ -468,7 +468,7 @@ in
             ${connectionLimits}
           }
 
-          # The host serves tenants DNS, each at its gateway address, and
+          # The host serves containers DNS, each at its gateway address, and
           # nothing else; the host may still connect to them (e.g. hostd to
           # a desktop).
           chain input {
@@ -478,10 +478,10 @@ in
             iifname "ve-*" drop
           }
 
-          # What a tenant sends another slot is dropped silently if the
+          # What a container sends another slot is dropped silently if the
           # slot runs (`forward`), but answered with an error by the slots'
           # unreachable route if it is empty. That error is dropped too, so
-          # no tenant learns which slots are empty.
+          # no container learns which slots are empty.
           chain output {
             type filter hook output priority filter - 10; policy accept;
             oifname "ve-*" icmp type destination-unreachable icmp code host-unreachable drop
@@ -493,13 +493,13 @@ in
     # NixOS containers address their veths themselves. Keep networkd's
     # default for container veths (a DHCP server, link-local and pool
     # addresses, router advertisements) off them, so the host has one
-    # address towards each tenant: its gateway.
+    # address towards each container: its gateway.
     systemd.network.networks."10-lexe-cloud-tenants" = {
       matchConfig.Name = "ve-*";
       linkConfig.Unmanaged = true;
     };
 
-    # An empty slot's tenant address has no route of its own, so the host
+    # An empty slot's container address has no route of its own, so the host
     # would send what connects to it out its default route. This route
     # refuses it at once instead (EHOSTUNREACH), and a running slot's own,
     # a /32 to its veth, outranks it. networkd sets it from the loopback's
@@ -514,7 +514,7 @@ in
       ];
     };
 
-    # Tenants resolve through the host's resolver at their gateway, which
+    # Containers resolve through the host's resolver at their gateway, which
     # resolved binds with IP_FREEBIND before the slot's veth exists. The NixOS
     # firewall lets DNS in on the veths; the `input` chain above narrows it to
     # each slot's own gateway. No LLMNR, which nothing here resolves by, and
@@ -534,25 +534,25 @@ in
       }
     ) cfg.tenantSlots;
 
-    # The kernel log is host-wide; keep it from tenant root.
+    # The kernel log is host-wide; keep it from container root.
     boot.kernel.sysctl."kernel.dmesg_restrict" = 1;
 
-    # Tenants' and hostd's memory holds their secrets. systemd-coredump
+    # Containers' and hostd's memory holds their secrets. systemd-coredump
     # would write a crashed process's core to /var in the clear, and even
     # when it keeps no core, log its environment, command line and open
     # files to the journal; NixOS without it writes cores to each
     # process's working directory. So the kernel pipes cores to `false`.
-    # The pattern is host-wide, so tenants' crashes go there too.
+    # The pattern is host-wide, so containers' crashes go there too.
     systemd.coredump.enable = false;
     boot.kernel.sysctl."kernel.core_pattern" = "|${lib.getExe' pkgs.coreutils "false"}";
 
-    # Tenant services' logs and containers' consoles go to the host's
+    # Container services' logs and containers' consoles go to the host's
     # journal, which would keep them on /var in the clear. So the journal
     # stays in /run, and no log survives a reboot; the machine ID, new at
     # each boot, already hid earlier boots' logs.
     services.journald.storage = "volatile";
 
-    # With `map` ownership, files tenant root creates are owned by host
+    # With `map` ownership, files container root creates are owned by host
     # root on disk, setuid ones included; keep them from host users.
     systemd.tmpfiles.rules = [ "d ${containersDir} 0700 root root -" ];
   };

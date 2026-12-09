@@ -1,4 +1,4 @@
-# The lexe.bot profile of a tenant: confidential inference for its
+# The lexe.bot profile of a container: confidential inference for its
 # agent, ported from Max's
 # home-manager modules (github.com/MaxFangX/.dotfiles
 # home/mods/{confidential,tinfoil,maple}.nix): `tinfoil-proxy` on
@@ -7,7 +7,7 @@
 # 127.0.0.1:3456 translates Claude Code's Anthropic Messages API to their
 # OpenAI one, and `claude-confidential` runs Claude Code against the
 # router with nonessential traffic off. All run as `agent`. Keys live in
-# the tenant's home at ~/env/sensitive.sh (TINFOIL_API_KEY, optionally
+# the container's home at ~/env/sensitive.sh (TINFOIL_API_KEY, optionally
 # MAPLE_API_KEY), and the router idles until the Tinfoil key is there.
 # Paseo and MCP wiring from the dotfiles are left out.
 #

@@ -9,7 +9,7 @@
 //! └─ H  (HostSecret)   provisioned to a host at every wake; cannot sign
 //!    ├─ data disk key  for each data disk id
 //!    ├─ instance key   for each instance id
-//!    └─ service secret for each tenant service, by name
+//!    └─ service secret for each container service, by name
 //! ```
 //!
 //! Every derivation is HKDF-SHA256 with the parent's salt and a label (and
@@ -37,12 +37,12 @@ use crate::ids::{DataDiskId, InstanceId};
 pub struct RootSecret(Secret<[u8; 32]>);
 
 /// What a host is provisioned with: 32 bytes derived from `R`, from which
-/// the tenant's disk keys and service secret derive. Unlike `R`, it derives
+/// the container's disk keys and service secret derive. Unlike `R`, it derives
 /// no key that signs as the user. Serialized as a 64-character hex string.
 pub struct HostSecret(Secret<[u8; 32]>);
 
-/// A tenant service's own secret, which hostd hands it at start: 32 bytes
-/// derived from the tenant's [`HostSecret`] and the service's name.
+/// A container service's own secret, which hostd hands it at start: 32 bytes
+/// derived from the container's [`HostSecret`] and the service's name.
 /// Serialized as a 64-character hex string.
 pub struct ServiceSecret(Secret<[u8; 32]>);
 
@@ -99,7 +99,7 @@ impl HostSecret {
         self.derive_disk_key(b"instance", id.as_array())
     }
 
-    /// The secret of the tenant service `name`.
+    /// The secret of the container service `name`.
     pub fn derive_service_secret(&self, name: &str) -> ServiceSecret {
         let secret = Secret::new(hkdf_expand(
             &Self::HKDF_SALT,

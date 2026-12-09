@@ -1,6 +1,6 @@
-//! A host's role: a KMS host, which holds cached keys, or a tenant host,
-//! which runs tenants. A host is never both, so that an escape from a
-//! tenant's container never reaches a cached key.
+//! A host's role: a KMS host, which holds cached keys, or a container host,
+//! which runs containers. A host is never both, so that an escape from a
+//! container never reaches a cached key.
 //!
 //! An Azure host records its role in a vTPM register, [`ROLE_PCR`], which
 //! its attestation's quote covers: hostd extends it once, with its role's
@@ -26,17 +26,18 @@ pub const ROLE_PCR: u8 = 8;
 
 /// What a KMS host's role register is extended with, hashed.
 const KMS_EVENT: &str = "lexe.cloud/host-role/v1/kms";
-/// What a tenant host's role register is extended with, hashed.
+/// What a container host's role register is extended with, hashed.
+/// Measured, so it keeps `tenant`, the old word for a container host.
 const CONTAINER_HOST_EVENT: &str = "lexe.cloud/host-role/v1/tenant";
 
 /// What a host is for.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Role {
     /// A KMS host: it holds cached keys, or was asked to, so it takes no
-    /// tenant.
+    /// container.
     #[serde(rename = "kms")]
     KmsHost,
-    /// It has issued a provision key or provisioned a tenant, so its KMS
+    /// It has issued a provision key or provisioned a container, so its KMS
     /// takes and gives nothing.
     #[serde(rename = "tenant")]
     ContainerHost,

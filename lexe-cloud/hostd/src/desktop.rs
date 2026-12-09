@@ -1,8 +1,8 @@
-//! `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's VNC server
+//! `GET /tenants/{tenant_id}/desktop?session=<id>`: the container's VNC server
 //! over a WebSocket, every binary message sealed under the key of a session
 //! its owner agreed ([`session`](crate::session)). hostd ends the encryption
-//! rather than the tenant: it is in the measured image already, and the
-//! tenant's VNC server is reachable from the host alone. The desktop's sound
+//! rather than the container: it is in the measured image already, and the
+//! container's VNC server is reachable from the host alone. The desktop's sound
 //! ([`audio`](crate::audio)) goes the same way, one way, and its browser
 //! service ([`browser`](crate::browser)) both ways, through the same
 //! [`open`].
@@ -41,28 +41,28 @@ use crate::{
     session::SessionError,
 };
 
-/// Where Xvnc listens in every tenant (`tenant.nix`).
+/// Where Xvnc listens in every container (`tenant.nix`).
 const VNC_PORT: u16 = 5901;
 /// nixos-containers' config for each slot, which names its address.
 const CONTAINERS_CONF_DIR: &str = "/etc/nixos-containers";
-/// The most of a tenant's stream one message carries.
+/// The most of a container's stream one message carries.
 const MAX_PAYLOAD: usize = 64 * 1024;
 /// The largest message the client may send: a pasted clipboard is the
 /// largest thing a VNC client sends.
 const MAX_MESSAGE: usize = 1024 * 1024;
-/// How long connecting to a tenant's server may take. A container on the
+/// How long connecting to a container's server may take. A container on the
 /// host's own veth accepts at once, or refuses.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a desktop's client may send nothing, not even a ping, before
 /// hostd takes it for gone: twice the 30 s at which the control plane's
 /// relay pings (its `KEEPALIVE`).
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a tenant's VNC server may take to listen once its home is in its
+/// How long a container's VNC server may take to listen once its home is in its
 /// container, which then boots the rest of the way: the minute
 /// nixos-containers gives a container to start.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often, and for how long each time, [`wait_for_desktop`] tries to
-/// connect. It ends a tenant's start, so it is short.
+/// connect. It ends a container's start, so it is short.
 const START_POLL: Duration = Duration::from_millis(50);
 
 /// The desktop: Xvnc, both ways.
@@ -75,23 +75,23 @@ const DESKTOP: ContainerStream = ContainerStream {
     unreachable: SessionError::NoDesktop,
 };
 
-/// Where the tenants' servers of one stream are: their VNC servers, their
+/// Where the containers' servers of one stream are: their VNC servers, their
 /// sound's encoders, or their browser services.
 #[derive(Copy, Clone, Debug)]
 pub enum Servers {
     /// In each slot's container, at the address nixos-containers gives it.
     Containers,
-    /// One server for every tenant: `--platform none`'s.
+    /// One server for every container: `--platform none`'s.
     Fake(SocketAddr),
 }
 
-/// One of a tenant's streams, each over a WebSocket of its own.
+/// One of a container's streams, each over a WebSocket of its own.
 pub struct ContainerStream {
     /// What it carries, for the logs.
     pub name: &'static str,
     /// Which stream it is, as sessions bind them.
     pub kind: StreamKind,
-    /// Where its server listens in every tenant (`tenant.nix`).
+    /// Where its server listens in every container (`tenant.nix`).
     pub port: u16,
     /// The largest message the client may send.
     pub max_message: usize,
@@ -100,17 +100,17 @@ pub struct ContainerStream {
     pub unreachable: fn(anyhow::Error) -> SessionError,
 }
 
-/// Which way a tenant's stream goes over its WebSocket.
+/// Which way a container's stream goes over its WebSocket.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Flow {
-    /// Both ways, as the desktop's: the client's messages go to the tenant.
+    /// Both ways, as the desktop's: the client's messages go to the container.
     Both,
-    /// From the tenant only, as its sound: any binary message from the
+    /// From the container only, as its sound: any binary message from the
     /// client closes the socket, as one that fails to open does.
     ToClient,
 }
 
-/// The session that opens a tenant's stream.
+/// The session that opens a container's stream.
 #[derive(Deserialize)]
 pub struct SessionQuery {
     pub session: SessionId,
@@ -127,7 +127,7 @@ pub async fn desktop(
 }
 
 /// Opens `container_id`'s `stream`, whose server is among `servers`, with
-/// `session`: the session opens once and only its own stream, the tenant
+/// `session`: the session opens once and only its own stream, the container
 /// must run, and its server must answer before the socket opens.
 pub async fn open(
     state: &RouterState,
@@ -178,7 +178,7 @@ async fn running_slot(
         .ok_or(SessionError::NotRunning(*container_id))
 }
 
-/// Waits until the VNC server of the tenant in `slot` accepts connections,
+/// Waits until the VNC server of the container in `slot` accepts connections,
 /// for at most [`START_TIMEOUT`].
 pub async fn wait_for_desktop(vnc: Servers, slot: &str) -> anyhow::Result<()> {
     let addr = vnc.addr(slot, VNC_PORT).await?;
@@ -200,7 +200,7 @@ pub async fn wait_for_desktop(vnc: Servers, slot: &str) -> anyhow::Result<()> {
 }
 
 impl Servers {
-    /// Connects to the server of the tenant in `slot`, at `port` in its
+    /// Connects to the server of the container in `slot`, at `port` in its
     /// container, within [`CONNECT_TIMEOUT`].
     async fn connect(self, slot: &str, port: u16) -> anyhow::Result<TcpStream> {
         let addr = self.addr(slot, port).await?;
@@ -209,7 +209,7 @@ impl Servers {
             .with_context(|| format!("Timed out connecting to {addr}"))?
     }
 
-    /// Where the server of the tenant in `slot` listens, at `port` in its
+    /// Where the server of the container in `slot` listens, at `port` in its
     /// container.
     async fn addr(self, slot: &str, port: u16) -> anyhow::Result<SocketAddr> {
         match self {
@@ -220,7 +220,7 @@ impl Servers {
     }
 }
 
-/// Connects to a tenant's stream at `addr` without Nagle's algorithm, so
+/// Connects to a container's stream at `addr` without Nagle's algorithm, so
 /// that small messages, a key or a click, go at once rather than wait on a
 /// delayed ACK.
 async fn connect_stream(addr: SocketAddr) -> anyhow::Result<TcpStream> {
@@ -246,7 +246,7 @@ async fn container_ip(slot: &str) -> anyhow::Result<IpAddr> {
         .with_context(|| format!("Malformed LOCAL_ADDRESS in {path}"))
 }
 
-/// Carries a tenant's `stream` until either end closes, the client goes
+/// Carries a container's `stream` until either end closes, the client goes
 /// silent for [`SILENCE_TIMEOUT`], or a message fails to open, which closes
 /// the socket with a policy violation. Returning drops the socket and the
 /// stream.
@@ -274,7 +274,7 @@ async fn silence(heard: &Notify) {
     {}
 }
 
-/// Carries a tenant's stream, notifying `heard` of every message the client
+/// Carries a container's stream, notifying `heard` of every message the client
 /// sends.
 async fn pump(
     mut socket: WebSocket,
@@ -588,7 +588,7 @@ pub(crate) mod test {
         let host = fake_host().await;
         let addr = host.addr;
 
-        // Before the tenant is provisioned, nobody owns it.
+        // Before the container is provisioned, nobody owns it.
         let (request, _) = client(&root_secret(1));
         let response = post(format!("http://{addr}/session"), &request).await;
         assert_eq!(response.status(), 403);
@@ -686,7 +686,7 @@ pub(crate) mod test {
     }
 
     /// Someone else's signature never agrees a session, even with a
-    /// provisioned tenant's id.
+    /// provisioned container's id.
     #[tokio::test]
     async fn only_the_owner_opens_a_desktop() {
         let host = fake_host().await;
@@ -703,7 +703,7 @@ pub(crate) mod test {
         );
         assert_eq!(body, not_owner);
 
-        // The right request for an unknown tenant reads the same.
+        // The right request for an unknown container reads the same.
         let (mut request, _) = client(&root_secret(1));
         request.container_id = ContainerId::from_array([9; 16]);
         let request = SessionRequest::sign(

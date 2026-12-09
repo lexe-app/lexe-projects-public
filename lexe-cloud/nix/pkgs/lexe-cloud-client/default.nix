@@ -1,5 +1,5 @@
 # `lexe-cloud`, lexe.cloud's CLI, from the public Cargo workspace
-# (`../workspace-src.nix`). Each tenant runs its browser service
+# (`../workspace-src.nix`). Each container runs its browser service
 # (`lexe-cloud browser serve`, `../../modules/tenant.nix`).
 { callPackage, rustPlatform }:
 rustPlatform.buildRustPackage {
@@ -16,7 +16,7 @@ rustPlatform.buildRustPackage {
   doCheck = false;
 
   meta = {
-    description = "lexe.cloud: the CLI, and each tenant's browser service";
+    description = "lexe.cloud: the CLI, and each container's browser service";
     mainProgram = "lexe-cloud";
   };
 }

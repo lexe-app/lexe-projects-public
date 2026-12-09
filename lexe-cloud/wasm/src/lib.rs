@@ -1,10 +1,10 @@
 //! The verifier for the web client, built for `wasm32` with `wasm-bindgen`:
 //! [`verify`] checks a host's attestation document as `lexe-cloud-attest
 //! verify` does, and [`seal_provision`] seals the user's host secret to the
-//! host it verified (`lexe_cloud_core::provision`). For the key service
+//! host it verified (`lexe_cloud_core::provision`). For the KMS
 //! (`lexe_cloud_core::kms`), [`seal_deposit`] and [`check_deposit`]
-//! leave the host secret with a key host it verified, or withdraw it,
-//! [`sign_records`] and [`check_records`] read what the key host did with it,
+//! leave the host secret with a KMS host it verified, or withdraw it,
+//! [`sign_records`] and [`check_records`] read what the KMS host did with it,
 //! and [`follow`] finds where a handoff moved it.
 //! The browser gets everything it checks through the control plane's relay,
 //! which is untrusted: the document, the certificate the host presented to
@@ -72,7 +72,7 @@ pub struct Verified {
     /// SubjectPublicKeyInfo in hex: what verifies hostd's session signature.
     pub tls_spki: String,
     /// The same key as its uncompressed P-256 point, in hex, as the CLI
-    /// prints a key host's: how a person tells key hosts apart.
+    /// prints a KMS host's: how a person tells KMS hosts apart.
     pub cert_key: String,
     /// The host's VM, by its AK certificate, if its evidence names one.
     pub vm: Option<Sha256Digest>,
@@ -284,8 +284,8 @@ pub fn seal_provision_with(
     Ok(response.seal(rng, &request, &host_pk, provision)?)
 }
 
-/// What a deposit binds, as the web client names it: its desktop's ids, and
-/// the tenant service, if any, to run with it. The host secret comes from
+/// What a cached key binds, as the web client names it: its desktop's ids, and
+/// the container service, if any, to run with it. The host secret comes from
 /// the root secret.
 #[derive(Deserialize)]
 struct CachedKeyTerms {
@@ -295,15 +295,16 @@ struct CachedKeyTerms {
     service: Option<ContainerService>,
 }
 
-/// Seals a deposit to the deposit key of the key host [`verify`] accepted,
+/// Seals a cached key to the sealing key of the KMS host [`verify`] accepted,
 /// whose certificate's key is `tls_spki_hex`, signed by `root_secret`'s user
 /// key. `request_json` is the `SealingKeyRequest` the client sent,
-/// `response_json` the key host's `SealingKeyResponse`, `policy_json` the
-/// `TrustPolicy` the client verified the key host by, and `deposit_json` the
-/// deposit's `{ instance_id, data_disk_id, service }`, or `null` to
+/// `response_json` the KMS host's `SealingKeyResponse`, `policy_json` the
+/// `TrustPolicy` the client verified the KMS host by, and `deposit_json` the
+/// cached key's `{ instance_id, data_disk_id, service }`, or `null` to
 /// withdraw. Returns the `SealedCachedKey` as JSON, or throws, sealing
 /// nothing, if the certificate's key didn't sign the response, or if the
-/// key host would release a deposit by another log than the policy's.
+/// KMS host would release a cached key by another log than the policy's.
+// Exports keep `deposit`, the old word: the web app calls them by name.
 #[wasm_bindgen]
 pub fn seal_deposit(
     request_json: &str,
@@ -359,10 +360,10 @@ pub fn seal_deposit_with(
     Ok(sealed)
 }
 
-/// Checks the key host's answer, `answer_json`, to the deposit
-/// [`seal_deposit`] sealed with the same arguments: the key host signed it,
-/// and holds that deposit, or none after a withdrawal. Returns the deposit's
-/// `Option<CachedKeyState>` as JSON, or throws.
+/// Checks the KMS host's answer, `answer_json`, to the cached key
+/// [`seal_deposit`] sealed with the same arguments: the KMS host signed it,
+/// and holds that cached key, or none after a withdrawal. Returns the cached
+/// key's `Option<CachedKeyState>` as JSON, or throws.
 #[wasm_bindgen]
 pub fn check_deposit(
     request_json: &str,
@@ -410,7 +411,7 @@ pub fn checked_deposit(
 }
 
 /// The `RecordsRequest` for `root_secret`'s user, for `nonce_hex`, the nonce
-/// the client verified the key host with, as JSON.
+/// the client verified the KMS host with, as JSON.
 #[wasm_bindgen]
 pub fn sign_records(
     root_secret: &[u8],
@@ -434,7 +435,7 @@ pub fn records_request(
     Ok(RecordsRequest::sign(&user_key, nonce))
 }
 
-/// Checks that the key host whose certificate's key is `tls_spki_hex`
+/// Checks that the KMS host whose certificate's key is `tls_spki_hex`
 /// signed `response_json`, its `RecordsResponse` to `request_json`. Returns
 /// the `Records` as JSON, or throws.
 #[wasm_bindgen]
@@ -461,9 +462,9 @@ pub fn checked_records(
     Ok(response.check(&request, &host_pk)?)
 }
 
-/// Follows `handoffs_json`, a key host's `Handoffs`, from the key host a
+/// Follows `handoffs_json`, a KMS host's `Handoffs`, from the KMS host a
 /// client pinned by `pinned_hex`, its [`Verified::cert_key`]. Returns the
-/// key host the links lead to as the last names it, `{ cert_key, vm }` as
+/// KMS host the links lead to as the last names it, `{ cert_key, vm }` as
 /// JSON, or `null` if they lead nowhere
 /// (`lexe_cloud_core::kms::follow`). Throws if either is malformed.
 #[wasm_bindgen]
@@ -489,7 +490,7 @@ pub fn followed(
     Ok(kms::follow(&pinned, &handoffs.links))
 }
 
-/// `deposit_json`'s deposit, of `root_secret`'s host secret, or `None` for
+/// `deposit_json`'s cached key, of `root_secret`'s host secret, or `None` for
 /// a withdrawal.
 fn cached_key(
     root_secret: &RootSecret,
@@ -905,7 +906,7 @@ mod test {
             witness_keys: Vec::new(),
             witness_threshold: 0,
         };
-        // The key host's proof, which the policy check doesn't read.
+        // The KMS host's proof, which the policy check doesn't read.
         let note = "release\n\n— example.com/releases AAAAAAAA\n";
         let proof = serde_json::json!({
             "entry": note,
@@ -921,8 +922,8 @@ mod test {
         (TargetPolicy::Log(policy), relayed.to_string())
     }
 
-    /// A deposit sealed here opens with the key host's key, as the owner's,
-    /// and its answer checks; a withdrawal likewise. Not for a key host that
+    /// A cached key sealed here opens with the KMS host's key, as the owner's,
+    /// and its answer checks; a withdrawal likewise. Not for a KMS host that
     /// releases by another log than the one the browser trusts hosts by.
     #[test]
     fn caches_with_the_verified_kms_host() {
@@ -1022,7 +1023,7 @@ mod test {
     }
 
     /// A records request signed here verifies as the owner's, and only the
-    /// key host's answer to it checks.
+    /// KMS host's answer to it checks.
     #[test]
     fn reads_records_from_the_verified_kms_host() {
         let (spki, signer) = hostd_key();
@@ -1045,7 +1046,7 @@ mod test {
         assert!(matches!(err, Err(Error::Records(RecordsError::BadSig))));
     }
 
-    /// The web client follows a key host's links from its pin, by the
+    /// The web client follows a KMS host's links from its pin, by the
     /// certificate key [`verify`] reports, to the host the last link names.
     #[test]
     fn follows_handoffs_from_the_pin() {

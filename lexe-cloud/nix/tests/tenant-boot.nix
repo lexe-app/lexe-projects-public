@@ -1,17 +1,17 @@
-# A tenant's container booting in a slot, on a VM of the image's modules,
+# A container booting in a slot, on a VM of the image's modules,
 # started as hostd starts one (`hostd/src/runner.rs`): its instance volume,
 # a LUKS2 file here, made, opened and mounted as hostd does
-# (`hostd/src/storage.rs`), then its container's unit, which boots as far
+# (`hostd/src/storage.rs`), then its unit, which boots as far
 # as it does without its home; then its home, another, brought into the
 # running container by a unit sandboxed as hostd is. Checks that the
-# computer is `desktop` in every slot, that nothing needing the home runs
+# machine is `desktop` in every slot, that nothing needing the home runs
 # before it arrives, that the start leaves the slot's routing in place and
-# what the tenant serves listening, that the home keeps the agent's files
+# what the container serves listening, that the home keeps the agent's files
 # as uid 1000 on disk in another slot too, that a notification shows on
 # its desktop, that Brave, opened in it, quits cleanly at the stop
 # although it runs outside the desktop's unit, and shows its page again
 # when opened at the next boot, though its lock then names another
-# computer, that the stop needs no SIGKILL, even with the agent's xfconfd,
+# machine, that the stop needs no SIGKILL, even with the agent's xfconfd,
 # which the desktop's panel calls as it exits, stopped first, and that it
 # kills the agent's programs that ignore SIGTERM: the session's 5 s in, and
 # the user manager's services 2 s after; and prints how long each step
@@ -79,7 +79,7 @@ let
     wait
   '';
 
-  # Brings the home of the tenant in slot `$1` into its running container
+  # Brings the home of the container in slot `$1` into its running container
   # as hostd's `bring_in_home` does: idmapped with the container's user
   # namespace, through nspawn's mount tunnel, then marked.
   bringIn = pkgs.writeShellScript "lexe-cloud-bring-in" ''
@@ -310,7 +310,7 @@ in
     page_title = "A page to come back to"
 
 
-    # A slot's tenant, as hostd puts it there.
+    # A slot's container, as hostd puts it there.
     class Slot:
         def __init__(self, name, address):
             self.name = name
@@ -373,8 +373,8 @@ in
                 )
 
 
-    # Brave left its profile lock as it quit, a link naming this computer,
-    # `desktop`, and its process. Points it at another computer, as in a
+    # Brave left its profile lock as it quit, a link naming this machine,
+    # `desktop`, and its process. Points it at another machine, as in a
     # home from when each desktop was named after its slot.
     def lock_brave_elsewhere(slot):
         lock = f"{slot.home}/{brave_dir}/SingletonLock"
@@ -386,7 +386,7 @@ in
     # Starts the container as hostd does: on its root, as far as it boots
     # without its home, then brings its home in, its Brave lock first
     # pointed elsewhere if `brave_elsewhere`. Once its tool server and
-    # desktop listen, the slot routes to the tenant and shapes its traffic.
+    # desktop listen, the slot routes to the container and shapes its traffic.
     # The agent is as `tenant.nix` declares it.
     def boot(n, slot, brave_elsewhere=False):
         run = slot.run
@@ -394,7 +394,7 @@ in
         started = timed(f"systemctl start {slot.unit}")
         cpu_booted = int(host.succeed(f"systemctl show -P CPUUsageNSec {slot.unit}")) // 1_000_000
 
-        # The computer is `desktop` in every slot, before the home arrives.
+        # The machine is `desktop` in every slot, before the home arrives.
         hostname = host.succeed(f"{run} hostname").strip()
         assert hostname == "desktop", hostname
 
@@ -634,7 +634,7 @@ in
 
 
     # Stops it within its unit's TimeoutStopSec, 17 s, and so without
-    # killing it, as hostd does as the tenant sleeps, and closes its
+    # killing it, as hostd does as the container sleeps, and closes its
     # volumes. With programs that ignore SIGTERM (`stubborn`), the desktop's
     # stop kills the session's 5 to 10 s after it began, as the boot's
     # journal says: 5 s after its script starts, which can be 2.5 s late on

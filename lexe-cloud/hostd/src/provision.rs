@@ -1,5 +1,5 @@
 //! hostd's half of provisioning through the control plane's relay
-//! (`lexe_cloud_core::provision`): `POST /provision/key` issues a tenant a
+//! (`lexe_cloud_core::provision`): `POST /provision/key` issues a container a
 //! single-use key, signed by the attested certificate's key, and `POST
 //! /provision/sealed` opens the request sealed to it and provisions as
 //! `POST /provision` does.
@@ -30,14 +30,14 @@ use crate::{
 
 /// How long an issued key may wait for its sealed request.
 const KEY_TTL: Duration = Duration::from_secs(60);
-/// How many keys may wait at once, at most one per tenant: enough for every
+/// How many keys may wait at once, at most one per container: enough for every
 /// slot of a shared host, and then some.
 const MAX_PENDING: usize = 16;
 
 pub struct ProvisionKeys {
     /// The key of the attested TLS certificate, which signs transcripts.
     host_key: Arc<HostKey>,
-    /// Keys issued and not used yet, by tenant.
+    /// Keys issued and not used yet, by container.
     pending: Mutex<HashMap<ContainerId, Pending>>,
 }
 
@@ -68,7 +68,7 @@ impl ProvisionKeys {
         }
     }
 
-    /// Issues a fresh key for `request`'s tenant, in place of any it has,
+    /// Issues a fresh key for `request`'s container, in place of any it has,
     /// for provisioning that would find `data_disk`.
     pub fn issue(
         &self,
@@ -90,7 +90,7 @@ impl ProvisionKeys {
         Ok(response)
     }
 
-    /// Opens `sealed` with its tenant's key, if it was issued within
+    /// Opens `sealed` with its container's key, if it was issued within
     /// [`KEY_TTL`]. The key opens one request, whether or not it opens.
     pub fn open(
         &self,
@@ -204,7 +204,7 @@ mod test {
         let err = keys.open(&sealed).unwrap_err();
         assert!(matches!(err, ProvisionKeyError::NoKey(_)), "{err}");
 
-        // A tenant's new key replaces its old one.
+        // A container's new key replaces its old one.
         let _old = keys.issue(request(1), DataDiskState::Blank).unwrap();
         let new = keys.issue(request(1), DataDiskState::Blank).unwrap();
         keys.open(&seal(&host_key, 1, &new)).unwrap();
@@ -224,7 +224,7 @@ mod test {
         let more = request(MAX_PENDING as u8);
         let err = keys.issue(more, DataDiskState::Blank).unwrap_err();
         assert!(matches!(err, ProvisionKeyError::TooMany), "{err}");
-        // A tenant that has one may replace it.
+        // A container that has one may replace it.
         keys.issue(request(0), DataDiskState::Blank).unwrap();
 
         // Expired keys make room.

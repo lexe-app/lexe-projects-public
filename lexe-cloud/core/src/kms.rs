@@ -1,35 +1,36 @@
-//! The key service: how a user's host secret `H` reaches a host while nobody
-//! is present. hostd on the fleet's key host keeps `H` in memory once the
-//! user's client has left it there (a *deposit*), and releases it only to
+//! The KMS: how a user's host secret `H` reaches a host while nobody
+//! is present. hostd on the fleet's KMS host keeps `H` in memory once the
+//! user's client has left it there (a *cached key*), and releases it only to
 //! another attested host, for that user's desktop. The control plane carries
 //! every message and is trusted with none.
 //!
-//! 1. **Deposit.** The client verifies the key host's attestation document for
-//!    a fresh nonce, as for any host, and asks for a single-use deposit key
+//! 1. **Cached key.** The client verifies the KMS host's attestation document
+//!    for a fresh nonce, as for any host, and asks for a single-use sealing key
 //!    ([`SealingKeyRequest`]). hostd answers with the key and the policy it
 //!    releases by, signed with the attested certificate's key over the
 //!    [`cache_transcript`] ([`SealingKeyResponse`]). The client checks both,
 //!    and seals a [`CachedKey`], or nothing to withdraw, signed with the user
-//!    key ([`SealedCachedKey`]). hostd answers with the owner's deposit as it
-//!    now holds it, signed over the same transcript ([`CachedKeyResponse`]).
-//! 2. **Release.** For an unattended wake, the control plane asks the key host
+//!    key ([`SealedCachedKey`]). hostd answers with the owner's cached key as
+//!    it now holds it, signed over the same transcript ([`CachedKeyResponse`]).
+//! 2. **Release.** For an unattended wake, the control plane asks the KMS host
 //!    for a nonce for the owner ([`ReleaseBeginRequest`]), fetches the target
-//!    host's attestation document for it and a provision key for the deposit's
-//!    desktop ([`provision`](crate::provision)), and hands both to the key host
-//!    ([`ReleaseRequest`]). The key host verifies the target as a client would,
-//!    by its own policy, and seals the provision request to the target's key.
-//! 3. **Records.** The owner reads its deposit and the last releases of it,
+//!    host's attestation document for it and a provision key for the cached
+//!    key's desktop ([`provision`](crate::provision)), and hands both to the
+//!    KMS host ([`ReleaseRequest`]). The KMS host verifies the target as a
+//!    client would, by its own policy, and seals the provision request to the
+//!    target's key.
+//! 3. **Records.** The owner reads its cached key and the last releases of it,
 //!    signed over a nonce of its own ([`RecordsRequest`], [`RecordsResponse`]).
-//! 4. **Handoff.** At a release, the control plane has the old key host move
+//! 4. **Handoff.** At a release, the control plane has the old KMS host move
 //!    all it holds to a new one. Each verifies the other for a nonce of its
 //!    own: the new host signs a key for both nonces and its policy
 //!    ([`TakeoverKeyRequest`], [`TakeoverKeyResponse`]); the old host checks
 //!    it, seals its [`HandoffState`] to it, and signs a [`HandoffLink`] to the
 //!    new host ([`HandoffRequest`], [`SealedHandoff`]), which opens it with its
-//!    [`TakeoverKey`]. A client follows the links from the key host it pinned
+//!    [`TakeoverKey`]. A client follows the links from the KMS host it pinned
 //!    ([`follow`]).
 //! 5. **Forgetting.** Once the control plane has deleted a desktop, it has the
-//!    key host drop any deposit for it ([`ForgetRequest`]).
+//!    KMS host drop any cached key for it ([`ForgetRequest`]).
 //!
 //! As in [`api`](crate::api), signatures cover plain bytes: a domain,
 //! fixed-length fields, and last any JSON exactly as sent.
@@ -57,21 +58,21 @@ use crate::{
     session::{BadHostSig, HostSig},
 };
 
-/// The length of a user key's signature, which opens a sealed deposit.
+/// The length of a user key's signature, which opens a sealed cached key.
 const USER_SIG_LEN: usize = 64;
 
 // --- Policy --- //
 
-/// What a key host trusts the hosts it releases to by: the policy its image
+/// What a KMS host trusts the hosts it releases to by: the policy its image
 /// bakes in. Tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TargetPolicy {
-    /// A release proven to be in the release log. Its `floor` is not the key
+    /// A release proven to be in the release log. Its `floor` is not the KMS
     /// host's, which keeps its own.
     Log(LogPolicy),
     /// `hostd --platform none`'s fake evidence, which proves nothing.
-    /// Development only: a key host on a real platform refuses it.
+    /// Development only: a KMS host on a real platform refuses it.
     Fake,
 }
 
@@ -120,14 +121,14 @@ fn put_str(bytes: &mut Vec<u8>, s: &str) {
     bytes.extend_from_slice(s.as_bytes());
 }
 
-// --- Deposits --- //
+// --- Cached keys --- //
 
-/// `POST /keys/deposit/key` on the key host: a key to seal one deposit, or
+/// `POST /keys/deposit/key` on the KMS host: a key to seal one cached key, or
 /// withdrawal, by `owner` to.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SealingKeyRequest {
     pub owner: UserPk,
-    /// The nonce the client verified the key host's attestation document
+    /// The nonce the client verified the KMS host's attestation document
     /// with.
     pub nonce: Nonce,
 }
@@ -138,7 +139,7 @@ pub struct SealingKeyResponse {
     /// Opens one [`SealedCachedKey`] by the request's owner, within a minute.
     #[serde(rename = "deposit_pk")]
     pub sealing_pk: hpke::PublicKey,
-    /// What the key host releases deposits to hosts by.
+    /// What the KMS host releases cached keys to hosts by.
     pub policy: TargetPolicy,
     /// Over the [`cache_transcript`], by the key of the attested
     /// certificate.
@@ -146,7 +147,7 @@ pub struct SealingKeyResponse {
 }
 
 /// A user's host secret, and the desktop it may be released for: the one
-/// with these ids, with this tenant service. Never formats its data disk.
+/// with these ids, with this container service. Never formats its data disk.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CachedKey {
     pub instance_id: InstanceId,
@@ -155,11 +156,11 @@ pub struct CachedKey {
     pub service: Option<ContainerService>,
 }
 
-/// `POST /keys/deposit` on the key host: the owner's [`CachedKey`], or nothing
-/// to withdraw it, sealed to the owner's deposit key.
+/// `POST /keys/deposit` on the KMS host: the owner's [`CachedKey`], or nothing
+/// to withdraw it, sealed to the owner's sealing key.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SealedCachedKey {
-    /// Whose deposit key opens `sealed`, and whose deposit it is.
+    /// Whose sealing key opens `sealed`, and whose cached key it is.
     pub owner: UserPk,
     /// HPKE's `enc || ct`, hex. The plaintext is the owner's signature (64
     /// bytes, see [`Self::signed_message`]), then the JSON of an
@@ -168,22 +169,22 @@ pub struct SealedCachedKey {
     pub sealed: Vec<u8>,
 }
 
-/// A deposit as the key host holds it: what it binds, never the secret.
+/// A cached key as the KMS host holds it: what it binds, never the secret.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CachedKeyState {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
-    /// Its tenant service's name, if it has one.
+    /// Its container service's name, if it has one.
     pub service: Option<String>,
-    /// When the key host took it, in seconds since the Unix epoch.
+    /// When the KMS host took it, in seconds since the Unix epoch.
     #[serde(rename = "deposited_at")]
     pub cached_at: u64,
-    /// When the key host drops it, unreleased, in seconds since the Unix
+    /// When the KMS host drops it, unreleased, in seconds since the Unix
     /// epoch.
     pub expires_at: u64,
 }
 
-/// The key host's answer to a [`SealedCachedKey`]: the owner's deposit as it
+/// The KMS host's answer to a [`SealedCachedKey`]: the owner's cached key as it
 /// now holds it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CachedKeyResponse {
@@ -194,7 +195,7 @@ pub struct CachedKeyResponse {
     pub sig: HostSig,
 }
 
-/// hostd's single-use key for one deposit by one owner.
+/// hostd's single-use key for one cached key by one owner.
 #[derive(Debug)]
 pub struct SealingKey {
     request: SealingKeyRequest,
@@ -202,7 +203,7 @@ pub struct SealingKey {
     key_pair: hpke::KeyPair,
 }
 
-/// Why the client didn't seal a deposit, or refused the answer to one.
+/// Why the client didn't seal a cached key, or refused the answer to one.
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     #[error("The KMS host's signature does not verify")]
@@ -219,28 +220,29 @@ pub enum CacheError {
     OtherState,
 }
 
-/// Why hostd refused a sealed deposit.
+/// Why hostd refused a sealed cached key.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error("The sealing key is another owner's")]
     OtherOwner,
     #[error("The sealed cached key does not open with the sealing key")]
     Hpke(#[from] hpke::Error),
-    /// Without serde's message, which may quote the deposit.
+    /// Without serde's message, which may quote the cached key.
     #[error("Malformed cached key")]
     Malformed,
     #[error("The owner did not sign the cached key")]
     BadUserSig,
 }
 
-/// What the key host signs for a deposit key, and its deposit's HPKE `info`:
-/// the domain, the attestation nonce, the owner, the deposit key and the
-/// key host's [`TargetPolicy::digest`]. Every field has a fixed length.
+/// What the KMS host signs for a sealing key, and its cached key's HPKE `info`:
+/// the domain, the attestation nonce, the owner, the sealing key and the
+/// KMS host's [`TargetPolicy::digest`]. Every field has a fixed length.
 pub fn cache_transcript(
     request: &SealingKeyRequest,
     sealing_pk: &hpke::PublicKey,
     policy: &Sha256Digest,
 ) -> Vec<u8> {
+    // Signed domains keep the word `deposit`, a cached key's old name.
     const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud deposit v1";
     [
         DOMAIN_SEPARATOR,
@@ -255,7 +257,7 @@ pub fn cache_transcript(
 impl SealingKeyResponse {
     /// The client's half: checks that `host_pk`, the attested certificate's
     /// key (an uncompressed SEC1 P-256 point), signed this answer to
-    /// `request`, and, for a deposit, that the key host releases by
+    /// `request`, and, for a cached key, that the KMS host releases by
     /// `trusted`, the policy the client trusts hosts by; a withdrawal may go
     /// to any. Then seals `cached_key`, or nothing to withdraw, signed by
     /// `user_key`, the request's owner.
@@ -299,10 +301,10 @@ impl SealingKeyResponse {
         })
     }
 
-    /// The client's half of the key host's answer to the deposit it sealed
+    /// The client's half of the KMS host's answer to the cached key it sealed
     /// to this key: checks that `host_pk` signed `answer` over the transcript,
-    /// and that the key host now holds `cached`, or nothing for a
-    /// withdrawal. Returns the deposit's state.
+    /// and that the KMS host now holds `cached`, or nothing for a
+    /// withdrawal. Returns the cached key's state.
     pub fn check_answer(
         &self,
         request: &SealingKeyRequest,
@@ -356,8 +358,8 @@ impl SealingKeyResponse {
 }
 
 impl SealedCachedKey {
-    /// What the owner signs: the domain, the deposit key's transcript, then
-    /// the deposit's JSON as sealed.
+    /// What the owner signs: the domain, the sealing key's transcript, then
+    /// the cached key's JSON as sealed.
     pub fn signed_message(transcript: &[u8], json: &[u8]) -> Vec<u8> {
         const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud/deposit/v1";
         [DOMAIN_SEPARATOR, transcript, json].concat()
@@ -365,7 +367,7 @@ impl SealedCachedKey {
 }
 
 impl CachedKeyResponse {
-    /// What the key host signs: the domain, the deposit key's transcript,
+    /// What the KMS host signs: the domain, the sealing key's transcript,
     /// then the state as sent.
     pub fn signed_message(transcript: &[u8], state: &str) -> Vec<u8> {
         const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud deposit state v1";
@@ -374,7 +376,7 @@ impl CachedKeyResponse {
 }
 
 impl SealingKey {
-    /// A fresh key for `request`, for a key host that releases by `policy`.
+    /// A fresh key for `request`, for a KMS host that releases by `policy`.
     pub fn new(
         rng: &mut impl Crng,
         request: SealingKeyRequest,
@@ -413,7 +415,7 @@ impl SealingKey {
     }
 
     /// hostd's half: opens `sealed`, which this key's owner must have signed.
-    /// Consumes the key, which opens one deposit. Returns the deposit, or
+    /// Consumes the key, which opens one cached key. Returns the cached key, or
     /// `None` for a withdrawal.
     pub fn open(
         self,
@@ -450,13 +452,13 @@ impl SealingKey {
 
 // --- Records --- //
 
-/// `POST /keys/records` on the key host: the owner's deposit and the last
+/// `POST /keys/records` on the KMS host: the owner's cached key and the last
 /// releases of it, for a fresh nonce, signed by the owner.
 #[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecordsRequest {
     pub owner: UserPk,
-    /// The nonce the client verified the key host's attestation document
+    /// The nonce the client verified the KMS host's attestation document
     /// with.
     pub nonce: Nonce,
     /// The owner's signature over the domain `lexe.cloud/records/v1`, the
@@ -465,30 +467,30 @@ pub struct RecordsRequest {
     pub user_sig: ed25519::Signature,
 }
 
-/// What the key host holds and did for an owner.
+/// What the KMS host holds and did for an owner.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Records {
     #[serde(rename = "deposit")]
     pub cached_key: Option<CachedKeyState>,
-    /// The last releases of the owner's deposits, oldest first.
+    /// The last releases of the owner's cached keys, oldest first.
     pub releases: Vec<ReleaseRecord>,
 }
 
 /// A release of an owner's host secret to a host.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseRecord {
-    /// When the key host sealed it, in seconds since the Unix epoch.
+    /// When the KMS host sealed it, in seconds since the Unix epoch.
     pub at: u64,
     /// The release the host proved it runs.
     pub release: semver::Version,
     /// The host's VM: the SHA-256 of its vTPM's AK certificate.
     pub host: Sha256Digest,
-    /// The tenant it provisioned, new at that wake.
+    /// The container it provisioned, new at that wake.
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
 }
 
-/// The key host's answer to a [`RecordsRequest`].
+/// The KMS host's answer to a [`RecordsRequest`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecordsResponse {
     /// The JSON of the [`Records`]: the exact string signed.
@@ -498,7 +500,7 @@ pub struct RecordsResponse {
     pub sig: HostSig,
 }
 
-/// Why the client refused a key host's records.
+/// Why the client refused a KMS host's records.
 #[derive(Debug, thiserror::Error)]
 pub enum RecordsError {
     #[error("The KMS host's signature does not verify")]
@@ -537,7 +539,7 @@ impl RecordsRequest {
 }
 
 impl RecordsResponse {
-    /// What the key host signs: the domain, the request's nonce and owner,
+    /// What the KMS host signs: the domain, the request's nonce and owner,
     /// then the records as sent.
     pub fn signed_message(request: &RecordsRequest, records: &str) -> Vec<u8> {
         const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud records v1";
@@ -567,43 +569,43 @@ impl RecordsResponse {
 
 // --- Releases --- //
 
-/// `POST /keys/release/begin` on the key host: a nonce to fetch the target's
-/// attestation document with, for a release of `owner`'s deposit.
+/// `POST /keys/release/begin` on the KMS host: a nonce to fetch the target's
+/// attestation document with, for a release of `owner`'s cached key.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseBeginRequest {
     pub owner: UserPk,
 }
 
-/// The key host's answer to a [`ReleaseBeginRequest`].
+/// The KMS host's answer to a [`ReleaseBeginRequest`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseBeginResponse {
     /// For one [`ReleaseRequest`] for the owner, within a minute.
     pub nonce: Nonce,
 }
 
-/// `POST /keys/release` on the key host: release the owner's deposit to the
-/// target host, which the key host verifies first. Answered with the
+/// `POST /keys/release` on the KMS host: release the owner's cached key to the
+/// target host, which the KMS host verifies first. Answered with the
 /// target's [`SealedProvisionRequest`](crate::provision::SealedProvisionRequest).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseRequest {
     pub owner: UserPk,
     /// From the [`ReleaseBeginResponse`].
     pub nonce: Nonce,
-    /// The tenant the target is to provision, new at this wake.
+    /// The container the target is to provision, new at this wake.
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
     pub target: TargetAttestation,
     /// The target's answer to a
     /// [`ProvisionKeyRequest`](crate::provision::ProvisionKeyRequest) for
-    /// `container_id`, the deposit's instance and data disk, and `nonce`.
+    /// `container_id`, the cached key's instance and data disk, and `nonce`.
     pub provision_key: ProvisionKeyResponse,
 }
 
-/// What a key host verifies another host by, besides its own policy: the
+/// What a KMS host verifies another host by, besides its own policy: the
 /// host's document, and what the policy needs to check it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TargetAttestation {
-    /// For the request's nonce, the verifying key host's.
+    /// For the request's nonce, the verifying KMS host's.
     pub doc: AttestationDoc,
     /// The DER certificate the target presented, base64: the document
     /// binds its hash.
@@ -623,13 +625,13 @@ pub struct TargetAttestation {
 // --- Handoffs --- //
 
 /// hostd's certificate key, new at every start: the uncompressed SEC1 P-256
-/// point, which signs what hostd answers the key service's clients.
-/// Serialized as a 130-character hex string, as the CLI prints a key host's.
+/// point, which signs what hostd answers the KMS's clients.
+/// Serialized as a 130-character hex string, as the CLI prints a KMS host's.
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 pub struct CertKey([u8; 65]);
 
-/// A key host as a client pins it: the certificate key of the hostd that
-/// holds the deposit, and its VM.
+/// A KMS host as a client pins it: the certificate key of the hostd that
+/// holds the cached key, and its VM.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct KmsHostId {
     pub cert_key: CertKey,
@@ -705,12 +707,12 @@ pub struct SealedHandoff {
 /// The new host's answer to a [`SealedHandoff`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TakeoverResponse {
-    /// How many deposits it now holds.
+    /// How many cached keys it now holds.
     #[serde(rename = "deposits")]
     pub cached_keys: u64,
 }
 
-/// Everything a key host holds, as a handoff moves it. The next release's
+/// Everything a KMS host holds, as a handoff moves it. The next release's
 /// hostd parses what this one seals, so here and in every type inside
 /// (`ReleaseRecord`, `Floor` and `ContainerService` too), fields are added with
 /// defaults, never renamed or removed.
@@ -724,18 +726,18 @@ pub struct HandoffState {
     pub hosts: Vec<HandoffHost>,
 }
 
-/// An owner with a deposit, or with records of one, as a handoff moves it.
+/// An owner with a cached key, or with records of one, as a handoff moves it.
 /// Parsed by the next release, as [`HandoffState`] says.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HandoffOwner {
     pub owner: UserPk,
-    /// Boxed, as a key host holds it, so that the deposit stays where it is
+    /// Boxed, as a KMS host holds it, so that the cached key stays where it is
     /// as the lists around it grow, and leaves no copy of its secret behind.
     #[serde(rename = "deposit")]
     pub cached_key: Option<Box<HeldCachedKey>>,
-    /// The latest releases of its deposits, oldest first.
+    /// The latest releases of its cached keys, oldest first.
     pub records: Vec<ReleaseRecord>,
-    /// How many seconds ago each release of its deposit within its limit's
+    /// How many seconds ago each release of its cached key within its limit's
     /// window was sealed.
     pub released: Vec<u64>,
 }
@@ -751,7 +753,7 @@ pub struct HandoffHost {
     pub released: Vec<u64>,
 }
 
-/// A deposit as a key host holds it: what its client sent, and when the key
+/// A cached key as a KMS host holds it: what its client sent, and when the KMS
 /// host took it and drops it, in seconds since the Unix epoch, which a
 /// handoff keeps. Parsed by the next release, as [`HandoffState`] says.
 #[derive(Debug, Serialize, Deserialize)]
@@ -765,8 +767,8 @@ pub struct HeldCachedKey {
     pub expires_at: u64,
 }
 
-/// A key host's word that it moved all it held to another, and holds
-/// nothing. A client follows these from the key host it pinned ([`follow`]).
+/// A KMS host's word that it moved all it held to another, and holds
+/// nothing. A client follows these from the KMS host it pinned ([`follow`]).
 /// Parsed by the next release, as [`HandoffState`] says.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HandoffLink {
@@ -780,7 +782,7 @@ pub struct HandoffLink {
     pub sig: HostSig,
 }
 
-/// `GET /keys/handoffs`: the links that led to a key host.
+/// `GET /keys/handoffs`: the links that led to a KMS host.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Handoffs {
     /// Those it took over, oldest first, then its own once it has handed off.
@@ -799,7 +801,7 @@ pub struct TakeoverKey {
     source: CertKey,
 }
 
-/// Why a key host refused the other's part of a handoff.
+/// Why a KMS host refused the other's part of a handoff.
 #[derive(Debug, thiserror::Error)]
 pub enum HandoffError {
     #[error("The other host's signature does not verify")]
@@ -1029,13 +1031,13 @@ impl TakeoverKey {
     }
 }
 
-/// The client's half: the key host that `links` lead to from the one a
+/// The client's half: the KMS host that `links` lead to from the one a
 /// client pinned by its certificate key, as the last link names it. The walk
 /// takes the link from `pinned`, which `pinned` must have signed, then the
 /// link from the key that one names, signed by that key, and so on, ending
 /// at a key from which no link starts. `None` if no link starts at
 /// `pinned`, or if the links fork, to two hosts from one key, or loop, back
-/// to a key already reached: a key host hands off once, to a new hostd.
+/// to a key already reached: a KMS host hands off once, to a new hostd.
 pub fn follow(pinned: &CertKey, links: &[HandoffLink]) -> Option<KmsHostId> {
     let mut keys = vec![*pinned];
     let mut reached = None::<KmsHostId>;
@@ -1059,8 +1061,8 @@ pub fn follow(pinned: &CertKey, links: &[HandoffLink]) -> Option<KmsHostId> {
 
 // --- Forgetting --- //
 
-/// `POST /keys/forget` on the key host, with the control plane's token: drop
-/// any deposit for each of these desktops, which the control plane deleted.
+/// `POST /keys/forget` on the KMS host, with the control plane's token: drop
+/// any cached key for each of these desktops, which the control plane deleted.
 /// Answered with [`Empty`](crate::hostd_api::Empty), whether or not it held
 /// one.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1176,7 +1178,7 @@ mod test {
             HostSig::try_from_slice(sig.as_ref()).unwrap()
         }
 
-        /// A deposit key for `request`, and hostd's signed answer.
+        /// A sealing key for `request`, and hostd's signed answer.
         fn issue(
             &self,
             request: SealingKeyRequest,
@@ -1186,7 +1188,7 @@ mod test {
             (key, response)
         }
 
-        /// hostd's answer to a deposit opened with `key`, holding `state`.
+        /// hostd's answer to a cached key opened with `key`, holding `state`.
         fn answer(
             &self,
             key: &SealingKey,
@@ -1406,7 +1408,7 @@ mod test {
     }
 
     /// The client's half seals what hostd's half opens, and checks the
-    /// answer: a deposit, then a withdrawal.
+    /// answer: a cached key, then a withdrawal.
     #[test]
     fn cached_keys_and_withdrawals_open_with_their_key() {
         let host = Host::new();
@@ -1466,8 +1468,8 @@ mod test {
             assert!(matches!(err, CacheError::BadSig), "{err}");
         }
 
-        // A key host that releases by another policy than the client's
-        // takes no deposit from it, but may take a withdrawal.
+        // A KMS host that releases by another policy than the client's
+        // takes no cached key from it, but may take a withdrawal.
         let user_key = root_secret(1).derive_user_key_pair();
         let rng = &mut SysRng::new();
         let fake = &TargetPolicy::Fake;
@@ -1495,7 +1497,7 @@ mod test {
         assert!(matches!(err, CacheError::NotOwner), "{err}");
     }
 
-    /// hostd opens a deposit once, only with its own key and only signed by
+    /// hostd opens a cached key once, only with its own key and only signed by
     /// the key's owner.
     #[test]
     fn hostd_opens_only_its_owners_cached_keys() {
@@ -1565,7 +1567,7 @@ mod test {
     }
 
     /// The client accepts only the attested host's answer for its own
-    /// deposit, holding what it sent.
+    /// cached key, holding what it sent.
     #[test]
     fn the_client_checks_the_answer() {
         let host = Host::new();
@@ -1587,7 +1589,7 @@ mod test {
             assert!(matches!(err, CacheError::BadSig), "{err}");
         }
 
-        // An answer that the key host dropped the withdrawal, or holds other
+        // An answer that the KMS host dropped the withdrawal, or holds other
         // ids or another service.
         let err = check(&host.answer(&key, Some(&state)), None).unwrap_err();
         assert!(matches!(err, CacheError::OtherState), "{err}");
@@ -1685,7 +1687,7 @@ mod test {
         }
     }
 
-    /// Owner 1's deposit and record, and a host's release, 5 seconds ago.
+    /// Owner 1's cached key and record, and a host's release, 5 seconds ago.
     fn handoff_state() -> HandoffState {
         HandoffState {
             floor: crate::log::Floor {

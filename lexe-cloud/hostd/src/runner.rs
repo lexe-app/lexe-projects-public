@@ -1,4 +1,4 @@
-//! What runs tenants and their services: containers and units on a real
+//! What runs containers and their services: containers and units on a real
 //! host, or only the services off one.
 
 use std::{
@@ -38,7 +38,7 @@ pub enum Runner {
     /// The slots' containers and the services' units (`host.nix`), on
     /// volumes from [`storage`].
     Systemd(SystemdRunner),
-    /// For `--platform none`: tenants that exist only in hostd's memory, and
+    /// For `--platform none`: containers that exist only in hostd's memory, and
     /// services that run as hostd's children.
     Fake(FakeRunner),
 }
@@ -96,7 +96,7 @@ impl Runner {
         }
     }
 
-    /// Whether the host has tenant service `name`.
+    /// Whether the host has container service `name`.
     pub fn has_service(&self, name: &str) -> bool {
         match self {
             Self::Systemd(systemd) => systemd.services.has(name),
@@ -104,7 +104,7 @@ impl Runner {
         }
     }
 
-    /// Starts a tenant's service in its slot, which must have none running.
+    /// Starts a container's service in its slot, which must have none running.
     pub async fn start_service(
         &self,
         start: ServiceStart<'_>,
@@ -127,7 +127,7 @@ impl Runner {
         }
     }
 
-    /// Makes the instance volume of `req`'s tenant, for [`Self::open_root`],
+    /// Makes the instance volume of `req`'s container, for [`Self::open_root`],
     /// unless the host has it already.
     pub async fn make_root(
         &self,
@@ -151,7 +151,7 @@ impl Runner {
         Ok(made)
     }
 
-    /// Opens the instance volume of `req`'s tenant as the root of its
+    /// Opens the instance volume of `req`'s container as the root of its
     /// container in `slot`, which must be stopped: `new` if
     /// [`Self::make_root`] made it for this start, which it returns for
     /// [`Self::bring_home`] to place.
@@ -188,7 +188,7 @@ impl Runner {
         Ok(())
     }
 
-    /// Opens the data disk of `req`'s tenant, `disk` as
+    /// Opens the data disk of `req`'s container, `disk` as
     /// [`Self::find_data_disk`] found it, as the home of its container in
     /// `slot`, places `new`, and brings the home into the container, which
     /// then boots the rest of the way.
@@ -215,7 +215,7 @@ impl Runner {
         Ok(())
     }
 
-    /// Waits for the desktop of the tenant in `slot`: it runs once its
+    /// Waits for the desktop of the container in `slot`: it runs once its
     /// client can open it.
     pub async fn wait_for_desktop(
         &self,
@@ -262,8 +262,8 @@ impl Runner {
         }
     }
 
-    /// Checks that `req`'s host secret opens its tenant's data disk, which is
-    /// open already.
+    /// Checks that `req`'s host secret opens its container's data disk, which
+    /// is open already.
     pub async fn check_key(
         &self,
         req: &ProvisionRequest,
@@ -329,7 +329,7 @@ impl SystemdRunner {
         }
     }
 
-    /// Opens the data disk of `req`'s tenant, as `found`, as its home in
+    /// Opens the data disk of `req`'s container, as `found`, as its home in
     /// `slot`. It is looked for where it was found, which needs the cloud no
     /// more.
     async fn open_home(
@@ -385,7 +385,7 @@ impl SystemdRunner {
         }
 
         // A new disk has no label: it is the one the control plane named for
-        // the id. Any other blank disk may be another tenant's.
+        // the id. Any other blank disk may be another container's.
         let lun = self.azure.data_disk_lun(&id.azure_disk_name()).await;
         let Some(lun) = lun.map_err(ContainerError::DiskLookup)? else {
             return Ok(None);
@@ -461,7 +461,7 @@ impl FakeRunner {
         }
     }
 
-    /// Opens the data disk of `req`'s tenant, formatting it if it is blank.
+    /// Opens the data disk of `req`'s container, formatting it if it is blank.
     fn open_home(&self, req: &ProvisionRequest) -> Result<(), ContainerError> {
         let id = &req.data_disk_id;
         if !self.is_attached(id) {
@@ -502,7 +502,7 @@ impl From<OpenError> for ContainerError {
     }
 }
 
-/// The running tenant's data disk `id` is no longer attached.
+/// The running container's data disk `id` is no longer attached.
 pub fn detached(id: &DataDiskId) -> ContainerError {
     ContainerError::Conflict(format!(
         "The running container's data disk {id} is no longer attached"

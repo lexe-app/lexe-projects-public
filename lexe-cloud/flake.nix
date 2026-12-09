@@ -1,5 +1,5 @@
 {
-  description = "lexe.cloud: a confidential-VM host running one NixOS desktop container per tenant, with lexe.bot as its agent profile";
+  description = "lexe.cloud: a confidential-VM host running one NixOS container per desktop, with lexe.bot as its agent profile";
 
   # The Lexe monorepo's nixos-26.05 revision, so binary cache hits are shared.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/6f06d204d8f2d8761d9da78778745974a3216381";
@@ -31,7 +31,7 @@
       };
 
       # Each environment's release log: its name, and the client policy that
-      # its images' key service trusts hosts by. An image trusts one log, so
+      # its images' KMS trusts hosts by. An image trusts one log, so
       # each environment has its own build of a release. One whose policy is
       # not committed yet has no outputs.
       logs = lib.filterAttrs (_: log: builtins.pathExists log.policy) {
@@ -45,9 +45,9 @@
         };
       };
 
-      # The host on an unspecified disk, its key service trusting `env`'s
-      # log: Azure boot and networking, the tenant host and its daemon, and
-      # the test host's tenants.
+      # The host on an unspecified disk, its KMS trusting `env`'s
+      # log: Azure boot and networking, the container host and its daemon, and
+      # the test host's containers.
       hostModules = env: [
         self.nixosModules.azure
         self.nixosModules.lexebot
@@ -212,9 +212,9 @@
 
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
-        # A host with a sample tenant service: its template unit is confined,
-        # each slot's instance reaches its own tenant and runs as a user of its
-        # own, and hostd learns of it. Its units are built, and two slots'
+        # A host with a sample container service: its template unit is confined,
+        # each slot's instance reaches its own container and runs as a user of
+        # its own, and hostd learns of it. Its units are built, and two slots'
         # instances run on a VM (`nix/tests/tenant-service.nix`).
         tenant-service =
           let
@@ -276,7 +276,7 @@
           '';
         # lexe.bot's home (`nix/modules/lexebot.nix`): the image's units as
         # built, and on a VM (`nix/tests/lexebot-network.nix`) what listens
-        # on a host and who reaches it and a tenant's tool server, that a
+        # on a host and who reaches it and a container's tool server, that a
         # home starts once the provider proxy listens, and that its restart
         # reset reaches systemd.
         lexebot =
@@ -348,12 +348,12 @@
             test -e ${running}
             touch $out
           '';
-        # A tenant's container boots in a slot as hostd starts it, on a VM
+        # A container boots in a slot as hostd starts it, on a VM
         # (`nix/tests/tenant-boot.nix`).
         tenant-boot = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-boot.nix { hostModules = hostModules "staging"; }
         );
-        # What a tenant reaches through its host, as `egress-probes.sh`
+        # What a container reaches through its host, as `egress-probes.sh`
         # probes it, on VMs (`nix/tests/tenant-egress.nix`).
         tenant-egress = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
@@ -373,7 +373,7 @@
         lexe-bot-ports = pkgs.testers.runNixOSTest (
           import ./nix/tests/lexe-bot-ports.nix { lexeBotModule = self.nixosModules.lexe-bot; }
         );
-        # The measured image's key service holds at most 4,096 deposits, for
+        # The measured image's KMS holds at most 4,096 cached keys, for
         # 30 days each, and releases by its environment's log: each
         # environment's policy names that log, takes no debug image and no
         # floor, and has what a client needs, and its image bakes it in.

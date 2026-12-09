@@ -60,7 +60,7 @@ tracing = { workspace = true }
 x509-cert = { workspace = true, features = ["pem"] }
 
 [dev-dependencies]
-# Release logs for the key service's tests.
+# Release logs for the KMS's tests.
 lexe-cloud-log = { path = "../log" }
 
 futures-util = { workspace = true }

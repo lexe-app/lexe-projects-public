@@ -1,12 +1,12 @@
 # lexe-cloud-hostd, the host's daemon. It serves the attestation document
 # on its own TLS endpoint (port 7443, open to all) from the vTPM, through
 # tpm2-tools, and Azure's IMDS; the AK certificate's intermediates are
-# vendored, not fetched. On provision it opens a tenant's data disk (an
-# attached Azure disk) and instance volume and starts the tenant in one of
-# the host's slots (host.nix), with its tenant service if it asks for one.
+# vendored, not fetched. On provision it opens a container's data disk (an
+# attached Azure disk) and instance volume and starts the container in one of
+# the host's slots (host.nix), with its container service if it asks for one.
 # Also writes /etc/lexe-cloud/release.json, the release the document claims,
-# and, with a key service, /etc/lexe-cloud/key-service.json, the policy it
-# releases deposits to other hosts by.
+# and, with a KMS, /etc/lexe-cloud/key-service.json, the policy it
+# releases cached keys to other hosts by.
 {
   config,
   lib,
@@ -42,7 +42,7 @@ in
       default = null;
       example = "/var/lib/lexe-cloud/control-token";
       description = ''
-        The bearer token that listing and sleeping tenants take. Made
+        The bearer token that listing and sleeping containers take. Made
         from 32 random bytes at first start if missing, for an operator
         to read. Null reads it from the VM's user data, where the control
         plane puts it when it creates the VM.
@@ -54,7 +54,7 @@ in
         default = null;
         description = ''
           The release log's policy, as a client's `policy.json`: with it,
-          hostd runs the key service, which releases a deposit only to a
+          hostd runs the KMS, which releases a cached key only to a
           host whose release this log proves. Its floor is ignored. In the
           image, so that the control plane can't change it.
         '';
@@ -63,17 +63,17 @@ in
         type = types.ints.positive;
         default = 4096;
         description = ''
-          The most owners the key service holds at once, with a deposit or
-          only records of one. At the cap, a new owner's deposit takes the
+          The most owners the KMS holds at once, with a cached key or
+          only records of one. At the cap, a new owner's cached key takes the
           place of the owner with only records whose latest is oldest, and
-          is refused if every owner holds a deposit.
+          is refused if every owner holds a cached key.
         '';
       };
       depositDays = mkOption {
         type = types.ints.positive;
         default = 30;
         description = ''
-          How many days the key service holds a deposit before it drops it.
+          How many days the KMS holds a cached key before it drops it.
           A client leaves it again before then.
         '';
       };
@@ -97,7 +97,7 @@ in
         tpm2-tools
         util-linux
       ];
-      # It reads the release and key service files only at start.
+      # It reads the release and KMS files only at start.
       restartTriggers = [
         config.environment.etc.${releaseFile}.source
       ]
@@ -130,11 +130,11 @@ in
         Restart = "always";
         RestartSec = "2s";
 
-        # SIGINT starts a graceful shutdown, which sleeps every tenant.
+        # SIGINT starts a graceful shutdown, which sleeps every container.
         KillSignal = "SIGINT";
         TimeoutStopSec = "2min";
 
-        # Disable coredumps, which would write the TLS key and tenants' keys
+        # Disable coredumps, which would write the TLS key and containers' keys
         # to disk. Setting this to "1" (i.e., 1 byte) also prevents the
         # `coredump_pipe` handler from running at all.
         # https://github.com/torvalds/linux/blob/v7.2/fs/coredump.c#L981-L999

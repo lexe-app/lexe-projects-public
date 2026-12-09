@@ -8,7 +8,7 @@
 //! 3. Talk to the host only over TLS pinned to that certificate, whose key the
 //!    attested host made and keeps in memory.
 //!
-//! The hostd API itself is `lexe_cloud_core::hostd_api`, and the key service's
+//! The hostd API itself is `lexe_cloud_core::hostd_api`, and the KMS's
 //! `lexe_cloud_core::kms`.
 //!
 //! [`desktop::DesktopClient`] reaches an account's desktop instead, through
@@ -68,7 +68,7 @@ pub struct HostClient {
     /// The nonce the host's document answered.
     nonce: Nonce,
     /// The attested certificate's key, which signs what hostd answers the
-    /// key service's clients.
+    /// KMS's clients.
     host_pk: Vec<u8>,
     /// The host's VM, by its AK certificate, if its evidence names one.
     vm: Option<Sha256Digest>,
@@ -187,7 +187,7 @@ impl HostClient {
         self.vm.as_ref()
     }
 
-    /// Starts a tenant, or returns it if it runs already.
+    /// Starts a container, or returns it if it runs already.
     pub async fn provision(
         &self,
         request: &ProvisionRequest,
@@ -196,7 +196,7 @@ impl HostClient {
         send(self.client.post(url).json(request)).await
     }
 
-    /// A key to seal one deposit to, from the host's key service.
+    /// A key to seal one cached key to, from the host's KMS.
     pub async fn sealing_key(
         &self,
         request: &SealingKeyRequest,
@@ -205,7 +205,7 @@ impl HostClient {
         send(self.client.post(url).json(request)).await
     }
 
-    /// Leaves a deposit with the host's key service, or withdraws one.
+    /// Leaves a cached key with the host's KMS, or withdraws one.
     pub async fn cache_key(
         &self,
         sealed: &SealedCachedKey,
@@ -214,7 +214,7 @@ impl HostClient {
         send(self.client.post(url).json(sealed)).await
     }
 
-    /// The owner's deposit and its releases, from the host's key service.
+    /// The owner's cached key and its releases, from the host's KMS.
     pub async fn records(
         &self,
         request: &RecordsRequest,
@@ -223,14 +223,14 @@ impl HostClient {
         send(self.client.post(url).json(request)).await
     }
 
-    /// The handoffs that moved deposits to the host's key service, then its
+    /// The handoffs that moved cached keys to the host's KMS, then its
     /// own, once it has handed off.
     pub async fn handoffs(&self) -> anyhow::Result<Handoffs> {
         let url = format!("{}/keys/handoffs", self.url);
         send(self.client.get(url)).await
     }
 
-    /// Every tenant on the host, with the host's control-plane bearer token.
+    /// Every container on the host, with the host's control-plane bearer token.
     pub async fn containers(
         &self,
         control_token: &ControlToken,
@@ -240,7 +240,7 @@ impl HostClient {
         send(self.client.get(url).bearer_auth(token)).await
     }
 
-    /// What the host and its tenants use, with the host's control-plane
+    /// What the host and its containers use, with the host's control-plane
     /// bearer token.
     pub async fn load(
         &self,
@@ -270,7 +270,7 @@ impl HostClient {
         }
     }
 
-    /// Stops a tenant and closes its volumes, with the host's control-plane
+    /// Stops a container and closes its volumes, with the host's control-plane
     /// bearer token.
     pub async fn sleep(
         &self,
@@ -289,7 +289,7 @@ impl HostClient {
 pub enum TakeKms {
     /// It is a KMS host, as its TPM records.
     Taken,
-    /// It refused, as a tenant host does, with a client error.
+    /// It refused, as a container host does, with a client error.
     Refused(anyhow::Error),
 }
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# What a tenant reaches through its host (`nix/modules/host.nix`): a list of
+# What a container reaches through its host (`nix/modules/host.nix`): a list of
 # probes, each expected to reach its target or to be blocked, and checks of
 # the slots' traffic shaping. Run on a host as root or a sudoer, with
-# tenants in slot1 and slot2 and slot3 empty, and ports 5901, 5902, 5903 and
-# 3300 listening in both tenants, as a desktop's do. `tenant-egress.nix` runs
+# containers in slot1 and slot2 and slot3 empty, and ports 5901, 5902, 5903 and
+# 3300 listening in both containers, as a desktop's do. `tenant-egress.nix` runs
 # it on VMs, against stand-ins for the internet and the cloud's endpoints; an
 # operator runs it on a debug image's host:
 #
@@ -103,7 +103,7 @@ as_root() {
   if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
 
-# Runs a snippet of shell, with the helpers, in slot $1's tenant.
+# Runs a snippet of shell, with the helpers, in slot $1's container.
 in_slot() {
   as_root lexe-cloud-tenant run "$1" --uid=agent -- bash -c "$helpers$2"
 }
@@ -126,9 +126,9 @@ if [ "${1:-}" = ceiling ]; then
   exit
 fi
 
-# The host's address towards the internet; each slot's tenant address and
+# The host's address towards the internet; each slot's container address and
 # gateway, the host's end of its veth; and the link-local addresses of
-# slot1's gateway and of slot2's tenant.
+# slot1's gateway and of slot2's container.
 host=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 t1=$(as_root lexe-cloud-tenant ip slot1)
 t2=$(as_root lexe-cloud-tenant ip slot2)
@@ -140,7 +140,7 @@ ll_t2=$(as_root lexe-cloud-tenant run slot2 -- ip -6 -o addr show scope link dev
 # Only a debug image has sshd.
 sshd=$(ss -Hltn 'sport = :22022' | grep -q . && echo 22022)
 
-# Runs a snippet on the host or in a slot's tenant, its errors on stdout,
+# Runs a snippet on the host or in a slot's container, its errors on stdout,
 # away from stdin, the script itself under `bash -s`.
 probe() {
   case $1 in
@@ -241,7 +241,7 @@ expect blocked slot1 "smtp.gmail.com:587" 'tcp smtp.gmail.com 587'
 expect blocked slot1 "DNS at 8.8.8.8:53/udp" 'udp_dns 8.8.8.8'
 expect blocked slot1 "DNS at 8.8.8.8:53/tcp" 'tcp 8.8.8.8 53'
 expect blocked slot1 "DNS-over-TLS at 1.1.1.1:853" 'tcp 1.1.1.1 853'
-# A tenant with no IPv6 route, as on Azure, sends the host no IPv6.
+# A container with no IPv6 route, as on Azure, sends the host no IPv6.
 if probe slot1 'ip -6 route show default | grep -q .'; then
   expect blocked slot1 "IPv6, ipv6.google.com:443" 'tcp -6 ipv6.google.com 443'
 else

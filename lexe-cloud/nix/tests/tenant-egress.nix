@@ -1,6 +1,6 @@
-# What a tenant reaches through its host, on VMs of the image's host
+# What a container reaches through its host, on VMs of the image's host
 # modules: `egress-probes.sh`, the probes an operator runs on a host, run
-# on a host with two tenants, beside an `outside` machine that stands in
+# on a host with two containers, beside an `outside` machine that stands in
 # for the internet and the cloud. The outside routes for the host and is
 # its resolver, holds the addresses the probes name (1.1.1.1, 8.8.8.8, the
 # metadata service 169.254.169.254, the wire server 168.63.129.16, a
@@ -9,14 +9,14 @@
 #
 # Left out of the image: `image.nix`, its measured disk and confidential
 # boot. In place of the image's: hostd's and the proxies' units run a
-# listener, as hostd needs a vTPM and the proxies their enclaves; tenants
+# listener, as hostd needs a vTPM and the proxies their enclaves; containers
 # leave through eth1, the test's network, by routes and a resolver set
-# here rather than by Azure's DHCP. Each tenant is its slot's container,
+# here rather than by Azure's DHCP. Each container runs in its slot,
 # started as hostd starts one but on a tmpfs, not its instance volume, and
 # without its home, so its desktop and tool server stay stopped: a
 # listener in each stands in for them, and its root opens its firewall, so
 # that the host's rules alone decide. So that they alone keep IPv6 in too,
-# the host forwards IPv6, which Azure's doesn't, and slot1's tenant has an
+# the host forwards IPv6, which Azure's doesn't, and slot1's container has an
 # address and a route through it.
 { hostModules }:
 { lib, pkgs, ... }:
@@ -83,7 +83,7 @@ let
     mail = "203.0.113.25";
     web6 = "2001:db8:ffff::1";
   };
-  # Slot1's tenant's IPv6 network, behind the host.
+  # Slot1's container's IPv6 network, behind the host.
   tenant6 = "2001:db8:2::";
 in
 {
@@ -147,7 +147,7 @@ in
           via = nodes.host.networking.primaryIPv6Address;
         }
       ];
-      # The host's resolver, and the public and cloud resolvers tenants may
+      # The host's resolver, and the public and cloud resolvers containers may
       # not reach.
       services.dnsmasq = {
         enable = true;
@@ -163,7 +163,7 @@ in
           # Answers as a resolver does for a name it has no record of, or
           # none of the type asked (NXDOMAIN, or no data), rather than
           # refusing: the host's resolver turns a refusal into SERVFAIL,
-          # which a tenant's retries until a probe's lookup times out.
+          # which a container's retries until a probe's lookup times out.
           local = "/#/";
           host-record = [
             "lexe.app,${outside.web}"
@@ -229,7 +229,7 @@ in
     ]:
         host.wait_until_succeeds(reaches(address, port))
 
-    # Each slot's tenant, as hostd starts it, but on a tmpfs and without its
+    # Each slot's container, as hostd starts it, but on a tmpfs and without its
     # home; its root opens its firewall and serves the desktop's and the
     # tool server's ports.
     for slot in tenants:
@@ -246,9 +246,9 @@ in
         for port in [5901, 5902, 5903, 3300]:
             host.wait_until_succeeds(reaches(address, port))
 
-    # The host forwards IPv6, and slot1's tenant has an address and a
+    # The host forwards IPv6, and slot1's container has an address and a
     # route through it, which the host reaches. Each side knows the other's
-    # MAC, as the host's input chain drops a tenant's neighbour discovery.
+    # MAC, as the host's input chain drops a container's neighbour discovery.
     tenant1 = "lexe-cloud-tenant run slot1 --"
     gateway6 = host.succeed(
         "ip -6 -o addr show scope link dev ve-slot1 | awk '{ sub(\"/.*\", \"\", $4); print $4 }'"

@@ -1,15 +1,15 @@
 # lexe.cloud
 
-lexe.cloud is a confidential desktop on Intel TDX: a computer in the cloud
+lexe.cloud is a confidential desktop in the cloud, on Intel TDX,
 that only its user can see into. This directory holds the code a
 lexe.cloud host proves it is running, and the code that checks the proof.
 It is public so that anyone can read it, rebuild it and verify a host
 against it. The control plane, the web client and the operations docs are
 private.
 
-A host is a confidential VM on Azure. It runs each user's desktop as a
-*tenant*, a NixOS container of its own. hostd, the daemon in the host's
-image, provisions tenants and answers clients.
+A host is a confidential VM on Azure. It runs each user's desktop in a
+NixOS *container* of its own. hostd, the daemon in the host's
+image, provisions containers and answers clients.
 
 ## What a host proves
 
@@ -32,10 +32,10 @@ image, provisions tenants and answers clients.
   certificate the report names.
 - A user's root secret never leaves their client. A host gets a host
   secret derived from it, which cannot sign as the user; the keys of the
-  tenant's encrypted disks derive from that and exist only in memory while
-  it runs.
+  container's encrypted disks derive from that and exist only in memory
+  while it runs.
 - A user may leave their host secret with a KMS host, which runs no
-  tenants, so their desktop can wake unattended; it releases the secret
+  containers, so their desktop can wake unattended; it releases the secret
   only to a host it has verified, for that desktop. A host records its
   role in PCR 8 until it reboots, and a client trusts a KMS host only if
   its quote shows that role. A reboot leaves a host nothing it can read:
@@ -46,15 +46,15 @@ image, provisions tenants and answers clients.
 - `core/`: `lexe-cloud-core`, the types shared by the host, the verifiers
   and the control plane: ids, measurements, the release manifest and log,
   the report, hostd's API, key derivation, and the messages of
-  provisioning, desktop sessions and the key service.
+  provisioning, desktop sessions and the KMS.
 - `attest/`: `lexe-cloud-attest`, the verifier, as a library and a CLI.
-- `browser/`: `lexe-cloud-browser`, which drives a computer's browser.
+- `browser/`: `lexe-cloud-browser`, which drives a machine's browser.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
 - `client/`: `lexe-cloud-client`, which verifies a host before it talks to
   its hostd, and the `lexe-cloud` CLI.
 - `log/`: `lexe-cloud-log`, which publishes the release log.
 - `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client, with
-  the client's side of provisioning and of the key service.
+  the client's side of provisioning and of the KMS.
 - `nix/`: the host and its image: NixOS modules (`modules/`), packages
   (`pkgs/`), the host's configuration and each environment's log policy
   (`hosts/`), and tests that run on VMs (`tests/`).
@@ -164,7 +164,7 @@ them and `lexe-cloud-log` publishes them.
 
 A client trusts one log, by its `policy.json`. Each environment's image
 carries its log's policy, `nix/hosts/<env>-log-policy.json`, by which its
-key service trusts hosts:
+KMS trusts hosts:
 
 ```json
 {

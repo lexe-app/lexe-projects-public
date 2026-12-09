@@ -70,12 +70,12 @@ impl<'a> From<&'a VmPolicy> for ReleasePolicy<'a> {
 /// every caller so that none can forget to choose.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Expect {
-    /// Any host: one is trusted with its own tenants' secrets, whatever its
+    /// Any host: one is trusted with its own containers' secrets, whatever its
     /// role.
     AnyHost,
     /// A KMS host, which is trusted with every client's cached keys: its
     /// role register must record a KMS host, so that it has never run a
-    /// tenant since it booted.
+    /// container since it booted.
     KmsHost,
 }
 

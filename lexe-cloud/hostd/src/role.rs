@@ -1,6 +1,6 @@
 //! What a host is for, until it reboots: a KMS host, which holds cached
-//! keys, or a tenant host, which runs tenants. Never both, so that an escape
-//! from a tenant's container never reaches a cached key, whatever the control
+//! keys, or a container host, which runs containers. Never both, so that an
+//! escape from a container never reaches a cached key, whatever the control
 //! plane asks for. The first request that only one of them takes decides.
 //!
 //! On Azure the role is recorded in the vTPM's role register

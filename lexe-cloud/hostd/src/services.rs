@@ -1,12 +1,13 @@
-//! Tenant services: programs in the measured image that hostd runs for one
-//! tenant each, on the host and outside the tenant's container, for what the
-//! tenant's own root user must not reach. A service gets the same on a real
+//! Container services: programs in the measured image that hostd runs for one
+//! container each, on the host and outside the container, for what the
+//! container's own root user must not reach. A service gets the same on a real
 //! host as under `--platform none`:
 //!
 //! - `$CREDENTIALS_DIRECTORY/secret`: its [`ServiceSecret`], hex.
 //! - `$CREDENTIALS_DIRECTORY/config`: its client's config, as JSON.
 //! - `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and `LEXE_CLOUD_TENANT_ADDR` in
-//!   its environment: its tenant's slot, id, and container address.
+//!   its environment: its container's slot, id, and container address. They
+//!   keep `TENANT`, the old word: released services read them.
 //!
 //! On a real host, a service is the instance `<slot>` of the template unit
 //! `lexe-cloud-service-<name>@.service` that `host.nix` makes, which confines
@@ -50,7 +51,7 @@ const STOP_GRACE: Duration = if cfg!(test) {
 /// How long `kill` may take.
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A tenant whose service is to start, and the service.
+/// A container whose service is to start, and the service.
 pub struct ServiceStart<'a> {
     pub slot: &'a str,
     pub container_id: &'a ContainerId,
@@ -58,7 +59,7 @@ pub struct ServiceStart<'a> {
     pub secret: ServiceSecret,
 }
 
-/// The template units `host.nix` makes, one for each of the host's tenant
+/// The template units `host.nix` makes, one for each of the host's container
 /// services.
 pub struct SystemdServices {
     /// The host's services, by name (`--service`).
@@ -74,7 +75,7 @@ pub struct ChildServices {
     commands: BTreeMap<String, String>,
     /// Where the running services' files are, `<slot>/<name>/`.
     dir: TempDir,
-    /// Where every service reaches its tenant: the fake desktop's address.
+    /// Where every service reaches its container: the fake desktop's address.
     container_addr: IpAddr,
     /// The service running in each slot, by name.
     running: Mutex<HashMap<String, (String, Child)>>,
@@ -111,7 +112,7 @@ impl SystemdServices {
         remove_dir(&self.dir.join(slot))
     }
 
-    /// Writes the service's credentials, and its tenant's id, which the rest
+    /// Writes the service's credentials, and its container's id, which the rest
     /// of its environment, the unit's, lacks.
     fn write_files(&self, start: &ServiceStart<'_>) -> anyhow::Result<()> {
         let dir = self.dir.join(start.slot).join(start.service.name());
@@ -130,7 +131,7 @@ impl SystemdServices {
 }
 
 impl ChildServices {
-    /// The services `commands` names, which reach their tenants at
+    /// The services `commands` names, which reach their containers at
     /// `container_addr`.
     pub fn new(
         commands: BTreeMap<String, String>,
@@ -320,7 +321,7 @@ pub(crate) mod test {
         services.start(start).unwrap();
     }
 
-    /// A service gets its secret, its config and its tenant, and its files
+    /// A service gets its secret, its config and its container, and its files
     /// go once it stops on SIGTERM.
     #[tokio::test]
     async fn services_get_their_secret_config_and_container() {

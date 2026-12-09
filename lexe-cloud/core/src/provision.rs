@@ -50,8 +50,8 @@ pub struct ProvisionKeyRequest {
 /// hostd's answer to a [`ProvisionKeyRequest`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProvisionKeyResponse {
-    /// Opens one [`SealedProvisionRequest`] for the request's tenant, within
-    /// a minute.
+    /// Opens one [`SealedProvisionRequest`] for the request's container,
+    /// within a minute.
     pub provision_pk: hpke::PublicKey,
     pub data_disk: DataDiskState,
     /// Over the [`transcript`], by the key of the attested certificate.
@@ -62,7 +62,7 @@ pub struct ProvisionKeyResponse {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataDiskState {
-    /// Open the attached disk labelled with its id, or the running tenant's.
+    /// Open the attached disk labelled with its id, or the running container's.
     Existing,
     /// Format the blank disk attached for it into a new, empty home, or this
     /// wake did already.
@@ -72,7 +72,7 @@ pub enum DataDiskState {
 }
 
 /// `POST /provision/sealed` on hostd: a [`ProvisionRequest`], as JSON,
-/// sealed to the tenant's provision key.
+/// sealed to the container's provision key.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SealedProvisionRequest {
     /// Whose provision key opens `sealed`.
@@ -117,7 +117,7 @@ pub enum OpenError {
 }
 
 /// What hostd signs and the client seals with as HPKE `info`: the domain,
-/// the attestation nonce, the tenant, instance and data disk ids, the
+/// the attestation nonce, the container, instance and data disk ids, the
 /// provision key, and what provisioning would do with the data disk (one
 /// byte: 0 existing, 1 blank, 2 absent). Every field has a fixed length.
 pub fn transcript(
@@ -241,7 +241,7 @@ impl ProvisionKey {
 }
 
 impl ProvisionKeyRequest {
-    /// Whether `provision` is for this request's tenant, instance and data
+    /// Whether `provision` is for this request's container, instance and data
     /// disk.
     fn has_ids_of(&self, provision: &ProvisionRequest) -> bool {
         provision.container_id == self.container_id
@@ -517,7 +517,7 @@ mod test {
         let err = blank.open(&sealed).unwrap_err();
         assert!(matches!(err, OpenError::Hpke(_)), "{err}");
 
-        // Named for another tenant, or tampered with.
+        // Named for another container, or tampered with.
         let (key, response) = host.issue(request(), DataDiskState::Existing);
         let mut other_container = seal(&host, &response).unwrap();
         other_container.container_id = ContainerId::from_array([9; 16]);

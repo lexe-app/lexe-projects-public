@@ -1,7 +1,7 @@
-//! `GET /tenants/{tenant_id}/audio?session=<id>`: the tenant's sound over a
+//! `GET /tenants/{tenant_id}/audio?session=<id>`: the container's sound over a
 //! WebSocket, sealed as its desktop is ([`desktop`]), under a session of its
 //! own: each session's nonces count its messages from zero, so a second
-//! stream under the desktop's key would reuse them. The tenant's encoder
+//! stream under the desktop's key would reuse them. The container's encoder
 //! sends Opus packets, each in RTP behind its 16-bit length (RFC 4571), from
 //! the moment hostd connects (`tenant.nix`); hostd seals what it reads and
 //! parses none of it. Nothing goes the other way.
@@ -22,7 +22,7 @@ use crate::{
     session::SessionError,
 };
 
-/// Where the encoder listens in every tenant (`tenant.nix`).
+/// Where the encoder listens in every container (`tenant.nix`).
 const AUDIO_PORT: u16 = 5902;
 /// The largest message the client may send: it sends hostd nothing but
 /// pings and its close.
@@ -143,7 +143,7 @@ mod test {
         tokio::time::timeout(wait, audio_closed).await.unwrap();
     }
 
-    /// No session but one agreed for the tenant opens its sound.
+    /// No session but one agreed for the container opens its sound.
     #[tokio::test]
     async fn unknown_and_other_containers_sessions_are_refused() {
         let host = fake_host().await;
@@ -166,7 +166,7 @@ mod test {
         assert_eq!(body.code, HostdErrorKind::NoSession.code());
     }
 
-    /// A tenant whose encoder doesn't answer is refused before its socket
+    /// A container whose encoder doesn't answer is refused before its socket
     /// opens, as one whose desktop doesn't.
     #[tokio::test]
     async fn an_encoder_that_does_not_answer_is_refused() {

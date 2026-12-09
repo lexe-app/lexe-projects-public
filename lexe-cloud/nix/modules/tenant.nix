@@ -1,10 +1,10 @@
-# The NixOS system inside each tenant container, replacing proto's
+# The NixOS system inside each container, replacing proto's
 # debootstrapped Ubuntu base: the `agent` user (uid 1000, password-less
-# sudo, home on the tenant's LUKS volume), an Xfce desktop on TigerVNC's
+# sudo, home on the container's LUKS volume), an Xfce desktop on TigerVNC's
 # Xvnc on port 5901 with Brave as its browser, its sound as Opus on port
 # 5902, the browser service on port 5903, and a basic toolbox. From
-# outside the tenant, only the host reaches the three ports: hostd serves
-# them to the tenant's owner, end to end encrypted (hostd/src/desktop.rs,
+# outside the container, only the host reaches the three ports: hostd serves
+# them to the container's owner, end to end encrypted (hostd/src/desktop.rs,
 # hostd/src/audio.rs, hostd/src/browser.rs).
 # The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
 # their generic Linux binaries, and only a host switched in place has a
@@ -23,7 +23,7 @@ let
   # Where the browser service listens. It must match hostd/src/browser.rs.
   browserPort = 5903;
 
-  # Chromium's own sandbox works in a tenant: renderers get nested user
+  # Chromium's own sandbox works in a container: renderers get nested user
   # and pid namespaces with seccomp. /dev/shm in a container is small.
   # `--no-first-run` skips Brave's welcome, whose last step turns on crash
   # reports. The flags are the package's, so they apply however Brave opens.
@@ -197,7 +197,7 @@ in
     # shared, and the kernel moves none from under a shared one.
     # Then Brave's profile lock goes: no program of the home runs anywhere
     # yet, so it is stale, but Brave refuses the profile while it names
-    # another computer, as in a home from when each desktop was named after
+    # another machine, as in a home from when each desktop was named after
     # its slot. Not at the desktop's start, which restarts while Brave may
     # run. As the agent, whose home it is; a failure holds up only Brave.
     script = ''
@@ -214,10 +214,10 @@ in
   # whose ranges, from uid 100000, the container's 65536 uids can't map.
   services.userborn.enable = true;
 
-  # Every desktop is the computer `desktop`, not named after its slot as
+  # Every desktop is the machine `desktop`, not named after its slot as
   # nspawn and NixOS's containers name it: a home wakes in whichever slot
-  # is free, and programs that tie their state to the computer's name, as
-  # Brave does its profile's lock, must find the same computer each time.
+  # is free, and programs that tie their state to the machine's name, as
+  # Brave does its profile's lock, must find the same machine each time.
   networking.hostName = "desktop";
 
   # eth0's static address comes from the host, and so does the nameserver
@@ -433,8 +433,8 @@ in
 
   # The browser service, for the CLI's `lexe-cloud browser`: one request
   # per connection. Like lexe.bot's tool server, it takes no credentials:
-  # hostd reaches it for the tenant's owner, and so does any program in
-  # the tenant, as it can any browser it starts there.
+  # hostd reaches it for the container's owner, and so does any program in
+  # the container, as it can any browser it starts there.
   systemd.services.lexe-cloud-browser = {
     description = "lexe.cloud browser service (on :${toString browserPort})";
     # Once the home is in, as all that runs as the agent.

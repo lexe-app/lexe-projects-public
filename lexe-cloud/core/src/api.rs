@@ -279,7 +279,7 @@ pub struct Desktop {
     /// wake it, put it to sleep and delete it, but never open it.
     pub sponsored_by: Option<Sponsor>,
     /// Its user last turned unattended wakes on at `/app`: a hint for the
-    /// user's browsers, never a reason for one to deposit unasked.
+    /// user's browsers, never a reason for one to cache unasked.
     #[serde(default)]
     pub unattended: bool,
 }
@@ -295,7 +295,7 @@ pub struct UnattendedRequest {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
-    /// A container on a host shared with other tenants.
+    /// A container on a host shared with other containers.
     Shared,
     /// A host of its own.
     Dedicated,
@@ -332,17 +332,17 @@ pub enum WakeFailure {
     Other,
 }
 
-/// The host and tenant a desktop runs as.
+/// The host and container a desktop runs as.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Placement {
     pub host_id: HostId,
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
     /// hostd's attested TLS endpoint, where the client provisions the
-    /// tenant, once the host has an address. The desktop's data disk is
+    /// container, once the host has an address. The desktop's data disk is
     /// attached there once the desktop is awake.
     pub hostd_url: Option<String>,
-    /// The host passed attestation, so the client may provision the tenant
+    /// The host passed attestation, so the client may provision the container
     /// there, even while the desktop wakes and its data disk attaches.
     pub host_ready: bool,
 }
@@ -383,7 +383,7 @@ pub struct FleetHost {
     /// The control plane's latest check of the host's attestation
     /// document, if any yet.
     pub attestation: Option<AttestationCheck>,
-    /// How many tenants it can hold: 1 on the dedicated tier.
+    /// How many containers it can hold: 1 on the dedicated tier.
     pub capacity: u32,
     #[serde(rename = "tenants")]
     pub containers: Vec<FleetContainer>,
@@ -391,7 +391,7 @@ pub struct FleetHost {
     pub load: Option<HostLoad>,
     /// Unix seconds.
     pub booted_at: u64,
-    /// It runs the key service, so it takes no desktops.
+    /// It runs the KMS, so it takes no desktops.
     #[serde(rename = "key_host", default)]
     pub kms_host: bool,
 }
@@ -405,7 +405,7 @@ pub enum HostState {
     /// It takes desktops.
     Ready,
     /// It runs a release that is no longer current, so it takes no
-    /// desktops, and is deleted once its tenants sleep.
+    /// desktops, and is deleted once its containers sleep.
     Draining,
     /// Its VM is being deleted.
     Deleting,
@@ -442,7 +442,7 @@ pub enum ReleaseStatus {
     Current,
     /// Trusted, but older than the current release: its hosts drain.
     Superseded,
-    /// Revoked in the log: its tenants are put to sleep, to wake elsewhere.
+    /// Revoked in the log: its containers are put to sleep, to wake elsewhere.
     Revoked,
     /// Logged, but not trusted by the fleet's policy, as a debug image.
     Untrusted,
@@ -466,7 +466,7 @@ impl FleetRelease {
     }
 }
 
-/// A tenant on a [`FleetHost`].
+/// A container on a [`FleetHost`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FleetContainer {
     #[serde(rename = "tenant_id")]
@@ -483,7 +483,7 @@ pub struct FleetContainer {
     pub sent_bytes: Option<u64>,
 }
 
-/// Whether a tenant is running.
+/// Whether a container is running.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainerState {
@@ -503,7 +503,7 @@ pub struct HostLoad {
     pub mem_total_mib: u32,
 }
 
-/// A tenant's resource use, as of its host's last report.
+/// A container's resource use, as of its host's last report.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ContainerLoad {
     /// Of its host's CPU.
@@ -684,7 +684,7 @@ pub struct RotateSponsorRequest {
 /// `POST /api/v1/sponsor/desktops/{user_pk}/wake`'s body.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SponsoredWakeRequest {
-    /// Have the key service provision the desktop with its user's deposit,
+    /// Have the KMS provision the desktop with its user's cached key,
     /// with nobody present.
     #[serde(default)]
     pub unattended: bool,
@@ -1109,7 +1109,7 @@ mod test {
         assert_eq!(parsed, placement);
     }
 
-    /// Pins the names of a host on the admin page, and of its tenants.
+    /// Pins the names of a host on the admin page, and of its containers.
     #[test]
     fn fleet_host_json_snapshot() {
         let container = FleetContainer {

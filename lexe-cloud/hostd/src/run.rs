@@ -123,7 +123,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     }
     let platform = Arc::new(platform);
 
-    // A previous hostd's tenants have no keys here anymore, so they go.
+    // A previous hostd's containers have no keys here anymore, so they go.
     let containers = Arc::new(Containers::new(args.slots.clone(), runner));
     containers.reset().await;
 
@@ -199,7 +199,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         .await
         .context("Server error");
 
-    // Tenants live only as long as hostd.
+    // Containers live only as long as hostd.
     containers.sleep_all().await;
     served
 }

@@ -5,12 +5,12 @@
 //! 1. The client verifies the host's attestation document for a fresh nonce,
 //!    which binds the certificate hostd presents, and so its P-256 key.
 //! 2. It sends hostd an ephemeral P-256 key, signed with the user key
-//!    ([`SessionRequest`]). hostd answers only the owner of the tenant, with
+//!    ([`SessionRequest`]). hostd answers only the owner of the container, with
 //!    its own ephemeral key, signed with the certificate's key over the
 //!    [`transcript`] ([`SessionResponse`]). Both derive the [`SessionKey`] from
 //!    the ECDH shared secret and the transcript; [`agree`] is the client's
 //!    half.
-//! 3. The tenant's VNC stream runs over a WebSocket whose every message is
+//! 3. The container's VNC stream runs over a WebSocket whose every message is
 //!    sealed with AES-256-GCM under the session key and a [`frame_nonce`] that
 //!    counts messages in each direction ([`Sealer`], [`Opener`]).
 //!
@@ -91,7 +91,7 @@ pub enum AgreeError {
 #[serde_as]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SessionRequest {
-    /// The tenant whose desktop the session opens.
+    /// The container whose desktop the session opens.
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
     pub client_pk: SessionPk,
@@ -102,8 +102,8 @@ pub struct SessionRequest {
     /// covers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<StreamKind>,
-    /// The tenant owner's signature over the request, by the user key
-    /// derived from the `R` that provisioned the tenant. Hex.
+    /// The container owner's signature over the request, by the user key
+    /// derived from the `R` that provisioned the container. Hex.
     #[serde_as(as = "DisplayFromStr")]
     pub user_sig: ed25519::Signature,
 }
@@ -230,7 +230,7 @@ impl SessionRequest {
         )
     }
 
-    /// What the user key signs: the domain, the nonce, the tenant id and the
+    /// What the user key signs: the domain, the nonce, the container id and the
     /// client's key.
     fn signed_message(
         container_id: &ContainerId,
@@ -260,7 +260,7 @@ impl StreamKind {
 }
 
 /// What hostd signs and both ends derive the key with: the domain, the
-/// attestation nonce, the tenant id, then the client's and hostd's keys. A
+/// attestation nonce, the container id, then the client's and hostd's keys. A
 /// request bound to a stream has a domain of its own, then the stream's tag.
 pub fn transcript(request: &SessionRequest, host_pk: &SessionPk) -> Vec<u8> {
     const UNBOUND: &[u8] = b"lexe.cloud session v1";

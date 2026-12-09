@@ -1,4 +1,4 @@
-//! A tenant's two encrypted volumes, open only while it runs:
+//! A container's two encrypted volumes, open only while it runs:
 //!
 //! - its home: the data disk, an attached managed disk holding LUKS2 labelled
 //!   with its [`DataDiskId`]. Mounted under [`HOMES_DIR`], and brought into the
@@ -45,20 +45,20 @@ const HOMES_DIR: &str = "/run/lexe-cloud/homes";
 const TUNNELS_DIR: &str = "/run/systemd/nspawn/propagate";
 
 /// An instance volume's size. The file is sparse, so it takes host disk
-/// space only as the tenant writes.
+/// space only as the container writes.
 const INSTANCE_VOLUME_SIZE: u64 = 8 << 30;
 /// How an instance volume is made and mounted, cheaper than a data disk.
 /// None outlives a crash: hostd deletes them all as it starts, and only it
 /// opens them. So it needs no journal, which mkfs would zero (64 MiB), and
 /// its inode tables need no zeroing, which only an fsck after a crash relies
-/// on, and which the kernel would otherwise do as the tenant boots
+/// on, and which the kernel would otherwise do as the container boots
 /// (128 MiB). It has one key, and so a keyslots area for one, which fits
 /// cryptsetup's 512-bit volume key, in place of the 16 MiB luksFormat
 /// would zero.
 const INSTANCE_LUKS_ARGS: &[&str] = &["--luks2-keyslots-size", "256k"];
 const INSTANCE_MKFS_ARGS: &[&str] = &["-O", "^has_journal"];
 const INSTANCE_MOUNT_ARGS: &[&str] = &["-o", "noinit_itable"];
-/// The tenant's `agent` user (`tenant.nix`), who owns its home.
+/// The container's `agent` user (`tenant.nix`), who owns its home.
 const AGENT_UID: u32 = 1000;
 /// `cryptsetup`'s exit status for a key that opens no key slot.
 const CRYPTSETUP_EXIT_EPERM: i32 = 2;
@@ -84,12 +84,12 @@ pub enum Signature {
     Other,
 }
 
-/// The attached disk to open as a tenant's home.
+/// The attached disk to open as a container's home.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataDisk {
-    /// LUKS2 labelled with the tenant's data disk id.
+    /// LUKS2 labelled with the container's data disk id.
     Labelled(PathBuf),
-    /// Blank and attached for the tenant's data disk, so it becomes it.
+    /// Blank and attached for the container's data disk, so it becomes it.
     Blank(PathBuf),
 }
 
@@ -102,9 +102,9 @@ pub enum OpenError {
     Failed(#[from] anyhow::Error),
 }
 
-/// An instance volume made ahead of its tenant's start, under a name no start
-/// opens until it is [placed](Self::place). Dropped unplaced, it is deleted,
-/// so that a start that fails or sleeps first leaves none behind.
+/// An instance volume made ahead of its container's start, under a name no
+/// start opens until it is [placed](Self::place). Dropped unplaced, it is
+/// deleted, so that a start that fails or sleeps first leaves none behind.
 #[derive(Debug)]
 pub struct NewVolume {
     /// `<instance_id>.<container_id>.new`.
@@ -118,7 +118,7 @@ struct Mapping {
     name: String,
 }
 
-/// A volume of a tenant slot: its mapping and where it mounts.
+/// A volume of a slot: its mapping and where it mounts.
 struct Volume {
     mapping: Mapping,
     mountpoint: PathBuf,
@@ -204,7 +204,7 @@ pub async fn test_key(disk: &Path, key: &DiskKey) -> Result<(), OpenError> {
     cryptsetup_open(cmd, key).await
 }
 
-/// Opens the data disk as the home of the tenant in `slot`, formatting it
+/// Opens the data disk as the home of the container in `slot`, formatting it
 /// first if it is blank, and mounts it.
 pub async fn open_home(
     slot: &str,
@@ -227,7 +227,7 @@ pub async fn open_home(
 
     home.mount(&["-o", "nosuid,nodev"]).await?;
     // It is brought into the container idmapped, so uid 1000 on disk is the
-    // tenant's `agent` whichever slot it runs in.
+    // container's `agent` whichever slot it runs in.
     let mountpoint = &home.mountpoint;
     unix_fs::chown(mountpoint, Some(AGENT_UID), Some(AGENT_UID))
         .context("Failed to chown the home")?;
@@ -236,7 +236,7 @@ pub async fn open_home(
     Ok(())
 }
 
-/// Makes instance volume `id` for tenant `container_id`, keyed with `key`,
+/// Makes instance volume `id` for container `container_id`, keyed with `key`,
 /// unless the host has it already.
 pub async fn make_instance_volume(
     id: &InstanceId,
@@ -259,7 +259,7 @@ pub async fn make_instance_volume(
     Ok(Some(new))
 }
 
-/// Opens instance volume `id` as the root of the tenant in `slot`, and
+/// Opens instance volume `id` as the root of the container in `slot`, and
 /// mounts it: `new`, unplaced, if the host had none when the start began.
 pub async fn open_root(
     slot: &str,
@@ -277,7 +277,7 @@ pub async fn open_root(
     Ok(())
 }
 
-/// Brings the home of the tenant in `slot`, open, into its running
+/// Brings the home of the container in `slot`, open, into its running
 /// container, through the container's mount tunnel: idmapped with the
 /// container's user namespace, and marked with a file beside it once
 /// there, which `tenant.nix` waits for.
@@ -290,7 +290,7 @@ pub async fn bring_in_home(slot: &str) -> anyhow::Result<()> {
         .parse::<u32>()
         .context("Failed to find the container's leader")?;
 
-    // Only the data disk: the directory under it would keep the tenant's
+    // Only the data disk: the directory under it would keep the container's
     // files in the clear.
     let source = Volume::home(slot).mountpoint;
     ensure!(is_mounted(&source).await?, "The home is not mounted");
@@ -311,7 +311,7 @@ pub async fn bring_in_home(slot: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Unmounts and closes the volumes of the tenant in `slot`, as far as they
+/// Unmounts and closes the volumes of the container in `slot`, as far as they
 /// are mounted and open, once its container has stopped.
 pub async fn close(slot: &str) -> anyhow::Result<()> {
     // The home's copy in the tunnel holds the data disk open, and the mark
@@ -361,7 +361,7 @@ fn instance_volume(dir: &Path, id: &InstanceId) -> PathBuf {
     dir.join(format!("{id}.img"))
 }
 
-/// Where [`bring_in_home`] mounts the home of the tenant in `slot`, in its
+/// Where [`bring_in_home`] mounts the home of the container in `slot`, in its
 /// container's mount tunnel, and the file it marks it with.
 fn tunnel(slot: &str) -> (PathBuf, PathBuf) {
     let tunnel = Path::new(TUNNELS_DIR).join(slot);
@@ -369,7 +369,7 @@ fn tunnel(slot: &str) -> (PathBuf, PathBuf) {
 }
 
 impl NewVolume {
-    /// A new sparse file in `dir` for instance volume `id`, made by tenant
+    /// A new sparse file in `dir` for instance volume `id`, made by container
     /// `container_id`, unless `dir` has the volume already.
     pub fn create(
         dir: &Path,

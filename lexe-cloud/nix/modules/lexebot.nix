@@ -1,5 +1,5 @@
-# lexe.bot's home: `lexebot`, built from `../lexe-bot`, as the tenant service
-# `lexe-bot` on the host (`lexebot run`) and as each tenant's tool server
+# lexe.bot's home: `lexebot`, built from `../lexe-bot`, as the container service
+# `lexe-bot` on the host (`lexebot run`) and as each container's tool server
 # (`lexebot computer`), and the proxies on the host that its model calls and
 # web searches leave through.
 { lib, pkgs, ... }:
@@ -40,7 +40,7 @@ let
         Restart = "always";
         RestartSec = 2;
 
-        # Unprivileged and confined, as tenant services are (`host.nix`).
+        # Unprivileged and confined, as container services are (`host.nix`).
         # It keeps no key: `lexebot` sends the home's with each request.
         DynamicUser = true;
         CapabilityBoundingSet = "";
@@ -71,7 +71,7 @@ let
         SystemCallFilter = [ "@system-service" ];
         UMask = "0077";
         # Tinfoil's enclaves, on the internet, and none of the host's
-        # neighbours: no tenant, no VNet, no link-local service.
+        # neighbours: no container, no VNet, no link-local service.
         IPAddressDeny = [
           "10.0.0.0/8"
           "100.64.0.0/10"
@@ -89,7 +89,7 @@ in
   lexe-cloud.tenantServices.lexe-bot.command = "${lexebot} run";
 
   # Its instances reach the proxies, on the host's loopback, besides what
-  # every tenant service reaches. The address is all a cgroup's filter
+  # every container service reaches. The address is all a cgroup's filter
   # names, so the loopback's other listeners (hostd's API, on every address)
   # are in reach too.
   systemd.services."lexe-cloud-service-lexe-bot@".serviceConfig.IPAddressAllow = [

@@ -55,7 +55,7 @@ pub struct Token {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VerifiedHost {
     pub instance_id: InstanceId,
-    /// The desktop's tenant on the host.
+    /// The desktop's container on the host.
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
     /// The attested certificate's key, which signs the host's sessions.

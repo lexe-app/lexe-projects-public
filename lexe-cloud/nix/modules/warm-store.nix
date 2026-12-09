@@ -1,4 +1,4 @@
-# Reads into the page cache, once the host is up, what a tenant's start
+# Reads into the page cache, once the host is up, what a container's start
 # reads from the store, so that a host's first desktop starts as fast as
 # its later ones. A start reads its programs and libraries, thousands of
 # small files (units, configuration, themes, caches) and the directories
@@ -10,7 +10,7 @@
 # A start may run beside it, on a host booted for a wake, and nothing
 # holds the warm-up back for it: the OS disk's I/O scheduler, `none`,
 # ignores the unit's idle I/O class. So it reads in two passes. First the
-# programs and libraries of the tenant's packages: big files, read
+# programs and libraries of the container's packages: big files, read
 # several at once, which a start beside them does not feel. Then the rest
 # of what a start reads: small files and directories, read two at a time,
 # so that a start beside them, whose own reads are small, is not starved.
@@ -24,9 +24,9 @@
 # they cost it as much or more.
 #
 # What a start reads was measured, and is named here by kind, in the
-# closure of what a start runs: the tenant's system, the host's tenant
-# services and what hostd runs to start a tenant. The closure is cut at
-# the tenant's applications, which a start doesn't run, so that what only
+# closure of what a start runs: the container's system, the host's container
+# services and what hostd runs to start a container. The closure is cut at
+# the container's applications, which a start doesn't run, so that what only
 # they use is left out.
 {
   config,
@@ -35,11 +35,11 @@
   ...
 }:
 let
-  # Every slot runs the same tenant system.
+  # Every slot runs the same container system.
   tenants = lib.attrValues config.containers;
   tenant = (lib.head tenants).config;
 
-  # The tenant's applications (`right`) and its other packages (`wrong`).
+  # The container's applications (`right`) and its other packages (`wrong`).
   packages = lib.partition (
     p:
     lib.elem (lib.getName p) [
@@ -72,7 +72,7 @@ let
   ++ config.systemd.services.lexe-cloud-hostd.path;
 
   # `first`: the programs, shared objects and caches (icons, MIME,
-  # GSettings schemas, fontconfig) of the tenant's systemd and packages but
+  # GSettings schemas, fontconfig) of the container's systemd and packages but
   # its applications, and the keymaps Xvnc compiles. `then`: the other files
   # of the kinds a start reads, in the roots' closure: files at a store
   # path's top (units, scripts, caches), programs, libraries and their data
@@ -165,7 +165,7 @@ let
       '';
 in
 {
-  # A host whose tenant has no browser, as a test's may, warms nothing.
+  # A host whose container has no browser, as a test's may, warms nothing.
   systemd.services.lexe-cloud-warm-store = lib.mkIf (tenants != [ ] && browser != null) {
     description = "Read what a container's start reads from the store";
     wantedBy = [ "multi-user.target" ];

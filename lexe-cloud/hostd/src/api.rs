@@ -45,19 +45,19 @@ use crate::{
 const ATTEST_QUEUE: usize = 4;
 /// How many requests to each of the `/provision` routes may wait beyond
 /// those in progress: as many as a shared host has slots
-/// (`lexe-cloud.tenantSlots`), so that every tenant's client can provision
+/// (`lexe-cloud.tenantSlots`), so that every container's client can provision
 /// at once, as when a new host takes a tier's desktops. The rest are
 /// answered 503 at once.
 const PROVISION_QUEUE: usize = 4;
 /// How many `GET /tenants/{tenant_id}` requests, which anyone may send, may
-/// wait while hostd checks a tenant's container and service for another.
+/// wait while hostd checks a container and its service for another.
 const CONTAINER_QUEUE: usize = 4;
 /// How many requests to `/provision` and `/provision/sealed` may be in
 /// progress at once: one for each slot of a shared host, as each may wait
-/// minutes for its data disk. They take the tenants' lock only to start and
+/// minutes for its data disk. They take the containers' lock only to start and
 /// stop what is in the slots, one at a time.
 const PROVISION_CONCURRENCY: usize = 4;
-/// How many requests to each of the key service's routes may wait while
+/// How many requests to each of the KMS's routes may wait while
 /// another is handled.
 const KMS_QUEUE: usize = 4;
 
@@ -78,14 +78,14 @@ pub struct RouterState {
     pub tls_cert: Sha256Digest,
     pub containers: Arc<Containers>,
     /// SHA-256 of the control plane's bearer token, which listing and
-    /// sleeping tenants take. Without one, nothing may.
+    /// sleeping containers take. Without one, nothing may.
     pub control_token: Option<sha256::Hash>,
     pub sessions: Arc<Sessions>,
     pub provision_keys: Arc<ProvisionKeys>,
     /// If the image names a target policy.
     pub kms: Option<Arc<Kms>>,
-    /// Whether it runs tenants or holds cached keys, once it has done either:
-    /// until the host reboots on Azure, where its TPM records it.
+    /// Whether it runs containers or holds cached keys, once it has done
+    /// either: until the host reboots on Azure, where its TPM records it.
     pub role: Arc<HostRole>,
     pub vnc: Servers,
     pub audio: Servers,
@@ -94,13 +94,14 @@ pub struct RouterState {
 }
 
 pub fn router(state: RouterState) -> Router {
-    // A handoff's state is large: as large as the key service may hold.
+    // A handoff's state is large: as large as the KMS may hold.
     let takeover = key_route(kms::takeover);
     let takeover = match &state.kms {
         Some(kms) =>
             takeover.layer(DefaultBodyLimit::max(kms.takeover_limit())),
         None => takeover,
     };
+    // Released clients call these routes, so they keep `tenants` and `deposit`.
     Router::new()
         .route("/attest", shed_load(get(attest), 1, ATTEST_QUEUE))
         .route("/health", get(health))
@@ -150,7 +151,7 @@ pub fn router(state: RouterState) -> Router {
         .with_state(state)
 }
 
-/// A key service route: one request at a time, as each takes its lock or
+/// A KMS route: one request at a time, as each takes its lock or
 /// verifies a host, with [`KMS_QUEUE`] waiting.
 fn key_route<H, T>(handler: H) -> MethodRouter<RouterState>
 where
@@ -223,10 +224,10 @@ async fn provision(
     provision_container(&state, request).await.map(LxJson)
 }
 
-/// Starts `request`'s tenant, whose owner is then the request's, for `POST
+/// Starts `request`'s container, whose owner is then the request's, for `POST
 /// /provision` and `POST /provision/sealed` alike, and answers as soon as
 /// the request's `wait` says. It runs to the end even if the client goes, so
-/// that a tenant is never left half started.
+/// that a container is never left half started.
 pub(crate) async fn provision_container(
     state: &RouterState,
     request: ProvisionRequest,
@@ -238,7 +239,7 @@ pub(crate) async fn provision_container(
     let provision = LxTask::spawn("provision", async move {
         containers.provision(&request, claimed_tx).await
     });
-    // Without a claim, as for a running tenant or a refusal, the task says.
+    // Without a claim, as for a running container or a refusal, the task says.
     if wait == ProvisionWait::Claimed
         && let Ok(status) = claimed_rx.await
     {
@@ -260,7 +261,7 @@ async fn containers(
     Ok(LxJson(state.containers.list().await))
 }
 
-/// `GET /tenants/{tenant_id}`: one tenant's status, for anyone who knows
+/// `GET /tenants/{tenant_id}`: one container's status, for anyone who knows
 /// its id, which is new at every wake.
 async fn container(
     State(state): State<RouterState>,
@@ -328,7 +329,7 @@ fn check_control_token(
 pub(crate) enum HostdApiError {
     /// No or the wrong control-plane bearer token.
     Unauthorized,
-    /// hostd has no control token, so nothing may list or sleep tenants.
+    /// hostd has no control token, so nothing may list or sleep containers.
     ControlDisabled,
     Container(ContainerError),
     /// The platform could not produce evidence. Logged in full; the client
@@ -339,7 +340,7 @@ pub(crate) enum HostdApiError {
     /// Too many requests wait already.
     AtCapacity,
     ProvisionKey(ProvisionKeyError),
-    /// The host runs no key service.
+    /// The host runs no KMS.
     NoKms,
     Kms(KmsError),
     /// The host is the other kind, or can't say which it is.
@@ -514,7 +515,7 @@ mod test {
 
     const CONTROL_TOKEN: &str = "control-token";
 
-    /// A fake host with one slot. Listing and sleeping tenants take
+    /// A fake host with one slot. Listing and sleeping containers take
     /// [`CONTROL_TOKEN`] if `control_enabled`.
     fn fake_router(control_enabled: bool) -> Router {
         router(fake_state(control_enabled, session::test::host_key()))
@@ -569,7 +570,7 @@ mod test {
         send(&fake_router(false), request).await
     }
 
-    /// Provisions tenant `01…` with `host_secret`, owned by `04…`.
+    /// Provisions container `01…` with `host_secret`, owned by `04…`.
     fn provision_request(host_secret: &str) -> Request<Body> {
         post_json(
             "/provision",
@@ -660,9 +661,9 @@ mod test {
         assert_sheds_load(router, attest, 1 + ATTEST_QUEUE, held).await;
     }
 
-    /// With a provision holding the tenants' lock, `/provision` requests past
-    /// the bound are answered 503 at once, and the ones waiting succeed once
-    /// it is released.
+    /// With a provision holding the containers' lock, `/provision` requests
+    /// past the bound are answered 503 at once, and the ones waiting
+    /// succeed once it is released.
     #[tokio::test(start_paused = true)]
     async fn provision_sheds_load() {
         let state = fake_state(false, session::test::host_key());
@@ -708,7 +709,7 @@ mod test {
         }
     }
 
-    /// The key service's routes answer 404 on a host without one, and its
+    /// The KMS's routes answer 404 on a host without one, and its
     /// refusals render as their kinds.
     #[tokio::test]
     async fn kms_routes() {
@@ -759,9 +760,9 @@ mod test {
         assert_eq!(json["policy"], serde_json::json!({ "kind": "fake" }));
     }
 
-    /// A host's first deposit key, or first tenant, decides which it is
-    /// until hostd restarts: a key host takes no tenant, and a tenant host's
-    /// key service takes and gives nothing, though it answers for records.
+    /// A host's first sealing key, or first container, decides which it is
+    /// until hostd restarts: a KMS host takes no container, and a container
+    /// host's KMS takes and gives nothing, though it answers for records.
     #[tokio::test]
     async fn kms_hosts_and_container_hosts_stay_apart() {
         let with_kms = || {
@@ -801,7 +802,7 @@ mod test {
             assert_eq!(json["code"], kind.code(), "{json}");
         };
 
-        // A key host.
+        // A KMS host.
         let kms_host = with_kms();
         let (status, json) = send(&kms_host, sealing_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -814,7 +815,7 @@ mod test {
         let (status, _) = send(&kms_host, sealing_key()).await;
         assert_eq!(status, StatusCode::OK);
 
-        // A tenant host, whose first request was for a provision key.
+        // A container host, whose first request was for a provision key.
         let container_host = with_kms();
         let (status, json) = send(&container_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -836,7 +837,7 @@ mod test {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["code"], HostdErrorKind::NotOwner.code(), "{json}");
 
-        // One that provisioned a tenant first.
+        // One that provisioned a container first.
         let container_host = with_kms();
         let provision = provision_request(&"04".repeat(32));
         let (status, json) = send(&container_host, provision).await;
@@ -844,7 +845,7 @@ mod test {
         refused(send(&container_host, sealing_key()).await, container);
     }
 
-    /// A fake host with a key service, which takes [`CONTROL_TOKEN`] if
+    /// A fake host with a KMS, which takes [`CONTROL_TOKEN`] if
     /// `control_enabled`, and holds at most `max_cached_keys`.
     fn kms_host_router(
         control_enabled: bool,
@@ -956,7 +957,7 @@ mod test {
             assert_eq!(json["code"], code, "{json}");
         }
 
-        // It may still take a tenant.
+        // It may still take a container.
         let key = serde_json::json!({
             "tenant_id": "01".repeat(16),
             "instance_id": "02".repeat(16),
@@ -969,7 +970,7 @@ mod test {
     }
 
     /// `POST /keys/forget` takes the control plane's token, and answers `{}`
-    /// whether or not the key host held a deposit for the desktop.
+    /// whether or not the KMS host held a cached key for the desktop.
     #[tokio::test]
     async fn forgets_take_the_control_token() {
         let forget = |token: Option<&str>| {
@@ -998,8 +999,8 @@ mod test {
         assert_eq!(json, serde_json::json!({}));
     }
 
-    /// A tenant host refuses a handoff's routes, but lists its links. The
-    /// first step of a handoff, on either side, makes a key host, which then
+    /// A container host refuses a handoff's routes, but lists its links. The
+    /// first step of a handoff, on either side, makes a KMS host, which then
     /// refuses a provision key.
     #[tokio::test]
     async fn handoffs_are_for_kms_hosts() {
@@ -1041,7 +1042,7 @@ mod test {
 
     /// `POST /keys/kms` takes the control plane's token, makes a KMS host,
     /// which then refuses a provision key, and again does nothing more. A
-    /// tenant host refuses it.
+    /// container host refuses it.
     #[tokio::test]
     async fn kms_makes_a_kms_host() {
         let kms = |token| control_request(Method::POST, "/keys/kms", token);
@@ -1095,7 +1096,7 @@ mod test {
         assert_eq!(json["code"], code, "{json}");
     }
 
-    /// A handoff's state is bounded by what the key service may hold.
+    /// A handoff's state is bounded by what the KMS may hold.
     #[tokio::test]
     async fn takeovers_are_bounded() {
         let router = kms_host_router(true, 0);
@@ -1316,9 +1317,9 @@ mod test {
         assert_eq!(json["code"], HostdErrorKind::NotOwner.code());
     }
 
-    /// After a sleep, the data disk exists, and a wake's new tenant opens it
+    /// After a sleep, the data disk exists, and a wake's new container opens it
     /// only with the root secret that made it. A wrong one is
-    /// `WrongRootSecret`, and leaves the tenant without an owner.
+    /// `WrongRootSecret`, and leaves the container without an owner.
     #[tokio::test]
     async fn sealed_provision_needs_the_disks_root_secret() {
         let host_key = session::test::host_key();
@@ -1347,7 +1348,7 @@ mod test {
     /// Before its data disk is attached, a desktop's key says it is absent,
     /// signed as byte 2 of the transcript, which the client checks. A
     /// sealed request that waits only for its claim is answered at once, and
-    /// the tenant's status, for anyone with its id, follows it from there.
+    /// the container's status, for anyone with its id, follows it from there.
     #[tokio::test]
     async fn provisions_ahead_of_the_disk() {
         let host_key = session::test::host_key();
@@ -1400,7 +1401,7 @@ mod test {
     }
 
     /// A key is refused as provisioning would be: its slot is taken, or
-    /// another tenant uses its data disk.
+    /// another container uses its data disk.
     #[tokio::test]
     async fn provision_keys_are_refused_as_provisioning_is() {
         let router = fake_router(false);
@@ -1426,7 +1427,7 @@ mod test {
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(json["code"], HostdErrorKind::Conflict.code());
 
-        // The running tenant's own data disk, which this wake found blank.
+        // The running container's own data disk, which this wake found blank.
         let own = key_request(1);
         let (status, json) =
             send(&router, post_json("/provision/key", to_json(&own))).await;
@@ -1434,7 +1435,7 @@ mod test {
         assert_eq!(json["data_disk"], "blank");
     }
 
-    /// A sealed request takes its tenant's key, which it must open with.
+    /// A sealed request takes its container's key, which it must open with.
     #[tokio::test]
     async fn sealed_requests_need_their_key() {
         let host_key = session::test::host_key();

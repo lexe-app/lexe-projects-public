@@ -1,11 +1,11 @@
 # Usage: lexe-cloud-tenant <status|ip|run|vnc> <slot> [args...]
 #
 #   run <slot> [systemd-run options] <cmd...>
-#       Runs <cmd> inside the slot's tenant, as root unless given
+#       Runs <cmd> inside the slot's container, as root unless given
 #       `--uid=agent`.
 #
-# hostd starts and stops tenants; `lexe-cloud status` shows which slot a
-# tenant is in. Run as root on the host.
+# hostd starts and stops containers; `lexe-cloud status` shows which slot a
+# container is in. Run as root on the host.
 
 usage="usage: lexe-cloud-tenant <status|ip|run|vnc> <slot> [args...]"
 cmd=${1:?$usage}

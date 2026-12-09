@@ -1,5 +1,5 @@
 //! hostd's half of a desktop session (`lexe_cloud_core::session`):
-//! `POST /session` agrees a key with the tenant's owner, under which core's
+//! `POST /session` agrees a key with the container's owner, under which core's
 //! `Sealer` and `Opener` frame the desktop stream. A session opens the stream
 //! it is bound to, or, bound to none, the screen or the sound.
 
@@ -58,8 +58,8 @@ struct Pending {
 pub enum SessionError {
     #[error("{0}")]
     BadRequest(String),
-    /// Also for a tenant this host doesn't have, so that the answer doesn't
-    /// say which tenants it has.
+    /// Also for a container this host doesn't have, so that the answer doesn't
+    /// say which containers it has.
     #[error("Not signed by the container's owner")]
     NotOwner,
     #[error(
@@ -85,7 +85,7 @@ impl Sessions {
         }
     }
 
-    /// Agrees a session for `request`'s tenant with its `owner`, if it has
+    /// Agrees a session for `request`'s container with its `owner`, if it has
     /// one yet: only they may ask.
     pub fn agree(
         &self,
@@ -138,7 +138,7 @@ impl Sessions {
     }
 
     /// Takes session `id` to open `container_id`'s `stream` with, if it was
-    /// agreed for that tenant within [`SESSION_TTL`], and [`opens`] that
+    /// agreed for that container within [`SESSION_TTL`], and [`opens`] that
     /// stream. A session opens once: one refused is gone all the same.
     pub fn open(
         &self,
@@ -213,7 +213,7 @@ pub(crate) mod test {
     /// The stream the tests that don't bind open.
     const SCREEN: StreamKind = StreamKind::Screen;
 
-    /// The tenant every test session is for.
+    /// The container every test session is for.
     pub(crate) fn container() -> ContainerId {
         ContainerId::from_array([1; 16])
     }

@@ -1,7 +1,7 @@
 [package]
 name = "lexe-cloud-client"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "lexe.cloud: verify a host, then provision tenants onto it"
+description = "lexe.cloud: verify a host, then provision containers onto it"
 authors = { workspace = true }
 edition = { workspace = true }
 version = { workspace = true }

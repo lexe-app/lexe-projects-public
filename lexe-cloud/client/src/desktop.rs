@@ -394,7 +394,7 @@ impl DesktopClient {
                     &nonce,
                     &tls_cert,
                     release_policy,
-                    // A desktop runs on a tenant host, never the KMS host.
+                    // A desktop runs on a container host, never the KMS host.
                     Expect::AnyHost,
                     &collateral,
                     SystemTime::now(),

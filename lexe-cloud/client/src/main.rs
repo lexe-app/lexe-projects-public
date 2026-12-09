@@ -1,4 +1,4 @@
-//! `lexe-cloud`: provision tenants onto lexe.cloud hosts once they prove
+//! `lexe-cloud`: provision containers onto lexe.cloud hosts once they prove
 //! what they run, and reach the browser in a desktop through lexe.cloud.
 
 use std::{
@@ -52,7 +52,7 @@ use tokio::net::TcpListener;
 /// The largest file `download` copies, unless `--max-size` says otherwise.
 const MAX_DOWNLOAD: u64 = 1 << 30;
 
-/// What a client with no pin can't know of a user's deposits.
+/// What a client with no pin can't know of a user's cached keys.
 const NO_PIN: &str = "Without --cert-key, this client has no record of a \
     cached key. One made from another browser or app may last until it \
     expires, up to 30 days after it was made, and can only be withdrawn \
@@ -720,9 +720,9 @@ async fn cache_key(args: CacheArgs) -> anyhow::Result<()> {
     leave(&args.kms_host, None, &root_secret, cached_key).await
 }
 
-/// Checks that `host` holds the deposit: it is the key host whose
+/// Checks that `host` holds the cached key: it is the KMS host whose
 /// certificate key is `pinned`, hex, or the one that host's handoffs moved
-/// the deposit to, which this says on stderr with the identity to pin
+/// the cached key to, which this says on stderr with the identity to pin
 /// next. A signed answer counts from that host alone. Without a pin, says
 /// what this client can't know.
 async fn check_pinned(
@@ -762,13 +762,14 @@ async fn check_pinned(
     Ok(())
 }
 
-/// The key host's identity, as `keys deposit` prints it.
+/// The KMS host's identity, as `keys deposit` prints it.
+/// Printed under `key_host`, the old word: people and scripts read it.
 fn kms_host_id(host: &HostClient) -> serde_json::Value {
     let cert_key = hex::encode(host.host_pk());
     serde_json::json!({ "cert_key": cert_key, "vm": host.vm() })
 }
 
-/// A key host's certificate key, as `--cert-key` takes it: the uncompressed
+/// A KMS host's certificate key, as `--cert-key` takes it: the uncompressed
 /// P-256 point, in hex, as `keys deposit` prints it and `/app` shows it, or
 /// the key's DER SPKI, which ends in it.
 fn parse_cert_key(cert_key: &str) -> anyhow::Result<CertKey> {
@@ -788,9 +789,9 @@ async fn withdraw(args: PinnedKmsHostArgs) -> anyhow::Result<()> {
     leave(&args.kms_host, Some(pinned), &root_secret, None).await
 }
 
-/// Leaves a deposit with the key host, once it shows it releases by the
-/// policy the deposit comes with, or withdraws the user's for `None` from
-/// the key host, `pinned`, if `Some`, by its certificate key. Prints the key
+/// Leaves a cached key with the KMS host, once it shows it releases by the
+/// policy the cached key comes with, or withdraws the user's for `None` from
+/// the KMS host, `pinned`, if `Some`, by its certificate key. Prints the KMS
 /// host's identity, and what it then holds, as it signed it.
 async fn leave(
     args: &KmsHostArgs,
@@ -810,7 +811,7 @@ async fn leave(
         .sealing_key(&request)
         .await
         .context("Failed to get a sealing key")?;
-    // A withdrawal goes to any key host, whatever it releases by.
+    // A withdrawal goes to any KMS host, whatever it releases by.
     let (cached_key, trusted) = match cached_key {
         Some((cached_key, trusted)) => (Some(cached_key), trusted),
         None => (None, &response.policy),
@@ -846,7 +847,7 @@ async fn records(args: PinnedKmsHostArgs) -> anyhow::Result<()> {
 }
 
 async fn handoffs(args: HostArgs) -> anyhow::Result<()> {
-    // Any host with a key service lists its links.
+    // Any host with a KMS lists its links.
     let host = connect(&args, Expect::AnyHost).await?;
     let handoffs = host
         .handoffs()
@@ -1412,7 +1413,7 @@ fn read_root_secret(path: &Path) -> anyhow::Result<RootSecret> {
         .with_context(|| format!("Malformed root secret in {}", path.display()))
 }
 
-/// The tenant service `name`, if any, with the config in `config_path`, or
+/// The container service `name`, if any, with the config in `config_path`, or
 /// `null` without one.
 fn read_service(
     name: Option<String>,
@@ -1468,8 +1469,8 @@ mod test {
         Args::command().debug_assert();
     }
 
-    /// `withdraw` and `records` take the key host's identity, or none, in
-    /// which case they can't know of a deposit made elsewhere.
+    /// `withdraw` and `records` take the KMS host's identity, or none, in
+    /// which case they can't know of a cached key made elsewhere.
     #[test]
     fn the_pin_is_optional() {
         let parse = |args: &[&str]| {

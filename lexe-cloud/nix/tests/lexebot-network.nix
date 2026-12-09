@@ -1,5 +1,5 @@
-# What listens on a host, and who reaches it and a tenant's tool server, on
-# a VM of the image's modules. Each tenant's container is a network
+# What listens on a host, and who reaches it and a container's tool server, on
+# a VM of the image's modules. Each container is a network
 # namespace behind its slot's veth, as the host names them (`ve-<slot>`), so
 # the host's rules apply to it as to a container; a third namespace,
 # `outside`, is the internet. Each serves port 3300, as `lexebot computer`
@@ -7,8 +7,8 @@
 # (in slot2, a stand-in for its restart reset), and hostd's and the proxies'
 # units a listener on their own addresses, as hostd needs a vTPM and the
 # proxies their enclaves: the units' confinement is unchanged. An empty
-# slot's tenant address is refused at once, and to a tenant, as a running
-# slot's. And a home's restart reset reaches systemd from inside its unit.
+# slot's container address is refused at once, and to a container, as a running
+# container's. And a home's restart reset reaches systemd from inside its unit.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -188,7 +188,7 @@ in
     sample = probe("sample", "slot1", [(own, tools), proxy, search, hostd])
 
     with subtest("what listens on the host is hostd, the proxies and DNS"):
-        # The host's network namespace; tenants' are their own. Who
+        # The host's network namespace; containers' are their own. Who
         # reaches each is below.
         sockets = host.succeed("ss -Hltn | awk '{print $4}'").split()
         # resolved binds its own stub to the loopback device.
@@ -266,7 +266,7 @@ in
             "/run/systemd/notify",
         }, seen
 
-    # A slot without a tenant, until the last subtest starts one.
+    # A slot without a container, until the last subtest starts one.
     slot, net = "slot3", "10.231.4"
     address = f"{net}.2"
 

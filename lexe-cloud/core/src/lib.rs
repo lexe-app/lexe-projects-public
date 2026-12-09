@@ -3,7 +3,7 @@
 //! key derivation only.
 //!
 //! - [`api`]: the control plane's HTTP API models.
-//! - [`ids`]: identifiers for hosts, instances, tenants and data disks.
+//! - [`ids`]: identifiers for hosts, instances, containers and data disks.
 //! - [`measure`]: what a platform measures and the digests involved.
 //! - [`release`]: the release manifest and the policy for trusting a host.
 //! - [`log`]: the release log a client trusts releases from, and its proofs.
@@ -11,9 +11,9 @@
 //!   binding.
 //! - [`keys`]: the root secret `R` and the keys derived from it.
 //! - [`kms`]: how a user's host secret reaches a host while nobody is present,
-//!   through the key service on the fleet's key host.
+//!   through the KMS on the fleet's KMS host.
 //! - [`hostd_api`]: the requests and responses of a host's API.
-//! - [`role`]: what a host is for, a key host or a tenant host.
+//! - [`role`]: what a host is for, a KMS host or a container host.
 //! - [`session`]: the end-to-end encrypted desktop session a web client opens
 //!   through the control plane's relay.
 //! - [`provision`]: how a web client gives a host its host secret through the

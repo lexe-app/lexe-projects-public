@@ -11,26 +11,26 @@
 //!   [`ContainerStatus`], provisioned as by `POST /provision`.
 //! - `GET /tenants`, with the control plane's bearer token:
 //!   `Vec<ContainerStatus>`.
-//! - `GET /tenants/{tenant_id}`: that tenant's [`ContainerStatus`].
+//! - `GET /tenants/{tenant_id}`: that container's [`ContainerStatus`].
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
 //! - `GET /load`, with the control plane's bearer token: [`LoadReport`].
 //! - `POST /session`: [`SessionRequest`] → [`SessionResponse`], signed by the
-//!   tenant's owner.
-//! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the tenant's desktop, a
-//!   WebSocket sealed under the session's key.
+//!   container's owner.
+//! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the container's desktop,
+//!   a WebSocket sealed under the session's key.
 //! - `GET /tenants/{tenant_id}/audio?session=<id>` and `GET
 //!   /tenants/{tenant_id}/browser?session=<id>`: its sound and its browser
 //!   service, likewise, each under a session of its own. A session bound to a
 //!   stream opens only that one; the browser opens only a bound one.
-//! - On a host with a key service ([`kms`](crate::kms)): `POST
-//!   /keys/deposit/key`, `POST /keys/deposit`, `POST /keys/records`, `POST
-//!   /keys/release/begin` and `POST /keys/release`; with the control plane's
-//!   bearer token, `POST /keys/kms` → [`Empty`], which makes the host a KMS
-//!   host, a handoff's `POST /keys/handoff/begin` and `POST /keys/handoff` on
-//!   the old key host, and `POST /keys/takeover/begin`, `POST
-//!   /keys/takeover/key` and `POST /keys/takeover` on the new, and `POST
-//!   /keys/forget`; and `GET /keys/handoffs`.
+//! - On a host with a KMS ([`kms`](crate::kms)): `POST /keys/deposit/key`,
+//!   `POST /keys/deposit`, `POST /keys/records`, `POST /keys/release/begin` and
+//!   `POST /keys/release`; with the control plane's bearer token, `POST
+//!   /keys/kms` → [`Empty`], which makes the host a KMS host, a handoff's `POST
+//!   /keys/handoff/begin` and `POST /keys/handoff` on the old KMS host, and
+//!   `POST /keys/takeover/begin`, `POST /keys/takeover/key` and `POST
+//!   /keys/takeover` on the new, and `POST /keys/forget`; and `GET
+//!   /keys/handoffs`.
 //!
 //! [`ProvisionKeyRequest`]: crate::provision::ProvisionKeyRequest
 //! [`ProvisionKeyResponse`]: crate::provision::ProvisionKeyResponse
@@ -54,12 +54,12 @@ use crate::{
 };
 
 /// The control plane's bearer token for one host, which listing and
-/// sleeping its tenants and reading its load take. hostd keeps only its
+/// sleeping its containers and reading its load take. hostd keeps only its
 /// SHA-256. Serialized as the string it is.
 #[derive(Clone)]
 pub struct ControlToken(Secret<String>);
 
-/// Starts a tenant on the host. As it carries the user's host secret, it is
+/// Starts a container on the host. As it carries the user's host secret, it is
 /// sent only over a TLS connection whose certificate a verified attestation
 /// document binds, or sealed to a key that certificate's key signed
 /// ([`provision`](crate::provision)).
@@ -68,20 +68,20 @@ pub struct ProvisionRequest {
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
     pub instance_id: InstanceId,
-    /// The tenant's home: the attached disk whose LUKS label is this id, or
+    /// The container's home: the attached disk whose LUKS label is this id, or
     /// else the blank disk the cloud attached for it, which hostd formats.
     /// hostd waits for one if neither is attached yet.
     pub data_disk_id: DataDiskId,
     /// The data disk was provisioned before, so a blank one in its place is
     /// refused rather than formatted into an empty home.
     pub expect_existing: bool,
-    /// Who opens the tenant's desktop: the user key of the root secret the
+    /// Who opens the container's desktop: the user key of the root secret the
     /// host secret derives from.
     pub owner: UserPk,
     /// Both volume keys derive from it, and the service's secret. hostd
     /// holds it only until it opens the volumes.
     pub host_secret: HostSecret,
-    /// The tenant service to run for the tenant, if any.
+    /// The container service to run for the container, if any.
     pub service: Option<ContainerService>,
     /// How long the request waits before hostd answers.
     #[serde(default)]
@@ -93,17 +93,17 @@ pub struct ProvisionRequest {
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProvisionWait {
-    /// Until the tenant's desktop accepts connections, or it fails.
+    /// Until the container's desktop accepts connections, or it fails.
     #[default]
     Desktop,
-    /// Until the tenant has its slot and its service, if any, has started.
+    /// Until the container has its slot and its service, if any, has started.
     /// `GET /tenants/{tenant_id}` follows the rest.
     Claimed,
 }
 
-/// A tenant service for hostd to run for a tenant, on the host and outside
-/// its container: one the host has, by name, with the client's config for
-/// it. Deserializing checks both.
+/// A container service for hostd to run for a container, on the host and
+/// outside its container: one the host has, by name, with the client's config
+/// for it. Deserializing checks both.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "UncheckedContainerService")]
 pub struct ContainerService {
@@ -128,7 +128,7 @@ pub enum ContainerServiceError {
     ConfigTooLarge,
 }
 
-/// A tenant service as a tenant's status shows it.
+/// A container service as a container's status shows it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ServiceStatus {
     pub name: String,
@@ -136,20 +136,20 @@ pub struct ServiceStatus {
     pub running: bool,
 }
 
-/// A tenant on a host, as hostd sees it.
+/// A container on a host, as hostd sees it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ContainerStatus {
     #[serde(rename = "tenant_id")]
     pub container_id: ContainerId,
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
-    /// The host's tenant slot (container) the tenant occupies.
+    /// The host's slot the container occupies.
     pub slot: String,
-    /// Its tenant service, if it has one.
+    /// Its container service, if it has one.
     pub service: Option<ServiceStatus>,
     #[serde(flatten)]
     pub state: ContainerState,
-    /// When the tenant entered `state`, in milliseconds since the Unix
+    /// When the container entered `state`, in milliseconds since the Unix
     /// epoch.
     pub since: u64,
     /// How long each step of its start took, once the start has ended,
@@ -177,26 +177,26 @@ pub enum ContainerState {
     },
 }
 
-/// The steps of a tenant's start, in order, each timed from the end of the
+/// The steps of a container's start, in order, each timed from the end of the
 /// one before, so that together they time the start from its request.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct StartSteps(pub Vec<StepTime>);
 
-/// One step of a tenant's start, and how long it took.
+/// One step of a container's start, and how long it took.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StepTime {
     pub step: StartStep,
     pub ms: u64,
 }
 
-/// A step of a tenant's start. A start takes them in this order: claim,
+/// A step of a container's start. A start takes them in this order: claim,
 /// root, container, disk, queue, home, desktop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartStep {
     /// Waiting for the host's other starts and stops, claiming a slot, and
-    /// starting the tenant's service, after which its request is answered
+    /// starting the container's service, after which its request is answered
     /// if it asked for [`ProvisionWait::Claimed`].
     Claim,
     /// Waiting for its data disk to be attached, once its container has
@@ -221,7 +221,7 @@ pub enum StartStep {
     Unknown,
 }
 
-/// What the host and its tenants' containers use, as the kernel counts it.
+/// What the host and its containers use, as the kernel counts it.
 /// CPU times only grow, so a reader takes rates between two reports.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LoadReport {
@@ -237,7 +237,7 @@ pub struct LoadReport {
     pub slots: Vec<SlotLoad>,
 }
 
-/// What a tenant slot's container uses, from its cgroup, and what it sent.
+/// What a slot's container uses, from its cgroup, and what it sent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SlotLoad {
     pub slot: String,
@@ -275,75 +275,75 @@ pub enum HostdErrorKind {
     AtCapacity = 8,
     /// No or the wrong control token.
     Unauthorized = 200,
-    /// hostd has no control token, so nothing may list or sleep tenants.
+    /// hostd has no control token, so nothing may list or sleep containers.
     ControlDisabled = 201,
     /// Not the host secret, so not the root secret, that provisioned the
-    /// tenant or its disk.
+    /// container or its disk.
     WrongRootSecret = 202,
     ContainerNotFound = 203,
-    /// The request conflicts with the host's tenants or disks.
+    /// The request conflicts with the host's containers or disks.
     Conflict = 204,
     NoFreeSlot = 205,
-    /// The tenant failed to start or stop.
+    /// The container failed to start or stop.
     ContainerFailed = 206,
     /// The platform produced no evidence.
     NoEvidence = 207,
     /// The host's counters could not be read.
     NoLoad = 208,
-    /// Not signed by the tenant's owner, or no such tenant.
+    /// Not signed by the container's owner, or no such container.
     NotOwner = 209,
     /// No such session to open.
     NoSession = 210,
     NotRunning = 211,
-    /// The tenant's desktop could not be reached.
+    /// The container's desktop could not be reached.
     NoDesktop = 212,
-    /// No provision key for the tenant: none was issued, or it expired or
+    /// No provision key for the container: none was issued, or it expired or
     /// was used.
     NoProvisionKey = 213,
-    /// The host has no tenant service by the request's name.
+    /// The host has no container service by the request's name.
     UnknownService = 214,
-    /// The tenant was put to sleep. Its id, new at every wake, is no more.
+    /// The container was put to sleep. Its id, new at every wake, is no more.
     ContainerSlept = 215,
     /// hostd is shutting down, so it starts nothing.
     ShuttingDown = 216,
-    /// The host runs no key service.
+    /// The host runs no KMS.
     NoKms = 217,
-    /// The key service holds no deposit for the owner.
+    /// The KMS holds no cached key for the owner.
     NoCachedKey = 218,
-    /// A release would pass a limit of the key service's: for the owner, or
+    /// A release would pass a limit of the KMS's: for the owner, or
     /// for the host it goes to.
     ReleaseLimit = 219,
-    /// The host a release is for did not pass the key service's checks.
+    /// The host a release is for did not pass the KMS's checks.
     TargetUntrusted = 220,
-    /// No deposit key for the owner: none was issued, or it expired or was
+    /// No sealing key for the owner: none was issued, or it expired or was
     /// used.
     NoSealingKey = 221,
     /// No such release nonce for the owner: none was issued, or it expired
     /// or was used.
     NoReleaseNonce = 222,
-    /// The key service holds as many deposits as it may, so it takes no new
+    /// The KMS holds as many cached keys as it may, so it takes no new
     /// owner's.
     CacheFull = 223,
-    /// The host holds cached keys for the KMS, so it takes no tenant until
+    /// The host holds cached keys for the KMS, so it takes no container until
     /// it reboots.
     KmsHost = 224,
-    /// The host runs tenants, so its KMS takes and gives nothing until it
+    /// The host runs containers, so its KMS takes and gives nothing until it
     /// reboots.
     ContainerHost = 225,
-    /// The key host handed all it held to another, so it holds nothing and
+    /// The KMS host handed all it held to another, so it holds nothing and
     /// takes nothing.
     HandedOff = 226,
-    /// The key host holds a deposit, a record or a link, so it takes over
+    /// The KMS host holds a cached key, a record or a link, so it takes over
     /// from no other.
     NotEmpty = 227,
     /// No such handoff nonce or takeover key: none was issued, or it expired
     /// or was used.
     NoHandoff = 228,
-    /// The key host is taking over from another, so it serves no client
+    /// The KMS host is taking over from another, so it serves no client
     /// until it has, or its takeover expires: retry in a minute.
     TakingOver = 229,
     /// The host's TPM records neither role, or recording one failed, so it
-    /// takes neither: no tenant, and nothing for the KMS.
+    /// takes neither: no container, and nothing for the KMS.
     RoleUnrecorded = 230,
 }
 

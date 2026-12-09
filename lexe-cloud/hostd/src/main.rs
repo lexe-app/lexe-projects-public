@@ -1,7 +1,7 @@
 //! The daemon inside a lexe.cloud host image. It serves the attestation
-//! document, receives each tenant's host secret, derives disk keys from it,
-//! runs tenants and brokers desktop sessions. On a host whose image names a
-//! target policy, it also runs the key service.
+//! document, receives each container's host secret, derives disk keys from it,
+//! runs containers and brokers desktop sessions. On a host whose image names a
+//! target policy, it also runs the KMS.
 
 use anyhow::Context;
 use clap::Parser;
@@ -56,8 +56,8 @@ mod helpers {
     use super::*;
 
     /// Shuts down gracefully on SIGTERM, as on Ctrl+C, which sleeps every
-    /// tenant. Otherwise, with `--platform none`, a hostd stopped by `kill`
-    /// would leave the tenants' services, its own children, running.
+    /// container. Otherwise, with `--platform none`, a hostd stopped by `kill`
+    /// would leave the containers' services, its own children, running.
     pub(super) fn spawn_sigterm_shutdown(
         shutdown: &NotifyOnce,
     ) -> anyhow::Result<LxTask<()>> {

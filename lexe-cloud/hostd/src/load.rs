@@ -1,4 +1,4 @@
-//! What the host and its tenants' containers use, for the control plane:
+//! What the host and its containers use, for the control plane:
 //! the kernel's counters as they are, from `/proc` and from each slot
 //! container's cgroup and veth. The control plane takes rates between
 //! reports.
@@ -26,7 +26,7 @@ const NET_DEVICES: &str = "sys/class/net";
 pub struct Load {
     /// `/` on a host; a fixture in tests.
     root: PathBuf,
-    /// Every tenant slot.
+    /// Every slot.
     slots: Vec<String>,
 }
 
@@ -35,7 +35,7 @@ impl Load {
         Self { root, slots }
     }
 
-    /// The host's load, and each running slot's.
+    /// The host's load, and each running container's.
     pub fn read(&self) -> anyhow::Result<LoadReport> {
         let stat = read(&self.root.join("proc/stat"))?;
         let (cpu_busy_usec, cpu_total_usec) = parse_proc_stat(&stat)?;
