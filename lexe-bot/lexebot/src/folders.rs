@@ -746,6 +746,7 @@ mod test {
             emacs: vec![home.join("emacs")],
             #[cfg(target_os = "linux")]
             own_run: home.join("own-run"),
+            ssh_agent: None,
             ..Machine::of(&home, &state_dir)
         }
     }

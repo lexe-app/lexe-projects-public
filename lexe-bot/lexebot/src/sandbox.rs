@@ -70,6 +70,8 @@ pub struct Machine {
     pub tmux: Vec<PathBuf>,
     /// The `TMUX_TMPDIR` of commands, where their own tmux servers listen.
     pub own_tmux: PathBuf,
+    /// `$SSH_AUTH_SOCK`, where the user's ssh agent listens.
+    pub ssh_agent: Option<PathBuf>,
     /// Bubblewrap's real path, or why there is none the user can't
     /// replace.
     #[cfg(target_os = "linux")]
@@ -217,6 +219,9 @@ impl Machine {
         Self {
             tmux,
             own_tmux: env::temp_dir().join(format!("lexe-bot-tmux-{uid}")),
+            ssh_agent: env::var_os("SSH_AUTH_SOCK")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
             #[cfg(target_os = "linux")]
             bwrap: Self::trusted_bwrap(
                 &env::var_os("PATH").unwrap_or_default(),
@@ -543,20 +548,23 @@ mod seatbelt {
             vec!["(version 1)".to_owned(), "(allow default)".to_owned()];
         rules.extend(whitelisted(whitelist)?);
         for place in protected {
-            let path = helpers::quoted(&place.path)?;
+            // A socket holds nothing, so its rules name it alone.
+            let meta = fs::symlink_metadata(&place.path);
+            let socket = meta.is_ok_and(|meta| meta.file_type().is_socket());
+            let kind = if socket { "literal" } else { "subpath" };
+            let filter = format!("({kind} {})", helpers::quoted(&place.path)?);
             match place.access {
                 // Reading `lexebot`'s keys, and answering approvals through its
                 // socket.
                 Access::None => rules.extend([
-                    format!("(deny file-read* file-write* (subpath {path}))"),
+                    format!("(deny file-read* file-write* {filter})"),
                     format!(
-                        "(deny network-outbound \
-                         (remote unix-socket (subpath {path})))"
+                        "(deny network-outbound (remote unix-socket {filter}))"
                     ),
                 ]),
                 // Leaving what runs outside the sandbox.
                 Access::Read =>
-                    rules.push(format!("(deny file-write* (subpath {path}))")),
+                    rules.push(format!("(deny file-write* {filter})")),
             }
         }
         // Renaming, replacing or removing a directory above a place, to take
@@ -898,7 +906,8 @@ mod bubblewrap {
             args.extend(["--remount-ro".to_owned(), dir]);
         }
         // Clients then fail at once, rather than at a hidden socket.
-        for var in Session::UNSET {
+        let agent = (!session.ssh_agent.shared).then_some("SSH_AUTH_SOCK");
+        for var in Session::UNSET.into_iter().chain(agent) {
             args.extend(["--unsetenv".to_owned(), var.to_owned()]);
         }
         args.push("--".to_owned());
@@ -926,6 +935,7 @@ mod bubblewrap {
         /// Whether commands reach `~/.gnupg`, and with it the user's
         /// gpg-agent.
         pub gnupg: bool,
+        pub ssh_agent: helpers::SshAgent,
     }
 
     impl Session {
@@ -951,12 +961,14 @@ mod bubblewrap {
             "XAUTHORITY",
         ];
 
-        /// `machine`'s session within `whitelist`, commands' own directories
-        /// made. Fails if they can't be made the user's alone.
+        /// `machine`'s session within `whitelist`, with `ssh_agent`,
+        /// commands' own directories made. Fails if they can't be made the
+        /// user's alone.
         #[cfg(target_os = "linux")]
         pub(super) fn of(
             machine: &Machine,
             whitelist: &Whitelist,
+            ssh_agent: helpers::SshAgent,
         ) -> Result<Self, String> {
             // Private, as what is in it is then: an X server makes its
             // directory open to all.
@@ -989,11 +1001,6 @@ mod bubblewrap {
                      commands could have made or written"
                 );
             }
-            let home = start::resolved(&machine.home);
-            let reached = |rel: &str| {
-                let real = start::resolved(&home.join(rel));
-                whitelist.reach(&real) > Reach::None
-            };
             Ok(Self {
                 runtime,
                 sealed,
@@ -1001,7 +1008,8 @@ mod bubblewrap {
                 shm: Path::new("/dev/shm").canonicalize().ok(),
                 x11: machine.x11.canonicalize().ok(),
                 own_x11: start::resolved(&own_x11),
-                gnupg: reached(".gnupg"),
+                gnupg: helpers::reached(machine, whitelist, ".gnupg"),
+                ssh_agent,
             })
         }
 
@@ -1026,23 +1034,32 @@ mod bubblewrap {
 
         /// What is bound through from the user's runtime directory `dir`, if
         /// no command could have made or written it: Docker's socket and
-        /// Podman's folder, and gpg-agent's folder if commands reach
-        /// `~/.gnupg`, each as it is there, if the user's own and of its
-        /// kind. Not what a command could have made its path in its own
-        /// runtime directory a link to, which bubblewrap would follow.
+        /// Podman's folder, gpg-agent's folder if commands reach `~/.gnupg`,
+        /// and the ssh agent's socket if they reach `~/.ssh`, each as it is
+        /// there, if the user's own and of its kind. Not what a command
+        /// could have made its path in its own runtime directory a link to,
+        /// which bubblewrap would follow.
         pub(super) fn bridges(&self, dir: &Path) -> Vec<PathBuf> {
             if !self.sealed.iter().any(|sealed| sealed == dir) {
                 return Vec::new();
             }
             let gnupg = self.gnupg.then_some(Self::GNUPG);
             let names = Self::DOCKER.into_iter().chain(gnupg);
-            names
+            let mut bridges = names
                 .map(|(name, kind)| (dir.join(name), kind))
-                .filter(|(path, kind)| {
-                    helpers::users_own(path, *kind) && !self.linked(dir, path)
-                })
+                .filter(|(path, kind)| helpers::users_own(path, *kind))
                 .map(|(path, _)| path)
-                .collect()
+                .collect::<Vec<_>>();
+            // The ssh agent's socket alone, unless in one of those.
+            let agent = self.ssh_agent.socket.as_ref().filter(|socket| {
+                self.ssh_agent.shared
+                    && socket.starts_with(dir)
+                    && !bridges.iter().any(|bridge| socket.starts_with(bridge))
+                    && helpers::users_own(socket, FileTypeExt::is_socket)
+            });
+            bridges.extend(agent.cloned());
+            bridges.retain(|path| !self.linked(dir, path));
+            bridges
         }
 
         /// Whether a link is at `path`'s place in commands' own runtime
@@ -1194,18 +1211,65 @@ mod landlock {
 mod helpers {
     use super::*;
 
-    /// Which of `whitelist`'s roots, and of the paths whose presence
-    /// decides what the sandbox replaces on `machine`, are there.
+    /// The user's ssh agent, which goes with `~/.ssh`: commands reach it
+    /// only where they reach that folder.
+    #[derive(Debug, Default)]
+    pub(super) struct SshAgent {
+        /// Whether commands reach `~/.ssh`.
+        pub shared: bool,
+        /// Its socket by its real path, if `SSH_AUTH_SOCK` names one.
+        pub socket: Option<PathBuf>,
+    }
+
+    impl SshAgent {
+        pub(super) fn of(machine: &Machine, whitelist: &Whitelist) -> Self {
+            let socket = machine.ssh_agent.as_ref();
+            Self {
+                shared: reached(machine, whitelist, ".ssh"),
+                // A directory it names would be hidden whole, so a socket
+                // alone.
+                socket: socket
+                    .and_then(|path| path.canonicalize().ok())
+                    .filter(|real| {
+                        let meta = fs::symlink_metadata(real);
+                        meta.is_ok_and(|meta| meta.file_type().is_socket())
+                    }),
+            }
+        }
+
+        /// Its socket, as a place commands can't reach, unless shared.
+        pub(super) fn closed(&self) -> Option<Protected> {
+            let path = self.socket.clone().filter(|_| !self.shared)?;
+            Some(Protected {
+                path,
+                access: Access::None,
+            })
+        }
+    }
+
+    /// Whether commands reach `rel` in `machine`'s home folder, within
+    /// `whitelist`.
+    pub(super) fn reached(
+        machine: &Machine,
+        whitelist: &Whitelist,
+        rel: &str,
+    ) -> bool {
+        let home = start::resolved(&machine.home);
+        let real = start::resolved(&home.join(rel));
+        whitelist.reach(&real) > Reach::None
+    }
+
+    /// Which of `whitelist`'s roots, and of the paths on `machine` whose
+    /// presence decides what the sandbox replaces or refuses, are there.
     pub(super) fn there(machine: &Machine, whitelist: &Whitelist) -> Vec<bool> {
         let roots = whitelist.roots.iter();
         let mut there = roots.map(|root| root.exists()).collect::<Vec<_>>();
+        there.extend(machine.ssh_agent.iter().map(|path| path.exists()));
         #[cfg(target_os = "linux")]
         {
             let watched = bubblewrap::Session::watched(machine);
             there.extend(watched.iter().map(|path| path.exists()));
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = machine;
         there
     }
 
@@ -1216,13 +1280,20 @@ mod helpers {
         protected: &[Protected],
         whitelist: &Whitelist,
     ) -> Result<Vec<String>, String> {
+        let ssh_agent = SshAgent::of(machine, whitelist);
+        let protected = protected.iter().cloned().chain(ssh_agent.closed());
+        let protected = &protected.collect::<Vec<_>>();
         #[cfg(target_os = "macos")]
         {
-            let _ = machine;
             let pinned = pinned(protected, whitelist, &[]);
             let profile = seatbelt::profile(protected, &pinned, whitelist)?;
             let program = "/usr/bin/sandbox-exec";
-            Ok([program, "-p", &profile, "--"].map(str::to_owned).to_vec())
+            let mut argv = vec![program, "-p", &profile, "--"];
+            // Clients then fail at once, rather than at a refused socket.
+            if !ssh_agent.shared {
+                argv.extend(["/usr/bin/env", "-u", "SSH_AUTH_SOCK"]);
+            }
+            Ok(argv.into_iter().map(str::to_owned).collect())
         }
         #[cfg(target_os = "linux")]
         {
@@ -1233,13 +1304,14 @@ mod helpers {
             // The guarded places first, so that the directories made above
             // them are pinned too.
             bubblewrap::make_guarded(whitelist);
-            let session = bubblewrap::Session::of(machine, whitelist)?;
+            let session =
+                bubblewrap::Session::of(machine, whitelist, ssh_agent)?;
             let pinned = pinned(protected, whitelist, &session.own());
             bubblewrap::args(bwrap, protected, &pinned, whitelist, &session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (machine, whitelist);
+            let _ = (protected, ssh_agent);
             Err("lexebot has no sandbox for this system".to_owned())
         }
     }
@@ -1462,7 +1534,7 @@ mod helpers {
 mod test {
     use std::os::unix::{fs::symlink, net::UnixListener};
 
-    use super::{bubblewrap::Session, *};
+    use super::{bubblewrap::Session, helpers::SshAgent, *};
 
     /// Bubblewrap masks a root only while it is there, as it can't mount on
     /// a missing one: the arguments built once it appears mask it.
@@ -2022,6 +2094,7 @@ mod test {
             "PIPEWIRE_REMOTE",
             "DISPLAY",
             "XAUTHORITY",
+            "SSH_AUTH_SOCK",
         ] {
             expected.extend(["--unsetenv".to_owned(), var.to_owned()]);
         }
@@ -2198,6 +2271,212 @@ mod test {
              --bind {own}/runtime {own}/runtime --bind {own}/X11-unix {x11}"
         );
         assert_eq!(mounts(&args.unwrap()).join(" "), expected);
+    }
+
+    /// The ssh agent goes with `~/.ssh` and gpg-agent with `~/.gnupg`.
+    /// Where commands don't reach `~/.ssh`, the ssh agent's socket is
+    /// hidden wherever it is, and `SSH_AUTH_SOCK` is unset. Where they do,
+    /// its socket in a runtime directory replaced is bound through alone,
+    /// never through a link in commands' own.
+    #[test]
+    fn bubblewrap_gives_the_agents_with_their_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [run, own] = ["run", "own"].map(|dir| temp.join(dir));
+        for dir in ["run/gnupg", "own", "ssh-x"] {
+            fs::create_dir_all(temp.join(dir)).unwrap();
+        }
+        let [outside, in_run, in_gnupg] = [
+            "ssh-x/agent.1",
+            "run/agent.sock",
+            "run/gnupg/S.gpg-agent.ssh",
+        ]
+        .map(|rel| temp.join(rel));
+        for socket in [&outside, &in_run, &in_gnupg] {
+            UnixListener::bind(socket).unwrap();
+        }
+        let built = |socket: &Path, shared: bool, gnupg: bool| {
+            let ssh_agent = SshAgent {
+                shared,
+                socket: Some(socket.to_owned()),
+            };
+            let protected = Vec::from_iter(ssh_agent.closed());
+            let session = Session {
+                runtime: vec![run.clone()],
+                sealed: vec![run.clone()],
+                own_runtime: own.clone(),
+                gnupg,
+                ssh_agent,
+                ..Session::default()
+            };
+            let program = Path::new("/usr/bin/bwrap");
+            let whitelist = Whitelist::default();
+            let args = bubblewrap::args(
+                program,
+                &protected,
+                &[],
+                &whitelist,
+                &session,
+            );
+            let args = args.unwrap();
+            let unset = ["--unsetenv", "SSH_AUTH_SOCK"];
+            let unset = args.windows(2).any(|pair| pair == unset);
+            (mounts(&args).join(" "), unset)
+        };
+        let hidden = |socket: &Path| {
+            format!(" --ro-bind /dev/null {}", socket.display())
+        };
+        let through = |socket: &Path| {
+            let socket = socket.display();
+            format!(" --bind {socket} {socket}")
+        };
+        let replaced = format!("--bind {} {}", own.display(), run.display());
+
+        for gnupg in [false, true] {
+            let gnupg_bridge = match gnupg {
+                true => through(&run.join("gnupg")),
+                false => String::new(),
+            };
+            // Where the socket is, whether commands reach `~/.ssh`, and
+            // what is mounted for the socket.
+            let cases = [
+                (&outside, false, hidden(&outside)),
+                (&outside, true, String::new()),
+                (&in_run, false, String::new()),
+                (&in_run, true, through(&in_run)),
+                (
+                    &in_gnupg,
+                    false,
+                    match gnupg {
+                        true => hidden(&in_gnupg),
+                        false => String::new(),
+                    },
+                ),
+                (
+                    &in_gnupg,
+                    true,
+                    match gnupg {
+                        true => String::new(),
+                        false => through(&in_gnupg),
+                    },
+                ),
+            ];
+            for (socket, shared, mounted) in cases {
+                let expected = format!("{replaced}{gnupg_bridge}{mounted}");
+                let built = built(socket, shared, gnupg);
+                let case = format!("{} {shared} {gnupg}", socket.display());
+                assert_eq!(built, (expected, !shared), "{case}");
+            }
+        }
+
+        symlink("/", own.join("gnupg")).unwrap();
+        assert_eq!(built(&in_gnupg, true, false).0, replaced);
+    }
+
+    /// The ssh agent is shared where commands reach `~/.ssh`, to read or to
+    /// change, and its socket is found by its real path.
+    #[test]
+    fn the_ssh_agent_is_shared_with_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let home = temp.join("home");
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        let socket = temp.join("agent.sock");
+        UnixListener::bind(&socket).unwrap();
+        let link = temp.join("link");
+        symlink(&socket, &link).unwrap();
+        let machine = Machine {
+            ssh_agent: Some(link),
+            ..Machine::of(&home, &temp.join("state"))
+        };
+        let ssh = |reach| Place {
+            path: home.join(".ssh"),
+            kind: PlaceKind::Shared(reach),
+        };
+
+        for (places, shared) in [
+            (vec![], false),
+            (vec![ssh(Reach::Read)], true),
+            (vec![ssh(Reach::Change)], true),
+        ] {
+            let roots = vec![home.clone()];
+            let ssh_agent =
+                SshAgent::of(&machine, &Whitelist { roots, places });
+            assert_eq!(ssh_agent.shared, shared);
+            assert_eq!(ssh_agent.socket.as_ref(), Some(&socket));
+            let closed = ssh_agent.closed().map(|place| place.path);
+            assert_eq!(closed, (!shared).then(|| socket.clone()));
+        }
+    }
+
+    /// `SSH_AUTH_SOCK` names the ssh agent only where its real path is a
+    /// socket: not a directory, a file or nothing.
+    #[test]
+    fn the_ssh_agent_is_a_socket() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [socket, file, link, missing] =
+            ["agent.sock", "file", "link", "missing"].map(|rel| temp.join(rel));
+        UnixListener::bind(&socket).unwrap();
+        fs::write(&file, "").unwrap();
+        symlink(&socket, &link).unwrap();
+        let home = temp.join("home");
+        let roots = vec![home.clone()];
+        let whitelist = Whitelist {
+            roots,
+            places: Vec::new(),
+        };
+
+        for (named, found) in [
+            (&link, Some(&socket)),
+            (&temp, None),
+            (&file, None),
+            (&missing, None),
+        ] {
+            let machine = Machine {
+                ssh_agent: Some(named.clone()),
+                ..Machine::of(&home, &temp.join("state"))
+            };
+            let ssh_agent = SshAgent::of(&machine, &whitelist);
+            let shown = named.display();
+            assert_eq!(ssh_agent.socket.as_ref(), found, "{shown}");
+            let closed = ssh_agent.closed().map(|place| place.path);
+            assert_eq!(closed.as_ref(), found, "{shown}");
+        }
+    }
+
+    /// On macOS, where commands don't reach `~/.ssh`, the profile refuses
+    /// the ssh agent's socket, and `SSH_AUTH_SOCK` is unset.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_refuses_the_ssh_agent_without_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let home = temp.join("home");
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        let socket = temp.join("agent.sock");
+        UnixListener::bind(&socket).unwrap();
+        let machine = Machine {
+            ssh_agent: Some(socket.clone()),
+            ..Machine::of(&home, &temp.join("state"))
+        };
+        let ssh = Place {
+            path: home.join(".ssh"),
+            kind: PlaceKind::Shared(Reach::Read),
+        };
+        let refused = format!(
+            "(deny network-outbound (remote unix-socket (literal {})))",
+            helpers::quoted(&socket).unwrap()
+        );
+        let unset = ["/usr/bin/env", "-u", "SSH_AUTH_SOCK"].map(str::to_owned);
+
+        for (places, shared) in [(vec![], false), (vec![ssh], true)] {
+            let roots = vec![home.clone()];
+            let whitelist = Whitelist { roots, places };
+            let argv = helpers::wrapper(&machine, &[], &whitelist).unwrap();
+            assert_eq!(argv[2].contains(&refused), !shared, "{}", argv[2]);
+            assert_eq!(argv.ends_with(&unset), !shared, "{argv:?}");
+        }
     }
 
     /// Commands don't run in Landlock's scope of abstract sockets where

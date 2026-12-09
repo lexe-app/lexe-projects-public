@@ -85,6 +85,7 @@ impl World {
             own_run: home.join("own-run"),
             #[cfg(target_os = "linux")]
             x11: home.join("x11"),
+            ssh_agent: None,
             ..Machine::of(&home, &state_dir)
         };
         let walls = Walls::build(&adjust(&home, machine), sandbox)
@@ -263,6 +264,7 @@ impl DeepHome {
             own_run: dir.join("own-run"),
             #[cfg(target_os = "linux")]
             x11: dir.join("x11"),
+            ssh_agent: None,
             drives: [media].into_iter().chain(machine.drives).collect(),
             ..machine
         };
@@ -907,6 +909,41 @@ async fn commands_cant_reach_the_users_x_server() {
     world.shell(&helpers::connect(&own)).await.unwrap();
     assert!(!x11.join("X99").exists());
     assert!(world.home.join("own-run/X11-unix/X99").exists());
+}
+
+/// The user's ssh agent goes with `~/.ssh`: a command reaches its socket,
+/// and `SSH_AUTH_SOCK`, only once the user shares that folder.
+#[tokio::test]
+async fn the_ssh_agent_goes_with_its_folder() {
+    // A stand-in for the agent's socket, outside the home.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = temp.path().canonicalize().unwrap().join("agent.sock");
+    let _agent = UnixListener::bind(&socket).unwrap();
+    let world = World::in_force_on(|home, machine| {
+        fs::create_dir(home.join(".ssh")).unwrap();
+        Machine {
+            ssh_agent: Some(socket.clone()),
+            ..machine
+        }
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+    let shown = socket.display().to_string();
+    let named = [("SSH_AUTH_SOCK", shown.as_str())];
+
+    world.refused(&helpers::connect(&shown)).await;
+    // Outside, it takes a connection.
+    UnixStream::connect(&socket).unwrap();
+    assert_eq!(world.seen(&named).await, "none\n");
+    // Nor can it move the socket's folder aside to reach it there.
+    let folder = socket.parent().unwrap().display();
+    world.refused(&format!("mv {folder} {folder}.moved")).await;
+
+    let ssh = world.home.join(".ssh");
+    world.folders().share(&ssh, folders::Access::Read).unwrap();
+    world.shell(&helpers::connect(&shown)).await.unwrap();
+    assert_eq!(world.seen(&named).await, format!("{shown}\n"));
 }
 
 /// Where the kernel scopes abstract sockets, a command can't connect to
@@ -1566,7 +1603,6 @@ mod helpers {
 
     /// A command that connects to the unix socket at `socket`, or to the
     /// abstract one named `@<name>`. It fails with the call's error.
-    #[cfg(target_os = "linux")]
     pub(super) fn connect(socket: &str) -> String {
         format!(
             "python3 -I -c 'import socket, sys; \
