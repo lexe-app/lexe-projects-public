@@ -647,9 +647,16 @@ pub mod target {
         pub target_id: TargetId,
     }
 
+    #[derive(Debug, Deserialize)]
+    pub struct Closed {
+        /// Whether it closed: `None` from a browser that no longer says,
+        /// as the field is deprecated.
+        pub success: Option<bool>,
+    }
+
     impl Command for CloseTarget {
         const METHOD: &'static str = "Target.closeTarget";
-        type Returns = Empty;
+        type Returns = Closed;
     }
 
     /// `Target.activateTarget`: brings a tab to the front.

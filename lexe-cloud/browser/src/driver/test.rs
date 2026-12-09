@@ -362,6 +362,60 @@ async fn a_closed_tab_is_listed_no_more() {
     assert_eq!(browser.tab_count(), 1);
 }
 
+/// A closed tab the browser still lists past [`Driver::CLOSING`], as a page
+/// might keep it, is open again: listed, under a new number, and counted
+/// against the bound, which closes it first, as no call has used it.
+#[tokio::test(start_paused = true)]
+async fn a_closed_tab_that_stays_is_listed_again() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    for n in 1..=6 {
+        open_in(&driver, &*computer, session(n), "https://example.com/")
+            .await
+            .unwrap();
+    }
+    browser.keep_closed_tabs();
+    let left = driver.close(&*computer, session(1), 6, &mut |_| ()).await;
+    assert_eq!(left.unwrap().len(), 5);
+
+    time::advance(Driver::CLOSING).await;
+    let tabs = listed(&driver, &*computer, session(1)).await;
+    assert_eq!((tabs.len(), tabs[5]), (6, (7, None)));
+
+    // A seventh tab is one past the bound.
+    open_in(&driver, &*computer, session(7), "https://example.com/")
+        .await
+        .unwrap();
+    let closes = browser.sent("Target.closeTarget");
+    let closed = closes.iter().map(|close| &close["params"]["targetId"]);
+    assert_eq!(closed.collect::<Vec<_>>(), [&json!("t6"), &json!("t6")]);
+}
+
+/// A tab whose close the browser refused, with `success: false`, isn't left
+/// out: the close's answer lists it, under a new number.
+#[tokio::test]
+async fn a_tab_whose_close_was_refused_is_listed() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    for session in [one, None] {
+        open_in(&driver, &*computer, session, "https://example.com/")
+            .await
+            .unwrap();
+    }
+    browser.refuse_closes();
+    let left = driver.close(&*computer, None, 2, &mut |_| ()).await;
+    let left = left
+        .unwrap()
+        .into_iter()
+        .map(|tab| (tab.number, tab.in_use));
+    let expected = [(1, Some(InUse::Elsewhere)), (3, None)];
+    assert_eq!(left.collect::<Vec<_>>(), expected);
+}
+
 #[tokio::test]
 async fn the_kept_file_follows_the_sessions_tabs() {
     let (browser, computer) = FakeBrowser::on_machine();

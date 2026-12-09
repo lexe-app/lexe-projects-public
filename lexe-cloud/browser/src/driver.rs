@@ -308,9 +308,9 @@ struct Open {
     /// The tabs attached to, by target.
     tabs: HashMap<TargetId, Tab>,
     /// The tabs closed that the browser may still list, as it answers a
-    /// close before the tab is gone: left out of its tabs until it lists
-    /// them no more.
-    closed: HashSet<TargetId>,
+    /// close before the tab is gone, by when they were: left out of its
+    /// tabs until it lists them no more, for [`Driver::CLOSING`] at most.
+    closed: HashMap<TargetId, Instant>,
     sessions: Sessions,
     downloading: Downloading,
     config: Arc<Config>,
@@ -413,6 +413,10 @@ impl Driver {
     const START_SECS: u64 = 60;
     /// The longest a [`Self::settle`] waits, whatever its caller asks.
     pub const MAX_SETTLE: Duration = Duration::from_secs(10 * 60);
+    /// How long a tab closed is left out of the browser's tabs while the
+    /// browser still lists it. One listed longer is open again, as a page
+    /// might keep it, and is listed, under a new number, and counted.
+    pub const CLOSING: Duration = Duration::from_secs(5);
     /// The browser's flags, beside its profile.
     const FLAGS: &[&str] = &[
         // DevTools on a port it picks.
@@ -1148,7 +1152,7 @@ impl Open {
         Ok(Self {
             cdp,
             tabs: HashMap::new(),
-            closed: HashSet::new(),
+            closed: HashMap::new(),
             sessions: Sessions::default(),
             downloading,
             config,
@@ -1263,12 +1267,13 @@ impl Open {
     ) -> Result<Vec<(u32, TargetInfo)>, DriverError> {
         let targets = self.cdp.call(None, &target::GetTargets {}).await;
         let targets = targets.map_err(helpers::failed)?.target_infos;
-        // A tab closed is left out while the browser lists it.
-        self.closed.retain(|closed| {
-            targets.iter().any(|info| &info.target_id == closed)
+        // A tab closed is left out while the browser lists it, for a while.
+        self.closed.retain(|closed, at| {
+            at.elapsed() < Driver::CLOSING
+                && targets.iter().any(|info| &info.target_id == closed)
         });
         let tabs = targets.into_iter().filter(|info| {
-            info.kind == "page" && !self.closed.contains(&info.target_id)
+            info.kind == "page" && !self.closed.contains_key(&info.target_id)
         });
         let tabs = tabs.collect::<Vec<_>>();
 
@@ -1394,8 +1399,9 @@ impl Open {
         let close = target::CloseTarget {
             target_id: target.clone(),
         };
-        if self.cdp.call(None, &close).await.is_ok() {
-            self.closed.insert(target.clone());
+        let closed = self.cdp.call(None, &close).await;
+        if closed.is_ok_and(|closed| closed.success != Some(false)) {
+            self.closed.insert(target.clone(), Instant::now());
         }
         self.tabs.remove(target);
         self.sessions.in_use.retain(|_, used| used != target);

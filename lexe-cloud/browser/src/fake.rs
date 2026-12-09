@@ -102,6 +102,10 @@ struct Fake {
     /// answered one more, as a browser answers a close before the tab is
     /// gone.
     closed: Vec<String>,
+    /// Whether a tab a call closes stays, as a page might keep it, and
+    /// whether the close answers `success: false`, keeping it too.
+    keeping_closed: bool,
+    refusing_closes: bool,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -541,6 +545,19 @@ impl FakeBrowser {
         fake.push(vec![destroyed]);
     }
 
+    /// Keeps each tab a call closes, though it answers the close, as a page
+    /// might keep it.
+    #[cfg(test)]
+    pub(crate) fn keep_closed_tabs(&self) {
+        self.0.lock().unwrap().keeping_closed = true;
+    }
+
+    /// Answers each close of a tab `success: false`, and keeps the tab.
+    #[cfg(test)]
+    pub(crate) fn refuse_closes(&self) {
+        self.0.lock().unwrap().refusing_closes = true;
+    }
+
     /// Starts it as a person would, without the driver.
     pub fn run(&self) -> u16 {
         self.0.lock().unwrap().start()
@@ -855,8 +872,10 @@ impl Fake {
             }
             "Target.closeTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
-                self.closed.push(target.to_owned());
-                result(json!({ "success": true }))
+                if !self.keeping_closed && !self.refusing_closes {
+                    self.closed.push(target.to_owned());
+                }
+                result(json!({ "success": !self.refusing_closes }))
             }
             "Target.attachToTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
