@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use lexe_byte_array::ByteArray;
-use lexe_cloud_core::{
-    key_service::CertKey, measure::Sha256Digest, session::HostSig,
-};
+use lexe_cloud_core::{kms::CertKey, measure::Sha256Digest, session::HostSig};
 use lexe_sha256::sha256;
 use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
 use ring::{

@@ -461,7 +461,7 @@ pub(crate) mod test {
             control_token: None,
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
-            key_service: None,
+            kms: None,
             role: Arc::new(HostRole::default()),
             vnc: Servers::Fake(echo_server(vnc_closed.clone()).await),
             audio: Servers::Fake(sound_server(audio_closed.clone()).await),

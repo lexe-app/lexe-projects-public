@@ -16,7 +16,7 @@ use anyhow::Context;
 use lexe_cloud_core::{
     attest::Nonce,
     ids::{InstanceId, TenantId},
-    key_service::CertKey,
+    kms::CertKey,
     log::{Floor, LogPolicy},
 };
 use serde::{Deserialize, Serialize};

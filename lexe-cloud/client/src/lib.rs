@@ -9,7 +9,7 @@
 //!    attested host made and keeps in memory.
 //!
 //! The hostd API itself is `lexe_cloud_core::hostd_api`, and the key service's
-//! `lexe_cloud_core::key_service`.
+//! `lexe_cloud_core::kms`.
 //!
 //! [`desktop::DesktopClient`] reaches an account's desktop instead, through
 //! lexe.cloud's API ([`cloud::CloudClient`]) and its relay.
@@ -29,7 +29,7 @@ use lexe_cloud_core::{
         ProvisionRequest, TenantStatus,
     },
     ids::TenantId,
-    key_service::{
+    kms::{
         DepositKeyRequest, DepositKeyResponse, DepositResponse, Handoffs,
         RecordsRequest, RecordsResponse, SealedDeposit,
     },

@@ -31,7 +31,7 @@ use crate::{
     audio, browser,
     desktop::{self, Servers},
     extract::{LxJson, LxPath, LxQuery},
-    key_service::{self, KeyService, KeyServiceError},
+    kms::{self, Kms, KmsError},
     load::Load,
     platform::Platform,
     provision::{self, ProvisionKeyError, ProvisionKeys},
@@ -59,7 +59,7 @@ const TENANT_QUEUE: usize = 4;
 const PROVISION_CONCURRENCY: usize = 4;
 /// How many requests to each of the key service's routes may wait while
 /// another is handled.
-const KEY_SERVICE_QUEUE: usize = 4;
+const KMS_QUEUE: usize = 4;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -83,7 +83,7 @@ pub struct RouterState {
     pub sessions: Arc<Sessions>,
     pub provision_keys: Arc<ProvisionKeys>,
     /// If the image names a target policy.
-    pub key_service: Option<Arc<KeyService>>,
+    pub kms: Option<Arc<Kms>>,
     /// Whether it runs tenants or holds cached keys, once it has done either:
     /// until the host reboots on Azure, where its TPM records it.
     pub role: Arc<HostRole>,
@@ -95,10 +95,10 @@ pub struct RouterState {
 
 pub fn router(state: RouterState) -> Router {
     // A handoff's state is large: as large as the key service may hold.
-    let takeover = key_route(key_service::takeover);
-    let takeover = match &state.key_service {
-        Some(key_service) =>
-            takeover.layer(DefaultBodyLimit::max(key_service.takeover_limit())),
+    let takeover = key_route(kms::takeover);
+    let takeover = match &state.kms {
+        Some(kms) =>
+            takeover.layer(DefaultBodyLimit::max(kms.takeover_limit())),
         None => takeover,
     };
     Router::new()
@@ -131,36 +131,33 @@ pub fn router(state: RouterState) -> Router {
         .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
         .route("/tenants/{tenant_id}/audio", get(audio::audio))
         .route("/tenants/{tenant_id}/browser", get(browser::browser))
-        .route("/keys/kms", key_route(key_service::kms))
-        .route("/keys/deposit/key", key_route(key_service::deposit_key))
-        .route("/keys/deposit", key_route(key_service::deposit))
-        .route("/keys/records", key_route(key_service::records))
-        .route("/keys/release/begin", key_route(key_service::release_begin))
-        .route("/keys/release", key_route(key_service::release))
-        .route("/keys/handoff/begin", key_route(key_service::handoff_begin))
-        .route("/keys/handoff", key_route(key_service::handoff))
-        .route(
-            "/keys/takeover/begin",
-            key_route(key_service::takeover_begin),
-        )
-        .route("/keys/takeover/key", key_route(key_service::takeover_key))
+        .route("/keys/kms", key_route(kms::kms))
+        .route("/keys/deposit/key", key_route(kms::deposit_key))
+        .route("/keys/deposit", key_route(kms::deposit))
+        .route("/keys/records", key_route(kms::records))
+        .route("/keys/release/begin", key_route(kms::release_begin))
+        .route("/keys/release", key_route(kms::release))
+        .route("/keys/handoff/begin", key_route(kms::handoff_begin))
+        .route("/keys/handoff", key_route(kms::handoff))
+        .route("/keys/takeover/begin", key_route(kms::takeover_begin))
+        .route("/keys/takeover/key", key_route(kms::takeover_key))
         .route("/keys/takeover", takeover)
-        .route("/keys/forget", key_route(key_service::forget))
+        .route("/keys/forget", key_route(kms::forget))
         .route(
             "/keys/handoffs",
-            shed_load(get(key_service::handoffs), 1, KEY_SERVICE_QUEUE),
+            shed_load(get(kms::handoffs), 1, KMS_QUEUE),
         )
         .with_state(state)
 }
 
 /// A key service route: one request at a time, as each takes its lock or
-/// verifies a host, with [`KEY_SERVICE_QUEUE`] waiting.
+/// verifies a host, with [`KMS_QUEUE`] waiting.
 fn key_route<H, T>(handler: H) -> MethodRouter<RouterState>
 where
     H: axum::handler::Handler<T, RouterState>,
     T: 'static,
 {
-    shed_load(post(handler), 1, KEY_SERVICE_QUEUE)
+    shed_load(post(handler), 1, KMS_QUEUE)
 }
 
 /// Bounds `route`, whose work is serialized anyway, with the layers
@@ -343,8 +340,8 @@ pub(crate) enum HostdApiError {
     AtCapacity,
     ProvisionKey(ProvisionKeyError),
     /// The host runs no key service.
-    NoKeyService,
-    KeyService(KeyServiceError),
+    NoKms,
+    Kms(KmsError),
     /// The host is the other kind, or can't say which it is.
     Role(RoleError),
 }
@@ -361,9 +358,9 @@ impl From<RoleError> for HostdApiError {
     }
 }
 
-impl From<KeyServiceError> for HostdApiError {
-    fn from(e: KeyServiceError) -> Self {
-        Self::KeyService(e)
+impl From<KmsError> for HostdApiError {
+    fn from(e: KmsError) -> Self {
+        Self::Kms(e)
     }
 }
 
@@ -420,12 +417,10 @@ impl IntoResponse for HostdApiError {
                 };
                 (kind, err.to_string())
             }
-            Self::NoKeyService => (
-                HostdErrorKind::NoKeyService,
-                "This host runs no key service".to_owned(),
-            ),
-            Self::KeyService(err) => {
-                use KeyServiceError::*;
+            Self::NoKms =>
+                (HostdErrorKind::NoKms, "This host runs no KMS".to_owned()),
+            Self::Kms(err) => {
+                use KmsError::*;
                 let kind = match &err {
                     TooMany => HostdErrorKind::AtCapacity,
                     NoDepositKey(_) => HostdErrorKind::NoDepositKey,
@@ -451,8 +446,8 @@ impl IntoResponse for HostdApiError {
             }
             Self::Role(err) => {
                 let kind = match &err {
-                    RoleError::Wrong(WrongRole(Role::KeyHost)) =>
-                        HostdErrorKind::KeyHost,
+                    RoleError::Wrong(WrongRole(Role::KmsHost)) =>
+                        HostdErrorKind::KmsHost,
                     RoleError::Wrong(WrongRole(Role::TenantHost)) =>
                         HostdErrorKind::TenantHost,
                     RoleError::Unrecorded => HostdErrorKind::RoleUnrecorded,
@@ -475,10 +470,10 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
         WrongRootSecret | NotOwner | NoSession | TargetUntrusted =>
             StatusCode::FORBIDDEN,
         ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey
-        | NoKeyService | NoDeposit | NoDepositKey | NoReleaseNonce
-        | NoHandoff => StatusCode::NOT_FOUND,
+        | NoKms | NoDeposit | NoDepositKey | NoReleaseNonce | NoHandoff =>
+            StatusCode::NOT_FOUND,
         ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
-        Conflict | KeyHost | TenantHost | RoleUnrecorded | HandedOff
+        Conflict | KmsHost | TenantHost | RoleUnrecorded | HandedOff
         | NotEmpty => StatusCode::CONFLICT,
         TenantSlept => StatusCode::GONE,
         TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
@@ -542,7 +537,7 @@ mod test {
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
-            key_service: None,
+            kms: None,
             role: Arc::new(HostRole::default()),
             vnc: Servers::Fake(([127, 0, 0, 1], 5901).into()),
             audio: Servers::Fake(([127, 0, 0, 1], 5902).into()),
@@ -713,8 +708,8 @@ mod test {
     /// The key service's routes answer 404 on a host without one, and its
     /// refusals render as their kinds.
     #[tokio::test]
-    async fn key_service_routes() {
-        use lexe_cloud_core::key_service::TargetPolicy;
+    async fn kms_routes() {
+        use lexe_cloud_core::kms::TargetPolicy;
 
         let owner = "05".repeat(32);
         let begin = || {
@@ -725,10 +720,10 @@ mod test {
         };
         let (status, json) = send(&fake_router(false), begin()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(json["code"], HostdErrorKind::NoKeyService.code());
+        assert_eq!(json["code"], HostdErrorKind::NoKms.code());
 
         let host_key = session::test::host_key();
-        let key_service = KeyService::new(
+        let kms = Kms::new(
             host_key.clone(),
             TargetPolicy::Fake,
             semver::Version::new(0, 1, 2),
@@ -736,7 +731,7 @@ mod test {
             Duration::from_secs(3600),
         );
         let router = router(RouterState {
-            key_service: Some(Arc::new(key_service)),
+            kms: Some(Arc::new(kms)),
             ..fake_state(false, host_key)
         });
         let (status, json) = send(&router, begin()).await;
@@ -765,18 +760,18 @@ mod test {
     /// until hostd restarts: a key host takes no tenant, and a tenant host's
     /// key service takes and gives nothing, though it answers for records.
     #[tokio::test]
-    async fn key_hosts_and_tenant_hosts_stay_apart() {
-        let with_key_service = || {
+    async fn kms_hosts_and_tenant_hosts_stay_apart() {
+        let with_kms = || {
             let host_key = session::test::host_key();
-            let key_service = KeyService::new(
+            let kms = Kms::new(
                 host_key.clone(),
-                lexe_cloud_core::key_service::TargetPolicy::Fake,
+                lexe_cloud_core::kms::TargetPolicy::Fake,
                 semver::Version::new(0, 1, 2),
                 4096,
                 Duration::from_secs(3600),
             );
             router(RouterState {
-                key_service: Some(Arc::new(key_service)),
+                kms: Some(Arc::new(kms)),
                 ..fake_state(false, host_key)
             })
         };
@@ -804,20 +799,20 @@ mod test {
         };
 
         // A key host.
-        let key_host = with_key_service();
-        let (status, json) = send(&key_host, deposit_key()).await;
+        let kms_host = with_kms();
+        let (status, json) = send(&kms_host, deposit_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         let provision = provision_request(&"04".repeat(32));
-        refused(send(&key_host, provision).await, HostdErrorKind::KeyHost);
+        refused(send(&kms_host, provision).await, HostdErrorKind::KmsHost);
         refused(
-            send(&key_host, provision_key()).await,
-            HostdErrorKind::KeyHost,
+            send(&kms_host, provision_key()).await,
+            HostdErrorKind::KmsHost,
         );
-        let (status, _) = send(&key_host, deposit_key()).await;
+        let (status, _) = send(&kms_host, deposit_key()).await;
         assert_eq!(status, StatusCode::OK);
 
         // A tenant host, whose first request was for a provision key.
-        let tenant_host = with_key_service();
+        let tenant_host = with_kms();
         let (status, json) = send(&tenant_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         let tenant = HostdErrorKind::TenantHost;
@@ -839,7 +834,7 @@ mod test {
         assert_eq!(json["code"], HostdErrorKind::NotOwner.code(), "{json}");
 
         // One that provisioned a tenant first.
-        let tenant_host = with_key_service();
+        let tenant_host = with_kms();
         let provision = provision_request(&"04".repeat(32));
         let (status, json) = send(&tenant_host, provision).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -848,17 +843,17 @@ mod test {
 
     /// A fake host with a key service, which takes [`CONTROL_TOKEN`] if
     /// `control_enabled`, and holds at most `max_deposits`.
-    fn key_host_router(control_enabled: bool, max_deposits: usize) -> Router {
+    fn kms_host_router(control_enabled: bool, max_deposits: usize) -> Router {
         let host_key = session::test::host_key();
-        let key_service = KeyService::new(
+        let kms = Kms::new(
             host_key.clone(),
-            lexe_cloud_core::key_service::TargetPolicy::Fake,
+            lexe_cloud_core::kms::TargetPolicy::Fake,
             semver::Version::new(0, 1, 2),
             max_deposits,
             Duration::from_secs(3600),
         );
         router(RouterState {
-            key_service: Some(Arc::new(key_service)),
+            kms: Some(Arc::new(kms)),
             ..fake_state(control_enabled, host_key)
         })
     }
@@ -866,8 +861,8 @@ mod test {
     /// Each of a handoff's five routes, with a well-formed body if it takes
     /// one, and `token` as its bearer token.
     fn handoff_requests(token: Option<&str>) -> [Request<Body>; 5] {
-        use lexe_cloud_core::key_service::{
-            CertKey, HandoffLink, HandoffRequest, KeyHostId, SealedHandoff,
+        use lexe_cloud_core::kms::{
+            CertKey, HandoffLink, HandoffRequest, KmsHostId, SealedHandoff,
             TakeoverKeyRequest, TakeoverKeyResponse, TargetAttestation,
         };
 
@@ -903,7 +898,7 @@ mod test {
             sealed: vec![0; 64],
             link: HandoffLink {
                 from: CertKey::from_array([1; 65]),
-                to: KeyHostId {
+                to: KmsHostId {
                     cert_key: CertKey::from_array([2; 65]),
                     vm: Sha256Digest::new([3; 32]),
                 },
@@ -940,14 +935,14 @@ mod test {
     /// one takes none of them. Refused, they leave the host's role as it was.
     #[tokio::test]
     async fn handoffs_take_the_control_token() {
-        let router = key_host_router(true, 4096);
+        let router = kms_host_router(true, 4096);
         for token in [None, Some("wrong")] {
             for request in handoff_requests(token) {
                 let (status, json) = send(&router, request).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
             }
         }
-        let disabled = key_host_router(false, 4096);
+        let disabled = kms_host_router(false, 4096);
         for request in handoff_requests(Some(CONTROL_TOKEN)) {
             let (status, json) = send(&disabled, request).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
@@ -981,12 +976,12 @@ mod test {
             request
         };
 
-        let router = key_host_router(true, 4096);
+        let router = kms_host_router(true, 4096);
         for token in [None, Some("wrong")] {
             let (status, json) = send(&router, forget(token)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
         }
-        let disabled = key_host_router(false, 4096);
+        let disabled = kms_host_router(false, 4096);
         let (status, json) = send(&disabled, forget(Some(CONTROL_TOKEN))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
         let code = HostdErrorKind::ControlDisabled.code();
@@ -1001,7 +996,7 @@ mod test {
     /// first step of a handoff, on either side, makes a key host, which then
     /// refuses a provision key.
     #[tokio::test]
-    async fn handoffs_are_for_key_hosts() {
+    async fn handoffs_are_for_kms_hosts() {
         let provision_key = || {
             let key = serde_json::json!({
                 "tenant_id": "01".repeat(16),
@@ -1012,7 +1007,7 @@ mod test {
             post_json("/provision/key", key)
         };
 
-        let tenant_host = key_host_router(true, 4096);
+        let tenant_host = kms_host_router(true, 4096);
         let (status, json) = send(&tenant_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         for request in handoff_requests(Some(CONTROL_TOKEN)) {
@@ -1029,12 +1024,12 @@ mod test {
         let [takeover_begin, handoff_begin, ..] =
             handoff_requests(Some(CONTROL_TOKEN));
         for begin in [takeover_begin, handoff_begin] {
-            let key_host = key_host_router(true, 4096);
-            let (status, json) = send(&key_host, begin).await;
+            let kms_host = kms_host_router(true, 4096);
+            let (status, json) = send(&kms_host, begin).await;
             assert_eq!(status, StatusCode::OK, "{json}");
-            let (status, json) = send(&key_host, provision_key()).await;
+            let (status, json) = send(&kms_host, provision_key()).await;
             assert_eq!(status, StatusCode::CONFLICT, "{json}");
-            assert_eq!(json["code"], HostdErrorKind::KeyHost.code(), "{json}");
+            assert_eq!(json["code"], HostdErrorKind::KmsHost.code(), "{json}");
         }
     }
 
@@ -1042,7 +1037,7 @@ mod test {
     /// which then refuses a provision key, and again does nothing more. A
     /// tenant host refuses it.
     #[tokio::test]
-    async fn kms_makes_a_key_host() {
+    async fn kms_makes_a_kms_host() {
         let kms = |token| control_request(Method::POST, "/keys/kms", token);
         let provision_key = || {
             let key = serde_json::json!({
@@ -1054,12 +1049,12 @@ mod test {
             post_json("/provision/key", key)
         };
 
-        let key_host = key_host_router(true, 4096);
+        let kms_host = kms_host_router(true, 4096);
         for token in [None, Some("wrong")] {
-            let (status, json) = send(&key_host, kms(token)).await;
+            let (status, json) = send(&kms_host, kms(token)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{json}");
         }
-        let disabled = key_host_router(false, 4096);
+        let disabled = kms_host_router(false, 4096);
         let (status, json) = send(&disabled, kms(Some(CONTROL_TOKEN))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
         let code = HostdErrorKind::ControlDisabled.code();
@@ -1067,15 +1062,15 @@ mod test {
 
         for _ in 0..2 {
             let (status, json) =
-                send(&key_host, kms(Some(CONTROL_TOKEN))).await;
+                send(&kms_host, kms(Some(CONTROL_TOKEN))).await;
             assert_eq!(status, StatusCode::OK, "{json}");
             assert_eq!(json, serde_json::json!({}));
         }
-        let (status, json) = send(&key_host, provision_key()).await;
+        let (status, json) = send(&kms_host, provision_key()).await;
         assert_eq!(status, StatusCode::CONFLICT, "{json}");
-        assert_eq!(json["code"], HostdErrorKind::KeyHost.code(), "{json}");
+        assert_eq!(json["code"], HostdErrorKind::KmsHost.code(), "{json}");
 
-        let tenant_host = key_host_router(true, 4096);
+        let tenant_host = kms_host_router(true, 4096);
         let (status, json) = send(&tenant_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         let (status, json) = send(&tenant_host, kms(Some(CONTROL_TOKEN))).await;
@@ -1085,14 +1080,14 @@ mod test {
         let (status, json) =
             send(&fake_router(true), kms(Some(CONTROL_TOKEN))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
-        let code = HostdErrorKind::NoKeyService.code();
+        let code = HostdErrorKind::NoKms.code();
         assert_eq!(json["code"], code, "{json}");
     }
 
     /// A handoff's state is bounded by what the key service may hold.
     #[tokio::test]
     async fn takeovers_are_bounded() {
-        let router = key_host_router(true, 0);
+        let router = kms_host_router(true, 0);
         let sealed = serde_json::json!({ "sealed": "A".repeat(1 << 20) });
         let mut request = post_json("/keys/takeover", sealed);
         let bearer = format!("Bearer {CONTROL_TOKEN}");

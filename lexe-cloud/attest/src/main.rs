@@ -139,7 +139,7 @@ async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
     };
 
     let expect = match args.kms_host {
-        true => Expect::KeyHost,
+        true => Expect::KmsHost,
         false => Expect::AnyHost,
     };
     let result = lexe_cloud_attest::verify(

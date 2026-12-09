@@ -52,16 +52,16 @@ pub struct Args {
     #[arg(long = "service", value_parser = parse_service)]
     pub services: Vec<(String, Option<String>)>,
     /// A `TargetPolicy` as JSON, which the image's Nix module writes. With
-    /// it, the host runs the key service, which releases deposits only to
+    /// it, the host runs the KMS, which releases deposits only to
     /// hosts that pass the policy. `{"kind": "fake"}` is for
     /// `--platform none` only.
     #[arg(long)]
     pub key_service: Option<PathBuf>,
-    /// The most owners the key service holds at once, with a deposit or
+    /// The most owners the KMS holds at once, with a deposit or
     /// only records of one.
     #[arg(long, default_value_t = 4096, requires = "key_service")]
     pub max_deposits: usize,
-    /// How many days the key service holds a deposit before it drops it.
+    /// How many days the KMS holds a deposit before it drops it.
     #[arg(long, default_value_t = 30, requires = "key_service")]
     pub deposit_days: u64,
 }

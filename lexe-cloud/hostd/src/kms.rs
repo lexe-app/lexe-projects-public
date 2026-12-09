@@ -1,4 +1,4 @@
-//! The key service (`lexe_cloud_core::key_service`), on a host whose image
+//! The key service (`lexe_cloud_core::kms`), on a host whose image
 //! names a target policy: owners' deposits, kept in memory only, and their
 //! release to other hosts, which it verifies first as a client would, by
 //! that policy alone; and its handoff of all it holds to the KMS host that
@@ -22,17 +22,17 @@ use lexe_cloud_core::{
     attest::Nonce,
     hostd_api::{Empty, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
-    key_service::{
+    keys::{HostSecret, UserPk},
+    kms::{
         CertKey, DepositKey, DepositKeyRequest, DepositKeyResponse,
         DepositResponse, ForgetRequest, HandoffBeginResponse, HandoffError,
         HandoffHost, HandoffLink, HandoffOwner, HandoffRequest, HandoffState,
-        Handoffs, HeldDeposit, KeyHostId, OpenError, Records, RecordsRequest,
+        Handoffs, HeldDeposit, KmsHostId, OpenError, Records, RecordsRequest,
         RecordsResponse, ReleaseBeginRequest, ReleaseBeginResponse,
         ReleaseRecord, ReleaseRequest, SealedDeposit, SealedHandoff,
         TakeoverBeginResponse, TakeoverKey, TakeoverKeyRequest,
         TakeoverKeyResponse, TakeoverResponse, TargetAttestation, TargetPolicy,
     },
-    keys::{HostSecret, UserPk},
     log::{Floor, LogPolicy},
     measure::Sha256Digest,
     provision::{
@@ -72,7 +72,7 @@ const RELEASES_PER_HOST: usize = 16;
 /// How many handoff links a key host keeps, the latest.
 const MAX_LINKS: usize = 64;
 
-pub struct KeyService {
+pub struct Kms {
     /// The key of the attested TLS certificate, which signs every answer
     /// that needs it.
     host_key: Arc<HostKey>,
@@ -163,7 +163,7 @@ struct VerifiedTarget {
 
 /// Why the key service refused a request.
 #[derive(Debug, thiserror::Error)]
-pub enum KeyServiceError {
+pub enum KmsError {
     #[error("Too many deposit keys or release nonces wait to be used")]
     TooMany,
     #[error(
@@ -180,9 +180,9 @@ pub enum KeyServiceError {
     Open(#[from] OpenError),
     #[error("Not signed by the owner")]
     NotOwner,
-    #[error("The key service holds {0} deposits, its most; it takes no more")]
+    #[error("The KMS holds {0} deposits, its most; it takes no more")]
     DepositsFull(usize),
-    #[error("The key service holds no deposit for owner {0}")]
+    #[error("The KMS holds no deposit for owner {0}")]
     NoDeposit(UserPk),
     #[error(
         "Owner {0}'s deposit was released {RELEASES_PER_OWNER} times in the \
@@ -202,12 +202,12 @@ pub enum KeyServiceError {
     )]
     BlankDisk,
     #[error(
-        "This key host handed all it held to another, so it holds nothing \
+        "This KMS host handed all it held to another, so it holds nothing \
          and takes nothing"
     )]
     HandedOff,
     #[error(
-        "This key host holds a deposit, a record or a link, so it takes over \
+        "This KMS host holds a deposit, a record or a link, so it takes over \
          from no other"
     )]
     NotEmpty,
@@ -217,7 +217,7 @@ pub enum KeyServiceError {
     )]
     NoHandoff,
     #[error(
-        "This key host is taking over from another, so it serves no client \
+        "This KMS host is taking over from another, so it serves no client \
          until it has: try again in a minute"
     )]
     TakingOver,
@@ -225,7 +225,7 @@ pub enum KeyServiceError {
     Handoff(#[from] HandoffError),
 }
 
-impl KeyService {
+impl Kms {
     /// A key service whose host runs `release`, which releases to hosts that
     /// pass `policy`, and holds at most `max_deposits` owners, each deposit
     /// for `deposit_lifetime`.
@@ -268,7 +268,7 @@ impl KeyService {
     pub fn deposit_key(
         &self,
         request: DepositKeyRequest,
-    ) -> Result<DepositKeyResponse, KeyServiceError> {
+    ) -> Result<DepositKeyResponse, KmsError> {
         let key = DepositKey::new(&mut SysRng::new(), request, &self.policy);
         let sig = self.host_key.sign(&key.transcript());
         let response = key.response(self.policy.clone(), sig);
@@ -278,7 +278,7 @@ impl KeyService {
         let keys = &mut state.serving_clients()?.deposit_keys;
         keys.retain(|_, issued| issued.at.elapsed() < ISSUED_TTL);
         if keys.len() >= MAX_PENDING && !keys.contains_key(&owner) {
-            return Err(KeyServiceError::TooMany);
+            return Err(KmsError::TooMany);
         }
         keys.insert(owner, Issued::now(key));
         Ok(response)
@@ -291,7 +291,7 @@ impl KeyService {
     pub fn deposit(
         &self,
         sealed: &SealedDeposit,
-    ) -> Result<DepositResponse, KeyServiceError> {
+    ) -> Result<DepositResponse, KmsError> {
         let owner = sealed.owner;
         let mut state = self.state.lock().unwrap();
         let serving = state.serving_clients()?;
@@ -299,12 +299,12 @@ impl KeyService {
             .deposit_keys
             .remove(&owner)
             .filter(|issued| issued.at.elapsed() < ISSUED_TTL)
-            .ok_or(KeyServiceError::NoDepositKey(owner))?
+            .ok_or(KmsError::NoDepositKey(owner))?
             .value;
         let transcript = key.transcript();
         let deposit = key.open(sealed).map_err(|e| match e {
-            OpenError::BadUserSig => KeyServiceError::NotOwner,
-            e => KeyServiceError::Open(e),
+            OpenError::BadUserSig => KmsError::NotOwner,
+            e => KmsError::Open(e),
         })?;
 
         let now = unix_secs(SystemTime::now());
@@ -321,7 +321,7 @@ impl KeyService {
                         .filter(|(_, o)| o.deposit.is_none())
                         .min_by_key(|(_, o)| o.records.back().map(|r| r.at))
                         .map(|(owner, _)| *owner);
-                    let full = KeyServiceError::DepositsFull(owners.len());
+                    let full = KmsError::DepositsFull(owners.len());
                     owners.remove(&oldest.ok_or(full)?);
                 }
                 let expires_at = now + self.deposit_lifetime.as_secs();
@@ -356,8 +356,8 @@ impl KeyService {
     pub fn records(
         &self,
         request: &RecordsRequest,
-    ) -> Result<RecordsResponse, KeyServiceError> {
-        request.verify().map_err(|_| KeyServiceError::NotOwner)?;
+    ) -> Result<RecordsResponse, KmsError> {
+        request.verify().map_err(|_| KmsError::NotOwner)?;
         let records = {
             let mut state = self.state.lock().unwrap();
             let held = &mut state.serving_clients()?.held;
@@ -386,7 +386,7 @@ impl KeyService {
     pub fn begin(
         &self,
         request: &ReleaseBeginRequest,
-    ) -> Result<ReleaseBeginResponse, KeyServiceError> {
+    ) -> Result<ReleaseBeginResponse, KmsError> {
         let owner = request.owner;
         let mut state = self.state.lock().unwrap();
         let serving = state.serving_clients()?;
@@ -394,7 +394,7 @@ impl KeyService {
         let nonces = &mut serving.release_nonces;
         nonces.retain(|_, issued| issued.at.elapsed() < ISSUED_TTL);
         if nonces.len() >= MAX_PENDING {
-            return Err(KeyServiceError::TooMany);
+            return Err(KmsError::TooMany);
         }
         let nonce = Nonce::new(SysRng::new().gen_bytes());
         nonces.insert(nonce, Issued::now(owner));
@@ -423,7 +423,7 @@ impl KeyService {
         &self,
         request: &ReleaseRequest,
         now: SystemTime,
-    ) -> Result<SealedProvisionRequest, KeyServiceError> {
+    ) -> Result<SealedProvisionRequest, KmsError> {
         let ReleaseRequest {
             owner,
             nonce,
@@ -439,7 +439,7 @@ impl KeyService {
             let fresh = issued.filter(|issued| {
                 issued.value == *owner && issued.at.elapsed() < ISSUED_TTL
             });
-            fresh.ok_or(KeyServiceError::NoReleaseNonce(*owner))?;
+            fresh.ok_or(KmsError::NoReleaseNonce(*owner))?;
             serving.held.check_owner(owner, Instant::now())?;
             serving.held.floor.clone()
         };
@@ -453,7 +453,7 @@ impl KeyService {
             Expect::AnyHost,
             now,
         )
-        .map_err(KeyServiceError::TargetUntrusted)?;
+        .map_err(KmsError::TargetUntrusted)?;
 
         let mut state = self.state.lock().unwrap();
         let held = &mut state.serving_clients()?.held;
@@ -470,7 +470,7 @@ impl KeyService {
             .expect("check_owner checked it");
 
         if provision_key.data_disk == DataDiskState::Blank {
-            return Err(KeyServiceError::BlankDisk);
+            return Err(KmsError::BlankDisk);
         }
         let key_request = ProvisionKeyRequest {
             tenant_id: *tenant_id,
@@ -495,12 +495,12 @@ impl KeyService {
         let sealed = provision_key
             .seal(rng, &key_request, host_pk, provision)
             .map_err(|e| match e {
-                SealError::BadSig => KeyServiceError::TargetUntrusted(
+                SealError::BadSig => KmsError::TargetUntrusted(
                     "The provision key is not the attested host's for this \
                      desktop and nonce"
                         .to_owned(),
                 ),
-                e => KeyServiceError::TargetUntrusted(e.to_string()),
+                e => KmsError::TargetUntrusted(e.to_string()),
             })?;
 
         let record = ReleaseRecord {
@@ -522,9 +522,7 @@ impl KeyService {
 
     /// A handoff's first step, on the new host: a nonce for the old host's
     /// document, in place of any takeover in progress. It must hold nothing.
-    pub fn takeover_begin(
-        &self,
-    ) -> Result<TakeoverBeginResponse, KeyServiceError> {
+    pub fn takeover_begin(&self) -> Result<TakeoverBeginResponse, KmsError> {
         let mut state = self.state.lock().unwrap();
         let serving = state.serving()?;
         serving.held.check_empty()?;
@@ -535,9 +533,7 @@ impl KeyService {
 
     /// A handoff's second step, on the old host: a nonce for the new host's
     /// document, in place of any it issued.
-    pub fn handoff_begin(
-        &self,
-    ) -> Result<HandoffBeginResponse, KeyServiceError> {
+    pub fn handoff_begin(&self) -> Result<HandoffBeginResponse, KmsError> {
         let mut state = self.state.lock().unwrap();
         let serving = state.serving()?;
         let nonce = Nonce::new(SysRng::new().gen_bytes());
@@ -559,7 +555,7 @@ impl KeyService {
         &self,
         request: &TakeoverKeyRequest,
         now: SystemTime,
-    ) -> Result<TakeoverKeyResponse, KeyServiceError> {
+    ) -> Result<TakeoverKeyResponse, KmsError> {
         let TakeoverKeyRequest {
             nonce,
             handoff_nonce,
@@ -574,7 +570,7 @@ impl KeyService {
             });
             let fresh =
                 issued.filter(|issued| issued.at.elapsed() < ISSUED_TTL);
-            fresh.ok_or(KeyServiceError::NoHandoff)?;
+            fresh.ok_or(KmsError::NoHandoff)?;
             serving.held.check_empty()?;
         }
 
@@ -583,10 +579,10 @@ impl KeyService {
             None,
             nonce,
             source,
-            Expect::KeyHost,
+            Expect::KmsHost,
             now,
         )
-        .map_err(KeyServiceError::TargetUntrusted)?;
+        .map_err(KmsError::TargetUntrusted)?;
 
         let rng = &mut SysRng::new();
         let key = TakeoverKey::new(
@@ -621,7 +617,7 @@ impl KeyService {
         &self,
         request: &HandoffRequest,
         now: SystemTime,
-    ) -> Result<SealedHandoff, KeyServiceError> {
+    ) -> Result<SealedHandoff, KmsError> {
         let HandoffRequest {
             nonce,
             takeover_nonce,
@@ -637,7 +633,7 @@ impl KeyService {
                 .take_if(|issued| issued.value == *nonce);
             let fresh =
                 issued.filter(|issued| issued.at.elapsed() < ISSUED_TTL);
-            fresh.ok_or(KeyServiceError::NoHandoff)?;
+            fresh.ok_or(KmsError::NoHandoff)?;
             serving.held.floor.clone()
         };
 
@@ -647,13 +643,13 @@ impl KeyService {
             floor,
             nonce,
             target,
-            Expect::KeyHost,
+            Expect::KmsHost,
             now,
         )
-        .map_err(KeyServiceError::TargetUntrusted)?;
+        .map_err(KmsError::TargetUntrusted)?;
         let transcript = key
             .check(nonce, takeover_nonce, &target.host_pk, &self.policy)
-            .map_err(|e| KeyServiceError::TargetUntrusted(e.to_string()))?;
+            .map_err(|e| KmsError::TargetUntrusted(e.to_string()))?;
 
         let mut state = self.state.lock().unwrap();
         let held = &mut state.serving()?.held;
@@ -674,7 +670,7 @@ impl KeyService {
             }
         };
 
-        let to = KeyHostId {
+        let to = KmsHostId {
             cert_key: target.host_pk,
             vm: target.host,
         };
@@ -704,7 +700,7 @@ impl KeyService {
         &self,
         sealed: &SealedHandoff,
         now: SystemTime,
-    ) -> Result<TakeoverResponse, KeyServiceError> {
+    ) -> Result<TakeoverResponse, KmsError> {
         let mut state = self.state.lock().unwrap();
         let serving = state.serving()?;
         let key = match &serving.takeover {
@@ -712,14 +708,14 @@ impl KeyService {
                 value: Takeover::Key(key),
                 at,
             }) if at.elapsed() < ISSUED_TTL => key,
-            _ => return Err(KeyServiceError::NoHandoff),
+            _ => return Err(KmsError::NoHandoff),
         };
         serving.held.check_empty()?;
         let handoff =
             key.open(sealed, &self.cert_key).map_err(|e| match e {
                 HandoffError::BadSig | HandoffError::OtherLink =>
-                    KeyServiceError::TargetUntrusted(e.to_string()),
-                e => KeyServiceError::Handoff(e),
+                    KmsError::TargetUntrusted(e.to_string()),
+                e => KmsError::Handoff(e),
             })?;
 
         serving.takeover = None;
@@ -742,7 +738,7 @@ impl KeyService {
 
     /// The links that led to this host, oldest first, then its own once it
     /// has handed off.
-    pub fn handoffs(&self) -> Result<Handoffs, KeyServiceError> {
+    pub fn handoffs(&self) -> Result<Handoffs, KmsError> {
         let links = match &mut *self.state.lock().unwrap() {
             KeyState::HandedOff { links } => links.clone(),
             state => state.serving_clients()?.held.links.clone(),
@@ -754,10 +750,7 @@ impl KeyService {
 
     /// Drops any deposit for each of `request`'s desktops, which the control
     /// plane deleted, as a withdrawal does: its owner keeps its records.
-    pub fn forget(
-        &self,
-        request: &ForgetRequest,
-    ) -> Result<(), KeyServiceError> {
+    pub fn forget(&self, request: &ForgetRequest) -> Result<(), KmsError> {
         let forgotten = request.instance_ids.iter().collect::<HashSet<_>>();
         let mut state = self.state.lock().unwrap();
         let held = &mut state.serving_clients()?.held;
@@ -771,21 +764,21 @@ impl KeyService {
 
 impl KeyState {
     /// What it holds while it serves, or that it handed off.
-    fn serving(&mut self) -> Result<&mut Serving, KeyServiceError> {
+    fn serving(&mut self) -> Result<&mut Serving, KmsError> {
         match self {
             Self::Serving(serving) => Ok(serving),
-            Self::HandedOff { .. } => Err(KeyServiceError::HandedOff),
+            Self::HandedOff { .. } => Err(KmsError::HandedOff),
         }
     }
 
     /// What it holds while it serves clients, which it doesn't while it takes
     /// over from another key host: not until it has taken all the other held,
     /// or its takeover expires.
-    fn serving_clients(&mut self) -> Result<&mut Serving, KeyServiceError> {
+    fn serving_clients(&mut self) -> Result<&mut Serving, KmsError> {
         let serving = self.serving()?;
         let taking_over = serving.takeover.as_ref();
         if taking_over.is_some_and(|t| t.at.elapsed() < ISSUED_TTL) {
-            return Err(KeyServiceError::TakingOver);
+            return Err(KmsError::TakingOver);
         }
         Ok(serving)
     }
@@ -824,12 +817,12 @@ impl Holdings {
         &mut self,
         owner: &UserPk,
         now: Instant,
-    ) -> Result<(), KeyServiceError> {
+    ) -> Result<(), KmsError> {
         self.drop_expired(unix_secs(SystemTime::now()));
         let held = self.owners.get_mut(owner).filter(|o| o.deposit.is_some());
-        let held = held.ok_or(KeyServiceError::NoDeposit(*owner))?;
+        let held = held.ok_or(KmsError::NoDeposit(*owner))?;
         if within_window(&mut held.released, now) >= RELEASES_PER_OWNER {
-            return Err(KeyServiceError::OwnerLimit(*owner));
+            return Err(KmsError::OwnerLimit(*owner));
         }
         Ok(())
     }
@@ -839,25 +832,25 @@ impl Holdings {
         &mut self,
         host: &Sha256Digest,
         now: Instant,
-    ) -> Result<(), KeyServiceError> {
+    ) -> Result<(), KmsError> {
         self.hosts
             .retain(|_, released| within_window(released, now) > 0);
         let released = self.hosts.get(host).map_or(0, VecDeque::len);
         if released >= RELEASES_PER_HOST {
-            return Err(KeyServiceError::HostLimit(*host));
+            return Err(KmsError::HostLimit(*host));
         }
         Ok(())
     }
 
     /// Checks that a target verified at `floor` is no older than the floor
     /// is now.
-    fn check_floor(&self, floor: &Floor) -> Result<(), KeyServiceError> {
+    fn check_floor(&self, floor: &Floor) -> Result<(), KmsError> {
         if floor.version < self.floor.version {
             let msg = format!(
                 "Release {} is older than release {}, accepted since",
                 floor.version, self.floor.version,
             );
-            return Err(KeyServiceError::TargetUntrusted(msg));
+            return Err(KmsError::TargetUntrusted(msg));
         }
         Ok(())
     }
@@ -890,7 +883,7 @@ impl Holdings {
 
     /// Checks that it holds no deposit, record or link, as a key host must to
     /// take over from another.
-    fn check_empty(&self) -> Result<(), KeyServiceError> {
+    fn check_empty(&self) -> Result<(), KmsError> {
         let Self {
             owners,
             hosts,
@@ -898,7 +891,7 @@ impl Holdings {
             links,
         } = self;
         if !owners.is_empty() || !hosts.is_empty() || !links.is_empty() {
-            return Err(KeyServiceError::NotEmpty);
+            return Err(KmsError::NotEmpty);
         }
         Ok(())
     }
@@ -1076,19 +1069,19 @@ impl VerifiedTarget {
 
 // --- Routes --- //
 
-/// The host's key service, or 404 `NoKeyService` without one. Unless
+/// The host's key service, or 404 `NoKms` without one. Unless
 /// `reads_only`, the host is a key host from then on, or else 409
 /// `TenantHost` if it runs tenants.
-async fn key_service(
+async fn kms_of(
     state: &RouterState,
     reads_only: bool,
-) -> Result<&Arc<KeyService>, HostdApiError> {
-    let key_service = state.key_service.as_ref();
-    let key_service = key_service.ok_or(HostdApiError::NoKeyService)?;
+) -> Result<&Arc<Kms>, HostdApiError> {
+    let kms = state.kms.as_ref();
+    let kms = kms.ok_or(HostdApiError::NoKms)?;
     if !reads_only {
-        state.role.take(Role::KeyHost).await?;
+        state.role.take(Role::KmsHost).await?;
     }
-    Ok(key_service)
+    Ok(kms)
 }
 
 /// `POST /keys/kms`, with the control plane's token: makes this host a KMS
@@ -1099,7 +1092,7 @@ pub async fn kms(
     _: ControlPlane,
     State(state): State<RouterState>,
 ) -> Result<LxJson<Empty>, HostdApiError> {
-    key_service(&state, false).await?;
+    kms_of(&state, false).await?;
     Ok(LxJson(Empty {}))
 }
 
@@ -1108,9 +1101,7 @@ pub async fn deposit_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<DepositKeyRequest>,
 ) -> Result<LxJson<DepositKeyResponse>, HostdApiError> {
-    Ok(LxJson(
-        key_service(&state, false).await?.deposit_key(request)?,
-    ))
+    Ok(LxJson(kms_of(&state, false).await?.deposit_key(request)?))
 }
 
 /// `POST /keys/deposit`
@@ -1118,7 +1109,7 @@ pub async fn deposit(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedDeposit>,
 ) -> Result<LxJson<DepositResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false).await?.deposit(&sealed)?))
+    Ok(LxJson(kms_of(&state, false).await?.deposit(&sealed)?))
 }
 
 /// `POST /keys/records`, which any host with a key service answers.
@@ -1126,7 +1117,7 @@ pub async fn records(
     State(state): State<RouterState>,
     LxJson(request): LxJson<RecordsRequest>,
 ) -> Result<LxJson<RecordsResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, true).await?.records(&request)?))
+    Ok(LxJson(kms_of(&state, true).await?.records(&request)?))
 }
 
 /// `POST /keys/release/begin`
@@ -1134,7 +1125,7 @@ pub async fn release_begin(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ReleaseBeginRequest>,
 ) -> Result<LxJson<ReleaseBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false).await?.begin(&request)?))
+    Ok(LxJson(kms_of(&state, false).await?.begin(&request)?))
 }
 
 /// `POST /keys/release`
@@ -1142,11 +1133,9 @@ pub async fn release(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ReleaseRequest>,
 ) -> Result<LxJson<SealedProvisionRequest>, HostdApiError> {
-    off_runtime(&state, move |key_service| {
-        key_service.release(&request, SystemTime::now())
-    })
-    .await
-    .map(LxJson)
+    off_runtime(&state, move |kms| kms.release(&request, SystemTime::now()))
+        .await
+        .map(LxJson)
 }
 
 /// `POST /keys/takeover/begin`, with the control plane's token.
@@ -1154,7 +1143,7 @@ pub async fn takeover_begin(
     _: ControlPlane,
     State(state): State<RouterState>,
 ) -> Result<LxJson<TakeoverBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false).await?.takeover_begin()?))
+    Ok(LxJson(kms_of(&state, false).await?.takeover_begin()?))
 }
 
 /// `POST /keys/handoff/begin`, with the control plane's token.
@@ -1162,7 +1151,7 @@ pub async fn handoff_begin(
     _: ControlPlane,
     State(state): State<RouterState>,
 ) -> Result<LxJson<HandoffBeginResponse>, HostdApiError> {
-    Ok(LxJson(key_service(&state, false).await?.handoff_begin()?))
+    Ok(LxJson(kms_of(&state, false).await?.handoff_begin()?))
 }
 
 /// `POST /keys/takeover/key`, with the control plane's token.
@@ -1171,8 +1160,8 @@ pub async fn takeover_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<TakeoverKeyRequest>,
 ) -> Result<LxJson<TakeoverKeyResponse>, HostdApiError> {
-    off_runtime(&state, move |key_service| {
-        key_service.takeover_key(&request, SystemTime::now())
+    off_runtime(&state, move |kms| {
+        kms.takeover_key(&request, SystemTime::now())
     })
     .await
     .map(LxJson)
@@ -1184,11 +1173,9 @@ pub async fn handoff(
     State(state): State<RouterState>,
     LxJson(request): LxJson<HandoffRequest>,
 ) -> Result<LxJson<SealedHandoff>, HostdApiError> {
-    off_runtime(&state, move |key_service| {
-        key_service.handoff(&request, SystemTime::now())
-    })
-    .await
-    .map(LxJson)
+    off_runtime(&state, move |kms| kms.handoff(&request, SystemTime::now()))
+        .await
+        .map(LxJson)
 }
 
 /// `POST /keys/takeover`, with the control plane's token.
@@ -1197,11 +1184,9 @@ pub async fn takeover(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedHandoff>,
 ) -> Result<LxJson<TakeoverResponse>, HostdApiError> {
-    off_runtime(&state, move |key_service| {
-        key_service.takeover(&sealed, SystemTime::now())
-    })
-    .await
-    .map(LxJson)
+    off_runtime(&state, move |kms| kms.takeover(&sealed, SystemTime::now()))
+        .await
+        .map(LxJson)
 }
 
 /// `POST /keys/forget`, with the control plane's token.
@@ -1210,7 +1195,7 @@ pub async fn forget(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ForgetRequest>,
 ) -> Result<LxJson<Empty>, HostdApiError> {
-    key_service(&state, false).await?.forget(&request)?;
+    kms_of(&state, false).await?.forget(&request)?;
     Ok(LxJson(Empty {}))
 }
 
@@ -1218,7 +1203,7 @@ pub async fn forget(
 pub async fn handoffs(
     State(state): State<RouterState>,
 ) -> Result<LxJson<Handoffs>, HostdApiError> {
-    Ok(LxJson(key_service(&state, true).await?.handoffs()?))
+    Ok(LxJson(kms_of(&state, true).await?.handoffs()?))
 }
 
 /// Runs `f` with the host's key service, as a key host, off the async
@@ -1226,11 +1211,11 @@ pub async fn handoffs(
 /// state up to seconds.
 async fn off_runtime<T: Send + 'static>(
     state: &RouterState,
-    f: impl FnOnce(&KeyService) -> Result<T, KeyServiceError> + Send + 'static,
+    f: impl FnOnce(&Kms) -> Result<T, KmsError> + Send + 'static,
 ) -> Result<T, HostdApiError> {
-    let key_service = key_service(state, false).await?.clone();
-    let done = tokio::task::spawn_blocking(move || f(&key_service));
-    Ok(done.await.expect("The key service panicked")?)
+    let kms = kms_of(state, false).await?.clone();
+    let done = tokio::task::spawn_blocking(move || f(&kms));
+    Ok(done.await.expect("The KMS panicked")?)
 }
 
 mod helpers {
@@ -1327,7 +1312,7 @@ mod helpers {
         };
         let link = HandoffLink {
             from: CertKey::from_array([u8::MAX; 65]),
-            to: KeyHostId {
+            to: KmsHostId {
                 cert_key: CertKey::from_array([u8::MAX; 65]),
                 vm: digest,
             },
@@ -1370,7 +1355,7 @@ mod test {
         attest::{AttestationDoc, Evidence},
         hostd_api::TenantService,
         ids::{DataDiskId, InstanceId, TenantId},
-        key_service::{Deposit, DepositError, DepositState, follow},
+        kms::{Deposit, DepositError, DepositState, follow},
         log::ReleaseProof,
         provision::{ProvisionKey, ProvisionKeyResponse},
         release::ImageRelease,
@@ -1392,12 +1377,12 @@ mod test {
         include_str!("../../attest/tests/fixtures/azure-collateral.json");
 
     /// A key service, and the host it runs on.
-    struct KeyHost {
-        service: KeyService,
+    struct KmsHost {
+        service: Kms,
         host: Target,
     }
 
-    impl KeyHost {
+    impl KmsHost {
         fn new(policy: TargetPolicy, release: &str) -> Self {
             Self::with_max_deposits(policy, release, 4096)
         }
@@ -1409,7 +1394,7 @@ mod test {
         ) -> Self {
             let host = Target::new(&SysRng::new().gen_bytes::<16>());
             let release = release.parse().unwrap();
-            let service = KeyService::new(
+            let service = Kms::new(
                 host.key.clone(),
                 policy,
                 release,
@@ -1429,7 +1414,7 @@ mod test {
             &self,
             owner: u8,
             deposit: Option<&Deposit>,
-        ) -> Result<Option<DepositState>, KeyServiceError> {
+        ) -> Result<Option<DepositState>, KmsError> {
             let (request, response) = self.deposit_key(owner)?;
             let sealed = self.seal(owner, &request, &response, deposit);
             let answer = self.service.deposit(&sealed)?;
@@ -1443,8 +1428,7 @@ mod test {
         fn deposit_key(
             &self,
             owner: u8,
-        ) -> Result<(DepositKeyRequest, DepositKeyResponse), KeyServiceError>
-        {
+        ) -> Result<(DepositKeyRequest, DepositKeyResponse), KmsError> {
             let request = DepositKeyRequest {
                 owner: owner_pk(owner),
                 nonce: Nonce::new(SysRng::new().gen_bytes()),
@@ -1479,7 +1463,7 @@ mod test {
             self.try_records(owner).unwrap()
         }
 
-        fn try_records(&self, owner: u8) -> Result<Records, KeyServiceError> {
+        fn try_records(&self, owner: u8) -> Result<Records, KmsError> {
             let user_key = root_secret(owner).derive_user_key_pair();
             let nonce = Nonce::new(SysRng::new().gen_bytes());
             let request = RecordsRequest::sign(&user_key, nonce);
@@ -1497,8 +1481,7 @@ mod test {
             target: &Target,
             tenant: u8,
             tamper: impl FnOnce(&mut ReleaseRequest),
-        ) -> Result<(ProvisionKey, SealedProvisionRequest), KeyServiceError>
-        {
+        ) -> Result<(ProvisionKey, SealedProvisionRequest), KmsError> {
             let begin = ReleaseBeginRequest {
                 owner: owner_pk(owner),
             };
@@ -1514,8 +1497,7 @@ mod test {
             owner: u8,
             target: &Target,
             tenant: u8,
-        ) -> Result<(ProvisionKey, SealedProvisionRequest), KeyServiceError>
-        {
+        ) -> Result<(ProvisionKey, SealedProvisionRequest), KmsError> {
             self.release_with(owner, target, tenant, |_| ())
         }
     }
@@ -1644,8 +1626,8 @@ mod test {
 
     #[track_caller]
     fn assert_err<T: std::fmt::Debug>(
-        result: Result<T, KeyServiceError>,
-        expected: impl Fn(&KeyServiceError) -> bool,
+        result: Result<T, KmsError>,
+        expected: impl Fn(&KmsError) -> bool,
     ) {
         let err = result.unwrap_err();
         assert!(expected(&err), "Unexpected error: {err}");
@@ -1653,20 +1635,20 @@ mod test {
 
     #[test]
     fn deposits_and_withdrawals_answer_what_is_held() {
-        let key_host = KeyHost::fake();
-        assert_eq!(key_host.records(1), Records::default());
+        let kms_host = KmsHost::fake();
+        assert_eq!(kms_host.records(1), Records::default());
 
-        let state = key_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
+        let state = kms_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
         assert_eq!(state.instance_id, deposit(1).instance_id);
         assert_eq!(state.service.as_deref(), Some("lexebot"));
-        let records = key_host.records(1);
+        let records = kms_host.records(1);
         assert_eq!(records.deposit, Some(state));
-        assert_eq!(key_host.records(2), Records::default());
+        assert_eq!(kms_host.records(2), Records::default());
 
-        assert_eq!(key_host.deposit(1, None).unwrap(), None);
-        assert_eq!(key_host.records(1), Records::default());
+        assert_eq!(kms_host.deposit(1, None).unwrap(), None);
+        assert_eq!(kms_host.records(1), Records::default());
         // Withdrawing what isn't there holds nothing still.
-        assert_eq!(key_host.deposit(1, None).unwrap(), None);
+        assert_eq!(kms_host.deposit(1, None).unwrap(), None);
     }
 
     /// A sealed deposit opens once, with its own owner's key from this key
@@ -1674,63 +1656,63 @@ mod test {
     /// owners, or opened by another key host.
     #[test]
     fn deposits_open_once_with_their_owners_key() {
-        let key_host = KeyHost::fake();
+        let kms_host = KmsHost::fake();
         let deposit = deposit(1);
 
         // Replayed.
-        let (request, response) = key_host.deposit_key(1).unwrap();
-        let sealed = key_host.seal(1, &request, &response, Some(&deposit));
-        key_host.service.deposit(&sealed).unwrap();
-        let replayed = key_host.service.deposit(&sealed);
-        assert_err(replayed, |e| matches!(e, KeyServiceError::NoDepositKey(_)));
+        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let sealed = kms_host.seal(1, &request, &response, Some(&deposit));
+        kms_host.service.deposit(&sealed).unwrap();
+        let replayed = kms_host.service.deposit(&sealed);
+        assert_err(replayed, |e| matches!(e, KmsError::NoDepositKey(_)));
 
         // Swapped to another owner, who has a key, or who hasn't.
-        let (request, response) = key_host.deposit_key(1).unwrap();
-        let mut swapped = key_host.seal(1, &request, &response, Some(&deposit));
+        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let mut swapped = kms_host.seal(1, &request, &response, Some(&deposit));
         swapped.owner = owner_pk(2);
-        let err = key_host.service.deposit(&swapped);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoDepositKey(_)));
-        key_host.deposit_key(2).unwrap();
-        let err = key_host.service.deposit(&swapped);
-        assert_err(err, |e| matches!(e, KeyServiceError::Open(_)));
-        assert_eq!(key_host.records(2).deposit, None);
+        let err = kms_host.service.deposit(&swapped);
+        assert_err(err, |e| matches!(e, KmsError::NoDepositKey(_)));
+        kms_host.deposit_key(2).unwrap();
+        let err = kms_host.service.deposit(&swapped);
+        assert_err(err, |e| matches!(e, KmsError::Open(_)));
+        assert_eq!(kms_host.records(2).deposit, None);
 
         // Sealed to another key host's key.
-        let other = KeyHost::fake();
+        let other = KmsHost::fake();
         let (request, response) = other.deposit_key(1).unwrap();
         let sealed = other.seal(1, &request, &response, Some(&deposit));
-        key_host.deposit_key(1).unwrap();
-        let err = key_host.service.deposit(&sealed);
-        assert_err(err, |e| matches!(e, KeyServiceError::Open(_)));
+        kms_host.deposit_key(1).unwrap();
+        let err = kms_host.service.deposit(&sealed);
+        assert_err(err, |e| matches!(e, KmsError::Open(_)));
 
         // Expired, or replaced by the owner's next key, which it then used.
-        let (request, response) = key_host.deposit_key(1).unwrap();
-        let sealed = key_host.seal(1, &request, &response, None);
-        key_host.serving(|s| {
+        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let sealed = kms_host.seal(1, &request, &response, None);
+        kms_host.serving(|s| {
             s.deposit_keys.get_mut(&owner_pk(1)).unwrap().at -= ISSUED_TTL;
         });
-        let err = key_host.service.deposit(&sealed);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoDepositKey(_)));
-        let (request, response) = key_host.deposit_key(1).unwrap();
-        let old = key_host.seal(1, &request, &response, None);
-        key_host.deposit_key(1).unwrap();
-        let err = key_host.service.deposit(&old);
-        assert_err(err, |e| matches!(e, KeyServiceError::Open(_)));
+        let err = kms_host.service.deposit(&sealed);
+        assert_err(err, |e| matches!(e, KmsError::NoDepositKey(_)));
+        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let old = kms_host.seal(1, &request, &response, None);
+        kms_host.deposit_key(1).unwrap();
+        let err = kms_host.service.deposit(&old);
+        assert_err(err, |e| matches!(e, KmsError::Open(_)));
 
         // Every refusal left the first deposit as it was.
-        assert!(key_host.records(1).deposit.is_some());
+        assert!(kms_host.records(1).deposit.is_some());
     }
 
     /// A deposit sealed to the owner's key but signed by anyone else, as
     /// the control plane or a host that once had the host secret would.
     #[test]
     fn deposits_must_be_signed_by_their_owner() {
-        let key_host = KeyHost::fake();
-        let (request, response) = key_host.deposit_key(1).unwrap();
+        let kms_host = KmsHost::fake();
+        let (request, response) = kms_host.deposit_key(1).unwrap();
         let user_key = root_secret(2).derive_user_key_pair();
         let rng = &mut SysRng::new();
-        let host_pk = key_host.host.key.public_key();
-        let policy = &key_host.service.policy;
+        let host_pk = kms_host.host.key.public_key();
+        let policy = &kms_host.service.policy;
         let deposit = deposit(1);
         let sealed = response.seal(
             rng,
@@ -1743,7 +1725,7 @@ mod test {
         assert!(matches!(sealed, Err(DepositError::NotOwner)));
 
         // Sealed as the client's half would, with another user's signature.
-        let key = key_host
+        let key = kms_host
             .serving(|s| s.deposit_keys.remove(&owner_pk(1)).unwrap().value);
         let json = serde_json::to_vec(&Some(&deposit)).unwrap();
         let message = SealedDeposit::signed_message(&key.transcript(), &json);
@@ -1753,53 +1735,53 @@ mod test {
             .deposit_pk
             .seal(rng, &key.transcript(), &[], &plaintext)
             .unwrap();
-        key_host
+        kms_host
             .serving(|s| s.deposit_keys.insert(owner_pk(1), Issued::now(key)));
         let forged = SealedDeposit {
             owner: owner_pk(1),
             sealed,
         };
-        let err = key_host.service.deposit(&forged);
-        assert_err(err, |e| matches!(e, KeyServiceError::NotOwner));
-        assert_eq!(key_host.records(1).deposit, None);
+        let err = kms_host.service.deposit(&forged);
+        assert_err(err, |e| matches!(e, KmsError::NotOwner));
+        assert_eq!(kms_host.records(1).deposit, None);
     }
 
     #[test]
     fn deposit_keys_are_bounded() {
-        let key_host = KeyHost::fake();
+        let kms_host = KmsHost::fake();
         for owner in 0..MAX_PENDING as u8 {
-            key_host.deposit_key(owner).unwrap();
+            kms_host.deposit_key(owner).unwrap();
         }
-        let err = key_host.deposit_key(MAX_PENDING as u8);
-        assert_err(err, |e| matches!(e, KeyServiceError::TooMany));
+        let err = kms_host.deposit_key(MAX_PENDING as u8);
+        assert_err(err, |e| matches!(e, KmsError::TooMany));
         // An owner that has one may replace it, and expired ones make room.
-        key_host.deposit_key(0).unwrap();
-        key_host.serving(|s| {
+        kms_host.deposit_key(0).unwrap();
+        kms_host.serving(|s| {
             for issued in s.deposit_keys.values_mut() {
                 issued.at -= ISSUED_TTL;
             }
         });
-        key_host.deposit_key(MAX_PENDING as u8).unwrap();
+        kms_host.deposit_key(MAX_PENDING as u8).unwrap();
     }
 
     /// At its most owners, the key service refuses a new owner's deposit if
     /// every owner holds one, and never drops another's for it.
     #[test]
     fn deposits_stop_at_the_cap() {
-        let key_host =
-            KeyHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 2);
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
-        key_host.deposit(2, Some(&deposit(2))).unwrap();
-        let err = key_host.deposit(3, Some(&deposit(3)));
-        assert_err(err, |e| matches!(e, KeyServiceError::DepositsFull(2)));
-        assert!(key_host.records(1).deposit.is_some());
-        assert!(key_host.records(2).deposit.is_some());
-        assert_eq!(key_host.records(3).deposit, None);
+        let kms_host =
+            KmsHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 2);
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.deposit(2, Some(&deposit(2))).unwrap();
+        let err = kms_host.deposit(3, Some(&deposit(3)));
+        assert_err(err, |e| matches!(e, KmsError::DepositsFull(2)));
+        assert!(kms_host.records(1).deposit.is_some());
+        assert!(kms_host.records(2).deposit.is_some());
+        assert_eq!(kms_host.records(3).deposit, None);
 
         // An owner may replace its own, and a withdrawal makes room.
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
-        key_host.deposit(2, None).unwrap();
-        key_host.deposit(3, Some(&deposit(3))).unwrap();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.deposit(2, None).unwrap();
+        kms_host.deposit(3, Some(&deposit(3))).unwrap();
     }
 
     /// At its most owners, a new owner's deposit takes the place of the
@@ -1807,49 +1789,49 @@ mod test {
     /// carries at most that many owners.
     #[test]
     fn new_deposits_drop_the_oldest_records() {
-        let key_host =
-            KeyHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 3);
+        let kms_host =
+            KmsHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 3);
         let record = |at| ReleaseRecord {
             at,
             release: semver::Version::new(0, 1, 0),
             host: Sha256Digest::new([1; 32]),
             tenant_id: TenantId::from_array([1; 16]),
         };
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
         // Owner 2's latest record is newer than owner 3's, its first older.
         for (owner, ats) in [(2, [1, 5]), (3, [3, 3])] {
-            key_host.serving(|s| {
+            kms_host.serving(|s| {
                 let held = s.held.owners.entry(owner_pk(owner)).or_default();
                 held.records.extend(ats.map(record));
             });
         }
-        let owners = |key_host: &KeyHost| {
+        let owners = |kms_host: &KmsHost| {
             let owners = |s: &mut Serving| {
                 s.held.owners.keys().copied().collect::<HashSet<_>>()
             };
-            key_host.serving(owners)
+            kms_host.serving(owners)
         };
         let pks = |owners: [u8; 3]| HashSet::from(owners.map(owner_pk));
 
-        key_host.deposit(4, Some(&deposit(4))).unwrap();
-        assert_eq!(owners(&key_host), pks([1, 2, 4]));
-        key_host.deposit(5, Some(&deposit(5))).unwrap();
-        assert_eq!(owners(&key_host), pks([1, 4, 5]));
-        let err = key_host.deposit(6, Some(&deposit(6)));
-        assert_err(err, |e| matches!(e, KeyServiceError::DepositsFull(3)));
-        assert_eq!(owners(&key_host), pks([1, 4, 5]));
+        kms_host.deposit(4, Some(&deposit(4))).unwrap();
+        assert_eq!(owners(&kms_host), pks([1, 2, 4]));
+        kms_host.deposit(5, Some(&deposit(5))).unwrap();
+        assert_eq!(owners(&kms_host), pks([1, 4, 5]));
+        let err = kms_host.deposit(6, Some(&deposit(6)));
+        assert_err(err, |e| matches!(e, KmsError::DepositsFull(3)));
+        assert_eq!(owners(&kms_host), pks([1, 4, 5]));
 
         // A record-only owner that deposits again is no new owner.
-        key_host.deposit(1, None).unwrap();
-        key_host.serving(|s| {
+        kms_host.deposit(1, None).unwrap();
+        kms_host.serving(|s| {
             let held = s.held.owners.entry(owner_pk(1)).or_default();
             held.records.push_back(record(9));
         });
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
-        assert_eq!(owners(&key_host), pks([1, 4, 5]));
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        assert_eq!(owners(&kms_host), pks([1, 4, 5]));
 
-        let new = KeyHost::fake();
-        hand_off(&key_host, &new).unwrap();
+        let new = KmsHost::fake();
+        hand_off(&kms_host, &new).unwrap();
         assert_eq!(owners(&new), pks([1, 4, 5]));
     }
 
@@ -1857,63 +1839,63 @@ mod test {
     /// is dropped, so no release of it begins.
     #[test]
     fn deposits_expire() {
-        let key_host = KeyHost::fake();
-        let state = key_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
+        let kms_host = KmsHost::fake();
+        let state = kms_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
         let lifetime = DEPOSIT_LIFETIME.as_secs();
         assert_eq!(state.expires_at, state.deposited_at + lifetime);
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
-        key_host.service.begin(&begin).unwrap();
+        kms_host.service.begin(&begin).unwrap();
 
-        key_host.serving(|s| {
+        kms_host.serving(|s| {
             let owner = s.held.owners.get_mut(&owner_pk(1)).unwrap();
             owner.deposit.as_mut().unwrap().expires_at = state.deposited_at;
         });
-        let err = key_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
-        assert_eq!(key_host.records(1), Records::default());
+        let err = kms_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
+        assert_eq!(kms_host.records(1), Records::default());
     }
 
     /// Forgetting a desktop drops any deposit for it, as a withdrawal does:
     /// its owner keeps its records. A desktop with none is no matter.
     #[test]
     fn forgetting_drops_a_deleted_desktops_deposit() {
-        let key_host = KeyHost::fake();
+        let kms_host = KmsHost::fake();
         let (desktop_1, desktop_2) = (deposit(1).instance_id, other_desktop());
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
-        key_host.deposit(2, Some(&other_deposit(2))).unwrap();
-        key_host.release(1, &Target::new(b"vm-a"), 7).unwrap();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.deposit(2, Some(&other_deposit(2))).unwrap();
+        kms_host.release(1, &Target::new(b"vm-a"), 7).unwrap();
 
         let unknown = InstanceId::from_array([7; 16]);
-        key_host.service.forget(&forget([unknown])).unwrap();
-        assert!(key_host.records(1).deposit.is_some());
-        key_host
+        kms_host.service.forget(&forget([unknown])).unwrap();
+        assert!(kms_host.records(1).deposit.is_some());
+        kms_host
             .service
             .forget(&forget([desktop_1, unknown]))
             .unwrap();
-        let records = key_host.records(1);
+        let records = kms_host.records(1);
         assert_eq!(records.deposit, None);
         assert_eq!(records.releases.len(), 1);
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
-        let err = key_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
-        assert!(key_host.records(2).deposit.is_some());
+        let err = kms_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
+        assert!(kms_host.records(2).deposit.is_some());
 
         // Owner 2 is left with nothing to hold.
-        key_host.service.forget(&forget([desktop_2])).unwrap();
-        let owners = key_host.serving(|s| s.held.owners.len());
+        kms_host.service.forget(&forget([desktop_2])).unwrap();
+        let owners = kms_host.serving(|s| s.held.owners.len());
         assert_eq!(owners, 1);
     }
 
     #[test]
     fn records_are_read_only_by_their_owner() {
-        let key_host = KeyHost::fake();
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        let kms_host = KmsHost::fake();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
         let user_key = root_secret(2).derive_user_key_pair();
         let nonce = Nonce::new([4; 32]);
         let mut request = RecordsRequest::sign(&user_key, nonce);
         request.owner = owner_pk(1);
-        let err = key_host.service.records(&request);
-        assert_err(err, |e| matches!(e, KeyServiceError::NotOwner));
+        let err = kms_host.service.records(&request);
+        assert_err(err, |e| matches!(e, KmsError::NotOwner));
     }
 
     /// A release seals the deposit to the target's provision key: the
@@ -1921,11 +1903,11 @@ mod test {
     /// its disk, and the release shows in the owner's records.
     #[test]
     fn releases_seal_the_deposit_for_the_target() {
-        let key_host = KeyHost::fake();
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        let kms_host = KmsHost::fake();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
         let target = Target::new(b"vm-a");
 
-        let (key, sealed) = key_host.release(1, &target, 7).unwrap();
+        let (key, sealed) = kms_host.release(1, &target, 7).unwrap();
         let provision = key.open(&sealed).unwrap();
         assert_eq!(provision.tenant_id, TenantId::from_array([7; 16]));
         assert_eq!(provision.instance_id, deposit(1).instance_id);
@@ -1939,7 +1921,7 @@ mod test {
         assert_eq!(provision.service, deposit(1).service);
         assert_eq!(provision.wait, ProvisionWait::Claimed);
 
-        let records = key_host.records(1);
+        let records = kms_host.records(1);
         let [record] = &records.releases[..] else {
             panic!("{records:?}");
         };
@@ -1949,8 +1931,8 @@ mod test {
         assert_eq!(record.host, vm_a);
 
         // The records outlive a withdrawal, and only then go.
-        key_host.deposit(1, None).unwrap();
-        assert_eq!(key_host.records(1).releases.len(), 1);
+        kms_host.deposit(1, None).unwrap();
+        assert_eq!(kms_host.records(1).releases.len(), 1);
     }
 
     /// Pins a release request's names, which the control plane sends.
@@ -1968,63 +1950,63 @@ mod test {
     /// hold a deposit, at `begin` and still at the release.
     #[test]
     fn releases_need_the_owners_nonce_and_deposit() {
-        let key_host = KeyHost::fake();
+        let kms_host = KmsHost::fake();
         let target = Target::new(b"vm-a");
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
-        let err = key_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
-        key_host.deposit(2, Some(&deposit(2))).unwrap();
+        let err = kms_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.deposit(2, Some(&deposit(2))).unwrap();
 
         let other_owners = |r: &mut ReleaseRequest| r.owner = owner_pk(2);
-        let err = key_host.release_with(1, &target, 7, other_owners);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoReleaseNonce(_)));
+        let err = kms_host.release_with(1, &target, 7, other_owners);
+        assert_err(err, |e| matches!(e, KmsError::NoReleaseNonce(_)));
         let unknown = |r: &mut ReleaseRequest| r.nonce = Nonce::new([9; 32]);
-        let err = key_host.release_with(1, &target, 7, unknown);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoReleaseNonce(_)));
+        let err = kms_host.release_with(1, &target, 7, unknown);
+        assert_err(err, |e| matches!(e, KmsError::NoReleaseNonce(_)));
 
         // Used, whether or not the release succeeded, or expired.
         let release = |request: &ReleaseRequest| {
-            key_host.service.release(request, SystemTime::now())
+            kms_host.service.release(request, SystemTime::now())
         };
-        let nonce = key_host.service.begin(&begin).unwrap().nonce;
+        let nonce = kms_host.service.begin(&begin).unwrap().nonce;
         let (_, request) = request_for(1, &target, 7, nonce);
         release(&request).unwrap();
         let err = release(&request);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoReleaseNonce(_)));
-        let nonce = key_host.service.begin(&begin).unwrap().nonce;
+        assert_err(err, |e| matches!(e, KmsError::NoReleaseNonce(_)));
+        let nonce = kms_host.service.begin(&begin).unwrap().nonce;
         let (_, mut request) = request_for(1, &target, 7, nonce);
         request.target.doc.nonce = Nonce::new([9; 32]);
         release(&request).unwrap_err();
         let (_, request) = request_for(1, &target, 7, nonce);
         let err = release(&request);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoReleaseNonce(_)));
-        let nonce = key_host.service.begin(&begin).unwrap().nonce;
-        key_host.serving(|s| {
+        assert_err(err, |e| matches!(e, KmsError::NoReleaseNonce(_)));
+        let nonce = kms_host.service.begin(&begin).unwrap().nonce;
+        kms_host.serving(|s| {
             s.release_nonces.get_mut(&nonce).unwrap().at -= ISSUED_TTL;
         });
         let (_, request) = request_for(1, &target, 7, nonce);
         let err = release(&request);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoReleaseNonce(_)));
+        assert_err(err, |e| matches!(e, KmsError::NoReleaseNonce(_)));
 
         // Withdrawn between the nonce and the release.
-        let nonce = key_host.service.begin(&begin).unwrap().nonce;
-        key_host.deposit(1, None).unwrap();
+        let nonce = kms_host.service.begin(&begin).unwrap().nonce;
+        kms_host.deposit(1, None).unwrap();
         let (_, request) = request_for(1, &target, 7, nonce);
         let err = release(&request);
-        assert_err(err, |e| matches!(e, KeyServiceError::NoDeposit(_)));
+        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
     }
 
     #[test]
     fn release_nonces_are_bounded() {
-        let key_host = KeyHost::fake();
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        let kms_host = KmsHost::fake();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         for _ in 0..MAX_PENDING {
-            key_host.service.begin(&begin).unwrap();
+            kms_host.service.begin(&begin).unwrap();
         }
-        let err = key_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KeyServiceError::TooMany));
+        let err = kms_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KmsError::TooMany));
     }
 
     /// The target must have answered the nonce, on the connection whose
@@ -2032,12 +2014,11 @@ mod test {
     /// an existing disk, and name its VM.
     #[test]
     fn releases_go_only_to_the_attested_target_for_the_desktop() {
-        let key_host = KeyHost::fake();
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        let kms_host = KmsHost::fake();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
         let target = Target::new(b"vm-a");
-        let untrusted = |e: &KeyServiceError| {
-            matches!(e, KeyServiceError::TargetUntrusted(_))
-        };
+        let untrusted =
+            |e: &KmsError| matches!(e, KmsError::TargetUntrusted(_));
 
         let tamperings: [fn(&mut ReleaseRequest); 7] = [
             // A document for another nonce.
@@ -2070,12 +2051,12 @@ mod test {
             },
         ];
         for tamper in tamperings {
-            let err = key_host.release_with(1, &target, 7, tamper);
+            let err = kms_host.release_with(1, &target, 7, tamper);
             assert_err(err, untrusted);
         }
 
         // A provision key for another desktop's ids.
-        let err = key_host.release_with(1, &target, 7, |r| {
+        let err = kms_host.release_with(1, &target, 7, |r| {
             let request = ProvisionKeyRequest {
                 tenant_id: r.tenant_id,
                 instance_id: InstanceId::from_array([9; 16]),
@@ -2092,67 +2073,67 @@ mod test {
         assert_err(err, untrusted);
 
         // A blank disk, which the deposit never formats.
-        let err = key_host.release_with(1, &target, 7, |r| {
+        let err = kms_host.release_with(1, &target, 7, |r| {
             let nonce = r.nonce;
             r.provision_key =
                 target.provision_key(7, nonce, DataDiskState::Blank).1;
         });
-        assert_err(err, |e| matches!(e, KeyServiceError::BlankDisk));
+        assert_err(err, |e| matches!(e, KmsError::BlankDisk));
 
         // Absent is fine: provisioning then waits for the disk, and refuses
         // a blank one.
-        key_host
+        kms_host
             .release_with(1, &target, 7, |r| {
                 let nonce = r.nonce;
                 r.provision_key =
                     target.provision_key(7, nonce, DataDiskState::Absent).1;
             })
             .unwrap();
-        assert_eq!(key_host.records(1).releases.len(), 1);
+        assert_eq!(kms_host.records(1).releases.len(), 1);
     }
 
     /// At most [`RELEASES_PER_OWNER`] of an owner's deposit, and
     /// [`RELEASES_PER_HOST`] to a host's VM, within the hour.
     #[test]
     fn releases_are_limited_per_owner_and_host() {
-        let key_host = KeyHost::fake();
+        let kms_host = KmsHost::fake();
         for owner in 1..=4 {
-            key_host.deposit(owner, Some(&deposit(owner))).unwrap();
+            kms_host.deposit(owner, Some(&deposit(owner))).unwrap();
         }
         let target = Target::new(b"vm-a");
         for _ in 0..RELEASES_PER_OWNER {
-            key_host.release(1, &target, 7).unwrap();
+            kms_host.release(1, &target, 7).unwrap();
         }
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
-        let err = key_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KeyServiceError::OwnerLimit(_)));
+        let err = kms_host.service.begin(&begin);
+        assert_err(err, |e| matches!(e, KmsError::OwnerLimit(_)));
 
         // Checked again at the release: one begun within the limit.
-        let nonce = key_host
+        let nonce = kms_host
             .service
             .begin(&ReleaseBeginRequest { owner: owner_pk(2) });
         let nonce = nonce.unwrap().nonce;
         for _ in 0..RELEASES_PER_OWNER {
-            key_host.release(2, &target, 7).unwrap();
+            kms_host.release(2, &target, 7).unwrap();
         }
-        let err = key_host.release_with(2, &target, 7, |r| r.nonce = nonce);
-        assert_err(err, |e| matches!(e, KeyServiceError::OwnerLimit(_)));
+        let err = kms_host.release_with(2, &target, 7, |r| r.nonce = nonce);
+        assert_err(err, |e| matches!(e, KmsError::OwnerLimit(_)));
 
         // The host's limit, whoever's deposits go there.
         let host_left = RELEASES_PER_HOST - 2 * RELEASES_PER_OWNER;
         for _ in 0..host_left {
-            key_host.release(3, &target, 7).unwrap();
+            kms_host.release(3, &target, 7).unwrap();
         }
-        let err = key_host.release(3, &target, 7);
-        assert_err(err, |e| matches!(e, KeyServiceError::HostLimit(_)));
+        let err = kms_host.release(3, &target, 7);
+        assert_err(err, |e| matches!(e, KmsError::HostLimit(_)));
         // Another VM is counted on its own, by its AK certificate.
-        key_host.release(3, &Target::new(b"vm-b"), 7).unwrap();
-        assert_eq!(key_host.records(1).releases.len(), RELEASES_PER_OWNER);
+        kms_host.release(3, &Target::new(b"vm-b"), 7).unwrap();
+        assert_eq!(kms_host.records(1).releases.len(), RELEASES_PER_OWNER);
 
         // An hour later, both have room again.
         let later = Instant::now() + LIMIT_WINDOW;
         let vm_a = Sha256Digest::new(sha256::digest(b"vm-a").to_array());
-        key_host.serving(|s| {
+        kms_host.serving(|s| {
             s.held.check_owner(&owner_pk(1), later).unwrap();
             s.held.check_host(&vm_a, later).unwrap();
         });
@@ -2163,8 +2144,8 @@ mod test {
     /// raises the version alone.
     #[test]
     fn the_floor_only_rises() {
-        let key_host = KeyHost::new(Log::new().policy(), "0.1.0");
-        let mut state = key_host.service.state.lock().unwrap();
+        let kms_host = KmsHost::new(Log::new().policy(), "0.1.0");
+        let mut state = kms_host.service.state.lock().unwrap();
         let held = &mut state.serving().unwrap().held;
         held.raise_floor(&floor(5, "0.2.0"));
         assert_eq!(held.floor, floor(5, "0.2.0"));
@@ -2172,7 +2153,7 @@ mod test {
         // Verified against the floor before that raise, then checked under
         // the lock after it.
         let err = held.check_floor(&floor(5, "0.1.0"));
-        assert_err(err, |e| matches!(e, KeyServiceError::TargetUntrusted(_)));
+        assert_err(err, |e| matches!(e, KmsError::TargetUntrusted(_)));
         held.check_floor(&floor(9, "0.2.0")).unwrap();
 
         held.raise_floor(&floor(3, "0.3.0"));
@@ -2184,9 +2165,9 @@ mod test {
     /// An owner's records keep the latest [`MAX_RECORDS`] releases.
     #[test]
     fn records_keep_the_latest_releases() {
-        let key_host = KeyHost::fake();
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
-        key_host.serving(|s| {
+        let kms_host = KmsHost::fake();
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.serving(|s| {
             for at in 0..=MAX_RECORDS as u64 {
                 let record = ReleaseRecord {
                     at,
@@ -2197,7 +2178,7 @@ mod test {
                 s.held.record(&owner_pk(1), record, Instant::now());
             }
         });
-        let releases = key_host.records(1).releases;
+        let releases = kms_host.records(1).releases;
         assert_eq!(releases.len(), MAX_RECORDS);
         assert_eq!(releases[0].at, 1);
     }
@@ -2417,7 +2398,7 @@ mod test {
         };
 
         verify(Expect::AnyHost).unwrap();
-        let err = verify(Expect::KeyHost).unwrap_err();
+        let err = verify(Expect::KmsHost).unwrap_err();
         assert!(err.contains("role register"), "{err}");
     }
 
@@ -2428,8 +2409,8 @@ mod test {
     fn release_by_the_log_refuses_failing_hosts() {
         let mut log = Log::new();
         let proof = log.append("0.1.0", azure_3_image());
-        let key_host = KeyHost::new(log.policy(), "0.1.0");
-        key_host.deposit(1, Some(&deposit(1))).unwrap();
+        let kms_host = KmsHost::new(log.policy(), "0.1.0");
+        kms_host.deposit(1, Some(&deposit(1))).unwrap();
         let target = Target::new(b"vm-a");
         let collateral = serde_json::from_str(AZURE_COLLATERAL).unwrap();
         let with_proof = |r: &mut ReleaseRequest| {
@@ -2438,15 +2419,15 @@ mod test {
         };
 
         // Fake evidence, though the release is logged.
-        let err = key_host.release_with(1, &target, 7, with_proof);
+        let err = kms_host.release_with(1, &target, 7, with_proof);
         let err = err.unwrap_err();
         assert!(err.to_string().contains("malformed certificate"), "{err}");
 
         // No proof, or a stale one.
-        let err = key_host.release_with(1, &target, 7, |_| ());
+        let err = kms_host.release_with(1, &target, 7, |_| ());
         assert!(err.unwrap_err().to_string().contains("No release proof"));
-        key_host.serving(|s| s.held.floor = floor(5, "0.1.0"));
-        let err = key_host.release_with(1, &target, 7, |r| {
+        kms_host.serving(|s| s.held.floor = floor(5, "0.1.0"));
+        let err = kms_host.release_with(1, &target, 7, |r| {
             r.target.proof = Some(proof.clone());
             r.target.collateral =
                 Some(serde_json::from_str(AZURE_COLLATERAL).unwrap());
@@ -2457,7 +2438,7 @@ mod test {
             "{err}"
         );
 
-        assert!(key_host.records(1).releases.is_empty());
+        assert!(kms_host.records(1).releases.is_empty());
     }
 
     // --- Handoffs --- //
@@ -2465,8 +2446,8 @@ mod test {
     /// A handoff from `old` to `new`, step by step, as the control plane
     /// carries it.
     struct Handoff<'a> {
-        old: &'a KeyHost,
-        new: &'a KeyHost,
+        old: &'a KmsHost,
+        new: &'a KmsHost,
         /// The new host's nonce, from the first step.
         takeover_nonce: Nonce,
         /// The old host's, from the second.
@@ -2475,7 +2456,7 @@ mod test {
 
     impl<'a> Handoff<'a> {
         /// The first two steps.
-        fn begin(old: &'a KeyHost, new: &'a KeyHost) -> Self {
+        fn begin(old: &'a KmsHost, new: &'a KmsHost) -> Self {
             Self {
                 old,
                 new,
@@ -2485,7 +2466,7 @@ mod test {
         }
 
         /// The third step, with the old host's document.
-        fn key(&self) -> Result<TakeoverKeyResponse, KeyServiceError> {
+        fn key(&self) -> Result<TakeoverKeyResponse, KmsError> {
             let request = TakeoverKeyRequest {
                 nonce: self.takeover_nonce,
                 handoff_nonce: self.handoff_nonce,
@@ -2508,7 +2489,7 @@ mod test {
         fn seal(
             &self,
             request: &HandoffRequest,
-        ) -> Result<SealedHandoff, KeyServiceError> {
+        ) -> Result<SealedHandoff, KmsError> {
             self.old.service.handoff(request, SystemTime::now())
         }
 
@@ -2521,7 +2502,7 @@ mod test {
         fn take(
             &self,
             sealed: &SealedHandoff,
-        ) -> Result<TakeoverResponse, KeyServiceError> {
+        ) -> Result<TakeoverResponse, KmsError> {
             self.new.service.takeover(sealed, SystemTime::now())
         }
 
@@ -2546,17 +2527,17 @@ mod test {
 
     /// The whole handoff from `old` to `new`.
     fn hand_off(
-        old: &KeyHost,
-        new: &KeyHost,
-    ) -> Result<TakeoverResponse, KeyServiceError> {
+        old: &KmsHost,
+        new: &KmsHost,
+    ) -> Result<TakeoverResponse, KmsError> {
         let handoff = Handoff::begin(old, new);
         let sealed = handoff.seal(&handoff.request(handoff.key()?))?;
         handoff.take(&sealed)
     }
 
     /// `from`'s link to `to`.
-    fn link(from: &KeyHost, to: &KeyHost) -> HandoffLink {
-        let to = KeyHostId {
+    fn link(from: &KmsHost, to: &KmsHost) -> HandoffLink {
+        let to = KmsHostId {
             cert_key: to.host.key.cert_key(),
             vm: to.host.vm(),
         };
@@ -2570,24 +2551,24 @@ mod test {
         }
     }
 
-    fn handed_off(e: &KeyServiceError) -> bool {
-        matches!(e, KeyServiceError::HandedOff)
+    fn handed_off(e: &KmsError) -> bool {
+        matches!(e, KmsError::HandedOff)
     }
 
-    fn not_empty(e: &KeyServiceError) -> bool {
-        matches!(e, KeyServiceError::NotEmpty)
+    fn not_empty(e: &KmsError) -> bool {
+        matches!(e, KmsError::NotEmpty)
     }
 
-    fn no_handoff(e: &KeyServiceError) -> bool {
-        matches!(e, KeyServiceError::NoHandoff)
+    fn no_handoff(e: &KmsError) -> bool {
+        matches!(e, KmsError::NoHandoff)
     }
 
-    fn untrusted(e: &KeyServiceError) -> bool {
-        matches!(e, KeyServiceError::TargetUntrusted(_))
+    fn untrusted(e: &KmsError) -> bool {
+        matches!(e, KmsError::TargetUntrusted(_))
     }
 
-    fn taking_over(e: &KeyServiceError) -> bool {
-        matches!(e, KeyServiceError::TakingOver)
+    fn taking_over(e: &KmsError) -> bool {
+        matches!(e, KmsError::TakingOver)
     }
 
     /// A handoff moves every deposit, record and count, and the floor, to
@@ -2595,7 +2576,7 @@ mod test {
     /// nothing and takes nothing, and its links end with its own.
     #[test]
     fn handoffs_move_all_the_old_host_held() {
-        let old = KeyHost::fake();
+        let old = KmsHost::fake();
         for owner in 1..=3 {
             old.deposit(owner, Some(&deposit(owner))).unwrap();
         }
@@ -2610,7 +2591,7 @@ mod test {
         let (request, response) = old.deposit_key(2).unwrap();
         let late = old.seal(2, &request, &response, Some(&deposit(2)));
 
-        let new = KeyHost::fake();
+        let new = KmsHost::fake();
         assert_eq!(hand_off(&old, &new).unwrap().deposits, 2);
         assert_eq!([new.records(1), new.records(2), new.records(3)], records);
         new.serving(|s| {
@@ -2662,7 +2643,7 @@ mod test {
         };
         let old_key = old.host.key.cert_key();
         link.verify(&old_key).unwrap();
-        let to = KeyHostId {
+        let to = KmsHostId {
             cert_key: new.host.key.cert_key(),
             vm: new.host.vm(),
         };
@@ -2676,7 +2657,7 @@ mod test {
     /// its most.
     #[test]
     fn handoffs_keep_each_deposits_expiry() {
-        let old = KeyHost::fake();
+        let old = KmsHost::fake();
         for owner in 1..=3 {
             old.deposit(owner, Some(&deposit(owner))).unwrap();
         }
@@ -2688,7 +2669,7 @@ mod test {
         let held = [old.records(1), old.records(3)];
 
         // Taken two minutes later, past owner 2's expiry.
-        let new = KeyHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 1);
+        let new = KmsHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 1);
         let sealed = Handoff::begin(&old, &new).sealed();
         let later = SystemTime::now() + Duration::from_secs(120);
         let taken = new.service.takeover(&sealed, later).unwrap();
@@ -2701,7 +2682,7 @@ mod test {
     /// hour against its limits, from when it was sealed.
     #[test]
     fn handoffs_keep_the_limits() {
-        let old = KeyHost::fake();
+        let old = KmsHost::fake();
         for owner in 1..=3 {
             old.deposit(owner, Some(&deposit(owner))).unwrap();
         }
@@ -2715,13 +2696,13 @@ mod test {
             old.release(3, &target, 7).unwrap();
         }
 
-        let new = KeyHost::fake();
+        let new = KmsHost::fake();
         hand_off(&old, &new).unwrap();
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         let err = new.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KeyServiceError::OwnerLimit(_)));
+        assert_err(err, |e| matches!(e, KmsError::OwnerLimit(_)));
         let err = new.release(3, &target, 7);
-        assert_err(err, |e| matches!(e, KeyServiceError::HostLimit(_)));
+        assert_err(err, |e| matches!(e, KmsError::HostLimit(_)));
         new.release(3, &Target::new(b"vm-b"), 7).unwrap();
 
         // An hour later, both have room again.
@@ -2736,7 +2717,7 @@ mod test {
     /// or link, at each of the first, third and last steps.
     #[test]
     fn takeovers_need_a_host_that_holds_nothing() {
-        let holds: [fn(&KeyHost); 3] = [
+        let holds: [fn(&KmsHost); 3] = [
             |host| {
                 let held = HeldDeposit::new(deposit(9), 1, u64::MAX);
                 host.serving(|s| {
@@ -2757,21 +2738,21 @@ mod test {
                 });
             },
             |host| {
-                let link = link(&KeyHost::fake(), host);
+                let link = link(&KmsHost::fake(), host);
                 host.serving(|s| s.held.links.push_back(link));
             },
         ];
         for hold in holds {
-            let new = KeyHost::fake();
+            let new = KmsHost::fake();
             hold(&new);
             assert_err(new.service.takeover_begin(), not_empty);
 
-            let (old, new) = (KeyHost::fake(), KeyHost::fake());
+            let (old, new) = (KmsHost::fake(), KmsHost::fake());
             let handoff = Handoff::begin(&old, &new);
             hold(&new);
             assert_err(handoff.key(), not_empty);
 
-            let (old, new) = (KeyHost::fake(), KeyHost::fake());
+            let (old, new) = (KmsHost::fake(), KmsHost::fake());
             let handoff = Handoff::begin(&old, &new);
             let sealed = handoff.sealed();
             hold(&new);
@@ -2785,12 +2766,12 @@ mod test {
     /// refusal leaves it serving, with every deposit.
     #[test]
     fn the_old_host_hands_off_only_to_a_verified_new_host() {
-        let old = KeyHost::fake();
+        let old = KmsHost::fake();
         old.deposit(1, Some(&deposit(1))).unwrap();
-        let new = KeyHost::fake();
-        let other = KeyHost::fake();
+        let new = KmsHost::fake();
+        let other = KmsHost::fake();
 
-        type Tamper = fn(&Handoff, &KeyHost, &mut HandoffRequest);
+        type Tamper = fn(&Handoff, &KmsHost, &mut HandoffRequest);
         let tamperings: [Tamper; 6] = [
             // A document for another nonce, or another certificate than the
             // document binds.
@@ -2849,9 +2830,9 @@ mod test {
     /// open leaves its key to open the old host's.
     #[test]
     fn the_new_host_takes_over_only_from_the_verified_old_host() {
-        let old = KeyHost::fake();
+        let old = KmsHost::fake();
         old.deposit(1, Some(&deposit(1))).unwrap();
-        let (new, other) = (KeyHost::fake(), KeyHost::fake());
+        let (new, other) = (KmsHost::fake(), KmsHost::fake());
         let handoff = Handoff::begin(&old, &new);
         let key = handoff.key().unwrap();
 
@@ -2890,8 +2871,8 @@ mod test {
         let mut tampered = sealed.clone();
         tampered.sealed[40] ^= 1;
         let err = handoff.take(&tampered);
-        let hpke = |e: &KeyServiceError| {
-            matches!(e, KeyServiceError::Handoff(HandoffError::Hpke(_)))
+        let hpke = |e: &KmsError| {
+            matches!(e, KmsError::Handoff(HandoffError::Hpke(_)))
         };
         assert_err(err, hpke);
 
@@ -2907,14 +2888,14 @@ mod test {
     /// which would see it hold nothing.
     #[test]
     fn takeovers_serve_no_client_until_done() {
-        let refuses_clients = |host: &KeyHost| {
+        let refuses_clients = |host: &KmsHost| {
             assert_err(host.deposit_key(1), taking_over);
             assert_err(host.try_records(1), taking_over);
             let begin = ReleaseBeginRequest { owner: owner_pk(1) };
             assert_err(host.service.begin(&begin), taking_over);
             assert_err(host.service.handoffs(), taking_over);
         };
-        let (old, new) = (KeyHost::fake(), KeyHost::fake());
+        let (old, new) = (KmsHost::fake(), KmsHost::fake());
         old.deposit(1, Some(&deposit(1))).unwrap();
         // A deposit key issued before the takeover.
         let (request, response) = new.deposit_key(2).unwrap();
@@ -2933,7 +2914,7 @@ mod test {
         assert_eq!(new.service.handoffs().unwrap().links.len(), 1);
 
         // Served again once an unfinished takeover expires.
-        let newer = KeyHost::fake();
+        let newer = KmsHost::fake();
         let _handoff = Handoff::begin(&new, &newer);
         refuses_clients(&newer);
         newer.serving(|s| s.takeover.as_mut().unwrap().at -= ISSUED_TTL);
@@ -2947,7 +2928,7 @@ mod test {
     /// the control plane sends them again, to the new host once it serves.
     #[test]
     fn forgets_reach_the_host_that_holds_the_deposits() {
-        let (old, new) = (KeyHost::fake(), KeyHost::fake());
+        let (old, new) = (KmsHost::fake(), KmsHost::fake());
         old.deposit(1, Some(&deposit(1))).unwrap();
         old.deposit(2, Some(&other_deposit(2))).unwrap();
         old.service.forget(&forget([other_desktop()])).unwrap();
@@ -2972,8 +2953,8 @@ mod test {
     /// used once.
     #[test]
     fn takeover_nonces_and_keys_last_a_minute() {
-        let (old, new) = (KeyHost::fake(), KeyHost::fake());
-        let expire = |host: &KeyHost| {
+        let (old, new) = (KmsHost::fake(), KmsHost::fake());
+        let expire = |host: &KmsHost| {
             host.serving(|s| s.takeover.as_mut().unwrap().at -= ISSUED_TTL)
         };
 
@@ -3006,7 +2987,7 @@ mod test {
         };
 
         // The old host, on 0.2.0, and a new host on 0.1.0.
-        let (old, new) = (KeyHost::new(log.policy(), "0.2.0"), KeyHost::fake());
+        let (old, new) = (KmsHost::new(log.policy(), "0.2.0"), KmsHost::fake());
         old.deposit(1, Some(&deposit(1))).unwrap();
         let nonce = old.service.handoff_begin().unwrap().nonce;
         let key = TakeoverKeyResponse {
@@ -3026,7 +3007,7 @@ mod test {
 
         // A new host on 0.2.0, and an old one on 0.1.0: its release passes,
         // and its fake evidence then fails.
-        let (old, new) = (KeyHost::fake(), KeyHost::new(log.policy(), "0.2.0"));
+        let (old, new) = (KmsHost::fake(), KmsHost::new(log.policy(), "0.2.0"));
         let take_from = |proof, revocations| {
             let nonce = new.service.takeover_begin().unwrap().nonce;
             let mut source = logged(old.host.attestation(nonce), proof);
@@ -3051,9 +3032,9 @@ mod test {
     /// A key host keeps the latest [`MAX_LINKS`] links, the new one last.
     #[test]
     fn hosts_keep_the_latest_links() {
-        let (old, new) = (KeyHost::fake(), KeyHost::fake());
+        let (old, new) = (KmsHost::fake(), KmsHost::fake());
         let earlier = (0..MAX_LINKS)
-            .map(|_| link(&KeyHost::fake(), &old))
+            .map(|_| link(&KmsHost::fake(), &old))
             .collect::<Vec<_>>();
         old.serving(|s| s.held.links.extend(earlier.iter().cloned()));
         hand_off(&old, &new).unwrap();
@@ -3100,7 +3081,7 @@ mod test {
             TenantService::new("lexebot".to_owned(), config.into()).unwrap();
         let link = HandoffLink {
             at,
-            ..link(&KeyHost::fake(), &KeyHost::fake())
+            ..link(&KmsHost::fake(), &KmsHost::fake())
         };
         let id = |index: u32, byte: u8| {
             let mut id = [byte; 32];
@@ -3150,11 +3131,11 @@ mod test {
         }
     }
 
-    /// `key_host`, holding `state`.
-    fn holding(key_host: KeyHost, state: HandoffState) -> KeyHost {
+    /// `kms_host`, holding `state`.
+    fn holding(kms_host: KmsHost, state: HandoffState) -> KmsHost {
         let (unix_now, now) = (unix_secs(SystemTime::now()), Instant::now());
-        key_host.serving(|s| s.held.take_over(state, unix_now, now));
-        key_host
+        kms_host.serving(|s| s.held.take_over(state, unix_now, now));
+        kms_host
     }
 
     /// A handoff of the most deposits, each of the largest size, fits the
@@ -3164,7 +3145,7 @@ mod test {
         let owners = 8;
         let config_len = TenantService::MAX_CONFIG_LEN;
         let state = handoff_state(owners, config_len, MAX_RECORDS, true);
-        let (old, new) = (holding(KeyHost::fake(), state), KeyHost::fake());
+        let (old, new) = (holding(KmsHost::fake(), state), KmsHost::fake());
         let sealed = Handoff::begin(&old, &new).sealed();
         let body = serde_json::to_vec(&sealed).unwrap().len();
         let limit = helpers::takeover_limit(owners as usize);
@@ -3191,7 +3172,7 @@ mod test {
         for (size, config_len, records) in sizes {
             let before = heap::used();
             let state = handoff_state(OWNERS, config_len, records, false);
-            let (old, new) = (holding(KeyHost::fake(), state), KeyHost::fake());
+            let (old, new) = (holding(KmsHost::fake(), state), KmsHost::fake());
             let held = heap::used() - before;
             let handoff = Handoff::begin(&old, &new);
             let request = handoff.request(handoff.key().unwrap());

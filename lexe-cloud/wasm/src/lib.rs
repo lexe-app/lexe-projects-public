@@ -2,7 +2,7 @@
 //! [`verify`] checks a host's attestation document as `lexe-cloud-attest
 //! verify` does, and [`seal_provision`] seals the user's host secret to the
 //! host it verified (`lexe_cloud_core::provision`). For the key service
-//! (`lexe_cloud_core::key_service`), [`seal_deposit`] and [`check_deposit`]
+//! (`lexe_cloud_core::kms`), [`seal_deposit`] and [`check_deposit`]
 //! leave the host secret with a key host it verified, or withdraw it,
 //! [`sign_records`] and [`check_records`] read what the key host did with it,
 //! and [`follow`] finds where a handoff moved it.
@@ -21,13 +21,13 @@ use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{ProvisionRequest, TenantService},
     ids::{DataDiskId, InstanceId},
-    key_service::{
+    keys::RootSecret,
+    kms::{
         self, CertKey, Deposit, DepositError, DepositKeyRequest,
-        DepositKeyResponse, DepositResponse, DepositState, Handoffs, KeyHostId,
+        DepositKeyResponse, DepositResponse, DepositState, Handoffs, KmsHostId,
         Records, RecordsError, RecordsRequest, RecordsResponse, SealedDeposit,
         TargetPolicy,
     },
-    keys::RootSecret,
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
     provision::{
@@ -93,7 +93,7 @@ pub enum Error {
     Deposit(#[from] DepositError),
     #[error(transparent)]
     Records(#[from] RecordsError),
-    #[error("A key host releases only by the release log")]
+    #[error("A KMS host releases only by the release log")]
     NotLogPolicy,
 }
 
@@ -113,7 +113,7 @@ pub fn verify(
     kms_host: bool,
 ) -> Result<String, JsError> {
     let expect = match kms_host {
-        true => Expect::KeyHost,
+        true => Expect::KmsHost,
         false => Expect::AnyHost,
     };
     let verified = verify_at(
@@ -461,7 +461,7 @@ pub fn checked_records(
 /// client pinned by `pinned_hex`, its [`Verified::cert_key`]. Returns the
 /// key host the links lead to as the last names it, `{ cert_key, vm }` as
 /// JSON, or `null` if they lead nowhere
-/// (`lexe_cloud_core::key_service::follow`). Throws if either is malformed.
+/// (`lexe_cloud_core::kms::follow`). Throws if either is malformed.
 #[wasm_bindgen]
 pub fn follow(
     pinned_hex: &str,
@@ -469,7 +469,7 @@ pub fn follow(
 ) -> Result<String, JsError> {
     let reached = followed(pinned_hex, handoffs_json)?;
     let reached =
-        serde_json::to_string(&reached).expect("KeyHostId serializes to JSON");
+        serde_json::to_string(&reached).expect("KmsHostId serializes to JSON");
     Ok(reached)
 }
 
@@ -477,12 +477,12 @@ pub fn follow(
 pub fn followed(
     pinned_hex: &str,
     handoffs_json: &str,
-) -> Result<Option<KeyHostId>, Error> {
+) -> Result<Option<KmsHostId>, Error> {
     let pinned = pinned_hex
         .parse::<CertKey>()
         .map_err(|e| Error::Malformed("certificate key", e.to_string()))?;
     let handoffs = parse::<Handoffs>("handoffs", handoffs_json)?;
-    Ok(key_service::follow(&pinned, &handoffs.links))
+    Ok(kms::follow(&pinned, &handoffs.links))
 }
 
 /// `deposit_json`'s deposit, of `root_secret`'s host secret, or `None` for
@@ -560,7 +560,7 @@ mod test {
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
         ids::TenantId,
-        key_service::{DepositKey, HandoffLink},
+        kms::{DepositKey, HandoffLink},
         log::LogPolicy,
         provision::{DataDiskState, ProvisionKey},
         release::ReleaseManifest,
@@ -665,7 +665,7 @@ mod test {
         assert!(spki.ends_with(&verified.cert_key));
 
         // Nor is a role read from it, for a KMS host either.
-        let kms = Expect::KeyHost;
+        let kms = Expect::KmsHost;
         let verified =
             verify_at(&doc, &nonce, &cert_der, fake, "null", kms, now())
                 .unwrap();
@@ -921,7 +921,7 @@ mod test {
     /// and its answer checks; a withdrawal likewise. Not for a key host that
     /// releases by another log than the one the browser trusts hosts by.
     #[test]
-    fn deposits_with_the_verified_key_host() {
+    fn deposits_with_the_verified_kms_host() {
         let (spki, signer) = hostd_key();
         let (policy, relayed) = log_policy(1);
         let root_secret = [5; 32];
@@ -1019,7 +1019,7 @@ mod test {
     /// A records request signed here verifies as the owner's, and only the
     /// key host's answer to it checks.
     #[test]
-    fn reads_records_from_the_verified_key_host() {
+    fn reads_records_from_the_verified_kms_host() {
         let (spki, signer) = hostd_key();
         let parsed = records_request(&[5; 32], &"04".repeat(32)).unwrap();
         parsed.verify().unwrap();
@@ -1049,7 +1049,7 @@ mod test {
             CertKey::try_from_slice(signer.public_key().as_ref()).unwrap()
         };
         let link = |from: &EcdsaKeyPair, to: &EcdsaKeyPair| {
-            let to = KeyHostId {
+            let to = KmsHostId {
                 cert_key: cert_key(to),
                 vm: Sha256Digest::new([3; 32]),
             };

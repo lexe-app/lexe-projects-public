@@ -172,7 +172,7 @@ impl Register {
 impl std::fmt::Display for WrongRole {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.0 {
-            Role::KeyHost =>
+            Role::KmsHost =>
                 "This host holds cached keys for the KMS, so it takes no \
                  tenant until it reboots",
             Role::TenantHost =>
@@ -259,8 +259,8 @@ pub(crate) mod test {
     }
 
     const ROLES: [(Role, Role); 2] = [
-        (Role::KeyHost, Role::TenantHost),
-        (Role::TenantHost, Role::KeyHost),
+        (Role::KmsHost, Role::TenantHost),
+        (Role::TenantHost, Role::KmsHost),
     ];
 
     async fn start(register: &Arc<TestRegister>) -> HostRole {
@@ -319,7 +319,7 @@ pub(crate) mod test {
     /// read, takes neither role, and is never extended.
     #[tokio::test]
     async fn a_spoiled_register_takes_neither() {
-        let other = Role::KeyHost.digest();
+        let other = Role::KmsHost.digest();
         let spoiled = TestRegister::new(other, None);
         let unreadable =
             TestRegister::new(Sha256Digest::new([0; 32]), Some(Fault::Read));

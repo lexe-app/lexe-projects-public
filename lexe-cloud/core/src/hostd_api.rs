@@ -23,7 +23,7 @@
 //!   /tenants/{tenant_id}/browser?session=<id>`: its sound and its browser
 //!   service, likewise, each under a session of its own. A session bound to a
 //!   stream opens only that one; the browser opens only a bound one.
-//! - On a host with a key service ([`key_service`](crate::key_service)): `POST
+//! - On a host with a key service ([`kms`](crate::kms)): `POST
 //!   /keys/deposit/key`, `POST /keys/deposit`, `POST /keys/records`, `POST
 //!   /keys/release/begin` and `POST /keys/release`; with the control plane's
 //!   bearer token, `POST /keys/kms` → [`Empty`], which makes the host a KMS
@@ -305,7 +305,7 @@ pub enum HostdErrorKind {
     /// hostd is shutting down, so it starts nothing.
     ShuttingDown = 216,
     /// The host runs no key service.
-    NoKeyService = 217,
+    NoKms = 217,
     /// The key service holds no deposit for the owner.
     NoDeposit = 218,
     /// A release would pass a limit of the key service's: for the owner, or
@@ -324,7 +324,7 @@ pub enum HostdErrorKind {
     DepositsFull = 223,
     /// The host holds cached keys for the KMS, so it takes no tenant until
     /// it reboots.
-    KeyHost = 224,
+    KmsHost = 224,
     /// The host runs tenants, so its KMS takes and gives nothing until it
     /// reboots.
     TenantHost = 225,

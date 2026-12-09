@@ -35,7 +35,7 @@ pub enum Role {
     /// A KMS host: it holds cached keys, or was asked to, so it takes no
     /// tenant.
     #[serde(rename = "kms")]
-    KeyHost,
+    KmsHost,
     /// It has issued a provision key or provisioned a tenant, so its KMS
     /// takes and gives nothing.
     #[serde(rename = "tenant")]
@@ -60,7 +60,7 @@ impl Role {
     /// SHA-256 of its event.
     pub fn digest(self) -> Sha256Digest {
         let event = match self {
-            Self::KeyHost => KMS_EVENT,
+            Self::KmsHost => KMS_EVENT,
             Self::TenantHost => TENANT_EVENT,
         };
         Sha256Digest::new(sha256::digest(event.as_bytes()).to_array())
@@ -81,7 +81,7 @@ impl RecordedRole {
         if *value == Sha256Digest::new([0; 32]) {
             return Self::Unset;
         }
-        [Role::KeyHost, Role::TenantHost]
+        [Role::KmsHost, Role::TenantHost]
             .into_iter()
             .find(|role| role.register_value() == *value)
             .map_or(Self::Other, Self::Role)
@@ -92,7 +92,7 @@ impl fmt::Display for RecordedRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unset => "no role",
-            Self::Role(Role::KeyHost) => "a KMS host",
+            Self::Role(Role::KmsHost) => "a KMS host",
             Self::Role(Role::TenantHost) => "a host that runs desktops",
             Self::Other => "neither role",
         })
@@ -108,7 +108,7 @@ mod test {
     #[test]
     fn role_digests_snapshot() {
         let hex = |digest: Sha256Digest| digest.to_string();
-        let kms = Role::KeyHost;
+        let kms = Role::KmsHost;
         let tenant = Role::TenantHost;
         assert_eq!(
             hex(kms.digest()),
@@ -132,7 +132,7 @@ mod test {
     fn reads_what_the_register_records() {
         let read = |value| RecordedRole::read(&value);
         assert_eq!(read(Sha256Digest::new([0; 32])), RecordedRole::Unset);
-        for role in [Role::KeyHost, Role::TenantHost] {
+        for role in [Role::KmsHost, Role::TenantHost] {
             let value = role.register_value();
             assert_eq!(read(value), RecordedRole::Role(role));
             // The digest itself, and zeros extended with it twice.
@@ -150,7 +150,7 @@ mod test {
         let json = |role| serde_json::to_value(role).unwrap();
         assert_eq!(json(RecordedRole::Unset), "unset");
         assert_eq!(json(RecordedRole::Other), "other");
-        let kms = RecordedRole::Role(Role::KeyHost);
+        let kms = RecordedRole::Role(Role::KmsHost);
         assert_eq!(json(kms), serde_json::json!({ "role": "kms" }));
         let tenant = RecordedRole::Role(Role::TenantHost);
         assert_eq!(json(tenant), serde_json::json!({ "role": "tenant" }));

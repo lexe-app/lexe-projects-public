@@ -441,7 +441,7 @@ impl Proof {
                 .cloned()
                 .unwrap_or_default(),
         });
-        let key_host = RecordedRole::Role(Role::KeyHost);
+        let key_host = RecordedRole::Role(Role::KmsHost);
         Self {
             version: bounds::cut(&verified.version.to_string(), bounds::FIELD),
             release,
@@ -871,7 +871,7 @@ mod test {
             verified.role = role;
             Proof::of(&verified).view(host).key_host_role
         };
-        let key_host = Some(RecordedRole::Role(Role::KeyHost));
+        let key_host = Some(RecordedRole::Role(Role::KmsHost));
         assert!(shown(key_host, Host::KeyHost));
         assert!(!shown(key_host, Host::CloudHome));
         assert!(!shown(None, Host::KeyHost));
@@ -886,7 +886,7 @@ mod test {
     #[test]
     fn reads_back_the_role_and_an_older_record_as_not_recorded() {
         let mut verified = verified();
-        verified.role = Some(RecordedRole::Role(Role::KeyHost));
+        verified.role = Some(RecordedRole::Role(Role::KmsHost));
         let mut checks = HostChecks::default();
         checks.pass(1_000, Some(Proof::of(&verified)));
         let json = serde_json::to_vec(&checks).unwrap();

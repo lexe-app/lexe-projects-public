@@ -390,8 +390,8 @@ pub struct FleetHost {
     /// Unix seconds.
     pub booted_at: u64,
     /// It runs the key service, so it takes no desktops.
-    #[serde(default)]
-    pub key_host: bool,
+    #[serde(rename = "key_host", default)]
+    pub kms_host: bool,
 }
 
 /// Where a host is in its life.
@@ -1132,7 +1132,7 @@ mod test {
             tenants: vec![tenant],
             load: None,
             booted_at: 8,
-            key_host: true,
+            kms_host: true,
         };
         let json = serde_json::json!({
             "host_id": "01".repeat(16),

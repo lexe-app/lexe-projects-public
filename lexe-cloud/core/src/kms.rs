@@ -203,9 +203,9 @@ pub struct DepositKey {
 /// Why the client didn't seal a deposit, or refused the answer to one.
 #[derive(Debug, thiserror::Error)]
 pub enum DepositError {
-    #[error("The key host's signature does not verify")]
+    #[error("The KMS host's signature does not verify")]
     BadSig,
-    #[error("The key host releases by another policy than this client's")]
+    #[error("The KMS host releases by another policy than this client's")]
     OtherPolicy,
     #[error("The user key is not the deposit key's owner")]
     NotOwner,
@@ -213,7 +213,7 @@ pub enum DepositError {
     Hpke(#[from] hpke::Error),
     #[error("Malformed deposit state")]
     Malformed,
-    #[error("The key host holds another deposit than this one")]
+    #[error("The KMS host holds another deposit than this one")]
     OtherState,
 }
 
@@ -493,7 +493,7 @@ pub struct RecordsResponse {
 /// Why the client refused a key host's records.
 #[derive(Debug, thiserror::Error)]
 pub enum RecordsError {
-    #[error("The key host's signature does not verify")]
+    #[error("The KMS host's signature does not verify")]
     BadSig,
     #[error("Malformed records")]
     Malformed,
@@ -622,7 +622,7 @@ pub struct CertKey([u8; 65]);
 /// A key host as a client pins it: the certificate key of the hostd that
 /// holds the deposit, and its VM.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct KeyHostId {
+pub struct KmsHostId {
     pub cert_key: CertKey,
     /// The SHA-256 of its AK certificate.
     pub vm: Sha256Digest,
@@ -761,7 +761,7 @@ pub struct HandoffLink {
     /// The old host's certificate key, which signed this.
     pub from: CertKey,
     /// The new host.
-    pub to: KeyHostId,
+    pub to: KmsHostId,
     /// When the old host handed off, in seconds since the Unix epoch.
     pub at: u64,
     /// Over [`Self::signed_message`], by `from`.
@@ -920,7 +920,7 @@ impl HeldDeposit {
 impl HandoffLink {
     /// What the old host signs: the domain, its certificate key, the new
     /// host's and its VM, and the time, 8 bytes big-endian.
-    pub fn signed_message(from: &CertKey, to: &KeyHostId, at: u64) -> Vec<u8> {
+    pub fn signed_message(from: &CertKey, to: &KmsHostId, at: u64) -> Vec<u8> {
         const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud handoff link v1";
         [
             DOMAIN_SEPARATOR,
@@ -1024,9 +1024,9 @@ impl TakeoverKey {
 /// at a key from which no link starts. `None` if no link starts at
 /// `pinned`, or if the links fork, to two hosts from one key, or loop, back
 /// to a key already reached: a key host hands off once, to a new hostd.
-pub fn follow(pinned: &CertKey, links: &[HandoffLink]) -> Option<KeyHostId> {
+pub fn follow(pinned: &CertKey, links: &[HandoffLink]) -> Option<KmsHostId> {
     let mut keys = vec![*pinned];
-    let mut reached = None::<KeyHostId>;
+    let mut reached = None::<KmsHostId>;
     loop {
         let key = reached.as_ref().map_or(pinned, |id| &id.cert_key);
         let mut next = links
@@ -1631,7 +1631,7 @@ mod test {
 
     /// `from`'s link to `to`, on VM `08…`, at `at`.
     fn link(from: &Host, to: &Host, at: u64) -> HandoffLink {
-        let to = KeyHostId {
+        let to = KmsHostId {
             cert_key: to.cert_key(),
             vm: Sha256Digest::new([8; 32]),
         };
@@ -1763,7 +1763,7 @@ mod test {
 
         let link = HandoffLink {
             from: CertKey::from_array([1; 65]),
-            to: KeyHostId {
+            to: KmsHostId {
                 cert_key: CertKey::from_array([2; 65]),
                 vm: Sha256Digest::new([3; 32]),
             },
@@ -1835,7 +1835,7 @@ mod test {
         );
         assert_eq!(transcript, expected);
 
-        let to = KeyHostId {
+        let to = KmsHostId {
             cert_key: CertKey::from_array([2; 65]),
             vm: Sha256Digest::new([3; 32]),
         };

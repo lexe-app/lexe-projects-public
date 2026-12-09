@@ -13,7 +13,7 @@ use axum_server::{
     accept::NoDelayAcceptor,
     tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
-use lexe_cloud_core::{hostd_api::ControlToken, key_service::TargetPolicy};
+use lexe_cloud_core::{hostd_api::ControlToken, kms::TargetPolicy};
 use lexe_sha256::sha256;
 use lexe_tokio::{notify_once::NotifyOnce, task::LxTask};
 use secrecy::ExposeSecret;
@@ -24,7 +24,7 @@ use crate::{
     azure::AzureCvm,
     cli::{Args, PlatformArg},
     desktop::Servers,
-    key_service::KeyService,
+    kms::Kms,
     load::Load,
     platform::Platform,
     provision::ProvisionKeys,
@@ -42,15 +42,15 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     let kind = if release.debug { "debug" } else { "production" };
     tracing::info!("Release {version}, {kind} image");
 
-    let key_service_policy = args
+    let kms_policy = args
         .key_service
         .as_deref()
         .map(helpers::read_json::<TargetPolicy>)
         .transpose()?;
-    let fake_policy = matches!(key_service_policy, Some(TargetPolicy::Fake));
+    let fake_policy = matches!(kms_policy, Some(TargetPolicy::Fake));
     ensure!(
         !fake_policy || matches!(args.platform, PlatformArg::None),
-        "A fake key service policy is for --platform none only"
+        "A fake KMS policy is for --platform none only"
     );
 
     let (platform, runner, vnc, audio, browser) = match args.platform {
@@ -140,19 +140,19 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     let (tls_config, tls_cert, host_key) = tls::generate()?;
     tracing::info!("TLS certificate SHA-256: {tls_cert}");
     let host_key = Arc::new(host_key);
-    let key_service = key_service_policy.map(|policy| {
+    let kms = kms_policy.map(|policy| {
         const SECS_PER_DAY: u64 = 24 * 60 * 60;
-        tracing::info!("Running the key service");
+        tracing::info!("Running the KMS");
         let deposit_lifetime =
             Duration::from_secs(args.deposit_days * SECS_PER_DAY);
-        let key_service = KeyService::new(
+        let kms = Kms::new(
             host_key.clone(),
             policy,
             release.version.clone(),
             args.max_deposits,
             deposit_lifetime,
         );
-        Arc::new(key_service)
+        Arc::new(kms)
     });
 
     let role = HostRole::start(platform.role_register()).await;
@@ -164,7 +164,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         control_token,
         sessions: Arc::new(Sessions::new(host_key.clone())),
         provision_keys: Arc::new(ProvisionKeys::new(host_key)),
-        key_service,
+        kms,
         role: Arc::new(role),
         vnc,
         audio,

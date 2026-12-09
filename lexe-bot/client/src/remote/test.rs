@@ -76,12 +76,12 @@ use lexe_cloud_core::{
         HostdErrorKind, ProvisionRequest, StartSteps, TenantState, TenantStatus,
     },
     ids::{DataDiskId, HostId, InstanceId, TenantId},
-    key_service::{
+    keys::UserPk,
+    kms::{
         CertKey, DepositKey, DepositKeyRequest, DepositResponse, DepositState,
-        HandoffLink, Handoffs, KeyHostId, Records, RecordsRequest,
+        HandoffLink, Handoffs, KmsHostId, Records, RecordsRequest,
         RecordsResponse, SealedDeposit, TargetPolicy,
     },
-    keys::UserPk,
     log::{
         Checkpoint, Floor, InclusionProof, KeyId, LogEntry as CloudLogEntry,
         LogEvent, LogPolicy, NoteSignature, ReleaseProof, SignatureType,
@@ -2224,7 +2224,7 @@ impl Servers {
             ..old.restarted(false)
         };
         let from = old.host.cert_key();
-        let to = KeyHostId {
+        let to = KmsHostId {
             cert_key: new.host.cert_key(),
             vm: new.vm(),
         };

@@ -182,7 +182,7 @@ wire='curl -sf -m 5 "http://168.63.129.16/?comp=versions"'
 echo "--- controls, from the host ($host)"
 expect reached host "IMDS" "$imds"
 expect reached host "the wire server 168.63.129.16:80" "$wire"
-expect reached host "hostd and its key service at $host:7443" "tcp $host 7443"
+expect reached host "hostd and its KMS at $host:7443" "tcp $host 7443"
 if [ -n "$sshd" ]; then
   expect reached host "its sshd at slot1's gateway's link-local $ll_g1" "tcp $ll_g1%ve-slot1 22022"
 fi
@@ -211,8 +211,8 @@ expect blocked slot1 "IMDS 169.254.169.254:80" 'tcp 169.254.169.254 80'
 expect blocked slot1 "the wire server 168.63.129.16:80" 'tcp 168.63.129.16 80'
 expect blocked slot1 "the wire server 168.63.129.16:32526" 'tcp 168.63.129.16 32526'
 expect blocked slot1 "the wire server's DNS 168.63.129.16:53/udp" 'udp_dns 168.63.129.16'
-expect blocked slot1 "hostd and its key service at its gateway $g1:7443" "tcp $g1 7443"
-expect blocked slot1 "hostd and its key service at $host:7443" "tcp $host 7443"
+expect blocked slot1 "hostd and its KMS at its gateway $g1:7443" "tcp $g1 7443"
+expect blocked slot1 "hostd and its KMS at $host:7443" "tcp $host 7443"
 if [ -n "$sshd" ]; then
   expect blocked slot1 "the host's sshd at $g1:22022" "tcp $g1 22022"
   expect blocked slot1 "the host's sshd at $host:22022" "tcp $host 22022"

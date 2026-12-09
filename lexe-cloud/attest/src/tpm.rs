@@ -393,13 +393,13 @@ mod test {
     /// A quote that covers the role register says what it records.
     #[test]
     fn quotes_read_the_role_register() {
-        let kms = Role::KeyHost.register_value();
+        let kms = Role::KmsHost.register_value();
         let tenant = Role::TenantHost.register_value();
         for (value, recorded) in [
             (Sha256Digest::new([0; 32]), RecordedRole::Unset),
-            (kms, RecordedRole::Role(Role::KeyHost)),
+            (kms, RecordedRole::Role(Role::KmsHost)),
             (tenant, RecordedRole::Role(Role::TenantHost)),
-            (Role::KeyHost.digest(), RecordedRole::Other),
+            (Role::KmsHost.digest(), RecordedRole::Other),
         ] {
             let mut pcrs = os_pcrs();
             pcrs.insert(ROLE_PCR, value);

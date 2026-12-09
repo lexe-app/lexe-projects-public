@@ -21,7 +21,7 @@ mod cli;
 mod command;
 mod desktop;
 mod extract;
-mod key_service;
+mod kms;
 mod load;
 mod platform;
 mod provision;

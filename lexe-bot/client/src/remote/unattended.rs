@@ -2,7 +2,7 @@
 //! lexe.cloud's key service, sealed to a key host it verified, so that
 //! lexe.bot's backend may have lexe.cloud wake the cloud home with nobody
 //! present, as its routines need; and it takes it back as the account is
-//! deleted (`lexe_cloud_core::key_service`).
+//! deleted (`lexe_cloud_core::kms`).
 //!
 //! A deposit is the key host's that holds it. The log pins that host by its
 //! certificate key, new at every start of its hostd, so that every device of
@@ -29,12 +29,12 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::Expect;
 use lexe_cloud_core::{
     attest::Nonce,
-    key_service::{
+    keys::UserPk,
+    kms::{
         self, CertKey, Deposit, DepositKeyRequest, DepositKeyResponse,
         DepositResponse, DepositState, Handoffs, RecordsRequest,
         RecordsResponse,
     },
-    keys::UserPk,
     measure::Sha256Digest,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
@@ -254,7 +254,7 @@ impl Ctx {
         let nonce = Nonce::new(SysRng::new().gen_bytes());
         let host = Host::KeyHost;
         let attested = self
-            .verify_relayed("/keys/attest", nonce, host, Expect::KeyHost)
+            .verify_relayed("/keys/attest", nonce, host, Expect::KmsHost)
             .await?;
         let here = KeyHost {
             cert_key: attested.host_pk.clone(),
@@ -379,7 +379,7 @@ impl Ctx {
             .cloud
             .get::<Handoffs>("/keys/handoffs", Some(token))
             .await?;
-        let reached = key_service::follow(&pinned, &handoffs.links);
+        let reached = kms::follow(&pinned, &handoffs.links);
         Ok(reached.is_some_and(|to| {
             to.cert_key.as_slice() == here.cert_key && to.vm == vm
         }))

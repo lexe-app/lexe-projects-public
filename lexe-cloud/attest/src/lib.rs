@@ -76,7 +76,7 @@ pub enum Expect {
     /// A KMS host, which is trusted with every client's cached keys: its
     /// role register must record a KMS host, so that it has never run a
     /// tenant since it booted.
-    KeyHost,
+    KmsHost,
 }
 
 /// A host that passed every check.
@@ -150,7 +150,7 @@ pub enum VerifyError {
     PcrDigestMismatch,
 
     #[error("Not a KMS host: its TPM records {0}")]
-    NotKeyHost(RecordedRole),
+    NotKmsHost(RecordedRole),
     #[error("Evidence does not cover the role register, as a KMS host's must")]
     RoleNotQuoted,
 
@@ -230,9 +230,9 @@ fn check_role(
 ) -> Result<(), VerifyError> {
     match (expect, role) {
         (Expect::AnyHost, _) => Ok(()),
-        (Expect::KeyHost, Some(RecordedRole::Role(Role::KeyHost))) => Ok(()),
-        (Expect::KeyHost, Some(other)) => Err(VerifyError::NotKeyHost(other)),
-        (Expect::KeyHost, None) => Err(VerifyError::RoleNotQuoted),
+        (Expect::KmsHost, Some(RecordedRole::Role(Role::KmsHost))) => Ok(()),
+        (Expect::KmsHost, Some(other)) => Err(VerifyError::NotKmsHost(other)),
+        (Expect::KmsHost, None) => Err(VerifyError::RoleNotQuoted),
     }
 }
 
@@ -575,7 +575,7 @@ mod test {
             };
             let trusted = policy_at(version, false, pcrs);
             for policy in [trusted, VmPolicy::dangerous_trust_any()] {
-                let refused = verify(&doc, &policy, Expect::KeyHost);
+                let refused = verify(&doc, &policy, Expect::KmsHost);
                 assert_eq!(refused.unwrap_err(), VerifyError::RoleNotQuoted);
                 let verified = verify(&doc, &policy, Expect::AnyHost).unwrap();
                 assert_eq!(verified.role, None);
@@ -588,22 +588,22 @@ mod test {
     /// as a KMS host.
     #[test]
     fn kms_hosts_need_the_register() {
-        let kms = RecordedRole::Role(Role::KeyHost);
+        let kms = RecordedRole::Role(Role::KmsHost);
         let tenant = RecordedRole::Role(Role::TenantHost);
 
         let all = [RecordedRole::Unset, kms, tenant, RecordedRole::Other];
         for role in all.map(Some).into_iter().chain([None]) {
             check_role(Expect::AnyHost, role).unwrap();
         }
-        check_role(Expect::KeyHost, Some(kms)).unwrap();
+        check_role(Expect::KmsHost, Some(kms)).unwrap();
         for role in [RecordedRole::Unset, tenant, RecordedRole::Other] {
             assert_eq!(
-                check_role(Expect::KeyHost, Some(role)),
-                Err(VerifyError::NotKeyHost(role)),
+                check_role(Expect::KmsHost, Some(role)),
+                Err(VerifyError::NotKmsHost(role)),
             );
         }
         assert_eq!(
-            check_role(Expect::KeyHost, None),
+            check_role(Expect::KmsHost, None),
             Err(VerifyError::RoleNotQuoted),
         );
     }

@@ -33,11 +33,11 @@ use lexe_cloud_client::{
 use lexe_cloud_core::{
     hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
     ids::{DataDiskId, InstanceId, TenantId},
-    key_service::{
-        self, CertKey, Deposit, DepositKeyRequest, KeyHostId, RecordsRequest,
+    keys::RootSecret,
+    kms::{
+        self, CertKey, Deposit, DepositKeyRequest, KmsHostId, RecordsRequest,
         TargetPolicy,
     },
-    keys::RootSecret,
     log::LogPolicy,
     release::{ReleaseManifest, VmPolicy},
 };
@@ -88,7 +88,7 @@ enum Command {
     Status(StatusArgs),
     /// Stop a tenant and close its volumes.
     Sleep(SleepArgs),
-    /// Leave the host secret with a host's key service, for wakes with
+    /// Leave the host secret with a host's KMS, for wakes with
     /// nobody present, take it back, or read what the service did with it.
     #[command(subcommand)]
     Keys(KeysCommand),
@@ -477,22 +477,22 @@ struct ComputerArgs {
 #[derive(Subcommand)]
 enum KeysCommand {
     /// Deposit the host secret for a desktop, in place of any deposit there.
-    /// Prints the key host's identity, which `withdraw` and `records` take,
-    /// and the deposit as the key host holds it.
+    /// Prints the KMS host's identity, which `withdraw` and `records` take,
+    /// and the deposit as the KMS host holds it.
     Deposit(DepositArgs),
-    /// Withdraw the deposit from the key host that holds it.
-    Withdraw(PinnedKeyHostArgs),
-    /// Print the deposit and the record of its releases, from the key host
+    /// Withdraw the deposit from the KMS host that holds it.
+    Withdraw(PinnedKmsHostArgs),
+    /// Print the deposit and the record of its releases, from the KMS host
     /// that holds it.
-    Records(PinnedKeyHostArgs),
-    /// Print the links of the handoffs that moved deposits to a key host,
+    Records(PinnedKmsHostArgs),
+    /// Print the links of the handoffs that moved deposits to a KMS host,
     /// then its own, once it has handed off.
     Handoffs(HostArgs),
 }
 
-/// A key host, and the user whose deposit it is.
+/// A KMS host, and the user whose deposit it is.
 #[derive(clap::Args)]
-struct KeyHostArgs {
+struct KmsHostArgs {
     #[command(flatten)]
     host: HostArgs,
     /// The user's root secret, hex, as `keygen` writes it.
@@ -500,15 +500,15 @@ struct KeyHostArgs {
     root_secret_file: PathBuf,
 }
 
-/// The key host that holds the deposit, as `keys deposit` printed it.
+/// The KMS host that holds the deposit, as `keys deposit` printed it.
 #[derive(clap::Args)]
-struct PinnedKeyHostArgs {
+struct PinnedKmsHostArgs {
     #[command(flatten)]
-    key_host: KeyHostArgs,
+    kms_host: KmsHostArgs,
     /// Its certificate key, as `keys deposit` printed it, or its SPKI in
     /// hex: new at every start of its hostd, so it names the very process
     /// that holds the deposit, or handed it off to a host its links lead to.
-    /// Without it, the host is any key host, and a deposit made elsewhere is
+    /// Without it, the host is any KMS host, and a deposit made elsewhere is
     /// beyond reach.
     #[arg(long)]
     cert_key: Option<String>,
@@ -517,8 +517,8 @@ struct PinnedKeyHostArgs {
 #[derive(clap::Args)]
 struct DepositArgs {
     #[command(flatten)]
-    key_host: KeyHostArgs,
-    /// The release log's policy (`policy.json`) the key service must
+    kms_host: KmsHostArgs,
+    /// The release log's policy (`policy.json`) the KMS must
     /// release by.
     #[arg(long)]
     log_policy: PathBuf,
@@ -706,7 +706,7 @@ async fn sleep(args: SleepArgs) -> anyhow::Result<()> {
 }
 
 async fn deposit(args: DepositArgs) -> anyhow::Result<()> {
-    let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
+    let root_secret = read_root_secret(&args.kms_host.root_secret_file)?;
     let deposit = Deposit {
         instance_id: args.instance_id,
         data_disk_id: args.data_disk_id,
@@ -715,7 +715,7 @@ async fn deposit(args: DepositArgs) -> anyhow::Result<()> {
     };
     let trusted = TargetPolicy::Log(read_json::<LogPolicy>(&args.log_policy)?);
     let deposit = Some((&deposit, &trusted));
-    leave(&args.key_host, None, &root_secret, deposit).await
+    leave(&args.kms_host, None, &root_secret, deposit).await
 }
 
 /// Checks that `host` holds the deposit: it is the key host whose
@@ -739,29 +739,29 @@ async fn check_pinned(
     let handoffs = host
         .handoffs()
         .await
-        .context("Failed to read the key host's handoffs")?;
-    let reached = key_service::follow(&pinned, &handoffs.links);
-    let here = |to: &KeyHostId| {
+        .context("Failed to read the KMS host's handoffs")?;
+    let reached = kms::follow(&pinned, &handoffs.links);
+    let here = |to: &KmsHostId| {
         to.cert_key.as_slice() == host.host_pk() && host.vm() == Some(&to.vm)
     };
     anyhow::ensure!(
         reached.as_ref().is_some_and(here),
-        "This is not the key host that holds the deposit, nor one it handed \
+        "This is not the KMS host that holds the deposit, nor one it handed \
          off to: its hostd restarted, which dropped the deposit, or this is \
          another host. The deposit lasts until it expires, at the \
          `expires_at` `keys deposit` printed."
     );
-    let identity = serde_json::json!({ "key_host": key_host_id(host) });
+    let identity = serde_json::json!({ "key_host": kms_host_id(host) });
     let identity = serde_json::to_string_pretty(&identity)?;
     eprintln!(
-        "The deposit moved to this key host, by a handoff from the pinned \
+        "The deposit moved to this KMS host, by a handoff from the pinned \
          one. Pin this one next:\n{identity}"
     );
     Ok(())
 }
 
 /// The key host's identity, as `keys deposit` prints it.
-fn key_host_id(host: &HostClient) -> serde_json::Value {
+fn kms_host_id(host: &HostClient) -> serde_json::Value {
     let cert_key = hex::encode(host.host_pk());
     serde_json::json!({ "cert_key": cert_key, "vm": host.vm() })
 }
@@ -780,10 +780,10 @@ fn parse_cert_key(cert_key: &str) -> anyhow::Result<CertKey> {
         .context("--cert-key is not a P-256 point or SPKI, hex")
 }
 
-async fn withdraw(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
-    let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
+async fn withdraw(args: PinnedKmsHostArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.kms_host.root_secret_file)?;
     let pinned = args.cert_key.as_deref();
-    leave(&args.key_host, Some(pinned), &root_secret, None).await
+    leave(&args.kms_host, Some(pinned), &root_secret, None).await
 }
 
 /// Leaves a deposit with the key host, once it shows it releases by the
@@ -791,12 +791,12 @@ async fn withdraw(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
 /// the key host, `pinned`, if `Some`, by its certificate key. Prints the key
 /// host's identity, and what it then holds, as it signed it.
 async fn leave(
-    args: &KeyHostArgs,
+    args: &KmsHostArgs,
     pinned: Option<Option<&str>>,
     root_secret: &RootSecret,
     deposit: Option<(&Deposit, &TargetPolicy)>,
 ) -> anyhow::Result<()> {
-    let host = connect(&args.host, Expect::KeyHost).await?;
+    let host = connect(&args.host, Expect::KmsHost).await?;
     if let Some(pinned) = pinned {
         check_pinned(&host, pinned).await?;
     }
@@ -821,14 +821,14 @@ async fn leave(
     let answer = host.deposit(&sealed).await.context("Failed to deposit")?;
     let state = response.check_answer(&request, host_pk, &answer, deposit)?;
     print_json(&serde_json::json!({
-        "key_host": key_host_id(&host),
+        "key_host": kms_host_id(&host),
         "state": state,
     }))
 }
 
-async fn records(args: PinnedKeyHostArgs) -> anyhow::Result<()> {
-    let root_secret = read_root_secret(&args.key_host.root_secret_file)?;
-    let host = connect(&args.key_host.host, Expect::KeyHost).await?;
+async fn records(args: PinnedKmsHostArgs) -> anyhow::Result<()> {
+    let root_secret = read_root_secret(&args.kms_host.root_secret_file)?;
+    let host = connect(&args.kms_host.host, Expect::KmsHost).await?;
     check_pinned(&host, args.cert_key.as_deref()).await?;
     let user_key = root_secret.derive_user_key_pair();
     let request = RecordsRequest::sign(&user_key, *host.nonce());
