@@ -425,7 +425,7 @@ pub fn machine_provider_url(config: &HomeConfig) -> anyhow::Result<&str> {
 /// to bind, either as given or with links resolved, as a service gets it.
 pub fn ensure_socket_fits(state_dir: &Path) -> Result<(), LongSocket> {
     let given = state_dir.join(MachineFiles::SOCKET);
-    let resolved = helpers::resolved(state_dir).join(MachineFiles::SOCKET);
+    let resolved = resolved(state_dir).join(MachineFiles::SOCKET);
     let path = cmp::max_by_key(given, resolved, |path| path.as_os_str().len());
     let len = path.as_os_str().len();
     if len <= LongSocket::MAX {
@@ -480,6 +480,21 @@ pub fn remove_file(path: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("Failed to remove {}", path.display())),
         _ => Ok(()),
     }
+}
+
+/// `path` made absolute, with its longest existing ancestor's links
+/// resolved, as [`Path::canonicalize`] makes it once it exists.
+pub(crate) fn resolved(path: &Path) -> PathBuf {
+    let Ok(path) = path::absolute(path) else {
+        return path.to_owned();
+    };
+    let real = path.ancestors().find_map(|ancestor| {
+        let rest = path.strip_prefix(ancestor).ok()?;
+        let real = ancestor.canonicalize().ok()?;
+        // Unlike `join`, adds no separator for an empty `rest`.
+        Some(real.components().chain(rest.components()).collect())
+    });
+    real.unwrap_or(path)
 }
 
 /// `~/.lexe-bot`, the state directory unless another is given.
@@ -537,21 +552,6 @@ mod helpers {
         let config = serde_json::from_slice(&json)
             .with_context(|| format!("Malformed config {shown}"))?;
         Ok((config, json))
-    }
-
-    /// `path` made absolute, with its longest existing ancestor's links
-    /// resolved, as [`Path::canonicalize`] makes it once it exists.
-    pub(super) fn resolved(path: &Path) -> PathBuf {
-        let Ok(path) = path::absolute(path) else {
-            return path.to_owned();
-        };
-        let real = path.ancestors().find_map(|ancestor| {
-            let rest = path.strip_prefix(ancestor).ok()?;
-            let real = ancestor.canonicalize().ok()?;
-            // Unlike `join`, adds no separator for an empty `rest`.
-            Some(real.components().chain(rest.components()).collect())
-        });
-        real.unwrap_or(path)
     }
 }
 
@@ -727,7 +727,7 @@ mod test {
         // would bind it once `install` resolves the link.
         let link = base.join("l");
         symlink(&over, &link).unwrap();
-        let resolved = helpers::resolved(&link);
+        let resolved = resolved(&link);
         assert_eq!(resolved.as_os_str(), over.as_os_str());
         let error = ensure_socket_fits(&link.join("state")).unwrap_err();
         let over = over.display().to_string();

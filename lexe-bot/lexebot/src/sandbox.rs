@@ -28,7 +28,7 @@ use lexe_bot_agent::computer::local::{
 };
 use lexe_bot_core::session::SandboxState;
 
-use crate::{folders::Folders, service::Service};
+use crate::{folders::Folders, service::Service, start};
 
 /// What walls a machine home's agent off from what `lexebot` keeps.
 #[derive(Clone, Debug)]
@@ -690,6 +690,26 @@ mod bubblewrap {
         );
         Ok(args)
     }
+
+    /// Makes each guarded place of `whitelist` that is missing in a folder
+    /// commands reach, private to the user, as `args` can close only a
+    /// place that is there. A link there stays as it is.
+    pub(super) fn make_guarded(whitelist: &Whitelist) {
+        let reached = |dir: &Path| whitelist.reach(dir) > Reach::None;
+        let missing = whitelist
+            .places
+            .iter()
+            .filter(|place| place.kind == PlaceKind::Guarded)
+            .filter(|place| place.path.symlink_metadata().is_err())
+            // By its real path, as a link above it may lead to a folder
+            // commands don't reach.
+            .map(|place| start::resolved(&place.path))
+            .filter(|real| real.parent().is_some_and(reached));
+        // One that can't be made stays missing, and so open.
+        for real in missing {
+            let _ = helpers::users_dir(&real);
+        }
+    }
 }
 
 mod helpers {
@@ -721,6 +741,7 @@ mod helpers {
                 return Err(why);
             }
             let bwrap = machine.bwrap.as_ref().map_err(Clone::clone)?;
+            bubblewrap::make_guarded(whitelist);
             bubblewrap::args(bwrap, protected, &pinned, whitelist)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1008,6 +1029,94 @@ mod test {
         assert_eq!(mounts(&args.unwrap()).join(" "), expected);
     }
 
+    /// Bubblewrap closes a guarded place missing in a folder commands reach
+    /// once it is made, private to the user; in a folder they don't reach,
+    /// nothing is made.
+    #[test]
+    fn bubblewrap_makes_a_missing_guarded_place_to_close_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (ssh, dev) = (home.join(".ssh"), home.join("dev"));
+        fs::create_dir(&dev).unwrap();
+        // The mounts built with `shared` shared to change.
+        let built = |shared: &Path| {
+            let place = |path: &Path, kind| Place {
+                path: path.to_owned(),
+                kind,
+            };
+            made_mounts(&Whitelist {
+                roots: vec![home.clone()],
+                places: vec![
+                    place(shared, PlaceKind::Shared(Reach::Change)),
+                    place(&ssh, PlaceKind::Guarded),
+                ],
+            })
+        };
+        let [shown_home, shown_ssh, shown_dev] =
+            [&home, &ssh, &dev].map(|path| path.display().to_string());
+
+        let expected = format!(
+            "--tmpfs {shown_home} --bind {shown_dev} {shown_dev} \
+             --remount-ro {shown_home}"
+        );
+        assert_eq!(built(&dev), expected);
+        assert!(!ssh.exists());
+
+        let expected = format!("--tmpfs {shown_ssh} --remount-ro {shown_ssh}");
+        assert_eq!(built(&home), expected);
+        let mode = fs::metadata(&ssh).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// A missing guarded place behind a link is made where the link leads,
+    /// and only if commands reach the folder there: not in a root not
+    /// shared, but in a folder shared to change, where its own path is then
+    /// mounted on.
+    #[test]
+    fn bubblewrap_makes_a_guarded_place_where_its_link_leads() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let (home, media) = (temp.join("home"), temp.join("media"));
+        let local = media.join("local");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        symlink(&local, home.join(".local")).unwrap();
+        let keyrings = home.join(".local/share/keyrings");
+        // The mounts built with the home folder, and `shared`, shared to
+        // change.
+        let built = |shared: &[&Path]| {
+            let shared = [home.as_path()].into_iter().chain(shared.to_vec());
+            let shared = shared.map(|path| Place {
+                path: path.to_owned(),
+                kind: PlaceKind::Shared(Reach::Change),
+            });
+            let guarded = Place {
+                path: keyrings.clone(),
+                kind: PlaceKind::Guarded,
+            };
+            made_mounts(&Whitelist {
+                roots: vec![home.clone(), media.clone()],
+                places: shared.chain([guarded]).collect(),
+            })
+        };
+        let [shown_media, shown_local, shown_keyrings] =
+            [&media, &local, &keyrings].map(|path| path.display().to_string());
+
+        let expected =
+            format!("--tmpfs {shown_media} --remount-ro {shown_media}");
+        assert_eq!(built(&[]), expected);
+        assert!(!local.join("share").exists());
+
+        let expected = format!(
+            "--tmpfs {shown_media} --bind {shown_local} {shown_local} \
+             --tmpfs {shown_keyrings} --remount-ro {shown_media} \
+             --remount-ro {shown_keyrings}"
+        );
+        assert_eq!(built(&[&local]), expected);
+        let mode = fs::metadata(local.join("share/keyrings")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
     /// Bubblewrap mounts, shallow to deep, each root, emptied, and each
     /// place whose reach differs from its folder's, remakes a tool's link,
     /// and masks only the protected places that commands reach.
@@ -1088,5 +1197,14 @@ mod test {
     /// The arguments that mount, between bubblewrap's own and the command's.
     fn mounts(args: &[String]) -> &[String] {
         &args[5..args.len() - 3]
+    }
+
+    /// The mounts built for `whitelist` once the guarded places it misses
+    /// are made.
+    fn made_mounts(whitelist: &Whitelist) -> String {
+        bubblewrap::make_guarded(whitelist);
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(program, &[], &[], whitelist);
+        mounts(&args.unwrap()).join(" ")
     }
 }

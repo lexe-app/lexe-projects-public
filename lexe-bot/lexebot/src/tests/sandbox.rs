@@ -964,6 +964,25 @@ async fn a_home_shared_whole_can_be_changed() {
     deep.run("cat ~/../state/secret").unwrap_err();
 }
 
+/// With the home folder shared whole, a key folder that is missing stays
+/// closed: a command can't write there, and what is put there later from
+/// outside, a later command can't read.
+#[tokio::test]
+async fn a_home_shared_whole_keeps_a_missing_key_folder_closed() {
+    let Some(deep) = DeepHome::new(true).await else {
+        return;
+    };
+    let aws = deep.home.join(".aws");
+    deep.run("mkdir -p ~/.aws && echo x > ~/.aws/config")
+        .unwrap_err();
+    assert!(!aws.join("config").exists());
+
+    // As `aws configure` would, outside the sandbox.
+    fs::create_dir_all(&aws).unwrap();
+    fs::write(aws.join("credentials"), "the secret").unwrap();
+    deep.run("cat ~/.aws/credentials").unwrap_err();
+}
+
 #[cfg(target_os = "macos")]
 mod helpers {
     /// A launchd job labelled `label` that does nothing.
