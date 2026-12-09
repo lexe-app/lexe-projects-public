@@ -23,6 +23,7 @@ use crate::{
     api::{self, Release, RouterState},
     azure::AzureCvm,
     cli::{Args, PlatformArg},
+    containers::Containers,
     desktop::Servers,
     kms::Kms,
     load::Load,
@@ -32,7 +33,6 @@ use crate::{
     runner::{FakeRunner, Runner, SystemdRunner},
     services::{ChildServices, SystemdServices},
     session::Sessions,
-    tenants::Tenants,
     tls,
 };
 
@@ -77,7 +77,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         }
         PlatformArg::None => {
             tracing::warn!(
-                "--platform none: serving FAKE evidence and tenants"
+                "--platform none: serving FAKE evidence and containers"
             );
             let commands = args
                 .services
@@ -87,8 +87,8 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
                     None => bail!("--service {name} needs =<command>"),
                 })
                 .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
-            let tenant_addr = args.fake_desktop.ip();
-            let services = ChildServices::new(commands, tenant_addr)?;
+            let container_addr = args.fake_desktop.ip();
+            let services = ChildServices::new(commands, container_addr)?;
             let runner = Runner::Fake(FakeRunner::new(services)?);
             let vnc = Servers::Fake(args.fake_desktop);
             let audio = Servers::Fake(args.fake_audio);
@@ -117,13 +117,15 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     let control_token = control_token
         .map(|token| sha256::digest(token.expose_secret().as_bytes()));
     if control_token.is_none() {
-        tracing::warn!("No control token: nothing may list or sleep tenants");
+        tracing::warn!(
+            "No control token: nothing may list or sleep containers"
+        );
     }
     let platform = Arc::new(platform);
 
     // A previous hostd's tenants have no keys here anymore, so they go.
-    let tenants = Arc::new(Tenants::new(args.slots.clone(), runner));
-    tenants.reset().await;
+    let containers = Arc::new(Containers::new(args.slots.clone(), runner));
+    containers.reset().await;
 
     // The boot's evidence is fetched now so the first client needn't wait,
     // and again on demand if this fails.
@@ -160,7 +162,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         platform,
         release: Arc::new(release),
         tls_cert,
-        tenants: tenants.clone(),
+        containers: containers.clone(),
         control_token,
         sessions: Arc::new(Sessions::new(host_key.clone())),
         provision_keys: Arc::new(ProvisionKeys::new(host_key)),
@@ -198,7 +200,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         .context("Server error");
 
     // Tenants live only as long as hostd.
-    tenants.sleep_all().await;
+    containers.sleep_all().await;
     served
 }
 

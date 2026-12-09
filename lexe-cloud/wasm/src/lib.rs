@@ -19,7 +19,7 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, ReleasePolicy, VerifyError};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
-    hostd_api::{ProvisionRequest, TenantService},
+    hostd_api::{ContainerService, ProvisionRequest},
     ids::{DataDiskId, InstanceId},
     keys::RootSecret,
     kms::{
@@ -275,7 +275,7 @@ pub fn seal_provision_with(
     let host_pk = host_pk(tls_spki_hex)?;
     let root_secret = parse_root_secret(root_secret)?;
     let mut provision = ProvisionRequest::new(
-        request.tenant_id,
+        request.container_id,
         request.instance_id,
         request.data_disk_id,
         &root_secret,
@@ -292,7 +292,7 @@ struct CachedKeyTerms {
     instance_id: InstanceId,
     data_disk_id: DataDiskId,
     #[serde(default)]
-    service: Option<TenantService>,
+    service: Option<ContainerService>,
 }
 
 /// Seals a deposit to the deposit key of the key host [`verify`] accepted,
@@ -563,7 +563,7 @@ mod test {
 
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
-        ids::TenantId,
+        ids::ContainerId,
         kms::{HandoffLink, SealingKey},
         log::LogPolicy,
         provision::{DataDiskState, ProvisionKey},
@@ -811,7 +811,7 @@ mod test {
     fn seals_provisioning_for_the_verified_host() {
         let (spki, signer) = hostd_key();
         let request = ProvisionKeyRequest {
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             nonce: Nonce::new([4; 32]),

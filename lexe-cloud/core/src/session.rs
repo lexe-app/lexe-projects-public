@@ -38,7 +38,7 @@ use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
     attest::Nonce,
-    ids::TenantId,
+    ids::ContainerId,
     keys::UserPk,
     log::{LogPolicy, ReleaseProof},
     release::ReleaseManifest,
@@ -92,7 +92,8 @@ pub enum AgreeError {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SessionRequest {
     /// The tenant whose desktop the session opens.
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     pub client_pk: SessionPk,
     /// The nonce the client verified the host's attestation document with.
     pub nonce: Nonce,
@@ -186,17 +187,17 @@ pub enum TrustPolicy {
 }
 
 impl SessionRequest {
-    /// The request for `tenant_id`'s desktop with `client_pk`, signed by
+    /// The request for `container_id`'s desktop with `client_pk`, signed by
     /// `user_key`, the user key pair, and bound to no stream.
     pub fn sign(
         user_key: &ed25519::KeyPair,
-        tenant_id: TenantId,
+        container_id: ContainerId,
         client_pk: SessionPk,
         nonce: Nonce,
     ) -> Self {
-        let message = Self::signed_message(&tenant_id, &client_pk, &nonce);
+        let message = Self::signed_message(&container_id, &client_pk, &nonce);
         Self {
-            tenant_id,
+            container_id,
             client_pk,
             nonce,
             stream: None,
@@ -217,8 +218,11 @@ impl SessionRequest {
         &self,
         owner: &UserPk,
     ) -> Result<(), ed25519::InvalidSignature> {
-        let message =
-            Self::signed_message(&self.tenant_id, &self.client_pk, &self.nonce);
+        let message = Self::signed_message(
+            &self.container_id,
+            &self.client_pk,
+            &self.nonce,
+        );
         ed25519::verify::signed_bytes_by_signer(
             owner.as_ed25519(),
             &message,
@@ -229,7 +233,7 @@ impl SessionRequest {
     /// What the user key signs: the domain, the nonce, the tenant id and the
     /// client's key.
     fn signed_message(
-        tenant_id: &TenantId,
+        container_id: &ContainerId,
         client_pk: &SessionPk,
         nonce: &Nonce,
     ) -> Vec<u8> {
@@ -237,7 +241,7 @@ impl SessionRequest {
         [
             DOMAIN_SEPARATOR,
             nonce.as_slice(),
-            tenant_id.as_slice(),
+            container_id.as_slice(),
             client_pk.as_slice(),
         ]
         .concat()
@@ -268,7 +272,7 @@ pub fn transcript(request: &SessionRequest, host_pk: &SessionPk) -> Vec<u8> {
     [
         domain.as_slice(),
         request.nonce.as_slice(),
-        request.tenant_id.as_slice(),
+        request.container_id.as_slice(),
         request.client_pk.as_slice(),
         host_pk.as_slice(),
     ]
@@ -514,7 +518,7 @@ mod test {
         let r = RootSecret::new(Secret::new([root_secret; 32]));
         SessionRequest::sign(
             &r.derive_user_key_pair(),
-            TenantId::from_array([1; 16]),
+            ContainerId::from_array([1; 16]),
             SessionPk::new([2; 65]),
             Nonce::new([3; 32]),
         )
@@ -599,9 +603,9 @@ mod test {
             .verify(&owner(0))
             .unwrap();
 
-        let mut other_tenant = request.clone();
-        other_tenant.tenant_id = TenantId::from_array([9; 16]);
-        other_tenant.verify(&owner(0)).unwrap_err();
+        let mut other_container = request.clone();
+        other_container.container_id = ContainerId::from_array([9; 16]);
+        other_container.verify(&owner(0)).unwrap_err();
         let mut other_key = request.clone();
         other_key.client_pk = SessionPk::new([9; 65]);
         other_key.verify(&owner(0)).unwrap_err();
@@ -692,7 +696,7 @@ mod test {
             let client_key = ClientKey::generate(&rng);
             let request = SessionRequest::sign(
                 &user_key,
-                TenantId::from_array([1; 16]),
+                ContainerId::from_array([1; 16]),
                 *client_key.pk(),
                 Nonce::new([3; 32]),
             )

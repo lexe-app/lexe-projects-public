@@ -28,7 +28,7 @@ use std::{
 
 use anyhow::Context;
 use lexe_cloud_core::{
-    hostd_api::TenantService, ids::TenantId, keys::ServiceSecret,
+    hostd_api::ContainerService, ids::ContainerId, keys::ServiceSecret,
 };
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
@@ -53,8 +53,8 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 /// A tenant whose service is to start, and the service.
 pub struct ServiceStart<'a> {
     pub slot: &'a str,
-    pub tenant_id: &'a TenantId,
-    pub service: &'a TenantService,
+    pub container_id: &'a ContainerId,
+    pub service: &'a ContainerService,
     pub secret: ServiceSecret,
 }
 
@@ -75,7 +75,7 @@ pub struct ChildServices {
     /// Where the running services' files are, `<slot>/<name>/`.
     dir: TempDir,
     /// Where every service reaches its tenant: the fake desktop's address.
-    tenant_addr: IpAddr,
+    container_addr: IpAddr,
     /// The service running in each slot, by name.
     running: Mutex<HashMap<String, (String, Child)>>,
 }
@@ -116,7 +116,7 @@ impl SystemdServices {
     fn write_files(&self, start: &ServiceStart<'_>) -> anyhow::Result<()> {
         let dir = self.dir.join(start.slot).join(start.service.name());
         write_credentials(&dir, start)?;
-        let env = format!("LEXE_CLOUD_TENANT_ID={}\n", start.tenant_id);
+        let env = format!("LEXE_CLOUD_TENANT_ID={}\n", start.container_id);
         write_private(&dir.join("env"), env.as_bytes())
     }
 
@@ -131,10 +131,10 @@ impl SystemdServices {
 
 impl ChildServices {
     /// The services `commands` names, which reach their tenants at
-    /// `tenant_addr`.
+    /// `container_addr`.
     pub fn new(
         commands: BTreeMap<String, String>,
-        tenant_addr: IpAddr,
+        container_addr: IpAddr,
     ) -> anyhow::Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("lexe-cloud-services")
@@ -143,7 +143,7 @@ impl ChildServices {
         Ok(Self {
             commands,
             dir,
-            tenant_addr,
+            container_addr,
             running: Mutex::new(HashMap::new()),
         })
     }
@@ -164,8 +164,8 @@ impl ChildServices {
             .args(["-c", command])
             .env("CREDENTIALS_DIRECTORY", &dir)
             .env("LEXE_CLOUD_SLOT", start.slot)
-            .env("LEXE_CLOUD_TENANT_ID", start.tenant_id.to_string())
-            .env("LEXE_CLOUD_TENANT_ADDR", self.tenant_addr.to_string())
+            .env("LEXE_CLOUD_TENANT_ID", start.container_id.to_string())
+            .env("LEXE_CLOUD_TENANT_ADDR", self.container_addr.to_string())
             .stdin(Stdio::null())
             .process_group(0)
             .kill_on_drop(true)
@@ -303,16 +303,17 @@ pub(crate) mod test {
 
     fn services(command: String) -> ChildServices {
         let commands = [("probe".to_owned(), command)];
-        let tenant_addr = Ipv4Addr::LOCALHOST.into();
-        ChildServices::new(commands.into(), tenant_addr).unwrap()
+        let container_addr = Ipv4Addr::LOCALHOST.into();
+        ChildServices::new(commands.into(), container_addr).unwrap()
     }
 
     fn start(services: &ChildServices, host_secret: &HostSecret) {
         let config = serde_json::json!({ "model": "m" });
-        let service = TenantService::new("probe".to_owned(), config).unwrap();
+        let service =
+            ContainerService::new("probe".to_owned(), config).unwrap();
         let start = ServiceStart {
             slot: "slot1",
-            tenant_id: &TenantId::from_array([1; 16]),
+            container_id: &ContainerId::from_array([1; 16]),
             service: &service,
             secret: host_secret.derive_service_secret("probe"),
         };
@@ -322,7 +323,7 @@ pub(crate) mod test {
     /// A service gets its secret, its config and its tenant, and its files
     /// go once it stops on SIGTERM.
     #[tokio::test]
-    async fn services_get_their_secret_config_and_tenant() {
+    async fn services_get_their_secret_config_and_container() {
         let out = tempfile::tempdir().unwrap();
         let services = services(probe(out.path(), false));
         let host_secret = HostSecret::new(Secret::new([7; 32]));
@@ -333,8 +334,8 @@ pub(crate) mod test {
         assert_eq!(secret, hex::encode(expected.expose_secret()));
         assert_eq!(config, r#"{"model":"m"}"#);
         let credentials = PathBuf::from(&env[0]);
-        let tenant_id = "01".repeat(16);
-        assert_eq!(env[1..], ["slot1", tenant_id.as_str(), "127.0.0.1"]);
+        let container_id = "01".repeat(16);
+        assert_eq!(env[1..], ["slot1", container_id.as_str(), "127.0.0.1"]);
         assert!(services.is_running("slot1", "probe").unwrap());
         assert!(!services.is_running("slot1", "other").unwrap());
         assert!(!services.is_running("slot2", "probe").unwrap());
@@ -360,10 +361,10 @@ pub(crate) mod test {
             dir: dir.clone(),
         };
         let host_secret = HostSecret::new(Secret::new([7; 32]));
-        let service = TenantService::new("probe".to_owned(), Value::Null);
+        let service = ContainerService::new("probe".to_owned(), Value::Null);
         let start = ServiceStart {
             slot: "slot1",
-            tenant_id: &TenantId::from_array([1; 16]),
+            container_id: &ContainerId::from_array([1; 16]),
             service: &service.unwrap(),
             secret: host_secret.derive_service_secret("probe"),
         };
@@ -383,8 +384,11 @@ pub(crate) mod test {
         let secret = host_secret.derive_service_secret("probe");
         assert_eq!(read("secret"), hex::encode(secret.expose_secret()));
         assert_eq!(read("config"), "null");
-        let tenant_id = "01".repeat(16);
-        assert_eq!(read("env"), format!("LEXE_CLOUD_TENANT_ID={tenant_id}\n"));
+        let container_id = "01".repeat(16);
+        assert_eq!(
+            read("env"),
+            format!("LEXE_CLOUD_TENANT_ID={container_id}\n")
+        );
 
         remove_dir(&dir.join("slot1")).unwrap();
         assert!(!dir.join("slot1").exists());

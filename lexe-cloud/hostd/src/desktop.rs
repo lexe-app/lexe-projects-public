@@ -24,8 +24,8 @@ use axum::{
     response::Response,
 };
 use lexe_cloud_core::{
-    hostd_api::TenantState,
-    ids::TenantId,
+    hostd_api::ContainerState,
+    ids::ContainerId,
     session::{Direction, Opener, Sealer, SessionId, SessionKey, StreamKind},
 };
 use serde::Deserialize;
@@ -66,7 +66,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 const START_POLL: Duration = Duration::from_millis(50);
 
 /// The desktop: Xvnc, both ways.
-const DESKTOP: TenantStream = TenantStream {
+const DESKTOP: ContainerStream = ContainerStream {
     name: "desktop",
     kind: StreamKind::Screen,
     port: VNC_PORT,
@@ -86,7 +86,7 @@ pub enum Servers {
 }
 
 /// One of a tenant's streams, each over a WebSocket of its own.
-pub struct TenantStream {
+pub struct ContainerStream {
     /// What it carries, for the logs.
     pub name: &'static str,
     /// Which stream it is, as sessions bind them.
@@ -119,60 +119,63 @@ pub struct SessionQuery {
 /// `GET /tenants/{tenant_id}/desktop?session=<id>`
 pub async fn desktop(
     State(state): State<RouterState>,
-    LxPath(tenant_id): LxPath<TenantId>,
+    LxPath(container_id): LxPath<ContainerId>,
     LxQuery(SessionQuery { session }): LxQuery<SessionQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
-    open(&state, state.vnc, &DESKTOP, tenant_id, session, upgrade).await
+    open(&state, state.vnc, &DESKTOP, container_id, session, upgrade).await
 }
 
-/// Opens `tenant_id`'s `stream`, whose server is among `servers`, with
+/// Opens `container_id`'s `stream`, whose server is among `servers`, with
 /// `session`: the session opens once and only its own stream, the tenant
 /// must run, and its server must answer before the socket opens.
 pub async fn open(
     state: &RouterState,
     servers: Servers,
-    stream: &'static TenantStream,
-    tenant_id: TenantId,
+    stream: &'static ContainerStream,
+    container_id: ContainerId,
     session: SessionId,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
     let upgrade =
         upgrade.map_err(|e| SessionError::BadRequest(e.body_text()))?;
 
-    let key = state.sessions.open(&session, &tenant_id, stream.kind)?;
-    let slot = running_slot(state, &tenant_id).await?;
+    let key = state.sessions.open(&session, &container_id, stream.kind)?;
+    let slot = running_slot(state, &container_id).await?;
     let server = servers
         .connect(&slot, stream.port)
         .await
         .map_err(stream.unreachable)?;
 
     let name = stream.name;
-    tracing::info!("Opening the {name} of tenant {tenant_id}");
-    let response = upgrade.max_message_size(stream.max_message).on_upgrade(
-        move |socket| async move {
-            match serve(socket, server, &key, stream.flow).await {
-                Ok(()) => tracing::info!("Closed the {name} of {tenant_id}"),
-                Err(e) =>
-                    tracing::warn!("Closed the {name} of {tenant_id}: {e:#}"),
-            }
-        },
-    );
+    tracing::info!("Opening the {name} of container {container_id}");
+    let response =
+        upgrade.max_message_size(stream.max_message).on_upgrade(
+            move |socket| async move {
+                match serve(socket, server, &key, stream.flow).await {
+                    Ok(()) =>
+                        tracing::info!("Closed the {name} of {container_id}"),
+                    Err(e) => tracing::warn!(
+                        "Closed the {name} of {container_id}: {e:#}"
+                    ),
+                }
+            },
+        );
     Ok(response)
 }
 
-/// The slot of `tenant_id`, if it runs.
+/// The slot of `container_id`, if it runs.
 async fn running_slot(
     state: &RouterState,
-    tenant_id: &TenantId,
+    container_id: &ContainerId,
 ) -> Result<String, SessionError> {
     state
-        .tenants
-        .status(tenant_id)
+        .containers
+        .status(container_id)
         .await
-        .filter(|t| t.state == TenantState::Running)
+        .filter(|t| t.state == ContainerState::Running)
         .map(|t| t.slot)
-        .ok_or(SessionError::NotRunning(*tenant_id))
+        .ok_or(SessionError::NotRunning(*container_id))
 }
 
 /// Waits until the VNC server of the tenant in `slot` accepts connections,
@@ -289,9 +292,9 @@ async fn pump(
     loop {
         tokio::select! {
             read = stream.read(&mut buf) => {
-                let len = read.context("Failed to read from the tenant")?;
+                let len = read.context("Failed to read from the container")?;
                 if len == 0 {
-                    close(socket, close_code::NORMAL, "Tenant closed").await;
+                    close(socket, close_code::NORMAL, "Container closed").await;
                     return Ok(());
                 }
                 let message = sealer.seal(&buf[..len]);
@@ -316,7 +319,7 @@ async fn pump(
                         stream
                             .write_all(&payload)
                             .await
-                            .context("Failed to write to the tenant")?;
+                            .context("Failed to write to the container")?;
                     }
                     Message::Text(_) => {
                         close(socket, close_code::UNSUPPORTED, "Text").await;
@@ -361,6 +364,7 @@ pub(crate) mod test {
     use super::*;
     use crate::{
         api::{self, Release},
+        containers::Containers,
         load,
         platform::Platform,
         provision::ProvisionKeys,
@@ -368,9 +372,8 @@ pub(crate) mod test {
         runner::{FakeRunner, Runner},
         session::{
             Sessions,
-            test::{client, host_key, root_secret, tenant},
+            test::{client, container, host_key, root_secret},
         },
-        tenants::Tenants,
     };
 
     pub(crate) type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -446,7 +449,7 @@ pub(crate) mod test {
         let vnc_closed = Arc::new(Notify::new());
         let audio_closed = Arc::new(Notify::new());
         let browser_closed = Arc::new(Notify::new());
-        let tenants = Tenants::new(
+        let containers = Containers::new(
             vec!["slot1".to_owned()],
             Runner::Fake(FakeRunner::default()),
         );
@@ -457,7 +460,7 @@ pub(crate) mod test {
                 debug: true,
             }),
             tls_cert: Sha256Digest::new([8; 32]),
-            tenants: Arc::new(tenants),
+            containers: Arc::new(containers),
             control_token: None,
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),
@@ -492,10 +495,10 @@ pub(crate) mod test {
         client.post(url).json(body).send().await.unwrap()
     }
 
-    /// Provisions [`tenant`] with `root_secret(1)`.
+    /// Provisions [`container`] with `root_secret(1)`.
     pub(crate) async fn provision(host: &FakeHost) {
         let provision = ProvisionRequest::new(
-            tenant(),
+            container(),
             InstanceId::from_array([2; 16]),
             DataDiskId::from_array([3; 16]),
             &root_secret(1),
@@ -504,7 +507,7 @@ pub(crate) mod test {
         assert_eq!(post(url, &provision).await.status(), 200);
     }
 
-    /// Agrees a session for [`tenant`] as its owner, bound to no stream: its
+    /// Agrees a session for [`container`] as its owner, bound to no stream: its
     /// key and id.
     pub(crate) async fn agree(host: &FakeHost) -> (SessionKey, SessionId) {
         agree_for(host, None).await
@@ -527,7 +530,7 @@ pub(crate) mod test {
         (key, response.session_id)
     }
 
-    /// The URL of [`tenant`]'s `stream` (`desktop`, `audio` or `browser`)
+    /// The URL of [`container`]'s `stream` (`desktop`, `audio` or `browser`)
     /// for `session_id`.
     pub(crate) fn stream_url(
         host: &FakeHost,
@@ -535,8 +538,10 @@ pub(crate) mod test {
         session_id: &SessionId,
     ) -> String {
         let addr = host.addr;
-        let tenant_id = tenant();
-        format!("ws://{addr}/tenants/{tenant_id}/{stream}?session={session_id}")
+        let container_id = container();
+        format!(
+            "ws://{addr}/tenants/{container_id}/{stream}?session={session_id}"
+        )
     }
 
     /// The status and [`ErrorResponse`] with which hostd refuses `url`.
@@ -550,7 +555,7 @@ pub(crate) mod test {
         (status, serde_json::from_slice(&body).unwrap())
     }
 
-    /// Provisions [`tenant`], agrees a session as its owner, and opens its
+    /// Provisions [`container`], agrees a session as its owner, and opens its
     /// desktop. Returns the client's socket, its sealer and opener, and the
     /// desktop's URL.
     async fn open_desktop(host: &FakeHost) -> (Client, Sealer, Opener, String) {
@@ -694,16 +699,16 @@ pub(crate) mod test {
         let body = response.json::<ErrorResponse>().await.unwrap();
         let not_owner = ErrorResponse::new(
             HostdErrorKind::NotOwner,
-            "Not signed by the tenant's owner",
+            "Not signed by the container's owner",
         );
         assert_eq!(body, not_owner);
 
         // The right request for an unknown tenant reads the same.
         let (mut request, _) = client(&root_secret(1));
-        request.tenant_id = TenantId::from_array([9; 16]);
+        request.container_id = ContainerId::from_array([9; 16]);
         let request = SessionRequest::sign(
             &root_secret(1).derive_user_key_pair(),
-            request.tenant_id,
+            request.container_id,
             request.client_pk,
             request.nonce,
         );

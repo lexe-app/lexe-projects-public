@@ -13,11 +13,11 @@ use axum::{
     },
     response::Response,
 };
-use lexe_cloud_core::{ids::TenantId, session::StreamKind};
+use lexe_cloud_core::{ids::ContainerId, session::StreamKind};
 
 use crate::{
     api::RouterState,
-    desktop::{self, Flow, SessionQuery, TenantStream},
+    desktop::{self, ContainerStream, Flow, SessionQuery},
     extract::{LxPath, LxQuery},
     session::SessionError,
 };
@@ -28,7 +28,7 @@ const AUDIO_PORT: u16 = 5902;
 /// pings and its close.
 const MAX_MESSAGE: usize = 1024;
 /// The sound: the encoder's, one way.
-const AUDIO: TenantStream = TenantStream {
+const AUDIO: ContainerStream = ContainerStream {
     name: "sound",
     kind: StreamKind::Sound,
     port: AUDIO_PORT,
@@ -40,11 +40,11 @@ const AUDIO: TenantStream = TenantStream {
 /// `GET /tenants/{tenant_id}/audio?session=<id>`
 pub async fn audio(
     State(state): State<RouterState>,
-    LxPath(tenant_id): LxPath<TenantId>,
+    LxPath(container_id): LxPath<ContainerId>,
     LxQuery(SessionQuery { session }): LxQuery<SessionQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
-    desktop::open(&state, state.audio, &AUDIO, tenant_id, session, upgrade)
+    desktop::open(&state, state.audio, &AUDIO, container_id, session, upgrade)
         .await
 }
 
@@ -72,7 +72,7 @@ mod test {
                 provision, refused, stream_url,
             },
         },
-        session::test::tenant,
+        session::test::container,
     };
 
     /// Opens the sound with `session_id`.
@@ -145,7 +145,7 @@ mod test {
 
     /// No session but one agreed for the tenant opens its sound.
     #[tokio::test]
-    async fn unknown_and_other_tenants_sessions_are_refused() {
+    async fn unknown_and_other_containers_sessions_are_refused() {
         let host = fake_host().await;
         provision(&host).await;
 
@@ -157,8 +157,8 @@ mod test {
 
         let (_, session) = agree(&host).await;
         let addr = host.addr;
-        let other = TenantId::from_array([9; 16]);
-        assert_ne!(other, tenant());
+        let other = ContainerId::from_array([9; 16]);
+        assert_ne!(other, container());
         let url =
             format!("ws://{addr}/tenants/{other}/audio?session={session}");
         let (status, body) = refused(&url).await;

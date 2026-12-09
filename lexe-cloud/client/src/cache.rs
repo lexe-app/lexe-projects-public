@@ -15,7 +15,7 @@ use std::{
 use anyhow::Context;
 use lexe_cloud_core::{
     attest::Nonce,
-    ids::{InstanceId, TenantId},
+    ids::{ContainerId, InstanceId},
     kms::CertKey,
     log::{Floor, LogPolicy},
 };
@@ -56,7 +56,8 @@ pub struct Token {
 pub struct VerifiedHost {
     pub instance_id: InstanceId,
     /// The desktop's tenant on the host.
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     /// The attested certificate's key, which signs the host's sessions.
     pub cert_key: CertKey,
     pub nonce: Nonce,
@@ -192,7 +193,7 @@ mod test {
     fn host(verified_at: u64) -> VerifiedHost {
         VerifiedHost {
             instance_id: InstanceId::from_array([1; 16]),
-            tenant_id: TenantId::from_array([2; 16]),
+            container_id: ContainerId::from_array([2; 16]),
             cert_key: CertKey::from_array([4; 65]),
             nonce: Nonce::new([3; 32]),
             trust: "fake".to_owned(),
@@ -214,7 +215,7 @@ mod test {
         });
         assert_eq!(serde_json::to_value(host(5)).unwrap(), json);
         let parsed = serde_json::from_value::<VerifiedHost>(json).unwrap();
-        assert_eq!(parsed.tenant_id, host(5).tenant_id);
+        assert_eq!(parsed.container_id, host(5).container_id);
     }
 
     /// A token serves until a minute before it expires, and a host for ten

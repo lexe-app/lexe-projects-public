@@ -37,7 +37,7 @@ use lexe_cloud_core::{
         WakeFailure,
     },
     attest::Nonce,
-    hostd_api::{ErrorCode, HostdErrorKind, ProvisionRequest, TenantState},
+    hostd_api::{ContainerState, ErrorCode, HostdErrorKind, ProvisionRequest},
     keys::{RootSecret, UserPk},
     kms::CertKey,
     log::{Floor, LogPolicy},
@@ -77,7 +77,7 @@ const SERVICE_POLLS: u32 = 10;
 /// hostd's error codes, which the relay passes on.
 const NO_DESKTOP: ErrorCode = HostdErrorKind::NoDesktop.code();
 const NOT_OWNER: ErrorCode = HostdErrorKind::NotOwner.code();
-const TENANT_NOT_FOUND: ErrorCode = HostdErrorKind::TenantNotFound.code();
+const CONTAINER_NOT_FOUND: ErrorCode = HostdErrorKind::ContainerNotFound.code();
 
 /// An account's desktop at lexe.cloud.
 pub struct DesktopClient {
@@ -414,7 +414,7 @@ impl DesktopClient {
             .context("The host's certificate key is not a P-256 point")?;
         Ok(Fresh(VerifiedHost {
             instance_id: desktop.instance_id,
-            tenant_id: placement.tenant_id,
+            container_id: placement.container_id,
             cert_key,
             nonce,
             trust: self.trust_id.clone(),
@@ -433,7 +433,7 @@ impl DesktopClient {
         let client_key = ClientKey::generate(&SystemRandom::new());
         let request = SessionRequest::sign(
             &self.user_key,
-            host.tenant_id,
+            host.container_id,
             *client_key.pk(),
             host.nonce,
         )
@@ -466,20 +466,22 @@ impl DesktopClient {
         awake: bool,
     ) -> anyhow::Result<bool> {
         if !awake {
-            match self.tenant(token, host).await? {
-                Some(TenantState::Running) => return Ok(false),
-                Some(TenantState::WaitingForDisk | TenantState::Starting) => {
+            match self.container(token, host).await? {
+                Some(ContainerState::Running) => return Ok(false),
+                Some(
+                    ContainerState::WaitingForDisk | ContainerState::Starting,
+                ) => {
                     self.follow(token, host).await?;
                     return Ok(true);
                 }
-                Some(TenantState::Failed { .. }) | None => (),
+                Some(ContainerState::Failed { .. }) | None => (),
             }
         }
 
         // The host secret, sealed to a key the host's attested key signed.
         let failed = "Failed to start your desktop";
         let request = ProvisionKeyRequest {
-            tenant_id: host.tenant_id,
+            container_id: host.container_id,
             instance_id: host.instance_id,
             data_disk_id: desktop.data_disk_id,
             nonce: host.nonce,
@@ -490,7 +492,7 @@ impl DesktopClient {
             .await
             .context(failed)?;
         let provision = ProvisionRequest::new(
-            host.tenant_id,
+            host.container_id,
             host.instance_id,
             desktop.data_disk_id,
             &self.root_secret,
@@ -507,10 +509,10 @@ impl DesktopClient {
         let started = self.cloud.provision(token, &host.instance_id, &sealed);
         match started.await {
             Ok(status) => match status.state {
-                TenantState::Running => (),
-                TenantState::Failed { message } =>
+                ContainerState::Running => (),
+                ContainerState::Failed { message } =>
                     bail!("{failed}. Its host said: {message}"),
-                TenantState::WaitingForDisk | TenantState::Starting =>
+                ContainerState::WaitingForDisk | ContainerState::Starting =>
                     self.follow(token, host).await?,
             },
             // The relay stopped waiting for it, and it may yet start.
@@ -528,11 +530,12 @@ impl DesktopClient {
         host: &VerifiedHost,
     ) -> anyhow::Result<()> {
         for _ in 0..FOLLOW_POLLS {
-            match self.tenant(token, host).await? {
-                Some(TenantState::Running) => return Ok(()),
-                Some(TenantState::WaitingForDisk | TenantState::Starting) =>
-                    tokio::time::sleep(FOLLOW_POLL).await,
-                Some(TenantState::Failed { message }) => bail!(
+            match self.container(token, host).await? {
+                Some(ContainerState::Running) => return Ok(()),
+                Some(
+                    ContainerState::WaitingForDisk | ContainerState::Starting,
+                ) => tokio::time::sleep(FOLLOW_POLL).await,
+                Some(ContainerState::Failed { message }) => bail!(
                     "Your desktop failed to start. Its host said: {message}"
                 ),
                 None => bail!("Your desktop stopped as it started"),
@@ -542,17 +545,17 @@ impl DesktopClient {
     }
 
     /// The state of the desktop on `host`, which has it no longer if `None`.
-    async fn tenant(
+    async fn container(
         &self,
         token: &str,
         host: &VerifiedHost,
-    ) -> anyhow::Result<Option<TenantState>> {
-        let status = self.cloud.tenant(token, &host.instance_id).await;
+    ) -> anyhow::Result<Option<ContainerState>> {
+        let status = self.cloud.container(token, &host.instance_id).await;
         match status {
-            Ok(status) if status.tenant_id == host.tenant_id =>
+            Ok(status) if status.container_id == host.container_id =>
                 Ok(Some(status.state)),
             Ok(_) => Ok(None),
-            Err(e) if e.code() == Some(TENANT_NOT_FOUND) => Ok(None),
+            Err(e) if e.code() == Some(CONTAINER_NOT_FOUND) => Ok(None),
             Err(e) => Err(anyhow::Error::from(e)
                 .context("Failed to read your desktop on its host")),
         }
@@ -649,7 +652,7 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod test {
     use lexe_cloud_core::{
-        ids::TenantId,
+        ids::ContainerId,
         session::{HostSig, SessionId},
     };
     use ring::signature::{
@@ -731,7 +734,7 @@ mod test {
             let client_key = ClientKey::generate(&rng);
             let request = SessionRequest::sign(
                 &user_key,
-                TenantId::from_array([1; 16]),
+                ContainerId::from_array([1; 16]),
                 *client_key.pk(),
                 Nonce::new([3; 32]),
             )

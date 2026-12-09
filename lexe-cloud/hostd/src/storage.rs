@@ -21,7 +21,7 @@ use std::{
 
 use anyhow::{Context, ensure};
 use lexe_cloud_core::{
-    ids::{DataDiskId, InstanceId, TenantId},
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::DiskKey,
 };
 use secrecy::ExposeSecret;
@@ -30,10 +30,10 @@ use tokio::process::Command;
 use crate::command;
 
 /// Instance volumes, `<instance_id>.img`, and those made ahead of a start,
-/// `<instance_id>.<tenant_id>.new`.
+/// `<instance_id>.<container_id>.new`.
 const INSTANCES_DIR: &str = "/var/lib/lexe-cloud/instances";
 /// Where instance volumes are mapped while they are made,
-/// `<prefix><tenant_id>`.
+/// `<prefix><container_id>`.
 const NEW_MAPPING_PREFIX: &str = "lexe-cloud-new-";
 /// nixos-containers' root directories, `<slot>`.
 const CONTAINERS_DIR: &str = "/var/lib/nixos-containers";
@@ -107,7 +107,7 @@ pub enum OpenError {
 /// so that a start that fails or sleeps first leaves none behind.
 #[derive(Debug)]
 pub struct NewVolume {
-    /// `<instance_id>.<tenant_id>.new`.
+    /// `<instance_id>.<container_id>.new`.
     path: PathBuf,
     /// Where it is placed, `<instance_id>.img`.
     placed: PathBuf,
@@ -236,19 +236,19 @@ pub async fn open_home(
     Ok(())
 }
 
-/// Makes instance volume `id` for tenant `tenant_id`, keyed with `key`,
+/// Makes instance volume `id` for tenant `container_id`, keyed with `key`,
 /// unless the host has it already.
 pub async fn make_instance_volume(
     id: &InstanceId,
-    tenant_id: &TenantId,
+    container_id: &ContainerId,
     key: &DiskKey,
 ) -> anyhow::Result<Option<NewVolume>> {
     let dir = Path::new(INSTANCES_DIR);
-    let Some(new) = NewVolume::create(dir, id, tenant_id)? else {
+    let Some(new) = NewVolume::create(dir, id, container_id)? else {
         return Ok(None);
     };
     let mapping = Mapping {
-        name: format!("{NEW_MAPPING_PREFIX}{tenant_id}"),
+        name: format!("{NEW_MAPPING_PREFIX}{container_id}"),
     };
     let (luks_args, mkfs_args) = (INSTANCE_LUKS_ARGS, INSTANCE_MKFS_ARGS);
     let made = mapping.create(&new.path, key, luks_args, mkfs_args).await;
@@ -370,11 +370,11 @@ fn tunnel(slot: &str) -> (PathBuf, PathBuf) {
 
 impl NewVolume {
     /// A new sparse file in `dir` for instance volume `id`, made by tenant
-    /// `tenant_id`, unless `dir` has the volume already.
+    /// `container_id`, unless `dir` has the volume already.
     pub fn create(
         dir: &Path,
         id: &InstanceId,
-        tenant_id: &TenantId,
+        container_id: &ContainerId,
     ) -> anyhow::Result<Option<Self>> {
         let placed = instance_volume(dir, id);
         if placed.exists() {
@@ -382,7 +382,7 @@ impl NewVolume {
         }
         create_private_dir(dir)?;
         let new = Self {
-            path: dir.join(format!("{id}.{tenant_id}.new")),
+            path: dir.join(format!("{id}.{container_id}.new")),
             placed,
         };
         File::create_new(&new.path)

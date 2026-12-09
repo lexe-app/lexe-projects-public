@@ -3,15 +3,15 @@
 //! - `GET /attest?nonce=<64 hex chars>`: an
 //!   [`AttestationDoc`](crate::attest::AttestationDoc).
 //! - `GET /health`: the release the host runs.
-//! - `POST /provision`: [`ProvisionRequest`] → [`TenantStatus`].
+//! - `POST /provision`: [`ProvisionRequest`] → [`ContainerStatus`].
 //! - `POST /provision/key`: [`ProvisionKeyRequest`] → [`ProvisionKeyResponse`],
 //!   a single-use key to seal a [`ProvisionRequest`] to, for clients that reach
 //!   hostd through the control plane's relay.
-//! - `POST /provision/sealed`: [`SealedProvisionRequest`] → [`TenantStatus`],
-//!   provisioned as by `POST /provision`.
+//! - `POST /provision/sealed`: [`SealedProvisionRequest`] →
+//!   [`ContainerStatus`], provisioned as by `POST /provision`.
 //! - `GET /tenants`, with the control plane's bearer token:
-//!   `Vec<TenantStatus>`.
-//! - `GET /tenants/{tenant_id}`: that tenant's [`TenantStatus`].
+//!   `Vec<ContainerStatus>`.
+//! - `GET /tenants/{tenant_id}`: that tenant's [`ContainerStatus`].
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
 //! - `GET /load`, with the control plane's bearer token: [`LoadReport`].
@@ -49,7 +49,7 @@ use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    ids::{DataDiskId, InstanceId, TenantId},
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::{HostSecret, RootSecret, UserPk},
 };
 
@@ -65,7 +65,8 @@ pub struct ControlToken(Secret<String>);
 /// ([`provision`](crate::provision)).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProvisionRequest {
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     pub instance_id: InstanceId,
     /// The tenant's home: the attached disk whose LUKS label is this id, or
     /// else the blank disk the cloud attached for it, which hostd formats.
@@ -81,7 +82,7 @@ pub struct ProvisionRequest {
     /// holds it only until it opens the volumes.
     pub host_secret: HostSecret,
     /// The tenant service to run for the tenant, if any.
-    pub service: Option<TenantService>,
+    pub service: Option<ContainerService>,
     /// How long the request waits before hostd answers.
     #[serde(default)]
     pub wait: ProvisionWait,
@@ -104,26 +105,26 @@ pub enum ProvisionWait {
 /// its container: one the host has, by name, with the client's config for
 /// it. Deserializing checks both.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "UncheckedTenantService")]
-pub struct TenantService {
+#[serde(try_from = "UncheckedContainerService")]
+pub struct ContainerService {
     name: String,
     config: serde_json::Value,
 }
 
-/// A [`TenantService`] as it arrives, before its checks.
+/// A [`ContainerService`] as it arrives, before its checks.
 #[derive(Deserialize)]
-struct UncheckedTenantService {
+struct UncheckedContainerService {
     name: String,
     #[serde(default)]
     config: serde_json::Value,
 }
 
-/// Why a [`TenantService`] is malformed.
+/// Why a [`ContainerService`] is malformed.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
-pub enum TenantServiceError {
-    #[error("A tenant service's name is 1 to 32 of a-z, 0-9 and -")]
+pub enum ContainerServiceError {
+    #[error("A container service's name is 1 to 32 of a-z, 0-9 and -")]
     BadName,
-    #[error("A tenant service's config is at most 16 KiB of JSON")]
+    #[error("A container service's config is at most 16 KiB of JSON")]
     ConfigTooLarge,
 }
 
@@ -137,8 +138,9 @@ pub struct ServiceStatus {
 
 /// A tenant on a host, as hostd sees it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct TenantStatus {
-    pub tenant_id: TenantId,
+pub struct ContainerStatus {
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     /// The host's tenant slot (container) the tenant occupies.
@@ -146,7 +148,7 @@ pub struct TenantStatus {
     /// Its tenant service, if it has one.
     pub service: Option<ServiceStatus>,
     #[serde(flatten)]
-    pub state: TenantState,
+    pub state: ContainerState,
     /// When the tenant entered `state`, in milliseconds since the Unix
     /// epoch.
     pub since: u64,
@@ -157,11 +159,11 @@ pub struct TenantStatus {
     pub start_steps: StartSteps,
 }
 
-/// Serialized as a `state` field beside [`TenantStatus`]'s others, plus
+/// Serialized as a `state` field beside [`ContainerStatus`]'s others, plus
 /// `message` when failed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum TenantState {
+pub enum ContainerState {
     /// It has its slot, and its service, if any, has started; its data disk
     /// isn't attached yet.
     WaitingForDisk,
@@ -278,12 +280,12 @@ pub enum HostdErrorKind {
     /// Not the host secret, so not the root secret, that provisioned the
     /// tenant or its disk.
     WrongRootSecret = 202,
-    TenantNotFound = 203,
+    ContainerNotFound = 203,
     /// The request conflicts with the host's tenants or disks.
     Conflict = 204,
     NoFreeSlot = 205,
     /// The tenant failed to start or stop.
-    TenantFailed = 206,
+    ContainerFailed = 206,
     /// The platform produced no evidence.
     NoEvidence = 207,
     /// The host's counters could not be read.
@@ -301,7 +303,7 @@ pub enum HostdErrorKind {
     /// The host has no tenant service by the request's name.
     UnknownService = 214,
     /// The tenant was put to sleep. Its id, new at every wake, is no more.
-    TenantSlept = 215,
+    ContainerSlept = 215,
     /// hostd is shutting down, so it starts nothing.
     ShuttingDown = 216,
     /// The host runs no key service.
@@ -327,7 +329,7 @@ pub enum HostdErrorKind {
     KmsHost = 224,
     /// The host runs tenants, so its KMS takes and gives nothing until it
     /// reboots.
-    TenantHost = 225,
+    ContainerHost = 225,
     /// The key host handed all it held to another, so it holds nothing and
     /// takes nothing.
     HandedOff = 226,
@@ -362,13 +364,13 @@ impl ProvisionRequest {
     /// A request for these ids from the user's root secret: its host secret,
     /// with its user key as the owner. It expects no existing data disk.
     pub fn new(
-        tenant_id: TenantId,
+        container_id: ContainerId,
         instance_id: InstanceId,
         data_disk_id: DataDiskId,
         root_secret: &RootSecret,
     ) -> Self {
         Self {
-            tenant_id,
+            container_id,
             instance_id,
             data_disk_id,
             expect_existing: false,
@@ -380,7 +382,7 @@ impl ProvisionRequest {
     }
 }
 
-impl TenantService {
+impl ContainerService {
     /// The most of its config, serialized.
     pub const MAX_CONFIG_LEN: usize = 16 * 1024;
     /// The most of its name.
@@ -391,19 +393,19 @@ impl TenantService {
     pub fn new(
         name: String,
         config: serde_json::Value,
-    ) -> Result<Self, TenantServiceError> {
+    ) -> Result<Self, ContainerServiceError> {
         let good_name = (1..=Self::MAX_NAME_LEN).contains(&name.len())
             && name
                 .bytes()
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
         if !good_name {
-            return Err(TenantServiceError::BadName);
+            return Err(ContainerServiceError::BadName);
         }
         let config_len = serde_json::to_vec(&config)
             .expect("A JSON value serializes")
             .len();
         if config_len > Self::MAX_CONFIG_LEN {
-            return Err(TenantServiceError::ConfigTooLarge);
+            return Err(ContainerServiceError::ConfigTooLarge);
         }
         Ok(Self { name, config })
     }
@@ -417,20 +419,20 @@ impl TenantService {
     }
 }
 
-impl fmt::Debug for TenantService {
+impl fmt::Debug for ContainerService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The config may hold secrets.
-        f.debug_struct("TenantService")
+        f.debug_struct("ContainerService")
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
 }
 
-impl TryFrom<UncheckedTenantService> for TenantService {
-    type Error = TenantServiceError;
+impl TryFrom<UncheckedContainerService> for ContainerService {
+    type Error = ContainerServiceError;
 
     fn try_from(
-        unchecked: UncheckedTenantService,
+        unchecked: UncheckedContainerService,
     ) -> Result<Self, Self::Error> {
         Self::new(unchecked.name, unchecked.config)
     }
@@ -553,14 +555,14 @@ mod test {
     #[test]
     fn provision_request_json_snapshot() {
         let request = ProvisionRequest {
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             expect_existing: true,
             owner: UserPk::new([4; 32]),
             host_secret: HostSecret::new(Secret::new([5; 32])),
             service: Some(
-                TenantService::new(
+                ContainerService::new(
                     "lexebot".to_owned(),
                     serde_json::json!({ "model": "x" }),
                 )
@@ -600,10 +602,10 @@ mod test {
     /// 16 KiB of JSON, whether made or deserialized. A config may be left
     /// out, as `null`.
     #[test]
-    fn tenant_services_are_checked() {
+    fn container_services_are_checked() {
         use serde_json::{Value, json};
 
-        let parse = serde_json::from_value::<TenantService>;
+        let parse = serde_json::from_value::<ContainerService>;
         let service = parse(json!({ "name": "bot-d2" })).unwrap();
         assert_eq!(service.name(), "bot-d2");
         assert_eq!(service.config(), &Value::Null);
@@ -611,22 +613,23 @@ mod test {
 
         let too_long = "a".repeat(33);
         for name in ["", "Lexebot", "bot_d", "bot d", "lexebot/..", &too_long] {
-            let err = TenantService::new(name.to_owned(), Value::Null);
-            assert_eq!(err, Err(TenantServiceError::BadName), "{name}");
+            let err = ContainerService::new(name.to_owned(), Value::Null);
+            assert_eq!(err, Err(ContainerServiceError::BadName), "{name}");
             parse(json!({ "name": name })).unwrap_err();
         }
 
         // `"..."` adds two bytes to the string.
-        let max = TenantService::MAX_CONFIG_LEN;
+        let max = ContainerService::MAX_CONFIG_LEN;
         let config = |len: usize| Value::String("x".repeat(len - 2));
-        TenantService::new("lexebot".to_owned(), config(max)).unwrap();
-        let err = TenantService::new("lexebot".to_owned(), config(max + 1));
-        assert_eq!(err, Err(TenantServiceError::ConfigTooLarge));
+        ContainerService::new("lexebot".to_owned(), config(max)).unwrap();
+        let err = ContainerService::new("lexebot".to_owned(), config(max + 1));
+        assert_eq!(err, Err(ContainerServiceError::ConfigTooLarge));
         parse(json!({ "name": "lexebot", "config": config(max + 1) }))
             .unwrap_err();
 
         let secret = json!({ "key": "sk-secret" });
-        let service = TenantService::new("lexebot".to_owned(), secret).unwrap();
+        let service =
+            ContainerService::new("lexebot".to_owned(), secret).unwrap();
         assert!(!format!("{service:?}").contains("sk-secret"));
     }
 
@@ -635,7 +638,7 @@ mod test {
     fn provision_request_from_the_root_secret() {
         let root_secret = RootSecret::new(Secret::new([1; 32]));
         let request = ProvisionRequest::new(
-            TenantId::from_array([1; 16]),
+            ContainerId::from_array([1; 16]),
             InstanceId::from_array([2; 16]),
             DataDiskId::from_array([3; 16]),
             &root_secret,
@@ -691,7 +694,7 @@ mod test {
     }
 
     #[test]
-    fn tenant_status_json_snapshot() {
+    fn container_status_json_snapshot() {
         let start_steps = StartSteps(vec![
             StepTime {
                 step: StartStep::Claim,
@@ -704,8 +707,8 @@ mod test {
         ]);
         assert_eq!(start_steps.to_string(), "claim 2 ms, disk 1873 ms");
         assert_eq!(start_steps.total(), Duration::from_millis(1875));
-        let status = |state| TenantStatus {
-            tenant_id: TenantId::from_array([1; 16]),
+        let status = |state| ContainerStatus {
+            container_id: ContainerId::from_array([1; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             slot: "slot1".to_owned(),
@@ -738,19 +741,19 @@ mod test {
 
         let cases = [
             (
-                TenantState::WaitingForDisk,
+                ContainerState::WaitingForDisk,
                 json(serde_json::json!({"state": "waiting_for_disk"})),
             ),
             (
-                TenantState::Starting,
+                ContainerState::Starting,
                 json(serde_json::json!({"state": "starting"})),
             ),
             (
-                TenantState::Running,
+                ContainerState::Running,
                 json(serde_json::json!({"state": "running"})),
             ),
             (
-                TenantState::Failed {
+                ContainerState::Failed {
                     message: "Container stopped".to_owned(),
                 },
                 json(serde_json::json!({
@@ -762,13 +765,15 @@ mod test {
         for (state, json) in cases {
             let status = status(state);
             assert_eq!(serde_json::to_value(&status).unwrap(), json);
-            let parsed = serde_json::from_value::<TenantStatus>(json.clone());
+            let parsed =
+                serde_json::from_value::<ContainerStatus>(json.clone());
             assert_eq!(parsed.unwrap(), status);
 
             // A host on an older release reports no steps.
             let mut older = json.clone();
             older.as_object_mut().unwrap().remove("start_steps");
-            let parsed = serde_json::from_value::<TenantStatus>(older).unwrap();
+            let parsed =
+                serde_json::from_value::<ContainerStatus>(older).unwrap();
             assert_eq!(parsed.start_steps, StartSteps::default());
 
             // And a reader on one passes over them, even as its state, which
@@ -776,7 +781,7 @@ mod test {
             #[derive(Deserialize)]
             struct OlderStatus {
                 #[serde(flatten)]
-                state: TenantState,
+                state: ContainerState,
                 since: u64,
             }
             let parsed = serde_json::from_value::<OlderStatus>(json).unwrap();

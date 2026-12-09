@@ -73,9 +73,10 @@ use lexe_cloud_core::{
         SignedRequest as CloudSignedRequest, Tier, WakeFailure,
     },
     hostd_api::{
-        HostdErrorKind, ProvisionRequest, StartSteps, TenantState, TenantStatus,
+        ContainerState, ContainerStatus, HostdErrorKind, ProvisionRequest,
+        StartSteps,
     },
-    ids::{DataDiskId, HostId, InstanceId, TenantId},
+    ids::{ContainerId, DataDiskId, HostId, InstanceId},
     keys::UserPk,
     kms::{
         CachedKeyResponse, CachedKeyState, CertKey, HandoffLink, Handoffs,
@@ -413,7 +414,7 @@ struct Servers {
     refuse_provision: Option<(u16, ErrorResponse)>,
     /// The provisioned tenant, as its host has it: waiting for its disk
     /// until [`Servers::attach_blank_disk`].
-    tenant: Option<TenantState>,
+    tenant: Option<ContainerState>,
     /// Answers the desktop as a later lexe.cloud might: in a state and tier
     /// this version doesn't know, with a field it doesn't know, its host
     /// ready.
@@ -548,7 +549,7 @@ struct FakeHost {
     key: Option<ProvisionKey>,
     instance: InstanceId,
     data_disk: DataDiskId,
-    tenant: TenantId,
+    tenant: ContainerId,
 }
 
 /// lexe.bot's sponsor key on lexe.cloud.
@@ -2211,7 +2212,7 @@ impl Servers {
         let key = self.host.as_mut().unwrap().key.take().unwrap();
         let request = key.open(&sealed).expect("Sealed to the key");
         self.provisioned.push(request);
-        self.tenant = Some(TenantState::WaitingForDisk);
+        self.tenant = Some(ContainerState::WaitingForDisk);
         Ok(json!({}))
     }
 
@@ -2260,12 +2261,12 @@ impl Servers {
     fn attach_blank_disk(&mut self) {
         let expects = self.provisioned.last().unwrap().expect_existing;
         self.tenant = Some(match expects {
-            true => TenantState::Failed {
+            true => ContainerState::Failed {
                 message: "Data disk is blank, and the request expects one \
                           with data"
                     .to_owned(),
             },
-            false => TenantState::Running,
+            false => ContainerState::Running,
         });
     }
 
@@ -2273,8 +2274,8 @@ impl Servers {
         let (Some(host), Some(state)) = (&self.host, &self.tenant) else {
             return Err(refused(409, BotErrorKind::NotFound, "Not awake"));
         };
-        let mut status = json!(TenantStatus {
-            tenant_id: host.tenant,
+        let mut status = json!(ContainerStatus {
+            container_id: host.tenant,
             instance_id: host.instance,
             data_disk_id: host.data_disk,
             slot: "slot-0".to_owned(),
@@ -2289,7 +2290,7 @@ impl Servers {
                 fields.remove(unused);
             }
             fields.insert("gpu".to_owned(), json!(false));
-            if *state == TenantState::WaitingForDisk {
+            if *state == ContainerState::WaitingForDisk {
                 fields.insert("state".to_owned(), json!("migrating"));
             }
         }
@@ -2360,7 +2361,7 @@ impl FakeHost {
     fn placement(&self, host_ready: bool) -> Placement {
         Placement {
             host_id: HostId::from_array([1; 16]),
-            tenant_id: self.tenant,
+            container_id: self.tenant,
             hostd_url: Some("https://hostd".to_owned()),
             host_ready,
         }
@@ -2392,7 +2393,7 @@ impl FakeHost {
             key: None,
             instance: InstanceId::from_array([2; 16]),
             data_disk: DataDiskId::from_array([3; 16]),
-            tenant: TenantId::from_array([4; 16]),
+            tenant: ContainerId::from_array([4; 16]),
         }
     }
 }
@@ -5302,7 +5303,7 @@ async fn a_home_that_slept_while_lexe_bot_was_away_wakes_for_a_send() {
 async fn a_home_woken_as_it_rejoins_shows_online() {
     for away in [true, false] {
         let (client, platform, mut watch) = signed_up_with_credit().await;
-        platform.servers().tenant = Some(TenantState::Running);
+        platform.servers().tenant = Some(ContainerState::Running);
         let (home, _) = lose_the_relay(&client, &platform, &mut watch).await;
         let focus = || client.dispatch(Intent::Focus { chat: None });
         let waking = |s: &HomeState| matches!(s, HomeState::Waking { .. });
@@ -12768,7 +12769,7 @@ async fn formats_a_new_homes_disk_once_it_attaches() {
 
     platform.servers().attach_blank_disk();
     until_disk_known(&platform).await;
-    assert_eq!(platform.servers().tenant, Some(TenantState::Running));
+    assert_eq!(platform.servers().tenant, Some(ContainerState::Running));
 }
 
 /// A tenant that fails after its claim shows why, with its host's words,
@@ -12788,7 +12789,7 @@ async fn shows_a_tenant_that_failed() {
 
     client.dispatch(wake());
     provisioned(&platform, 1).await;
-    platform.servers().tenant = Some(TenantState::Failed {
+    platform.servers().tenant = Some(ContainerState::Failed {
         message: "Its container stopped".to_owned(),
     });
     let failed = |w: &Watch| match state(w) {
@@ -14350,7 +14351,7 @@ async fn a_running_tenant_doesnt_wait_for_its_attestation() {
     let home = *platform.servers().homes.keys().next().unwrap();
     {
         let mut servers = platform.servers();
-        servers.tenant = Some(TenantState::Running);
+        servers.tenant = Some(ContainerState::Running);
         servers.hold_attestations = true;
     }
     client.dispatch(Intent::Wake {

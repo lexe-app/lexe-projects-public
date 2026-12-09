@@ -202,13 +202,13 @@ in
             *dns,
         }, listening
 
-    with subtest("a tenant's lexe-bot service reaches its own tool server"):
+    with subtest("a container's lexe-bot service reaches its own tool server"):
         assert lexe_bot[f"{own}:{tools}"] == "yes", lexe_bot
 
-    with subtest("and not another tenant's"):
+    with subtest("and not another container's"):
         assert lexe_bot[f"{other}:{tools}"] == "no", lexe_bot
 
-    with subtest("nor does another tenant's container"):
+    with subtest("nor does another container"):
         assert not reaches("slot2", own, tools)
 
     with subtest("nor the internet"):
@@ -223,13 +223,13 @@ in
         assert lexe_bot["127.0.0.53:53"] == "no", lexe_bot
         assert lexe_bot[f"{gateway[0]}:53"] == "no", lexe_bot
 
-    with subtest("another tenant service reaches no loopback listener"):
+    with subtest("another container service reaches no loopback listener"):
         assert sample["127.0.0.1:7445"] == "no", sample
         assert sample["127.0.0.1:7446"] == "no", sample
         assert sample["127.0.0.1:7443"] == "no", sample
         assert sample[f"{own}:{tools}"] == "yes", sample
 
-    with subtest("nor does a tenant's container, which reaches no host port"):
+    with subtest("nor does a container, which reaches no host port"):
         assert not reaches("slot1", gateway[0], 7445)
         assert not reaches("slot1", gateway[0], 7446)
         assert not reaches("slot1", gateway[0], 7443)
@@ -270,20 +270,20 @@ in
     slot, net = "slot3", "10.231.4"
     address = f"{net}.2"
 
-    with subtest("an empty slot's tenant address is unreachable, at once"):
+    with subtest("an empty slot's container address is unreachable, at once"):
         route = host.succeed(f"ip route get {address} 2>&1 || true")
         assert "No route to host" in route, route
         ended, ms = host.succeed(f"{connect} {address} {tools}").split()
         assert ended == "EHOSTUNREACH" and int(ms) < 100, (ended, ms)
 
-    with subtest("and to a tenant, as a running slot's"):
+    with subtest("and to a container, as a running container's"):
         def ends(to):
             command = f"ip netns exec slot1 {connect} {to} {tools}"
             return host.succeed(command).split()[0]
 
         assert ends(address) == ends(other) == "timeout"
 
-    with subtest("once the slot runs, its own route outranks it"):
+    with subtest("once its container runs, its own route outranks it"):
         netns(slot, (f"{net}.1", f"ve-{slot}"), address, "default")
         route = host.succeed(f"ip route get {address}")
         assert f"dev ve-{slot} " in route, route

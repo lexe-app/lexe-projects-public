@@ -48,8 +48,8 @@ use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
     attest::{AttestationDoc, Nonce},
-    hostd_api::TenantService,
-    ids::{DataDiskId, InstanceId, TenantId},
+    hostd_api::ContainerService,
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::{HostSecret, UserPk, secret_json},
     log::{Floor, LogPolicy, ReleaseProof},
     measure::Sha256Digest,
@@ -152,7 +152,7 @@ pub struct CachedKey {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     pub host_secret: HostSecret,
-    pub service: Option<TenantService>,
+    pub service: Option<ContainerService>,
 }
 
 /// `POST /keys/deposit` on the key host: the owner's [`CachedKey`], or nothing
@@ -327,7 +327,10 @@ impl SealingKeyResponse {
                 state.instance_id == cached_key.instance_id
                     && state.data_disk_id == cached_key.data_disk_id
                     && state.service.as_deref()
-                        == cached_key.service.as_ref().map(TenantService::name),
+                        == cached_key
+                            .service
+                            .as_ref()
+                            .map(ContainerService::name),
             _ => false,
         };
         if !holds {
@@ -481,7 +484,8 @@ pub struct ReleaseRecord {
     /// The host's VM: the SHA-256 of its vTPM's AK certificate.
     pub host: Sha256Digest,
     /// The tenant it provisioned, new at that wake.
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
 }
 
 /// The key host's answer to a [`RecordsRequest`].
@@ -586,11 +590,12 @@ pub struct ReleaseRequest {
     /// From the [`ReleaseBeginResponse`].
     pub nonce: Nonce,
     /// The tenant the target is to provision, new at this wake.
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     pub target: TargetAttestation,
     /// The target's answer to a
     /// [`ProvisionKeyRequest`](crate::provision::ProvisionKeyRequest) for
-    /// `tenant_id`, the deposit's instance and data disk, and `nonce`.
+    /// `container_id`, the deposit's instance and data disk, and `nonce`.
     pub provision_key: ProvisionKeyResponse,
 }
 
@@ -707,7 +712,7 @@ pub struct TakeoverResponse {
 
 /// Everything a key host holds, as a handoff moves it. The next release's
 /// hostd parses what this one seals, so here and in every type inside
-/// (`ReleaseRecord`, `Floor` and `TenantService` too), fields are added with
+/// (`ReleaseRecord`, `Floor` and `ContainerService` too), fields are added with
 /// defaults, never renamed or removed.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HandoffState {
@@ -754,7 +759,7 @@ pub struct HeldCachedKey {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     pub host_secret: HostSecret,
-    pub service: Option<TenantService>,
+    pub service: Option<ContainerService>,
     #[serde(rename = "deposited_at")]
     pub cached_at: u64,
     pub expires_at: u64,
@@ -1133,8 +1138,11 @@ mod test {
             data_disk_id: DataDiskId::from_array([3; 16]),
             host_secret: root_secret(owner).derive_host_secret(),
             service: Some(
-                TenantService::new("lexebot".to_owned(), serde_json::json!({}))
-                    .unwrap(),
+                ContainerService::new(
+                    "lexebot".to_owned(),
+                    serde_json::json!({}),
+                )
+                .unwrap(),
             ),
         }
     }
@@ -1275,7 +1283,7 @@ mod test {
             at: 9,
             release: semver::Version::new(0, 0, 7),
             host: Sha256Digest::new([8; 32]),
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
         };
         let json = serde_json::json!({
             "at": 9,
@@ -1673,7 +1681,7 @@ mod test {
             at: 9,
             release: semver::Version::new(0, 0, 7),
             host: Sha256Digest::new([8; 32]),
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
         }
     }
 

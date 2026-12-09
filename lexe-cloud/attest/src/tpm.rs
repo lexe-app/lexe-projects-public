@@ -394,11 +394,11 @@ mod test {
     #[test]
     fn quotes_read_the_role_register() {
         let kms = Role::KmsHost.register_value();
-        let tenant = Role::TenantHost.register_value();
+        let container = Role::ContainerHost.register_value();
         for (value, recorded) in [
             (Sha256Digest::new([0; 32]), RecordedRole::Unset),
             (kms, RecordedRole::Role(Role::KmsHost)),
-            (tenant, RecordedRole::Role(Role::TenantHost)),
+            (container, RecordedRole::Role(Role::ContainerHost)),
             (Role::KmsHost.digest(), RecordedRole::Other),
         ] {
             let mut pcrs = os_pcrs();

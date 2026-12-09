@@ -11,11 +11,11 @@ use axum::{
     },
     response::Response,
 };
-use lexe_cloud_core::{ids::TenantId, session::StreamKind};
+use lexe_cloud_core::{ids::ContainerId, session::StreamKind};
 
 use crate::{
     api::RouterState,
-    desktop::{self, Flow, SessionQuery, TenantStream},
+    desktop::{self, ContainerStream, Flow, SessionQuery},
     extract::{LxPath, LxQuery},
     session::SessionError,
 };
@@ -26,7 +26,7 @@ const BROWSER_PORT: u16 = 5903;
 /// seals at most 64 KiB of a request in each.
 const MAX_MESSAGE: usize = 1024 * 1024;
 /// The browser service, both ways.
-const BROWSER: TenantStream = TenantStream {
+const BROWSER: ContainerStream = ContainerStream {
     name: "browser",
     kind: StreamKind::Browser,
     port: BROWSER_PORT,
@@ -38,12 +38,13 @@ const BROWSER: TenantStream = TenantStream {
 /// `GET /tenants/{tenant_id}/browser?session=<id>`
 pub async fn browser(
     State(state): State<RouterState>,
-    LxPath(tenant_id): LxPath<TenantId>,
+    LxPath(container_id): LxPath<ContainerId>,
     LxQuery(SessionQuery { session }): LxQuery<SessionQuery>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, SessionError> {
     let servers = state.browser;
-    desktop::open(&state, servers, &BROWSER, tenant_id, session, upgrade).await
+    desktop::open(&state, servers, &BROWSER, container_id, session, upgrade)
+        .await
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ pub struct InstanceId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 /// an instance currently runs in.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize, Deserialize)]
-pub struct TenantId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
+pub struct ContainerId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
 /// A user's data disk. Outlives instances; names the HKDF label its key
 /// derives from, so it must never change for the life of the disk.
@@ -42,17 +42,17 @@ impl DataDiskId {
 
 lexe_byte_array::impl_byte_array!(HostId, 16);
 lexe_byte_array::impl_byte_array!(InstanceId, 16);
-lexe_byte_array::impl_byte_array!(TenantId, 16);
+lexe_byte_array::impl_byte_array!(ContainerId, 16);
 lexe_byte_array::impl_byte_array!(DataDiskId, 16);
 
 lexe_byte_array::impl_fromstr_fromhex!(HostId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(InstanceId, 16);
-lexe_byte_array::impl_fromstr_fromhex!(TenantId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(ContainerId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(DataDiskId, 16);
 
 lexe_byte_array::impl_debug_display_as_hex!(HostId);
 lexe_byte_array::impl_debug_display_as_hex!(InstanceId);
-lexe_byte_array::impl_debug_display_as_hex!(TenantId);
+lexe_byte_array::impl_debug_display_as_hex!(ContainerId);
 lexe_byte_array::impl_debug_display_as_hex!(DataDiskId);
 
 #[cfg(test)]

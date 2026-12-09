@@ -730,7 +730,7 @@ in
     slot1 = Slot("slot1", "10.231.2.2")
     slot2 = Slot("slot2", "10.231.3.2")
 
-    with subtest("a tenant boots on new volumes, and stops with its xfconfd stopped first"):
+    with subtest("a container boots on new volumes, and stops with its xfconfd stopped first"):
         boot(1, slot1)
         notify(slot1)
         open_brave(slot1)

@@ -14,10 +14,10 @@ use axum::{
 use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
     hostd_api::{
-        Empty, ErrorResponse, HostdErrorKind, LoadReport, ProvisionRequest,
-        ProvisionWait, TenantStatus,
+        ContainerStatus, Empty, ErrorResponse, HostdErrorKind, LoadReport,
+        ProvisionRequest, ProvisionWait,
     },
-    ids::TenantId,
+    ids::ContainerId,
     measure::Sha256Digest,
     role::Role,
 };
@@ -29,6 +29,7 @@ use tower::{BoxError, ServiceBuilder};
 
 use crate::{
     audio, browser,
+    containers::{ContainerError, Containers},
     desktop::{self, Servers},
     extract::{LxJson, LxPath, LxQuery},
     kms::{self, Kms, KmsError},
@@ -37,7 +38,6 @@ use crate::{
     provision::{self, ProvisionKeyError, ProvisionKeys},
     role::{HostRole, RoleError, WrongRole},
     session::{self, Sessions},
-    tenants::{TenantError, Tenants},
 };
 
 /// How many `/attest` requests may wait while the TPM quotes for another.
@@ -51,7 +51,7 @@ const ATTEST_QUEUE: usize = 4;
 const PROVISION_QUEUE: usize = 4;
 /// How many `GET /tenants/{tenant_id}` requests, which anyone may send, may
 /// wait while hostd checks a tenant's container and service for another.
-const TENANT_QUEUE: usize = 4;
+const CONTAINER_QUEUE: usize = 4;
 /// How many requests to `/provision` and `/provision/sealed` may be in
 /// progress at once: one for each slot of a shared host, as each may wait
 /// minutes for its data disk. They take the tenants' lock only to start and
@@ -76,7 +76,7 @@ pub struct RouterState {
     pub release: Arc<Release>,
     /// SHA-256 of this endpoint's DER certificate.
     pub tls_cert: Sha256Digest,
-    pub tenants: Arc<Tenants>,
+    pub containers: Arc<Containers>,
     /// SHA-256 of the control plane's bearer token, which listing and
     /// sleeping tenants take. Without one, nothing may.
     pub control_token: Option<sha256::Hash>,
@@ -120,10 +120,10 @@ pub fn router(state: RouterState) -> Router {
                 PROVISION_QUEUE,
             ),
         )
-        .route("/tenants", get(tenants))
+        .route("/tenants", get(containers))
         .route(
             "/tenants/{tenant_id}",
-            shed_load(get(tenant), 1, TENANT_QUEUE),
+            shed_load(get(container), 1, CONTAINER_QUEUE),
         )
         .route("/tenants/{tenant_id}/sleep", post(sleep))
         .route("/load", get(load))
@@ -219,24 +219,24 @@ async fn health(State(state): State<RouterState>) -> LxJson<Release> {
 async fn provision(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ProvisionRequest>,
-) -> Result<LxJson<TenantStatus>, HostdApiError> {
-    provision_tenant(&state, request).await.map(LxJson)
+) -> Result<LxJson<ContainerStatus>, HostdApiError> {
+    provision_container(&state, request).await.map(LxJson)
 }
 
 /// Starts `request`'s tenant, whose owner is then the request's, for `POST
 /// /provision` and `POST /provision/sealed` alike, and answers as soon as
 /// the request's `wait` says. It runs to the end even if the client goes, so
 /// that a tenant is never left half started.
-pub(crate) async fn provision_tenant(
+pub(crate) async fn provision_container(
     state: &RouterState,
     request: ProvisionRequest,
-) -> Result<TenantStatus, HostdApiError> {
-    state.role.take(Role::TenantHost).await?;
+) -> Result<ContainerStatus, HostdApiError> {
+    state.role.take(Role::ContainerHost).await?;
     let wait = request.wait;
-    let tenants = state.tenants.clone();
+    let containers = state.containers.clone();
     let (claimed_tx, claimed_rx) = oneshot::channel();
     let provision = LxTask::spawn("provision", async move {
-        tenants.provision(&request, claimed_tx).await
+        containers.provision(&request, claimed_tx).await
     });
     // Without a claim, as for a running tenant or a refusal, the task says.
     if wait == ProvisionWait::Claimed
@@ -247,37 +247,37 @@ pub(crate) async fn provision_tenant(
     }
     let provisioned = provision.await.unwrap_or_else(|e| {
         let e = anyhow::Error::new(e).context("Provisioning panicked");
-        Err(TenantError::Failed(e))
+        Err(ContainerError::Failed(e))
     });
     Ok(provisioned?)
 }
 
-async fn tenants(
+async fn containers(
     State(state): State<RouterState>,
     headers: HeaderMap,
-) -> Result<LxJson<Vec<TenantStatus>>, HostdApiError> {
+) -> Result<LxJson<Vec<ContainerStatus>>, HostdApiError> {
     check_control_token(&state, &headers)?;
-    Ok(LxJson(state.tenants.list().await))
+    Ok(LxJson(state.containers.list().await))
 }
 
 /// `GET /tenants/{tenant_id}`: one tenant's status, for anyone who knows
 /// its id, which is new at every wake.
-async fn tenant(
+async fn container(
     State(state): State<RouterState>,
-    LxPath(tenant_id): LxPath<TenantId>,
-) -> Result<LxJson<TenantStatus>, HostdApiError> {
-    let status = state.tenants.status(&tenant_id).await;
-    let status = status.ok_or(TenantError::NotFound(tenant_id))?;
+    LxPath(container_id): LxPath<ContainerId>,
+) -> Result<LxJson<ContainerStatus>, HostdApiError> {
+    let status = state.containers.status(&container_id).await;
+    let status = status.ok_or(ContainerError::NotFound(container_id))?;
     Ok(LxJson(status))
 }
 
 async fn sleep(
     State(state): State<RouterState>,
     headers: HeaderMap,
-    LxPath(tenant_id): LxPath<TenantId>,
+    LxPath(container_id): LxPath<ContainerId>,
 ) -> Result<LxJson<Empty>, HostdApiError> {
     check_control_token(&state, &headers)?;
-    state.tenants.sleep(&tenant_id).await?;
+    state.containers.sleep(&container_id).await?;
     Ok(LxJson(Empty {}))
 }
 
@@ -330,7 +330,7 @@ pub(crate) enum HostdApiError {
     Unauthorized,
     /// hostd has no control token, so nothing may list or sleep tenants.
     ControlDisabled,
-    Tenant(TenantError),
+    Container(ContainerError),
     /// The platform could not produce evidence. Logged in full; the client
     /// sees only the outermost context.
     Unavailable(anyhow::Error),
@@ -346,9 +346,9 @@ pub(crate) enum HostdApiError {
     Role(RoleError),
 }
 
-impl From<TenantError> for HostdApiError {
-    fn from(e: TenantError) -> Self {
-        Self::Tenant(e)
+impl From<ContainerError> for HostdApiError {
+    fn from(e: ContainerError) -> Self {
+        Self::Container(e)
     }
 }
 
@@ -379,22 +379,25 @@ impl IntoResponse for HostdApiError {
             ),
             Self::ControlDisabled => (
                 HostdErrorKind::ControlDisabled,
-                "Tenant control is disabled: hostd has no control token"
+                "Container control is disabled: hostd has no control token"
                     .to_owned(),
             ),
-            Self::Tenant(err) => {
+            Self::Container(err) => {
                 let kind = match &err {
-                    TenantError::WrongRootSecret =>
+                    ContainerError::WrongRootSecret =>
                         HostdErrorKind::WrongRootSecret,
-                    TenantError::NotFound(_) => HostdErrorKind::TenantNotFound,
-                    TenantError::Slept(_) => HostdErrorKind::TenantSlept,
-                    TenantError::ShuttingDown => HostdErrorKind::ShuttingDown,
-                    TenantError::DiskLookup(_) => HostdErrorKind::AtCapacity,
-                    TenantError::Conflict(_) => HostdErrorKind::Conflict,
-                    TenantError::NoFreeSlot => HostdErrorKind::NoFreeSlot,
-                    TenantError::UnknownService(_) =>
+                    ContainerError::NotFound(_) =>
+                        HostdErrorKind::ContainerNotFound,
+                    ContainerError::Slept(_) => HostdErrorKind::ContainerSlept,
+                    ContainerError::ShuttingDown =>
+                        HostdErrorKind::ShuttingDown,
+                    ContainerError::DiskLookup(_) => HostdErrorKind::AtCapacity,
+                    ContainerError::Conflict(_) => HostdErrorKind::Conflict,
+                    ContainerError::NoFreeSlot => HostdErrorKind::NoFreeSlot,
+                    ContainerError::UnknownService(_) =>
                         HostdErrorKind::UnknownService,
-                    TenantError::Failed(_) => HostdErrorKind::TenantFailed,
+                    ContainerError::Failed(_) =>
+                        HostdErrorKind::ContainerFailed,
                 };
                 (kind, format!("{err:#}"))
             }
@@ -448,8 +451,8 @@ impl IntoResponse for HostdApiError {
                 let kind = match &err {
                     RoleError::Wrong(WrongRole(Role::KmsHost)) =>
                         HostdErrorKind::KmsHost,
-                    RoleError::Wrong(WrongRole(Role::TenantHost)) =>
-                        HostdErrorKind::TenantHost,
+                    RoleError::Wrong(WrongRole(Role::ContainerHost)) =>
+                        HostdErrorKind::ContainerHost,
                     RoleError::Unrecorded => HostdErrorKind::RoleUnrecorded,
                 };
                 (kind, err.to_string())
@@ -469,14 +472,14 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
         Unauthorized => StatusCode::UNAUTHORIZED,
         WrongRootSecret | NotOwner | NoSession | TargetUntrusted =>
             StatusCode::FORBIDDEN,
-        ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey
+        ControlDisabled | ContainerNotFound | NotRunning | NoProvisionKey
         | NoKms | NoCachedKey | NoSealingKey | NoReleaseNonce | NoHandoff =>
             StatusCode::NOT_FOUND,
         ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
-        Conflict | KmsHost | TenantHost | RoleUnrecorded | HandedOff
+        Conflict | KmsHost | ContainerHost | RoleUnrecorded | HandedOff
         | NotEmpty => StatusCode::CONFLICT,
-        TenantSlept => StatusCode::GONE,
-        TenantFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
+        ContainerSlept => StatusCode::GONE,
+        ContainerFailed | NoLoad => StatusCode::INTERNAL_SERVER_ERROR,
         NoDesktop => StatusCode::BAD_GATEWAY,
     };
     (status, LxJson(ErrorResponse::new(kind, msg))).into_response()
@@ -521,7 +524,7 @@ mod test {
         control_enabled: bool,
         host_key: Arc<HostKey>,
     ) -> RouterState {
-        let tenants = Tenants::new(
+        let containers = Containers::new(
             vec!["slot1".to_owned()],
             Runner::Fake(FakeRunner::default()),
         );
@@ -532,7 +535,7 @@ mod test {
                 debug: true,
             }),
             tls_cert: Sha256Digest::new([8; 32]),
-            tenants: Arc::new(tenants),
+            containers: Arc::new(containers),
             control_token: control_enabled
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
             sessions: Arc::new(Sessions::new(host_key.clone())),
@@ -602,12 +605,12 @@ mod test {
         request.body(Body::empty()).unwrap()
     }
 
-    fn sleep_request(tenant_id: &str, token: Option<&str>) -> Request<Body> {
-        let uri = format!("/tenants/{tenant_id}/sleep");
+    fn sleep_request(container_id: &str, token: Option<&str>) -> Request<Body> {
+        let uri = format!("/tenants/{container_id}/sleep");
         control_request(Method::POST, &uri, token)
     }
 
-    fn tenants_request(token: Option<&str>) -> Request<Body> {
+    fn containers_request(token: Option<&str>) -> Request<Body> {
         control_request(Method::GET, "/tenants", token)
     }
 
@@ -663,8 +666,8 @@ mod test {
     #[tokio::test(start_paused = true)]
     async fn provision_sheds_load() {
         let state = fake_state(false, session::test::host_key());
-        let tenants = state.tenants.clone();
-        let held = tenants.hold_ops().await;
+        let containers = state.containers.clone();
+        let held = containers.hold_ops().await;
         let provision = || provision_request(&"04".repeat(32));
         let router = router(state);
         let waiting = PROVISION_CONCURRENCY + PROVISION_QUEUE;
@@ -760,7 +763,7 @@ mod test {
     /// until hostd restarts: a key host takes no tenant, and a tenant host's
     /// key service takes and gives nothing, though it answers for records.
     #[tokio::test]
-    async fn kms_hosts_and_tenant_hosts_stay_apart() {
+    async fn kms_hosts_and_container_hosts_stay_apart() {
         let with_kms = || {
             let host_key = session::test::host_key();
             let kms = Kms::new(
@@ -812,33 +815,33 @@ mod test {
         assert_eq!(status, StatusCode::OK);
 
         // A tenant host, whose first request was for a provision key.
-        let tenant_host = with_kms();
-        let (status, json) = send(&tenant_host, provision_key()).await;
+        let container_host = with_kms();
+        let (status, json) = send(&container_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
-        let tenant = HostdErrorKind::TenantHost;
-        refused(send(&tenant_host, sealing_key()).await, tenant);
+        let container = HostdErrorKind::ContainerHost;
+        refused(send(&container_host, sealing_key()).await, container);
         let begin = serde_json::json!({ "owner": owner });
         let begin = post_json("/keys/release/begin", begin);
-        refused(send(&tenant_host, begin).await, tenant);
+        refused(send(&container_host, begin).await, container);
         let sealed = serde_json::json!({ "owner": owner, "sealed": "00" });
         let sealed = post_json("/keys/deposit", sealed);
-        refused(send(&tenant_host, sealed).await, tenant);
+        refused(send(&container_host, sealed).await, container);
         let records = serde_json::json!({
             "owner": owner,
             "nonce": "04".repeat(32),
             "user_sig": "06".repeat(64),
         });
         let (status, json) =
-            send(&tenant_host, post_json("/keys/records", records)).await;
+            send(&container_host, post_json("/keys/records", records)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(json["code"], HostdErrorKind::NotOwner.code(), "{json}");
 
         // One that provisioned a tenant first.
-        let tenant_host = with_kms();
+        let container_host = with_kms();
         let provision = provision_request(&"04".repeat(32));
-        let (status, json) = send(&tenant_host, provision).await;
+        let (status, json) = send(&container_host, provision).await;
         assert_eq!(status, StatusCode::OK, "{json}");
-        refused(send(&tenant_host, sealing_key()).await, tenant);
+        refused(send(&container_host, sealing_key()).await, container);
     }
 
     /// A fake host with a key service, which takes [`CONTROL_TOKEN`] if
@@ -1010,17 +1013,17 @@ mod test {
             post_json("/provision/key", key)
         };
 
-        let tenant_host = kms_host_router(true, 4096);
-        let (status, json) = send(&tenant_host, provision_key()).await;
+        let container_host = kms_host_router(true, 4096);
+        let (status, json) = send(&container_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         for request in handoff_requests(Some(CONTROL_TOKEN)) {
-            let (status, json) = send(&tenant_host, request).await;
+            let (status, json) = send(&container_host, request).await;
             assert_eq!(status, StatusCode::CONFLICT, "{json}");
-            let code = HostdErrorKind::TenantHost.code();
+            let code = HostdErrorKind::ContainerHost.code();
             assert_eq!(json["code"], code, "{json}");
         }
         let handoffs = Request::get("/keys/handoffs").body(Body::empty());
-        let (status, json) = send(&tenant_host, handoffs.unwrap()).await;
+        let (status, json) = send(&container_host, handoffs.unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json, serde_json::json!({ "links": [] }));
 
@@ -1073,12 +1076,17 @@ mod test {
         assert_eq!(status, StatusCode::CONFLICT, "{json}");
         assert_eq!(json["code"], HostdErrorKind::KmsHost.code(), "{json}");
 
-        let tenant_host = kms_host_router(true, 4096);
-        let (status, json) = send(&tenant_host, provision_key()).await;
+        let container_host = kms_host_router(true, 4096);
+        let (status, json) = send(&container_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
-        let (status, json) = send(&tenant_host, kms(Some(CONTROL_TOKEN))).await;
+        let (status, json) =
+            send(&container_host, kms(Some(CONTROL_TOKEN))).await;
         assert_eq!(status, StatusCode::CONFLICT, "{json}");
-        assert_eq!(json["code"], HostdErrorKind::TenantHost.code(), "{json}");
+        assert_eq!(
+            json["code"],
+            HostdErrorKind::ContainerHost.code(),
+            "{json}"
+        );
 
         let (status, json) =
             send(&fake_router(true), kms(Some(CONTROL_TOKEN))).await;
@@ -1121,15 +1129,15 @@ mod test {
     #[tokio::test]
     async fn provision_list_and_sleep() {
         let router = fake_router(true);
-        let tenant_id = "01".repeat(16);
+        let container_id = "01".repeat(16);
 
         let (status, json) =
             send(&router, provision_request(&"04".repeat(32))).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["slot"], "slot1");
         assert_eq!(json["state"], "running");
-        let tenants = tenants_request(Some(CONTROL_TOKEN));
-        let (status, list) = send(&router, tenants).await;
+        let containers = containers_request(Some(CONTROL_TOKEN));
+        let (status, list) = send(&router, containers).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list, serde_json::json!([json]));
 
@@ -1143,24 +1151,24 @@ mod test {
 
         for token in [None, Some("wrong")] {
             let (status, _) =
-                send(&router, sleep_request(&tenant_id, token)).await;
+                send(&router, sleep_request(&container_id, token)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
-            let (status, _) = send(&router, tenants_request(token)).await;
+            let (status, _) = send(&router, containers_request(token)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
-        let sleep = sleep_request(&tenant_id, Some(CONTROL_TOKEN));
+        let sleep = sleep_request(&container_id, Some(CONTROL_TOKEN));
         let (status, json) = send(&router, sleep).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json, serde_json::json!({}));
-        let sleep = sleep_request(&tenant_id, Some(CONTROL_TOKEN));
+        let sleep = sleep_request(&container_id, Some(CONTROL_TOKEN));
         let (status, _) = send(&router, sleep).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    /// A key request for `tenant` on instance `02…` and data disk `03…`.
-    fn key_request(tenant: u8) -> ProvisionKeyRequest {
+    /// A key request for `container` on instance `02…` and data disk `03…`.
+    fn key_request(container: u8) -> ProvisionKeyRequest {
         ProvisionKeyRequest {
-            tenant_id: TenantId::from_array([tenant; 16]),
+            container_id: ContainerId::from_array([container; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             nonce: Nonce::new([7; 32]),
@@ -1171,15 +1179,15 @@ mod test {
         serde_json::to_value(value).unwrap()
     }
 
-    /// The web client's sealed provisioning of `tenant` with `root_secret`,
+    /// The web client's sealed provisioning of `container` with `root_secret`,
     /// checked against `host_key`: the key's answer, and the provision's.
     async fn provision_sealed(
         router: &Router,
         host_key: &HostKey,
-        tenant: u8,
+        container: u8,
         root_secret: u8,
     ) -> (ProvisionKeyResponse, (StatusCode, serde_json::Value)) {
-        let request = key_request(tenant);
+        let request = key_request(container);
         let key = post_json("/provision/key", to_json(&request));
         let (status, json) = send(router, key).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -1187,7 +1195,7 @@ mod test {
             serde_json::from_value::<ProvisionKeyResponse>(json).unwrap();
 
         let provision = ProvisionRequest::new(
-            request.tenant_id,
+            request.container_id,
             request.instance_id,
             request.data_disk_id,
             &session::test::root_secret(root_secret),
@@ -1204,15 +1212,16 @@ mod test {
         (response, send(router, sealed).await)
     }
 
-    /// Asks for a session for `tenant`, signed with `root_secret`'s user key.
+    /// Asks for a session for `container`, signed with `root_secret`'s user
+    /// key.
     async fn session(
         router: &Router,
-        tenant: u8,
+        container: u8,
         root_secret: u8,
     ) -> (StatusCode, serde_json::Value) {
         let request = SessionRequest::sign(
             &session::test::root_secret(root_secret).derive_user_key_pair(),
-            TenantId::from_array([tenant; 16]),
+            ContainerId::from_array([container; 16]),
             SessionPk::new([4; 65]),
             Nonce::new([7; 32]),
         );
@@ -1288,7 +1297,7 @@ mod test {
         let provision = ProvisionRequest {
             owner: session::test::root_secret(2).derive_user_pk(),
             ..ProvisionRequest::new(
-                ids.tenant_id,
+                ids.container_id,
                 ids.instance_id,
                 ids.data_disk_id,
                 &session::test::root_secret(1),
@@ -1343,13 +1352,13 @@ mod test {
     async fn provisions_ahead_of_the_disk() {
         let host_key = session::test::host_key();
         let state = fake_state(false, host_key.clone());
-        state.tenants.fake_runner().detach_all();
+        state.containers.fake_runner().detach_all();
         let router = router(state.clone());
-        let tenant_uri = format!("/tenants/{}", "01".repeat(16));
-        let get_tenant = || Request::get(&tenant_uri).body(Body::empty());
-        let (status, json) = send(&router, get_tenant().unwrap()).await;
+        let container_uri = format!("/tenants/{}", "01".repeat(16));
+        let get_container = || Request::get(&container_uri).body(Body::empty());
+        let (status, json) = send(&router, get_container().unwrap()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(json["code"], HostdErrorKind::TenantNotFound.code());
+        assert_eq!(json["code"], HostdErrorKind::ContainerNotFound.code());
 
         let request = key_request(1);
         let key = post_json("/provision/key", to_json(&request));
@@ -1361,7 +1370,7 @@ mod test {
         let provision = ProvisionRequest {
             wait: ProvisionWait::Claimed,
             ..ProvisionRequest::new(
-                request.tenant_id,
+                request.container_id,
                 request.instance_id,
                 request.data_disk_id,
                 &session::test::root_secret(1),
@@ -1375,13 +1384,13 @@ mod test {
         let (status, json) = send(&router, sealed).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["state"], "waiting_for_disk");
-        let (status, json) = send(&router, get_tenant().unwrap()).await;
+        let (status, json) = send(&router, get_container().unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         assert_eq!(json["state"], "waiting_for_disk");
 
-        state.tenants.fake_runner().attach(request.data_disk_id);
+        state.containers.fake_runner().attach(request.data_disk_id);
         for _ in 0..100 {
-            let (_, json) = send(&router, get_tenant().unwrap()).await;
+            let (_, json) = send(&router, get_container().unwrap()).await;
             if json["state"] == "running" {
                 return;
             }
@@ -1467,9 +1476,9 @@ mod test {
     async fn control_needs_a_control_token() {
         let router = fake_router(false);
         let sleep = sleep_request(&"01".repeat(16), Some(CONTROL_TOKEN));
-        let tenants = tenants_request(Some(CONTROL_TOKEN));
+        let containers = containers_request(Some(CONTROL_TOKEN));
         let load = load_request(Some(CONTROL_TOKEN));
-        for request in [sleep, tenants, load] {
+        for request in [sleep, containers, load] {
             let (status, json) = send(&router, request).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert_eq!(json["code"], HostdErrorKind::ControlDisabled.code());

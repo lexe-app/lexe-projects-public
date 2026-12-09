@@ -31,8 +31,10 @@ use lexe_cloud_client::{
     service::{self, Service},
 };
 use lexe_cloud_core::{
-    hostd_api::{ControlToken, ProvisionRequest, ProvisionWait, TenantService},
-    ids::{DataDiskId, InstanceId, TenantId},
+    hostd_api::{
+        ContainerService, ControlToken, ProvisionRequest, ProvisionWait,
+    },
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::RootSecret,
     kms::{
         self, CachedKey, CertKey, KmsHostId, RecordsRequest, SealingKeyRequest,
@@ -81,12 +83,12 @@ enum Command {
         /// The root secret, hex, as `keygen` writes it.
         root_secret_file: PathBuf,
     },
-    /// Start a tenant on a host with the user's host secret, derived from
+    /// Start a container on a host with the user's host secret, derived from
     /// their root secret.
     Provision(ProvisionArgs),
-    /// List a host's tenants.
+    /// List a host's containers.
     Status(StatusArgs),
-    /// Stop a tenant and close its volumes.
+    /// Stop a container and close its volumes.
     Sleep(SleepArgs),
     /// Leave the host secret with a host's KMS, for wakes with
     /// nobody present, take it back, or read what the service did with it.
@@ -527,7 +529,7 @@ struct CacheArgs {
     instance_id: InstanceId,
     #[arg(long)]
     data_disk_id: DataDiskId,
-    /// A tenant service of the hosts' to run for the tenant, by name.
+    /// A container service of the hosts' to run for the container, by name.
     #[arg(long)]
     service: Option<String>,
     /// The service's config, a JSON file; `null` without one.
@@ -563,7 +565,7 @@ struct ProvisionArgs {
     #[arg(long)]
     root_secret_file: PathBuf,
     #[arg(long)]
-    tenant_id: TenantId,
+    tenant_id: ContainerId,
     #[arg(long)]
     instance_id: InstanceId,
     #[arg(long)]
@@ -572,14 +574,14 @@ struct ProvisionArgs {
     /// format a blank disk in its place.
     #[arg(long)]
     expect_existing: bool,
-    /// A tenant service of the host's to run for the tenant, by name.
+    /// A container service of the host's to run for the container, by name.
     #[arg(long)]
     service: Option<String>,
     /// The service's config, a JSON file; `null` without one.
     #[arg(long, requires = "service")]
     service_config: Option<PathBuf>,
-    /// When the host answers: `desktop`, once the tenant's desktop accepts
-    /// connections, or `claimed`, once the tenant has its slot and its
+    /// When the host answers: `desktop`, once the container's desktop accepts
+    /// connections, or `claimed`, once the container has its slot and its
     /// service has started. Provisioning goes on to the end either way.
     #[arg(long, default_value = "desktop", value_parser = parse_wait)]
     wait: ProvisionWait,
@@ -599,7 +601,7 @@ struct SleepArgs {
     #[command(flatten)]
     host: HostArgs,
     #[arg(long)]
-    tenant_id: TenantId,
+    tenant_id: ContainerId,
     /// The host's control-plane bearer token.
     #[arg(long)]
     control_token_file: PathBuf,
@@ -687,21 +689,21 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
 async fn status(args: StatusArgs) -> anyhow::Result<()> {
     let control_token = read_control_token(&args.control_token_file)?;
     let host = connect(&args.host, Expect::AnyHost).await?;
-    let tenants = host
-        .tenants(&control_token)
+    let containers = host
+        .containers(&control_token)
         .await
-        .context("Failed to list tenants")?;
-    print_json(&tenants)
+        .context("Failed to list containers")?;
+    print_json(&containers)
 }
 
 async fn sleep(args: SleepArgs) -> anyhow::Result<()> {
     let control_token = read_control_token(&args.control_token_file)?;
     let host = connect(&args.host, Expect::AnyHost).await?;
-    let tenant_id = &args.tenant_id;
-    host.sleep(tenant_id, &control_token)
+    let container_id = &args.tenant_id;
+    host.sleep(container_id, &control_token)
         .await
         .context("Failed to sleep")?;
-    eprintln!("Tenant {tenant_id} sleeps");
+    eprintln!("Container {container_id} sleeps");
     Ok(())
 }
 
@@ -1415,7 +1417,7 @@ fn read_root_secret(path: &Path) -> anyhow::Result<RootSecret> {
 fn read_service(
     name: Option<String>,
     config_path: Option<&Path>,
-) -> anyhow::Result<Option<TenantService>> {
+) -> anyhow::Result<Option<ContainerService>> {
     let Some(name) = name else {
         return Ok(None);
     };
@@ -1423,7 +1425,7 @@ fn read_service(
         Some(path) => read_json(path)?,
         None => serde_json::Value::Null,
     };
-    Ok(Some(TenantService::new(name, config)?))
+    Ok(Some(ContainerService::new(name, config)?))
 }
 
 fn read_control_token(path: &Path) -> anyhow::Result<ControlToken> {

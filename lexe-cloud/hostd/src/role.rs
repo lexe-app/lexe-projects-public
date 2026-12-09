@@ -174,9 +174,9 @@ impl std::fmt::Display for WrongRole {
         f.write_str(match self.0 {
             Role::KmsHost =>
                 "This host holds cached keys for the KMS, so it takes no \
-                 tenant until it reboots",
-            Role::TenantHost =>
-                "This host runs tenants, so its KMS takes and gives nothing \
+                 container until it reboots",
+            Role::ContainerHost =>
+                "This host runs containers, so its KMS takes and gives nothing \
                  until it reboots",
         })
     }
@@ -259,8 +259,8 @@ pub(crate) mod test {
     }
 
     const ROLES: [(Role, Role); 2] = [
-        (Role::KmsHost, Role::TenantHost),
-        (Role::TenantHost, Role::KmsHost),
+        (Role::KmsHost, Role::ContainerHost),
+        (Role::ContainerHost, Role::KmsHost),
     ];
 
     async fn start(register: &Arc<TestRegister>) -> HostRole {

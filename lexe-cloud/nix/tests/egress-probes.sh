@@ -201,7 +201,7 @@ expect reached host "cake shapes its downloads at it" \
 expect reached host "a policer drops its uploads over it" \
   "tc filter show dev ve-slot1 ingress | grep -q ' police .* rate ${bandwidth}Mbit .* action drop'"
 
-echo "--- from slot1's tenant ($t1)"
+echo "--- from slot1's container ($t1)"
 expect reached slot1 "lexe.app:443" 'tcp lexe.app 443'
 expect reached slot1 "1.1.1.1:443" 'tcp 1.1.1.1 443'
 expect reached slot1 "DNS at its gateway $g1:53/udp" "udp_dns $g1"

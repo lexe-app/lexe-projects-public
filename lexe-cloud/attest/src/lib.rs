@@ -589,14 +589,14 @@ mod test {
     #[test]
     fn kms_hosts_need_the_register() {
         let kms = RecordedRole::Role(Role::KmsHost);
-        let tenant = RecordedRole::Role(Role::TenantHost);
+        let container = RecordedRole::Role(Role::ContainerHost);
 
-        let all = [RecordedRole::Unset, kms, tenant, RecordedRole::Other];
+        let all = [RecordedRole::Unset, kms, container, RecordedRole::Other];
         for role in all.map(Some).into_iter().chain([None]) {
             check_role(Expect::AnyHost, role).unwrap();
         }
         check_role(Expect::KmsHost, Some(kms)).unwrap();
-        for role in [RecordedRole::Unset, tenant, RecordedRole::Other] {
+        for role in [RecordedRole::Unset, container, RecordedRole::Other] {
             assert_eq!(
                 check_role(Expect::KmsHost, Some(role)),
                 Err(VerifyError::NotKmsHost(role)),

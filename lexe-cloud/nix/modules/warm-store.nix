@@ -167,7 +167,7 @@ in
 {
   # A host whose tenant has no browser, as a test's may, warms nothing.
   systemd.services.lexe-cloud-warm-store = lib.mkIf (tenants != [ ] && browser != null) {
-    description = "Read what a tenant's start reads from the store";
+    description = "Read what a container's start reads from the store";
     wantedBy = [ "multi-user.target" ];
     after = [ "lexe-cloud-hostd.service" ];
     serviceConfig = {

@@ -12,8 +12,8 @@ use std::{
 
 use axum::extract::State;
 use lexe_cloud_core::{
-    hostd_api::{ProvisionRequest, TenantStatus},
-    ids::TenantId,
+    hostd_api::{ContainerStatus, ProvisionRequest},
+    ids::ContainerId,
     provision::{
         DataDiskState, OpenError, ProvisionKey, ProvisionKeyRequest,
         ProvisionKeyResponse, SealedProvisionRequest,
@@ -38,7 +38,7 @@ pub struct ProvisionKeys {
     /// The key of the attested TLS certificate, which signs transcripts.
     host_key: Arc<HostKey>,
     /// Keys issued and not used yet, by tenant.
-    pending: Mutex<HashMap<TenantId, Pending>>,
+    pending: Mutex<HashMap<ContainerId, Pending>>,
 }
 
 struct Pending {
@@ -52,10 +52,10 @@ pub enum ProvisionKeyError {
     #[error("Too many provision keys wait to be used")]
     TooMany,
     #[error(
-        "No provision key for tenant {0}: none was issued, or it expired or \
+        "No provision key for container {0}: none was issued, or it expired or \
          was used"
     )]
-    NoKey(TenantId),
+    NoKey(ContainerId),
     #[error(transparent)]
     Open(#[from] OpenError),
 }
@@ -78,14 +78,15 @@ impl ProvisionKeys {
         let key = ProvisionKey::new(&mut SysRng::new(), request, data_disk);
         let response = key.response(self.host_key.sign(&key.transcript()));
 
-        let tenant_id = key.request().tenant_id;
+        let container_id = key.request().container_id;
         let mut pending = self.pending.lock().unwrap();
         pending.retain(|_, pending| pending.issued_at.elapsed() < KEY_TTL);
-        if pending.len() >= MAX_PENDING && !pending.contains_key(&tenant_id) {
+        if pending.len() >= MAX_PENDING && !pending.contains_key(&container_id)
+        {
             return Err(ProvisionKeyError::TooMany);
         }
         let issued_at = Instant::now();
-        pending.insert(tenant_id, Pending { key, issued_at });
+        pending.insert(container_id, Pending { key, issued_at });
         Ok(response)
     }
 
@@ -95,12 +96,12 @@ impl ProvisionKeys {
         &self,
         sealed: &SealedProvisionRequest,
     ) -> Result<ProvisionRequest, ProvisionKeyError> {
-        let tenant_id = sealed.tenant_id;
-        let pending = self.pending.lock().unwrap().remove(&tenant_id);
+        let container_id = sealed.container_id;
+        let pending = self.pending.lock().unwrap().remove(&container_id);
         match pending {
             Some(pending) if pending.issued_at.elapsed() < KEY_TTL =>
                 Ok(pending.key.open(sealed)?),
-            _ => Err(ProvisionKeyError::NoKey(tenant_id)),
+            _ => Err(ProvisionKeyError::NoKey(container_id)),
         }
     }
 }
@@ -111,11 +112,11 @@ pub async fn provision_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ProvisionKeyRequest>,
 ) -> Result<LxJson<ProvisionKeyResponse>, HostdApiError> {
-    state.role.take(Role::TenantHost).await?;
-    let data_disk = state.tenants.data_disk(&request).await?;
-    let tenant_id = request.tenant_id;
+    state.role.take(Role::ContainerHost).await?;
+    let data_disk = state.containers.data_disk(&request).await?;
+    let container_id = request.container_id;
     let response = state.provision_keys.issue(request, data_disk)?;
-    tracing::info!("Issued a provision key for tenant {tenant_id}");
+    tracing::info!("Issued a provision key for container {container_id}");
     Ok(LxJson(response))
 }
 
@@ -123,9 +124,9 @@ pub async fn provision_key(
 pub async fn provision_sealed(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedProvisionRequest>,
-) -> Result<LxJson<TenantStatus>, HostdApiError> {
+) -> Result<LxJson<ContainerStatus>, HostdApiError> {
     let request = state.provision_keys.open(&sealed)?;
-    api::provision_tenant(&state, request).await.map(LxJson)
+    api::provision_container(&state, request).await.map(LxJson)
 }
 
 #[cfg(test)]
@@ -139,26 +140,26 @@ mod test {
     use super::*;
     use crate::session::test::{host_key, root_secret};
 
-    fn request(tenant: u8) -> ProvisionKeyRequest {
+    fn request(container: u8) -> ProvisionKeyRequest {
         ProvisionKeyRequest {
-            tenant_id: TenantId::from_array([tenant; 16]),
+            container_id: ContainerId::from_array([container; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             nonce: Nonce::new([4; 32]),
         }
     }
 
-    /// The client's half, for `request(tenant)`.
+    /// The client's half, for `request(container)`.
     fn seal(
         host_key: &HostKey,
-        tenant: u8,
+        container: u8,
         response: &ProvisionKeyResponse,
     ) -> SealedProvisionRequest {
         let rng = &mut SysRng::new();
         let host_pk = host_key.public_key();
-        let request = request(tenant);
+        let request = request(container);
         let provision = ProvisionRequest::new(
-            request.tenant_id,
+            request.container_id,
             request.instance_id,
             request.data_disk_id,
             &root_secret(1),
@@ -174,7 +175,7 @@ mod test {
         let sealed = seal(&host_key, 1, &response);
 
         let opened = keys.open(&sealed).unwrap();
-        assert_eq!(opened.tenant_id, request(1).tenant_id);
+        assert_eq!(opened.container_id, request(1).container_id);
         assert!(!opened.expect_existing);
         let err = keys.open(&sealed).unwrap_err();
         assert!(matches!(err, ProvisionKeyError::NoKey(_)), "{err}");
@@ -198,7 +199,7 @@ mod test {
         let response = keys.issue(request(1), DataDiskState::Blank).unwrap();
         let sealed = seal(&host_key, 1, &response);
         let mut pending = keys.pending.lock().unwrap();
-        pending.get_mut(&request(1).tenant_id).unwrap().issued_at -= KEY_TTL;
+        pending.get_mut(&request(1).container_id).unwrap().issued_at -= KEY_TTL;
         drop(pending);
         let err = keys.open(&sealed).unwrap_err();
         assert!(matches!(err, ProvisionKeyError::NoKey(_)), "{err}");
@@ -216,8 +217,9 @@ mod test {
     #[test]
     fn pending_keys_are_bounded() {
         let keys = ProvisionKeys::new(host_key());
-        for tenant in 0..MAX_PENDING as u8 {
-            keys.issue(request(tenant), DataDiskState::Blank).unwrap();
+        for container in 0..MAX_PENDING as u8 {
+            keys.issue(request(container), DataDiskState::Blank)
+                .unwrap();
         }
         let more = request(MAX_PENDING as u8);
         let err = keys.issue(more, DataDiskState::Blank).unwrap_err();

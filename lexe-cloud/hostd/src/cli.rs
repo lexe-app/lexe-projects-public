@@ -3,7 +3,7 @@
 use std::{net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
-use lexe_cloud_core::hostd_api::TenantService;
+use lexe_cloud_core::hostd_api::ContainerService;
 
 #[derive(Parser)]
 #[command(version, about = "lexe.cloud host daemon")]
@@ -22,30 +22,31 @@ pub struct Args {
     /// The socket address of the attested TLS endpoint.
     #[arg(long, default_value = "0.0.0.0:7443")]
     pub listen: SocketAddr,
-    /// A tenant slot: a container the host declares. Repeated for each.
+    /// A slot: a place for a container, which the host declares. Repeated for
+    /// each.
     #[arg(long = "slot")]
     pub slots: Vec<String>,
     /// The directory of attached data disks, one entry per disk.
     #[arg(long, default_value = "/dev/disk/azure/scsi1")]
     pub data_disks: PathBuf,
-    /// The control plane's bearer token, which listing and sleeping tenants
+    /// The control plane's bearer token, which listing and sleeping containers
     /// take. Without it, an Azure host reads it from its user data; without
-    /// either, nothing may list or sleep tenants.
+    /// either, nothing may list or sleep containers.
     #[arg(long)]
     pub control_token_file: Option<PathBuf>,
-    /// With `--platform none`: the VNC server that every tenant's desktop
+    /// With `--platform none`: the VNC server that every container's desktop
     /// shows.
     #[arg(long, default_value = "127.0.0.1:5901")]
     pub fake_desktop: SocketAddr,
-    /// With `--platform none`: the sound encoder that every tenant's desktop
-    /// plays.
+    /// With `--platform none`: the sound encoder that every container's
+    /// desktop plays.
     #[arg(long, default_value = "127.0.0.1:5902")]
     pub fake_audio: SocketAddr,
-    /// With `--platform none`: the browser service that every tenant's
+    /// With `--platform none`: the browser service that every container's
     /// desktop runs.
     #[arg(long, default_value = "127.0.0.1:5903")]
     pub fake_browser: SocketAddr,
-    /// A tenant service the host has, by name, whose unit is
+    /// A container service the host has, by name, whose unit is
     /// `lexe-cloud-service-<name>@<slot>.service`. Repeated for each. With
     /// `--platform none`, it is `<name>=<command>`, and hostd runs the
     /// command with `sh -c` as the service.
@@ -73,12 +74,12 @@ pub enum PlatformArg {
 }
 
 /// Parses `--service <name>[=<command>]`, checking the name as a
-/// [`TenantService`] does.
+/// [`ContainerService`] does.
 fn parse_service(arg: &str) -> anyhow::Result<(String, Option<String>)> {
     let (name, command) = match arg.split_once('=') {
         Some((name, command)) => (name, Some(command.to_owned())),
         None => (arg, None),
     };
-    TenantService::new(name.to_owned(), serde_json::Value::Null)?;
+    ContainerService::new(name.to_owned(), serde_json::Value::Null)?;
     Ok((name.to_owned(), command))
 }

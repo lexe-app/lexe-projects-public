@@ -16,7 +16,7 @@ use axum::{
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
     hostd_api::HostdErrorKind,
-    ids::TenantId,
+    ids::ContainerId,
     keys::UserPk,
     session::{
         self, SessionId, SessionKey, SessionPk, SessionRequest,
@@ -46,7 +46,7 @@ pub struct Sessions {
 }
 
 struct Pending {
-    tenant_id: TenantId,
+    container_id: ContainerId,
     /// The stream it is bound to, if any.
     stream: Option<StreamKind>,
     key: SessionKey,
@@ -60,14 +60,14 @@ pub enum SessionError {
     BadRequest(String),
     /// Also for a tenant this host doesn't have, so that the answer doesn't
     /// say which tenants it has.
-    #[error("Not signed by the tenant's owner")]
+    #[error("Not signed by the container's owner")]
     NotOwner,
     #[error(
-        "No such session, or it expired or is for another tenant or stream"
+        "No such session, or it expired or is for another container or stream"
     )]
     NoSession,
-    #[error("Tenant {0} is not running")]
-    NotRunning(TenantId),
+    #[error("Container {0} is not running")]
+    NotRunning(ContainerId),
     #[error("Failed to reach the desktop")]
     NoDesktop(#[source] anyhow::Error),
     #[error("Failed to reach the desktop's sound")]
@@ -121,7 +121,7 @@ impl Sessions {
             .expect("Randomness is available");
         let session_id = SessionId::from_array(session_id);
         let pending = Pending {
-            tenant_id: request.tenant_id,
+            container_id: request.container_id,
             stream: request.stream,
             key,
             agreed_at: Instant::now(),
@@ -137,19 +137,19 @@ impl Sessions {
         })
     }
 
-    /// Takes session `id` to open `tenant_id`'s `stream` with, if it was
+    /// Takes session `id` to open `container_id`'s `stream` with, if it was
     /// agreed for that tenant within [`SESSION_TTL`], and [`opens`] that
     /// stream. A session opens once: one refused is gone all the same.
     pub fn open(
         &self,
         id: &SessionId,
-        tenant_id: &TenantId,
+        container_id: &ContainerId,
         stream: StreamKind,
     ) -> Result<SessionKey, SessionError> {
         let pending = self.pending.lock().unwrap().remove(id);
         match pending {
             Some(pending)
-                if pending.tenant_id == *tenant_id
+                if pending.container_id == *container_id
                     && pending.agreed_at.elapsed() < SESSION_TTL
                     && opens(pending.stream, stream) =>
                 Ok(pending.key),
@@ -173,10 +173,10 @@ pub async fn session(
     State(state): State<RouterState>,
     LxJson(request): LxJson<SessionRequest>,
 ) -> Result<LxJson<SessionResponse>, SessionError> {
-    let owner = state.tenants.owner(&request.tenant_id);
+    let owner = state.containers.owner(&request.container_id);
     let response = state.sessions.agree(&request, owner)?;
-    let tenant_id = &request.tenant_id;
-    tracing::info!("Agreed desktop session for tenant {tenant_id}");
+    let container_id = &request.container_id;
+    tracing::info!("Agreed desktop session for container {container_id}");
     Ok(LxJson(response))
 }
 
@@ -214,8 +214,8 @@ pub(crate) mod test {
     const SCREEN: StreamKind = StreamKind::Screen;
 
     /// The tenant every test session is for.
-    pub(crate) fn tenant() -> TenantId {
-        TenantId::from_array([1; 16])
+    pub(crate) fn container() -> ContainerId {
+        ContainerId::from_array([1; 16])
     }
 
     pub(crate) fn root_secret(byte: u8) -> RootSecret {
@@ -239,7 +239,7 @@ pub(crate) mod test {
         Arc::new(HostKey::new(key))
     }
 
-    /// The client's side (core's): a request for [`tenant`] signed with
+    /// The client's side (core's): a request for [`container`] signed with
     /// `root_secret`'s user key, and the client's ephemeral key, which
     /// [`session::agree`] takes with hostd's answer.
     pub(crate) fn client(
@@ -248,7 +248,7 @@ pub(crate) mod test {
         let client_key = ClientKey::generate(&SystemRandom::new());
         let request = SessionRequest::sign(
             &root_secret.derive_user_key_pair(),
-            tenant(),
+            container(),
             *client_key.pk(),
             Nonce::new([3; 32]),
         );
@@ -274,11 +274,11 @@ pub(crate) mod test {
         let key =
             session::agree(&request, &response, client_key, cert_key).unwrap();
         let id = &response.session_id;
-        let host_side = sessions.open(id, &tenant(), SCREEN).unwrap();
+        let host_side = sessions.open(id, &container(), SCREEN).unwrap();
         assert_eq!(key.expose_secret(), host_side.expose_secret());
 
         // A session opens once.
-        let err = sessions.open(id, &tenant(), SCREEN).unwrap_err();
+        let err = sessions.open(id, &container(), SCREEN).unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
     }
 
@@ -310,13 +310,13 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn sessions_open_for_their_tenant_until_they_expire() {
+    fn sessions_open_for_their_container_until_they_expire() {
         let sessions = Sessions::new(host_key());
         let owner = Some(root_secret(1).derive_user_pk());
         let (request, _) = client(&root_secret(1));
 
         let response = sessions.agree(&request, owner).unwrap();
-        let other = TenantId::from_array([2; 16]);
+        let other = ContainerId::from_array([2; 16]);
         let err = sessions
             .open(&response.session_id, &other, SCREEN)
             .unwrap_err();
@@ -331,7 +331,7 @@ pub(crate) mod test {
             .get_mut(&id)
             .unwrap()
             .agreed_at -= SESSION_TTL;
-        let err = sessions.open(&id, &tenant(), SCREEN).unwrap_err();
+        let err = sessions.open(&id, &container(), SCREEN).unwrap_err();
         assert!(matches!(err, SessionError::NoSession), "{err}");
     }
 
@@ -364,7 +364,7 @@ pub(crate) mod test {
                 };
                 let response = sessions.agree(&request, owner).unwrap();
                 let id = &response.session_id;
-                match sessions.open(id, &tenant(), stream) {
+                match sessions.open(id, &container(), stream) {
                     Ok(host_side) => {
                         assert!(opens, "{case}");
                         let cert_key = host_key.public_key();
@@ -382,7 +382,7 @@ pub(crate) mod test {
                 }
                 // Not even its own stream opens it now.
                 let own = bound.unwrap_or(Screen);
-                let err = sessions.open(id, &tenant(), own).unwrap_err();
+                let err = sessions.open(id, &container(), own).unwrap_err();
                 assert!(matches!(err, SessionError::NoSession), "{case}");
             }
         }
@@ -395,7 +395,7 @@ pub(crate) mod test {
         let owner = Some(root_secret.derive_user_pk());
         let request = SessionRequest::sign(
             &root_secret.derive_user_key_pair(),
-            tenant(),
+            container(),
             SessionPk::new([4; 65]),
             Nonce::new([3; 32]),
         );

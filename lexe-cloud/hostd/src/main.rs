@@ -19,6 +19,7 @@ mod azure;
 mod browser;
 mod cli;
 mod command;
+mod containers;
 mod desktop;
 mod extract;
 mod kms;
@@ -31,7 +32,6 @@ mod runner;
 mod services;
 mod session;
 mod storage;
-mod tenants;
 mod tls;
 mod tpm;
 

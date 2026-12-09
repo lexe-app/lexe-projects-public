@@ -20,8 +20,8 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, ReleasePolicy};
 use lexe_cloud_core::{
     attest::Nonce,
-    hostd_api::{Empty, ProvisionRequest, ProvisionWait, TenantService},
-    ids::{DataDiskId, InstanceId, TenantId},
+    hostd_api::{ContainerService, Empty, ProvisionRequest, ProvisionWait},
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::{HostSecret, UserPk},
     kms::{
         CachedKeyResponse, CertKey, ForgetRequest, HandoffBeginResponse,
@@ -428,7 +428,7 @@ impl Kms {
         let ReleaseRequest {
             owner,
             nonce,
-            tenant_id,
+            container_id,
             target,
             provision_key,
         } = request;
@@ -474,13 +474,13 @@ impl Kms {
             return Err(KmsError::BlankDisk);
         }
         let key_request = ProvisionKeyRequest {
-            tenant_id: *tenant_id,
+            container_id: *container_id,
             instance_id: cached_key.instance_id,
             data_disk_id: cached_key.data_disk_id,
             nonce: *nonce,
         };
         let provision = ProvisionRequest {
-            tenant_id: *tenant_id,
+            container_id: *container_id,
             instance_id: cached_key.instance_id,
             data_disk_id: cached_key.data_disk_id,
             expect_existing: true,
@@ -508,10 +508,11 @@ impl Kms {
             at: unix_secs(SystemTime::now()),
             release: target.release.clone(),
             host: target.host,
-            tenant_id: *tenant_id,
+            container_id: *container_id,
         };
         tracing::info!(
-            %owner, %tenant_id, host = %target.host, release = %target.release,
+            %owner, %container_id, host = %target.host,
+            release = %target.release,
             "Released a cached key"
         );
         held.record(owner, record, now_instant);
@@ -1080,7 +1081,7 @@ impl VerifiedTarget {
 
 /// The host's key service, or 404 `NoKms` without one. Unless
 /// `reads_only`, the host is a key host from then on, or else 409
-/// `TenantHost` if it runs tenants.
+/// `ContainerHost` if it runs tenants.
 async fn kms_of(
     state: &RouterState,
     reads_only: bool,
@@ -1096,7 +1097,7 @@ async fn kms_of(
 /// `POST /keys/kms`, with the control plane's token: makes this host a KMS
 /// host now, before any client asks it for a key, so that its attestation
 /// says so from then on. Again on a KMS host, it does nothing; a tenant host
-/// refuses it with 409 `TenantHost`.
+/// refuses it with 409 `ContainerHost`.
 pub async fn kms(
     _: ControlPlane,
     State(state): State<RouterState>,
@@ -1291,9 +1292,10 @@ mod helpers {
         let digest = Sha256Digest::new([u8::MAX; 32]);
         let version = semver::Version::new(max, max, max);
         let age = LIMIT_WINDOW.as_secs() - 1;
-        let name = "a".repeat(TenantService::MAX_NAME_LEN);
-        let config = "a".repeat(TenantService::MAX_CONFIG_LEN - "\"\"".len());
-        let service = TenantService::new(name, config.into())
+        let name = "a".repeat(ContainerService::MAX_NAME_LEN);
+        let config =
+            "a".repeat(ContainerService::MAX_CONFIG_LEN - "\"\"".len());
+        let service = ContainerService::new(name, config.into())
             .expect("The largest service is a service");
         let cached_key = HeldCachedKey {
             instance_id: InstanceId::from_array(id),
@@ -1307,7 +1309,7 @@ mod helpers {
             at: max,
             release: version.clone(),
             host: digest,
-            tenant_id: TenantId::from_array(id),
+            container_id: ContainerId::from_array(id),
         };
         let owner = HandoffOwner {
             owner: UserPk::new([u8::MAX; 32]),
@@ -1362,8 +1364,8 @@ mod test {
     use axum::{http::StatusCode, response::IntoResponse};
     use lexe_cloud_core::{
         attest::{AttestationDoc, Evidence},
-        hostd_api::TenantService,
-        ids::{DataDiskId, InstanceId, TenantId},
+        hostd_api::ContainerService,
+        ids::{ContainerId, DataDiskId, InstanceId},
         kms::{CacheError, CachedKey, CachedKeyState, follow},
         log::ReleaseProof,
         provision::{ProvisionKey, ProvisionKeyResponse},
@@ -1482,21 +1484,22 @@ mod test {
             Ok(response.check(&request, host_pk).unwrap())
         }
 
-        /// A release of `owner`'s deposit to `target`, for `tenant`, with the
-        /// request as `tamper` leaves it. Returns the target's key and what
-        /// the key service sealed to it.
+        /// A release of `owner`'s deposit to `target`, for `container`, with
+        /// the request as `tamper` leaves it. Returns the target's key
+        /// and what the key service sealed to it.
         fn release_with(
             &self,
             owner: u8,
             target: &Target,
-            tenant: u8,
+            container: u8,
             tamper: impl FnOnce(&mut ReleaseRequest),
         ) -> Result<(ProvisionKey, SealedProvisionRequest), KmsError> {
             let begin = ReleaseBeginRequest {
                 owner: owner_pk(owner),
             };
             let nonce = self.service.begin(&begin)?.nonce;
-            let (key, mut request) = request_for(owner, target, tenant, nonce);
+            let (key, mut request) =
+                request_for(owner, target, container, nonce);
             tamper(&mut request);
             let sealed = self.service.release(&request, SystemTime::now())?;
             Ok((key, sealed))
@@ -1506,9 +1509,9 @@ mod test {
             &self,
             owner: u8,
             target: &Target,
-            tenant: u8,
+            container: u8,
         ) -> Result<(ProvisionKey, SealedProvisionRequest), KmsError> {
-            self.release_with(owner, target, tenant, |_| ())
+            self.release_with(owner, target, container, |_| ())
         }
     }
 
@@ -1559,15 +1562,15 @@ mod test {
             }
         }
 
-        /// Its signed provision key for `tenant` and [`cached_key`]'s ids.
+        /// Its signed provision key for `container` and [`cached_key`]'s ids.
         fn provision_key(
             &self,
-            tenant: u8,
+            container: u8,
             nonce: Nonce,
             data_disk: DataDiskState,
         ) -> (ProvisionKey, ProvisionKeyResponse) {
             let request = ProvisionKeyRequest {
-                tenant_id: TenantId::from_array([tenant; 16]),
+                container_id: ContainerId::from_array([container; 16]),
                 instance_id: cached_key(0).instance_id,
                 data_disk_id: cached_key(0).data_disk_id,
                 nonce,
@@ -1580,19 +1583,19 @@ mod test {
     }
 
     /// The control plane's request for a release of `owner`'s deposit to
-    /// `target`, for `tenant`, with `nonce`, and the target's key.
+    /// `target`, for `container`, with `nonce`, and the target's key.
     fn request_for(
         owner: u8,
         target: &Target,
-        tenant: u8,
+        container: u8,
         nonce: Nonce,
     ) -> (ProvisionKey, ReleaseRequest) {
         let (key, provision_key) =
-            target.provision_key(tenant, nonce, DataDiskState::Existing);
+            target.provision_key(container, nonce, DataDiskState::Existing);
         let request = ReleaseRequest {
             owner: owner_pk(owner),
             nonce,
-            tenant_id: TenantId::from_array([tenant; 16]),
+            container_id: ContainerId::from_array([container; 16]),
             target: target.attestation(nonce),
             provision_key,
         };
@@ -1606,7 +1609,7 @@ mod test {
     /// `owner`'s deposit, for desktop `02…` and disk `03…`, with the tenant
     /// service `lexebot`.
     fn cached_key(owner: u8) -> CachedKey {
-        let service = TenantService::new("lexebot".to_owned(), "cfg".into());
+        let service = ContainerService::new("lexebot".to_owned(), "cfg".into());
         CachedKey {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
@@ -1809,7 +1812,7 @@ mod test {
             at,
             release: semver::Version::new(0, 1, 0),
             host: Sha256Digest::new([1; 32]),
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
         };
         kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         // Owner 2's latest record is newer than owner 3's, its first older.
@@ -1927,7 +1930,7 @@ mod test {
 
         let (key, sealed) = kms_host.release(1, &target, 7).unwrap();
         let provision = key.open(&sealed).unwrap();
-        assert_eq!(provision.tenant_id, TenantId::from_array([7; 16]));
+        assert_eq!(provision.container_id, ContainerId::from_array([7; 16]));
         assert_eq!(provision.instance_id, cached_key(1).instance_id);
         assert_eq!(provision.data_disk_id, cached_key(1).data_disk_id);
         assert!(provision.expect_existing);
@@ -1944,7 +1947,7 @@ mod test {
             panic!("{records:?}");
         };
         assert_eq!(record.release, semver::Version::new(0, 1, 0));
-        assert_eq!(record.tenant_id, TenantId::from_array([7; 16]));
+        assert_eq!(record.container_id, ContainerId::from_array([7; 16]));
         let vm_a = Sha256Digest::new(sha256::digest(b"vm-a").to_array());
         assert_eq!(record.host, vm_a);
 
@@ -2051,7 +2054,7 @@ mod test {
                 r.provision_key =
                     other.provision_key(7, nonce, DataDiskState::Existing).1;
             },
-            |r| r.tenant_id = TenantId::from_array([8; 16]),
+            |r| r.container_id = ContainerId::from_array([8; 16]),
             // A key whose answer was tampered with.
             |r| r.provision_key.data_disk = DataDiskState::Absent,
             // No AK certificate, or a TDX document, which names no VM.
@@ -2076,7 +2079,7 @@ mod test {
         // A provision key for another desktop's ids.
         let err = kms_host.release_with(1, &target, 7, |r| {
             let request = ProvisionKeyRequest {
-                tenant_id: r.tenant_id,
+                container_id: r.container_id,
                 instance_id: InstanceId::from_array([9; 16]),
                 data_disk_id: cached_key(1).data_disk_id,
                 nonce: r.nonce,
@@ -2191,7 +2194,7 @@ mod test {
                     at,
                     release: semver::Version::new(0, 1, 0),
                     host: Sha256Digest::new([1; 32]),
-                    tenant_id: TenantId::from_array([1; 16]),
+                    container_id: ContainerId::from_array([1; 16]),
                 };
                 s.held.record(&owner_pk(1), record, Instant::now());
             }
@@ -2748,7 +2751,7 @@ mod test {
                     at: 1,
                     release: semver::Version::new(0, 1, 0),
                     host: Sha256Digest::new([1; 32]),
-                    tenant_id: TenantId::from_array([1; 16]),
+                    container_id: ContainerId::from_array([1; 16]),
                 };
                 host.serving(|s| {
                     let owner = s.held.owners.entry(owner_pk(9)).or_default();
@@ -3096,7 +3099,7 @@ mod test {
         };
         let config = "a".repeat(config_len - "\"\"".len());
         let service =
-            TenantService::new("lexebot".to_owned(), config.into()).unwrap();
+            ContainerService::new("lexebot".to_owned(), config.into()).unwrap();
         let link = HandoffLink {
             at,
             ..link(&KmsHost::fake(), &KmsHost::fake())
@@ -3122,7 +3125,7 @@ mod test {
                     at,
                     release: version.clone(),
                     host: Sha256Digest::new(id(index, 5)),
-                    tenant_id: TenantId::from_array([6; 16]),
+                    container_id: ContainerId::from_array([6; 16]),
                 };
                 HandoffOwner {
                     owner,
@@ -3161,7 +3164,7 @@ mod test {
     #[test]
     fn the_largest_handoff_fits_the_limit() {
         let owners = 8;
-        let config_len = TenantService::MAX_CONFIG_LEN;
+        let config_len = ContainerService::MAX_CONFIG_LEN;
         let state = handoff_state(owners, config_len, MAX_RECORDS, true);
         let (old, new) = (holding(KmsHost::fake(), state), KmsHost::fake());
         let sealed = Handoff::begin(&old, &new).sealed();
@@ -3185,7 +3188,7 @@ mod test {
     fn measure_handoffs() {
         const OWNERS: u32 = 4096;
         const MB: f64 = 1e6;
-        let largest = TenantService::MAX_CONFIG_LEN;
+        let largest = ContainerService::MAX_CONFIG_LEN;
         let sizes = [("ordinary", 1000, 8), ("largest", largest, MAX_RECORDS)];
         for (size, config_len, records) in sizes {
             let before = heap::used();

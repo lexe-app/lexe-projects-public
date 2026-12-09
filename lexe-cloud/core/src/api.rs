@@ -22,7 +22,7 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::{
     attest::Nonce,
     hostd_api,
-    ids::{DataDiskId, HostId, InstanceId, TenantId},
+    ids::{ContainerId, DataDiskId, HostId, InstanceId},
     keys::UserPk,
     log::{LogEntry, SignedNote},
     measure::{Measurements, Sha256Digest},
@@ -336,7 +336,8 @@ pub enum WakeFailure {
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Placement {
     pub host_id: HostId,
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     /// hostd's attested TLS endpoint, where the client provisions the
     /// tenant, once the host has an address. The desktop's data disk is
     /// attached there once the desktop is awake.
@@ -384,7 +385,8 @@ pub struct FleetHost {
     pub attestation: Option<AttestationCheck>,
     /// How many tenants it can hold: 1 on the dedicated tier.
     pub capacity: u32,
-    pub tenants: Vec<FleetTenant>,
+    #[serde(rename = "tenants")]
+    pub containers: Vec<FleetContainer>,
     /// `None` for hosts that report none yet.
     pub load: Option<HostLoad>,
     /// Unix seconds.
@@ -466,15 +468,16 @@ impl FleetRelease {
 
 /// A tenant on a [`FleetHost`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct FleetTenant {
-    pub tenant_id: TenantId,
+pub struct FleetContainer {
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     pub instance_id: InstanceId,
     pub user_pk: UserPk,
-    pub state: TenantState,
+    pub state: ContainerState,
     /// What hostd reports of it, once its client has provisioned it.
-    pub provisioned: Option<hostd_api::TenantState>,
+    pub provisioned: Option<hostd_api::ContainerState>,
     /// `None` until its host reports it, while it runs.
-    pub load: Option<TenantLoad>,
+    pub load: Option<ContainerLoad>,
     /// Everything its desktop has sent, in bytes. `None` from a fleet that
     /// doesn't count it, as dev's.
     pub sent_bytes: Option<u64>,
@@ -483,7 +486,7 @@ pub struct FleetTenant {
 /// Whether a tenant is running.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TenantState {
+pub enum ContainerState {
     /// Placed, while its host boots or attaches its data disk.
     Waking,
     Awake,
@@ -502,7 +505,7 @@ pub struct HostLoad {
 
 /// A tenant's resource use, as of its host's last report.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-pub struct TenantLoad {
+pub struct ContainerLoad {
     /// Of its host's CPU.
     pub cpu_percent: u8,
     pub mem_used_mib: u32,
@@ -1091,7 +1094,7 @@ mod test {
     fn placement_json_snapshot() {
         let placement = Placement {
             host_id: HostId::from_array([1; 16]),
-            tenant_id: TenantId::from_array([2; 16]),
+            container_id: ContainerId::from_array([2; 16]),
             hostd_url: Some("https://hostd".to_owned()),
             host_ready: true,
         };
@@ -1109,13 +1112,13 @@ mod test {
     /// Pins the names of a host on the admin page, and of its tenants.
     #[test]
     fn fleet_host_json_snapshot() {
-        let tenant = FleetTenant {
-            tenant_id: TenantId::from_array([2; 16]),
+        let container = FleetContainer {
+            container_id: ContainerId::from_array([2; 16]),
             instance_id: InstanceId::from_array([3; 16]),
             user_pk: UserPk::new([4; 32]),
-            state: TenantState::Awake,
+            state: ContainerState::Awake,
             provisioned: None,
-            load: Some(TenantLoad {
+            load: Some(ContainerLoad {
                 cpu_percent: 5,
                 mem_used_mib: 6,
             }),
@@ -1129,7 +1132,7 @@ mod test {
             measurements: None,
             attestation: None,
             capacity: 4,
-            tenants: vec![tenant],
+            containers: vec![container],
             load: None,
             booted_at: 8,
             kms_host: true,

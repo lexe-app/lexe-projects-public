@@ -10,7 +10,7 @@ use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_core::{
     api::{AttestRequest, AuthResponse, Desktop, SignedRequest},
     attest::{AttestationDoc, Nonce},
-    hostd_api::{ErrorCode, ErrorResponse, TenantStatus},
+    hostd_api::{ContainerStatus, ErrorCode, ErrorResponse},
     ids::InstanceId,
     provision::{
         ProvisionKeyRequest, ProvisionKeyResponse, SealedProvisionRequest,
@@ -214,17 +214,17 @@ impl CloudClient {
         token: &str,
         instance_id: &InstanceId,
         sealed: &SealedProvisionRequest,
-    ) -> Result<TenantStatus, CloudError> {
+    ) -> Result<ContainerStatus, CloudError> {
         let path = format!("/relay/{instance_id}/provision");
         self.post(&path, Some(token), sealed).await
     }
 
     /// The desktop on its host, as the relay says.
-    pub async fn tenant(
+    pub async fn container(
         &self,
         token: &str,
         instance_id: &InstanceId,
-    ) -> Result<TenantStatus, CloudError> {
+    ) -> Result<ContainerStatus, CloudError> {
         let url = self.url(&format!("/relay/{instance_id}/tenant"));
         send(self.http.get(url).bearer_auth(token)).await
     }

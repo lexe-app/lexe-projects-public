@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     attest::Nonce,
     hostd_api::ProvisionRequest,
-    ids::{DataDiskId, InstanceId, TenantId},
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::secret_json,
     session::HostSig,
 };
@@ -39,7 +39,8 @@ use crate::{
 /// these ids to.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProvisionKeyRequest {
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     /// The nonce the client verified the host's attestation document with.
@@ -75,7 +76,8 @@ pub enum DataDiskState {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SealedProvisionRequest {
     /// Whose provision key opens `sealed`.
-    pub tenant_id: TenantId,
+    #[serde(rename = "tenant_id")]
+    pub container_id: ContainerId,
     /// HPKE's `enc || ct`. Hex.
     #[serde(with = "hexstr_or_bytes")]
     pub sealed: Vec<u8>,
@@ -103,8 +105,8 @@ pub enum SealError {
 /// Why hostd refused a sealed provision request.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
-    #[error("The provision key is for another tenant")]
-    OtherTenant,
+    #[error("The provision key is for another container")]
+    OtherContainer,
     #[error("The sealed request does not open with the provision key")]
     Hpke(#[from] hpke::Error),
     /// Without serde's message, which may quote the request.
@@ -132,7 +134,7 @@ pub fn transcript(
     [
         DOMAIN_SEPARATOR,
         request.nonce.as_slice(),
-        request.tenant_id.as_slice(),
+        request.container_id.as_slice(),
         request.instance_id.as_slice(),
         request.data_disk_id.as_slice(),
         provision_pk.as_slice(),
@@ -173,7 +175,7 @@ impl ProvisionKeyResponse {
             plaintext.expose_secret(),
         )?;
         Ok(SealedProvisionRequest {
-            tenant_id: request.tenant_id,
+            container_id: request.container_id,
             sealed,
         })
     }
@@ -218,8 +220,8 @@ impl ProvisionKey {
         self,
         sealed: &SealedProvisionRequest,
     ) -> Result<ProvisionRequest, OpenError> {
-        if sealed.tenant_id != self.request.tenant_id {
-            return Err(OpenError::OtherTenant);
+        if sealed.container_id != self.request.container_id {
+            return Err(OpenError::OtherContainer);
         }
         let plaintext = SecretVec::new(self.key_pair.open(
             &self.transcript(),
@@ -242,7 +244,7 @@ impl ProvisionKeyRequest {
     /// Whether `provision` is for this request's tenant, instance and data
     /// disk.
     fn has_ids_of(&self, provision: &ProvisionRequest) -> bool {
-        provision.tenant_id == self.tenant_id
+        provision.container_id == self.container_id
             && provision.instance_id == self.instance_id
             && provision.data_disk_id == self.data_disk_id
     }
@@ -265,7 +267,7 @@ mod test {
 
     fn request() -> ProvisionKeyRequest {
         ProvisionKeyRequest {
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             nonce: Nonce::new([4; 32]),
@@ -280,7 +282,7 @@ mod test {
     fn provision() -> ProvisionRequest {
         let ids = request();
         ProvisionRequest::new(
-            ids.tenant_id,
+            ids.container_id,
             ids.instance_id,
             ids.data_disk_id,
             &root_secret(),
@@ -363,7 +365,7 @@ mod test {
         assert_eq!(absent, serde_json::json!("absent"));
 
         let sealed = SealedProvisionRequest {
-            tenant_id: TenantId::from_array([1; 16]),
+            container_id: ContainerId::from_array([1; 16]),
             sealed: vec![8; 3],
         };
         let json = serde_json::json!({
@@ -416,7 +418,7 @@ mod test {
             let sealed = seal(&host, &response).unwrap();
             let opened = key.open(&sealed).unwrap();
 
-            assert_eq!(opened.tenant_id, request().tenant_id);
+            assert_eq!(opened.container_id, request().container_id);
             assert_eq!(opened.instance_id, request().instance_id);
             assert_eq!(opened.data_disk_id, request().data_disk_id);
             let expect_existing = data_disk == DataDiskState::Existing;
@@ -477,7 +479,7 @@ mod test {
                 ..request()
             },
             ProvisionKeyRequest {
-                tenant_id: TenantId::from_array([9; 16]),
+                container_id: ContainerId::from_array([9; 16]),
                 ..request()
             },
             ProvisionKeyRequest {
@@ -517,10 +519,10 @@ mod test {
 
         // Named for another tenant, or tampered with.
         let (key, response) = host.issue(request(), DataDiskState::Existing);
-        let mut other_tenant = seal(&host, &response).unwrap();
-        other_tenant.tenant_id = TenantId::from_array([9; 16]);
-        let err = key.open(&other_tenant).unwrap_err();
-        assert!(matches!(err, OpenError::OtherTenant), "{err}");
+        let mut other_container = seal(&host, &response).unwrap();
+        other_container.container_id = ContainerId::from_array([9; 16]);
+        let err = key.open(&other_container).unwrap_err();
+        assert!(matches!(err, OpenError::OtherContainer), "{err}");
         let (key, response) = host.issue(request(), DataDiskState::Existing);
         let mut tampered = seal(&host, &response).unwrap();
         tampered.sealed[40] ^= 1;
@@ -542,7 +544,7 @@ mod test {
                 p.data_disk_id = DataDiskId::from_array([9; 16])
             },
             |p: &mut ProvisionRequest| {
-                p.tenant_id = TenantId::from_array([9; 16])
+                p.container_id = ContainerId::from_array([9; 16])
             },
         ];
         for mismatch in mismatched {
@@ -556,7 +558,7 @@ mod test {
                 .seal(&mut rng, &key.transcript(), &[], &plaintext)
                 .unwrap();
             let sealed = SealedProvisionRequest {
-                tenant_id: request().tenant_id,
+                container_id: request().container_id,
                 sealed,
             };
             let err = key.open(&sealed).unwrap_err();

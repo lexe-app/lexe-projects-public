@@ -34,9 +34,9 @@ use lexe_cloud_core::{
     },
     attest::{AttestationDoc, Nonce},
     hostd_api::{
-        HostdErrorKind, ProvisionRequest, ProvisionWait, TenantService,
+        ContainerService, HostdErrorKind, ProvisionRequest, ProvisionWait,
     },
-    ids::{DataDiskId, InstanceId, TenantId},
+    ids::{ContainerId, DataDiskId, InstanceId},
     keys::UserPk,
     kms::TargetPolicy,
     log::{Floor, LogPolicy},
@@ -129,7 +129,7 @@ enum Placed {
 /// the client uses.
 #[derive(Deserialize)]
 struct TenantStatus {
-    tenant_id: TenantId,
+    tenant_id: ContainerId,
     #[serde(flatten)]
     state: TenantState,
 }
@@ -591,9 +591,9 @@ impl Ctx {
         // one, so the host's attestation and its key, for one nonce, are
         // fetched while the tenant is read, and dropped if it is provisioned.
         let (instance, tenant) =
-            (placed.instance_id, placed.placement.tenant_id);
+            (placed.instance_id, placed.placement.container_id);
         let key_request = ProvisionKeyRequest {
-            tenant_id: tenant,
+            container_id: tenant,
             instance_id: instance,
             data_disk_id: placed.data_disk_id,
             nonce: Nonce::new(SysRng::new().gen_bytes()),
@@ -996,7 +996,7 @@ impl Ctx {
         let service = self.home_service(home)?;
         let sealed = self.with_keys(|keys| {
             let mut request = ProvisionRequest::new(
-                key_request.tenant_id,
+                key_request.container_id,
                 key_request.instance_id,
                 key_request.data_disk_id,
                 &keys.root,
@@ -1030,7 +1030,7 @@ impl Ctx {
     async fn provisioned(
         &self,
         instance: InstanceId,
-        tenant: TenantId,
+        tenant: ContainerId,
     ) -> bool {
         let status = self.tenant(instance).await;
         status.is_ok_and(|status| {
@@ -1053,7 +1053,7 @@ impl Ctx {
         &self,
         home: HomeId,
         instance: InstanceId,
-        tenant: TenantId,
+        tenant: ContainerId,
         disk: DataDiskId,
     ) {
         let token = Arc::new(());
@@ -1217,7 +1217,7 @@ impl Ctx {
     pub(super) fn home_service(
         &self,
         home: HomeId,
-    ) -> Result<TenantService, TaskError> {
+    ) -> Result<ContainerService, TaskError> {
         let account = self.lock().account.clone().ok_or(TaskError::Stopped)?;
         // Only dev's backend serves fakes of the providers.
         let backend_url = &self.config.backend_url;
@@ -1233,7 +1233,7 @@ impl Ctx {
             account_pk: *keys.account.public_key(),
             connect_url,
         })?;
-        TenantService::new(Self::SERVICE.to_owned(), config.service_config())
+        ContainerService::new(Self::SERVICE.to_owned(), config.service_config())
             .map_err(|e| TaskError::other(&e.to_string()))
     }
 

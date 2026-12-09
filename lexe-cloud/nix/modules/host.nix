@@ -324,7 +324,7 @@ in
       // lib.mapAttrs' (
         name: service:
         lib.nameValuePair "${serviceUnit name}@" {
-          description = "lexe.cloud tenant service ${name} in %i";
+          description = "lexe.cloud container service ${name} in %i";
           # Nothing of a tenant outlives hostd: the service stops with it, even
           # if it crashes, and before it when it stops.
           bindsTo = [ "lexe-cloud-hostd.service" ];

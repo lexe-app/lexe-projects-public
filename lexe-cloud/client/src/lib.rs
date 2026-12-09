@@ -25,10 +25,10 @@ use lexe_cloud_attest::{Expect, Verified, fetch};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
-        ControlToken, Empty, ErrorResponse, HostdErrorKind, LoadReport,
-        ProvisionRequest, TenantStatus,
+        ContainerStatus, ControlToken, Empty, ErrorResponse, HostdErrorKind,
+        LoadReport, ProvisionRequest,
     },
-    ids::TenantId,
+    ids::ContainerId,
     kms::{
         CachedKeyResponse, Handoffs, RecordsRequest, RecordsResponse,
         SealedCachedKey, SealingKeyRequest, SealingKeyResponse,
@@ -191,7 +191,7 @@ impl HostClient {
     pub async fn provision(
         &self,
         request: &ProvisionRequest,
-    ) -> anyhow::Result<TenantStatus> {
+    ) -> anyhow::Result<ContainerStatus> {
         let url = format!("{}/provision", self.url);
         send(self.client.post(url).json(request)).await
     }
@@ -231,10 +231,10 @@ impl HostClient {
     }
 
     /// Every tenant on the host, with the host's control-plane bearer token.
-    pub async fn tenants(
+    pub async fn containers(
         &self,
         control_token: &ControlToken,
-    ) -> anyhow::Result<Vec<TenantStatus>> {
+    ) -> anyhow::Result<Vec<ContainerStatus>> {
         let url = format!("{}/tenants", self.url);
         let token = control_token.expose_secret();
         send(self.client.get(url).bearer_auth(token)).await
@@ -274,10 +274,10 @@ impl HostClient {
     /// bearer token.
     pub async fn sleep(
         &self,
-        tenant_id: &TenantId,
+        container_id: &ContainerId,
         control_token: &ControlToken,
     ) -> anyhow::Result<()> {
-        let url = format!("{}/tenants/{tenant_id}/sleep", self.url);
+        let url = format!("{}/tenants/{container_id}/sleep", self.url);
         let token = control_token.expose_secret();
         let request = self.client.post(url).bearer_auth(token);
         send::<Empty>(request).await.map(|Empty {}| ())

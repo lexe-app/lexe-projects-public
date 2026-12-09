@@ -23,10 +23,10 @@ use tokio::process::Command;
 use crate::{
     azure::AzureCvm,
     command,
+    containers::ContainerError,
     desktop::{self, Servers},
     services::{ChildServices, ServiceStart, SystemdServices},
     storage::{self, DataDisk, NewVolume, OpenError},
-    tenants::TenantError,
 };
 
 /// How long starting or stopping a container may take.
@@ -132,15 +132,15 @@ impl Runner {
     pub async fn make_root(
         &self,
         req: &ProvisionRequest,
-    ) -> Result<Option<NewVolume>, TenantError> {
-        let (id, tenant_id) = (&req.instance_id, &req.tenant_id);
+    ) -> Result<Option<NewVolume>, ContainerError> {
+        let (id, container_id) = (&req.instance_id, &req.container_id);
         let key = req.host_secret.derive_instance_key(id);
         let made = match self {
             Self::Systemd(_) =>
-                storage::make_instance_volume(id, tenant_id, &key).await?,
+                storage::make_instance_volume(id, container_id, &key).await?,
             Self::Fake(fake) => {
                 let made =
-                    NewVolume::create(fake.instances.path(), id, tenant_id)?;
+                    NewVolume::create(fake.instances.path(), id, container_id)?;
                 if made.is_some() {
                     let key_hash = sha256::digest(key.expose_secret());
                     fake.roots.lock().unwrap().insert(*id, key_hash);
@@ -160,7 +160,7 @@ impl Runner {
         slot: &str,
         req: &ProvisionRequest,
         new: Option<NewVolume>,
-    ) -> Result<Option<NewVolume>, TenantError> {
+    ) -> Result<Option<NewVolume>, ContainerError> {
         let id = &req.instance_id;
         let key = req.host_secret.derive_instance_key(id);
         match self {
@@ -173,7 +173,10 @@ impl Runner {
 
     /// Starts the container in `slot` on its root, which returns once it
     /// has booted as far as it does without its home (`tenant.nix`).
-    pub async fn start_container(&self, slot: &str) -> Result<(), TenantError> {
+    pub async fn start_container(
+        &self,
+        slot: &str,
+    ) -> Result<(), ContainerError> {
         match self {
             Self::Systemd(_) =>
                 systemctl("start", &[container_unit(slot)]).await?,
@@ -195,7 +198,7 @@ impl Runner {
         req: &ProvisionRequest,
         disk: &DataDisk,
         new: Option<NewVolume>,
-    ) -> Result<(), TenantError> {
+    ) -> Result<(), ContainerError> {
         // Whether the data disk opens is what shows a wrong root secret, on
         // an instance volume made for this start, which is placed only after.
         match self {
@@ -217,7 +220,7 @@ impl Runner {
     pub async fn wait_for_desktop(
         &self,
         slot: &str,
-    ) -> Result<(), TenantError> {
+    ) -> Result<(), ContainerError> {
         match self {
             Self::Systemd(_) =>
                 desktop::wait_for_desktop(Servers::Containers, slot).await?,
@@ -233,7 +236,7 @@ impl Runner {
     pub async fn data_disk(
         &self,
         id: &DataDiskId,
-    ) -> Result<DataDiskState, TenantError> {
+    ) -> Result<DataDiskState, ContainerError> {
         let state = match self.find_data_disk(id).await? {
             Some(DataDisk::Labelled(_)) => DataDiskState::Existing,
             Some(DataDisk::Blank(_)) => DataDiskState::Blank,
@@ -244,12 +247,12 @@ impl Runner {
 
     /// The attached disk labelled `id`, or else the one the cloud attached
     /// for it, if it is blank. `None` while neither is attached, and
-    /// [`TenantError::DiskLookup`] while the cloud can't say which is which.
+    /// [`ContainerError::DiskLookup`] while the cloud can't say which is which.
     /// A fake host's disks have no paths.
     pub async fn find_data_disk(
         &self,
         id: &DataDiskId,
-    ) -> Result<Option<DataDisk>, TenantError> {
+    ) -> Result<Option<DataDisk>, ContainerError> {
         match self {
             Self::Systemd(systemd) => systemd.find_data_disk(id).await,
             Self::Fake(fake) if !fake.is_attached(id) => Ok(None),
@@ -264,7 +267,7 @@ impl Runner {
     pub async fn check_key(
         &self,
         req: &ProvisionRequest,
-    ) -> Result<(), TenantError> {
+    ) -> Result<(), ContainerError> {
         match self {
             Self::Systemd(systemd) => systemd.check_key(req).await,
             Self::Fake(fake) => fake.open_home(req),
@@ -334,14 +337,14 @@ impl SystemdRunner {
         slot: &str,
         req: &ProvisionRequest,
         found: &DataDisk,
-    ) -> Result<(), TenantError> {
+    ) -> Result<(), ContainerError> {
         let id = &req.data_disk_id;
         let disks = storage::attached_disks(&self.data_disks).await?;
         let disk = match found {
             DataDisk::Labelled(_) => storage::labelled_disk(&disks, id),
             DataDisk::Blank(path) => storage::blank_disk(&disks, path, id),
         };
-        let disk = match disk.map_err(TenantError::Conflict)? {
+        let disk = match disk.map_err(ContainerError::Conflict)? {
             Some(DataDisk::Blank(_)) if req.expect_existing =>
                 return Err(blank_but_expected(id)),
             Some(disk) => disk,
@@ -355,11 +358,11 @@ impl SystemdRunner {
     async fn check_key(
         &self,
         req: &ProvisionRequest,
-    ) -> Result<(), TenantError> {
+    ) -> Result<(), ContainerError> {
         let id = &req.data_disk_id;
         let disks = storage::attached_disks(&self.data_disks).await?;
         let labelled = storage::labelled_disk(&disks, id)
-            .map_err(TenantError::Conflict)?;
+            .map_err(ContainerError::Conflict)?;
         let Some(DataDisk::Labelled(disk)) = labelled else {
             return Err(detached(id));
         };
@@ -373,10 +376,10 @@ impl SystemdRunner {
     async fn find_data_disk(
         &self,
         id: &DataDiskId,
-    ) -> Result<Option<DataDisk>, TenantError> {
+    ) -> Result<Option<DataDisk>, ContainerError> {
         let disks = storage::attached_disks(&self.data_disks).await?;
         let labelled = storage::labelled_disk(&disks, id)
-            .map_err(TenantError::Conflict)?;
+            .map_err(ContainerError::Conflict)?;
         if labelled.is_some() {
             return Ok(labelled);
         }
@@ -384,11 +387,11 @@ impl SystemdRunner {
         // A new disk has no label: it is the one the control plane named for
         // the id. Any other blank disk may be another tenant's.
         let lun = self.azure.data_disk_lun(&id.azure_disk_name()).await;
-        let Some(lun) = lun.map_err(TenantError::DiskLookup)? else {
+        let Some(lun) = lun.map_err(ContainerError::DiskLookup)? else {
             return Ok(None);
         };
         let path = self.data_disks.join(format!("lun{lun}"));
-        storage::blank_disk(&disks, &path, id).map_err(TenantError::Conflict)
+        storage::blank_disk(&disks, &path, id).map_err(ContainerError::Conflict)
     }
 }
 
@@ -449,17 +452,17 @@ impl FakeRunner {
         &self,
         id: &InstanceId,
         key: &DiskKey,
-    ) -> Result<(), TenantError> {
+    ) -> Result<(), ContainerError> {
         let key_hash = sha256::digest(key.expose_secret());
         match self.roots.lock().unwrap().get(id) {
             Some(made_with) if *made_with == key_hash => Ok(()),
-            Some(_) => Err(TenantError::WrongRootSecret),
+            Some(_) => Err(ContainerError::WrongRootSecret),
             None => Err(anyhow!("No instance volume {id}").into()),
         }
     }
 
     /// Opens the data disk of `req`'s tenant, formatting it if it is blank.
-    fn open_home(&self, req: &ProvisionRequest) -> Result<(), TenantError> {
+    fn open_home(&self, req: &ProvisionRequest) -> Result<(), ContainerError> {
         let id = &req.data_disk_id;
         if !self.is_attached(id) {
             return Err(not_attached(id));
@@ -475,12 +478,12 @@ impl FakeRunner {
                 Ok(())
             }
             Entry::Occupied(entry) if *entry.get() == key_hash => Ok(()),
-            Entry::Occupied(_) => Err(TenantError::WrongRootSecret),
+            Entry::Occupied(_) => Err(ContainerError::WrongRootSecret),
         }
     }
 
     /// Fails a start at `step`, if a test asked for it.
-    fn fails_at(&self, step: StartStep) -> Result<(), TenantError> {
+    fn fails_at(&self, step: StartStep) -> Result<(), ContainerError> {
         #[cfg(test)]
         if *self.fail_at.lock().unwrap() == Some(step) {
             return Err(anyhow!("Failed at {step}").into());
@@ -490,7 +493,7 @@ impl FakeRunner {
     }
 }
 
-impl From<OpenError> for TenantError {
+impl From<OpenError> for ContainerError {
     fn from(e: OpenError) -> Self {
         match e {
             OpenError::WrongKey => Self::WrongRootSecret,
@@ -500,18 +503,18 @@ impl From<OpenError> for TenantError {
 }
 
 /// The running tenant's data disk `id` is no longer attached.
-pub fn detached(id: &DataDiskId) -> TenantError {
-    TenantError::Conflict(format!(
-        "The running tenant's data disk {id} is no longer attached"
+pub fn detached(id: &DataDiskId) -> ContainerError {
+    ContainerError::Conflict(format!(
+        "The running container's data disk {id} is no longer attached"
     ))
 }
 
-fn not_attached(id: &DataDiskId) -> TenantError {
-    TenantError::Conflict(format!("Data disk {id} is not attached"))
+fn not_attached(id: &DataDiskId) -> ContainerError {
+    ContainerError::Conflict(format!("Data disk {id} is not attached"))
 }
 
-fn blank_but_expected(id: &DataDiskId) -> TenantError {
-    TenantError::Conflict(format!(
+fn blank_but_expected(id: &DataDiskId) -> ContainerError {
+    ContainerError::Conflict(format!(
         "Data disk {id} is blank, and the request expects one with data"
     ))
 }

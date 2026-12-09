@@ -875,7 +875,7 @@ mod test {
         assert!(shown(key_host, Host::KeyHost));
         assert!(!shown(key_host, Host::CloudHome));
         assert!(!shown(None, Host::KeyHost));
-        let tenant = RecordedRole::Role(Role::TenantHost);
+        let tenant = RecordedRole::Role(Role::ContainerHost);
         for role in [RecordedRole::Unset, tenant, RecordedRole::Other] {
             assert!(!shown(Some(role), Host::KeyHost));
         }
