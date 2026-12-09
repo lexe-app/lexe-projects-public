@@ -6,9 +6,10 @@
 # /var/lib/waagent, is not run, and that one planted in its state
 # directory now is, so a run would show; that after a reboot /var has a
 # new key and filesystem, and neither the file nor the planted agent is
-# there or run; and that /var is made again after a power loss. A stand-in
-# for Azure's wire server answers protocol detection alone, which is as
-# far as the agent's daemon needs to get to choose an agent to run.
+# there or run; and that /var is made again after a power loss, and at
+# each of ten cold boots more. A stand-in for Azure's wire server answers
+# protocol detection alone, which is as far as the agent's daemon needs to
+# get to choose an agent to run.
 { azureModule, imageModule }:
 { lib, pkgs, ... }:
 let
@@ -117,6 +118,7 @@ in
       import os
       import subprocess
       import tempfile
+      import time
 
       # A copy-on-write disk over the image, with room for repart's /var.
       disk = tempfile.NamedTemporaryFile()
@@ -157,6 +159,14 @@ in
           machine.succeed("findmnt -n -o SOURCE /var | grep -x /dev/mapper/var")
           machine.succeed("cryptsetup status var | grep -E 'type: +PLAIN'")
           machine.fail("dumpe2fs -h /dev/mapper/var | grep -w has_journal")
+
+
+      def wait_for_var(bound):
+          """Waits for this boot's initrd to mount /var, at most `bound` s."""
+          deadline = time.monotonic() + bound
+          while "Mounted /sysroot/var." not in machine.get_console_log():
+              assert time.monotonic() < deadline, f"/var not mounted in {bound} s"
+              time.sleep(1)
 
 
       machine.start(allow_reboot=True)
@@ -211,5 +221,14 @@ in
           machine.wait_for_unit("multi-user.target")
           check_var()
           machine.fail("test -e /var/marker")
+
+      # Whether /var came up once turned on a race with udev, which boots
+      # under emulation lost about one time in six. Ten cold boots more, each
+      # only as far as /var's mount, would have caught it nine times in ten.
+      with subtest("At each of ten cold boots more, /var is made"):
+          for _ in range(10):
+              machine.crash()
+              machine.start()
+              wait_for_var(300)
     '';
 }
