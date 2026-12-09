@@ -549,6 +549,22 @@ mod seatbelt {
                 "(deny appleevent-send)",
                 "(deny mach-lookup \
                  (global-name \"com.apple.coreservices.appleevents\"))",
+                // Services, which apps perform outside the sandbox on what a
+                // command hands them. Their list can't be read, nor the port
+                // of an app that performs them reached, nor AppKit's services
+                // that run those made as workflows and those for sandboxed
+                // apps.
+                "(deny mach-lookup \
+                 (global-name \"com.apple.pbs.fetch_services\") \
+                 (global-name-regex #\"\\.ServiceProvider$\") \
+                 (xpc-service-name \
+                 \"com.apple.automator.xpc.workflowServiceRunner\") \
+                 (xpc-service-name \
+                 \"com.apple.appkit.xpc.sandboxedServiceRunner\"))",
+                // Shortcuts, which runs the user's shortcuts outside the
+                // sandbox: `shortcuts run`.
+                "(deny mach-lookup \
+                 (global-name \"com.apple.siri.VoiceShortcuts.xpc\"))",
                 // Other processes' control and read ports, which a debugger
                 // reads `lexebot`'s memory through.
                 "(deny mach-priv-task-port mach-task-read (target others))",
@@ -1435,6 +1451,28 @@ mod test {
              (global-name \"com.apple.storagekitd.dm\"))",
             "(deny file-unmount)",
             "(deny file-search)",
+        ] {
+            assert!(profile.lines().any(|line| line == rule), "{rule}");
+        }
+    }
+
+    /// Seatbelt refuses the services by which apps act for a command
+    /// outside the sandbox: Services and Shortcuts.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_refuses_services() {
+        let profile =
+            seatbelt::profile(&[], &[], &Whitelist::default()).unwrap();
+        for rule in [
+            "(deny mach-lookup \
+             (global-name \"com.apple.pbs.fetch_services\") \
+             (global-name-regex #\"\\.ServiceProvider$\") \
+             (xpc-service-name \
+             \"com.apple.automator.xpc.workflowServiceRunner\") \
+             (xpc-service-name \
+             \"com.apple.appkit.xpc.sandboxedServiceRunner\"))",
+            "(deny mach-lookup \
+             (global-name \"com.apple.siri.VoiceShortcuts.xpc\"))",
         ] {
             assert!(profile.lines().any(|line| line == rule), "{rule}");
         }

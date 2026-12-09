@@ -1249,6 +1249,29 @@ async fn commands_cant_reach_the_disk_services() {
     assert!(refused.contains("DiskManagement framework"), "{refused}");
 }
 
+/// A command can't reach the services by which apps act for it outside the
+/// sandbox: the list of Services, the port of an app that performs them,
+/// and Shortcuts. Each name is only looked up, which sends its service
+/// nothing, and outside the sandbox each is found.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_reach_services() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    for name in [
+        "com.apple.pbs.fetch_services",
+        "com.apple.finder.ServiceProvider",
+        "com.apple.siri.VoiceShortcuts.xpc",
+    ] {
+        let look_up = helpers::look_up(name);
+        let found = deep.run_outside(&look_up);
+        assert!(found.is_ok(), "{name}: {found:?}");
+        let refused = deep.run(&look_up).unwrap_err();
+        assert!(refused.contains("error 1100"), "{name}: {refused}");
+    }
+}
+
 /// With the home folder shared whole, and `~/.local` an absolute link to a
 /// folder of a drive not shared, a program in `~/.local/bin` is read, and
 /// not changed.
@@ -1352,6 +1375,24 @@ mod helpers {
              0x08000103, 15, state); \
              sys.exit(failed and os.strerror(ctypes.get_errno()))' \
              '{path}'"
+        )
+    }
+
+    /// A command that looks up the Mach service `name` by one
+    /// `bootstrap_look_up` call, which sends the service nothing. It fails
+    /// with the call's error, 1100 ("not privileged") for a name the
+    /// sandbox refuses.
+    #[cfg(target_os = "macos")]
+    pub(super) fn look_up(name: &str) -> String {
+        format!(
+            "python3 -I -c 'import ctypes, sys; \
+             libc = ctypes.CDLL(None); \
+             bootstrap = ctypes.c_uint.in_dll(libc, \"bootstrap_port\"); \
+             port = ctypes.c_uint(); \
+             failed = libc.bootstrap_look_up(bootstrap, \
+             sys.argv[1].encode(), ctypes.byref(port)); \
+             sys.exit(failed and \"error %d\" % failed)' \
+             '{name}'"
         )
     }
 
