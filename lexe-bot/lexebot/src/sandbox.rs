@@ -513,18 +513,28 @@ mod seatbelt {
                 // Attaching a disk image, by hdiutil's driver or by the
                 // service behind `diskutil image`. macOS mounts the image's
                 // volume itself, at `/Volumes/<name>`, without asking the
-                // sandbox, so a command could unmount a shared drive and
-                // put its own volume at the drive's path.
+                // sandbox, so a command could put its own volume at a
+                // shared drive's path once that drive is unmounted.
                 "(deny iokit-open \
                  (iokit-user-client-class \"IOHDIXControllerUserClient\"))",
                 "(deny mach-lookup \
                  (xpc-service-name \"com.apple.diskimagescontroller\"))",
                 // Reading and writing disks' nodes, which the user may do
                 // for the images they attached, wherever those are mounted.
-                // A node's metadata stays readable, as `diskutil info`
-                // needs it.
+                // A node's metadata stays readable, for listings such as
+                // `ls -l /dev`.
                 "(deny file-read-data file-write* \
                  (regex #\"^/dev/r?disk[0-9]\"))",
+                // diskarbitrationd mounts, unmounts and renames volumes, and
+                // storagekitd erases and partitions disks, for any caller
+                // and without asking about it.
+                "(deny mach-lookup \
+                 (global-name \"com.apple.DiskArbitration.diskarbitrationd\") \
+                 (global-name \"com.apple.storagekitd\") \
+                 (global-name \"com.apple.storagekitd.dm\"))",
+                // Unmounting a volume the user owns, such as a shared
+                // drive's, which would take it from its path.
+                "(deny file-unmount)",
                 // `searchfs`, which finds files by name across a volume, in
                 // the closed places too.
                 "(deny file-search)",
@@ -1402,9 +1412,9 @@ mod test {
         assert!(!profile.contains("(deny file-write* (literal"));
     }
 
-    /// Seatbelt refuses, wherever they are, to clone a folder, to mount a
-    /// volume, to attach a disk image, to read or write a disk's node and
-    /// to search a volume by name.
+    /// Seatbelt refuses, wherever they are, to clone a folder, to mount or
+    /// unmount a volume, to attach a disk image, to read or write a disk's
+    /// node, to reach the disk services and to search a volume by name.
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_refuses_clones_disks_and_searches() {
@@ -1419,6 +1429,11 @@ mod test {
              (xpc-service-name \"com.apple.diskimagescontroller\"))",
             "(deny file-read-data file-write* \
              (regex #\"^/dev/r?disk[0-9]\"))",
+            "(deny mach-lookup \
+             (global-name \"com.apple.DiskArbitration.diskarbitrationd\") \
+             (global-name \"com.apple.storagekitd\") \
+             (global-name \"com.apple.storagekitd.dm\"))",
+            "(deny file-unmount)",
             "(deny file-search)",
         ] {
             assert!(profile.lines().any(|line| line == rule), "{rule}");

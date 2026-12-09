@@ -1190,11 +1190,9 @@ async fn commands_cant_search_a_volume_by_name() {
 }
 
 /// A command can't attach a disk image, whose volume macOS would mount at
-/// `/Volumes/<name>`, at a shared drive's path once the command unmounted
-/// that drive. hdiutil attaches by a driver the sandbox won't open, which
-/// `hdiutil create` opens too, to format an image, and `diskutil image` by
-/// a service the sandbox can't reach, which `diskutil image info` asks too.
-/// Neither command leaves an image attached.
+/// `/Volumes/<name>`. `hdiutil create` attaches an image for a moment to
+/// format it, so it fails and leaves no image, while an image left blank is
+/// still made.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn commands_cant_attach_a_disk_image() {
@@ -1203,18 +1201,16 @@ async fn commands_cant_attach_a_disk_image() {
     };
     let images = deep.home.with_file_name("images");
     fs::create_dir(&images).unwrap();
-    let images = images.display();
+    let (formatted, blank) = (images.join("a.dmg"), images.join("b.dmg"));
+    let (a, b) = (formatted.display(), blank.display());
 
-    let create = format!("hdiutil create -size 1m -fs HFS+ {images}/a.dmg");
-    let refused = deep.run(&create).unwrap_err();
-    assert!(refused.contains("Operation not permitted"), "{refused}");
+    let create = format!("hdiutil create -size 1m -fs HFS+ {a}");
+    deep.run(&create).unwrap_err();
+    assert!(!formatted.exists());
 
-    let blank = format!("hdiutil create -size 1m -layout NONE {images}/b.dmg");
-    deep.run(&blank).unwrap();
-    let info = format!("diskutil image info {images}/b.dmg");
-    deep.run_outside(&info).unwrap();
-    let refused = deep.run(&info).unwrap_err();
-    assert!(refused.contains("helper application"), "{refused}");
+    let create = format!("hdiutil create -size 1m -layout NONE {b}");
+    deep.run(&create).unwrap();
+    assert!(blank.exists());
 }
 
 /// A command can't open a disk's node, by which it could read or write an
@@ -1236,6 +1232,21 @@ async fn commands_cant_open_a_disk_node() {
     for line in opened.lines() {
         assert!(line.ends_with(": Operation not permitted"), "{opened}");
     }
+}
+
+/// A command can't reach the services that act on drives for any caller,
+/// to mount, unmount or rename a volume, or to erase or partition a disk.
+/// So `diskutil`, which needs them, fails at once, while outside the
+/// sandbox it lists the disks.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_reach_the_disk_services() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    deep.run_outside("diskutil list").unwrap();
+    let refused = deep.run("diskutil list").unwrap_err();
+    assert!(refused.contains("DiskManagement framework"), "{refused}");
 }
 
 /// With the home folder shared whole, and `~/.local` an absolute link to a
