@@ -154,15 +154,26 @@ in
   };
   # Under a new key the old blocks read as noise, and nothing parses them:
   # the mapping gets a new filesystem as it is made, as crypttab's `tmp=`
-  # would, and systemd takes a dm-crypt device as ready only once it holds
-  # one. Mapped whole, once repart has made or grown the partition. No
+  # would. Mapped whole, once repart has made or grown the partition. No
   # journal and no inode-table zeroing, as for instance volumes: nothing on
   # /var outlives a crash, so nothing needs recovering after one.
+  #
+  # systemd takes a dm-crypt device as ready only once udev has found a
+  # filesystem on it. udev probes the mapping as it is made, before the
+  # format, and lets cryptsetup go before it watches the device for the
+  # close that would have it probe again: a format that closed first left
+  # the boot waiting for /var for good. So the format is followed by a
+  # change event, waited for, whose probe comes after it. A lock on the
+  # device would not order the two: udev takes none on device-mapper
+  # devices.
   boot.initrd.systemd.storePaths = [ "${pkgs.e2fsprogs}/bin/mke2fs" ];
   boot.initrd.systemd.services."systemd-cryptsetup@var" = {
     overrideStrategy = "asDropin";
     after = [ "systemd-repart.service" ];
-    serviceConfig.ExecStartPost = "${pkgs.e2fsprogs}/bin/mke2fs -t ext4 -F -q -O ^has_journal -E lazy_itable_init=1,nodiscard /dev/mapper/var";
+    serviceConfig.ExecStartPost = [
+      "${pkgs.e2fsprogs}/bin/mke2fs -t ext4 -F -q -O ^has_journal -E lazy_itable_init=1,nodiscard /dev/mapper/var"
+      "${config.boot.initrd.systemd.package}/bin/udevadm trigger --action=change --settle /dev/mapper/var"
+    ];
   };
   fileSystems."/var" = {
     device = "/dev/mapper/var";
