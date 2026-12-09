@@ -200,6 +200,23 @@ mod test {
         }
     }
 
+    /// Pins a cached host's names, which a file an earlier client wrote
+    /// holds.
+    #[test]
+    fn host_json_snapshot() {
+        let json = serde_json::json!({
+            "instance_id": "01".repeat(16),
+            "tenant_id": "02".repeat(16),
+            "cert_key": "04".repeat(65),
+            "nonce": "03".repeat(32),
+            "trust": "fake",
+            "verified_at": 5,
+        });
+        assert_eq!(serde_json::to_value(host(5)).unwrap(), json);
+        let parsed = serde_json::from_value::<VerifiedHost>(json).unwrap();
+        assert_eq!(parsed.tenant_id, host(5).tenant_id);
+    }
+
     /// A token serves until a minute before it expires, and a host for ten
     /// minutes, by the trust that verified it.
     #[test]

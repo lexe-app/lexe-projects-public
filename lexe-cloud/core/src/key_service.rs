@@ -1270,6 +1270,31 @@ mod test {
             "tenant_id": "01".repeat(16),
         });
         assert_eq!(serde_json::to_value(&record).unwrap(), json);
+
+        let state = DepositState {
+            instance_id: InstanceId::from_array([2; 16]),
+            data_disk_id: DataDiskId::from_array([3; 16]),
+            service: Some("lexebot".to_owned()),
+            deposited_at: 1,
+            expires_at: 2,
+        };
+        let records = Records {
+            deposit: Some(state),
+            releases: vec![record],
+        };
+        let json = serde_json::json!({
+            "deposit": {
+                "instance_id": "02".repeat(16),
+                "data_disk_id": "03".repeat(16),
+                "service": "lexebot",
+                "deposited_at": 1,
+                "expires_at": 2,
+            },
+            "releases": [json],
+        });
+        assert_eq!(serde_json::to_value(&records).unwrap(), json);
+        let parsed = serde_json::from_value::<Records>(json).unwrap();
+        assert_eq!(parsed, records);
     }
 
     /// Pins the transcript and the policy's digest, which hostd and every
@@ -1288,6 +1313,15 @@ mod test {
         ]
         .concat();
         assert_eq!(deposit_transcript(&request(1), &pk, &digest), expected);
+        let signed = |domain: &[u8]| [domain, b"t", b"{}"].concat();
+        assert_eq!(
+            SealedDeposit::signed_message(b"t", b"{}"),
+            signed(b"lexe.cloud/deposit/v1"),
+        );
+        assert_eq!(
+            DepositResponse::signed_message(b"t", "{}"),
+            signed(b"lexe.cloud deposit state v1"),
+        );
 
         assert_eq!(
             TargetPolicy::Fake.digest().to_string(),

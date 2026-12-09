@@ -1037,6 +1037,7 @@ impl fmt::Debug for NwcPayRequest {
 
 #[cfg(test)]
 mod test {
+    use lexe_byte_array::ByteArray;
     use secrecy::Secret;
 
     use super::*;
@@ -1082,6 +1083,81 @@ mod test {
         assert_eq!(json["user_pk"], req.user_pk.to_string());
         assert_eq!(json["sig"], req.sig.to_string());
         assert_eq!(serde_json::from_value::<SignedRequest>(json).unwrap(), req);
+    }
+
+    /// Pins a placement's names, which the web app, the CLI and lexe.bot's
+    /// app read.
+    #[test]
+    fn placement_json_snapshot() {
+        let placement = Placement {
+            host_id: HostId::from_array([1; 16]),
+            tenant_id: TenantId::from_array([2; 16]),
+            hostd_url: Some("https://hostd".to_owned()),
+            host_ready: true,
+        };
+        let json = serde_json::json!({
+            "host_id": "01".repeat(16),
+            "tenant_id": "02".repeat(16),
+            "hostd_url": "https://hostd",
+            "host_ready": true,
+        });
+        assert_eq!(serde_json::to_value(&placement).unwrap(), json);
+        let parsed = serde_json::from_value::<Placement>(json).unwrap();
+        assert_eq!(parsed, placement);
+    }
+
+    /// Pins the names of a host on the admin page, and of its tenants.
+    #[test]
+    fn fleet_host_json_snapshot() {
+        let tenant = FleetTenant {
+            tenant_id: TenantId::from_array([2; 16]),
+            instance_id: InstanceId::from_array([3; 16]),
+            user_pk: UserPk::new([4; 32]),
+            state: TenantState::Awake,
+            provisioned: None,
+            load: Some(TenantLoad {
+                cpu_percent: 5,
+                mem_used_mib: 6,
+            }),
+            sent_bytes: Some(7),
+        };
+        let host = FleetHost {
+            host_id: HostId::from_array([1; 16]),
+            tier: Tier::Shared,
+            state: HostState::Ready,
+            release: semver::Version::new(0, 0, 53),
+            measurements: None,
+            attestation: None,
+            capacity: 4,
+            tenants: vec![tenant],
+            load: None,
+            booted_at: 8,
+            key_host: true,
+        };
+        let json = serde_json::json!({
+            "host_id": "01".repeat(16),
+            "tier": "shared",
+            "state": "ready",
+            "release": "0.0.53",
+            "measurements": null,
+            "attestation": null,
+            "capacity": 4,
+            "tenants": [{
+                "tenant_id": "02".repeat(16),
+                "instance_id": "03".repeat(16),
+                "user_pk": "04".repeat(32),
+                "state": "awake",
+                "provisioned": null,
+                "load": { "cpu_percent": 5, "mem_used_mib": 6 },
+                "sent_bytes": 7,
+            }],
+            "load": null,
+            "booted_at": 8,
+            "key_host": true,
+        });
+        assert_eq!(serde_json::to_value(&host).unwrap(), json);
+        let parsed = serde_json::from_value::<FleetHost>(json).unwrap();
+        assert_eq!(parsed, host);
     }
 
     #[test]

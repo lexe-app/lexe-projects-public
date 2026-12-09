@@ -1953,6 +1953,17 @@ mod test {
         assert_eq!(key_host.records(1).releases.len(), 1);
     }
 
+    /// Pins a release request's names, which the control plane sends.
+    #[test]
+    fn release_request_json_names() {
+        let target = Target::new(b"vm-a");
+        let (_, request) = request_for(1, &target, 7, Nonce::new([4; 32]));
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["tenant_id"], "07".repeat(16));
+        let parsed = serde_json::from_value::<ReleaseRequest>(json).unwrap();
+        assert_eq!(parsed, request);
+    }
+
     /// The nonce must be the owner's, fresh and unused, and the owner must
     /// hold a deposit, at `begin` and still at the release.
     #[test]

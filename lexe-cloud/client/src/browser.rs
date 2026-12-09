@@ -746,6 +746,9 @@ mod test {
             panic!("expected an error");
         };
         assert_eq!(error.kind, ErrorKind::Other);
+        // The machine's kind keeps its first name.
+        let kind = serde_json::to_value(ErrorKind::Computer).unwrap();
+        assert_eq!(kind, "computer");
 
         for kind in [
             ErrorKind::BadRequest,
