@@ -21,7 +21,7 @@ use ts_rs::TS;
 
 use crate::{
     credit, files::HomeFilesView, intent::Secret, markdown::MdBlock,
-    picture::Kind, secrets::HomeSecretsView,
+    picture::Kind, secrets::HomeSecretsView, verification::VerificationView,
 };
 
 // --- Session --- //
@@ -389,6 +389,9 @@ pub struct SettingsView {
     /// Copies on key hosts that can no longer be reached, which nobody can
     /// withdraw: each lives until it expires.
     pub earlier_deposits: Vec<EarlierDepositView>,
+    /// What this device checked of the hosts that the cloud home's key
+    /// goes to.
+    pub verification: VerificationView,
 }
 
 /// The cloud home's key with lexe.cloud's key service, tagged by its `kind`.

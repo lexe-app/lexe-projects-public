@@ -47,6 +47,7 @@ use crate::{
         Ctx, KeptError, TaskError,
         cloud::{Attested, Desktop},
     },
+    verification::Host,
     view::AccountDeletion,
 };
 
@@ -251,7 +252,7 @@ impl Ctx {
         }
 
         let nonce = Nonce::new(SysRng::new().gen_bytes());
-        let host = "lexe.cloud's key host";
+        let host = Host::KeyHost;
         let attested = self
             .verify_relayed("/keys/attest", nonce, host, Expect::KeyHost)
             .await?;

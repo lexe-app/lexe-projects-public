@@ -1,0 +1,787 @@
+//! What this device checked of the hosts it gives the cloud home's secrets
+//! to, for Settings' Verification page: the cloud home's host, before it
+//! provisions it, and the key service's, before it leaves the cloud home's
+//! key there.
+//!
+//! The device keeps the last check of each host that passed, and the last
+//! that failed after it, as it saw them: in its own storage, neither sealed
+//! nor synced, which a sign-out clears with the rest. Nothing is fetched
+//! and no check runs for the page. A kept record is read as untrusted: one
+//! that is too large, doesn't parse or holds a field out of bounds reads as
+//! none.
+
+use dcap_qvl::TcbStatus;
+use lexe_bot_core::{log::HomeKind as LogHomeKind, text};
+use lexe_cloud_attest::Verified;
+use lexe_cloud_core::{
+    measure::{Measurements, Sha256Digest},
+    role::{RecordedRole, Role},
+};
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+use crate::{account::AccountState, config::Config, view::ErrorView};
+
+// --- Views --- //
+
+/// What this device checked of the hosts that the cloud home's key goes
+/// to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct VerificationView {
+    pub cloud_home: HostCheckView,
+    /// The host of lexe.cloud's key service.
+    pub key_host: HostCheckView,
+    /// The release log this build trusts; `None` in a development build,
+    /// which trusts any host.
+    pub log: Option<ReleaseLogView>,
+    /// Whether the account has a computer of its own.
+    pub computer: bool,
+    /// lexe.cloud's page that verifies a host.
+    pub verify_url: String,
+    /// lexe.cloud's page that shows its release log.
+    pub log_url: String,
+}
+
+/// A release log, by its name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ReleaseLogView {
+    pub name: String,
+    /// Its public key, in hex.
+    pub key: String,
+}
+
+/// This device's checks of a host.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct HostCheckView {
+    /// The last that passed.
+    pub passed: Option<PassedCheckView>,
+    /// The last, if it failed after `passed`.
+    pub failed: Option<FailedCheckView>,
+}
+
+/// A check that passed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PassedCheckView {
+    /// In unix milliseconds, by this device's clock.
+    pub at: u64,
+    /// What the host proved; `None` in a development build, whose hosts'
+    /// evidence is fake and proves only that the host answered on the
+    /// connection checked.
+    pub proof: Option<ProofView>,
+}
+
+/// What a host proved.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ProofView {
+    /// Whether a virtual TPM that Microsoft certified signed its
+    /// measurements, as on an Azure confidential VM.
+    pub vtpm: bool,
+    /// Whether its virtual TPM records that it is a key host, which has run
+    /// no tenant since it started; never for the cloud home's host.
+    pub key_host_role: bool,
+    /// The lexe.cloud release it runs.
+    pub version: String,
+    /// That release, as the log names it; `None` if the build trusts any
+    /// release.
+    pub release: Option<ReleaseView>,
+    pub tcb: TcbView,
+    /// Its live measurements, named as lexe.cloud's pages name them.
+    pub measurements: Vec<MeasurementView>,
+}
+
+/// A lexe.cloud release, as its log names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ReleaseView {
+    /// When it was released, as "2026-11-07".
+    pub date: String,
+    /// The git revision it was built from, cut to 12 characters.
+    pub revision: String,
+    /// The SHA-256 of its image, in hex.
+    pub image: String,
+    /// Where it says how to rebuild it, if a UI may link there: an `https`
+    /// address that opens the host it shows.
+    pub link: Option<String>,
+}
+
+/// A measurement, by its name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct MeasurementView {
+    pub name: String,
+    /// In hex.
+    pub value: String,
+}
+
+/// How Intel rates a host's firmware, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TcbView {
+    UpToDate,
+    /// Intel lists advisories for its level, which lexe.cloud accepts.
+    Advisories {
+        ids: Vec<String>,
+    },
+}
+
+/// A check that failed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct FailedCheckView {
+    /// In unix milliseconds, by this device's clock.
+    pub at: u64,
+    /// Why, as the wake or the deposit that it failed showed it.
+    pub error: String,
+}
+
+impl AccountState {
+    pub fn verification_view(&self) -> VerificationView {
+        let verification = &self.verification;
+        let cloud_url = &verification.cloud_url;
+        let computer = self.homes().into_iter().any(|home| {
+            !home.retired && *home.home_kind == LogHomeKind::Machine
+        });
+        VerificationView {
+            cloud_home: verification.cloud_home.view(Host::CloudHome),
+            key_host: verification.key_host.view(Host::KeyHost),
+            log: verification.log.clone(),
+            computer,
+            verify_url: format!("{cloud_url}/verify"),
+            log_url: format!("{cloud_url}/transparency"),
+        }
+    }
+}
+
+// --- The record --- //
+
+/// A host that this device checks.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Host {
+    CloudHome,
+    KeyHost,
+}
+
+/// The account's checks, with what the page shows beside them, from the
+/// client's config.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Verification {
+    pub cloud_home: HostChecks,
+    pub key_host: HostChecks,
+    log: Option<ReleaseLogView>,
+    /// lexe.cloud's origin, which serves its site too.
+    cloud_url: String,
+}
+
+/// This device's checks of a host, as it keeps them under [`Host::key`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct HostChecks {
+    /// The last that passed.
+    passed: Option<Passed>,
+    /// The last, if it failed after `passed`.
+    failed: Option<Failed>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Passed {
+    /// In unix milliseconds, by this device's clock.
+    at: u64,
+    /// `None` for a host whose evidence is fake, of which only the binding
+    /// to the connection is checked.
+    proof: Option<Proof>,
+}
+
+/// What a host proved, from its [`Verified`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Proof {
+    version: String,
+    release: Option<Release>,
+    tcb: Tcb,
+    measurements: Measurements,
+    /// Whether its virtual TPM records that it is a key host. Absent from
+    /// an older record, which reads as not recorded.
+    #[serde(default)]
+    key_host_role: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Release {
+    date: String,
+    revision: String,
+    image_id: Sha256Digest,
+    /// Empty if it was out of bounds.
+    url: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Tcb {
+    UpToDate,
+    Advisories { ids: Vec<String> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Failed {
+    /// In unix milliseconds, by this device's clock.
+    at: u64,
+    error: String,
+}
+
+impl Host {
+    /// What a check's error calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CloudHome => "The cloud home's host",
+            Self::KeyHost => "lexe.cloud's key host",
+        }
+    }
+
+    /// Where the device keeps its checks.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CloudHome => "host-checks:cloud-home",
+            Self::KeyHost => "host-checks:key-host",
+        }
+    }
+}
+
+impl Verification {
+    /// No checks yet, by a client built with `config`.
+    pub fn new(config: &Config) -> Self {
+        let log = config.release_log.as_ref().map(|log| ReleaseLogView {
+            name: log.log_name.clone(),
+            key: log.log_key.to_string(),
+        });
+        Self {
+            log,
+            cloud_url: config.cloud_url.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub fn checks(&self, host: Host) -> &HostChecks {
+        match host {
+            Host::CloudHome => &self.cloud_home,
+            Host::KeyHost => &self.key_host,
+        }
+    }
+
+    pub fn set_checks(&mut self, host: Host, checks: HostChecks) {
+        match host {
+            Host::CloudHome => self.cloud_home = checks,
+            Host::KeyHost => self.key_host = checks,
+        }
+    }
+}
+
+impl HostChecks {
+    /// The most a kept record may take, in bytes.
+    const MAX_BYTES: usize = 16 * 1024;
+
+    /// The checks kept as `json`; none if they are too large, don't parse
+    /// or hold a field out of bounds. A failure that isn't later than the
+    /// pass is dropped, as [`Self::fail`] never keeps one.
+    pub fn kept(json: &[u8]) -> Self {
+        let checks = (json.len() <= Self::MAX_BYTES)
+            .then(|| serde_json::from_slice::<Self>(json).ok())
+            .flatten();
+        let mut checks = checks.filter(Self::bounded).unwrap_or_default();
+        let passed_at = checks.passed.as_ref().map(|passed| passed.at);
+        checks
+            .failed
+            .take_if(|failed| passed_at.is_some_and(|at| failed.at <= at));
+        checks
+    }
+
+    /// A check at `at` passed, proving `proof`, which clears any failure.
+    pub fn pass(&mut self, at: u64, proof: Option<Proof>) {
+        self.passed = Some(Passed { at, proof });
+        self.failed = None;
+    }
+
+    /// A check at `at` failed with `error`. It came after the last pass, so
+    /// it is dated after it even if the clock was set back.
+    pub fn fail(&mut self, at: u64, error: &ErrorView) {
+        let after_pass = self.passed.as_ref().map(|p| p.at.saturating_add(1));
+        let at = at.max(after_pass.unwrap_or_default());
+        let error = bounds::cut(&error.message, bounds::ERROR);
+        self.failed = Some(Failed { at, error });
+    }
+
+    /// The checks of `host`, as the page shows them.
+    fn view(&self, host: Host) -> HostCheckView {
+        let passed = self.passed.as_ref().map(|passed| PassedCheckView {
+            at: passed.at,
+            proof: passed.proof.as_ref().map(|proof| proof.view(host)),
+        });
+        let failed = self.failed.as_ref().map(|failed| FailedCheckView {
+            at: failed.at,
+            error: failed.error.clone(),
+        });
+        HostCheckView { passed, failed }
+    }
+
+    fn bounded(&self) -> bool {
+        let passed = self.passed.as_ref().and_then(|p| p.proof.as_ref());
+        let failed = self.failed.as_ref();
+        passed.is_none_or(Proof::bounded)
+            && failed.is_none_or(|f| bounds::fits(&f.error, bounds::ERROR))
+    }
+}
+
+impl Proof {
+    /// What `verified` proved of its host.
+    pub fn of(verified: &Verified) -> Self {
+        let quote = &verified.quote;
+        let tcb = match quote.tcb_status {
+            TcbStatus::UpToDate => Tcb::UpToDate,
+            // `verify` passes no status that lexe.cloud doesn't accept.
+            _ => Tcb::Advisories {
+                ids: quote
+                    .advisory_ids
+                    .iter()
+                    .take(bounds::IDS)
+                    .map(|id| bounds::cut(id, bounds::FIELD))
+                    .collect(),
+            },
+        };
+        let release = verified.release.as_ref().map(|release| Release {
+            date: bounds::cut(&release.release_date, bounds::FIELD),
+            revision: bounds::cut(&release.revision, bounds::FIELD),
+            image_id: release.image_id,
+            url: Some(&release.release_url)
+                .filter(|url| bounds::fits(url, bounds::URL))
+                .cloned()
+                .unwrap_or_default(),
+        });
+        let key_host = RecordedRole::Role(Role::KeyHost);
+        Self {
+            version: bounds::cut(&verified.version.to_string(), bounds::FIELD),
+            release,
+            tcb,
+            measurements: verified.measurements,
+            key_host_role: verified.role == Some(key_host),
+        }
+    }
+
+    /// What `host` proved, as the page shows it.
+    fn view(&self, host: Host) -> ProofView {
+        let release = self.release.as_ref().map(|release| ReleaseView {
+            date: release.date.clone(),
+            revision: release.revision.chars().take(12).collect(),
+            image: release.image_id.to_string(),
+            link: Some(&release.url).filter(|url| https_link(url)).cloned(),
+        });
+        let tcb = match &self.tcb {
+            Tcb::UpToDate => TcbView::UpToDate,
+            Tcb::Advisories { ids } => TcbView::Advisories { ids: ids.clone() },
+        };
+        let measurements = match self.measurements {
+            Measurements::AzureCvm(m) => vec![
+                ("PCR 4", m.pcr4.to_string()),
+                ("PCR 9", m.pcr9.to_string()),
+                ("PCR 11", m.pcr11.to_string()),
+            ],
+            Measurements::Tdx(m) => vec![
+                ("MRTD", m.mrtd.to_string()),
+                ("RTMR 0", m.rtmr0.to_string()),
+                ("RTMR 1", m.rtmr1.to_string()),
+                ("RTMR 2", m.rtmr2.to_string()),
+                ("RTMR 3", m.rtmr3.to_string()),
+            ],
+        };
+        let measurements = measurements.into_iter().map(|(name, value)| {
+            let name = name.to_owned();
+            MeasurementView { name, value }
+        });
+        ProofView {
+            vtpm: matches!(self.measurements, Measurements::AzureCvm(_)),
+            key_host_role: host == Host::KeyHost && self.key_host_role,
+            version: self.version.clone(),
+            release,
+            tcb,
+            measurements: measurements.collect(),
+        }
+    }
+
+    fn bounded(&self) -> bool {
+        use bounds::{FIELD, fits};
+        let release = self.release.as_ref().is_none_or(|r| {
+            fits(&r.date, FIELD)
+                && fits(&r.revision, FIELD)
+                && fits(&r.url, bounds::URL)
+        });
+        let tcb = match &self.tcb {
+            Tcb::UpToDate => true,
+            Tcb::Advisories { ids } =>
+                ids.len() <= bounds::IDS && ids.iter().all(|id| fits(id, FIELD)),
+        };
+        fits(&self.version, FIELD) && release && tcb
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Verification {
+    /// Checks at `at` of a staging build's hosts that passed, with made-up
+    /// values: the cloud home's host up to date, the key host's with an
+    /// advisory and its role recorded.
+    pub(crate) fn fake(at: u64) -> Self {
+        use lexe_bot_core::version::Software;
+        use lexe_cloud_core::measure::AzureCvmMeasurements;
+
+        let software = Software::this_build(Software::APP, "fake");
+        let config = Config::staging(String::new(), software);
+        let proof = |tcb, key_host_role| Proof {
+            version: "0.4.2".to_owned(),
+            release: Some(Release {
+                date: "2026-12-01".to_owned(),
+                revision: "4f1c2a9e7b3d5c8a1e0f6b2d9c4a7e3f1b5d8c2a".to_owned(),
+                image_id: Sha256Digest::new([0x5a; 32]),
+                url: "https://example.invalid/lexe-cloud/v0.4.2".to_owned(),
+            }),
+            tcb,
+            measurements: Measurements::AzureCvm(AzureCvmMeasurements {
+                pcr4: Sha256Digest::new([0x4c; 32]),
+                pcr9: Sha256Digest::new([0x9e; 32]),
+                pcr11: Sha256Digest::new([0xb1; 32]),
+            }),
+            key_host_role,
+        };
+        let advisories = Tcb::Advisories {
+            ids: vec!["INTEL-SA-00837".to_owned()],
+        };
+        let mut verification = Self::new(&config);
+        verification
+            .cloud_home
+            .pass(at, Some(proof(Tcb::UpToDate, false)));
+        verification
+            .key_host
+            .pass(at, Some(proof(advisories, true)));
+        verification
+    }
+}
+
+/// Whether `url` is an `https` address that a UI may link to: one that
+/// opens the host it shows, as [`text::web_link`] checks, written with `//`
+/// and a host, and without a space or control character, which both UIs'
+/// own rules refuse as well.
+fn https_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let host = rest
+        .strip_prefix("//")
+        .and_then(|rest| rest.split(['/', '?', '#', ':']).next())
+        .unwrap_or_default();
+    let plain = !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    scheme.eq_ignore_ascii_case("https")
+        && !host.is_empty()
+        && plain
+        && text::web_link(url)
+}
+
+/// The bounds of a kept record's text, in characters.
+mod bounds {
+    use super::*;
+
+    /// A version, a date, a revision or an advisory's id.
+    pub(super) const FIELD: usize = 64;
+    /// The most advisory ids kept.
+    pub(super) const IDS: usize = 64;
+    pub(super) const URL: usize = 512;
+    pub(super) const ERROR: usize = 1000;
+
+    /// `text` as a label within `max`, cut if longer.
+    pub(super) fn cut(text: &str, max: usize) -> String {
+        text::cut_label(text, max).unwrap_or_default()
+    }
+
+    /// Whether `text` is empty, or a label within `max` as [`cut`] makes.
+    pub(super) fn fits(text: &str, max: usize) -> bool {
+        text.is_empty() || text::label(text, max).as_deref() == Some(text)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use dcap_qvl::{PckCertFlag, PckIdentity, quote::TDReport10};
+    use lexe_cloud_attest::tdx::VerifiedQuote;
+    use lexe_cloud_core::{
+        measure::{AzureCvmMeasurements, Sha384Digest, TdxMeasurements},
+        release::ImageRelease,
+    };
+
+    use super::*;
+    use crate::view::ErrorKind;
+
+    /// A good check keeps what its `Verified` proved, as the page shows it.
+    #[test]
+    fn a_good_check_keeps_what_the_host_proved() {
+        let mut checks = HostChecks::default();
+        checks.pass(1_000, Some(Proof::of(&verified())));
+
+        let passed = checks.view(Host::CloudHome).passed.unwrap();
+        assert_eq!(passed.at, 1_000);
+        let proof = passed.proof.unwrap();
+        assert!(proof.vtpm);
+        assert!(!proof.key_host_role);
+        assert_eq!(proof.version, "0.4.2");
+        assert_eq!(
+            proof.release,
+            Some(ReleaseView {
+                date: "2026-12-01".to_owned(),
+                revision: "4f1c2a9e7b3d".to_owned(),
+                image: "5a".repeat(32),
+                link: Some("https://example.com/lexe-cloud/v0.4.2".to_owned()),
+            })
+        );
+        assert_eq!(proof.tcb, TcbView::UpToDate);
+        let names = proof.measurements.iter().map(|m| m.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["PCR 4", "PCR 9", "PCR 11"]);
+        assert_eq!(proof.measurements[0].value, "4c".repeat(32));
+    }
+
+    /// A status Intel lists advisories for shows them; a TD booted directly
+    /// has no vTPM, and its registers are named as lexe.cloud names them.
+    #[test]
+    fn a_good_check_shows_advisories_and_registers() {
+        let mut verified = verified();
+        verified.quote.tcb_status = TcbStatus::SWHardeningNeeded;
+        verified.quote.advisory_ids = vec!["INTEL-SA-00837".to_owned()];
+        let digest = Sha384Digest::new([0x11; 48]);
+        verified.measurements = Measurements::Tdx(TdxMeasurements {
+            mrtd: digest,
+            rtmr0: digest,
+            rtmr1: digest,
+            rtmr2: digest,
+            rtmr3: digest,
+        });
+        let proof = Proof::of(&verified).view(Host::CloudHome);
+
+        assert!(!proof.vtpm);
+        let ids = vec!["INTEL-SA-00837".to_owned()];
+        assert_eq!(proof.tcb, TcbView::Advisories { ids });
+        let names = proof.measurements.iter().map(|m| m.name.as_str());
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            ["MRTD", "RTMR 0", "RTMR 1", "RTMR 2", "RTMR 3"],
+        );
+    }
+
+    /// A failure after a good check shows beside it, until a later good
+    /// check clears it.
+    #[test]
+    fn a_failure_shows_beside_the_last_good_check() {
+        let error = ErrorView::new(ErrorKind::Other, "It failed a check");
+        let mut checks = HostChecks::default();
+        checks.fail(1_000, &error);
+        checks.pass(2_000, None);
+        checks.fail(3_000, &error);
+
+        let view = checks.view(Host::CloudHome);
+        assert_eq!(view.passed.map(|p| p.at), Some(2_000));
+        let failed = FailedCheckView {
+            at: 3_000,
+            error: "It failed a check".to_owned(),
+        };
+        assert_eq!(view.failed, Some(failed));
+
+        checks.pass(4_000, None);
+        assert_eq!(checks.view(Host::CloudHome).failed, None);
+
+        // A clock set back still dates a failure after the pass.
+        checks.fail(3_500, &error);
+        let failed = checks.view(Host::CloudHome).failed.unwrap();
+        assert_eq!(failed.at, 4_001);
+    }
+
+    /// The key host's page shows its role only if its virtual TPM records a
+    /// key host; the cloud home's host never shows one.
+    #[test]
+    fn shows_only_a_recorded_key_host_role() {
+        let shown = |role, host| {
+            let mut verified = verified();
+            verified.role = role;
+            Proof::of(&verified).view(host).key_host_role
+        };
+        let key_host = Some(RecordedRole::Role(Role::KeyHost));
+        assert!(shown(key_host, Host::KeyHost));
+        assert!(!shown(key_host, Host::CloudHome));
+        assert!(!shown(None, Host::KeyHost));
+        let tenant = RecordedRole::Role(Role::TenantHost);
+        for role in [RecordedRole::Unset, tenant, RecordedRole::Other] {
+            assert!(!shown(Some(role), Host::KeyHost));
+        }
+    }
+
+    /// A kept role reads back, and a record kept before the role was reads
+    /// as not recorded.
+    #[test]
+    fn reads_back_the_role_and_an_older_record_as_not_recorded() {
+        let mut verified = verified();
+        verified.role = Some(RecordedRole::Role(Role::KeyHost));
+        let mut checks = HostChecks::default();
+        checks.pass(1_000, Some(Proof::of(&verified)));
+        let json = serde_json::to_vec(&checks).unwrap();
+        assert_eq!(HostChecks::kept(&json), checks);
+
+        let mut older = serde_json::to_value(&checks).unwrap();
+        let proof = older["passed"]["proof"].as_object_mut().unwrap();
+        proof.remove("key_host_role").unwrap();
+        let older = HostChecks::kept(&serde_json::to_vec(&older).unwrap());
+        let view = older.view(Host::KeyHost);
+        let proof = view.passed.unwrap().proof.unwrap();
+        assert!(!proof.key_host_role);
+        assert_eq!(proof.version, "0.4.2");
+    }
+
+    /// Only an `https` address that opens the host it shows is a link.
+    #[test]
+    fn links_only_to_an_https_address_of_the_host_it_shows() {
+        let link = |url: &str| {
+            let mut verified = verified();
+            verified.release.as_mut().unwrap().release_url = url.to_owned();
+            let proof = Proof::of(&verified).view(Host::CloudHome);
+            proof.release.unwrap().link
+        };
+        let https = "https://example.com/v0.4.2";
+        assert_eq!(link(https).as_deref(), Some(https));
+        assert_eq!(link("http://example.com/v0.4.2"), None);
+        assert_eq!(link("https://example.com/a b"), None);
+        assert_eq!(link("https://example.com/a\u{7f}"), None);
+        assert_eq!(link("https:example.com"), None);
+        assert_eq!(link("https:///example.com"), None);
+        assert_eq!(link("https://:443/"), None);
+        assert_eq!(link("https://example.com@evil.example/"), None);
+        assert_eq!(link("javascript:alert(1)"), None);
+        assert_eq!(link(""), None);
+        assert_eq!(
+            link(&format!("https://example.com/{}", "a".repeat(600))),
+            None
+        );
+    }
+
+    /// What the device keeps reads back the same, and a kept record that is
+    /// too large, doesn't parse or holds a field out of bounds reads as none.
+    #[test]
+    fn reads_back_what_it_kept_and_a_bad_record_as_none() {
+        let error = ErrorView::new(ErrorKind::Other, "It failed a check");
+        let mut checks = HostChecks::default();
+        checks.pass(1_000, Some(Proof::of(&verified())));
+        checks.fail(2_000, &error);
+        let json = serde_json::to_vec(&checks).unwrap();
+        assert_eq!(HostChecks::kept(&json), checks);
+
+        let none = HostChecks::default();
+        assert_eq!(HostChecks::kept(b"{not json"), none);
+        assert_eq!(HostChecks::kept(&vec![b' '; 20_000]), none);
+        let mut long = serde_json::to_value(&checks).unwrap();
+        long["passed"]["proof"]["version"] = "1".repeat(65).into();
+        let long = serde_json::to_vec(&long).unwrap();
+        assert_eq!(HostChecks::kept(&long), none);
+        let mut hidden = serde_json::to_value(&checks).unwrap();
+        hidden["failed"]["error"] = "Fine\u{202E}".into();
+        let hidden = serde_json::to_vec(&hidden).unwrap();
+        assert_eq!(HostChecks::kept(&hidden), none);
+    }
+
+    /// A kept failure that isn't later than the kept pass reads as none,
+    /// and the pass stays.
+    #[test]
+    fn reads_an_earlier_failure_as_none() {
+        let error = ErrorView::new(ErrorKind::Other, "It failed a check");
+        let mut checks = HostChecks::default();
+        checks.pass(2_000, Some(Proof::of(&verified())));
+        checks.fail(2_500, &error);
+        for at in [1_000, 2_000] {
+            let mut earlier = serde_json::to_value(&checks).unwrap();
+            earlier["failed"]["at"] = at.into();
+            let earlier = serde_json::to_vec(&earlier).unwrap();
+            let view = HostChecks::kept(&earlier).view(Host::CloudHome);
+            assert_eq!(view.passed.map(|p| p.at), Some(2_000));
+            assert_eq!(view.failed, None);
+        }
+
+        // With no pass, a failure stays.
+        let mut failed = HostChecks::default();
+        failed.fail(1_000, &error);
+        let json = serde_json::to_vec(&failed).unwrap();
+        assert_eq!(HostChecks::kept(&json), failed);
+    }
+
+    /// A host that passed every check, with made-up values.
+    fn verified() -> Verified {
+        let report = TDReport10 {
+            tee_tcb_svn: [0; 16],
+            mr_seam: [0; 48],
+            mr_signer_seam: [0; 48],
+            seam_attributes: [0; 8],
+            td_attributes: [0; 8],
+            xfam: [0; 8],
+            mr_td: [0; 48],
+            mr_config_id: [0; 48],
+            mr_owner: [0; 48],
+            mr_owner_config: [0; 48],
+            rt_mr0: [0; 48],
+            rt_mr1: [0; 48],
+            rt_mr2: [0; 48],
+            rt_mr3: [0; 48],
+            report_data: [0; 64],
+        };
+        let pck = PckIdentity {
+            ppid: Vec::new(),
+            cpu_svn: [0; 16],
+            pce_svn: 0,
+            pce_id: Vec::new(),
+            fmspc: [0; 6],
+            sgx_type: 0,
+            platform_instance_id: None,
+            dynamic_platform: PckCertFlag::Undefined,
+            cached_keys: PckCertFlag::Undefined,
+            smt_enabled: PckCertFlag::Undefined,
+            platform_provider_id: None,
+        };
+        let measurements = AzureCvmMeasurements {
+            pcr4: Sha256Digest::new([0x4c; 32]),
+            pcr9: Sha256Digest::new([0x9e; 32]),
+            pcr11: Sha256Digest::new([0xb1; 32]),
+        };
+        let release = ImageRelease {
+            image_id: Sha256Digest::new([0x5a; 32]),
+            revision: "4f1c2a9e7b3d5c8a1e0f6b2d9c4a7e3f1b5d8c2a".to_owned(),
+            release_date: "2026-12-01".to_owned(),
+            release_url: "https://example.com/lexe-cloud/v0.4.2".to_owned(),
+            debug: false,
+            azure_cvm: Some(measurements),
+            tdx: None,
+        };
+        Verified {
+            version: "0.4.2".parse().unwrap(),
+            release: Some(release),
+            floor: None,
+            measurements: Measurements::AzureCvm(measurements),
+            role: None,
+            quote: VerifiedQuote {
+                report,
+                tcb_status: TcbStatus::UpToDate,
+                advisory_ids: Vec::new(),
+                pck,
+            },
+        }
+    }
+}

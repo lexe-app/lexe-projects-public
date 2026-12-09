@@ -152,6 +152,7 @@ use crate::{
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     search,
+    verification::Verification,
     view::{
         self, AccountDeletion, AttachState, AttachmentView, CodeTask,
         ComputerView, ConnectState, DeletionState, EmailChange, ErrorKind,
@@ -2094,6 +2095,9 @@ impl Ctx {
         state.deposit_check.offered = Some(KEY_HOST.to_vec());
         state.deposit_check.opened = Some(true);
         state.deposit_check.now = self.platform.now_ms() / 1000;
+        // This device checked both hosts an hour ago.
+        let hour_ago = self.platform.now_ms().saturating_sub(60 * 60 * 1000);
+        state.verification = Verification::fake(hour_ago);
         account
     }
 
@@ -11033,6 +11037,7 @@ mod test {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
+        let settings = Mirror::snapshot(&client).settings.unwrap();
         let asking = SettingsView {
             model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Ask,
@@ -11042,6 +11047,7 @@ mod test {
                 reason: NotKeptReason::Waiting,
             },
             earlier_deposits: Vec::new(),
+            verification: settings.verification,
         };
         client.dispatch(Intent::SetSettings {
             model: asking.model.clone(),

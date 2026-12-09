@@ -12,6 +12,7 @@
 //! - [`intent`]: what a user can do.
 //! - [`update`]: what changed.
 //! - [`view`]: the view models.
+//! - [`verification`]: what this device checked of the hosts.
 //! - [`files`]: the files on the homes' computers, and their view models.
 //! - [`markdown`]: messages parsed into blocks, as they stream.
 //! - [`password`]: a new password's check, as the user types it.
@@ -41,6 +42,7 @@ pub mod platform;
 pub mod qr;
 pub mod secrets;
 pub mod update;
+pub mod verification;
 pub mod view;
 
 mod account;

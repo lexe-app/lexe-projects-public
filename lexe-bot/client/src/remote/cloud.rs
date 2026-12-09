@@ -57,6 +57,7 @@ use crate::{
         Ctx, TaskError, Token, fresh,
         http::{ApiError, Server},
     },
+    verification::{Host, Proof},
     view::{ErrorKind, ErrorView, HomeState, SyncState, WakeStep},
 };
 
@@ -805,7 +806,7 @@ impl Ctx {
         let path = format!("/relay/{instance}/attest");
         let relayed = self.relayed_attestation(&path, nonce).await?;
         self.time_wake(home, |t| &mut t.attestation_ms);
-        let host = "The cloud home's host";
+        let host = Host::CloudHome;
         let attested = self
             .verify_attestation(relayed, nonce, host, Expect::AnyHost)
             .await?;
@@ -819,7 +820,7 @@ impl Ctx {
         &self,
         path: &str,
         nonce: Nonce,
-        host: &str,
+        host: Host,
         expect: Expect,
     ) -> Result<Attested, TaskError> {
         let relayed = self.relayed_attestation(path, nonce).await?;
@@ -854,18 +855,37 @@ impl Ctx {
 
     /// Verifies `relayed`, a host's attestation for fresh `nonce`, against
     /// the pinned release log; on a dev stack, which pins none, its fake
-    /// evidence's binding alone. `host` names it in an error.
+    /// evidence's binding alone. Keeps what the check of `host` found.
     async fn verify_attestation(
         &self,
         relayed: RelayedAttestation,
         nonce: Nonce,
-        host: &str,
+        host: Host,
+        expect: Expect,
+    ) -> Result<Attested, TaskError> {
+        let checked =
+            self.check_attestation(relayed, nonce, host, expect).await;
+        // Only the checks fail as `Other`, not the device's storage.
+        if let Err(TaskError::Other(error)) = &checked {
+            self.check_failed(host, error).await;
+        }
+        checked
+    }
+
+    /// Verifies `relayed` as [`Self::verify_attestation`] says, and keeps
+    /// what a check that passed found.
+    async fn check_attestation(
+        &self,
+        relayed: RelayedAttestation,
+        nonce: Nonce,
+        host: Host,
         expect: Expect,
     ) -> Result<Attested, TaskError> {
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;
         let untrusted = |e: lexe_cloud_attest::VerifyError| {
+            let host = host.name();
             TaskError::other(&format!("{host} failed a check: {e}"))
         };
 
@@ -875,6 +895,7 @@ impl Ctx {
             (None, _) if self.config.environment == Environment::Dev => {
                 lexe_cloud_attest::check_binding(doc, &nonce, &tls_cert)
                     .map_err(untrusted)?;
+                self.check_passed(host, None).await;
                 TargetPolicy::Fake
             }
             (None, _) =>
@@ -915,9 +936,10 @@ impl Ctx {
                     now,
                 )
                 .map_err(untrusted)?;
-                if let Some(floor) = verified.floor {
-                    self.set_floor(pinned, &floor).await?;
+                if let Some(floor) = &verified.floor {
+                    self.set_floor(pinned, floor).await?;
                 }
+                self.check_passed(host, Some(Proof::of(&verified))).await;
                 TargetPolicy::Log(pinned.clone())
             }
             (Some(_), _) => {

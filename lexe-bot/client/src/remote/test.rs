@@ -125,6 +125,7 @@ use crate::{
         native::NativePlatform,
     },
     update::Update,
+    verification::HostCheckView,
     view::{
         AccountDeletion, ApprovalMode, Block, BlockContent, ChatSummary,
         CodeTask, ComputerView, ConnectBy, ConnectState, ConnectView,
@@ -7193,6 +7194,93 @@ async fn deposits_only_with_a_key_host_its_log_proves() {
     };
     watch.until("refused", failed).await;
     assert_eq!(platform.servers().deposits, 0);
+
+    // Settings show the failed check of the key host, and the log trusted.
+    let verification = watch.settings.clone().unwrap().verification;
+    let key_host = verification.key_host;
+    assert_eq!(key_host.passed, None);
+    let error = key_host.failed.unwrap().error;
+    assert_eq!(error, "The relay proved no release from the log");
+    let log = verification.log.unwrap();
+    assert_eq!(log.name, TestLog::new().policy.log_name);
+    assert_eq!(log.key, TestLog::new().policy.log_key.to_string());
+}
+
+/// A wake's check of the cloud home's host and a deposit's check of the key
+/// host show in Settings, each as its own, and are kept: a restart reads
+/// them back, unless mangled, and a sign-out deletes them.
+#[tokio::test]
+async fn keeps_its_checks_of_the_hosts() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let verification =
+        |w: &Watch| w.settings.as_ref().map(|s| s.verification.clone());
+    let none = HostCheckView {
+        passed: None,
+        failed: None,
+    };
+    let unchecked = verification(&watch).unwrap();
+    assert_eq!(
+        (unchecked.cloud_home, unchecked.key_host),
+        (none.clone(), none)
+    );
+
+    // The first wake checks the cloud home's host, and the deposit that
+    // its disk's opening leaves checks the key host. A dev stack's hosts
+    // prove only that they answered on the connection checked.
+    platform.servers().disk = Some(DataDiskState::Absent);
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    platform.servers().attach_blank_disk();
+    let both = |w: &Watch| {
+        verification(w).is_some_and(|v| {
+            v.cloud_home.passed.is_some() && v.key_host.passed.is_some()
+        })
+    };
+    watch.until("both checked", both).await;
+    let checked = verification(&watch).unwrap();
+    let cloud_home = checked.cloud_home.passed.clone().unwrap();
+    assert_eq!(cloud_home.proof, None);
+    assert_eq!(checked.log, None);
+    assert!(!checked.computer);
+    let cloud_url = config().cloud_url;
+    assert_eq!(checked.verify_url, format!("{cloud_url}/verify"));
+
+    // A restart reads the cloud home's check back, which no wake made anew.
+    let restart = async |client: Client, watch: Watch| {
+        drop(watch);
+        drop(client);
+        let client = Client::new(config(), platform.clone());
+        let mut watch = Watch::new(&client);
+        watch.until("ready again", Watch::ready).await;
+        watch.until("the settings", |w| w.settings.is_some()).await;
+        (client, watch)
+    };
+    let (client, watch) = restart(client, watch).await;
+    let read = verification(&watch).unwrap().cloud_home;
+    assert_eq!(read.passed, Some(cloud_home));
+
+    // A mangled one reads as none.
+    let key = "host-checks:cloud-home".to_owned();
+    let mangled = b"{\"passed\":".to_vec();
+    platform.store(key, Some(mangled)).await.unwrap();
+    let (client, mut watch) = restart(client, watch).await;
+    let read = verification(&watch).unwrap().cloud_home;
+    assert_eq!(read.passed, None);
+
+    // A sign-out deletes what the device kept of them.
+    client.dispatch(Intent::SignOut);
+    watch
+        .until("signed out", |w| {
+            matches!(w.session, Some(SessionView::SignedOut { .. }))
+        })
+        .await;
+    for key in ["host-checks:cloud-home", "host-checks:key-host"] {
+        let kept = platform.native.load(key.to_owned()).await.unwrap();
+        assert_eq!(kept, None, "{key}");
+    }
 }
 
 /// A device leaves a deposit whose config a later build laid out while the

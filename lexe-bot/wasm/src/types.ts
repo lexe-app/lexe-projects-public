@@ -813,6 +813,19 @@ export type ExcerptSpan = { text: string,
 mark: boolean, };
 
 /**
+ * A check that failed.
+ */
+export type FailedCheckView = { 
+/**
+ * In unix milliseconds, by this device's clock.
+ */
+at: number, 
+/**
+ * Why, as the wake or the deposit that it failed showed it.
+ */
+error: string, };
+
+/**
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
@@ -1076,6 +1089,19 @@ memory: MemoryView,
 secrets: HomeSecretsView, };
 
 /**
+ * This device's checks of a host.
+ */
+export type HostCheckView = { 
+/**
+ * The last that passed.
+ */
+passed: PassedCheckView | null, 
+/**
+ * The last, if it failed after `passed`.
+ */
+failed: FailedCheckView | null, };
+
+/**
  * A span of text, tagged by its `kind`.
  */
 export type Inline = { "kind": "text", text: string, } | { "kind": "code", text: string, } | { "kind": "math", text: string, display: boolean, } | { "kind": "emphasis", inlines: Array<Inline>, } | { "kind": "strong", inlines: Array<Inline>, } | { "kind": "strikethrough", inlines: Array<Inline>, } | { "kind": "link", url: string, inlines: Array<Inline>, } | { "kind": "soft_break" } | { "kind": "hard_break" } | { "kind": "footnote_ref", number: number, url: string | null, };
@@ -1234,6 +1260,15 @@ head: Array<Array<Inline>>,
  * Each row's cells, which may be fewer or more than the columns.
  */
 rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" } | { "kind": "footnotes", notes: Array<Array<MdBlock>>, };
+
+/**
+ * A measurement, by its name.
+ */
+export type MeasurementView = { name: string, 
+/**
+ * In hex.
+ */
+value: string, };
 
 /**
  * Who changed a home's memory.
@@ -1422,6 +1457,21 @@ export type PairingState = { "kind": "needs_code",
 error: ErrorView | null, } | { "kind": "checking" };
 
 /**
+ * A check that passed.
+ */
+export type PassedCheckView = { 
+/**
+ * In unix milliseconds, by this device's clock.
+ */
+at: number, 
+/**
+ * What the host proved; `None` in a development build, whose hosts'
+ * evidence is fake and proves only that the host answered on the
+ * connection checked.
+ */
+proof: ProofView | null, };
+
+/**
  * How a plan or a payment is paid.
  */
 export type PayMethod = "card" | "comp" | "dev" | "invoice" | "wallet" | "other";
@@ -1562,6 +1612,34 @@ note: string | null,
 picture: AttachmentView | null, };
 
 /**
+ * What a host proved.
+ */
+export type ProofView = { 
+/**
+ * Whether a virtual TPM that Microsoft certified signed its
+ * measurements, as on an Azure confidential VM.
+ */
+vtpm: boolean, 
+/**
+ * Whether its virtual TPM records that it is a key host, which has run
+ * no tenant since it started; never for the cloud home's host.
+ */
+key_host_role: boolean, 
+/**
+ * The lexe.cloud release it runs.
+ */
+version: string, 
+/**
+ * That release, as the log names it; `None` if the build trusts any
+ * release.
+ */
+release: ReleaseView | null, tcb: TcbView, 
+/**
+ * Its live measurements, named as lexe.cloud's pages name them.
+ */
+measurements: Array<MeasurementView>, };
+
+/**
  * A QR code's modules, without the quiet zone: the UI leaves a margin of 4
  * modules or more around them.
  */
@@ -1579,6 +1657,37 @@ dark: Array<boolean>, };
  * Where a question is, tagged by its `kind`.
  */
 export type QuestionState = { "kind": "waiting" } | { "kind": "answered", picked: number | null, };
+
+/**
+ * A release log, by its name.
+ */
+export type ReleaseLogView = { name: string, 
+/**
+ * Its public key, in hex.
+ */
+key: string, };
+
+/**
+ * A lexe.cloud release, as its log names it.
+ */
+export type ReleaseView = { 
+/**
+ * When it was released, as "2026-11-07".
+ */
+date: string, 
+/**
+ * The git revision it was built from, cut to 12 characters.
+ */
+revision: string, 
+/**
+ * The SHA-256 of its image, in hex.
+ */
+image: string, 
+/**
+ * Where it says how to rebuild it, if a UI may link there: an `https`
+ * address that opens the host it shows.
+ */
+link: string | null, };
 
 /**
  * Whether an account's plan renews, and until when it is paid for.
@@ -1891,7 +2000,12 @@ deposit: DepositView,
  * Copies on key hosts that can no longer be reached, which nobody can
  * withdraw: each lives until it expires.
  */
-earlier_deposits: Array<EarlierDepositView>, };
+earlier_deposits: Array<EarlierDepositView>, 
+/**
+ * What this device checked of the hosts that the cloud home's key
+ * goes to.
+ */
+verification: VerificationView, };
 
 /**
  * Whether signing up needs an invite.
@@ -1923,6 +2037,11 @@ withheld: number,
  * shows.
  */
 forged: number, };
+
+/**
+ * How Intel rates a host's firmware, tagged by its `kind`.
+ */
+export type TcbView = { "kind": "up_to_date" } | { "kind": "advisories", ids: Array<string>, };
 
 /**
  * Where a tool call is.
@@ -1975,6 +2094,33 @@ chat: string, text: string, attachments: Array<AttachmentView>, } | { "kind": "u
  * The chat it was sent to; none for a new chat.
  */
 chat: string | null, text: string, attachments: Array<AttachmentView>, } | { "kind": "password_changed", error: ErrorView | null, } | { "kind": "error", error: ErrorView, };
+
+/**
+ * What this device checked of the hosts that the cloud home's key goes
+ * to.
+ */
+export type VerificationView = { cloud_home: HostCheckView, 
+/**
+ * The host of lexe.cloud's key service.
+ */
+key_host: HostCheckView, 
+/**
+ * The release log this build trusts; `None` in a development build,
+ * which trusts any host.
+ */
+log: ReleaseLogView | null, 
+/**
+ * Whether the account has a computer of its own.
+ */
+computer: boolean, 
+/**
+ * lexe.cloud's page that verifies a host.
+ */
+verify_url: string, 
+/**
+ * lexe.cloud's page that shows its release log.
+ */
+log_url: string, };
 
 /**
  * A routine's run that waits for the user to answer an approval.

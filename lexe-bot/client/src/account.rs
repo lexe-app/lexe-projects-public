@@ -56,6 +56,7 @@ use crate::{
     search::Search,
     secrets::SecretChanges,
     update::Update,
+    verification::Verification,
     view::{
         AllowanceView, ApprovalMode, AttachState, AttachmentView, CanView,
         ChatSummary, ChatView, ComebackView, ComputerView, ConnectBy,
@@ -306,6 +307,8 @@ pub(crate) struct AccountState {
     pub homes_heard: BTreeSet<HomeId>,
     /// This device's checks of the cloud home's deposit.
     pub deposit_check: DepositCheck,
+    /// This device's checks of the hosts.
+    pub verification: Verification,
     /// What came of each home's alarm, as the server last said.
     pub alarms: BTreeMap<HomeId, AlarmOutcome>,
     /// Each cloud home's last desktop deleted, as the server last said.
@@ -738,6 +741,7 @@ impl AccountState {
             credit_spent: false,
             homes_heard: BTreeSet::new(),
             deposit_check: DepositCheck::default(),
+            verification: Verification::default(),
             alarms: BTreeMap::new(),
             deleted_desktops: BTreeMap::new(),
             refused_wake: None,
@@ -2862,6 +2866,7 @@ impl AccountState {
             memory: settings.is_none_or(|s| s.memory),
             deposit,
             earlier_deposits,
+            verification: self.verification_view(),
         }
     }
 

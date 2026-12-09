@@ -64,6 +64,7 @@ use crate::{
         sessions::{Command, Start},
     },
     search,
+    verification::{Host, Verification},
     view::{AttachmentView, ErrorKind, ErrorView, HomeState, ModelView},
 };
 
@@ -80,6 +81,7 @@ mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test;
 mod unattended;
+mod verification;
 mod wallet;
 
 impl Client {
@@ -927,6 +929,7 @@ impl Ctx {
         let model = Model::awaiting_epoch(account_pk);
         let mut state = AccountState::new(device.writer, model);
         state.device_name = Some(self.config.device_name.clone());
+        state.verification = Verification::new(&self.config);
         Ok(Box::new(Account {
             number: account.number,
             email: account.email.clone(),
@@ -959,6 +962,9 @@ impl Ctx {
             }
             account.state.kept_credits =
                 ctx.kept_credit(account.number).await?;
+            let verification = &mut account.state.verification;
+            verification.cloud_home = ctx.kept_checks(Host::CloudHome).await;
+            verification.key_host = ctx.kept_checks(Host::KeyHost).await;
             Ok(account)
         };
         let session = match read.await {
