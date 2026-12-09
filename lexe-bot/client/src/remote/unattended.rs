@@ -31,9 +31,8 @@ use lexe_cloud_core::{
     attest::Nonce,
     keys::UserPk,
     kms::{
-        self, CertKey, Deposit, DepositKeyRequest, DepositKeyResponse,
-        DepositResponse, DepositState, Handoffs, RecordsRequest,
-        RecordsResponse,
+        self, CachedKey, CachedKeyResponse, CachedKeyState, CertKey, Handoffs,
+        RecordsRequest, RecordsResponse, SealingKeyRequest, SealingKeyResponse,
     },
     measure::Sha256Digest,
 };
@@ -296,7 +295,7 @@ impl Ctx {
             .await?
             .check(&request, &attested.host_pk)
             .map_err(|e| helpers::failed_check("its records", e))?;
-        let held = pin.as_ref().and(records.deposit);
+        let held = pin.as_ref().and(records.cached_key);
         if pin.is_some() && held.is_none() {
             self.record_deposit(here.clone(), None)?;
         }
@@ -329,7 +328,7 @@ impl Ctx {
         });
         let due = match (kept, held) {
             (Some(_), Some(held)) => {
-                let life = held.expires_at.saturating_sub(held.deposited_at);
+                let life = held.expires_at.saturating_sub(held.cached_at);
                 let half = life / 2;
                 now >= held.expires_at.saturating_sub(half)
             }
@@ -339,7 +338,7 @@ impl Ctx {
             return Ok(());
         }
 
-        let deposit = self.with_keys(|keys| Deposit {
+        let deposit = self.with_keys(|keys| CachedKey {
             instance_id: desktop.instance_id,
             data_disk_id: desktop.data_disk_id,
             host_secret: keys.root.derive_host_secret(),
@@ -355,7 +354,7 @@ impl Ctx {
             data_disk_id: state.data_disk_id,
             config_digest,
             config_version: HomeConfig::VERSION,
-            deposited_at_secs: state.deposited_at,
+            deposited_at_secs: state.cached_at,
             expires_at_secs: state.expires_at,
         };
         self.record_deposit(here, Some(held))
@@ -391,17 +390,17 @@ impl Ctx {
         &self,
         token: &str,
         attested: &Attested,
-        deposit: Option<&Deposit>,
-    ) -> Result<Option<DepositState>, TaskError> {
+        deposit: Option<&CachedKey>,
+    ) -> Result<Option<CachedKeyState>, TaskError> {
         let user_key =
             self.with_keys(|keys| keys.root.derive_user_key_pair())?;
-        let request = DepositKeyRequest {
+        let request = SealingKeyRequest {
             owner: UserPk::from(*user_key.public_key()),
             nonce: attested.nonce,
         };
         let key = self
             .cloud
-            .post::<_, DepositKeyResponse>(
+            .post::<_, SealingKeyResponse>(
                 "/keys/deposit/key",
                 &request,
                 Some(token),
@@ -420,7 +419,7 @@ impl Ctx {
             .map_err(|e| helpers::failed_check("its deposit key", e))?;
         let answer = self
             .cloud
-            .post::<_, DepositResponse>("/keys/deposit", &sealed, Some(token))
+            .post::<_, CachedKeyResponse>("/keys/deposit", &sealed, Some(token))
             .await?;
         key.check_answer(&request, host_pk, &answer, deposit)
             .map_err(|e| helpers::failed_check("its answer", e))

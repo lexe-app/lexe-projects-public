@@ -30,8 +30,8 @@ use lexe_cloud_core::{
     },
     ids::TenantId,
     kms::{
-        DepositKeyRequest, DepositKeyResponse, DepositResponse, Handoffs,
-        RecordsRequest, RecordsResponse, SealedDeposit,
+        CachedKeyResponse, Handoffs, RecordsRequest, RecordsResponse,
+        SealedCachedKey, SealingKeyRequest, SealingKeyResponse,
     },
     measure::Sha256Digest,
     release::VmPolicy,
@@ -197,19 +197,19 @@ impl HostClient {
     }
 
     /// A key to seal one deposit to, from the host's key service.
-    pub async fn deposit_key(
+    pub async fn sealing_key(
         &self,
-        request: &DepositKeyRequest,
-    ) -> anyhow::Result<DepositKeyResponse> {
+        request: &SealingKeyRequest,
+    ) -> anyhow::Result<SealingKeyResponse> {
         let url = format!("{}/keys/deposit/key", self.url);
         send(self.client.post(url).json(request)).await
     }
 
     /// Leaves a deposit with the host's key service, or withdraws one.
-    pub async fn deposit(
+    pub async fn cache_key(
         &self,
-        sealed: &SealedDeposit,
-    ) -> anyhow::Result<DepositResponse> {
+        sealed: &SealedCachedKey,
+    ) -> anyhow::Result<CachedKeyResponse> {
         let url = format!("{}/keys/deposit", self.url);
         send(self.client.post(url).json(sealed)).await
     }

@@ -307,7 +307,7 @@ pub enum HostdErrorKind {
     /// The host runs no key service.
     NoKms = 217,
     /// The key service holds no deposit for the owner.
-    NoDeposit = 218,
+    NoCachedKey = 218,
     /// A release would pass a limit of the key service's: for the owner, or
     /// for the host it goes to.
     ReleaseLimit = 219,
@@ -315,13 +315,13 @@ pub enum HostdErrorKind {
     TargetUntrusted = 220,
     /// No deposit key for the owner: none was issued, or it expired or was
     /// used.
-    NoDepositKey = 221,
+    NoSealingKey = 221,
     /// No such release nonce for the owner: none was issued, or it expired
     /// or was used.
     NoReleaseNonce = 222,
     /// The key service holds as many deposits as it may, so it takes no new
     /// owner's.
-    DepositsFull = 223,
+    CacheFull = 223,
     /// The host holds cached keys for the KMS, so it takes no tenant until
     /// it reboots.
     KmsHost = 224,

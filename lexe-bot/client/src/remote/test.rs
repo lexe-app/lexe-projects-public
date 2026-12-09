@@ -78,9 +78,9 @@ use lexe_cloud_core::{
     ids::{DataDiskId, HostId, InstanceId, TenantId},
     keys::UserPk,
     kms::{
-        CertKey, DepositKey, DepositKeyRequest, DepositResponse, DepositState,
-        HandoffLink, Handoffs, KmsHostId, Records, RecordsRequest,
-        RecordsResponse, SealedDeposit, TargetPolicy,
+        CachedKeyResponse, CachedKeyState, CertKey, HandoffLink, Handoffs,
+        KmsHostId, Records, RecordsRequest, RecordsResponse, SealedCachedKey,
+        SealingKey, SealingKeyRequest, TargetPolicy,
     },
     log::{
         Checkpoint, Floor, InclusionProof, KeyId, LogEntry as CloudLogEntry,
@@ -2138,10 +2138,10 @@ impl Servers {
     /// The key host's `/keys/deposit/key`: a key for one deposit, signed
     /// over its transcript.
     fn deposit_key(&mut self, body: &[u8]) -> Answer {
-        let request = parse::<DepositKeyRequest>(body)?;
+        let request = parse::<SealingKeyRequest>(body)?;
         let key_host = &mut self.key_host;
         let key =
-            DepositKey::new(&mut SysRng::new(), request, &key_host.policy);
+            SealingKey::new(&mut SysRng::new(), request, &key_host.policy);
         let sig = key_host.sign(&key.transcript());
         let response = key.response(key_host.policy.clone(), sig);
         key_host.key = Some(key);
@@ -2151,28 +2151,28 @@ impl Servers {
     /// The key host's `/keys/deposit`: opens the deposit, or withdrawal,
     /// holds it, and answers what it holds, signed.
     fn deposit(&mut self, body: &[u8], now: u64) -> Answer {
-        let sealed = parse::<SealedDeposit>(body)?;
+        let sealed = parse::<SealedCachedKey>(body)?;
         let key_host = &mut self.key_host;
         let key = key_host.key.take().unwrap();
         let transcript = key.transcript();
         let deposit = key.open(&sealed).expect("Sealed to the key");
         key_host.held = deposit.map(|deposit| {
             let config = deposit.service.as_ref().map(|s| s.config().clone());
-            let state = DepositState {
+            let state = CachedKeyState {
                 instance_id: deposit.instance_id,
                 data_disk_id: deposit.data_disk_id,
                 service: deposit.service.map(|s| s.name().to_owned()),
-                deposited_at: now,
+                cached_at: now,
                 expires_at: now + 30 * 24 * 60 * 60,
             };
             (state, config)
         });
         let state = key_host.held.as_ref().map(|(state, _)| state);
         let state = serde_json::to_string(&state).unwrap();
-        let message = DepositResponse::signed_message(&transcript, &state);
+        let message = CachedKeyResponse::signed_message(&transcript, &state);
         let sig = key_host.sign(&message);
         self.deposits += 1;
-        Ok(json!(DepositResponse { state, sig }))
+        Ok(json!(CachedKeyResponse { state, sig }))
     }
 
     /// The key host's `/keys/records`: what it holds, signed.
@@ -2180,7 +2180,7 @@ impl Servers {
         let request = parse::<RecordsRequest>(body)?;
         let key_host = &self.key_host;
         let records = Records {
-            deposit: key_host.held.as_ref().map(|(state, _)| state.clone()),
+            cached_key: key_host.held.as_ref().map(|(state, _)| state.clone()),
             releases: Vec::new(),
         };
         let records = serde_json::to_string(&records).unwrap();
@@ -2306,9 +2306,9 @@ struct FakeKeyHost {
     policy: TargetPolicy,
     /// Signs its answers with another key than its certificate's.
     forges: bool,
-    key: Option<DepositKey>,
+    key: Option<SealingKey>,
     /// What it holds for the owner, and the deposit's service config.
-    held: Option<(DepositState, Option<Value>)>,
+    held: Option<(CachedKeyState, Option<Value>)>,
 }
 
 impl Default for FakeKeyHost {
@@ -6325,7 +6325,7 @@ async fn keeps_the_cloud_homes_key() {
     {
         let mut servers = platform.servers();
         let (state, _) = servers.key_host.held.as_mut().unwrap();
-        state.deposited_at -= 16 * 24 * 60 * 60;
+        state.cached_at -= 16 * 24 * 60 * 60;
         state.expires_at -= 16 * 24 * 60 * 60;
     }
     servers_hold(&platform, "a new deposit", |s| s.deposits == 2).await;
@@ -7122,13 +7122,13 @@ async fn replaces_a_deposit_on_the_key_host_it_moved_to() {
     let deposited_at = {
         let mut servers = platform.servers();
         let (state, _) = servers.key_host.held.as_mut().unwrap();
-        state.deposited_at -= half_life + 1;
+        state.cached_at -= half_life + 1;
         state.expires_at -= half_life + 1;
-        state.deposited_at
+        state.cached_at
     };
     servers_hold(&platform, "replaced", |s| s.deposits == 2).await;
     let (state, _) = platform.servers().key_host.held.clone().unwrap();
-    assert!(state.deposited_at > deposited_at);
+    assert!(state.cached_at > deposited_at);
     let replaced = |w: &Watch| {
         let settings = w.settings.as_ref();
         let kept = DepositView::Kept {

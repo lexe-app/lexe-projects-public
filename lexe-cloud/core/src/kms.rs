@@ -6,12 +6,12 @@
 //!
 //! 1. **Deposit.** The client verifies the key host's attestation document for
 //!    a fresh nonce, as for any host, and asks for a single-use deposit key
-//!    ([`DepositKeyRequest`]). hostd answers with the key and the policy it
+//!    ([`SealingKeyRequest`]). hostd answers with the key and the policy it
 //!    releases by, signed with the attested certificate's key over the
-//!    [`deposit_transcript`] ([`DepositKeyResponse`]). The client checks both,
-//!    and seals a [`Deposit`], or nothing to withdraw, signed with the user key
-//!    ([`SealedDeposit`]). hostd answers with the owner's deposit as it now
-//!    holds it, signed over the same transcript ([`DepositResponse`]).
+//!    [`cache_transcript`] ([`SealingKeyResponse`]). The client checks both,
+//!    and seals a [`CachedKey`], or nothing to withdraw, signed with the user
+//!    key ([`SealedCachedKey`]). hostd answers with the owner's deposit as it
+//!    now holds it, signed over the same transcript ([`CachedKeyResponse`]).
 //! 2. **Release.** For an unattended wake, the control plane asks the key host
 //!    for a nonce for the owner ([`ReleaseBeginRequest`]), fetches the target
 //!    host's attestation document for it and a provision key for the deposit's
@@ -33,9 +33,9 @@
 //!
 //! As in [`api`](crate::api), signatures cover plain bytes: a domain,
 //! fixed-length fields, and last any JSON exactly as sent.
-//! [`DepositKeyResponse::seal`], [`DepositKeyResponse::check_answer`],
+//! [`SealingKeyResponse::seal`], [`SealingKeyResponse::check_answer`],
 //! [`RecordsResponse::check`] and [`follow`] are the client's halves, and
-//! [`DepositKey`], [`TakeoverKeyResponse::seal`] and [`TakeoverKey`] hostd's.
+//! [`SealingKey`], [`TakeoverKeyResponse::seal`] and [`TakeoverKey`] hostd's.
 
 use dcap_qvl::QuoteCollateralV3;
 use lexe_byte_array::ByteArray;
@@ -125,21 +125,22 @@ fn put_str(bytes: &mut Vec<u8>, s: &str) {
 /// `POST /keys/deposit/key` on the key host: a key to seal one deposit, or
 /// withdrawal, by `owner` to.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DepositKeyRequest {
+pub struct SealingKeyRequest {
     pub owner: UserPk,
     /// The nonce the client verified the key host's attestation document
     /// with.
     pub nonce: Nonce,
 }
 
-/// hostd's answer to a [`DepositKeyRequest`].
+/// hostd's answer to a [`SealingKeyRequest`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DepositKeyResponse {
-    /// Opens one [`SealedDeposit`] by the request's owner, within a minute.
-    pub deposit_pk: hpke::PublicKey,
+pub struct SealingKeyResponse {
+    /// Opens one [`SealedCachedKey`] by the request's owner, within a minute.
+    #[serde(rename = "deposit_pk")]
+    pub sealing_pk: hpke::PublicKey,
     /// What the key host releases deposits to hosts by.
     pub policy: TargetPolicy,
-    /// Over the [`deposit_transcript`], by the key of the attested
+    /// Over the [`cache_transcript`], by the key of the attested
     /// certificate.
     pub sig: HostSig,
 }
@@ -147,45 +148,46 @@ pub struct DepositKeyResponse {
 /// A user's host secret, and the desktop it may be released for: the one
 /// with these ids, with this tenant service. Never formats its data disk.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Deposit {
+pub struct CachedKey {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     pub host_secret: HostSecret,
     pub service: Option<TenantService>,
 }
 
-/// `POST /keys/deposit` on the key host: the owner's [`Deposit`], or nothing
+/// `POST /keys/deposit` on the key host: the owner's [`CachedKey`], or nothing
 /// to withdraw it, sealed to the owner's deposit key.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SealedDeposit {
+pub struct SealedCachedKey {
     /// Whose deposit key opens `sealed`, and whose deposit it is.
     pub owner: UserPk,
     /// HPKE's `enc || ct`, hex. The plaintext is the owner's signature (64
     /// bytes, see [`Self::signed_message`]), then the JSON of an
-    /// `Option<Deposit>`.
+    /// `Option<CachedKey>`.
     #[serde(with = "hexstr_or_bytes")]
     pub sealed: Vec<u8>,
 }
 
 /// A deposit as the key host holds it: what it binds, never the secret.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DepositState {
+pub struct CachedKeyState {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     /// Its tenant service's name, if it has one.
     pub service: Option<String>,
     /// When the key host took it, in seconds since the Unix epoch.
-    pub deposited_at: u64,
+    #[serde(rename = "deposited_at")]
+    pub cached_at: u64,
     /// When the key host drops it, unreleased, in seconds since the Unix
     /// epoch.
     pub expires_at: u64,
 }
 
-/// The key host's answer to a [`SealedDeposit`]: the owner's deposit as it
+/// The key host's answer to a [`SealedCachedKey`]: the owner's deposit as it
 /// now holds it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DepositResponse {
-    /// The JSON of an `Option<DepositState>`: the exact string signed.
+pub struct CachedKeyResponse {
+    /// The JSON of an `Option<CachedKeyState>`: the exact string signed.
     pub state: String,
     /// Over [`Self::signed_message`], by the key of the attested
     /// certificate.
@@ -194,49 +196,49 @@ pub struct DepositResponse {
 
 /// hostd's single-use key for one deposit by one owner.
 #[derive(Debug)]
-pub struct DepositKey {
-    request: DepositKeyRequest,
+pub struct SealingKey {
+    request: SealingKeyRequest,
     policy: Sha256Digest,
     key_pair: hpke::KeyPair,
 }
 
 /// Why the client didn't seal a deposit, or refused the answer to one.
 #[derive(Debug, thiserror::Error)]
-pub enum DepositError {
+pub enum CacheError {
     #[error("The KMS host's signature does not verify")]
     BadSig,
     #[error("The KMS host releases by another policy than this client's")]
     OtherPolicy,
-    #[error("The user key is not the deposit key's owner")]
+    #[error("The user key is not the sealing key's owner")]
     NotOwner,
-    #[error("Failed to seal the deposit: {0}")]
+    #[error("Failed to seal the cached key: {0}")]
     Hpke(#[from] hpke::Error),
-    #[error("Malformed deposit state")]
+    #[error("Malformed cached key state")]
     Malformed,
-    #[error("The KMS host holds another deposit than this one")]
+    #[error("The KMS host holds another cached key than this one")]
     OtherState,
 }
 
 /// Why hostd refused a sealed deposit.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
-    #[error("The deposit key is another owner's")]
+    #[error("The sealing key is another owner's")]
     OtherOwner,
-    #[error("The sealed deposit does not open with the deposit key")]
+    #[error("The sealed cached key does not open with the sealing key")]
     Hpke(#[from] hpke::Error),
     /// Without serde's message, which may quote the deposit.
-    #[error("Malformed deposit")]
+    #[error("Malformed cached key")]
     Malformed,
-    #[error("The owner did not sign the deposit")]
+    #[error("The owner did not sign the cached key")]
     BadUserSig,
 }
 
 /// What the key host signs for a deposit key, and its deposit's HPKE `info`:
 /// the domain, the attestation nonce, the owner, the deposit key and the
 /// key host's [`TargetPolicy::digest`]. Every field has a fixed length.
-pub fn deposit_transcript(
-    request: &DepositKeyRequest,
-    deposit_pk: &hpke::PublicKey,
+pub fn cache_transcript(
+    request: &SealingKeyRequest,
+    sealing_pk: &hpke::PublicKey,
     policy: &Sha256Digest,
 ) -> Vec<u8> {
     const DOMAIN_SEPARATOR: &[u8] = b"lexe.cloud deposit v1";
@@ -244,54 +246,54 @@ pub fn deposit_transcript(
         DOMAIN_SEPARATOR,
         request.nonce.as_slice(),
         request.owner.as_slice(),
-        deposit_pk.as_slice(),
+        sealing_pk.as_slice(),
         policy.as_slice(),
     ]
     .concat()
 }
 
-impl DepositKeyResponse {
+impl SealingKeyResponse {
     /// The client's half: checks that `host_pk`, the attested certificate's
     /// key (an uncompressed SEC1 P-256 point), signed this answer to
     /// `request`, and, for a deposit, that the key host releases by
     /// `trusted`, the policy the client trusts hosts by; a withdrawal may go
-    /// to any. Then seals `deposit`, or nothing to withdraw, signed by
+    /// to any. Then seals `cached_key`, or nothing to withdraw, signed by
     /// `user_key`, the request's owner.
     pub fn seal(
         &self,
         rng: &mut impl Crng,
-        request: &DepositKeyRequest,
+        request: &SealingKeyRequest,
         host_pk: &[u8],
         trusted: &TargetPolicy,
         user_key: &ed25519::KeyPair,
-        deposit: Option<&Deposit>,
-    ) -> Result<SealedDeposit, DepositError> {
+        cached_key: Option<&CachedKey>,
+    ) -> Result<SealedCachedKey, CacheError> {
         let transcript = self.check(request, host_pk)?;
-        if deposit.is_some() && self.policy.digest() != trusted.digest() {
-            return Err(DepositError::OtherPolicy);
+        if cached_key.is_some() && self.policy.digest() != trusted.digest() {
+            return Err(CacheError::OtherPolicy);
         }
         if UserPk::from(*user_key.public_key()) != request.owner {
-            return Err(DepositError::NotOwner);
+            return Err(CacheError::NotOwner);
         }
 
         // Every buffer that holds the host secret is zeroized on drop.
-        let json = secret_json(&deposit);
+        let json = secret_json(&cached_key);
         let json = json.expose_secret();
         let message =
-            SecretVec::new(SealedDeposit::signed_message(&transcript, json));
+            SecretVec::new(SealedCachedKey::signed_message(&transcript, json));
         let user_sig = user_key.sign_raw(message.expose_secret());
         let mut plaintext = Vec::with_capacity(USER_SIG_LEN + json.len());
         plaintext.extend_from_slice(user_sig.as_slice());
         plaintext.extend_from_slice(json);
         let plaintext = SecretVec::new(plaintext);
 
-        let sealed = self.deposit_pk.seal(
+        let sealed = self.sealing_pk.seal(
             rng,
             &transcript,
             &[],
             plaintext.expose_secret(),
         )?;
-        Ok(SealedDeposit {
+        Ok(SealedCachedKey {
             owner: request.owner,
             sealed,
         })
@@ -299,36 +301,37 @@ impl DepositKeyResponse {
 
     /// The client's half of the key host's answer to the deposit it sealed
     /// to this key: checks that `host_pk` signed `answer` over the transcript,
-    /// and that the key host now holds `deposited`, or nothing for a
+    /// and that the key host now holds `cached`, or nothing for a
     /// withdrawal. Returns the deposit's state.
     pub fn check_answer(
         &self,
-        request: &DepositKeyRequest,
+        request: &SealingKeyRequest,
         host_pk: &[u8],
-        answer: &DepositResponse,
-        deposited: Option<&Deposit>,
-    ) -> Result<Option<DepositState>, DepositError> {
+        answer: &CachedKeyResponse,
+        cached: Option<&CachedKey>,
+    ) -> Result<Option<CachedKeyState>, CacheError> {
         let transcript = self.check(request, host_pk)?;
         let message =
-            DepositResponse::signed_message(&transcript, &answer.state);
+            CachedKeyResponse::signed_message(&transcript, &answer.state);
         answer
             .sig
             .verify(host_pk, &message)
-            .map_err(|_| DepositError::BadSig)?;
-        let state = serde_json::from_str::<Option<DepositState>>(&answer.state)
-            .map_err(|_| DepositError::Malformed)?;
+            .map_err(|_| CacheError::BadSig)?;
+        let state =
+            serde_json::from_str::<Option<CachedKeyState>>(&answer.state)
+                .map_err(|_| CacheError::Malformed)?;
 
-        let holds = match (&state, deposited) {
+        let holds = match (&state, cached) {
             (None, None) => true,
-            (Some(state), Some(deposit)) =>
-                state.instance_id == deposit.instance_id
-                    && state.data_disk_id == deposit.data_disk_id
+            (Some(state), Some(cached_key)) =>
+                state.instance_id == cached_key.instance_id
+                    && state.data_disk_id == cached_key.data_disk_id
                     && state.service.as_deref()
-                        == deposit.service.as_ref().map(TenantService::name),
+                        == cached_key.service.as_ref().map(TenantService::name),
             _ => false,
         };
         if !holds {
-            return Err(DepositError::OtherState);
+            return Err(CacheError::OtherState);
         }
         Ok(state)
     }
@@ -337,19 +340,19 @@ impl DepositKeyResponse {
     /// transcript.
     fn check(
         &self,
-        request: &DepositKeyRequest,
+        request: &SealingKeyRequest,
         host_pk: &[u8],
-    ) -> Result<Vec<u8>, DepositError> {
+    ) -> Result<Vec<u8>, CacheError> {
         let policy = self.policy.digest();
-        let transcript = deposit_transcript(request, &self.deposit_pk, &policy);
+        let transcript = cache_transcript(request, &self.sealing_pk, &policy);
         self.sig
             .verify(host_pk, &transcript)
-            .map_err(|_| DepositError::BadSig)?;
+            .map_err(|_| CacheError::BadSig)?;
         Ok(transcript)
     }
 }
 
-impl SealedDeposit {
+impl SealedCachedKey {
     /// What the owner signs: the domain, the deposit key's transcript, then
     /// the deposit's JSON as sealed.
     pub fn signed_message(transcript: &[u8], json: &[u8]) -> Vec<u8> {
@@ -358,7 +361,7 @@ impl SealedDeposit {
     }
 }
 
-impl DepositResponse {
+impl CachedKeyResponse {
     /// What the key host signs: the domain, the deposit key's transcript,
     /// then the state as sent.
     pub fn signed_message(transcript: &[u8], state: &str) -> Vec<u8> {
@@ -367,11 +370,11 @@ impl DepositResponse {
     }
 }
 
-impl DepositKey {
+impl SealingKey {
     /// A fresh key for `request`, for a key host that releases by `policy`.
     pub fn new(
         rng: &mut impl Crng,
-        request: DepositKeyRequest,
+        request: SealingKeyRequest,
         policy: &TargetPolicy,
     ) -> Self {
         Self {
@@ -387,8 +390,8 @@ impl DepositKey {
 
     /// What the certificate's key signs for this key.
     pub fn transcript(&self) -> Vec<u8> {
-        let deposit_pk = self.key_pair.public_key();
-        deposit_transcript(&self.request, deposit_pk, &self.policy)
+        let sealing_pk = self.key_pair.public_key();
+        cache_transcript(&self.request, sealing_pk, &self.policy)
     }
 
     /// hostd's answer, with `policy`, which this key was made for, and `sig`
@@ -397,10 +400,10 @@ impl DepositKey {
         &self,
         policy: TargetPolicy,
         sig: HostSig,
-    ) -> DepositKeyResponse {
+    ) -> SealingKeyResponse {
         debug_assert_eq!(policy.digest(), self.policy);
-        DepositKeyResponse {
-            deposit_pk: *self.key_pair.public_key(),
+        SealingKeyResponse {
+            sealing_pk: *self.key_pair.public_key(),
             policy,
             sig,
         }
@@ -411,8 +414,8 @@ impl DepositKey {
     /// `None` for a withdrawal.
     pub fn open(
         self,
-        sealed: &SealedDeposit,
-    ) -> Result<Option<Deposit>, OpenError> {
+        sealed: &SealedCachedKey,
+    ) -> Result<Option<CachedKey>, OpenError> {
         if sealed.owner != self.request.owner {
             return Err(OpenError::OtherOwner);
         }
@@ -430,14 +433,14 @@ impl DepositKey {
         let user_sig = ed25519::Signature::try_from(user_sig)
             .map_err(|_| OpenError::Malformed)?;
         let message =
-            SecretVec::new(SealedDeposit::signed_message(&transcript, json));
+            SecretVec::new(SealedCachedKey::signed_message(&transcript, json));
         ed25519::verify::signed_bytes_by_signer(
             self.request.owner.as_ed25519(),
             message.expose_secret(),
             &user_sig,
         )
         .map_err(|_| OpenError::BadUserSig)?;
-        serde_json::from_slice::<Option<Deposit>>(json)
+        serde_json::from_slice::<Option<CachedKey>>(json)
             .map_err(|_| OpenError::Malformed)
     }
 }
@@ -462,7 +465,8 @@ pub struct RecordsRequest {
 /// What the key host holds and did for an owner.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Records {
-    pub deposit: Option<DepositState>,
+    #[serde(rename = "deposit")]
+    pub cached_key: Option<CachedKeyState>,
     /// The last releases of the owner's deposits, oldest first.
     pub releases: Vec<ReleaseRecord>,
 }
@@ -697,7 +701,8 @@ pub struct SealedHandoff {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TakeoverResponse {
     /// How many deposits it now holds.
-    pub deposits: u64,
+    #[serde(rename = "deposits")]
+    pub cached_keys: u64,
 }
 
 /// Everything a key host holds, as a handoff moves it. The next release's
@@ -721,7 +726,8 @@ pub struct HandoffOwner {
     pub owner: UserPk,
     /// Boxed, as a key host holds it, so that the deposit stays where it is
     /// as the lists around it grow, and leaves no copy of its secret behind.
-    pub deposit: Option<Box<HeldDeposit>>,
+    #[serde(rename = "deposit")]
+    pub cached_key: Option<Box<HeldCachedKey>>,
     /// The latest releases of its deposits, oldest first.
     pub records: Vec<ReleaseRecord>,
     /// How many seconds ago each release of its deposit within its limit's
@@ -744,12 +750,13 @@ pub struct HandoffHost {
 /// host took it and drops it, in seconds since the Unix epoch, which a
 /// handoff keeps. Parsed by the next release, as [`HandoffState`] says.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct HeldDeposit {
+pub struct HeldCachedKey {
     pub instance_id: InstanceId,
     pub data_disk_id: DataDiskId,
     pub host_secret: HostSecret,
     pub service: Option<TenantService>,
-    pub deposited_at: u64,
+    #[serde(rename = "deposited_at")]
+    pub cached_at: u64,
     pub expires_at: u64,
 }
 
@@ -886,32 +893,32 @@ impl HandoffState {
     }
 }
 
-impl HeldDeposit {
-    /// `deposit`, taken at `deposited_at`, until `expires_at`.
-    pub fn new(deposit: Deposit, deposited_at: u64, expires_at: u64) -> Self {
-        let Deposit {
+impl HeldCachedKey {
+    /// `cached_key`, taken at `cached_at`, until `expires_at`.
+    pub fn new(cached_key: CachedKey, cached_at: u64, expires_at: u64) -> Self {
+        let CachedKey {
             instance_id,
             data_disk_id,
             host_secret,
             service,
-        } = deposit;
+        } = cached_key;
         Self {
             instance_id,
             data_disk_id,
             host_secret,
             service,
-            deposited_at,
+            cached_at,
             expires_at,
         }
     }
 
     /// What it binds, without the secret.
-    pub fn state(&self) -> DepositState {
-        DepositState {
+    pub fn state(&self) -> CachedKeyState {
+        CachedKeyState {
             instance_id: self.instance_id,
             data_disk_id: self.data_disk_id,
             service: self.service.as_ref().map(|s| s.name().to_owned()),
-            deposited_at: self.deposited_at,
+            cached_at: self.cached_at,
             expires_at: self.expires_at,
         }
     }
@@ -1098,8 +1105,8 @@ mod test {
         RootSecret::new(Secret::new([byte; 32]))
     }
 
-    fn request(owner: u8) -> DepositKeyRequest {
-        DepositKeyRequest {
+    fn request(owner: u8) -> SealingKeyRequest {
+        SealingKeyRequest {
             owner: root_secret(owner).derive_user_pk(),
             nonce: Nonce::new([4; 32]),
         }
@@ -1120,8 +1127,8 @@ mod test {
         })
     }
 
-    fn deposit(owner: u8) -> Deposit {
-        Deposit {
+    fn cached_key(owner: u8) -> CachedKey {
+        CachedKey {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             host_secret: root_secret(owner).derive_host_secret(),
@@ -1164,9 +1171,9 @@ mod test {
         /// A deposit key for `request`, and hostd's signed answer.
         fn issue(
             &self,
-            request: DepositKeyRequest,
-        ) -> (DepositKey, DepositKeyResponse) {
-            let key = DepositKey::new(&mut SysRng::new(), request, &policy());
+            request: SealingKeyRequest,
+        ) -> (SealingKey, SealingKeyResponse) {
+            let key = SealingKey::new(&mut SysRng::new(), request, &policy());
             let response = key.response(policy(), self.sign(&key.transcript()));
             (key, response)
         }
@@ -1174,13 +1181,13 @@ mod test {
         /// hostd's answer to a deposit opened with `key`, holding `state`.
         fn answer(
             &self,
-            key: &DepositKey,
-            state: Option<&DepositState>,
-        ) -> DepositResponse {
+            key: &SealingKey,
+            state: Option<&CachedKeyState>,
+        ) -> CachedKeyResponse {
             let state = serde_json::to_string(&state).unwrap();
             let message =
-                DepositResponse::signed_message(&key.transcript(), &state);
-            DepositResponse {
+                CachedKeyResponse::signed_message(&key.transcript(), &state);
+            CachedKeyResponse {
                 sig: self.sign(&message),
                 state,
             }
@@ -1189,22 +1196,29 @@ mod test {
 
     fn seal(
         host: &Host,
-        response: &DepositKeyResponse,
+        response: &SealingKeyResponse,
         owner: u8,
-        deposit: Option<&Deposit>,
-    ) -> Result<SealedDeposit, DepositError> {
+        cached_key: Option<&CachedKey>,
+    ) -> Result<SealedCachedKey, CacheError> {
         let user_key = root_secret(owner).derive_user_key_pair();
         let rng = &mut SysRng::new();
         let request = request(owner);
-        response.seal(rng, &request, host.pk(), &policy(), &user_key, deposit)
+        response.seal(
+            rng,
+            &request,
+            host.pk(),
+            &policy(),
+            &user_key,
+            cached_key,
+        )
     }
 
-    fn state_of(deposit: &Deposit) -> DepositState {
-        DepositState {
-            instance_id: deposit.instance_id,
-            data_disk_id: deposit.data_disk_id,
-            service: deposit.service.as_ref().map(|s| s.name().to_owned()),
-            deposited_at: 1,
+    fn state_of(cached_key: &CachedKey) -> CachedKeyState {
+        CachedKeyState {
+            instance_id: cached_key.instance_id,
+            data_disk_id: cached_key.data_disk_id,
+            service: cached_key.service.as_ref().map(|s| s.name().to_owned()),
+            cached_at: 1,
             expires_at: 2,
         }
     }
@@ -1218,11 +1232,11 @@ mod test {
             "owner": owner,
             "nonce": "04".repeat(32),
         });
-        let parsed = serde_json::from_value::<DepositKeyRequest>(key_request);
+        let parsed = serde_json::from_value::<SealingKeyRequest>(key_request);
         assert_eq!(parsed.unwrap().nonce, Nonce::new([4; 32]));
 
-        let response = DepositKeyResponse {
-            deposit_pk: hpke::PublicKey::from_array([6; 32]),
+        let response = SealingKeyResponse {
+            sealing_pk: hpke::PublicKey::from_array([6; 32]),
             policy: TargetPolicy::Fake,
             sig: HostSig::new([7; 64]),
         };
@@ -1232,7 +1246,7 @@ mod test {
             "sig": "07".repeat(64),
         });
         assert_eq!(serde_json::to_value(&response).unwrap(), json);
-        let parsed = serde_json::from_value::<DepositKeyResponse>(json);
+        let parsed = serde_json::from_value::<SealingKeyResponse>(json);
         assert_eq!(parsed.unwrap(), response);
 
         let TargetPolicy::Log(log) = policy() else {
@@ -1244,9 +1258,9 @@ mod test {
         let parsed = serde_json::from_value::<TargetPolicy>(json).unwrap();
         assert_eq!(parsed, policy());
 
-        let deposit = serde_json::to_value(Some(deposit(1))).unwrap();
+        let cached_key = serde_json::to_value(Some(cached_key(1))).unwrap();
         assert_eq!(
-            deposit,
+            cached_key,
             serde_json::json!({
                 "instance_id": "02".repeat(16),
                 "data_disk_id": "03".repeat(16),
@@ -1271,15 +1285,15 @@ mod test {
         });
         assert_eq!(serde_json::to_value(&record).unwrap(), json);
 
-        let state = DepositState {
+        let state = CachedKeyState {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             service: Some("lexebot".to_owned()),
-            deposited_at: 1,
+            cached_at: 1,
             expires_at: 2,
         };
         let records = Records {
-            deposit: Some(state),
+            cached_key: Some(state),
             releases: vec![record],
         };
         let json = serde_json::json!({
@@ -1312,14 +1326,14 @@ mod test {
             &[9; 32],
         ]
         .concat();
-        assert_eq!(deposit_transcript(&request(1), &pk, &digest), expected);
+        assert_eq!(cache_transcript(&request(1), &pk, &digest), expected);
         let signed = |domain: &[u8]| [domain, b"t", b"{}"].concat();
         assert_eq!(
-            SealedDeposit::signed_message(b"t", b"{}"),
+            SealedCachedKey::signed_message(b"t", b"{}"),
             signed(b"lexe.cloud/deposit/v1"),
         );
         assert_eq!(
-            DepositResponse::signed_message(b"t", "{}"),
+            CachedKeyResponse::signed_message(b"t", "{}"),
             signed(b"lexe.cloud deposit state v1"),
         );
 
@@ -1386,25 +1400,25 @@ mod test {
     /// The client's half seals what hostd's half opens, and checks the
     /// answer: a deposit, then a withdrawal.
     #[test]
-    fn deposits_and_withdrawals_open_with_their_key() {
+    fn cached_keys_and_withdrawals_open_with_their_key() {
         let host = Host::new();
-        let deposit = deposit(1);
+        let cached_key = cached_key(1);
 
         let (key, response) = host.issue(request(1));
-        let sealed = seal(&host, &response, 1, Some(&deposit)).unwrap();
-        let answer = host.answer(&key, Some(&state_of(&deposit)));
+        let sealed = seal(&host, &response, 1, Some(&cached_key)).unwrap();
+        let answer = host.answer(&key, Some(&state_of(&cached_key)));
         let opened = key.open(&sealed).unwrap().unwrap();
-        assert_eq!(opened.instance_id, deposit.instance_id);
-        assert_eq!(opened.data_disk_id, deposit.data_disk_id);
-        assert_eq!(opened.service, deposit.service);
+        assert_eq!(opened.instance_id, cached_key.instance_id);
+        assert_eq!(opened.data_disk_id, cached_key.data_disk_id);
+        assert_eq!(opened.service, cached_key.service);
         assert_eq!(
             opened.host_secret.expose_secret(),
-            deposit.host_secret.expose_secret(),
+            cached_key.host_secret.expose_secret(),
         );
         let state = response
-            .check_answer(&request(1), host.pk(), &answer, Some(&deposit))
+            .check_answer(&request(1), host.pk(), &answer, Some(&cached_key))
             .unwrap();
-        assert_eq!(state, Some(state_of(&deposit)));
+        assert_eq!(state, Some(state_of(&cached_key)));
 
         let (key, response) = host.issue(request(1));
         let sealed = seal(&host, &response, 1, None).unwrap();
@@ -1418,30 +1432,30 @@ mod test {
     /// The client seals only to a key the attested host signed for its
     /// request, under the policy it trusts, as the key's owner.
     #[test]
-    fn the_client_checks_the_deposit_key() {
+    fn the_client_checks_the_sealing_key() {
         let host = Host::new();
-        let deposit = deposit(1);
+        let cached_key = cached_key(1);
         let (_, response) = host.issue(request(1));
-        seal(&host, &response, 1, Some(&deposit)).unwrap();
+        seal(&host, &response, 1, Some(&cached_key)).unwrap();
 
         // Another host's signature, another key or policy, or another
         // owner's or nonce's key.
         let other_host = Host::new();
         let (_, forged) = other_host.issue(request(1));
         let mut other_key = response.clone();
-        other_key.deposit_pk =
+        other_key.sealing_pk =
             *hpke::KeyPair::from_rng(&mut SysRng::new()).public_key();
         let mut fake = response.clone();
         fake.policy = TargetPolicy::Fake;
         let (_, other_owner) = host.issue(request(2));
-        let other_nonce = DepositKeyRequest {
+        let other_nonce = SealingKeyRequest {
             nonce: Nonce::new([9; 32]),
             ..request(1)
         };
         let (_, other_nonce) = host.issue(other_nonce);
         for tampered in [forged, other_key, fake, other_owner, other_nonce] {
-            let err = seal(&host, &tampered, 1, Some(&deposit)).unwrap_err();
-            assert!(matches!(err, DepositError::BadSig), "{err}");
+            let err = seal(&host, &tampered, 1, Some(&cached_key)).unwrap_err();
+            assert!(matches!(err, CacheError::BadSig), "{err}");
         }
 
         // A key host that releases by another policy than the client's
@@ -1450,9 +1464,16 @@ mod test {
         let rng = &mut SysRng::new();
         let fake = &TargetPolicy::Fake;
         let err = response
-            .seal(rng, &request(1), host.pk(), fake, &user_key, Some(&deposit))
+            .seal(
+                rng,
+                &request(1),
+                host.pk(),
+                fake,
+                &user_key,
+                Some(&cached_key),
+            )
             .unwrap_err();
-        assert!(matches!(err, DepositError::OtherPolicy), "{err}");
+        assert!(matches!(err, CacheError::OtherPolicy), "{err}");
         response
             .seal(rng, &request(1), host.pk(), fake, &user_key, None)
             .unwrap();
@@ -1463,19 +1484,19 @@ mod test {
         let err = response
             .seal(rng, &request(1), host.pk(), trusted, &other_user, None)
             .unwrap_err();
-        assert!(matches!(err, DepositError::NotOwner), "{err}");
+        assert!(matches!(err, CacheError::NotOwner), "{err}");
     }
 
     /// hostd opens a deposit once, only with its own key and only signed by
     /// the key's owner.
     #[test]
-    fn hostd_opens_only_its_owners_deposits() {
+    fn hostd_opens_only_its_owners_cached_keys() {
         let host = Host::new();
-        let deposit = deposit(1);
+        let cached_key = cached_key(1);
 
         // Another key, even for the same owner.
         let (_, response) = host.issue(request(1));
-        let sealed = seal(&host, &response, 1, Some(&deposit)).unwrap();
+        let sealed = seal(&host, &response, 1, Some(&cached_key)).unwrap();
         let (other, _) = host.issue(request(1));
         let err = other.open(&sealed).unwrap_err();
         assert!(matches!(err, OpenError::Hpke(_)), "{err}");
@@ -1483,12 +1504,13 @@ mod test {
         // Named for another owner, or tampered with.
         let (key, response) = host.issue(request(1));
         let mut other_owner =
-            seal(&host, &response, 1, Some(&deposit)).unwrap();
+            seal(&host, &response, 1, Some(&cached_key)).unwrap();
         other_owner.owner = request(2).owner;
         let err = key.open(&other_owner).unwrap_err();
         assert!(matches!(err, OpenError::OtherOwner), "{err}");
         let (key, response) = host.issue(request(1));
-        let mut tampered = seal(&host, &response, 1, Some(&deposit)).unwrap();
+        let mut tampered =
+            seal(&host, &response, 1, Some(&cached_key)).unwrap();
         tampered.sealed[40] ^= 1;
         let err = key.open(&tampered).unwrap_err();
         assert!(matches!(err, OpenError::Hpke(_)), "{err}");
@@ -1496,8 +1518,8 @@ mod test {
         // Sealed to the key, but signed by someone else: as another user, or
         // a host that had the owner's host secret, would.
         let (key, _) = host.issue(request(1));
-        let json = serde_json::to_vec(&Some(&deposit)).unwrap();
-        let message = SealedDeposit::signed_message(&key.transcript(), &json);
+        let json = serde_json::to_vec(&Some(&cached_key)).unwrap();
+        let message = SealedCachedKey::signed_message(&key.transcript(), &json);
         let forger = root_secret(2).derive_user_key_pair();
         let plaintext =
             [forger.sign_raw(&message).as_slice(), json.as_slice()].concat();
@@ -1506,7 +1528,7 @@ mod test {
             .public_key()
             .seal(&mut SysRng::new(), &key.transcript(), &[], &plaintext)
             .unwrap();
-        let forged = SealedDeposit {
+        let forged = SealedCachedKey {
             owner: request(1).owner,
             sealed,
         };
@@ -1516,7 +1538,8 @@ mod test {
         // The owner's signature for another key's transcript.
         let (key, _) = host.issue(request(1));
         let (other, _) = host.issue(request(1));
-        let message = SealedDeposit::signed_message(&other.transcript(), &json);
+        let message =
+            SealedCachedKey::signed_message(&other.transcript(), &json);
         let owner = root_secret(1).derive_user_key_pair();
         let plaintext =
             [owner.sign_raw(&message).as_slice(), json.as_slice()].concat();
@@ -1525,7 +1548,7 @@ mod test {
             .public_key()
             .seal(&mut SysRng::new(), &key.transcript(), &[], &plaintext)
             .unwrap();
-        let replayed = SealedDeposit {
+        let replayed = SealedCachedKey {
             owner: request(1).owner,
             sealed,
         };
@@ -1538,13 +1561,13 @@ mod test {
     #[test]
     fn the_client_checks_the_answer() {
         let host = Host::new();
-        let deposit = deposit(1);
-        let state = state_of(&deposit);
+        let cached_key = cached_key(1);
+        let state = state_of(&cached_key);
         let (key, response) = host.issue(request(1));
-        let check = |answer: &DepositResponse, deposited| {
-            response.check_answer(&request(1), host.pk(), answer, deposited)
+        let check = |answer: &CachedKeyResponse, cached| {
+            response.check_answer(&request(1), host.pk(), answer, cached)
         };
-        check(&host.answer(&key, Some(&state)), Some(&deposit)).unwrap();
+        check(&host.answer(&key, Some(&state)), Some(&cached_key)).unwrap();
 
         // Signed by another host, or for another key's transcript.
         let other_host = Host::new();
@@ -1552,28 +1575,29 @@ mod test {
         let (other_key, _) = host.issue(request(1));
         let other_transcript = host.answer(&other_key, Some(&state));
         for answer in [forged, other_transcript] {
-            let err = check(&answer, Some(&deposit)).unwrap_err();
-            assert!(matches!(err, DepositError::BadSig), "{err}");
+            let err = check(&answer, Some(&cached_key)).unwrap_err();
+            assert!(matches!(err, CacheError::BadSig), "{err}");
         }
 
         // An answer that the key host dropped the withdrawal, or holds other
         // ids or another service.
         let err = check(&host.answer(&key, Some(&state)), None).unwrap_err();
-        assert!(matches!(err, DepositError::OtherState), "{err}");
-        let err = check(&host.answer(&key, None), Some(&deposit)).unwrap_err();
-        assert!(matches!(err, DepositError::OtherState), "{err}");
-        let other_ids = DepositState {
+        assert!(matches!(err, CacheError::OtherState), "{err}");
+        let err =
+            check(&host.answer(&key, None), Some(&cached_key)).unwrap_err();
+        assert!(matches!(err, CacheError::OtherState), "{err}");
+        let other_ids = CachedKeyState {
             data_disk_id: DataDiskId::from_array([9; 16]),
             ..state.clone()
         };
-        let no_service = DepositState {
+        let no_service = CachedKeyState {
             service: None,
             ..state.clone()
         };
         for other in [other_ids, no_service] {
             let answer = host.answer(&key, Some(&other));
-            let err = check(&answer, Some(&deposit)).unwrap_err();
-            assert!(matches!(err, DepositError::OtherState), "{err}");
+            let err = check(&answer, Some(&cached_key)).unwrap_err();
+            assert!(matches!(err, CacheError::OtherState), "{err}");
         }
     }
 
@@ -1597,7 +1621,7 @@ mod test {
 
         let host = Host::new();
         let records = Records {
-            deposit: Some(state_of(&deposit(1))),
+            cached_key: Some(state_of(&cached_key(1))),
             releases: Vec::new(),
         };
         let json = serde_json::to_string(&records).unwrap();
@@ -1663,7 +1687,11 @@ mod test {
             links: Vec::new(),
             owners: vec![HandoffOwner {
                 owner: request(1).owner,
-                deposit: Some(Box::new(HeldDeposit::new(deposit(1), 1, 2))),
+                cached_key: Some(Box::new(HeldCachedKey::new(
+                    cached_key(1),
+                    1,
+                    2,
+                ))),
                 records: vec![record()],
                 released: vec![5],
             }],
@@ -1757,7 +1785,7 @@ mod test {
         };
         let json = serde_json::json!({ "nonce": "04".repeat(32) });
         assert_eq!(serde_json::to_value(begin).unwrap(), json);
-        let taken = TakeoverResponse { deposits: 3 };
+        let taken = TakeoverResponse { cached_keys: 3 };
         let json = serde_json::json!({ "deposits": 3 });
         assert_eq!(serde_json::to_value(taken).unwrap(), json);
 
@@ -1873,12 +1901,12 @@ mod test {
         assert_eq!(owner.owner, request(1).owner);
         assert_eq!(owner.records, vec![record()]);
         assert_eq!(owner.released, vec![5]);
-        let held = owner.deposit.as_ref().unwrap();
-        assert_eq!(held.state(), state_of(&deposit(1)));
-        assert_eq!(held.service, deposit(1).service);
+        let held = owner.cached_key.as_ref().unwrap();
+        assert_eq!(held.state(), state_of(&cached_key(1)));
+        assert_eq!(held.service, cached_key(1).service);
         assert_eq!(
             held.host_secret.expose_secret(),
-            deposit(1).host_secret.expose_secret(),
+            cached_key(1).host_secret.expose_secret(),
         );
         assert_eq!(state.hosts[0].released, vec![5]);
     }

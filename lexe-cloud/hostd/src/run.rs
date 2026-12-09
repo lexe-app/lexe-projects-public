@@ -143,14 +143,14 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     let kms = kms_policy.map(|policy| {
         const SECS_PER_DAY: u64 = 24 * 60 * 60;
         tracing::info!("Running the KMS");
-        let deposit_lifetime =
+        let cached_key_lifetime =
             Duration::from_secs(args.deposit_days * SECS_PER_DAY);
         let kms = Kms::new(
             host_key.clone(),
             policy,
             release.version.clone(),
             args.max_deposits,
-            deposit_lifetime,
+            cached_key_lifetime,
         );
         Arc::new(kms)
     });

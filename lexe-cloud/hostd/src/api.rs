@@ -132,8 +132,8 @@ pub fn router(state: RouterState) -> Router {
         .route("/tenants/{tenant_id}/audio", get(audio::audio))
         .route("/tenants/{tenant_id}/browser", get(browser::browser))
         .route("/keys/kms", key_route(kms::kms))
-        .route("/keys/deposit/key", key_route(kms::deposit_key))
-        .route("/keys/deposit", key_route(kms::deposit))
+        .route("/keys/deposit/key", key_route(kms::sealing_key))
+        .route("/keys/deposit", key_route(kms::cache_key))
         .route("/keys/records", key_route(kms::records))
         .route("/keys/release/begin", key_route(kms::release_begin))
         .route("/keys/release", key_route(kms::release))
@@ -423,12 +423,12 @@ impl IntoResponse for HostdApiError {
                 use KmsError::*;
                 let kind = match &err {
                     TooMany => HostdErrorKind::AtCapacity,
-                    NoDepositKey(_) => HostdErrorKind::NoDepositKey,
+                    NoSealingKey(_) => HostdErrorKind::NoSealingKey,
                     NoReleaseNonce(_) => HostdErrorKind::NoReleaseNonce,
                     Open(_) => HostdErrorKind::Rejection,
                     NotOwner => HostdErrorKind::NotOwner,
-                    DepositsFull(_) => HostdErrorKind::DepositsFull,
-                    NoDeposit(_) => HostdErrorKind::NoDeposit,
+                    CacheFull(_) => HostdErrorKind::CacheFull,
+                    NoCachedKey(_) => HostdErrorKind::NoCachedKey,
                     OwnerLimit(_) | HostLimit(_) =>
                         HostdErrorKind::ReleaseLimit,
                     TargetUntrusted(_) => HostdErrorKind::TargetUntrusted,
@@ -464,13 +464,13 @@ pub fn error_response(kind: HostdErrorKind, msg: String) -> Response {
     use HostdErrorKind::*;
     let status = match kind {
         Rejection | UnknownService => StatusCode::BAD_REQUEST,
-        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown | DepositsFull
+        AtCapacity | NoFreeSlot | NoEvidence | ShuttingDown | CacheFull
         | TakingOver => StatusCode::SERVICE_UNAVAILABLE,
         Unauthorized => StatusCode::UNAUTHORIZED,
         WrongRootSecret | NotOwner | NoSession | TargetUntrusted =>
             StatusCode::FORBIDDEN,
         ControlDisabled | TenantNotFound | NotRunning | NoProvisionKey
-        | NoKms | NoDeposit | NoDepositKey | NoReleaseNonce | NoHandoff =>
+        | NoKms | NoCachedKey | NoSealingKey | NoReleaseNonce | NoHandoff =>
             StatusCode::NOT_FOUND,
         ReleaseLimit => StatusCode::TOO_MANY_REQUESTS,
         Conflict | KmsHost | TenantHost | RoleUnrecorded | HandedOff
@@ -736,7 +736,7 @@ mod test {
         });
         let (status, json) = send(&router, begin()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(json["code"], HostdErrorKind::NoDeposit.code(), "{json}");
+        assert_eq!(json["code"], HostdErrorKind::NoCachedKey.code(), "{json}");
 
         let records = serde_json::json!({
             "owner": owner,
@@ -776,7 +776,7 @@ mod test {
             })
         };
         let owner = "05".repeat(32);
-        let deposit_key = || {
+        let sealing_key = || {
             let key = serde_json::json!({
                 "owner": owner,
                 "nonce": "04".repeat(32),
@@ -800,7 +800,7 @@ mod test {
 
         // A key host.
         let kms_host = with_kms();
-        let (status, json) = send(&kms_host, deposit_key()).await;
+        let (status, json) = send(&kms_host, sealing_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         let provision = provision_request(&"04".repeat(32));
         refused(send(&kms_host, provision).await, HostdErrorKind::KmsHost);
@@ -808,7 +808,7 @@ mod test {
             send(&kms_host, provision_key()).await,
             HostdErrorKind::KmsHost,
         );
-        let (status, _) = send(&kms_host, deposit_key()).await;
+        let (status, _) = send(&kms_host, sealing_key()).await;
         assert_eq!(status, StatusCode::OK);
 
         // A tenant host, whose first request was for a provision key.
@@ -816,7 +816,7 @@ mod test {
         let (status, json) = send(&tenant_host, provision_key()).await;
         assert_eq!(status, StatusCode::OK, "{json}");
         let tenant = HostdErrorKind::TenantHost;
-        refused(send(&tenant_host, deposit_key()).await, tenant);
+        refused(send(&tenant_host, sealing_key()).await, tenant);
         let begin = serde_json::json!({ "owner": owner });
         let begin = post_json("/keys/release/begin", begin);
         refused(send(&tenant_host, begin).await, tenant);
@@ -838,18 +838,21 @@ mod test {
         let provision = provision_request(&"04".repeat(32));
         let (status, json) = send(&tenant_host, provision).await;
         assert_eq!(status, StatusCode::OK, "{json}");
-        refused(send(&tenant_host, deposit_key()).await, tenant);
+        refused(send(&tenant_host, sealing_key()).await, tenant);
     }
 
     /// A fake host with a key service, which takes [`CONTROL_TOKEN`] if
-    /// `control_enabled`, and holds at most `max_deposits`.
-    fn kms_host_router(control_enabled: bool, max_deposits: usize) -> Router {
+    /// `control_enabled`, and holds at most `max_cached_keys`.
+    fn kms_host_router(
+        control_enabled: bool,
+        max_cached_keys: usize,
+    ) -> Router {
         let host_key = session::test::host_key();
         let kms = Kms::new(
             host_key.clone(),
             lexe_cloud_core::kms::TargetPolicy::Fake,
             semver::Version::new(0, 1, 2),
-            max_deposits,
+            max_cached_keys,
             Duration::from_secs(3600),
         );
         router(RouterState {

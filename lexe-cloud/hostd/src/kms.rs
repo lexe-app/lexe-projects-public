@@ -24,12 +24,12 @@ use lexe_cloud_core::{
     ids::{DataDiskId, InstanceId, TenantId},
     keys::{HostSecret, UserPk},
     kms::{
-        CertKey, DepositKey, DepositKeyRequest, DepositKeyResponse,
-        DepositResponse, ForgetRequest, HandoffBeginResponse, HandoffError,
-        HandoffHost, HandoffLink, HandoffOwner, HandoffRequest, HandoffState,
-        Handoffs, HeldDeposit, KmsHostId, OpenError, Records, RecordsRequest,
-        RecordsResponse, ReleaseBeginRequest, ReleaseBeginResponse,
-        ReleaseRecord, ReleaseRequest, SealedDeposit, SealedHandoff,
+        CachedKeyResponse, CertKey, ForgetRequest, HandoffBeginResponse,
+        HandoffError, HandoffHost, HandoffLink, HandoffOwner, HandoffRequest,
+        HandoffState, Handoffs, HeldCachedKey, KmsHostId, OpenError, Records,
+        RecordsRequest, RecordsResponse, ReleaseBeginRequest,
+        ReleaseBeginResponse, ReleaseRecord, ReleaseRequest, SealedCachedKey,
+        SealedHandoff, SealingKey, SealingKeyRequest, SealingKeyResponse,
         TakeoverBeginResponse, TakeoverKey, TakeoverKeyRequest,
         TakeoverKeyResponse, TakeoverResponse, TargetAttestation, TargetPolicy,
     },
@@ -82,9 +82,9 @@ pub struct Kms {
     policy: TargetPolicy,
     /// The most owners it holds at once, with a deposit or only records of
     /// one, so also the most deposits.
-    max_deposits: usize,
+    max_cached_keys: usize,
     /// How long it holds a deposit before it drops it.
-    deposit_lifetime: Duration,
+    cached_key_lifetime: Duration,
     state: Mutex<KeyState>,
 }
 
@@ -101,7 +101,7 @@ enum KeyState {
 
 struct Serving {
     /// Deposit keys issued and not used yet, at most one per owner.
-    deposit_keys: HashMap<UserPk, Issued<DepositKey>>,
+    sealing_keys: HashMap<UserPk, Issued<SealingKey>>,
     /// Release nonces issued and not used yet, with their owners.
     release_nonces: HashMap<Nonce, Issued<UserPk>>,
     /// The nonce of its own handoff, issued and not used yet.
@@ -141,7 +141,7 @@ struct Issued<T> {
 struct Owner {
     /// Boxed, so that the deposit stays where it is as the owners' map
     /// grows, and leaves no copy of its secret behind.
-    deposit: Option<Box<HeldDeposit>>,
+    cached_key: Option<Box<HeldCachedKey>>,
     /// The latest releases, oldest first.
     records: VecDeque<ReleaseRecord>,
     /// When its releases within the window were sealed.
@@ -164,13 +164,13 @@ struct VerifiedTarget {
 /// Why the key service refused a request.
 #[derive(Debug, thiserror::Error)]
 pub enum KmsError {
-    #[error("Too many deposit keys or release nonces wait to be used")]
+    #[error("Too many sealing keys or release nonces wait to be used")]
     TooMany,
     #[error(
-        "No deposit key for owner {0}: none was issued, or it expired or was \
+        "No sealing key for owner {0}: none was issued, or it expired or was \
          used"
     )]
-    NoDepositKey(UserPk),
+    NoSealingKey(UserPk),
     #[error(
         "No such release nonce for owner {0}: none was issued, or it expired \
          or was used"
@@ -180,12 +180,12 @@ pub enum KmsError {
     Open(#[from] OpenError),
     #[error("Not signed by the owner")]
     NotOwner,
-    #[error("The KMS holds {0} deposits, its most; it takes no more")]
-    DepositsFull(usize),
-    #[error("The KMS holds no deposit for owner {0}")]
-    NoDeposit(UserPk),
+    #[error("The KMS holds {0} cached keys, its most; it takes no more")]
+    CacheFull(usize),
+    #[error("The KMS holds no cached key for owner {0}")]
+    NoCachedKey(UserPk),
     #[error(
-        "Owner {0}'s deposit was released {RELEASES_PER_OWNER} times in the \
+        "Owner {0}'s cached key was released {RELEASES_PER_OWNER} times in the \
          last hour, its most"
     )]
     OwnerLimit(UserPk),
@@ -197,7 +197,7 @@ pub enum KmsError {
     #[error("The target host failed verification: {0}")]
     TargetUntrusted(String),
     #[error(
-        "The target host would format a blank data disk, which a deposit \
+        "The target host would format a blank data disk, which a cached key \
          never does"
     )]
     BlankDisk,
@@ -207,8 +207,8 @@ pub enum KmsError {
     )]
     HandedOff,
     #[error(
-        "This KMS host holds a deposit, a record or a link, so it takes over \
-         from no other"
+        "This KMS host holds a cached key, a record or a link, so it takes \
+         over from no other"
     )]
     NotEmpty,
     #[error(
@@ -227,14 +227,14 @@ pub enum KmsError {
 
 impl Kms {
     /// A key service whose host runs `release`, which releases to hosts that
-    /// pass `policy`, and holds at most `max_deposits` owners, each deposit
-    /// for `deposit_lifetime`.
+    /// pass `policy`, and holds at most `max_cached_keys` owners, each deposit
+    /// for `cached_key_lifetime`.
     pub fn new(
         host_key: Arc<HostKey>,
         policy: TargetPolicy,
         release: semver::Version,
-        max_deposits: usize,
-        deposit_lifetime: Duration,
+        max_cached_keys: usize,
+        cached_key_lifetime: Duration,
     ) -> Self {
         let floor = Floor {
             tree_size: 0,
@@ -247,7 +247,7 @@ impl Kms {
             links: VecDeque::new(),
         };
         let state = KeyState::Serving(Serving {
-            deposit_keys: HashMap::new(),
+            sealing_keys: HashMap::new(),
             release_nonces: HashMap::new(),
             handoff_nonce: None,
             takeover: None,
@@ -257,25 +257,25 @@ impl Kms {
             cert_key: host_key.cert_key(),
             host_key,
             policy,
-            max_deposits,
-            deposit_lifetime,
+            max_cached_keys,
+            cached_key_lifetime,
             state: Mutex::new(state),
         }
     }
 
     /// Issues a fresh deposit key for `request`'s owner, in place of any it
     /// has.
-    pub fn deposit_key(
+    pub fn sealing_key(
         &self,
-        request: DepositKeyRequest,
-    ) -> Result<DepositKeyResponse, KmsError> {
-        let key = DepositKey::new(&mut SysRng::new(), request, &self.policy);
+        request: SealingKeyRequest,
+    ) -> Result<SealingKeyResponse, KmsError> {
+        let key = SealingKey::new(&mut SysRng::new(), request, &self.policy);
         let sig = self.host_key.sign(&key.transcript());
         let response = key.response(self.policy.clone(), sig);
 
         let owner = *key.owner();
         let mut state = self.state.lock().unwrap();
-        let keys = &mut state.serving_clients()?.deposit_keys;
+        let keys = &mut state.serving_clients()?.sealing_keys;
         keys.retain(|_, issued| issued.at.elapsed() < ISSUED_TTL);
         if keys.len() >= MAX_PENDING && !keys.contains_key(&owner) {
             return Err(KmsError::TooMany);
@@ -288,21 +288,21 @@ impl Kms {
     /// else whether or not this succeeds, and holds the deposit in place of
     /// any the owner had, or withdraws it. Answers with what it then holds,
     /// signed over the key's transcript.
-    pub fn deposit(
+    pub fn cache_key(
         &self,
-        sealed: &SealedDeposit,
-    ) -> Result<DepositResponse, KmsError> {
+        sealed: &SealedCachedKey,
+    ) -> Result<CachedKeyResponse, KmsError> {
         let owner = sealed.owner;
         let mut state = self.state.lock().unwrap();
         let serving = state.serving_clients()?;
         let key = serving
-            .deposit_keys
+            .sealing_keys
             .remove(&owner)
             .filter(|issued| issued.at.elapsed() < ISSUED_TTL)
-            .ok_or(KmsError::NoDepositKey(owner))?
+            .ok_or(KmsError::NoSealingKey(owner))?
             .value;
         let transcript = key.transcript();
-        let deposit = key.open(sealed).map_err(|e| match e {
+        let cached_key = key.open(sealed).map_err(|e| match e {
             OpenError::BadUserSig => KmsError::NotOwner,
             e => KmsError::Open(e),
         })?;
@@ -310,42 +310,43 @@ impl Kms {
         let now = unix_secs(SystemTime::now());
         serving.held.drop_expired(now);
         let owners = &mut serving.held.owners;
-        match deposit {
-            Some(deposit) => {
+        match cached_key {
+            Some(cached_key) => {
                 // At its most owners, a new one takes the place of the owner
                 // with only records whose latest is oldest.
                 let new = !owners.contains_key(&owner);
-                while new && owners.len() >= self.max_deposits {
+                while new && owners.len() >= self.max_cached_keys {
                     let oldest = owners
                         .iter()
-                        .filter(|(_, o)| o.deposit.is_none())
+                        .filter(|(_, o)| o.cached_key.is_none())
                         .min_by_key(|(_, o)| o.records.back().map(|r| r.at))
                         .map(|(owner, _)| *owner);
-                    let full = KmsError::DepositsFull(owners.len());
+                    let full = KmsError::CacheFull(owners.len());
                     owners.remove(&oldest.ok_or(full)?);
                 }
-                let expires_at = now + self.deposit_lifetime.as_secs();
-                let held = Box::new(HeldDeposit::new(deposit, now, expires_at));
+                let expires_at = now + self.cached_key_lifetime.as_secs();
+                let held =
+                    Box::new(HeldCachedKey::new(cached_key, now, expires_at));
                 let service = held.service.as_ref().map(|s| s.name());
-                tracing::info!(%owner, ?service, "Took a deposit");
-                owners.entry(owner).or_default().deposit = Some(held);
+                tracing::info!(%owner, ?service, "Took a cached key");
+                owners.entry(owner).or_default().cached_key = Some(held);
             }
             None => {
                 if let Some(o) = owners.get_mut(&owner) {
-                    o.deposit = None;
+                    o.cached_key = None;
                     if o.records.is_empty() {
                         owners.remove(&owner);
                     }
                 }
-                tracing::info!(%owner, "Withdrew a deposit");
+                tracing::info!(%owner, "Withdrew a cached key");
             }
         }
 
-        let held = owners.get(&owner).and_then(|o| o.deposit.as_deref());
-        let json = serde_json::to_string(&held.map(HeldDeposit::state))
-            .expect("A deposit state serializes");
-        let message = DepositResponse::signed_message(&transcript, &json);
-        Ok(DepositResponse {
+        let held = owners.get(&owner).and_then(|o| o.cached_key.as_deref());
+        let json = serde_json::to_string(&held.map(HeldCachedKey::state))
+            .expect("A cached key state serializes");
+        let message = CachedKeyResponse::signed_message(&transcript, &json);
+        Ok(CachedKeyResponse {
             sig: self.host_key.sign(&message),
             state: json,
         })
@@ -364,9 +365,9 @@ impl Kms {
             held.drop_expired(unix_secs(SystemTime::now()));
             let owner = held.owners.get(&request.owner);
             Records {
-                deposit: owner
-                    .and_then(|o| o.deposit.as_deref())
-                    .map(HeldDeposit::state),
+                cached_key: owner
+                    .and_then(|o| o.cached_key.as_deref())
+                    .map(HeldCachedKey::state),
                 releases: owner
                     .map(|o| o.records.iter().cloned().collect())
                     .unwrap_or_default(),
@@ -463,10 +464,10 @@ impl Kms {
         if let Some(floor) = &target.floor {
             held.check_floor(floor)?;
         }
-        let deposit = held
+        let cached_key = held
             .owners
             .get(owner)
-            .and_then(|o| o.deposit.as_ref())
+            .and_then(|o| o.cached_key.as_ref())
             .expect("check_owner checked it");
 
         if provision_key.data_disk == DataDiskState::Blank {
@@ -474,20 +475,20 @@ impl Kms {
         }
         let key_request = ProvisionKeyRequest {
             tenant_id: *tenant_id,
-            instance_id: deposit.instance_id,
-            data_disk_id: deposit.data_disk_id,
+            instance_id: cached_key.instance_id,
+            data_disk_id: cached_key.data_disk_id,
             nonce: *nonce,
         };
         let provision = ProvisionRequest {
             tenant_id: *tenant_id,
-            instance_id: deposit.instance_id,
-            data_disk_id: deposit.data_disk_id,
+            instance_id: cached_key.instance_id,
+            data_disk_id: cached_key.data_disk_id,
             expect_existing: true,
             owner: *owner,
             host_secret: HostSecret::new(Secret::new(
-                *deposit.host_secret.expose_secret(),
+                *cached_key.host_secret.expose_secret(),
             )),
-            service: deposit.service.clone(),
+            service: cached_key.service.clone(),
             wait: ProvisionWait::Claimed,
         };
         let rng = &mut SysRng::new();
@@ -511,7 +512,7 @@ impl Kms {
         };
         tracing::info!(
             %owner, %tenant_id, host = %target.host, release = %target.release,
-            "Released a deposit"
+            "Released a cached key"
         );
         held.record(owner, record, now_instant);
         if let Some(floor) = &target.floor {
@@ -682,13 +683,14 @@ impl Kms {
             at: unix_now,
             sig: self.host_key.sign(&message),
         };
-        let deposits = handoff.owners.iter().filter(|o| o.deposit.is_some());
-        let deposits = deposits.count();
+        let cached_keys =
+            handoff.owners.iter().filter(|o| o.cached_key.is_some());
+        let cached_keys = cached_keys.count();
         let mut links = VecDeque::from(handoff.links);
         links.push_back(link.clone());
         keep_latest(&mut links);
         *state = KeyState::HandedOff { links };
-        tracing::info!(deposits, to = %target.host, "Handed off");
+        tracing::info!(cached_keys, to = %target.host, "Handed off");
         Ok(SealedHandoff { sealed, link })
     }
 
@@ -723,17 +725,17 @@ impl Kms {
         held.take_over(handoff, unix_secs(now), Instant::now());
         held.links.push_back(sealed.link.clone());
         keep_latest(&mut held.links);
-        let deposits = held.deposits();
+        let cached_keys = held.cached_keys();
         let from = &sealed.link.from;
-        tracing::info!(deposits, %from, "Took over");
+        tracing::info!(cached_keys, %from, "Took over");
         Ok(TakeoverResponse {
-            deposits: deposits as u64,
+            cached_keys: cached_keys as u64,
         })
     }
 
     /// The most a [`SealedHandoff`] to this host may be, as JSON.
     pub fn takeover_limit(&self) -> usize {
-        helpers::takeover_limit(self.max_deposits)
+        helpers::takeover_limit(self.max_cached_keys)
     }
 
     /// The links that led to this host, oldest first, then its own once it
@@ -754,9 +756,9 @@ impl Kms {
         let forgotten = request.instance_ids.iter().collect::<HashSet<_>>();
         let mut state = self.state.lock().unwrap();
         let held = &mut state.serving_clients()?.held;
-        held.drop_deposits(
-            |deposit| forgotten.contains(&deposit.instance_id),
-            "Forgot a deleted desktop's deposit",
+        held.drop_cached_keys(
+            |cached_key| forgotten.contains(&cached_key.instance_id),
+            "Forgot a deleted desktop's cached key",
         );
         Ok(())
     }
@@ -788,26 +790,26 @@ impl Holdings {
     /// Drops every deposit that has expired at `now`, in seconds since the
     /// Unix epoch.
     fn drop_expired(&mut self, now: u64) {
-        self.drop_deposits(
+        self.drop_cached_keys(
             |held| held.expires_at <= now,
-            "Dropped an expired deposit",
+            "Dropped an expired cached key",
         );
     }
 
     /// Drops every deposit that `drop` picks, logging `why` for each, and
     /// every owner then left with neither a deposit nor records.
-    fn drop_deposits(
+    fn drop_cached_keys(
         &mut self,
-        drop: impl Fn(&HeldDeposit) -> bool,
+        drop: impl Fn(&HeldCachedKey) -> bool,
         why: &str,
     ) {
         for (owner, held) in &mut self.owners {
-            if held.deposit.as_deref().is_some_and(&drop) {
-                held.deposit = None;
+            if held.cached_key.as_deref().is_some_and(&drop) {
+                held.cached_key = None;
                 tracing::info!(%owner, "{why}");
             }
         }
-        let empty = |o: &Owner| o.deposit.is_none() && o.records.is_empty();
+        let empty = |o: &Owner| o.cached_key.is_none() && o.records.is_empty();
         self.owners.retain(|_, owner| !empty(owner));
     }
 
@@ -819,8 +821,11 @@ impl Holdings {
         now: Instant,
     ) -> Result<(), KmsError> {
         self.drop_expired(unix_secs(SystemTime::now()));
-        let held = self.owners.get_mut(owner).filter(|o| o.deposit.is_some());
-        let held = held.ok_or(KmsError::NoDeposit(*owner))?;
+        let held = self
+            .owners
+            .get_mut(owner)
+            .filter(|o| o.cached_key.is_some());
+        let held = held.ok_or(KmsError::NoCachedKey(*owner))?;
         if within_window(&mut held.released, now) >= RELEASES_PER_OWNER {
             return Err(KmsError::OwnerLimit(*owner));
         }
@@ -877,8 +882,11 @@ impl Holdings {
     }
 
     /// How many deposits it holds.
-    fn deposits(&self) -> usize {
-        self.owners.values().filter(|o| o.deposit.is_some()).count()
+    fn cached_keys(&self) -> usize {
+        self.owners
+            .values()
+            .filter(|o| o.cached_key.is_some())
+            .count()
     }
 
     /// Checks that it holds no deposit, record or link, as a key host must to
@@ -913,7 +921,7 @@ impl Holdings {
             .map(|(owner, mut o)| HandoffOwner {
                 owner,
                 released: ages(&mut o.released),
-                deposit: o.deposit,
+                cached_key: o.cached_key,
                 records: o.records.into(),
             })
             .collect();
@@ -956,13 +964,14 @@ impl Holdings {
 
         self.owners.reserve(owners.len());
         for handed in owners {
-            let deposit = handed.deposit.filter(|d| d.expires_at > unix_now);
+            let cached_key =
+                handed.cached_key.filter(|d| d.expires_at > unix_now);
             let owner = Owner {
-                deposit,
+                cached_key,
                 records: handed.records.into(),
                 released: instants(handed.released),
             };
-            if owner.deposit.is_some() || !owner.records.is_empty() {
+            if owner.cached_key.is_some() || !owner.records.is_empty() {
                 self.owners.insert(handed.owner, owner);
             }
         }
@@ -1097,19 +1106,19 @@ pub async fn kms(
 }
 
 /// `POST /keys/deposit/key`
-pub async fn deposit_key(
+pub async fn sealing_key(
     State(state): State<RouterState>,
-    LxJson(request): LxJson<DepositKeyRequest>,
-) -> Result<LxJson<DepositKeyResponse>, HostdApiError> {
-    Ok(LxJson(kms_of(&state, false).await?.deposit_key(request)?))
+    LxJson(request): LxJson<SealingKeyRequest>,
+) -> Result<LxJson<SealingKeyResponse>, HostdApiError> {
+    Ok(LxJson(kms_of(&state, false).await?.sealing_key(request)?))
 }
 
 /// `POST /keys/deposit`
-pub async fn deposit(
+pub async fn cache_key(
     State(state): State<RouterState>,
-    LxJson(sealed): LxJson<SealedDeposit>,
-) -> Result<LxJson<DepositResponse>, HostdApiError> {
-    Ok(LxJson(kms_of(&state, false).await?.deposit(&sealed)?))
+    LxJson(sealed): LxJson<SealedCachedKey>,
+) -> Result<LxJson<CachedKeyResponse>, HostdApiError> {
+    Ok(LxJson(kms_of(&state, false).await?.cache_key(&sealed)?))
 }
 
 /// `POST /keys/records`, which any host with a key service answers.
@@ -1265,14 +1274,14 @@ mod helpers {
     }
 
     /// The most a [`SealedHandoff`] may be, as JSON, from a key host that
-    /// holds at most `max_deposits`: a state with as many owners of the
+    /// holds at most `max_cached_keys`: a state with as many owners of the
     /// largest size, each with a deposit with a service config of the largest
     /// size, [`MAX_RECORDS`] records and [`RELEASES_PER_OWNER`] releases,
     /// each to a host of its own, and [`MAX_LINKS`] links, sealed and in
     /// base64, with the new link. Each age is within the window, every other
     /// number the most its type holds, and each version the longest without
     /// a pre-release or build.
-    pub(super) fn takeover_limit(max_deposits: usize) -> usize {
+    pub(super) fn takeover_limit(max_cached_keys: usize) -> usize {
         fn json_len(value: &impl serde::Serialize) -> usize {
             serde_json::to_vec(value).expect("Serializes to JSON").len()
         }
@@ -1286,12 +1295,12 @@ mod helpers {
         let config = "a".repeat(TenantService::MAX_CONFIG_LEN - "\"\"".len());
         let service = TenantService::new(name, config.into())
             .expect("The largest service is a service");
-        let deposit = HeldDeposit {
+        let cached_key = HeldCachedKey {
             instance_id: InstanceId::from_array(id),
             data_disk_id: DataDiskId::from_array(id),
             host_secret: HostSecret::new(Secret::new([u8::MAX; 32])),
             service: Some(service),
-            deposited_at: max,
+            cached_at: max,
             expires_at: max,
         };
         let record = ReleaseRecord {
@@ -1302,7 +1311,7 @@ mod helpers {
         };
         let owner = HandoffOwner {
             owner: UserPk::new([u8::MAX; 32]),
-            deposit: Some(Box::new(deposit)),
+            cached_key: Some(Box::new(cached_key)),
             records: vec![record; MAX_RECORDS],
             released: vec![age; RELEASES_PER_OWNER],
         };
@@ -1332,7 +1341,7 @@ mod helpers {
         // Each owner and host adds its JSON and a comma.
         let hosts = RELEASES_PER_OWNER * (json_len(&host) + 1);
         let per_owner = json_len(&owner) + 1 + hosts;
-        let state = max_deposits
+        let state = max_cached_keys
             .saturating_mul(per_owner)
             .saturating_add(json_len(&empty));
         let plaintext = HostSig::LEN.saturating_add(state);
@@ -1355,7 +1364,7 @@ mod test {
         attest::{AttestationDoc, Evidence},
         hostd_api::TenantService,
         ids::{DataDiskId, InstanceId, TenantId},
-        kms::{Deposit, DepositError, DepositState, follow},
+        kms::{CacheError, CachedKey, CachedKeyState, follow},
         log::ReleaseProof,
         provision::{ProvisionKey, ProvisionKeyResponse},
         release::ImageRelease,
@@ -1368,7 +1377,8 @@ mod test {
     use crate::{platform, session::test::root_secret, tls};
 
     const ORIGIN: &str = "example.com/releases";
-    const DEPOSIT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+    const CACHED_KEY_LIFETIME: Duration =
+        Duration::from_secs(30 * 24 * 60 * 60);
     const AZURE_3_DOC: &str =
         include_str!("../../attest/tests/fixtures/azure-3-doc.json");
     const AZURE_3_MANIFEST: &str =
@@ -1384,13 +1394,13 @@ mod test {
 
     impl KmsHost {
         fn new(policy: TargetPolicy, release: &str) -> Self {
-            Self::with_max_deposits(policy, release, 4096)
+            Self::with_max_cached_keys(policy, release, 4096)
         }
 
-        fn with_max_deposits(
+        fn with_max_cached_keys(
             policy: TargetPolicy,
             release: &str,
-            max_deposits: usize,
+            max_cached_keys: usize,
         ) -> Self {
             let host = Target::new(&SysRng::new().gen_bytes::<16>());
             let release = release.parse().unwrap();
@@ -1398,8 +1408,8 @@ mod test {
                 host.key.clone(),
                 policy,
                 release,
-                max_deposits,
-                DEPOSIT_LIFETIME,
+                max_cached_keys,
+                CACHED_KEY_LIFETIME,
             );
             Self { service, host }
         }
@@ -1410,30 +1420,30 @@ mod test {
 
         /// The client's half of a deposit by `owner`, through both routes,
         /// checked as the client checks it.
-        fn deposit(
+        fn cache_key(
             &self,
             owner: u8,
-            deposit: Option<&Deposit>,
-        ) -> Result<Option<DepositState>, KmsError> {
-            let (request, response) = self.deposit_key(owner)?;
-            let sealed = self.seal(owner, &request, &response, deposit);
-            let answer = self.service.deposit(&sealed)?;
+            cached_key: Option<&CachedKey>,
+        ) -> Result<Option<CachedKeyState>, KmsError> {
+            let (request, response) = self.sealing_key(owner)?;
+            let sealed = self.seal(owner, &request, &response, cached_key);
+            let answer = self.service.cache_key(&sealed)?;
             let host_pk = self.host.key.public_key();
             let state = response
-                .check_answer(&request, host_pk, &answer, deposit)
+                .check_answer(&request, host_pk, &answer, cached_key)
                 .unwrap();
             Ok(state)
         }
 
-        fn deposit_key(
+        fn sealing_key(
             &self,
             owner: u8,
-        ) -> Result<(DepositKeyRequest, DepositKeyResponse), KmsError> {
-            let request = DepositKeyRequest {
+        ) -> Result<(SealingKeyRequest, SealingKeyResponse), KmsError> {
+            let request = SealingKeyRequest {
                 owner: owner_pk(owner),
                 nonce: Nonce::new(SysRng::new().gen_bytes()),
             };
-            let response = self.service.deposit_key(request.clone())?;
+            let response = self.service.sealing_key(request.clone())?;
             Ok((request, response))
         }
 
@@ -1441,16 +1451,16 @@ mod test {
         fn seal(
             &self,
             owner: u8,
-            request: &DepositKeyRequest,
-            response: &DepositKeyResponse,
-            deposit: Option<&Deposit>,
-        ) -> SealedDeposit {
+            request: &SealingKeyRequest,
+            response: &SealingKeyResponse,
+            cached_key: Option<&CachedKey>,
+        ) -> SealedCachedKey {
             let user_key = root_secret(owner).derive_user_key_pair();
             let host_pk = self.host.key.public_key();
             let rng = &mut SysRng::new();
             let policy = &self.service.policy;
             response
-                .seal(rng, request, host_pk, policy, &user_key, deposit)
+                .seal(rng, request, host_pk, policy, &user_key, cached_key)
                 .unwrap()
         }
 
@@ -1549,7 +1559,7 @@ mod test {
             }
         }
 
-        /// Its signed provision key for `tenant` and [`deposit`]'s ids.
+        /// Its signed provision key for `tenant` and [`cached_key`]'s ids.
         fn provision_key(
             &self,
             tenant: u8,
@@ -1558,8 +1568,8 @@ mod test {
         ) -> (ProvisionKey, ProvisionKeyResponse) {
             let request = ProvisionKeyRequest {
                 tenant_id: TenantId::from_array([tenant; 16]),
-                instance_id: deposit(0).instance_id,
-                data_disk_id: deposit(0).data_disk_id,
+                instance_id: cached_key(0).instance_id,
+                data_disk_id: cached_key(0).data_disk_id,
                 nonce,
             };
             let rng = &mut SysRng::new();
@@ -1595,9 +1605,9 @@ mod test {
 
     /// `owner`'s deposit, for desktop `02…` and disk `03…`, with the tenant
     /// service `lexebot`.
-    fn deposit(owner: u8) -> Deposit {
+    fn cached_key(owner: u8) -> CachedKey {
         let service = TenantService::new("lexebot".to_owned(), "cfg".into());
-        Deposit {
+        CachedKey {
             instance_id: InstanceId::from_array([2; 16]),
             data_disk_id: DataDiskId::from_array([3; 16]),
             host_secret: root_secret(owner).derive_host_secret(),
@@ -1605,16 +1615,16 @@ mod test {
         }
     }
 
-    /// A desktop other than [`deposit`]'s.
+    /// A desktop other than [`cached_key`]'s.
     fn other_desktop() -> InstanceId {
         InstanceId::from_array([9; 16])
     }
 
-    /// `owner`'s deposit, as [`deposit`]'s but for [`other_desktop`].
-    fn other_deposit(owner: u8) -> Deposit {
-        Deposit {
+    /// `owner`'s deposit, as [`cached_key`]'s but for [`other_desktop`].
+    fn other_cached_key(owner: u8) -> CachedKey {
+        CachedKey {
             instance_id: other_desktop(),
-            ..deposit(owner)
+            ..cached_key(owner)
         }
     }
 
@@ -1634,170 +1644,174 @@ mod test {
     }
 
     #[test]
-    fn deposits_and_withdrawals_answer_what_is_held() {
+    fn cached_keys_and_withdrawals_answer_what_is_held() {
         let kms_host = KmsHost::fake();
         assert_eq!(kms_host.records(1), Records::default());
 
-        let state = kms_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
-        assert_eq!(state.instance_id, deposit(1).instance_id);
+        let state = kms_host
+            .cache_key(1, Some(&cached_key(1)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.instance_id, cached_key(1).instance_id);
         assert_eq!(state.service.as_deref(), Some("lexebot"));
         let records = kms_host.records(1);
-        assert_eq!(records.deposit, Some(state));
+        assert_eq!(records.cached_key, Some(state));
         assert_eq!(kms_host.records(2), Records::default());
 
-        assert_eq!(kms_host.deposit(1, None).unwrap(), None);
+        assert_eq!(kms_host.cache_key(1, None).unwrap(), None);
         assert_eq!(kms_host.records(1), Records::default());
         // Withdrawing what isn't there holds nothing still.
-        assert_eq!(kms_host.deposit(1, None).unwrap(), None);
+        assert_eq!(kms_host.cache_key(1, None).unwrap(), None);
     }
 
     /// A sealed deposit opens once, with its own owner's key from this key
     /// service, within a minute: it can't be replayed, swapped between
     /// owners, or opened by another key host.
     #[test]
-    fn deposits_open_once_with_their_owners_key() {
+    fn cached_keys_open_once_with_their_owners_key() {
         let kms_host = KmsHost::fake();
-        let deposit = deposit(1);
+        let cached_key = cached_key(1);
 
         // Replayed.
-        let (request, response) = kms_host.deposit_key(1).unwrap();
-        let sealed = kms_host.seal(1, &request, &response, Some(&deposit));
-        kms_host.service.deposit(&sealed).unwrap();
-        let replayed = kms_host.service.deposit(&sealed);
-        assert_err(replayed, |e| matches!(e, KmsError::NoDepositKey(_)));
+        let (request, response) = kms_host.sealing_key(1).unwrap();
+        let sealed = kms_host.seal(1, &request, &response, Some(&cached_key));
+        kms_host.service.cache_key(&sealed).unwrap();
+        let replayed = kms_host.service.cache_key(&sealed);
+        assert_err(replayed, |e| matches!(e, KmsError::NoSealingKey(_)));
 
         // Swapped to another owner, who has a key, or who hasn't.
-        let (request, response) = kms_host.deposit_key(1).unwrap();
-        let mut swapped = kms_host.seal(1, &request, &response, Some(&deposit));
+        let (request, response) = kms_host.sealing_key(1).unwrap();
+        let mut swapped =
+            kms_host.seal(1, &request, &response, Some(&cached_key));
         swapped.owner = owner_pk(2);
-        let err = kms_host.service.deposit(&swapped);
-        assert_err(err, |e| matches!(e, KmsError::NoDepositKey(_)));
-        kms_host.deposit_key(2).unwrap();
-        let err = kms_host.service.deposit(&swapped);
+        let err = kms_host.service.cache_key(&swapped);
+        assert_err(err, |e| matches!(e, KmsError::NoSealingKey(_)));
+        kms_host.sealing_key(2).unwrap();
+        let err = kms_host.service.cache_key(&swapped);
         assert_err(err, |e| matches!(e, KmsError::Open(_)));
-        assert_eq!(kms_host.records(2).deposit, None);
+        assert_eq!(kms_host.records(2).cached_key, None);
 
         // Sealed to another key host's key.
         let other = KmsHost::fake();
-        let (request, response) = other.deposit_key(1).unwrap();
-        let sealed = other.seal(1, &request, &response, Some(&deposit));
-        kms_host.deposit_key(1).unwrap();
-        let err = kms_host.service.deposit(&sealed);
+        let (request, response) = other.sealing_key(1).unwrap();
+        let sealed = other.seal(1, &request, &response, Some(&cached_key));
+        kms_host.sealing_key(1).unwrap();
+        let err = kms_host.service.cache_key(&sealed);
         assert_err(err, |e| matches!(e, KmsError::Open(_)));
 
         // Expired, or replaced by the owner's next key, which it then used.
-        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let (request, response) = kms_host.sealing_key(1).unwrap();
         let sealed = kms_host.seal(1, &request, &response, None);
         kms_host.serving(|s| {
-            s.deposit_keys.get_mut(&owner_pk(1)).unwrap().at -= ISSUED_TTL;
+            s.sealing_keys.get_mut(&owner_pk(1)).unwrap().at -= ISSUED_TTL;
         });
-        let err = kms_host.service.deposit(&sealed);
-        assert_err(err, |e| matches!(e, KmsError::NoDepositKey(_)));
-        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let err = kms_host.service.cache_key(&sealed);
+        assert_err(err, |e| matches!(e, KmsError::NoSealingKey(_)));
+        let (request, response) = kms_host.sealing_key(1).unwrap();
         let old = kms_host.seal(1, &request, &response, None);
-        kms_host.deposit_key(1).unwrap();
-        let err = kms_host.service.deposit(&old);
+        kms_host.sealing_key(1).unwrap();
+        let err = kms_host.service.cache_key(&old);
         assert_err(err, |e| matches!(e, KmsError::Open(_)));
 
         // Every refusal left the first deposit as it was.
-        assert!(kms_host.records(1).deposit.is_some());
+        assert!(kms_host.records(1).cached_key.is_some());
     }
 
     /// A deposit sealed to the owner's key but signed by anyone else, as
     /// the control plane or a host that once had the host secret would.
     #[test]
-    fn deposits_must_be_signed_by_their_owner() {
+    fn cached_keys_must_be_signed_by_their_owner() {
         let kms_host = KmsHost::fake();
-        let (request, response) = kms_host.deposit_key(1).unwrap();
+        let (request, response) = kms_host.sealing_key(1).unwrap();
         let user_key = root_secret(2).derive_user_key_pair();
         let rng = &mut SysRng::new();
         let host_pk = kms_host.host.key.public_key();
         let policy = &kms_host.service.policy;
-        let deposit = deposit(1);
+        let cached_key = cached_key(1);
         let sealed = response.seal(
             rng,
             &request,
             host_pk,
             policy,
             &user_key,
-            Some(&deposit),
+            Some(&cached_key),
         );
-        assert!(matches!(sealed, Err(DepositError::NotOwner)));
+        assert!(matches!(sealed, Err(CacheError::NotOwner)));
 
         // Sealed as the client's half would, with another user's signature.
         let key = kms_host
-            .serving(|s| s.deposit_keys.remove(&owner_pk(1)).unwrap().value);
-        let json = serde_json::to_vec(&Some(&deposit)).unwrap();
-        let message = SealedDeposit::signed_message(&key.transcript(), &json);
+            .serving(|s| s.sealing_keys.remove(&owner_pk(1)).unwrap().value);
+        let json = serde_json::to_vec(&Some(&cached_key)).unwrap();
+        let message = SealedCachedKey::signed_message(&key.transcript(), &json);
         let plaintext =
             [user_key.sign_raw(&message).as_slice(), json.as_slice()].concat();
         let sealed = response
-            .deposit_pk
+            .sealing_pk
             .seal(rng, &key.transcript(), &[], &plaintext)
             .unwrap();
         kms_host
-            .serving(|s| s.deposit_keys.insert(owner_pk(1), Issued::now(key)));
-        let forged = SealedDeposit {
+            .serving(|s| s.sealing_keys.insert(owner_pk(1), Issued::now(key)));
+        let forged = SealedCachedKey {
             owner: owner_pk(1),
             sealed,
         };
-        let err = kms_host.service.deposit(&forged);
+        let err = kms_host.service.cache_key(&forged);
         assert_err(err, |e| matches!(e, KmsError::NotOwner));
-        assert_eq!(kms_host.records(1).deposit, None);
+        assert_eq!(kms_host.records(1).cached_key, None);
     }
 
     #[test]
-    fn deposit_keys_are_bounded() {
+    fn sealing_keys_are_bounded() {
         let kms_host = KmsHost::fake();
         for owner in 0..MAX_PENDING as u8 {
-            kms_host.deposit_key(owner).unwrap();
+            kms_host.sealing_key(owner).unwrap();
         }
-        let err = kms_host.deposit_key(MAX_PENDING as u8);
+        let err = kms_host.sealing_key(MAX_PENDING as u8);
         assert_err(err, |e| matches!(e, KmsError::TooMany));
         // An owner that has one may replace it, and expired ones make room.
-        kms_host.deposit_key(0).unwrap();
+        kms_host.sealing_key(0).unwrap();
         kms_host.serving(|s| {
-            for issued in s.deposit_keys.values_mut() {
+            for issued in s.sealing_keys.values_mut() {
                 issued.at -= ISSUED_TTL;
             }
         });
-        kms_host.deposit_key(MAX_PENDING as u8).unwrap();
+        kms_host.sealing_key(MAX_PENDING as u8).unwrap();
     }
 
     /// At its most owners, the key service refuses a new owner's deposit if
     /// every owner holds one, and never drops another's for it.
     #[test]
-    fn deposits_stop_at_the_cap() {
+    fn cached_keys_stop_at_the_cap() {
         let kms_host =
-            KmsHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 2);
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
-        kms_host.deposit(2, Some(&deposit(2))).unwrap();
-        let err = kms_host.deposit(3, Some(&deposit(3)));
-        assert_err(err, |e| matches!(e, KmsError::DepositsFull(2)));
-        assert!(kms_host.records(1).deposit.is_some());
-        assert!(kms_host.records(2).deposit.is_some());
-        assert_eq!(kms_host.records(3).deposit, None);
+            KmsHost::with_max_cached_keys(TargetPolicy::Fake, "0.1.0", 2);
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
+        kms_host.cache_key(2, Some(&cached_key(2))).unwrap();
+        let err = kms_host.cache_key(3, Some(&cached_key(3)));
+        assert_err(err, |e| matches!(e, KmsError::CacheFull(2)));
+        assert!(kms_host.records(1).cached_key.is_some());
+        assert!(kms_host.records(2).cached_key.is_some());
+        assert_eq!(kms_host.records(3).cached_key, None);
 
         // An owner may replace its own, and a withdrawal makes room.
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
-        kms_host.deposit(2, None).unwrap();
-        kms_host.deposit(3, Some(&deposit(3))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
+        kms_host.cache_key(2, None).unwrap();
+        kms_host.cache_key(3, Some(&cached_key(3))).unwrap();
     }
 
     /// At its most owners, a new owner's deposit takes the place of the
     /// owner with only records whose latest is oldest, so that a handoff
     /// carries at most that many owners.
     #[test]
-    fn new_deposits_drop_the_oldest_records() {
+    fn new_cached_keys_drop_the_oldest_records() {
         let kms_host =
-            KmsHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 3);
+            KmsHost::with_max_cached_keys(TargetPolicy::Fake, "0.1.0", 3);
         let record = |at| ReleaseRecord {
             at,
             release: semver::Version::new(0, 1, 0),
             host: Sha256Digest::new([1; 32]),
             tenant_id: TenantId::from_array([1; 16]),
         };
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         // Owner 2's latest record is newer than owner 3's, its first older.
         for (owner, ats) in [(2, [1, 5]), (3, [3, 3])] {
             kms_host.serving(|s| {
@@ -1813,21 +1827,21 @@ mod test {
         };
         let pks = |owners: [u8; 3]| HashSet::from(owners.map(owner_pk));
 
-        kms_host.deposit(4, Some(&deposit(4))).unwrap();
+        kms_host.cache_key(4, Some(&cached_key(4))).unwrap();
         assert_eq!(owners(&kms_host), pks([1, 2, 4]));
-        kms_host.deposit(5, Some(&deposit(5))).unwrap();
+        kms_host.cache_key(5, Some(&cached_key(5))).unwrap();
         assert_eq!(owners(&kms_host), pks([1, 4, 5]));
-        let err = kms_host.deposit(6, Some(&deposit(6)));
-        assert_err(err, |e| matches!(e, KmsError::DepositsFull(3)));
+        let err = kms_host.cache_key(6, Some(&cached_key(6)));
+        assert_err(err, |e| matches!(e, KmsError::CacheFull(3)));
         assert_eq!(owners(&kms_host), pks([1, 4, 5]));
 
         // A record-only owner that deposits again is no new owner.
-        kms_host.deposit(1, None).unwrap();
+        kms_host.cache_key(1, None).unwrap();
         kms_host.serving(|s| {
             let held = s.held.owners.entry(owner_pk(1)).or_default();
             held.records.push_back(record(9));
         });
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         assert_eq!(owners(&kms_host), pks([1, 4, 5]));
 
         let new = KmsHost::fake();
@@ -1838,47 +1852,51 @@ mod test {
     /// A deposit lasts its lifetime: its state says until when, and then it
     /// is dropped, so no release of it begins.
     #[test]
-    fn deposits_expire() {
+    fn cached_keys_expire() {
         let kms_host = KmsHost::fake();
-        let state = kms_host.deposit(1, Some(&deposit(1))).unwrap().unwrap();
-        let lifetime = DEPOSIT_LIFETIME.as_secs();
-        assert_eq!(state.expires_at, state.deposited_at + lifetime);
+        let state = kms_host
+            .cache_key(1, Some(&cached_key(1)))
+            .unwrap()
+            .unwrap();
+        let lifetime = CACHED_KEY_LIFETIME.as_secs();
+        assert_eq!(state.expires_at, state.cached_at + lifetime);
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         kms_host.service.begin(&begin).unwrap();
 
         kms_host.serving(|s| {
             let owner = s.held.owners.get_mut(&owner_pk(1)).unwrap();
-            owner.deposit.as_mut().unwrap().expires_at = state.deposited_at;
+            owner.cached_key.as_mut().unwrap().expires_at = state.cached_at;
         });
         let err = kms_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
+        assert_err(err, |e| matches!(e, KmsError::NoCachedKey(_)));
         assert_eq!(kms_host.records(1), Records::default());
     }
 
     /// Forgetting a desktop drops any deposit for it, as a withdrawal does:
     /// its owner keeps its records. A desktop with none is no matter.
     #[test]
-    fn forgetting_drops_a_deleted_desktops_deposit() {
+    fn forgetting_drops_a_deleted_desktops_cached_key() {
         let kms_host = KmsHost::fake();
-        let (desktop_1, desktop_2) = (deposit(1).instance_id, other_desktop());
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
-        kms_host.deposit(2, Some(&other_deposit(2))).unwrap();
+        let (desktop_1, desktop_2) =
+            (cached_key(1).instance_id, other_desktop());
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
+        kms_host.cache_key(2, Some(&other_cached_key(2))).unwrap();
         kms_host.release(1, &Target::new(b"vm-a"), 7).unwrap();
 
         let unknown = InstanceId::from_array([7; 16]);
         kms_host.service.forget(&forget([unknown])).unwrap();
-        assert!(kms_host.records(1).deposit.is_some());
+        assert!(kms_host.records(1).cached_key.is_some());
         kms_host
             .service
             .forget(&forget([desktop_1, unknown]))
             .unwrap();
         let records = kms_host.records(1);
-        assert_eq!(records.deposit, None);
+        assert_eq!(records.cached_key, None);
         assert_eq!(records.releases.len(), 1);
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         let err = kms_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
-        assert!(kms_host.records(2).deposit.is_some());
+        assert_err(err, |e| matches!(e, KmsError::NoCachedKey(_)));
+        assert!(kms_host.records(2).cached_key.is_some());
 
         // Owner 2 is left with nothing to hold.
         kms_host.service.forget(&forget([desktop_2])).unwrap();
@@ -1889,7 +1907,7 @@ mod test {
     #[test]
     fn records_are_read_only_by_their_owner() {
         let kms_host = KmsHost::fake();
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         let user_key = root_secret(2).derive_user_key_pair();
         let nonce = Nonce::new([4; 32]);
         let mut request = RecordsRequest::sign(&user_key, nonce);
@@ -1902,23 +1920,23 @@ mod test {
     /// owner's host secret, for the deposit's desktop and service, expecting
     /// its disk, and the release shows in the owner's records.
     #[test]
-    fn releases_seal_the_deposit_for_the_target() {
+    fn releases_seal_the_cached_key_for_the_target() {
         let kms_host = KmsHost::fake();
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         let target = Target::new(b"vm-a");
 
         let (key, sealed) = kms_host.release(1, &target, 7).unwrap();
         let provision = key.open(&sealed).unwrap();
         assert_eq!(provision.tenant_id, TenantId::from_array([7; 16]));
-        assert_eq!(provision.instance_id, deposit(1).instance_id);
-        assert_eq!(provision.data_disk_id, deposit(1).data_disk_id);
+        assert_eq!(provision.instance_id, cached_key(1).instance_id);
+        assert_eq!(provision.data_disk_id, cached_key(1).data_disk_id);
         assert!(provision.expect_existing);
         assert_eq!(provision.owner, owner_pk(1));
         assert_eq!(
             provision.host_secret.expose_secret(),
-            deposit(1).host_secret.expose_secret(),
+            cached_key(1).host_secret.expose_secret(),
         );
-        assert_eq!(provision.service, deposit(1).service);
+        assert_eq!(provision.service, cached_key(1).service);
         assert_eq!(provision.wait, ProvisionWait::Claimed);
 
         let records = kms_host.records(1);
@@ -1931,7 +1949,7 @@ mod test {
         assert_eq!(record.host, vm_a);
 
         // The records outlive a withdrawal, and only then go.
-        kms_host.deposit(1, None).unwrap();
+        kms_host.cache_key(1, None).unwrap();
         assert_eq!(kms_host.records(1).releases.len(), 1);
     }
 
@@ -1949,14 +1967,14 @@ mod test {
     /// The nonce must be the owner's, fresh and unused, and the owner must
     /// hold a deposit, at `begin` and still at the release.
     #[test]
-    fn releases_need_the_owners_nonce_and_deposit() {
+    fn releases_need_the_owners_nonce_and_cached_key() {
         let kms_host = KmsHost::fake();
         let target = Target::new(b"vm-a");
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         let err = kms_host.service.begin(&begin);
-        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
-        kms_host.deposit(2, Some(&deposit(2))).unwrap();
+        assert_err(err, |e| matches!(e, KmsError::NoCachedKey(_)));
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
+        kms_host.cache_key(2, Some(&cached_key(2))).unwrap();
 
         let other_owners = |r: &mut ReleaseRequest| r.owner = owner_pk(2);
         let err = kms_host.release_with(1, &target, 7, other_owners);
@@ -1991,16 +2009,16 @@ mod test {
 
         // Withdrawn between the nonce and the release.
         let nonce = kms_host.service.begin(&begin).unwrap().nonce;
-        kms_host.deposit(1, None).unwrap();
+        kms_host.cache_key(1, None).unwrap();
         let (_, request) = request_for(1, &target, 7, nonce);
         let err = release(&request);
-        assert_err(err, |e| matches!(e, KmsError::NoDeposit(_)));
+        assert_err(err, |e| matches!(e, KmsError::NoCachedKey(_)));
     }
 
     #[test]
     fn release_nonces_are_bounded() {
         let kms_host = KmsHost::fake();
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         let begin = ReleaseBeginRequest { owner: owner_pk(1) };
         for _ in 0..MAX_PENDING {
             kms_host.service.begin(&begin).unwrap();
@@ -2015,7 +2033,7 @@ mod test {
     #[test]
     fn releases_go_only_to_the_attested_target_for_the_desktop() {
         let kms_host = KmsHost::fake();
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         let target = Target::new(b"vm-a");
         let untrusted =
             |e: &KmsError| matches!(e, KmsError::TargetUntrusted(_));
@@ -2060,7 +2078,7 @@ mod test {
             let request = ProvisionKeyRequest {
                 tenant_id: r.tenant_id,
                 instance_id: InstanceId::from_array([9; 16]),
-                data_disk_id: deposit(1).data_disk_id,
+                data_disk_id: cached_key(1).data_disk_id,
                 nonce: r.nonce,
             };
             let key = ProvisionKey::new(
@@ -2098,7 +2116,7 @@ mod test {
     fn releases_are_limited_per_owner_and_host() {
         let kms_host = KmsHost::fake();
         for owner in 1..=4 {
-            kms_host.deposit(owner, Some(&deposit(owner))).unwrap();
+            kms_host.cache_key(owner, Some(&cached_key(owner))).unwrap();
         }
         let target = Target::new(b"vm-a");
         for _ in 0..RELEASES_PER_OWNER {
@@ -2166,7 +2184,7 @@ mod test {
     #[test]
     fn records_keep_the_latest_releases() {
         let kms_host = KmsHost::fake();
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         kms_host.serving(|s| {
             for at in 0..=MAX_RECORDS as u64 {
                 let record = ReleaseRecord {
@@ -2410,7 +2428,7 @@ mod test {
         let mut log = Log::new();
         let proof = log.append("0.1.0", azure_3_image());
         let kms_host = KmsHost::new(log.policy(), "0.1.0");
-        kms_host.deposit(1, Some(&deposit(1))).unwrap();
+        kms_host.cache_key(1, Some(&cached_key(1))).unwrap();
         let target = Target::new(b"vm-a");
         let collateral = serde_json::from_str(AZURE_COLLATERAL).unwrap();
         let with_proof = |r: &mut ReleaseRequest| {
@@ -2578,21 +2596,21 @@ mod test {
     fn handoffs_move_all_the_old_host_held() {
         let old = KmsHost::fake();
         for owner in 1..=3 {
-            old.deposit(owner, Some(&deposit(owner))).unwrap();
+            old.cache_key(owner, Some(&cached_key(owner))).unwrap();
         }
         let target = Target::new(b"vm-a");
         old.release(1, &target, 7).unwrap();
         old.release(3, &target, 7).unwrap();
         // Owner 3 keeps its records alone.
-        old.deposit(3, None).unwrap();
+        old.cache_key(3, None).unwrap();
         old.serving(|s| s.held.floor = floor(7, "0.3.0"));
         let records = [old.records(1), old.records(2), old.records(3)];
         // A deposit key issued before the handoff.
-        let (request, response) = old.deposit_key(2).unwrap();
-        let late = old.seal(2, &request, &response, Some(&deposit(2)));
+        let (request, response) = old.sealing_key(2).unwrap();
+        let late = old.seal(2, &request, &response, Some(&cached_key(2)));
 
         let new = KmsHost::fake();
-        assert_eq!(hand_off(&old, &new).unwrap().deposits, 2);
+        assert_eq!(hand_off(&old, &new).unwrap().cached_keys, 2);
         assert_eq!([new.records(1), new.records(2), new.records(3)], records);
         new.serving(|s| {
             assert_eq!(s.held.floor, floor(7, "0.3.0"));
@@ -2606,15 +2624,15 @@ mod test {
         let provision = key.open(&sealed).unwrap();
         assert_eq!(
             provision.host_secret.expose_secret(),
-            deposit(1).host_secret.expose_secret(),
+            cached_key(1).host_secret.expose_secret(),
         );
         assert_eq!(new.records(1).releases.len(), 2);
 
         // The old host holds nothing and takes nothing.
         assert_err(old.try_records(1), handed_off);
         assert_err(old.release(2, &target, 8), handed_off);
-        assert_err(old.deposit_key(2), handed_off);
-        assert_err(old.service.deposit(&late), handed_off);
+        assert_err(old.sealing_key(2), handed_off);
+        assert_err(old.service.cache_key(&late), handed_off);
         assert_err(old.service.takeover_begin(), handed_off);
         assert_err(old.service.handoff_begin(), handed_off);
         let nonces = |old, new| Handoff {
@@ -2656,24 +2674,24 @@ mod test {
     /// expired on the way, and the new host takes every deposit, whatever
     /// its most.
     #[test]
-    fn handoffs_keep_each_deposits_expiry() {
+    fn handoffs_keep_each_cached_keys_expiry() {
         let old = KmsHost::fake();
         for owner in 1..=3 {
-            old.deposit(owner, Some(&deposit(owner))).unwrap();
+            old.cache_key(owner, Some(&cached_key(owner))).unwrap();
         }
         let expires_at = unix_secs(SystemTime::now()) + 60;
         old.serving(|s| {
             let owner = s.held.owners.get_mut(&owner_pk(2)).unwrap();
-            owner.deposit.as_mut().unwrap().expires_at = expires_at;
+            owner.cached_key.as_mut().unwrap().expires_at = expires_at;
         });
         let held = [old.records(1), old.records(3)];
 
         // Taken two minutes later, past owner 2's expiry.
-        let new = KmsHost::with_max_deposits(TargetPolicy::Fake, "0.1.0", 1);
+        let new = KmsHost::with_max_cached_keys(TargetPolicy::Fake, "0.1.0", 1);
         let sealed = Handoff::begin(&old, &new).sealed();
         let later = SystemTime::now() + Duration::from_secs(120);
         let taken = new.service.takeover(&sealed, later).unwrap();
-        assert_eq!(taken.deposits, 2);
+        assert_eq!(taken.cached_keys, 2);
         assert_eq!([new.records(1), new.records(3)], held);
         assert_eq!(new.records(2), Records::default());
     }
@@ -2684,7 +2702,7 @@ mod test {
     fn handoffs_keep_the_limits() {
         let old = KmsHost::fake();
         for owner in 1..=3 {
-            old.deposit(owner, Some(&deposit(owner))).unwrap();
+            old.cache_key(owner, Some(&cached_key(owner))).unwrap();
         }
         let target = Target::new(b"vm-a");
         for owner in [1, 2] {
@@ -2719,10 +2737,10 @@ mod test {
     fn takeovers_need_a_host_that_holds_nothing() {
         let holds: [fn(&KmsHost); 3] = [
             |host| {
-                let held = HeldDeposit::new(deposit(9), 1, u64::MAX);
+                let held = HeldCachedKey::new(cached_key(9), 1, u64::MAX);
                 host.serving(|s| {
                     let owner = s.held.owners.entry(owner_pk(9)).or_default();
-                    owner.deposit = Some(Box::new(held));
+                    owner.cached_key = Some(Box::new(held));
                 });
             },
             |host| {
@@ -2767,7 +2785,7 @@ mod test {
     #[test]
     fn the_old_host_hands_off_only_to_a_verified_new_host() {
         let old = KmsHost::fake();
-        old.deposit(1, Some(&deposit(1))).unwrap();
+        old.cache_key(1, Some(&cached_key(1))).unwrap();
         let new = KmsHost::fake();
         let other = KmsHost::fake();
 
@@ -2801,7 +2819,7 @@ mod test {
             let mut request = handoff.request(handoff.key().unwrap());
             tamper(&handoff, &other, &mut request);
             assert_err(handoff.seal(&request), untrusted);
-            assert!(old.records(1).deposit.is_some());
+            assert!(old.records(1).cached_key.is_some());
         }
 
         // Another nonce than it issued, one it used, or one a minute old.
@@ -2821,8 +2839,8 @@ mod test {
         old.serving(|s| s.handoff_nonce.as_mut().unwrap().at -= ISSUED_TTL);
         assert_err(handoff.seal(&request), no_handoff);
 
-        assert!(old.records(1).deposit.is_some());
-        assert_eq!(hand_off(&old, &new).unwrap().deposits, 1);
+        assert!(old.records(1).cached_key.is_some());
+        assert_eq!(hand_off(&old, &new).unwrap().cached_keys, 1);
     }
 
     /// The new host takes only a state and link that the old host it
@@ -2831,7 +2849,7 @@ mod test {
     #[test]
     fn the_new_host_takes_over_only_from_the_verified_old_host() {
         let old = KmsHost::fake();
-        old.deposit(1, Some(&deposit(1))).unwrap();
+        old.cache_key(1, Some(&cached_key(1))).unwrap();
         let (new, other) = (KmsHost::fake(), KmsHost::fake());
         let handoff = Handoff::begin(&old, &new);
         let key = handoff.key().unwrap();
@@ -2845,7 +2863,7 @@ mod test {
                 &TargetPolicy::Fake,
             )
             .unwrap();
-        other.deposit(2, Some(&deposit(2))).unwrap();
+        other.cache_key(2, Some(&cached_key(2))).unwrap();
         let (unix_now, now) = (unix_secs(SystemTime::now()), Instant::now());
         let state = other.serving(|s| s.held.hand_off(unix_now, now));
         let sign = |message: &[u8]| other.host.key.sign(message);
@@ -2877,7 +2895,7 @@ mod test {
         assert_err(err, hpke);
 
         // The old host's, once.
-        assert_eq!(handoff.take(&sealed).unwrap().deposits, 1);
+        assert_eq!(handoff.take(&sealed).unwrap().cached_keys, 1);
         assert_eq!(new.records(2), Records::default());
         assert_err(handoff.take(&sealed), no_handoff);
         assert_err(new.service.takeover_begin(), not_empty);
@@ -2889,28 +2907,28 @@ mod test {
     #[test]
     fn takeovers_serve_no_client_until_done() {
         let refuses_clients = |host: &KmsHost| {
-            assert_err(host.deposit_key(1), taking_over);
+            assert_err(host.sealing_key(1), taking_over);
             assert_err(host.try_records(1), taking_over);
             let begin = ReleaseBeginRequest { owner: owner_pk(1) };
             assert_err(host.service.begin(&begin), taking_over);
             assert_err(host.service.handoffs(), taking_over);
         };
         let (old, new) = (KmsHost::fake(), KmsHost::fake());
-        old.deposit(1, Some(&deposit(1))).unwrap();
+        old.cache_key(1, Some(&cached_key(1))).unwrap();
         // A deposit key issued before the takeover.
-        let (request, response) = new.deposit_key(2).unwrap();
-        let early = new.seal(2, &request, &response, Some(&deposit(2)));
+        let (request, response) = new.sealing_key(2).unwrap();
+        let early = new.seal(2, &request, &response, Some(&cached_key(2)));
 
         let handoff = Handoff::begin(&old, &new);
         refuses_clients(&new);
         let sealed = handoff.sealed();
         refuses_clients(&new);
-        assert_err(new.service.deposit(&early), taking_over);
+        assert_err(new.service.cache_key(&early), taking_over);
 
         // Served once it has taken over.
         handoff.take(&sealed).unwrap();
-        assert!(new.records(1).deposit.is_some());
-        new.deposit(2, Some(&deposit(2))).unwrap();
+        assert!(new.records(1).cached_key.is_some());
+        new.cache_key(2, Some(&cached_key(2))).unwrap();
         assert_eq!(new.service.handoffs().unwrap().links.len(), 1);
 
         // Served again once an unfinished takeover expires.
@@ -2918,8 +2936,8 @@ mod test {
         let _handoff = Handoff::begin(&new, &newer);
         refuses_clients(&newer);
         newer.serving(|s| s.takeover.as_mut().unwrap().at -= ISSUED_TTL);
-        newer.deposit(1, Some(&deposit(1))).unwrap();
-        assert!(newer.records(1).deposit.is_some());
+        newer.cache_key(1, Some(&cached_key(1))).unwrap();
+        assert!(newer.records(1).cached_key.is_some());
     }
 
     /// A deposit forgotten before a handoff is not handed off. Forgets reach
@@ -2927,26 +2945,26 @@ mod test {
     /// them, 503 `TakingOver`, and one that handed off, 409 `HandedOff`, so
     /// the control plane sends them again, to the new host once it serves.
     #[test]
-    fn forgets_reach_the_host_that_holds_the_deposits() {
+    fn forgets_reach_the_host_that_holds_the_cached_keys() {
         let (old, new) = (KmsHost::fake(), KmsHost::fake());
-        old.deposit(1, Some(&deposit(1))).unwrap();
-        old.deposit(2, Some(&other_deposit(2))).unwrap();
+        old.cache_key(1, Some(&cached_key(1))).unwrap();
+        old.cache_key(2, Some(&other_cached_key(2))).unwrap();
         old.service.forget(&forget([other_desktop()])).unwrap();
         let status = |e| HostdApiError::from(e).into_response().status();
 
         let handoff = Handoff::begin(&old, &new);
-        let forget_1 = forget([deposit(1).instance_id]);
+        let forget_1 = forget([cached_key(1).instance_id]);
         let err = new.service.forget(&forget_1).unwrap_err();
         assert!(taking_over(&err), "{err}");
         assert_eq!(status(err), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(handoff.take(&handoff.sealed()).unwrap().deposits, 1);
-        assert_eq!(new.records(2).deposit, None);
+        assert_eq!(handoff.take(&handoff.sealed()).unwrap().cached_keys, 1);
+        assert_eq!(new.records(2).cached_key, None);
 
         let err = old.service.forget(&forget_1).unwrap_err();
         assert!(handed_off(&err), "{err}");
         assert_eq!(status(err), StatusCode::CONFLICT);
         new.service.forget(&forget_1).unwrap();
-        assert_eq!(new.records(1).deposit, None);
+        assert_eq!(new.records(1).cached_key, None);
     }
 
     /// The new host's nonce and key each last a minute, and the nonce is
@@ -2988,7 +3006,7 @@ mod test {
 
         // The old host, on 0.2.0, and a new host on 0.1.0.
         let (old, new) = (KmsHost::new(log.policy(), "0.2.0"), KmsHost::fake());
-        old.deposit(1, Some(&deposit(1))).unwrap();
+        old.cache_key(1, Some(&cached_key(1))).unwrap();
         let nonce = old.service.handoff_begin().unwrap().nonce;
         let key = TakeoverKeyResponse {
             takeover_pk: hpke::PublicKey::from_array([6; 32]),
@@ -3003,7 +3021,7 @@ mod test {
         let err = old.service.handoff(&request, SystemTime::now());
         let err = err.unwrap_err().to_string();
         assert!(err.contains("older than release 0.2.0"), "{err}");
-        assert!(old.records(1).deposit.is_some());
+        assert!(old.records(1).cached_key.is_some());
 
         // A new host on 0.2.0, and an old one on 0.1.0: its release passes,
         // and its fake evidence then fails.
@@ -3092,12 +3110,12 @@ mod test {
         let owners = (0..owners)
             .map(|index| {
                 let owner = UserPk::new(id(index, 1));
-                let deposit = HeldDeposit {
+                let cached_key = HeldCachedKey {
                     instance_id: InstanceId::from_array([2; 16]),
                     data_disk_id: DataDiskId::from_array([3; 16]),
                     host_secret: HostSecret::new(Secret::new(id(index, 4))),
                     service: Some(service.clone()),
-                    deposited_at: at,
+                    cached_at: at,
                     expires_at: u64::MAX,
                 };
                 let record = ReleaseRecord {
@@ -3108,7 +3126,7 @@ mod test {
                 };
                 HandoffOwner {
                     owner,
-                    deposit: Some(Box::new(deposit)),
+                    cached_key: Some(Box::new(cached_key)),
                     records: vec![record; records],
                     released: vec![3000; RELEASES_PER_OWNER],
                 }
@@ -3189,7 +3207,7 @@ mod test {
                 let sealed = serde_json::from_slice(&body).unwrap();
                 handoff.take(&sealed).unwrap()
             });
-            assert_eq!(taken.deposits, u64::from(OWNERS));
+            assert_eq!(taken.cached_keys, u64::from(OWNERS));
 
             let body_len = body.len();
             let limit = helpers::takeover_limit(OWNERS as usize);

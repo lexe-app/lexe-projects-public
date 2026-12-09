@@ -23,10 +23,10 @@ use lexe_cloud_core::{
     ids::{DataDiskId, InstanceId},
     keys::RootSecret,
     kms::{
-        self, CertKey, Deposit, DepositError, DepositKeyRequest,
-        DepositKeyResponse, DepositResponse, DepositState, Handoffs, KmsHostId,
-        Records, RecordsError, RecordsRequest, RecordsResponse, SealedDeposit,
-        TargetPolicy,
+        self, CacheError, CachedKey, CachedKeyResponse, CachedKeyState,
+        CertKey, Handoffs, KmsHostId, Records, RecordsError, RecordsRequest,
+        RecordsResponse, SealedCachedKey, SealingKeyRequest,
+        SealingKeyResponse, TargetPolicy,
     },
     log::Floor,
     measure::{Measurements, Platform, Sha256Digest},
@@ -90,7 +90,7 @@ pub enum Error {
     #[error(transparent)]
     Seal(#[from] SealError),
     #[error(transparent)]
-    Deposit(#[from] DepositError),
+    Cache(#[from] CacheError),
     #[error(transparent)]
     Records(#[from] RecordsError),
     #[error("A KMS host releases only by the release log")]
@@ -288,7 +288,7 @@ pub fn seal_provision_with(
 /// the tenant service, if any, to run with it. The host secret comes from
 /// the root secret.
 #[derive(Deserialize)]
-struct DepositTerms {
+struct CachedKeyTerms {
     instance_id: InstanceId,
     data_disk_id: DataDiskId,
     #[serde(default)]
@@ -297,11 +297,11 @@ struct DepositTerms {
 
 /// Seals a deposit to the deposit key of the key host [`verify`] accepted,
 /// whose certificate's key is `tls_spki_hex`, signed by `root_secret`'s user
-/// key. `request_json` is the `DepositKeyRequest` the client sent,
-/// `response_json` the key host's `DepositKeyResponse`, `policy_json` the
+/// key. `request_json` is the `SealingKeyRequest` the client sent,
+/// `response_json` the key host's `SealingKeyResponse`, `policy_json` the
 /// `TrustPolicy` the client verified the key host by, and `deposit_json` the
 /// deposit's `{ instance_id, data_disk_id, service }`, or `null` to
-/// withdraw. Returns the `SealedDeposit` as JSON, or throws, sealing
+/// withdraw. Returns the `SealedCachedKey` as JSON, or throws, sealing
 /// nothing, if the certificate's key didn't sign the response, or if the
 /// key host would release a deposit by another log than the policy's.
 #[wasm_bindgen]
@@ -323,7 +323,7 @@ pub fn seal_deposit(
         deposit_json,
     )?;
     let sealed = serde_json::to_string(&sealed)
-        .expect("SealedDeposit serializes to JSON");
+        .expect("SealedCachedKey serializes to JSON");
     Ok(sealed)
 }
 
@@ -336,9 +336,9 @@ pub fn seal_deposit_with(
     policy_json: &str,
     root_secret: &[u8],
     deposit_json: &str,
-) -> Result<SealedDeposit, Error> {
-    let request = parse::<DepositKeyRequest>("key request", request_json)?;
-    let response = parse::<DepositKeyResponse>("deposit key", response_json)?;
+) -> Result<SealedCachedKey, Error> {
+    let request = parse::<SealingKeyRequest>("key request", request_json)?;
+    let response = parse::<SealingKeyResponse>("sealing key", response_json)?;
     let trusted = match parse::<TrustPolicy>("policy", policy_json)? {
         TrustPolicy::Log { policy, .. } => TargetPolicy::Log(policy),
         TrustPolicy::Fake => TargetPolicy::Fake,
@@ -346,7 +346,7 @@ pub fn seal_deposit_with(
     };
     let host_pk = host_pk(tls_spki_hex)?;
     let root_secret = parse_root_secret(root_secret)?;
-    let deposit = deposit(&root_secret, deposit_json)?;
+    let cached_key = cached_key(&root_secret, deposit_json)?;
     let user_key = root_secret.derive_user_key_pair();
     let sealed = response.seal(
         rng,
@@ -354,7 +354,7 @@ pub fn seal_deposit_with(
         &host_pk,
         &trusted,
         &user_key,
-        deposit.as_ref(),
+        cached_key.as_ref(),
     )?;
     Ok(sealed)
 }
@@ -362,7 +362,7 @@ pub fn seal_deposit_with(
 /// Checks the key host's answer, `answer_json`, to the deposit
 /// [`seal_deposit`] sealed with the same arguments: the key host signed it,
 /// and holds that deposit, or none after a withdrawal. Returns the deposit's
-/// `Option<DepositState>` as JSON, or throws.
+/// `Option<CachedKeyState>` as JSON, or throws.
 #[wasm_bindgen]
 pub fn check_deposit(
     request_json: &str,
@@ -380,8 +380,8 @@ pub fn check_deposit(
         deposit_json,
         answer_json,
     )?;
-    let state =
-        serde_json::to_string(&state).expect("DepositState serializes to JSON");
+    let state = serde_json::to_string(&state)
+        .expect("CachedKeyState serializes to JSON");
     Ok(state)
 }
 
@@ -393,15 +393,19 @@ pub fn checked_deposit(
     root_secret: &[u8],
     deposit_json: &str,
     answer_json: &str,
-) -> Result<Option<DepositState>, Error> {
-    let request = parse::<DepositKeyRequest>("key request", request_json)?;
-    let response = parse::<DepositKeyResponse>("deposit key", response_json)?;
-    let answer = parse::<DepositResponse>("deposit answer", answer_json)?;
+) -> Result<Option<CachedKeyState>, Error> {
+    let request = parse::<SealingKeyRequest>("key request", request_json)?;
+    let response = parse::<SealingKeyResponse>("sealing key", response_json)?;
+    let answer = parse::<CachedKeyResponse>("cached key answer", answer_json)?;
     let host_pk = host_pk(tls_spki_hex)?;
     let root_secret = parse_root_secret(root_secret)?;
-    let deposit = deposit(&root_secret, deposit_json)?;
-    let state =
-        response.check_answer(&request, &host_pk, &answer, deposit.as_ref())?;
+    let cached_key = cached_key(&root_secret, deposit_json)?;
+    let state = response.check_answer(
+        &request,
+        &host_pk,
+        &answer,
+        cached_key.as_ref(),
+    )?;
     Ok(state)
 }
 
@@ -487,12 +491,12 @@ pub fn followed(
 
 /// `deposit_json`'s deposit, of `root_secret`'s host secret, or `None` for
 /// a withdrawal.
-fn deposit(
+fn cached_key(
     root_secret: &RootSecret,
     deposit_json: &str,
-) -> Result<Option<Deposit>, Error> {
-    let terms = parse::<Option<DepositTerms>>("deposit", deposit_json)?;
-    Ok(terms.map(|terms| Deposit {
+) -> Result<Option<CachedKey>, Error> {
+    let terms = parse::<Option<CachedKeyTerms>>("cached key", deposit_json)?;
+    Ok(terms.map(|terms| CachedKey {
         instance_id: terms.instance_id,
         data_disk_id: terms.data_disk_id,
         host_secret: root_secret.derive_host_secret(),
@@ -560,7 +564,7 @@ mod test {
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
         ids::TenantId,
-        kms::{DepositKey, HandoffLink},
+        kms::{HandoffLink, SealingKey},
         log::LogPolicy,
         provision::{DataDiskState, ProvisionKey},
         release::ReleaseManifest,
@@ -921,25 +925,25 @@ mod test {
     /// and its answer checks; a withdrawal likewise. Not for a key host that
     /// releases by another log than the one the browser trusts hosts by.
     #[test]
-    fn deposits_with_the_verified_kms_host() {
+    fn caches_with_the_verified_kms_host() {
         let (spki, signer) = hostd_key();
         let (policy, relayed) = log_policy(1);
         let root_secret = [5; 32];
         let owner = RootSecret::new(Secret::new(root_secret)).derive_user_pk();
-        let request = DepositKeyRequest {
+        let request = SealingKeyRequest {
             owner,
             nonce: Nonce::new([4; 32]),
         };
-        let deposit = serde_json::json!({
+        let cached_key = serde_json::json!({
             "instance_id": "02".repeat(16),
             "data_disk_id": "03".repeat(16),
             "service": { "name": "lexebot", "config": { "a": 1 } },
         })
         .to_string();
 
-        for deposit in [deposit.as_str(), "null"] {
+        for cached_key in [cached_key.as_str(), "null"] {
             let key =
-                DepositKey::new(&mut SysRng::new(), request.clone(), &policy);
+                SealingKey::new(&mut SysRng::new(), request.clone(), &policy);
             let sig = host_sign(&signer, &key.transcript());
             let response = key.response(policy.clone(), sig);
             let request = serde_json::to_string(&request).unwrap();
@@ -952,22 +956,23 @@ mod test {
                 &spki,
                 &relayed,
                 &root_secret,
-                deposit,
+                cached_key,
             )
             .unwrap();
 
             let transcript = key.transcript();
             let opened = key.open(&sealed).unwrap();
-            let state = opened.as_ref().map(|opened| DepositState {
+            let state = opened.as_ref().map(|opened| CachedKeyState {
                 instance_id: opened.instance_id,
                 data_disk_id: opened.data_disk_id,
                 service: opened.service.as_ref().map(|s| s.name().to_owned()),
-                deposited_at: 1,
+                cached_at: 1,
                 expires_at: 2,
             });
             let state = serde_json::to_string(&state).unwrap();
-            let message = DepositResponse::signed_message(&transcript, &state);
-            let answer = DepositResponse {
+            let message =
+                CachedKeyResponse::signed_message(&transcript, &state);
+            let answer = CachedKeyResponse {
                 sig: host_sign(&signer, &message),
                 state: state.clone(),
             };
@@ -977,14 +982,14 @@ mod test {
                 &response,
                 &spki,
                 &root_secret,
-                deposit,
+                cached_key,
                 &answer,
             );
             let checked = serde_json::to_string(&checked.unwrap()).unwrap();
             assert_eq!(checked, state);
         }
 
-        let key = DepositKey::new(&mut SysRng::new(), request.clone(), &policy);
+        let key = SealingKey::new(&mut SysRng::new(), request.clone(), &policy);
         let sig = host_sign(&signer, &key.transcript());
         let response = key.response(policy, sig);
         let request = serde_json::to_string(&request).unwrap();
@@ -1000,13 +1005,13 @@ mod test {
                 &spki,
                 relayed,
                 root_secret,
-                &deposit,
+                &cached_key,
             )
         };
         let err = seal(&other_log).unwrap_err();
-        assert!(matches!(err, Error::Deposit(DepositError::OtherPolicy)));
+        assert!(matches!(err, Error::Cache(CacheError::OtherPolicy)));
         let err = seal(r#"{"kind": "fake"}"#).unwrap_err();
-        assert!(matches!(err, Error::Deposit(DepositError::OtherPolicy)));
+        assert!(matches!(err, Error::Cache(CacheError::OtherPolicy)));
         let manifest = serde_json::to_string(&TrustPolicy::Manifest {
             manifest: ReleaseManifest::default(),
             allow_debug: false,
