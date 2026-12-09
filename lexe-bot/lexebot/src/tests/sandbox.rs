@@ -250,12 +250,27 @@ impl DeepHome {
     /// Runs `command` in the sandbox, its `~/` the home folder: its output,
     /// or if it fails, its errors.
     fn run(&self, command: &str) -> Result<String, String> {
+        self.run_in(&self.wrapper, command)
+    }
+
+    /// Runs `command` as [`Self::run`] does, outside the sandbox.
+    #[cfg(target_os = "macos")]
+    fn run_outside(&self, command: &str) -> Result<String, String> {
+        self.run_in(&[], command)
+    }
+
+    /// Runs `command` as [`Self::run`] does, in `wrapper`.
+    fn run_in(
+        &self,
+        wrapper: &[String],
+        command: &str,
+    ) -> Result<String, String> {
         let home = format!("{}/", self.home.display());
         let command = command.replace("~/", &home);
-        let (program, args) = self.wrapper.split_first().unwrap();
-        let output = process::Command::new(program)
-            .args(args)
-            .args(["/bin/sh", "-c", &command])
+        let sh = ["/bin/sh", "-c", &command];
+        let mut argv = wrapper.iter().map(String::as_str).chain(sh);
+        let output = process::Command::new(argv.next().unwrap())
+            .args(argv)
             .output()
             .unwrap();
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -1130,6 +1145,50 @@ async fn a_home_not_shared_cant_clone_the_folder_above_it() {
     assert!(!copy.exists());
 }
 
+/// A command can't mount a volume, at an open path, where a drive from a
+/// closed place would open, nor on a closed folder, where programs outside
+/// the sandbox would read the volume's files in place of the folder's. The
+/// mount names no volume, so outside the sandbox it fails too, but with
+/// another error.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_mount_a_volume() {
+    let agents = Path::new("Library/LaunchAgents");
+    let Some(deep) = DeepHome::with(false, None, |home| {
+        fs::create_dir_all(home.join(agents)).unwrap();
+    })
+    .await
+    else {
+        return;
+    };
+    let open = deep.home.with_file_name("open");
+    fs::create_dir(&open).unwrap();
+
+    for dir in [open, deep.home.join(agents)] {
+        let mount = helpers::mount(dir.display());
+        let failed = deep.run_outside(&mount).unwrap_err();
+        assert!(failed.contains("Bad address"), "{failed}");
+        let refused = deep.run(&mount).unwrap_err();
+        assert!(refused.contains("Operation not permitted"), "{refused}");
+    }
+}
+
+/// A command can't search a volume by name, which would find the names of
+/// files in the folders it can't read. The search asks for no match, which
+/// the system heeds only after the sandbox's check, so outside the sandbox
+/// it ends before it reads anything.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_cant_search_a_volume_by_name() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    let search = helpers::search("~/");
+    deep.run_outside(&search).unwrap();
+    let refused = deep.run(&search).unwrap_err();
+    assert!(refused.contains("Operation not permitted"), "{refused}");
+}
+
 /// With the home folder shared whole, and `~/.local` an absolute link to a
 /// folder of a drive not shared, a program in `~/.local/bin` is read, and
 /// not changed.
@@ -1189,6 +1248,50 @@ mod helpers {
              failed = libc.clonefile(*paths, 0); \
              sys.exit(failed and os.strerror(ctypes.get_errno()))' \
              '{from}' '{to}'"
+        )
+    }
+
+    /// A command that mounts an APFS volume on `dir` by one `mount` call,
+    /// which names no volume, so that it mounts nothing. It fails with the
+    /// call's error.
+    #[cfg(target_os = "macos")]
+    pub(super) fn mount(dir: impl Display) -> String {
+        format!(
+            "python3 -I -c 'import ctypes, os, sys; \
+             libc = ctypes.CDLL(None, use_errno=True); \
+             dir = os.fsencode(sys.argv[1]); \
+             failed = libc.mount(b\"apfs\", dir, 0, None); \
+             sys.exit(failed and os.strerror(ctypes.get_errno()))' \
+             '{dir}'"
+        )
+    }
+
+    /// A command that searches the volume of `path` for files and folders
+    /// whose names hold `notes` by one `searchfs` call, which asks for no
+    /// match, so that it ends before it reads anything. It fails with the
+    /// call's error. The call's block: the name to return and a buffer for
+    /// it, no match, a second's limit, the name to match, given twice as
+    /// the call reads both, and the attribute matched, the name.
+    #[cfg(target_os = "macos")]
+    pub(super) fn search(path: impl Display) -> String {
+        format!(
+            "python3 -I -c 'import ctypes, os, struct, sys; \
+             libc = ctypes.CDLL(None, use_errno=True); \
+             at, buf = ctypes.addressof, ctypes.create_string_buffer; \
+             name = b\"notes\\0\"; \
+             ref = struct.pack(\"IiI\", 12 + len(name), 8, len(name)); \
+             params = buf(ref + name); \
+             size = len(params) - 1; \
+             attrs = struct.pack(\"HHIIIII\", 5, 0, 1, 0, 0, 0, 0); \
+             names, out, state = buf(attrs), buf(1024), buf(1024); \
+             block = buf(struct.pack(\"PPQQqiPQPQ\", at(names), at(out), \
+             1024, 0, 1, 0, at(params), size, at(params), size) + attrs); \
+             found = ctypes.c_ulong(); \
+             path = os.fsencode(sys.argv[1]); \
+             failed = libc.searchfs(path, block, ctypes.byref(found), \
+             0x08000103, 15, state); \
+             sys.exit(failed and os.strerror(ctypes.get_errno()))' \
+             '{path}'"
         )
     }
 

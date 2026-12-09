@@ -502,6 +502,16 @@ mod seatbelt {
                 // a closed place would open it. A file's clone is judged on
                 // the file.
                 "(deny file-clone (vnode-type DIRECTORY))",
+                // Mounts. What a volume holds is judged by where it is
+                // mounted, so a command could mount a drive from a closed
+                // place at an open one, or its own volume on a folder it
+                // can't change, which programs outside the sandbox then
+                // read. A mount point allowed where commands write would
+                // let the first through, so none is allowed anywhere.
+                "(deny file-mount)",
+                // `searchfs`, which finds files by name across a volume, in
+                // the closed places too.
+                "(deny file-search)",
                 // Jobs that launchd runs outside the sandbox: `launchctl
                 // submit`, `bootstrap`.
                 "(deny job-creation)",
@@ -1376,14 +1386,20 @@ mod test {
         assert!(!profile.contains("(deny file-write* (literal"));
     }
 
-    /// Seatbelt refuses to clone any folder, wherever it is.
+    /// Seatbelt refuses, wherever they are, to clone a folder, to mount a
+    /// volume and to search one by name.
     #[cfg(target_os = "macos")]
     #[test]
-    fn seatbelt_refuses_cloning_a_folder() {
+    fn seatbelt_refuses_clones_mounts_and_searches() {
         let profile =
             seatbelt::profile(&[], &[], &Whitelist::default()).unwrap();
-        let rule = "(deny file-clone (vnode-type DIRECTORY))";
-        assert!(profile.lines().any(|line| line == rule));
+        for rule in [
+            "(deny file-clone (vnode-type DIRECTORY))",
+            "(deny file-mount)",
+            "(deny file-search)",
+        ] {
+            assert!(profile.lines().any(|line| line == rule), "{rule}");
+        }
     }
 
     /// Bubblewrap mounts, shallow to deep, each root, emptied, and each
