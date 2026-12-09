@@ -1045,7 +1045,8 @@ async fn a_home_shared_whole_keeps_a_key_folder_behind_a_link_closed() {
     // Nor can a command replace the link, on macOS. bubblewrap can't mount
     // on a link to pin it.
     #[cfg(target_os = "macos")]
-    deep.run(&format!("mv ~/{linked} ~/moved")).unwrap_err();
+    deep.run(&helpers::rename(format!("~/{linked}"), "~/moved"))
+        .unwrap_err();
 }
 
 /// With the home folder shared whole, a command can't rename a folder above
@@ -1065,15 +1066,18 @@ async fn a_home_shared_whole_pins_the_folders_above_a_key_folder() {
     let login = format!("'~/{DEEP_KEYS}/login'");
     deep.run(&format!("cat {login}")).unwrap_err();
 
+    let key = deep.home.join(keys).join("login");
     let above = keys.ancestors().skip(1);
     for above in above.filter(|dir| !dir.as_os_str().is_empty()) {
-        let above = format!("'~/{}'", above.display());
-        deep.run(&format!("mv {above} ~/moved")).unwrap_err();
+        let above = format!("~/{}", above.display());
+        deep.run(&helpers::rename(&above, "~/moved")).unwrap_err();
         assert!(!deep.home.join("moved").exists(), "{above}");
+        assert!(key.exists(), "{above}");
         deep.run(&format!("cat {login}")).unwrap_err();
+        let rename = helpers::rename("new", "old");
         let change = format!(
-            "mkdir {above}/new && echo hi > {above}/new/file && \
-             mv {above}/new {above}/old && rm -r {above}/old"
+            "cd '{above}' && mkdir new && echo hi > new/file && \
+             {rename} && rm -r old"
         );
         deep.run(&change).unwrap();
     }
@@ -1162,12 +1166,21 @@ const KEYS: (&str, &str) = ("Library", "Keychains");
 #[cfg(not(target_os = "macos"))]
 const KEYS: (&str, &str) = (".local", "share/keyrings");
 
-#[cfg(target_os = "macos")]
 mod helpers {
     use std::fmt::Display;
 
+    /// A command that renames `from` to `to` by one `rename` call, as `mv`
+    /// copies a folder it can't rename. It fails with the call's error.
+    pub(super) fn rename(from: impl Display, to: impl Display) -> String {
+        format!(
+            "perl -e 'rename($ARGV[0], $ARGV[1]) or die \"$!\\n\"' \
+             '{from}' '{to}'"
+        )
+    }
+
     /// A command that clones `from` to `to` by one `clonefile` call, as no
     /// shell tool clones a folder whole. It fails with the call's error.
+    #[cfg(target_os = "macos")]
     pub(super) fn clone(from: impl Display, to: impl Display) -> String {
         format!(
             "python3 -I -c 'import ctypes, os, sys; \
@@ -1180,6 +1193,7 @@ mod helpers {
     }
 
     /// A launchd job labelled `label` that does nothing.
+    #[cfg(target_os = "macos")]
     pub(super) fn plist(label: &str) -> String {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
