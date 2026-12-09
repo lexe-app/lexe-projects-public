@@ -14,7 +14,7 @@
 //! every call that runs a program asks for approval.
 
 use std::{
-    env, fs,
+    env, fs, io,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::Stdio,
@@ -479,6 +479,8 @@ pub struct LiveWrapper {
     whitelist: Arc<Whitelist>,
     /// Which paths were there at the last build, and what it built.
     built: Mutex<(Vec<bool>, Vec<String>)>,
+    /// What the sandbox's process does to itself before it runs.
+    confine: Option<fn() -> io::Result<()>>,
 }
 
 impl LiveWrapper {
@@ -495,6 +497,10 @@ impl LiveWrapper {
             protected: protected.to_vec(),
             whitelist,
             built: Mutex::new((there, wrapper)),
+            #[cfg(target_os = "linux")]
+            confine: machine.bwrap.as_deref().ok().and_then(landlock::scope),
+            #[cfg(not(target_os = "linux"))]
+            confine: None,
         })
     }
 }
@@ -510,6 +516,10 @@ impl Wrapper for LiveWrapper {
             *built = (there, wrapper);
         }
         Ok(built.1.clone())
+    }
+
+    fn confine(&self) -> Option<fn() -> io::Result<()>> {
+        self.confine
     }
 }
 
@@ -1039,6 +1049,117 @@ mod bubblewrap {
         // One that can't be made stays missing, and so open.
         for place in missing {
             let _ = helpers::users_dir(&place.path);
+        }
+    }
+}
+
+/// Landlock's scope of abstract unix sockets, in which a process can't
+/// connect to such a socket that a process outside its domain listens on,
+/// as the user's X server and some session buses do. Each command's
+/// sandbox is a domain of its own, which handles no file or network access.
+#[cfg(target_os = "linux")]
+mod landlock {
+    use std::{mem, os::unix::process::CommandExt, process::Command, ptr};
+
+    use super::*;
+
+    /// `struct landlock_ruleset_attr`.
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+        scoped: u64,
+    }
+
+    /// `LANDLOCK_CREATE_RULESET_VERSION`.
+    const VERSION: libc::c_uint = 1;
+    /// `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`.
+    const ABSTRACT_UNIX_SOCKET: u64 = 1;
+    /// The first version of Landlock's ABI with scopes, Linux 6.12's.
+    const SCOPES: libc::c_long = 6;
+
+    /// What puts a sandbox's process in the scope, unless the kernel lacks
+    /// it, a filter refuses it, or `bwrap` is set-user-ID, which the
+    /// no-new-privileges the scope needs would stop.
+    pub(super) fn scope(bwrap: &Path) -> Option<fn() -> io::Result<()>> {
+        // SAFETY: Given no attributes and this flag, the call only returns
+        // the ABI's version.
+        let version = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                ptr::null::<RulesetAttr>(),
+                0_usize,
+                VERSION,
+            )
+        };
+        if version < SCOPES {
+            tracing::debug!(
+                "Abstract sockets stay open to commands, as the kernel has \
+                 no Landlock scope for them"
+            );
+            return None;
+        }
+        let mode = fs::metadata(bwrap).map(|metadata| metadata.mode());
+        if mode.is_ok_and(|mode| mode & libc::S_ISUID != 0) {
+            tracing::debug!(
+                "Abstract sockets stay open to commands, as bubblewrap is \
+                 set-user-ID"
+            );
+            return None;
+        }
+        // A seccomp filter, such as a container's, can refuse the scope
+        // that the kernel has, which would fail every command: so a child
+        // enters it first.
+        let mut child = Command::new(bwrap);
+        child.arg("--version").stdout(Stdio::null());
+        // SAFETY: `enter` is async-signal-safe.
+        unsafe { child.pre_exec(enter) };
+        if let Err(e) = child.status() {
+            tracing::debug!(
+                "Abstract sockets stay open to commands, as Landlock's \
+                 scope is refused: {e}"
+            );
+            return None;
+        }
+        Some(enter)
+    }
+
+    /// Puts this process in a domain of the scope. Async-signal-safe.
+    fn enter() -> io::Result<()> {
+        let attr = RulesetAttr {
+            handled_access_fs: 0,
+            handled_access_net: 0,
+            scoped: ABSTRACT_UNIX_SOCKET,
+        };
+        let size = mem::size_of::<RulesetAttr>();
+        let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+        // SAFETY: `attr` is a ruleset's attributes, of `size` bytes, and the
+        // ruleset's descriptor closes on exec. Landlock needs
+        // no-new-privileges first, whose call takes no pointer.
+        let failed = unsafe {
+            let ruleset = libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &raw const attr,
+                size,
+                0_u32,
+            );
+            ruleset < 0
+                || libc::prctl(
+                    libc::PR_SET_NO_NEW_PRIVS,
+                    on,
+                    unused,
+                    unused,
+                    unused,
+                ) < 0
+                || libc::syscall(
+                    libc::SYS_landlock_restrict_self,
+                    ruleset,
+                    0_u32,
+                ) < 0
+        };
+        match failed {
+            true => Err(io::Error::last_os_error()),
+            false => Ok(()),
         }
     }
 }
@@ -2013,6 +2134,21 @@ mod test {
             mounts(&args).join(" "),
             format!("--tmpfs {}", shm.display())
         );
+    }
+
+    /// Commands don't run in Landlock's scope of abstract sockets where
+    /// bubblewrap is set-user-ID, which no-new-privileges would stop.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_set_user_id_bubblewrap_runs_unscoped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let bwrap = temp.path().join("bwrap");
+        fs::write(&bwrap, "").unwrap();
+        let mode = fs::Permissions::from_mode(0o4755);
+        fs::set_permissions(&bwrap, mode).unwrap();
+        assert!(landlock::scope(&bwrap).is_none());
     }
 
     /// The user's runtime directories are the one `$XDG_RUNTIME_DIR` names,

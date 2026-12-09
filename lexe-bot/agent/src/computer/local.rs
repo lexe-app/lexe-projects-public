@@ -91,6 +91,13 @@ pub trait Wrapper: fmt::Debug + Send + Sync {
     /// The program, with its arguments, that runs a command starting now in
     /// the sandbox, the command's program and arguments following them.
     fn argv(&self) -> Result<Vec<String>, String>;
+
+    /// What that program's process does to itself before it runs, if
+    /// anything. It runs between `fork` and `exec`, so it must be
+    /// async-signal-safe.
+    fn confine(&self) -> Option<fn() -> io::Result<()>> {
+        None
+    }
 }
 
 /// A place the agent's file calls can't reach, or can only read.
@@ -193,6 +200,10 @@ impl Computer for LocalComputer {
             })?,
             None => Vec::new(),
         };
+        let confine = bounds
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.confine());
         let mut command = match wrapper.split_first() {
             None => Command::new(program),
             Some((sandbox, sandbox_args)) => {
@@ -220,12 +231,14 @@ impl Computer for LocalComputer {
             .kill_on_drop(true);
         // A session of its own: a process group, which killing it kills, and
         // no terminal, through which it could type into the one `lexebot` runs
-        // in.
-        // SAFETY: `setsid` is async-signal-safe.
+        // in. Then the sandbox's own confinement.
+        // SAFETY: `setsid` is async-signal-safe, as `confine` must be.
         unsafe {
-            command.pre_exec(|| match libc::setsid() {
-                -1 => Err(io::Error::last_os_error()),
-                _ => Ok(()),
+            command.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                confine.map_or(Ok(()), |confine| confine())
             });
         }
         let mut child = command.spawn().map_err(failed)?;
@@ -1044,6 +1057,36 @@ mod test {
         assert_eq!(stdout, b"yes too\n");
         checks::check_computer(&computer, home.path()).await;
         checks::check_descendants(&computer).await;
+    }
+
+    /// A sandbox's confinement runs in its process before it starts, so a
+    /// command whose confinement fails doesn't run.
+    #[tokio::test]
+    async fn a_sandbox_confines_its_process_first() {
+        /// A sandbox whose confinement fails.
+        #[derive(Debug)]
+        struct Refusing;
+        impl Wrapper for Refusing {
+            fn argv(&self) -> Result<Vec<String>, String> {
+                Ok(argv(&["/usr/bin/env"]))
+            }
+            fn confine(&self) -> Option<fn() -> io::Result<()>> {
+                Some(|| Err(io::Error::from_raw_os_error(libc::EPERM)))
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let bounds = Bounds {
+            sandbox: Some(Arc::new(Refusing)),
+            ..Bounds::default()
+        };
+        let fence = Fence {
+            bounds: bounds.fixed(),
+            ..Fence::default()
+        };
+        let computer = LocalComputer::fenced(home.path().to_owned(), fence);
+        let refused = computer.exec(sh("true")).await.err();
+        let refused = refused.map(|e| e.to_string()).unwrap_or_default();
+        assert!(refused.contains("Operation not permitted"), "{refused}");
     }
 
     /// A machine home's computer opens no stream to the machine's own

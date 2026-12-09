@@ -854,6 +854,61 @@ async fn commands_cant_see_shared_memory_made_outside() {
     world.shell(own).await.unwrap();
 }
 
+/// Where the kernel scopes abstract sockets, a command can't connect to
+/// one that a process outside it listens on, the user's or an earlier
+/// command's, but it can to its own. A socket with a path that an earlier
+/// command left in its runtime directory is reached.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_reach_only_their_own_abstract_sockets() {
+    use std::os::{linux::net::SocketAddrExt, unix::net::SocketAddr};
+
+    // A stand-in for the user's runtime directory.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let user = temp.path().canonicalize().unwrap();
+    let world = World::in_force_on(|_, machine| Machine {
+        runtime: vec![user.clone()],
+        ..machine
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+    let name = format!("@lexe-bot-test-{}", process::id());
+    let address = SocketAddr::from_abstract_name(&name[1..]).unwrap();
+    let _listener = UnixListener::bind_addr(&address).unwrap();
+    let [earlier, own] = ["earlier", "own"].map(|end| format!("{name}-{end}"));
+    let path = user.join("earlier.sock").display().to_string();
+    let (listen, connect) = (helpers::listen, helpers::connect);
+    let left = format!("{} && {}", listen(&earlier), listen(&path));
+    world.shell(&left).await.unwrap();
+
+    let own = format!("{} && {}", listen(&own), connect(&own));
+    world.shell(&own).await.unwrap();
+    world.shell(&connect(&path)).await.unwrap();
+    let bounds = world.walls.fence().bounds.borrow().clone();
+    let sandbox = bounds.sandbox.unwrap();
+    let scoped = sandbox.confine().is_some();
+    for socket in [&name, &earlier] {
+        let connected = world.shell(&connect(socket)).await;
+        match scoped {
+            true => {
+                let refused = connected.unwrap_err();
+                assert!(
+                    refused.contains("Operation not permitted"),
+                    "{refused}"
+                );
+            }
+            false => assert!(connected.is_ok(), "{socket}: {connected:?}"),
+        }
+    }
+    if !scoped {
+        eprintln!(
+            "The kernel has no Landlock scope for abstract sockets, or \
+             bubblewrap is set-user-ID, so commands reach them"
+        );
+    }
+}
+
 /// `ps` runs in the sandbox, outside it, as `/bin/ps` only: another program
 /// of its name is sandboxed.
 #[cfg(target_os = "macos")]
