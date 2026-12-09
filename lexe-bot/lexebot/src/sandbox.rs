@@ -91,9 +91,12 @@ pub struct Machine {
     #[cfg(target_os = "linux")]
     pub sealed: Vec<PathBuf>,
     /// Where commands' own runtime directory is kept, which replaces the
-    /// user's.
+    /// user's, and their own X11 directory.
     #[cfg(target_os = "linux")]
     pub own_run: PathBuf,
+    /// `/tmp/.X11-unix`, where X servers listen.
+    #[cfg(target_os = "linux")]
+    pub x11: PathBuf,
     /// `$DBUS_SESSION_BUS_ADDRESS`.
     #[cfg(target_os = "linux")]
     pub bus: Option<String>,
@@ -228,6 +231,8 @@ impl Machine {
             runtime,
             #[cfg(target_os = "linux")]
             own_run: env::temp_dir().join(format!("lexe-bot-run-{uid}")),
+            #[cfg(target_os = "linux")]
+            x11: PathBuf::from("/tmp/.X11-unix"),
             #[cfg(target_os = "linux")]
             bus: env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
             home,
@@ -856,6 +861,14 @@ mod bubblewrap {
         {
             args.extend(["--tmpfs".to_owned(), helpers::utf8(shm)?]);
         }
+        // X servers' sockets, replaced with commands' own, which outlive a
+        // command.
+        if let Some(x11) = &session.x11
+            && reach(x11) > Reach::None
+        {
+            let own = helpers::utf8(&session.own_x11)?;
+            args.extend(["--bind".to_owned(), own, helpers::utf8(x11)?]);
+        }
         // Whether `path` is gone with a runtime directory replaced.
         let gone = |path: &Path| {
             replaced.iter().any(|(dir, bridges)| {
@@ -906,6 +919,10 @@ mod bubblewrap {
         pub own_runtime: PathBuf,
         /// `/dev/shm`, if there.
         pub shm: Option<PathBuf>,
+        /// `/tmp/.X11-unix`, if there.
+        pub x11: Option<PathBuf>,
+        /// Commands' own X11 directory, which replaces `x11`.
+        pub own_x11: PathBuf,
         /// Whether commands reach `~/.gnupg`, and with it the user's
         /// gpg-agent.
         pub gnupg: bool,
@@ -922,13 +939,16 @@ mod bubblewrap {
         /// `~/.gnupg`.
         const GNUPG: (&str, fn(&fs::FileType) -> bool) =
             ("gnupg", fs::FileType::is_dir);
-        /// The variables that name what is gone: the session bus, and
-        /// Wayland's, PulseAudio's and PipeWire's sockets.
-        const UNSET: [&str; 4] = [
+        /// The variables that name what is gone: the session bus,
+        /// Wayland's, PulseAudio's and PipeWire's sockets, and the X server
+        /// and its key.
+        const UNSET: [&str; 6] = [
             "DBUS_SESSION_BUS_ADDRESS",
             "WAYLAND_DISPLAY",
             "PULSE_SERVER",
             "PIPEWIRE_REMOTE",
+            "DISPLAY",
+            "XAUTHORITY",
         ];
 
         /// `machine`'s session within `whitelist`, commands' own directories
@@ -938,10 +958,14 @@ mod bubblewrap {
             machine: &Machine,
             whitelist: &Whitelist,
         ) -> Result<Self, String> {
-            // Private, as what is in it is then.
+            // Private, as what is in it is then: an X server makes its
+            // directory open to all.
             helpers::private(&machine.own_run)?;
             let own_runtime = machine.own_run.join("runtime");
-            helpers::users_dir(&own_runtime)?;
+            let own_x11 = machine.own_run.join("X11-unix");
+            for dir in [&own_runtime, &own_x11] {
+                helpers::users_dir(dir)?;
+            }
             let mut runtime = machine
                 .runtime
                 .iter()
@@ -975,6 +999,8 @@ mod bubblewrap {
                 sealed,
                 own_runtime: start::resolved(&own_runtime),
                 shm: Path::new("/dev/shm").canonicalize().ok(),
+                x11: machine.x11.canonicalize().ok(),
+                own_x11: start::resolved(&own_x11),
                 gnupg: reached(".gnupg"),
             })
         }
@@ -988,13 +1014,14 @@ mod bubblewrap {
             let runtime = machine.runtime.iter();
             runtime
                 .flat_map(|dir| names.clone().map(|name| dir.join(name)))
+                .chain([machine.x11.clone()])
                 .collect()
         }
 
         /// Commands' own directories, which are bound in from where
         /// commands reach them too.
         pub(super) fn own(&self) -> Vec<PathBuf> {
-            vec![self.own_runtime.clone()]
+            vec![self.own_runtime.clone(), self.own_x11.clone()]
         }
 
         /// What is bound through from the user's runtime directory `dir`, if
@@ -1993,6 +2020,8 @@ mod test {
             "WAYLAND_DISPLAY",
             "PULSE_SERVER",
             "PIPEWIRE_REMOTE",
+            "DISPLAY",
+            "XAUTHORITY",
         ] {
             expected.extend(["--unsetenv".to_owned(), var.to_owned()]);
         }
@@ -2134,6 +2163,41 @@ mod test {
             mounts(&args).join(" "),
             format!("--tmpfs {}", shm.display())
         );
+    }
+
+    /// Bubblewrap replaces the X servers' directory with commands' own, if
+    /// it is there and commands reach it, and bubblewrap pins commands' own
+    /// directories, from where commands reach them too.
+    #[test]
+    fn bubblewrap_replaces_the_x_servers_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [x11, own] = ["x11", "own"].map(|dir| temp.join(dir));
+        let [own_runtime, own_x11] =
+            ["runtime", "X11-unix"].map(|dir| own.join(dir));
+        for dir in [&x11, &own_runtime, &own_x11] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let session = Session {
+            x11: Some(x11.clone()),
+            own_runtime,
+            own_x11,
+            ..Session::default()
+        };
+        let whitelist = Whitelist::default();
+        let pinned = helpers::pinned(&[], &whitelist, &session.own());
+        let pinned = pinned.into_iter().filter(|dir| dir.starts_with(&own));
+        let pinned = pinned.collect::<Vec<_>>();
+        let program = Path::new("/usr/bin/bwrap");
+        let args =
+            bubblewrap::args(program, &[], &pinned, &whitelist, &session);
+        let [x11, own] = [&x11, &own].map(|dir| dir.display().to_string());
+
+        let expected = format!(
+            "--bind {own} {own} --bind {own}/X11-unix {own}/X11-unix \
+             --bind {own}/runtime {own}/runtime --bind {own}/X11-unix {x11}"
+        );
+        assert_eq!(mounts(&args.unwrap()).join(" "), expected);
     }
 
     /// Commands don't run in Landlock's scope of abstract sockets where

@@ -15,7 +15,7 @@ use std::{
 
 use lexe_bot_agent::{
     computer::{
-        Computer,
+        Computer, Exec,
         local::{Access, LocalComputer},
     },
     test_utils::{RecordingSink, checks},
@@ -83,6 +83,8 @@ impl World {
             emacs: vec![home.join("emacs")],
             #[cfg(target_os = "linux")]
             own_run: home.join("own-run"),
+            #[cfg(target_os = "linux")]
+            x11: home.join("x11"),
             ..Machine::of(&home, &state_dir)
         };
         let walls = Walls::build(&adjust(&home, machine), sandbox)
@@ -153,6 +155,24 @@ impl World {
         let home = format!("{}/", self.home.display());
         let command = command.replace("~/", &home);
         self.call("shell", json!({ "command": command })).await
+    }
+
+    /// What a command run with `vars` set prints for each: its value, or
+    /// `none` where the command doesn't have it.
+    async fn seen(&self, vars: &[(&str, &str)]) -> String {
+        let names = vars.iter().map(|(name, _)| format!("${{{name}-none}}"));
+        let echo = format!("echo {}", names.collect::<Vec<_>>().join(" "));
+        let env = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        let exec = Exec {
+            argv: vec!["sh".to_owned(), "-c".to_owned(), echo],
+            env: env.collect(),
+            ..Exec::default()
+        };
+        let events = self.computer.exec(exec).await.unwrap();
+        let (stdout, _, _) = events.output().await;
+        String::from_utf8(stdout).unwrap()
     }
 
     /// Checks that `command` fails, and that its output holds none of the
@@ -241,6 +261,8 @@ impl DeepHome {
             emacs: vec![home.join("emacs")],
             #[cfg(target_os = "linux")]
             own_run: dir.join("own-run"),
+            #[cfg(target_os = "linux")]
+            x11: dir.join("x11"),
             drives: [media].into_iter().chain(machine.drives).collect(),
             ..machine
         };
@@ -852,6 +874,39 @@ async fn commands_cant_see_shared_memory_made_outside() {
                memory = shared_memory.SharedMemory(create=True, size=8); \
                memory.close(); memory.unlink()'";
     world.shell(own).await.unwrap();
+}
+
+/// The user's X servers are out of a command's reach, and so are the
+/// variables that name them. A command's own server, listening on a socket
+/// with a path alone, is reached by the next command.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_cant_reach_the_users_x_server() {
+    // A stand-in for the X servers' directory, with a server.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let x11 = temp.path().canonicalize().unwrap();
+    let _server = UnixListener::bind(x11.join("X0")).unwrap();
+    let world = World::in_force_on(|_, machine| Machine {
+        x11: x11.clone(),
+        ..machine
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+    let [server, own] = ["X0", "X99"].map(|name| x11.join(name));
+    let [server, own] = [&server, &own].map(|path| path.display().to_string());
+
+    world.refused(&helpers::connect(&server)).await;
+    // Outside, it takes a connection.
+    UnixStream::connect(&server).unwrap();
+
+    let named = [("DISPLAY", ":0"), ("XAUTHORITY", "/tmp/xauth")];
+    assert_eq!(world.seen(&named).await, "none none\n");
+
+    world.shell(&helpers::listen(&own)).await.unwrap();
+    world.shell(&helpers::connect(&own)).await.unwrap();
+    assert!(!x11.join("X99").exists());
+    assert!(world.home.join("own-run/X11-unix/X99").exists());
 }
 
 /// Where the kernel scopes abstract sockets, a command can't connect to
