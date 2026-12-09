@@ -32,7 +32,7 @@ use lexe_cloud_core::{
     log::{Floor, LogPolicy, ReleaseProof},
     measure::{Measurements, Sha256Digest, Sha384Digest, TdxMeasurements},
     release::{ImageRelease, UntrustedHost, VmPolicy},
-    role::{FIRST_RECORDING_RELEASE, RecordedRole, Role},
+    role::{RecordedRole, Role},
 };
 
 use crate::{hcl::HclReport, log::LogError, tdx::VerifiedQuote};
@@ -211,7 +211,7 @@ pub fn verify<'a>(
     };
 
     let release = policy.verify(&doc.release, &measurements)?;
-    check_role(expect, role, doc, release)?;
+    check_role(expect, role)?;
     Ok(Verified {
         version: doc.release.clone(),
         release: release.cloned(),
@@ -223,28 +223,16 @@ pub fn verify<'a>(
 }
 
 /// Checks that a host is what `expect` names, given what its role register
-/// records if its evidence covers it, and the `release` its policy verified.
+/// records if its evidence covers it.
 fn check_role(
     expect: Expect,
     role: Option<RecordedRole>,
-    doc: &AttestationDoc,
-    release: Option<&ImageRelease>,
 ) -> Result<(), VerifyError> {
     match (expect, role) {
         (Expect::AnyHost, _) => Ok(()),
         (Expect::KeyHost, Some(RecordedRole::Role(Role::KeyHost))) => Ok(()),
         (Expect::KeyHost, Some(other)) => Err(VerifyError::NotKeyHost(other)),
-        // Only an Azure host on a release from before the first that records
-        // its role, which the policy verified, quotes no register.
-        (Expect::KeyHost, None) => {
-            let azure = matches!(doc.evidence, Evidence::AzureCvm(_));
-            let older = doc.release < FIRST_RECORDING_RELEASE;
-            if azure && older && release.is_some() {
-                Ok(())
-            } else {
-                Err(VerifyError::RoleNotQuoted)
-            }
-        }
+        (Expect::KeyHost, None) => Err(VerifyError::RoleNotQuoted),
     }
 }
 
@@ -566,82 +554,56 @@ mod test {
     }
 
     /// The real document's quote, from before hosts recorded their role,
-    /// covers no role register: it passes as a KMS host only on a release
-    /// from before the first that records, which the policy verified.
+    /// covers no role register: whatever its release, and whether or not
+    /// its policy names that release, it passes as any host and is refused
+    /// as a KMS host.
     #[test]
-    fn kms_hosts_before_the_register_pass_by_release() {
+    fn kms_hosts_need_the_register_at_any_release() {
         let collateral = azure_collateral();
         let pcrs = live_pcrs(&azure_3_doc());
-        let at = |version: semver::Version| {
-            let doc = AttestationDoc {
-                release: version.clone(),
-                ..azure_3_doc()
-            };
-            (doc, policy_at(version, false, pcrs))
-        };
         let verify = |doc: &AttestationDoc, policy: &VmPolicy, expect| {
             verify_doc_as(doc, policy, expect, &collateral, now())
         };
 
-        // Today's version, 0.1.0, and the first that records, refused.
-        let first = FIRST_RECORDING_RELEASE;
-        for version in [semver::Version::new(0, 1, 0), first.clone()] {
-            let (doc, policy) = at(version);
-            let refused = verify(&doc, &policy, Expect::KeyHost).unwrap_err();
-            assert_eq!(refused, VerifyError::RoleNotQuoted);
-            let verified = verify(&doc, &policy, Expect::AnyHost).unwrap();
-            assert_eq!(verified.role, None);
+        // Releases from before hosts recorded their role, the first that
+        // did, 0.0.53, and the document's own.
+        for version in ["0.0.1", "0.0.52", "0.0.53", "0.1.0"] {
+            let version = semver::Version::parse(version).unwrap();
+            let doc = AttestationDoc {
+                release: version.clone(),
+                ..azure_3_doc()
+            };
+            let trusted = policy_at(version, false, pcrs);
+            for policy in [trusted, VmPolicy::dangerous_trust_any()] {
+                let refused = verify(&doc, &policy, Expect::KeyHost);
+                assert_eq!(refused.unwrap_err(), VerifyError::RoleNotQuoted);
+                let verified = verify(&doc, &policy, Expect::AnyHost).unwrap();
+                assert_eq!(verified.role, None);
+            }
         }
-
-        // The release before it passes, but only if the policy verified it.
-        let older = semver::Version::new(0, 0, first.patch - 1);
-        let (doc, policy) = at(older);
-        verify(&doc, &policy, Expect::KeyHost).unwrap();
-        let trust_any = VmPolicy::dangerous_trust_any();
-        let refused = verify(&doc, &trust_any, Expect::KeyHost).unwrap_err();
-        assert_eq!(refused, VerifyError::RoleNotQuoted);
-        verify(&doc, &trust_any, Expect::AnyHost).unwrap();
     }
 
-    /// A KMS host's register must record a KMS host, whatever its release;
-    /// any host's may record anything. A TD records nothing, so never
-    /// passes as a KMS host.
+    /// A KMS host's register must record a KMS host; any host's may record
+    /// anything. Evidence that covers no register, as a TD's, never passes
+    /// as a KMS host.
     #[test]
     fn kms_hosts_need_the_register() {
-        let doc = azure_3_doc();
-        let pcrs = live_pcrs(&doc);
-        let trusted = policy(false, pcrs);
-        let release =
-            trusted.verify(&doc.release, &Measurements::AzureCvm(pcrs));
-        let release = release.unwrap();
         let kms = RecordedRole::Role(Role::KeyHost);
         let tenant = RecordedRole::Role(Role::TenantHost);
 
         let all = [RecordedRole::Unset, kms, tenant, RecordedRole::Other];
         for role in all.map(Some).into_iter().chain([None]) {
-            check_role(Expect::AnyHost, role, &doc, release).unwrap();
+            check_role(Expect::AnyHost, role).unwrap();
         }
-        check_role(Expect::KeyHost, Some(kms), &doc, release).unwrap();
+        check_role(Expect::KeyHost, Some(kms)).unwrap();
         for role in [RecordedRole::Unset, tenant, RecordedRole::Other] {
             assert_eq!(
-                check_role(Expect::KeyHost, Some(role), &doc, release),
+                check_role(Expect::KeyHost, Some(role)),
                 Err(VerifyError::NotKeyHost(role)),
             );
         }
-
-        // An older release's TD is no exemption.
-        let older = semver::Version::new(0, 0, 1);
-        let azure = AttestationDoc {
-            release: older.clone(),
-            ..azure_3_doc()
-        };
-        check_role(Expect::KeyHost, None, &azure, release).unwrap();
-        let td = AttestationDoc {
-            release: older,
-            ..tdx_doc(AZURE_2_QUOTE)
-        };
         assert_eq!(
-            check_role(Expect::KeyHost, None, &td, release),
+            check_role(Expect::KeyHost, None),
             Err(VerifyError::RoleNotQuoted),
         );
     }

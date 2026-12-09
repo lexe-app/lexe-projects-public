@@ -2392,9 +2392,9 @@ mod test {
         log.append("0.1.0", image)
     }
 
-    /// The real document's release, 0.1.0, is one whose hosts record their
-    /// role, yet its quote covers no role register: it passes as a release's
-    /// target, any host, and not as either side of a handoff, a KMS host.
+    /// The real document's quote covers no role register: it passes as a
+    /// release's target, any host, and not as either side of a handoff, a
+    /// KMS host.
     #[test]
     fn handoffs_need_a_recorded_kms_host() {
         let mut log = Log::new();
