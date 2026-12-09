@@ -1,5 +1,5 @@
 //! `lexe-cloud`: provision tenants onto lexe.cloud hosts once they prove
-//! what they run, and reach the browser in a computer through lexe.cloud.
+//! what they run, and reach the browser in a desktop through lexe.cloud.
 
 use std::{
     env,
@@ -102,7 +102,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum BrowserCommand {
-    /// Run the browser service, as each computer does.
+    /// Run the browser service, as each desktop does.
     Serve(ServeArgs),
     /// Check that the browser service in your desktop answers. Prints the
     /// service's version.
@@ -443,7 +443,7 @@ struct Reference(String);
 #[derive(Clone, Copy)]
 struct TabNumber(u32);
 
-/// Your computer at lexe.cloud, and what its host must prove.
+/// Your desktop at lexe.cloud, and what its host must prove.
 #[derive(Clone, clap::Args)]
 struct ComputerArgs {
     /// lexe.cloud's URL.
@@ -458,7 +458,7 @@ struct ComputerArgs {
     /// environment variable holds the file's path, not the secret.
     #[arg(long, env = "LEXE_CLOUD_ROOT_SECRET_FILE")]
     root_secret_file: PathBuf,
-    /// The release log's policy (`policy.json`) that your computer's host
+    /// The release log's policy (`policy.json`) that your desktop's host
     /// must prove its release by. The environment variable holds the
     /// file's path, not the policy.
     #[arg(
@@ -1249,7 +1249,7 @@ async fn answer(
     }
 }
 
-/// Your computer at lexe.cloud, as `args` name it.
+/// Your desktop at lexe.cloud, as `args` name it.
 fn computer(args: &ComputerArgs) -> anyhow::Result<DesktopClient> {
     let root_secret = read_root_secret(&args.root_secret_file)?;
     // clap takes one of the two.
@@ -1262,7 +1262,7 @@ fn computer(args: &ComputerArgs) -> anyhow::Result<DesktopClient> {
 }
 
 /// Prints how long each part of a step took, by the wall clock, on stderr:
-/// each part from the cache shows as `cached`, and starting the computer
+/// each part from the cache shows as `cached`, and starting the desktop
 /// shows only when it was needed.
 fn print_timings(timings: &Timings, step: Duration, total: Duration) {
     let ms = |d: Duration| format!("{} ms", d.as_millis());

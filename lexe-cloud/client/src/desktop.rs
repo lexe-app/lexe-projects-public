@@ -1,6 +1,6 @@
-//! [`DesktopClient`]: reaches an account's desktop, its computer, through
-//! lexe.cloud ([`CloudClient`]), as `/app/desktop` does, and opens one of its
-//! streams, sealed end to end with the computer's host:
+//! [`DesktopClient`]: reaches an account's desktop through lexe.cloud
+//! ([`CloudClient`]), as `/app/desktop` does, and opens one of its streams,
+//! sealed end to end with the desktop's host:
 //!
 //! 1. Sign in with the user key.
 //! 2. Wake the desktop unless it is awake, and wait for its host.
@@ -10,15 +10,15 @@
 //!    signs for that stream alone, and open the stream under it. A host that
 //!    doesn't know the desktop yet is first given the host secret, derived from
 //!    the root secret and sealed to a key the attested host signed, and starts
-//!    the computer. A start waits only for the screen, so a run that started
-//!    the computer opens the stream again, for about ten seconds, while the
-//!    host can't reach the stream's service.
+//!    the desktop. A start waits only for the screen, so a run that started the
+//!    desktop opens the stream again, for about ten seconds, while the host
+//!    can't reach the stream's service.
 //!
 //! The [`cache`] keeps the token, and the host for
 //! [`HOST_TTL_SECS`](cache::HOST_TTL_SECS), so that
 //! a later run goes from step 1 straight to the session, pinned to the
 //! cached host's key. The host secret is sealed only to a host verified in
-//! the same run: starting the computer never rests on the cache. A cached
+//! the same run: starting the desktop never rests on the cache. A cached
 //! host that no longer has the desktop, or no longer signs as it did, is
 //! dropped, and the run goes on from step 2.
 
@@ -66,11 +66,11 @@ use crate::{
 const WAKE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How often a waking desktop is looked at, as the web client does.
 const WAKE_POLL: Duration = Duration::from_secs(1);
-/// How often, and how many times, a computer that is starting is looked at,
+/// How often, and how many times, a desktop that is starting is looked at,
 /// as the web client does.
 const FOLLOW_POLL: Duration = Duration::from_secs(1);
 const FOLLOW_POLLS: u32 = 120;
-/// How often, and how many more times, a run that started the computer opens
+/// How often, and how many more times, a run that started the desktop opens
 /// a stream whose service the host can't reach yet: about ten seconds.
 const SERVICE_POLL: Duration = Duration::from_secs(1);
 const SERVICE_POLLS: u32 = 10;
@@ -119,7 +119,7 @@ pub struct Timings {
     pub wake: Option<Duration>,
     /// `None` if a cached host served.
     pub verify: Option<Duration>,
-    /// Starting the computer; `None` if it ran already.
+    /// Starting the desktop; `None` if it ran already.
     pub start: Option<Duration>,
     /// Agreeing sessions, and opening the stream.
     pub session: Duration,
@@ -301,7 +301,7 @@ impl DesktopClient {
             self.cloud
                 .desktop(token)
                 .await
-                .context("Failed to read your computer")
+                .context("Failed to read your desktop")
         };
         let deadline = Instant::now() + WAKE_TIMEOUT;
         let mut desktop = read().await?;
@@ -316,9 +316,9 @@ impl DesktopClient {
                 DesktopState::Waking if host_ready =>
                     return Ok((desktop, awake)),
                 DesktopState::ComingSoon =>
-                    bail!("Your computer can't run yet: no host can run it"),
+                    bail!("Your desktop can't run yet: no host can run it"),
                 DesktopState::Asleep if woke => bail!(
-                    "Your computer didn't wake: {}",
+                    "Your desktop didn't wake: {}",
                     unwoken(desktop.wake_failure)
                 ),
                 DesktopState::Asleep => {
@@ -326,7 +326,7 @@ impl DesktopClient {
                         .cloud
                         .wake(token)
                         .await
-                        .context("Failed to wake your computer")?;
+                        .context("Failed to wake your desktop")?;
                     woke = true;
                     continue;
                 }
@@ -334,7 +334,7 @@ impl DesktopClient {
             }
             anyhow::ensure!(
                 Instant::now() < deadline,
-                "Your computer took over {} minutes to wake",
+                "Your desktop took over {} minutes to wake",
                 WAKE_TIMEOUT.as_secs() / 60
             );
             tokio::time::sleep(WAKE_POLL).await;
@@ -352,17 +352,17 @@ impl DesktopClient {
         let placement = desktop
             .placement
             .as_ref()
-            .context("Your computer has no host")?;
+            .context("Your desktop has no host")?;
         let nonce = Nonce::new(SysRng::new().gen_bytes());
         let relayed = self
             .cloud
             .attest(token, &desktop.instance_id, nonce)
             .await
-            .context("Failed to fetch your computer's host's evidence")?;
+            .context("Failed to fetch your desktop's host's evidence")?;
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;
-        let failed = "Your computer's host failed verification";
+        let failed = "Your desktop's host failed verification";
 
         match (&self.trust, relayed.policy) {
             // Fake evidence proves nothing but its binding.
@@ -394,7 +394,7 @@ impl DesktopClient {
                     &nonce,
                     &tls_cert,
                     release_policy,
-                    // A computer runs on a tenant host, never the KMS host.
+                    // A desktop runs on a tenant host, never the KMS host.
                     Expect::AnyHost,
                     &collateral,
                     SystemTime::now(),
@@ -438,7 +438,7 @@ impl DesktopClient {
             host.nonce,
         )
         .bind(stream.kind());
-        let failed = "Failed to open a session with your computer";
+        let failed = "Failed to open a session with your desktop";
         let response = self
             .cloud
             .session(token, &host.instance_id, &request)
@@ -477,7 +477,7 @@ impl DesktopClient {
         }
 
         // The host secret, sealed to a key the host's attested key signed.
-        let failed = "Failed to start your computer";
+        let failed = "Failed to start your desktop";
         let request = ProvisionKeyRequest {
             tenant_id: host.tenant_id,
             instance_id: host.instance_id,
@@ -521,7 +521,7 @@ impl DesktopClient {
         Ok(true)
     }
 
-    /// Follows the computer's start on `host` until it runs.
+    /// Follows the desktop's start on `host` until it runs.
     async fn follow(
         &self,
         token: &str,
@@ -533,12 +533,12 @@ impl DesktopClient {
                 Some(TenantState::WaitingForDisk | TenantState::Starting) =>
                     tokio::time::sleep(FOLLOW_POLL).await,
                 Some(TenantState::Failed { message }) => bail!(
-                    "Your computer failed to start. Its host said: {message}"
+                    "Your desktop failed to start. Its host said: {message}"
                 ),
-                None => bail!("Your computer stopped as it started"),
+                None => bail!("Your desktop stopped as it started"),
             }
         }
-        bail!("Your computer is slow to start. Try again in a moment")
+        bail!("Your desktop is slow to start. Try again in a moment")
     }
 
     /// The state of the desktop on `host`, which has it no longer if `None`.
@@ -554,12 +554,12 @@ impl DesktopClient {
             Ok(_) => Ok(None),
             Err(e) if e.code() == Some(TENANT_NOT_FOUND) => Ok(None),
             Err(e) => Err(anyhow::Error::from(e)
-                .context("Failed to read your computer on its host")),
+                .context("Failed to read your desktop on its host")),
         }
     }
 }
 
-/// Opens a stream with `open`. In a run that started the computer
+/// Opens a stream with `open`. In a run that started the desktop
 /// (`just_started`), the stream's service may answer only after the screen,
 /// which is all a start waits for: while the host can't reach it
 /// (`NoDesktop`), `open` runs again, `poll` apart, at most [`SERVICE_POLLS`]
@@ -600,7 +600,7 @@ fn agree(
 ) -> anyhow::Result<SessionKey> {
     match session::agree(request, response, client_key, cert_key) {
         Err(AgreeError::Unbound) =>
-            bail!("Your computer's host is older than the browser stream"),
+            bail!("Your desktop's host is older than the browser stream"),
         agreed => Ok(agreed?),
     }
 }
@@ -700,7 +700,7 @@ mod test {
         assert_eq!(tries, SERVICE_POLLS + 1);
     }
 
-    /// A computer that ran already gets no grace, nor does another refusal.
+    /// A desktop that ran already gets no grace, nor does another refusal.
     #[tokio::test]
     async fn other_refusals_fail_at_once() {
         let (opened, tries) = open_fake(false, 1, NO_DESKTOP).await;
@@ -755,7 +755,7 @@ mod test {
         agree_signed_for(Some(StreamKind::Browser)).unwrap();
 
         let err = agree_signed_for(None).unwrap_err();
-        let older = "Your computer's host is older than the browser stream";
+        let older = "Your desktop's host is older than the browser stream";
         assert_eq!(err.to_string(), older);
         assert!(!stale(&err));
 

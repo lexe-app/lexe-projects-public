@@ -1,5 +1,5 @@
 //! The browser service's protocol, between the CLI and the service that
-//! runs in each computer ([`service`](crate::service)), over the desktop's
+//! runs in each desktop ([`service`](crate::service)), over the desktop's
 //! browser stream.
 //!
 //! Each request is one connection, answered by one reply. Both are frames: a
@@ -16,10 +16,10 @@
 //! (`lexe_cloud_browser::page`): what one can act on has a reference, as
 //! `[e3]`, which a step names as `e3`.
 //!
-//! A program in the computer can reach the service's port, a page in a
-//! browser there among them. A page's request opens with an HTTP method's
-//! name, which no frame's length starts with, so [`recv`] refuses it before
-//! it reads a frame.
+//! A program in the desktop's container can reach the service's port, a
+//! page in a browser there among them. A page's request opens with an HTTP
+//! method's name, which no frame's length starts with, so [`recv`] refuses
+//! it before it reads a frame.
 
 use std::{io, time::Duration};
 
@@ -855,7 +855,7 @@ mod test {
         assert!(json.capacity() < 4096, "{}", json.capacity());
     }
 
-    /// A page in a browser on the computer can reach the service's port,
+    /// A page in a browser in the container can reach the service's port,
     /// and every request it can make opens with a method. However the
     /// request goes on, a frame in its body included, it is refused as HTTP
     /// at its first four bytes.
