@@ -50,7 +50,7 @@ use crate::{
     proxy::State,
     release,
     sandbox::Machine,
-    service::{Service, Unit},
+    service::{NoAnswer, NoManager, Service, Unit},
     start::{self, MachineConfig, MachineFiles, Place, RunLock},
     time,
     update::{self, Update},
@@ -355,6 +355,8 @@ pub async fn login(
 /// user is signed in, which opens the link it shows on the web client at
 /// `web_url`. Then it installs the service, named `service`, unless there
 /// is none to install, and on Linux offers to keep it running after logout.
+/// Where no manager runs a service, or installing it fails, it says how to
+/// start `lexebot` instead.
 pub async fn attach(
     state_dir: &Path,
     options: &Login,
@@ -383,9 +385,19 @@ pub async fn attach(
         println!("`lexebot install` runs it whenever you are logged in here.");
         return Ok(());
     };
-    install(state_dir, service)?;
-    if cfg!(target_os = "linux") {
-        helpers::offer_linger()?;
+    match helpers::install(state_dir, service) {
+        Ok(Ok(())) if cfg!(target_os = "linux") => helpers::offer_linger()?,
+        Ok(Ok(())) => (),
+        Ok(Err(none)) =>
+            print!("{}", helpers::start_it(none.why(), state_dir)?),
+        // The computer is added all the same, so it says how to start it.
+        Err(e) => {
+            let failed = "Installing the service failed";
+            if let Ok(words) = helpers::start_it(failed, state_dir) {
+                print!("{words}");
+            }
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -528,22 +540,18 @@ pub async fn logout(
 }
 
 /// `lexebot install`: installs service `name`, or the platform's default, in
-/// place of the home's earlier one, which it records.
+/// place of the home's earlier one, which it records. Refuses where no
+/// manager runs a service.
 pub fn install(state_dir: &Path, name: Option<String>) -> anyhow::Result<()> {
-    start::ensure_socket_fits(state_dir)?;
-    start::read_machine_config(state_dir)?;
-    let service = Service::new(name)?;
-    // One service runs a home.
-    let earlier = Service::of(state_dir, None)?;
-    if earlier.name != service.name && earlier.uninstall(state_dir)? {
-        println!("Removed the home's earlier service, {}.", earlier.name);
-    }
-    service.install(&Unit::this(state_dir)?)?;
-    service.record(state_dir)?;
-    let name = &service.name;
-    println!("Installed {name}: lexebot runs whenever you are logged in here,");
-    println!("and starts again if it fails.");
-    Ok(())
+    let Err(none) = helpers::install(state_dir, name)? else {
+        return Ok(());
+    };
+    let why = none.why();
+    let command = Unit::this(state_dir)?.command();
+    bail!(
+        "{why}, so lexebot can't install its service. Start it yourself, \
+         and keep it running: {command}"
+    )
 }
 
 /// `lexebot uninstall`: uninstalls service `name`, or the one `install`
@@ -1028,6 +1036,53 @@ impl View {
 mod helpers {
     use super::*;
 
+    /// Installs service `name`, or the platform's default, in place of the
+    /// home's earlier one, which it records, as `lexebot install` and
+    /// `login` do. Where no manager runs a service, it installs none, and
+    /// says why.
+    pub(super) fn install(
+        state_dir: &Path,
+        name: Option<String>,
+    ) -> anyhow::Result<Result<(), NoManager>> {
+        start::ensure_socket_fits(state_dir)?;
+        start::read_machine_config(state_dir)?;
+        let service = Service::new(name)?;
+        // One service runs a home.
+        let earlier = Service::of(state_dir, None)?;
+        if earlier.name != service.name && earlier.uninstall(state_dir)? {
+            println!("Removed the home's earlier service, {}.", earlier.name);
+        }
+        if let Err(none) = service.install(&Unit::this(state_dir)?)? {
+            return Ok(Err(none));
+        }
+        service.record(state_dir)?;
+        let name = &service.name;
+        println!(
+            "Installed {name}: lexebot runs whenever you are logged in here,"
+        );
+        println!("and starts again if it fails.");
+        Ok(Ok(()))
+    }
+
+    /// What login says where `why` says why no service runs the home at
+    /// `state_dir`: how to start it instead.
+    pub(super) fn start_it(
+        why: &str,
+        state_dir: &Path,
+    ) -> anyhow::Result<String> {
+        let command = Unit::this(state_dir)?.command();
+        Ok(start_words(why, &command))
+    }
+
+    /// [`start_it`]'s words, for `command`.
+    pub(super) fn start_words(why: &str, command: &str) -> String {
+        format!(
+            "{why}, so lexebot isn't\n\
+             started for you. Start it yourself, and keep it running:\n\
+             \n  {command}\n"
+        )
+    }
+
     /// Removes the home's `service` and stops the `lexebot` that runs it, if
     /// any, so that nothing runs as the home once it is gone. Returns the
     /// lock that proves it, to hold until then.
@@ -1039,8 +1094,14 @@ mod helpers {
         const STOP_PATIENCE: Duration = Duration::from_secs(30);
 
         let name = &service.name;
-        if service.uninstall(state_dir)? {
-            println!("Removed the service {name}.");
+        match service.uninstall(state_dir) {
+            Ok(true) => println!("Removed the service {name}."),
+            Ok(false) => (),
+            // The home stops all the same, leaving the service for the user
+            // to remove once systemd answers.
+            Err(e) if e.is::<NoAnswer>() =>
+                print!("{}", left_words(&e, name, &service.removal()?)),
+            Err(e) => return Err(e),
         }
         local::stop_daemon(state_dir, STOP_PATIENCE, |pid| {
             println!("Stopping lexebot (pid {pid}).");
@@ -1048,6 +1109,22 @@ mod helpers {
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
         })
         .await
+    }
+
+    /// What logout says where `unanswered` left service `name` installed,
+    /// perhaps: how to remove it, by its `removal` commands.
+    pub(super) fn left_words(
+        unanswered: &anyhow::Error,
+        name: &str,
+        removal: &[String; 2],
+    ) -> String {
+        let [stop, remove] = removal;
+        format!(
+            "{unanswered}, so\n\
+             the service {name} may still be installed. Once systemd\n\
+             answers, remove it:\n\
+             \n  {stop}\n  {remove}\n\n"
+        )
     }
 
     /// Sends `request` to `lexebot` at `socket`, and returns the folders
@@ -1238,6 +1315,42 @@ mod test {
         let error = anyhow!("Wrong password").context("Failed to log in");
         let shown = format!("{:#}", reworded(error));
         assert_eq!(shown, "Failed to log in: Wrong password");
+    }
+
+    /// With no manager to run the service, login says how to start the
+    /// home, and why, in either case.
+    #[test]
+    fn login_with_no_manager_says_how_to_start() {
+        let words =
+            helpers::start_words(NoManager::NoSystemd.why(), "lexebot run");
+        let expected = "This computer has no systemd for your user, so \
+                        lexebot isn't\nstarted for you. Start it yourself, \
+                        and keep it running:\n\n  lexebot run\n";
+        assert_eq!(words, expected);
+
+        let words =
+            helpers::start_words(NoManager::Unreached.why(), "lexebot run");
+        assert!(words.starts_with("This login has no systemd for your user"));
+    }
+
+    /// Where systemd didn't answer, logout says the service may still be
+    /// installed, and how to remove it.
+    #[test]
+    fn logout_unanswered_says_how_to_remove() {
+        let unanswered = anyhow!(
+            "systemctl --user is-system-running didn't answer within 10s"
+        );
+        let removal = [
+            "systemctl --user disable --now lexebot.service".to_owned(),
+            "rm /home/u/.config/systemd/user/lexebot.service".to_owned(),
+        ];
+        let words = helpers::left_words(&unanswered, "lexebot", &removal);
+        let expected = "systemctl --user is-system-running didn't answer \
+                        within 10s, so\nthe service lexebot may still be \
+                        installed. Once systemd\nanswers, remove it:\n\n  \
+                        systemctl --user disable --now lexebot.service\n  \
+                        rm /home/u/.config/systemd/user/lexebot.service\n\n";
+        assert_eq!(words, expected);
     }
 
     /// Control characters show as escapes, all but newline and tab.

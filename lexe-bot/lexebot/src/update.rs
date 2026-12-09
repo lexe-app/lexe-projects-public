@@ -96,7 +96,8 @@ pub enum Outcome {
 pub enum Restart {
     /// No home is there to run one.
     NoHome,
-    /// `lexebot install` installed none for the home.
+    /// None runs the home: `lexebot install` installed none, or no manager
+    /// runs one here.
     NoService,
     Restarted,
 }
@@ -589,9 +590,9 @@ impl Update {
 }
 
 /// Restarts the service of the home at `state_dir`, named `name` or as
-/// recorded, on `link`, if there is a home and `lexebot install` installed
-/// one for it. It reinstalls it, so that one installed to run anything else
-/// runs the link now.
+/// recorded, on `link`, if there is a home, `lexebot install` installed one
+/// for it, and a manager runs it. It reinstalls it, so that one installed to
+/// run anything else runs the link now.
 pub fn restart(
     state_dir: &Path,
     name: Option<String>,
@@ -604,8 +605,10 @@ pub fn restart(
     if service.program()?.is_none() {
         return Ok(Restart::NoService);
     }
-    service.install(&Unit::running(link, state_dir)?)?;
-    Ok(Restart::Restarted)
+    match service.install(&Unit::running(link, state_dir)?)? {
+        Ok(()) => Ok(Restart::Restarted),
+        Err(_) => Ok(Restart::NoService),
+    }
 }
 
 mod helpers {

@@ -1,15 +1,18 @@
 //! `lexebot install` and `uninstall`: the user service that starts `lexebot
 //! run` when the user logs in and starts it again whenever it fails. A launchd
-//! agent on macOS, a systemd user unit on Linux; none elsewhere yet.
+//! agent on macOS, a systemd user unit on Linux; none elsewhere yet, nor on a
+//! Linux whose systemd the user doesn't reach, where they run `lexebot run`
+//! themselves.
 
 use std::{
     env,
     ffi::OsStr,
     fmt, fs, io,
     path::{self, Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    sync::OnceLock,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail, ensure};
@@ -33,6 +36,24 @@ enum Manager {
     Launchd,
     Systemd,
 }
+
+/// Why no manager runs a user service here: Linux, whose systemd
+/// `systemctl --user` doesn't reach.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum NoManager {
+    /// No `systemctl` on the `PATH`, or systemd isn't the init, as in a
+    /// container, WSL without systemd, or a system with another init.
+    NoSystemd,
+    /// systemd is the init, but this login reaches no manager of the
+    /// user's, as under `su`, or over ssh with no user session.
+    Unreached,
+}
+
+/// `systemctl --user is-system-running` didn't answer in time, so whether
+/// systemd runs the user's services here is unknown.
+#[derive(Debug, thiserror::Error)]
+#[error("systemctl --user is-system-running didn't answer within {0:?}")]
+pub struct NoAnswer(Duration);
 
 /// What the service runs: `lexebot run` for the home at `state_dir`.
 pub struct Unit {
@@ -117,8 +138,12 @@ impl Service {
     }
 
     /// Installs the service that runs `unit`, replacing any of its name
-    /// that runs the same home, and starts it.
-    pub fn install(&self, unit: &Unit) -> anyhow::Result<()> {
+    /// that runs the same home, and starts it. Where no manager runs one,
+    /// it installs none, and says why.
+    pub fn install(
+        &self,
+        unit: &Unit,
+    ) -> anyhow::Result<Result<(), NoManager>> {
         let file = self.file()?;
         let text = match self.manager {
             Manager::Launchd => helpers::plist(&self.name, unit),
@@ -127,11 +152,14 @@ impl Service {
         // A loaded service keeps its old definition until it is unloaded.
         let state_dir = Path::new(&unit.state_dir);
         self.uninstall(state_dir)?;
+        if let Err(none) = self.managed()? {
+            return Ok(Err(none));
+        }
         let installed = self.load(&file, &text);
         if installed.is_err() {
             let _ = self.uninstall(state_dir);
         }
-        installed
+        installed.map(Ok)
     }
 
     /// Writes the service's definition, `text`, to `file`, and starts it.
@@ -155,19 +183,35 @@ impl Service {
     }
 
     /// Stops the service of the home at `state_dir` and removes it,
-    /// returning whether it was there. Refuses a service of its name that
-    /// runs anything else, such as another home, which it leaves alone.
+    /// returning whether its manager ran it. Refuses a service of its name
+    /// that runs anything else, such as another home, which it leaves alone.
+    /// Where no manager runs one, it removes the home's file, as an older
+    /// `lexebot` left on such a machine, and leaves another's.
     pub fn uninstall(&self, state_dir: &Path) -> anyhow::Result<bool> {
         let file = self.file()?;
         let Some(argv) = self.installed()? else {
             return Ok(false);
         };
-        let name = &self.name;
-        ensure!(
-            helpers::runs(&argv, state_dir),
-            "{name} runs something other than this home's lexebot, so lexebot \
-             leaves it; name this home's with --service",
-        );
+        let this_home = helpers::runs(&argv, state_dir);
+        match self.managed() {
+            Ok(Err(_)) => {
+                if this_home {
+                    start::remove_file(&file)?;
+                }
+                return Ok(false);
+            }
+            // Another home's is refused where a manager may run it, as where
+            // systemd didn't answer.
+            _ if !this_home => {
+                let name = &self.name;
+                bail!(
+                    "{name} runs something other than this home's lexebot, so \
+                     lexebot leaves it; name this home's with --service"
+                );
+            }
+            Ok(Ok(())) => (),
+            Err(e) => return Err(e),
+        }
         let unit = self.systemd_unit();
         match self.manager {
             Manager::Launchd => {
@@ -183,6 +227,20 @@ impl Service {
             let _ = helpers::systemctl(&["reset-failed", &unit]);
         }
         Ok(true)
+    }
+
+    /// The commands that stop it and remove its file, for the user to run.
+    pub fn removal(&self) -> anyhow::Result<[String; 2]> {
+        let file = self.file()?;
+        let file = helpers::shell_word(&file.to_string_lossy());
+        let stop = match self.manager {
+            Manager::Launchd => format!("launchctl bootout {}", self.target()),
+            Manager::Systemd => {
+                let unit = self.systemd_unit();
+                format!("systemctl --user disable --now {unit}")
+            }
+        };
+        Ok([stop, format!("rm {file}")])
     }
 
     /// The program its installed file runs, if it is installed.
@@ -226,12 +284,31 @@ impl Service {
             }
             Manager::Systemd if !installed => Ok(ServiceState::NotInstalled),
             Manager::Systemd => {
+                // With no manager, the file is one that nothing runs.
+                if self.managed()?.is_err() {
+                    return Ok(ServiceState::NotInstalled);
+                }
                 let unit = self.systemd_unit();
                 let args =
                     ["show", &unit, "-p", "ActiveState", "-p", "MainPID"];
                 Ok(helpers::systemd_state(&helpers::systemctl(&args)?))
             }
         }
+    }
+
+    /// Whether a manager runs user services here: launchd does, and systemd
+    /// if `systemctl --user` reaches the user's. Asking runs `systemctl`, so
+    /// a process asks once, and so does each command.
+    fn managed(&self) -> anyhow::Result<Result<(), NoManager>> {
+        static SYSTEMD: OnceLock<Result<(), NoManager>> = OnceLock::new();
+        if self.manager == Manager::Launchd {
+            return Ok(Ok(()));
+        }
+        if let Some(managed) = SYSTEMD.get() {
+            return Ok(*managed);
+        }
+        let managed = helpers::ask_systemd(helpers::ANSWER_PATIENCE)?;
+        Ok(*SYSTEMD.get_or_init(|| managed))
     }
 
     /// Where its manager reads it: `~/Library/LaunchAgents/<name>.plist`,
@@ -334,6 +411,24 @@ impl Unit {
     /// `program` and the arguments it runs with.
     fn argv(&self) -> [&str; 4] {
         [&self.program, "--state-dir", &self.state_dir, "run"]
+    }
+
+    /// What the user types to run it: `lexebot run`, unless `PATH` finds
+    /// another `lexebot` or the state directory isn't the default.
+    pub fn command(&self) -> String {
+        let path = env::var_os("PATH");
+        let default = start::default_state_dir().ok();
+        helpers::command(self, path.as_deref(), default.as_deref())
+    }
+}
+
+impl NoManager {
+    /// Why, as a sentence begins.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::NoSystemd => "This computer has no systemd for your user",
+            Self::Unreached => "This login has no systemd for your user",
+        }
     }
 }
 
@@ -634,6 +729,110 @@ WantedBy=default.target
         run(Command::new("systemctl").arg("--user").args(args))
     }
 
+    /// How long `systemctl --user is-system-running` has to answer.
+    pub(super) const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
+
+    /// Whether `systemctl --user` reaches the user's systemd, which the
+    /// absence of `systemctl` answers too. One that hasn't answered within
+    /// `patience`, as on a stuck bus, is killed, and [`NoAnswer`] is the
+    /// error.
+    pub(super) fn ask_systemd(
+        patience: Duration,
+    ) -> anyhow::Result<Result<(), NoManager>> {
+        let mut command = Command::new("systemctl");
+        command.args(["--user", "is-system-running"]);
+        let output = match output_within(&mut command, patience) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound =>
+                return Ok(Err(NoManager::NoSystemd)),
+            asked => asked
+                .context("Failed to run systemctl --user is-system-running")?
+                .ok_or(NoAnswer(patience))?,
+        };
+        systemd_said(&output)
+    }
+
+    /// What `systemctl --user is-system-running`, which printed `output`,
+    /// says of the user's systemd. It prints the manager's state, `offline`
+    /// where systemd isn't the init, and `unknown` where a bus answers but
+    /// no manager on it. Where it reaches neither, it prints nothing and
+    /// exits 1, as for any failure to connect.
+    pub(super) fn systemd_said(
+        output: &Output,
+    ) -> anyhow::Result<Result<(), NoManager>> {
+        let state = String::from_utf8_lossy(&output.stdout);
+        match (state.trim(), output.status.code()) {
+            ("offline", _) => Ok(Err(NoManager::NoSystemd)),
+            ("unknown", _) | ("", Some(1)) => Ok(Err(NoManager::Unreached)),
+            ("", _) => {
+                let status = output.status;
+                let said = String::from_utf8_lossy(&output.stderr);
+                let said = said.trim();
+                bail!(
+                    "systemctl --user is-system-running failed ({status}): \
+                     {said}"
+                );
+            }
+            _ => Ok(Ok(())),
+        }
+    }
+
+    /// What the user types to run `unit` in a shell whose `PATH` is `path`:
+    /// `lexebot` for its program if that finds it, and no `--state-dir` for
+    /// `default_state_dir`. Other words are quoted for the shell.
+    pub(super) fn command(
+        unit: &Unit,
+        path: Option<&OsStr>,
+        default_state_dir: Option<&Path>,
+    ) -> String {
+        let program = Path::new(&unit.program);
+        let program = match invoked(Path::new("lexebot"), path, program) {
+            Some(_) => "lexebot".to_owned(),
+            None => shell_word(&unit.program),
+        };
+        let default = default_state_dir.and_then(|dir| dir.canonicalize().ok());
+        if default.as_deref() == Some(Path::new(&unit.state_dir)) {
+            return format!("{program} run");
+        }
+        let state_dir = shell_word(&unit.state_dir);
+        format!("{program} --state-dir {state_dir} run")
+    }
+
+    /// `word` as a shell reads it: as it is if nothing in it is special to
+    /// the shell, else in single quotes.
+    pub(super) fn shell_word(word: &str) -> String {
+        let plain =
+            |c: char| c.is_ascii_alphanumeric() || "/._+,:@-".contains(c);
+        match !word.is_empty() && word.chars().all(plain) {
+            true => word.to_owned(),
+            false => format!("'{}'", word.replace('\'', r"'\''")),
+        }
+    }
+
+    /// `command`'s [`Command::output`], or `None` if it hasn't exited
+    /// within `patience`, when it is killed and waited for. It reads the
+    /// output only once the command exits, so it suits a command that prints
+    /// less than a pipe holds.
+    fn output_within(
+        command: &mut Command,
+        patience: Duration,
+    ) -> io::Result<Option<Output>> {
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let deadline = Instant::now() + patience;
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= deadline {
+                child.kill()?;
+                child.wait()?;
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().map(Some)
+    }
+
     /// Runs `command`, returning its output, or what it said if it failed.
     fn run(command: &mut Command) -> anyhow::Result<String> {
         let program = command.get_program().to_string_lossy();
@@ -657,6 +856,12 @@ WantedBy=default.target
 
 #[cfg(test)]
 mod test {
+    use std::{
+        os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+        process::ExitStatus,
+        ptr,
+    };
+
     use super::{helpers::*, *};
 
     fn unit() -> Unit {
@@ -862,6 +1067,343 @@ WantedBy=default.target
         let systemd = file(Manager::Systemd, "lexebot", home, config);
         let expected = "/home/u/.config/systemd/user/lexebot.service";
         assert_eq!(systemd, Path::new(expected));
+    }
+
+    /// What `systemctl --user is-system-running` says of the user's
+    /// systemd: a manager's state, whatever it is, reaches it; `offline`, no
+    /// init; `unknown`, or no state at all with exit 1, no manager or bus
+    /// this login reaches. A failure of another kind is an error.
+    #[test]
+    fn what_systemctl_says() {
+        let output = |stdout: &str, status: i32| Output {
+            status: ExitStatus::from_raw(status),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: b"Failed to connect to bus: No medium found\n".to_vec(),
+        };
+        let exit = |code: i32| code << 8;
+        let said = |stdout: &str, status| systemd_said(&output(stdout, status));
+
+        for (state, code) in [("running\n", 0), ("degraded\n", 1)] {
+            assert_eq!(said(state, exit(code)).unwrap(), Ok(()), "{state}");
+        }
+        let offline = said("offline\n", exit(1)).unwrap();
+        assert_eq!(offline, Err(NoManager::NoSystemd));
+        for state in ["unknown\n", ""] {
+            let none = said(state, exit(1)).unwrap();
+            assert_eq!(none, Err(NoManager::Unreached), "{state:?}");
+        }
+        let killed = 9;
+        for status in [exit(2), killed] {
+            let error = said("", status).unwrap_err().to_string();
+            assert!(error.contains("is-system-running failed"), "{error}");
+        }
+    }
+
+    /// The command the user types in place of a service: `lexebot run`
+    /// where that runs the same, else in full, quoted for a shell.
+    #[test]
+    fn the_command_to_run_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let (bin, odd) = (dir.join("bin"), dir.join("my bin"));
+        let state_dir = dir.join(".lexe-bot");
+        for made in [&bin, &odd, &state_dir] {
+            fs::create_dir(made).unwrap();
+        }
+        fs::write(bin.join("lexebot"), "").unwrap();
+        fs::write(odd.join("lexebot"), "").unwrap();
+        let unit = |program: &Path| {
+            let program = program.join("lexebot");
+            Unit::running(&program, &state_dir).unwrap()
+        };
+        let path = Some(bin.as_os_str());
+        let default = Some(state_dir.as_path());
+
+        assert_eq!(command(&unit(&bin), path, default), "lexebot run");
+        let other = dir.join("other");
+        let elsewhere = command(&unit(&bin), path, Some(&other));
+        let shown = state_dir.display();
+        assert_eq!(elsewhere, format!("lexebot --state-dir {shown} run"));
+        let unfound = command(&unit(&odd), path, default);
+        let odd = odd.display();
+        assert_eq!(unfound, format!("'{odd}/lexebot' run"));
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+
+    /// With no `systemctl`, login installs no service, removing a unit file
+    /// of the home's that an older `lexebot` left; so does logout, which
+    /// then goes on. Another home's is left alone.
+    #[test]
+    fn no_systemctl() {
+        let fake = Fake::new(None);
+        assert_eq!(fake.run("install"), ["install: Ok(Err(NoSystemd))"]);
+        assert!(!fake.unit_file().exists());
+
+        fake.left_by_0_0_3();
+        assert_eq!(fake.run("install"), ["install: Ok(Err(NoSystemd))"]);
+        assert!(!fake.unit_file().exists());
+        fake.left_by_0_0_3();
+        assert_eq!(fake.run("uninstall"), ["uninstall: Ok(false)"]);
+        assert!(!fake.unit_file().exists());
+
+        fake.another_homes();
+        let said = fake.run("install,uninstall");
+        assert_eq!(
+            said,
+            ["install: Ok(Err(NoSystemd))", "uninstall: Ok(false)"]
+        );
+        assert!(fake.unit_file().exists());
+    }
+
+    /// A `systemctl` that reaches no manager or bus of the user's, as over
+    /// ssh with no user session: the same, having asked it once.
+    #[test]
+    fn systemd_unreached() {
+        let no_bus =
+            "echo 'Failed to connect to bus: No medium found' >&2; exit 1";
+        let fake = Fake::new(Some(no_bus));
+        fake.left_by_0_0_3();
+        let said = fake.run("install,state");
+        let expected =
+            ["install: Ok(Err(Unreached))", "state: Ok(NotInstalled)"];
+        assert_eq!(said, expected);
+        assert!(!fake.unit_file().exists());
+        fake.left_by_0_0_3();
+        let said = fake.run("state,uninstall");
+        assert_eq!(said, ["state: Ok(NotInstalled)", "uninstall: Ok(false)"]);
+        assert!(!fake.unit_file().exists());
+        let asked = ["--user is-system-running"; 2];
+        assert_eq!(fake.ran(), asked);
+    }
+
+    /// A `systemctl` that fails another way is an error, as before, and
+    /// changes nothing. Another home's unit is refused, as where systemd
+    /// answers.
+    #[test]
+    fn systemctl_failing_otherwise() {
+        let fake = Fake::new(Some("echo 'Out of memory' >&2; exit 2"));
+        fake.left_by_0_0_3();
+        for op in ["install", "uninstall", "state"] {
+            let said = fake.run(op);
+            let failed = format!(
+                "{op}: Err(\"systemctl --user is-system-running failed (exit \
+                 status: 2): Out of memory\")"
+            );
+            assert_eq!(said, [failed]);
+        }
+        assert!(fake.unit_file().exists());
+
+        fake.another_homes();
+        let refused = "uninstall: Err(\"lexebot runs something other than \
+                       this home's lexebot, so lexebot leaves it; name this \
+                       home's with --service\")";
+        assert_eq!(fake.run("uninstall"), [refused]);
+        assert!(fake.unit_file().exists());
+    }
+
+    /// A `systemctl` that doesn't answer, as on a stuck bus, is killed and
+    /// waited for once its patience runs out, and is an error, not a
+    /// systemd that isn't there.
+    #[test]
+    fn systemd_not_answering() {
+        let sleep = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("sleep"))
+            .find(|sleep| sleep.is_file())
+            .expect("sleep is on PATH");
+        let sleep = sleep.display();
+        let fake = Fake::new(Some(format!("exec '{sleep}' 30").as_str()));
+        let started = Instant::now();
+        let said = fake.run("ask");
+        let expected = "ask: Err(\"systemctl --user is-system-running didn't \
+                        answer within 300ms\"), no child left";
+        assert_eq!(said, [expected]);
+        // Far less than the 30 s it sleeps.
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(fake.ran(), ["--user is-system-running"]);
+    }
+
+    /// Where systemd answers, each command runs what it ran before the
+    /// question, in the same order, having asked it once.
+    #[test]
+    fn systemd_reached() {
+        let fake = Fake::new(Some("echo running"));
+        let said = fake.run("install,install,state,uninstall");
+        let expected = [
+            "install: Ok(Ok(()))",
+            "install: Ok(Ok(()))",
+            "state: Ok(Stopped)",
+            "uninstall: Ok(true)",
+        ];
+        assert_eq!(said, expected);
+        let ran = [
+            "--user is-system-running",
+            "--user daemon-reload",
+            "--user enable --now lexebot.service",
+            // The second install replaces the first.
+            "--user disable --now lexebot.service",
+            "--user daemon-reload",
+            "--user reset-failed lexebot.service",
+            "--user daemon-reload",
+            "--user enable --now lexebot.service",
+            "--user show lexebot.service -p ActiveState -p MainPID",
+            "--user disable --now lexebot.service",
+            "--user daemon-reload",
+            "--user reset-failed lexebot.service",
+        ];
+        assert_eq!(fake.ran(), ran);
+        assert!(!fake.unit_file().exists());
+    }
+
+    /// Where [`service_in_a_process_of_its_own`] runs, by [`Fake::run`].
+    const FAKE: &str = "LEXEBOT_TEST_SERVICE_FAKE";
+    /// What it does, by [`Fake::run`]: `install`, `uninstall`, `state` and
+    /// `ask`, separated by commas.
+    const CALLS: &str = "LEXEBOT_TEST_SERVICE_CALLS";
+
+    /// A user's home folder, a home's state directory and a `PATH` with
+    /// nothing in it but a fake `systemctl`, if any, which logs its
+    /// arguments. A test runs the service's calls in a process of their
+    /// own, which finds them by its `HOME` and `PATH`, and so touches no
+    /// systemd of the machine's.
+    struct Fake(tempfile::TempDir);
+
+    impl Fake {
+        /// With a `systemctl` that runs `is_system_running`'s shell lines
+        /// for `is-system-running`, and does nothing else.
+        fn new(is_system_running: Option<&str>) -> Self {
+            let fake = Self(tempfile::tempdir().unwrap());
+            for dir in [fake.home(), fake.state_dir(), fake.bin()] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            let Some(lines) = is_system_running else {
+                return fake;
+            };
+            let log = fake.0.path().join("ran");
+            let log = log.display();
+            let script = format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{log}'\n\
+                 if [ \"$2\" = is-system-running ]; then {lines}; fi\n"
+            );
+            let systemctl = fake.bin().join("systemctl");
+            fs::write(&systemctl, script).unwrap();
+            let mode = fs::Permissions::from_mode(0o700);
+            fs::set_permissions(&systemctl, mode).unwrap();
+            fake
+        }
+
+        fn home(&self) -> PathBuf {
+            self.0.path().join("home")
+        }
+
+        fn state_dir(&self) -> PathBuf {
+            self.0.path().join("state")
+        }
+
+        fn bin(&self) -> PathBuf {
+            self.0.path().join("bin")
+        }
+
+        fn unit_file(&self) -> PathBuf {
+            self.home().join(".config/systemd/user/lexebot.service")
+        }
+
+        /// The unit file of this home that 0.0.3's login left, having
+        /// failed to reach systemd once it wrote it.
+        fn left_by_0_0_3(&self) {
+            self.write_unit(&Fake::unit(&self.state_dir()));
+        }
+
+        /// A unit file of the same name that runs another home.
+        fn another_homes(&self) {
+            self.write_unit(&Fake::unit(&self.home()));
+        }
+
+        fn write_unit(&self, unit: &Unit) {
+            let file = self.unit_file();
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, systemd_unit(unit)).unwrap();
+        }
+
+        /// What the service runs for the home at `state_dir`.
+        fn unit(state_dir: &Path) -> Unit {
+            Unit::running(Path::new("/opt/lexebot"), state_dir).unwrap()
+        }
+
+        /// The service's `calls`, one process's, and what each returned.
+        fn run(&self, calls: &str) -> Vec<String> {
+            let (_, path) = module_path!().split_once("::").unwrap();
+            let test = format!("{path}::service_in_a_process_of_its_own");
+            let output = Command::new(env::current_exe().unwrap())
+                .args([test.as_str(), "--exact", "--ignored", "--nocapture"])
+                .env(FAKE, self.0.path())
+                .env(CALLS, calls)
+                .env("HOME", self.home())
+                .env("PATH", self.bin())
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stdout}{stderr}");
+            stdout
+                .lines()
+                .filter_map(|line| Some(line.split_once("returned ")?.1))
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// What the fake `systemctl` ran, a line for each.
+        fn ran(&self) -> Vec<String> {
+            let log = self.0.path().join("ran");
+            let ran = fs::read_to_string(log).unwrap_or_default();
+            ran.lines().map(str::to_owned).collect()
+        }
+    }
+
+    /// The calls that [`Fake::run`] names, on the systemd service `lexebot`
+    /// of its home, in its home folder and with its `PATH`.
+    #[test]
+    #[ignore = "Fake::run runs it in a process of its own"]
+    fn service_in_a_process_of_its_own() {
+        let (Some(dir), Ok(calls)) = (env::var_os(FAKE), env::var(CALLS))
+        else {
+            return;
+        };
+        let state_dir = Path::new(&dir).join("state");
+        let unit = Fake::unit(&state_dir);
+        let service = Service {
+            name: "lexebot".to_owned(),
+            manager: Manager::Systemd,
+        };
+        let shown = |e: anyhow::Error| format!("{e:#}");
+        for call in calls.split(',') {
+            let returned = match call {
+                "install" =>
+                    format!("{:?}", service.install(&unit).map_err(shown)),
+                "uninstall" => format!(
+                    "{:?}",
+                    service.uninstall(&state_dir).map_err(shown)
+                ),
+                "state" => format!("{:?}", service.state().map_err(shown)),
+                "ask" => {
+                    let patience = Duration::from_millis(300);
+                    let asked = ask_systemd(patience).map_err(shown);
+                    // waitpid fails with ECHILD only where no child is left,
+                    // running or unreaped.
+                    // SAFETY: Only reaps a child that has exited.
+                    let reaped = unsafe {
+                        libc::waitpid(-1, ptr::null_mut(), libc::WNOHANG)
+                    };
+                    let errno = io::Error::last_os_error().raw_os_error();
+                    let none = reaped == -1 && errno == Some(libc::ECHILD);
+                    let left = if none { "no child" } else { "a child" };
+                    format!("{asked:?}, {left} left")
+                }
+                _ => panic!("No call {call}"),
+            };
+            println!("returned {call}: {returned}");
+        }
     }
 
     /// The service managers' own words for a service's state, as
