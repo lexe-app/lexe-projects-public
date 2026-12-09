@@ -453,13 +453,6 @@ impl Wrapper for LiveWrapper {
 mod seatbelt {
     use super::*;
 
-    /// Whether commands may use the keychain. They may, as git's, gh's and
-    /// docker's credential helpers keep their tokens there. So a command can
-    /// make macOS ask for the login password, to give it `lexebot`'s item or
-    /// another, in a dialog that `lexebot` itself never shows. Without it, a
-    /// command's keychain call fails at once.
-    const KEYCHAIN: bool = true;
-
     /// The profile that allows a command everything but what it denies,
     /// and in the roots of `whitelist` only what its places give.
     pub(super) fn profile(
@@ -591,13 +584,9 @@ mod seatbelt {
             ]
             .map(str::to_owned),
         );
-        if !KEYCHAIN {
-            rules.push(
-                "(deny mach-lookup (global-name \"com.apple.SecurityServer\") \
-                 (global-name \"com.apple.securityd.xpc\"))"
-                    .to_owned(),
-            );
-        }
+        // The keychain's services stay open, as git's, gh's and docker's
+        // credential helpers keep their tokens there. So a command gets, with
+        // no dialog, each item that trusts a program it runs.
         Ok(rules.join("\n"))
     }
 
