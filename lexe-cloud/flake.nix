@@ -204,6 +204,11 @@
           "image-efi${suffix env}" = image.efi;
           "manifest${suffix env}" = image.manifest;
         }) images;
+      # The CLI alone, `lexe-cloud`, for a Mac with Apple silicon, built as
+      # Linux's `lexe-cloud-client` is.
+      packages.aarch64-darwin.lexe-cloud =
+        nixpkgs.legacyPackages.aarch64-darwin.callPackage ./nix/pkgs/lexe-cloud-client
+          { };
 
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
