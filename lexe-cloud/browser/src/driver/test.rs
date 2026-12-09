@@ -362,6 +362,80 @@ async fn a_closed_tab_is_listed_no_more() {
     assert_eq!(browser.tab_count(), 1);
 }
 
+/// Closing the browser's last tab answers that the browser closed with it,
+/// as a real browser exits with its last tab, and the next open starts it
+/// again.
+#[tokio::test]
+async fn closing_the_last_tab_says_the_browser_closed_with_it() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    browser.exit_with_last_tab();
+    let driver = test_driver();
+    open(&driver, &*computer, "https://example.com/")
+        .await
+        .unwrap();
+
+    let closed = driver.close(&*computer, None, 1, &mut |_| ()).await;
+    let Err(DriverError::Failed(why)) = closed else {
+        panic!("Not the last tab's answer");
+    };
+    assert_eq!(why, Driver::LAST_TAB);
+    assert_eq!(browser.port(), None);
+
+    let loaded = open(&driver, &*computer, "https://example.com/").await;
+    assert_eq!(loaded.unwrap().url, "https://example.com/");
+    assert_eq!(browser.starts(), 2);
+}
+
+/// A call the browser didn't answer in time says how to get past a page that
+/// hangs, in the caller's words, and nothing of the page; and another
+/// session can then close the tab, and open the page again.
+#[tokio::test(start_paused = true)]
+async fn a_call_the_browser_didnt_answer_says_how_to_get_past_it() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/hangs";
+    let nodes = vec![
+        node(1, "RootWebArea", "Hangs", &[2]),
+        node(2, "button", "Spin", &[]),
+    ];
+    let site = Site {
+        title: "Hangs".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    let words = Words {
+        hung: "Close its tab from elsewhere.",
+        ..Words::LEXEBOT
+    };
+    let driver = Driver::with_words(config(), words);
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+
+    browser.hold_presses();
+    let spin = Act::Click {
+        reference: reference(&lines, "Spin"),
+    };
+    let spun = driver.act(on, None, spin, &mut |_| ()).await;
+    let Err(DriverError::Failed(why)) = spun else {
+        panic!("Clicked");
+    };
+    let hung = "The browser didn't answer in time. Close its tab from \
+                elsewhere.";
+    assert_eq!(why, hung);
+    for page in ["Hangs", "Spin", "example.com"] {
+        assert!(!why.contains(page), "{why}");
+    }
+
+    let other = Some(Session::new(&[1; 16]).unwrap());
+    open_in(&driver, on, other, "https://example.com/hangs")
+        .await
+        .unwrap();
+    let left = driver.close(on, other, 1, &mut |_| ()).await.unwrap();
+    assert!(left.iter().all(|tab| tab.number != 1));
+    let loaded = open(&driver, on, url).await.unwrap();
+    assert_eq!(loaded.url, url);
+}
+
 /// A closed tab the browser still lists past [`Driver::CLOSING`], as a page
 /// might keep it, is open again: listed, under a new number, and counted
 /// against the bound, which closes it first, as no call has used it.
@@ -460,11 +534,12 @@ async fn the_kept_file_follows_the_sessions_tabs() {
     open_in(&driver, &*computer, None, &long).await.unwrap();
     assert_eq!(kept()["tabs"][0]["url"], "");
 
-    // A tab a call closed goes too.
-    driver
-        .close(&*computer, None, 2, &mut |_| ())
-        .await
-        .unwrap();
+    // A tab a call closed goes too, though it was the browser's last.
+    let closed = driver.close(&*computer, None, 2, &mut |_| ()).await;
+    let Err(DriverError::Failed(why)) = closed else {
+        panic!("Not the last tab's answer");
+    };
+    assert_eq!(why, Driver::LAST_TAB);
     assert_eq!(kept()["tabs"], json!([]));
 }
 
@@ -794,14 +869,12 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     let inserted = browser.sent("Input.insertText");
     assert!(inserted.iter().any(|sent| sent["params"]["text"] == person));
 
-    // The tab, closed.
+    // The tab, closed: the browser's last.
     let tabs = driver.tabs(on, session, &mut |_| ()).await.unwrap();
     let tab = tabs.iter().find(|tab| tab.in_use == Some(InUse::Here));
     let number = tab.unwrap().number;
-    driver
-        .close(on, session, number, &mut |_| ())
-        .await
-        .unwrap();
+    let closed = driver.close(on, session, number, &mut |_| ()).await;
+    assert!(matches!(closed, Err(DriverError::Failed(_))));
 
     // The subscriber took what was logged, and nothing carries a mark.
     tracing::trace!("The capture works");
@@ -1058,7 +1131,8 @@ async fn a_hidden_field_that_cant_be_read_fails_the_act() {
     let Err(DriverError::Failed(why)) = copied else {
         panic!("Clicked");
     };
-    assert_eq!(why, "The browser didn't answer in time");
+    let hung = Words::LEXEBOT.hung;
+    assert_eq!(why, format!("The browser didn't answer in time. {hung}"));
     assert!(!why.contains("k7q"));
 }
 

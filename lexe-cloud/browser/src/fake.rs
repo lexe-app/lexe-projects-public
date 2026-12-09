@@ -106,6 +106,9 @@ struct Fake {
     /// whether the close answers `success: false`, keeping it too.
     keeping_closed: bool,
     refusing_closes: bool,
+    /// Whether it exits once it answers the close of its last tab, as a
+    /// real browser does.
+    exiting_with_last_tab: bool,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -558,6 +561,13 @@ impl FakeBrowser {
         self.0.lock().unwrap().refusing_closes = true;
     }
 
+    /// Exits once it answers the close of its last tab, as a real browser
+    /// does.
+    #[cfg(test)]
+    pub(crate) fn exit_with_last_tab(&self) {
+        self.0.lock().unwrap().exiting_with_last_tab = true;
+    }
+
     /// Starts it as a person would, without the driver.
     pub fn run(&self) -> u16 {
         self.0.lock().unwrap().start()
@@ -874,6 +884,14 @@ impl Fake {
                 let target = params["targetId"].as_str().unwrap_or_default();
                 if !self.keeping_closed && !self.refusing_closes {
                     self.closed.push(target.to_owned());
+                }
+                let closed = &self.closed;
+                let last =
+                    self.tabs.iter().all(|tab| closed.contains(&tab.target));
+                if self.exiting_with_last_tab && last {
+                    self.tabs.clear();
+                    self.closed.clear();
+                    return (vec![result(json!({ "success": true }))], true);
                 }
                 result(json!({ "success": !self.refusing_closes }))
             }

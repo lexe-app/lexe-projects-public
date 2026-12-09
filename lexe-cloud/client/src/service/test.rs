@@ -1387,12 +1387,13 @@ async fn uploads_are_kept_a_while() {
     upload("s", add).await.unwrap();
     assert_eq!(rig.browser.removed(), [folder(2), folder(1)]);
 
-    // Its tab's close.
+    // Its tab's close, though the browser closed with it, its last.
     let page = rig.take::<Tab>("s", Step::Page).await.unwrap();
     let close = Step::Close {
         number: page.number,
     };
-    rig.take::<Tabs>("s", close).await.unwrap();
+    let closed = rig.take::<Tabs>("s", close).await.unwrap_err();
+    assert_eq!(closed.msg, Driver::LAST_TAB);
     assert_eq!(rig.browser.removed(), [folder(2), folder(1), folder(3)]);
 
     // The oldest past the most kept, one for each tab.

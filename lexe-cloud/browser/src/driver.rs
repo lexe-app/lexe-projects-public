@@ -119,6 +119,9 @@ pub struct Words {
     pub choose: &'static str,
     /// The step that closes a tab.
     pub close: &'static str,
+    /// A sentence on getting past a page that hangs, which ends the failure
+    /// of each call the browser didn't answer in time.
+    pub hung: &'static str,
     /// The step that presses a key.
     pub key: &'static str,
     /// The step that opens a page.
@@ -417,6 +420,11 @@ impl Driver {
     /// browser still lists it. One listed longer is open again, as a page
     /// might keep it, and is listed, under a new number, and counted.
     pub const CLOSING: Duration = Duration::from_secs(5);
+    /// What closing the browser's last tab answers: the browser exits with
+    /// it.
+    pub const LAST_TAB: &str = "The tab closed. It was the browser's last, \
+                                so the browser closed too: opening a page \
+                                starts it again.";
     /// The browser's flags, beside its profile.
     const FLAGS: &[&str] = &[
         // DevTools on a port it picks.
@@ -542,7 +550,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        outcome
+        self.worded(outcome)
     }
 
     /// The page in `session`'s tab, as it is now, and what it did since the
@@ -563,7 +571,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        read
+        self.worded(read)
     }
 
     /// Opens a new tab, `session`'s from now on, and goes to `url` in it if
@@ -603,7 +611,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        outcome
+        self.worded(outcome)
     }
 
     /// Waits for the page in `session`'s tab to load, for `until` at most,
@@ -641,7 +649,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        read
+        self.worded(read)
     }
 
     /// Does `act` in `session`'s tab, then waits for what it set off
@@ -666,7 +674,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        outcome
+        self.worded(outcome)
     }
 
     /// The browser's tabs, by number.
@@ -684,7 +692,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        listed
+        self.worded(listed)
     }
 
     /// Makes tab `number` `session`'s tab in use, and no other session's, and
@@ -707,7 +715,7 @@ impl Driver {
         }
         .await;
         using.keep(computer).await;
-        read
+        self.worded(read)
     }
 
     /// Closes tab `number`, and answers the tabs left.
@@ -721,10 +729,29 @@ impl Driver {
         let (mut using, target) =
             self.using_numbered(computer, session, number, say).await?;
         let open = using.open();
-        open.close_tab(&target).await;
-        let listed = open.listed(session).await;
+        // The browser exits with its last tab, so none is left to list.
+        let last = open.sessions.known.len() == 1;
+        let listed = match open.close_tab(&target).await && last {
+            true => Err(DriverError::Failed(Self::LAST_TAB.to_owned())),
+            false => open.listed(session).await,
+        };
         using.keep(computer).await;
-        listed
+        self.worded(listed)
+    }
+
+    /// `result`, its failure for a call the browser didn't answer in time
+    /// ended with the caller's way past a page that hangs ([`Words::hung`]).
+    fn worded<T>(
+        &self,
+        result: Result<T, DriverError>,
+    ) -> Result<T, DriverError> {
+        result.map_err(|error| match error {
+            DriverError::Failed(why) if why == helpers::TIMED_OUT => {
+                let hung = self.words.hung;
+                DriverError::Failed(format!("{why}. {hung}"))
+            }
+            error => error,
+        })
     }
 
     /// The whole path on the computer of the file at `path`, which may
@@ -974,6 +1001,8 @@ impl Words {
     pub const LEXEBOT: Self = Self {
         choose: "browser_choose",
         close: "browser_tabs",
+        hung: "If the page hangs, closing its tab with browser_tabs and \
+               opening it again with browser_open may get past it.",
         key: "browser_key",
         open: "browser_open",
         read: "browser_read",
@@ -1394,18 +1423,21 @@ impl Open {
     }
 
     /// Closes `target`'s tab, and forgets it, though the browser may list it
-    /// a while longer ([`Open::closed`]).
-    async fn close_tab(&mut self, target: &TargetId) {
+    /// a while longer ([`Open::closed`]). Answers whether the browser closed
+    /// it.
+    async fn close_tab(&mut self, target: &TargetId) -> bool {
         let close = target::CloseTarget {
             target_id: target.clone(),
         };
         let closed = self.cdp.call(None, &close).await;
-        if closed.is_ok_and(|closed| closed.success != Some(false)) {
+        let closed = closed.is_ok_and(|closed| closed.success != Some(false));
+        if closed {
             self.closed.insert(target.clone(), Instant::now());
         }
         self.tabs.remove(target);
         self.sessions.in_use.retain(|_, used| used != target);
         self.sessions.known.remove(target);
+        closed
     }
 
     /// `target`'s tab, attached.
@@ -2141,12 +2173,15 @@ mod helpers {
         printed.then(|| path.to_owned())
     }
 
+    /// The failure of a call the browser didn't answer in time, which
+    /// [`Driver::worded`] ends with the caller's [`Words::hung`].
+    pub(super) const TIMED_OUT: &str = "The browser didn't answer in time";
+
     /// A failure of the browser's, for the model.
     pub(super) fn failed(error: CdpError) -> DriverError {
         let why = match error {
             CdpError::Closed => "The browser closed".to_owned(),
-            CdpError::Timeout(_) =>
-                "The browser didn't answer in time".to_owned(),
+            CdpError::Timeout(_) => TIMED_OUT.to_owned(),
             error => format!("The browser failed: {error}"),
         };
         DriverError::Failed(why)

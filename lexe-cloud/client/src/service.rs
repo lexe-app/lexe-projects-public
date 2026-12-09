@@ -115,6 +115,9 @@ const WAITING: &str = "Waiting for the browser's tab to be let go";
 const WORDS: driver::Words = driver::Words {
     choose: "`select`",
     close: "`tab close`",
+    hung: "If the page hangs, close its tab from another session (`tab \
+           list`, then `tab close`, with another `--session`), then `open` \
+           the page again.",
     key: "`press`",
     open: "`open`",
     read: "`snapshot`",
@@ -318,10 +321,17 @@ impl Service {
             }
             Step::Close { number } => {
                 let listed = driver.close(computer, session, number, say).await;
-                let listed = listed?;
-                self.forget_uploads(|upload| upload.tab == Some(number))
-                    .await;
-                json(tabs(listed))
+                // The tab went, though its close fails if the browser went
+                // with it.
+                let last = matches!(
+                    &listed,
+                    Err(DriverError::Failed(why)) if why == Driver::LAST_TAB
+                );
+                if listed.is_ok() || last {
+                    self.forget_uploads(|upload| upload.tab == Some(number))
+                        .await;
+                }
+                json(tabs(listed?))
             }
             Step::NewTab { url } => {
                 let url = url.as_deref().map(web_url).transpose()?;
