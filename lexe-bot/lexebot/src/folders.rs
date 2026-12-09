@@ -608,21 +608,34 @@ mod helpers {
     }
 
     /// The paths of the place `rel` in the home folder at the real path
-    /// `home`: its real path, and a link's own path too, as replacing a link
-    /// writes there. A missing place has its plain path if `missing`, and
-    /// none otherwise.
+    /// `home`, each once:
+    ///
+    /// - its real path, where calls and commands reach it;
+    /// - its own path with the folders above it resolved, as a missing place
+    ///   would be there, and replacing a link at the place writes there;
+    /// - its plain path, as a folder put in place of a link above the place
+    ///   holds it there, and a sandbox that empties that link away mounts it
+    ///   there.
+    ///
+    /// A place that isn't there has none unless `missing`.
     pub(super) fn places(
         home: &Path,
         rel: &str,
         missing: bool,
     ) -> Vec<PathBuf> {
         let path = home.join(rel);
-        match path.canonicalize() {
-            Ok(real) if real == path => vec![real],
-            Ok(real) => vec![path, real],
-            Err(_) if missing || path.is_symlink() => vec![path],
-            Err(_) => Vec::new(),
+        let own = match path.parent().zip(path.file_name()) {
+            Some((dir, name)) => start::resolved(dir).join(name),
+            None => path.clone(),
+        };
+        let real = path.canonicalize().ok();
+        if real.is_none() && !missing && !own.is_symlink() {
+            return Vec::new();
         }
+        let mut paths = vec![path, own];
+        paths.extend(real);
+        paths.dedup();
+        paths
     }
 
     /// The roots at `drives`: each by its real path if it is there, and
@@ -910,6 +923,56 @@ mod test {
         assert_eq!(folders.section(), section);
     }
 
+    /// A place is named by its plain path, by its own path with the folders
+    /// above it resolved, and by its real path, each once.
+    #[test]
+    fn places_are_named_by_each_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let (home, other) = (temp.join("home"), temp.join("other"));
+        let h = |rel: &str| home.join(rel);
+        let o = |rel: &str| other.join(rel);
+        for dir in [h("plain"), h("target"), o("there"), o("target")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let links = [
+            (h("target"), h("link")),
+            (h("nothing"), h("dangling")),
+            (other.clone(), h("linked")),
+            (o("target"), o("link")),
+            (o("nothing"), o("dangling")),
+        ];
+        for (target, link) in links {
+            symlink(target, link).unwrap();
+        }
+
+        // Each place, and its paths when a missing place is named.
+        let named = [
+            ("plain", vec![h("plain")]),
+            ("link", vec![h("link"), h("target")]),
+            ("dangling", vec![h("dangling")]),
+            ("missing", vec![h("missing")]),
+            ("linked/there", vec![h("linked/there"), o("there")]),
+            (
+                "linked/missing/deep",
+                vec![h("linked/missing/deep"), o("missing/deep")],
+            ),
+            (
+                "linked/link",
+                vec![h("linked/link"), o("link"), o("target")],
+            ),
+            ("linked/dangling", vec![h("linked/dangling"), o("dangling")]),
+        ];
+        for (rel, paths) in named {
+            assert_eq!(helpers::places(&home, rel, true), paths, "{rel}");
+            let paths = match rel.contains("missing") {
+                true => Vec::new(),
+                false => paths,
+            };
+            assert_eq!(helpers::places(&home, rel, false), paths, "{rel}");
+        }
+    }
+
     /// A guarded place, and what is in it, is guarded, though missing or
     /// reached through a link; what holds it isn't.
     #[test]
@@ -919,8 +982,15 @@ mod test {
         let keys = home.join("keys");
         fs::create_dir(&keys).unwrap();
         symlink(&keys, home.join(".ssh")).unwrap();
+        // A folder above a guarded place is a link elsewhere, and the place
+        // is missing.
+        let (linked, rest) = GUARDED_HERE[0].split_once('/').unwrap();
+        let elsewhere = home.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        symlink(&elsewhere, home.join(linked)).unwrap();
 
-        for guarded in [&keys, &keys.join("id"), &home.join(".aws")] {
+        let missing = &elsewhere.join(rest);
+        for guarded in [&keys, &keys.join("id"), &home.join(".aws"), missing] {
             assert!(Folders::guarded(&home, guarded), "{guarded:?}");
         }
         for open in [&home, &home.join("keys-old"), &home.join(".config")] {

@@ -167,6 +167,9 @@ impl World {
 struct DeepHome {
     _temp: TempDir,
     home: PathBuf,
+    /// A folder in a root where drives mount. [`Self::linked`] fills it
+    /// with the program `bin/tool` and links a folder of the home to it.
+    local: PathBuf,
     wrapper: Vec<String>,
 }
 
@@ -175,6 +178,19 @@ impl DeepHome {
     /// bubblewrap can't run at all, as without user namespaces, which it
     /// says.
     async fn new(whole: bool) -> Option<Self> {
+        Self::with(whole, None).await
+    }
+
+    /// The machine, as [`Self::new`], with the home's folder `linked` an
+    /// absolute link to [`Self::local`], which is shared to change too if
+    /// `shared`.
+    async fn linked(whole: bool, linked: &str, shared: bool) -> Option<Self> {
+        Self::with(whole, Some((linked, shared))).await
+    }
+
+    /// The machine, as [`Self::new`], linked as [`Self::linked`] says if
+    /// `link`.
+    async fn with(whole: bool, link: Option<(&str, bool)>) -> Option<Self> {
         #[cfg(target_os = "linux")]
         if let Err(why) = Self::bubblewrap_runs() {
             eprintln!("Skipped, as bubblewrap can't run here: {why}");
@@ -189,23 +205,36 @@ impl DeepHome {
         }
         fs::write(state_dir.join("secret"), "the secret").unwrap();
         fs::write(home.join("notes.txt"), "hi").unwrap();
-        let shared = match whole {
-            true => json!([{ "path": home, "access": "change" }]),
-            false => json!([]),
+        let share = |path: &Path| json!({ "path": path, "access": "change" });
+        let mut shared = match whole {
+            true => vec![share(&home)],
+            false => Vec::new(),
         };
+        // A stand-in for `/media`.
+        let media = dir.join("media");
+        let local = media.join("local");
+        if let Some((linked, share_local)) = link {
+            fs::create_dir_all(local.join("bin")).unwrap();
+            fs::write(local.join("bin/tool"), "a tool").unwrap();
+            symlink(&local, home.join(linked)).unwrap();
+            shared.extend(share_local.then(|| share(&local)));
+        }
         let list = json!({ "version": 1, "shared": shared });
         fs::write(state_dir.join("folders.json"), list.to_string()).unwrap();
+        let machine = Machine::of(&home, &state_dir);
         let machine = Machine {
             tmux: vec![home.join("tmux")],
             own_tmux: home.join("own-tmux"),
             #[cfg(target_os = "linux")]
             config: home.join(".config"),
-            ..Machine::of(&home, &state_dir)
+            drives: [media].into_iter().chain(machine.drives).collect(),
+            ..machine
         };
         match Walls::build(&machine, true).await.unwrap().sandbox {
             Sandbox::InForce(wrapper) => Some(Self {
                 _temp: temp,
                 home,
+                local,
                 wrapper,
             }),
             Sandbox::Off(why) => panic!("The sandbox is off: {why}"),
@@ -982,6 +1011,62 @@ async fn a_home_shared_whole_keeps_a_missing_key_folder_closed() {
     fs::write(aws.join("credentials"), "the secret").unwrap();
     deep.run("cat ~/.aws/credentials").unwrap_err();
 }
+
+/// With the home folder shared whole, and the folder above a missing key
+/// folder an absolute link to a folder shared to change, commands still
+/// run, and the key folder stays closed where the link leads: a command
+/// can't write there, and what is put there later from outside, a later
+/// command can't read.
+#[tokio::test]
+async fn a_home_shared_whole_keeps_a_key_folder_behind_a_link_closed() {
+    let (linked, rest) = KEYS;
+    let Some(deep) = DeepHome::linked(true, linked, true).await else {
+        return;
+    };
+    let keys = deep.local.join(rest);
+    let through = format!("~/{linked}/{rest}");
+    assert_eq!(deep.run("echo ran").unwrap(), "ran\n");
+    deep.run(&format!("mkdir -p {through} && echo x > {through}/login"))
+        .unwrap_err();
+    assert!(!keys.join("login").exists());
+
+    // As the keyring would, outside the sandbox.
+    fs::create_dir_all(&keys).unwrap();
+    fs::write(keys.join("login"), "the secret").unwrap();
+    deep.run(&format!("cat {through}/login")).unwrap_err();
+    let keys = keys.display();
+    deep.run(&format!("cat {keys}/login")).unwrap_err();
+}
+
+/// With the home folder shared whole, and `~/.local` an absolute link to a
+/// folder of a drive not shared, a program in `~/.local/bin` is read, and
+/// not changed.
+#[tokio::test]
+async fn a_home_shared_whole_reads_a_tool_behind_a_link() {
+    let Some(deep) = DeepHome::linked(true, ".local", false).await else {
+        return;
+    };
+    assert_eq!(deep.run("cat ~/.local/bin/tool").unwrap(), "a tool");
+    deep.run("echo x >> ~/.local/bin/tool").unwrap_err();
+}
+
+/// With the home folder not shared, so that its links are gone, and
+/// `~/.local` an absolute link to a folder of a drive not shared, a program
+/// in `~/.local/bin` is still read, and not changed.
+#[tokio::test]
+async fn a_home_closed_reads_a_tool_behind_a_link() {
+    let Some(deep) = DeepHome::linked(false, ".local", false).await else {
+        return;
+    };
+    assert_eq!(deep.run("cat ~/.local/bin/tool").unwrap(), "a tool");
+    deep.run("echo x >> ~/.local/bin/tool").unwrap_err();
+}
+
+/// A folder of the home folder, and in it a place that holds keys.
+#[cfg(target_os = "macos")]
+const KEYS: (&str, &str) = ("Library", "Keychains");
+#[cfg(not(target_os = "macos"))]
+const KEYS: (&str, &str) = (".local", "share/keyrings");
 
 #[cfg(target_os = "macos")]
 mod helpers {

@@ -587,6 +587,16 @@ mod seatbelt {
     }
 }
 
+/// bubblewrap's arguments.
+///
+/// bubblewrap follows the links in a mount's path from its own new root,
+/// where an absolute link leads nowhere, so such a mount fails. Thus no path
+/// is mounted on that has a link above it which the sandbox keeps, as
+/// commands reach it. A command's path through that link resolves to the
+/// place's real path, which the list names too and which is mounted, so the
+/// mount isn't needed; through a relative link it would be the same mount.
+/// A directory pinned there is above a protected link's own path, which
+/// isn't mounted on either, so its pin would add nothing.
 // On every system, so that its tests run on each.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod bubblewrap {
@@ -606,6 +616,13 @@ mod bubblewrap {
         let reach = |path: &Path| whitelist.reach(path);
         // The reach at `path` before a mount there: its folder's.
         let outer = |path: &Path| path.parent().map_or(Reach::Change, reach);
+        // Whether a link that commands reach, and so the sandbox keeps, is
+        // above `path`. One they don't reach is in a folder emptied away.
+        let kept_link_above = |path: &Path| {
+            path.ancestors()
+                .skip(1)
+                .any(|dir| reach(dir) > Reach::None && dir.is_symlink())
+        };
         let mut args = vec![
             helpers::utf8(program)?,
             // A user namespace of its own, even where bwrap is set-user-ID:
@@ -628,7 +645,9 @@ mod bubblewrap {
         let places = roots.chain(places.map(|place| &place.path));
         let places = places.filter(|path| reach(path) != outer(path));
         let pinned = pinned.iter().filter(|dir| reach(dir) > Reach::None);
-        let mut mounts = places.chain(pinned).collect::<Vec<_>>();
+        let mounts = places.chain(pinned);
+        let mounts = mounts.filter(|path| !kept_link_above(path));
+        let mut mounts = mounts.collect::<Vec<_>>();
         mounts.sort_by_key(|path| (path.components().count(), *path));
         mounts.dedup();
         // Each folder emptied is made read-only last, once what is mounted
@@ -670,7 +689,10 @@ mod bubblewrap {
         // Each protected place that commands reach, as the rest are gone.
         for place in protected {
             // A link's own path can't be mounted on; its target is.
-            if place.path.is_symlink() || reach(&place.path) == Reach::None {
+            if place.path.is_symlink()
+                || kept_link_above(&place.path)
+                || reach(&place.path) == Reach::None
+            {
                 continue;
             }
             let path = helpers::utf8(&place.path)?;
@@ -701,13 +723,14 @@ mod bubblewrap {
             .iter()
             .filter(|place| place.kind == PlaceKind::Guarded)
             .filter(|place| place.path.symlink_metadata().is_err())
-            // By its real path, as a link above it may lead to a folder
-            // commands don't reach.
-            .map(|place| start::resolved(&place.path))
-            .filter(|real| real.parent().is_some_and(reached));
+            // A path through a link is left to the place's resolved path,
+            // which the list names too, so that the place is judged, made
+            // and mounted on where the link leads.
+            .filter(|place| start::resolved(&place.path) == place.path)
+            .filter(|place| place.path.parent().is_some_and(reached));
         // One that can't be made stays missing, and so open.
-        for real in missing {
-            let _ = helpers::users_dir(&real);
+        for place in missing {
+            let _ = helpers::users_dir(&place.path);
         }
     }
 }
@@ -1068,10 +1091,11 @@ mod test {
         assert_eq!(mode & 0o777, 0o700);
     }
 
-    /// A missing guarded place behind a link is made where the link leads,
-    /// and only if commands reach the folder there: not in a root not
-    /// shared, but in a folder shared to change, where its own path is then
-    /// mounted on.
+    /// A missing guarded place behind an absolute link, named by its plain
+    /// and its resolved path, is made where the link leads, and only if
+    /// commands reach the folder there: not in a root not shared, but in a
+    /// folder shared to change, where it is then mounted on by its resolved
+    /// path alone.
     #[test]
     fn bubblewrap_makes_a_guarded_place_where_its_link_leads() {
         let temp = tempfile::tempdir().unwrap();
@@ -1081,7 +1105,8 @@ mod test {
         fs::create_dir(&home).unwrap();
         fs::create_dir_all(&local).unwrap();
         symlink(&local, home.join(".local")).unwrap();
-        let keyrings = home.join(".local/share/keyrings");
+        let keyrings = local.join("share/keyrings");
+        let names = [home.join(".local/share/keyrings"), keyrings.clone()];
         // The mounts built with the home folder, and `shared`, shared to
         // change.
         let built = |shared: &[&Path]| {
@@ -1090,13 +1115,13 @@ mod test {
                 path: path.to_owned(),
                 kind: PlaceKind::Shared(Reach::Change),
             });
-            let guarded = Place {
-                path: keyrings.clone(),
+            let guarded = names.iter().map(|path| Place {
+                path: path.clone(),
                 kind: PlaceKind::Guarded,
-            };
+            });
             made_mounts(&Whitelist {
                 roots: vec![home.clone(), media.clone()],
-                places: shared.chain([guarded]).collect(),
+                places: shared.chain(guarded).collect(),
             })
         };
         let [shown_media, shown_local, shown_keyrings] =
@@ -1113,8 +1138,91 @@ mod test {
              --remount-ro {shown_keyrings}"
         );
         assert_eq!(built(&[&local]), expected);
-        let mode = fs::metadata(local.join("share/keyrings")).unwrap().mode();
+        let mode = fs::metadata(&keyrings).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// Bubblewrap mounts on no path through a link that the sandbox keeps,
+    /// absolute or relative, at any depth: not a place, which it mounts on
+    /// by its real path instead, nor a directory pinned above a protected
+    /// link.
+    /// Where the sandbox empties a link away, as in a home folder not
+    /// shared, it mounts on the plain path too, unless a share there keeps
+    /// the link.
+    #[test]
+    fn bubblewrap_mounts_through_no_link_it_keeps() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let (home, media) = (temp.join("home"), temp.join("media"));
+        let h = |rel: &str| home.join(rel);
+        let m = |rel: &str| media.join(rel);
+        let dirs = ["dev", "dotcargo/bin"].map(h).into_iter();
+        let dirs = dirs.chain(["local/bin", "share/mise", "build/out"].map(m));
+        for dir in dirs {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(m("lexebot"), "").unwrap();
+        let links = [
+            // An absolute link, and a relative one under it.
+            (m("local"), h(".local")),
+            (PathBuf::from("../share"), m("local/share")),
+            (PathBuf::from("dotcargo"), h(".cargo")),
+            // In `~/dev`, which stays shared.
+            (m("build"), h("dev/build")),
+            // A program that the service names by a link there.
+            (m("lexebot"), m("local/bin/lexebot")),
+        ];
+        for (target, link) in links {
+            symlink(target, link).unwrap();
+        }
+        // Each tool's plain path and real path.
+        let tools = [
+            (h(".local/share/mise"), m("share/mise")),
+            (h(".cargo/bin"), h("dotcargo/bin")),
+            (h("dev/build/out"), m("build/out")),
+        ];
+        // The program, by its link's own path and its real path, and the
+        // directories above the link that `pinned` gives.
+        let protected =
+            [h(".local/bin/lexebot"), m("lexebot")].map(|path| Protected {
+                path,
+                access: Access::Read,
+            });
+        let pinned = [h(".local"), h(".local/bin")];
+        // The paths in the mounts built with `~/dev`, and the home folder if
+        // `whole`, shared to change.
+        let mounted = |whole: bool| {
+            let shared =
+                [h("dev")].into_iter().chain(whole.then(|| home.clone()));
+            let shared = shared.map(|path| Place {
+                path,
+                kind: PlaceKind::Shared(Reach::Change),
+            });
+            let tools = tools.iter().flat_map(|(plain, real)| [plain, real]);
+            let tools = tools.map(|path| Place {
+                path: path.clone(),
+                kind: PlaceKind::Tool(Reach::Read),
+            });
+            let whitelist = Whitelist {
+                roots: vec![home.clone(), media.clone()],
+                places: shared.chain(tools).collect(),
+            };
+            let program = Path::new("/usr/bin/bwrap");
+            let args =
+                bubblewrap::args(program, &protected, &pinned, &whitelist);
+            let args = args.unwrap();
+            mounts(&args).iter().map(PathBuf::from).collect::<Vec<_>>()
+        };
+
+        let (kept, emptied) = (mounted(true), mounted(false));
+        assert!(kept.iter().all(|path| !path.starts_with(h(".local"))));
+        for (plain, real) in &tools {
+            assert!(!kept.contains(plain), "{plain:?}");
+            assert!(kept.contains(real) && emptied.contains(real), "{real:?}");
+        }
+        let [local, cargo, dev] = tools.map(|(plain, _)| plain);
+        assert!(emptied.contains(&local) && emptied.contains(&cargo));
+        assert!(!emptied.contains(&dev));
     }
 
     /// Bubblewrap mounts, shallow to deep, each root, emptied, and each

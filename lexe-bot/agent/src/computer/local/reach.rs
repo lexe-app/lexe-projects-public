@@ -30,8 +30,9 @@ pub struct Whitelist {
 /// deeper place holds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Place {
-    /// Its real path, or a link's own path, as replacing a link writes
-    /// there.
+    /// Its real path; a link's own path, as replacing the link writes
+    /// there; or its path through a link above it, as replacing that link
+    /// with a folder puts the place there.
     pub path: PathBuf,
     pub kind: PlaceKind,
 }
