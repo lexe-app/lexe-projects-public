@@ -247,7 +247,8 @@ impl Folders {
     }
 
     /// The `<folders>` section's text: the folders shared, as the list is
-    /// now, and how the agent asks for another.
+    /// now, how the agent asks for another, and on macOS what the sandbox
+    /// refuses.
     pub fn section(&self) -> String {
         let shown = |path: &Path| helpers::shown(&self.home, path);
         let own = shown(&helpers::own(&self.home));
@@ -281,6 +282,9 @@ impl Folders {
         lines.push(helpers::CLOSED.to_owned());
         if self.bounds.borrow().workdir.is_some() {
             lines.push(format!("Commands start in {own}."));
+        }
+        if cfg!(target_os = "macos") && self.sandbox.is_some() {
+            lines.push(helpers::MACOS_SANDBOX.to_owned());
         }
         lines.join("\n")
     }
@@ -521,6 +525,16 @@ mod helpers {
         command finds them missing or forbidden. If the task needs a folder \
         that is not shared, call request_folder: the user decides, on the \
         computer itself. Look for no other way in.";
+
+    /// What the `<folders>` section says on macOS while commands run in the
+    /// sandbox.
+    pub(super) const MACOS_SANDBOX: &str = "Commands run in macOS's sandbox. \
+        In it `open`, Apple events to other apps, Services, `shortcuts` and \
+        new `launchctl` jobs are refused, and so is `defaults write` unless \
+        `~/Library/Preferences` is shared to change. `diskutil` does not \
+        work, and `hdiutil attach` exits 0 without attaching anything. \
+        `swift build` needs `--disable-sandbox`. When the task needs one of \
+        the refused things, give the user the command to run themselves.";
 
     /// The bounds of the agent of a home whose user's home folder is at the
     /// real path `home`, for `shared`, its commands run in `sandbox`'s
@@ -921,6 +935,26 @@ mod test {
              {closed}\n{rest}"
         );
         assert_eq!(folders.section(), section);
+    }
+
+    /// The section says what the sandbox refuses on macOS, only while
+    /// commands run in it.
+    #[test]
+    fn the_section_says_what_the_sandbox_refuses() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = machine(temp.path());
+        let says = |folders: &Folders| {
+            folders.section().contains(helpers::MACOS_SANDBOX)
+        };
+        assert!(!says(&folders(&machine, Vec::new())));
+
+        let sandboxed = Folders::new(&machine, Vec::new(), Vec::new(), true);
+        // Linux's sandbox can't be built on every machine, such as one
+        // without bubblewrap.
+        if cfg!(target_os = "linux") && sandboxed.is_err() {
+            return;
+        }
+        assert_eq!(says(&sandboxed.unwrap()), cfg!(target_os = "macos"));
     }
 
     /// A place is named by its plain path, by its own path with the folders
