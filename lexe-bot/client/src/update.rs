@@ -22,6 +22,7 @@ use crate::view::{
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub enum Update {
     Session {
         session: SessionView,

@@ -785,6 +785,60 @@ mail_kept: boolean,
 error: ErrorView | null, } | { "kind": "confirming" } | { "kind": "removing" } | { "kind": "refused", error: ErrorView, };
 
 /**
+ * What a service's checker last verified of its enclave, tagged by its
+ * `state`, as [`EnclaveCheck`] says.
+ */
+export type EnclaveCheckView = { "state": "direct" } | { "state": "checking" } | { "state": "failed" } | { "state": "verified", report: EnclaveReportView, } | { "state": "unknown" };
+
+/**
+ * What a checker verified of an enclave, as a UI shows it.
+ */
+export type EnclaveReportView = { 
+/**
+ * The enclave's host name.
+ */
+host: string, 
+/**
+ * The GitHub repository of the release it runs.
+ */
+repo: string, 
+/**
+ * That release's tag, if the report names it.
+ */
+release: string | null, 
+/**
+ * That release's page on GitHub, if a UI may link there.
+ */
+release_link: string | null, 
+/**
+ * When the checker verified the enclave, in unix milliseconds, by the
+ * home's clock.
+ */
+verified_at: number, 
+/**
+ * The checker, by name and version.
+ */
+proxy: string, 
+/**
+ * The release's digest, both measurements, the enclave's keys and the
+ * library that verified them, named as a list shows them.
+ */
+measurements: Array<MeasurementView>, };
+
+/**
+ * What the cloud home last reported of its checkers.
+ */
+export type EnclavesView = { 
+/**
+ * When this device got the report, in unix milliseconds, by its clock.
+ */
+at: number, models: EnclaveCheckView, 
+/**
+ * Web search's, unless the home has no web search.
+ */
+search: EnclaveCheckView | null, };
+
+/**
  * A deployment of lexe.bot and the lexe.cloud it uses.
  */
 export type Environment = "dev" | "staging" | "prod";
@@ -1262,11 +1316,11 @@ head: Array<Array<Inline>>,
 rows: Array<Array<Array<Inline>>>, } | { "kind": "rule" } | { "kind": "footnotes", notes: Array<Array<MdBlock>>, };
 
 /**
- * A measurement, by its name.
+ * A measurement, or a value checked beside it, by its name.
  */
 export type MeasurementView = { name: string, 
 /**
- * In hex.
+ * In hex, but for an enclave's measurement type and verifier.
  */
 value: string, };
 
@@ -2104,6 +2158,14 @@ export type VerificationView = { cloud_home: HostCheckView,
  * The host of lexe.cloud's key service.
  */
 key_host: HostCheckView, 
+/**
+ * What the cloud home last reported of its checkers, if it has.
+ */
+enclaves: EnclavesView | null, 
+/**
+ * The lexe.cloud release from which a cloud home reports them.
+ */
+enclaves_since: string, 
 /**
  * The release log this build trusts; `None` in a development build,
  * which trusts any host.

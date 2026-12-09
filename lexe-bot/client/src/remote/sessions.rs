@@ -30,6 +30,7 @@ use crate::{
     intent::Secret,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
+    verification::EnclaveChecks,
     view::{
         DeletionState, ErrorKind, ErrorView, HomeState, PairingState,
         SyncState, WakeStep,
@@ -1075,6 +1076,16 @@ impl Ctx {
                     ToClient::Run(run) if run.state == RunState::Idle
                 );
                 let now = self.platform.now_ms();
+                // Only the cloud home's report of its checkers shows.
+                if let ToClient::Status {
+                    enclaves: Some(enclaves),
+                    ..
+                } = &message
+                    && self.is_cloud(home)
+                {
+                    let checks = EnclaveChecks::new(now, enclaves.clone());
+                    self.keep_enclave_checks(checks);
+                }
                 let effects = self.update_account(|account| {
                     account.state.on_message(home, message, now)
                 });

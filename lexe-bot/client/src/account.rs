@@ -1103,6 +1103,7 @@ impl AccountState {
                 halted,
                 disk,
                 changes_files,
+                // The session keeps a cloud home's, for Settings.
                 enclaves: _,
             } => {
                 self.files_status(home, changes_files);

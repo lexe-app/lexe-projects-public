@@ -1,9 +1,9 @@
-//! What this device keeps of its checks of the hosts, as
-//! [`crate::verification`] says.
+//! What this device keeps of its checks of the hosts, and of the cloud
+//! home's report of its checkers, as [`crate::verification`] says.
 
 use crate::{
     remote::Ctx,
-    verification::{Host, HostChecks, Proof},
+    verification::{EnclaveChecks, Host, HostChecks, Proof},
     view::ErrorView,
 };
 
@@ -45,5 +45,29 @@ impl Ctx {
         self.update_account(|account| {
             account.state.verification.set_checks(host, checks);
         });
+    }
+
+    /// The cloud home's report of its checkers that this device kept.
+    pub(super) async fn kept_enclave_checks(&self) -> Option<EnclaveChecks> {
+        let kept = self.platform.load(EnclaveChecks::KEY.to_owned()).await;
+        EnclaveChecks::kept(&kept.ok().flatten()?)
+    }
+
+    /// Shows `checks`, the cloud home's report of its checkers, and keeps
+    /// it in a task of its own.
+    pub(super) fn keep_enclave_checks(&self, checks: EnclaveChecks) {
+        self.update_account(|account| {
+            account.state.verification.enclaves = Some(checks);
+        });
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            // The account's report, as a later one may have replaced it.
+            let checks = ctx.read_account(|account| {
+                account.state.verification.enclaves.clone()
+            });
+            if let Ok(Some(checks)) = checks {
+                let _ = ctx.keep_json(EnclaveChecks::KEY, Some(&checks)).await;
+            }
+        }));
     }
 }

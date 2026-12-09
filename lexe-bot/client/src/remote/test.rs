@@ -143,6 +143,7 @@ use crate::{
 mod attach;
 mod blobs;
 mod disk;
+mod enclaves;
 mod files;
 mod first_sync;
 mod halted;

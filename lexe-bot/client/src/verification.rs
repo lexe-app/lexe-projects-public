@@ -1,17 +1,23 @@
 //! What this device checked of the hosts it gives the cloud home's secrets
 //! to, for Settings' Verification page: the cloud home's host, before it
 //! provisions it, and the key service's, before it leaves the cloud home's
-//! key there.
+//! key there. Beside them, what the cloud home last reported of its
+//! checkers, which verify Tinfoil's enclaves for it: this device checks no
+//! enclave itself.
 //!
 //! The device keeps the last check of each host that passed, and the last
-//! that failed after it, as it saw them: in its own storage, neither sealed
-//! nor synced, which a sign-out clears with the rest. Nothing is fetched
-//! and no check runs for the page. A kept record is read as untrusted: one
-//! that is too large, doesn't parse or holds a field out of bounds reads as
-//! none.
+//! that failed after it, as it saw them, and the cloud home's last report:
+//! in its own storage, neither sealed nor synced, which a sign-out clears
+//! with the rest. Nothing is fetched and no check runs for the page. A kept
+//! record is read as untrusted: one that is too large, doesn't parse or
+//! holds a field out of bounds reads as none.
 
 use dcap_qvl::TcbStatus;
-use lexe_bot_core::{log::HomeKind as LogHomeKind, text};
+use lexe_bot_core::{
+    enclave::{EnclaveCheck, EnclaveReport, Enclaves, Measurement, Program},
+    log::HomeKind as LogHomeKind,
+    text,
+};
 use lexe_cloud_attest::Verified;
 use lexe_cloud_core::{
     measure::{Measurements, Sha256Digest},
@@ -34,6 +40,10 @@ pub struct VerificationView {
     pub cloud_home: HostCheckView,
     /// The host of lexe.cloud's key service.
     pub key_host: HostCheckView,
+    /// What the cloud home last reported of its checkers, if it has.
+    pub enclaves: Option<EnclavesView>,
+    /// The lexe.cloud release from which a cloud home reports them.
+    pub enclaves_since: String,
     /// The release log this build trusts; `None` in a development build,
     /// which trusts any host.
     pub log: Option<ReleaseLogView>,
@@ -116,13 +126,13 @@ pub struct ReleaseView {
     pub link: Option<String>,
 }
 
-/// A measurement, by its name.
+/// A measurement, or a value checked beside it, by its name.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct MeasurementView {
     pub name: String,
-    /// In hex.
+    /// In hex, but for an enclave's measurement type and verifier.
     pub value: String,
 }
 
@@ -150,6 +160,55 @@ pub struct FailedCheckView {
     pub error: String,
 }
 
+/// What the cloud home last reported of its checkers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct EnclavesView {
+    /// When this device got the report, in unix milliseconds, by its clock.
+    pub at: u64,
+    pub models: EnclaveCheckView,
+    /// Web search's, unless the home has no web search.
+    pub search: Option<EnclaveCheckView>,
+}
+
+/// What a service's checker last verified of its enclave, tagged by its
+/// `state`, as [`EnclaveCheck`] says.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EnclaveCheckView {
+    Direct,
+    Checking,
+    Failed,
+    Verified { report: EnclaveReportView },
+    Unknown,
+}
+
+/// What a checker verified of an enclave, as a UI shows it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct EnclaveReportView {
+    /// The enclave's host name.
+    pub host: String,
+    /// The GitHub repository of the release it runs.
+    pub repo: String,
+    /// That release's tag, if the report names it.
+    pub release: Option<String>,
+    /// That release's page on GitHub, if a UI may link there.
+    pub release_link: Option<String>,
+    /// When the checker verified the enclave, in unix milliseconds, by the
+    /// home's clock.
+    pub verified_at: u64,
+    /// The checker, by name and version.
+    pub proxy: String,
+    /// The release's digest, both measurements, the enclave's keys and the
+    /// library that verified them, named as a list shows them.
+    pub measurements: Vec<MeasurementView>,
+}
+
 impl AccountState {
     pub fn verification_view(&self) -> VerificationView {
         let verification = &self.verification;
@@ -160,6 +219,8 @@ impl AccountState {
         VerificationView {
             cloud_home: verification.cloud_home.view(Host::CloudHome),
             key_host: verification.key_host.view(Host::KeyHost),
+            enclaves: verification.enclaves.as_ref().map(EnclaveChecks::view),
+            enclaves_since: EnclaveChecks::SINCE.to_owned(),
             log: verification.log.clone(),
             computer,
             verify_url: format!("{cloud_url}/verify"),
@@ -183,6 +244,7 @@ pub(crate) enum Host {
 pub(crate) struct Verification {
     pub cloud_home: HostChecks,
     pub key_host: HostChecks,
+    pub enclaves: Option<EnclaveChecks>,
     log: Option<ReleaseLogView>,
     /// lexe.cloud's origin, which serves its site too.
     cloud_url: String,
@@ -240,6 +302,16 @@ struct Failed {
     /// In unix milliseconds, by this device's clock.
     at: u64,
     error: String,
+}
+
+/// What the cloud home last reported of its checkers, as this device keeps
+/// it under [`Self::KEY`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct EnclaveChecks {
+    /// When this device got it, in unix milliseconds, by its clock.
+    at: u64,
+    models: EnclaveCheck,
+    search: Option<EnclaveCheck>,
 }
 
 impl Host {
@@ -435,11 +507,131 @@ impl Proof {
     }
 }
 
+impl EnclaveChecks {
+    /// Where the device keeps it.
+    pub const KEY: &str = "enclave-checks:cloud-home";
+    /// The lexe.cloud release from which a cloud home reports its checkers,
+    /// which the page names until one has. If the report ships in another
+    /// release, this is the one place to correct.
+    const SINCE: &str = "0.0.53";
+    /// The most a kept record may take, in bytes: more than two reports at
+    /// their bounds.
+    const MAX_BYTES: usize = 16 * 1024;
+
+    /// The cloud home's report `enclaves`, which this device got at `at`.
+    pub fn new(at: u64, enclaves: Enclaves) -> Self {
+        let Enclaves { models, search } = enclaves;
+        Self { at, models, search }
+    }
+
+    /// The report kept as `json`, or none if it is too large or doesn't
+    /// parse. Parsing checks each report again.
+    pub fn kept(json: &[u8]) -> Option<Self> {
+        let fits = json.len() <= Self::MAX_BYTES;
+        fits.then(|| serde_json::from_slice(json).ok()).flatten()
+    }
+
+    /// The report, as the page shows it.
+    fn view(&self) -> EnclavesView {
+        EnclavesView {
+            at: self.at,
+            models: EnclaveCheckView::of(&self.models),
+            search: self.search.as_ref().map(EnclaveCheckView::of),
+        }
+    }
+}
+
+impl EnclaveCheckView {
+    fn of(check: &EnclaveCheck) -> Self {
+        match check {
+            EnclaveCheck::Direct => Self::Direct,
+            EnclaveCheck::Checking => Self::Checking,
+            EnclaveCheck::Failed => Self::Failed,
+            EnclaveCheck::Verified(report) => Self::Verified {
+                report: EnclaveReportView::of(report),
+            },
+            EnclaveCheck::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl EnclaveReportView {
+    fn of(report: &EnclaveReport) -> Self {
+        let program = |p: &Program| format!("{} {}", p.name, p.version);
+        let row = |name: &str, value: String| MeasurementView {
+            name: name.to_owned(),
+            value,
+        };
+        let measurements = [
+            vec![row("Release digest", report.digest.clone())],
+            Self::rows("Code", &report.code),
+            Self::rows("Enclave", &report.enclave),
+            vec![
+                row("TLS key fingerprint", report.tls_key.clone()),
+                row("HPKE key", report.hpke_key.clone()),
+                row("Verifier", program(&report.verifier)),
+            ],
+        ];
+        let release = report.release.as_deref();
+        Self {
+            host: report.host.clone(),
+            repo: report.repo.clone(),
+            release: release.map(str::to_owned),
+            release_link: release
+                .and_then(|tag| Self::release_link(&report.repo, tag)),
+            verified_at: report.verified_at,
+            proxy: program(&report.proxy),
+            measurements: measurements.concat(),
+        }
+    }
+
+    /// The rows of the measurement `of` names: its type, then each register,
+    /// numbered if it has more than one.
+    fn rows(of: &str, measurement: &Measurement) -> Vec<MeasurementView> {
+        let Measurement { kind, registers } = measurement;
+        let numbered = registers.len() > 1;
+        let registers = registers.iter().zip(1..).map(|(register, n)| {
+            let name = match numbered {
+                true => format!("{of} register {n}"),
+                false => format!("{of} register"),
+            };
+            MeasurementView {
+                name,
+                value: register.clone(),
+            }
+        });
+        let kind = MeasurementView {
+            name: format!("{of} measurement type"),
+            value: kind.clone(),
+        };
+        std::iter::once(kind).chain(registers).collect()
+    }
+
+    /// The GitHub page of release `tag` of `repo`, if a UI may link to it:
+    /// `repo` is `owner/name`, and each part and `tag` are of ASCII letters,
+    /// digits, `.`, `_` and `-`, not starting with a `.`.
+    fn release_link(repo: &str, tag: &str) -> Option<String> {
+        let plain = |part: &str| {
+            let allowed =
+                |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part.chars().all(allowed)
+        };
+        let (owner, name) = repo.split_once('/')?;
+        let url = format!("https://github.com/{repo}/releases/tag/{tag}");
+        let plain = [owner, name, tag].into_iter().all(plain);
+        (plain && https_link(&url)).then_some(url)
+    }
+}
+
 #[cfg(feature = "fake")]
 impl Verification {
     /// Checks at `at` of a staging build's hosts that passed, with made-up
     /// values: the cloud home's host up to date, the key host's with an
-    /// advisory and its role recorded.
+    /// advisory and its role recorded. With them, the cloud home's report
+    /// at `at` that its models' checker verified Tinfoil's router enclave
+    /// ten minutes before, and that its web search's is starting.
     pub(crate) fn fake(at: u64) -> Self {
         use lexe_bot_core::version::Software;
         use lexe_cloud_core::measure::AzureCvmMeasurements;
@@ -472,8 +664,67 @@ impl Verification {
         verification
             .key_host
             .pass(at, Some(proof(advisories, true)));
+        let verified_at = at.saturating_sub(10 * 60 * 1000);
+        let enclaves = Enclaves {
+            models: EnclaveCheck::Verified(Box::new(router_report(
+                verified_at,
+            ))),
+            search: Some(EnclaveCheck::Checking),
+        };
+        verification.enclaves = Some(EnclaveChecks::new(at, enclaves));
         verification
     }
+}
+
+/// A report of Tinfoil's router enclave, verified at `verified_at`, with
+/// the values of a document that Tinfoil's proxy served.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn router_report(verified_at: u64) -> EnclaveReport {
+    use lexe_bot_core::enclave::UncheckedReport;
+
+    let snp = "e518dffa3f52e2b80ff76ed0971c9c00ab4b5023fc243431bc50f4d83ec6a62e\
+               c61cb6e40a267cdea3e6221ef230ef2a";
+    let report = UncheckedReport {
+        host: "router-0.tinfoil.sh".to_owned(),
+        repo: "tinfoilsh/confidential-model-router".to_owned(),
+        release: Some("v0.0.183".to_owned()),
+        digest:
+            "9377e043a4710799853e2ed0384b971f0f1b7af51ae9d5939242cd956c4b0279"
+                .to_owned(),
+        code: Measurement {
+            kind: "https://tinfoil.sh/predicate/snp-tdx-multiplatform/v1"
+                .to_owned(),
+            registers: vec![
+                snp.to_owned(),
+                "758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d150227\
+                 3d85bbad86d625096a206c9335c23d05df3f99"
+                    .to_owned(),
+                "a77dc4c1c382781b866d07d99f4db82442195f3b03f6b28f95f4f9a851\
+                 1a5898e01e637fdf9084e63a5529b0e6321fe7"
+                    .to_owned(),
+            ],
+        },
+        enclave: Measurement {
+            kind: "https://tinfoil.sh/predicate/sev-snp-guest/v2".to_owned(),
+            registers: vec![snp.to_owned()],
+        },
+        tls_key:
+            "cccfb2b8e7dd643ea0c6c7c28b6c28198ff95f79cc45c1eba88922e499b2c295"
+                .to_owned(),
+        hpke_key:
+            "d0faa32ef9fe9fe6fb6a91c5f0c1203a651688daeb2e1afb6bcf087e96726154"
+                .to_owned(),
+        verified_at,
+        verifier: Program {
+            name: "tinfoil-go".to_owned(),
+            version: "0.15.0".to_owned(),
+        },
+        proxy: Program {
+            name: "tinfoil-proxy".to_owned(),
+            version: "0.2.3".to_owned(),
+        },
+    };
+    EnclaveReport::try_from(report).expect("in bounds")
 }
 
 /// Whether `url` is an `https` address that a UI may link to: one that
@@ -520,6 +771,7 @@ mod bounds {
 #[cfg(test)]
 mod test {
     use dcap_qvl::{PckCertFlag, PckIdentity, quote::TDReport10};
+    use lexe_bot_core::enclave::UncheckedReport;
     use lexe_cloud_attest::tdx::VerifiedQuote;
     use lexe_cloud_core::{
         measure::{AzureCvmMeasurements, Sha384Digest, TdxMeasurements},
@@ -722,6 +974,108 @@ mod test {
         failed.fail(1_000, &error);
         let json = serde_json::to_vec(&failed).unwrap();
         assert_eq!(HostChecks::kept(&json), failed);
+    }
+
+    /// A verified report shows its values, its measurements as a list names
+    /// them, and a link to its release; another state shows as it is.
+    #[test]
+    fn shows_what_the_cloud_homes_checkers_verified() {
+        let enclaves = Enclaves {
+            models: EnclaveCheck::Verified(Box::new(router_report(2_000))),
+            search: Some(EnclaveCheck::Checking),
+        };
+        let view = EnclaveChecks::new(3_000, enclaves).view();
+        assert_eq!(view.at, 3_000);
+        assert_eq!(view.search, Some(EnclaveCheckView::Checking));
+        let EnclaveCheckView::Verified { report } = view.models else {
+            panic!("not verified: {:?}", view.models);
+        };
+        assert_eq!(report.host, "router-0.tinfoil.sh");
+        assert_eq!(report.repo, "tinfoilsh/confidential-model-router");
+        assert_eq!(report.release.as_deref(), Some("v0.0.183"));
+        let link = "https://github.com/tinfoilsh/confidential-model-router\
+                    /releases/tag/v0.0.183";
+        assert_eq!(report.release_link.as_deref(), Some(link));
+        assert_eq!(report.verified_at, 2_000);
+        assert_eq!(report.proxy, "tinfoil-proxy 0.2.3");
+        let names = report.measurements.iter().map(|m| m.name.as_str());
+        let names = names.collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Release digest",
+                "Code measurement type",
+                "Code register 1",
+                "Code register 2",
+                "Code register 3",
+                "Enclave measurement type",
+                "Enclave register",
+                "TLS key fingerprint",
+                "HPKE key",
+                "Verifier",
+            ]
+        );
+        let value = |name| {
+            let row = report.measurements.iter().find(|m| m.name == name);
+            row.unwrap().value.as_str()
+        };
+        assert_eq!(value("Release digest"), router_report(0).digest);
+        assert_eq!(
+            value("Enclave measurement type"),
+            "https://tinfoil.sh/predicate/sev-snp-guest/v2"
+        );
+        assert_eq!(value("Verifier"), "tinfoil-go 0.15.0");
+    }
+
+    /// A release links only by plain names: a repository as `owner/name`
+    /// and a tag, none starting with a `.`; and a report without a tag
+    /// links nowhere.
+    #[test]
+    fn links_only_to_a_release_of_plain_names() {
+        let link = EnclaveReportView::release_link;
+        let good = "https://github.com/a-b/c.d_e/releases/tag/v1.2-rc_3";
+        assert_eq!(link("a-b/c.d_e", "v1.2-rc_3").as_deref(), Some(good));
+        let bad = [
+            ("a/b/c", "v1"),
+            ("../x", "v1"),
+            ("a/..", "v1"),
+            ("a", "v1"),
+            ("a/", "v1"),
+            ("a/b", "v1?x=1"),
+            ("a/b", "v1/x"),
+            ("a/b", ".v1"),
+            ("a/b", "v1#x"),
+        ];
+        for (repo, tag) in bad {
+            assert_eq!(link(repo, tag), None, "{repo} {tag}");
+        }
+
+        let mut untagged = UncheckedReport::from(router_report(0));
+        untagged.release = None;
+        let untagged = EnclaveReport::try_from(untagged).unwrap();
+        let view = EnclaveReportView::of(&untagged);
+        assert_eq!((view.release, view.release_link), (None, None));
+    }
+
+    /// A report reads back as kept; one that is too large, doesn't parse or
+    /// whose report fails its check reads as none.
+    #[test]
+    fn reads_back_a_report_and_a_bad_one_as_none() {
+        let enclaves = Enclaves {
+            models: EnclaveCheck::Verified(Box::new(router_report(2_000))),
+            search: Some(EnclaveCheck::Failed),
+        };
+        let checks = EnclaveChecks::new(3_000, enclaves);
+        let json = serde_json::to_vec(&checks).unwrap();
+        assert_eq!(EnclaveChecks::kept(&json), Some(checks));
+
+        assert_eq!(EnclaveChecks::kept(b"{\"at\":"), None);
+        let mut padded = json.clone();
+        padded.resize(EnclaveChecks::MAX_BYTES + 1, b' ');
+        assert_eq!(EnclaveChecks::kept(&padded), None);
+        let json = String::from_utf8(json).unwrap();
+        let spaced = json.replace("router-0.tinfoil.sh", "router-0 tinfoil.sh");
+        assert_eq!(EnclaveChecks::kept(spaced.as_bytes()), None);
     }
 
     /// A host that passed every check, with made-up values.

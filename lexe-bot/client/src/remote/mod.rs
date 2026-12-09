@@ -967,6 +967,7 @@ impl Ctx {
             let verification = &mut account.state.verification;
             verification.cloud_home = ctx.kept_checks(Host::CloudHome).await;
             verification.key_host = ctx.kept_checks(Host::KeyHost).await;
+            verification.enclaves = ctx.kept_enclave_checks().await;
             Ok(account)
         };
         let session = match read.await {
