@@ -115,9 +115,8 @@ const WAITING: &str = "Waiting for the browser's tab to be let go";
 const WORDS: driver::Words = driver::Words {
     choose: "`select`",
     close: "`tab close`",
-    hung: "If the page hangs, close its tab from another session (`tab \
-           list`, then `tab close`, with another `--session`), then `open` \
-           the page again.",
+    hung: "If the page hangs, close its tab (`tab list`, then `tab close`), \
+           then `open` the page again.",
     key: "`press`",
     open: "`open`",
     read: "`snapshot`",

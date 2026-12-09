@@ -58,6 +58,7 @@ const NO_PIN: &str = "Without --cert-key, this client has no record of a \
 
 #[derive(Parser)]
 #[command(
+    name = "lexe-cloud",
     version,
     about = "Drive the browser in your lexe.cloud desktop, and start \
              desktops on verified hosts"
