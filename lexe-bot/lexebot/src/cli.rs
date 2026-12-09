@@ -1225,7 +1225,7 @@ mod helpers {
     }
 
     /// Says where the turns go: through `tinfoil-proxy` once it has checked
-    /// the model's enclave, as `enclave` says, or else to the provider
+    /// Tinfoil's enclave, as `enclave` says, or else to the provider
     /// `config` names.
     pub(super) fn print_enclave(enclave: Option<&State>, config: &HomeConfig) {
         let Some(state) = enclave else {
@@ -1238,17 +1238,17 @@ mod helpers {
             State::Ready { version, .. } => {
                 let version = shown(version);
                 println!(
-                    "model     the model's enclave is checked by tinfoil-proxy \
+                    "model     Tinfoil's enclave is checked by tinfoil-proxy \
                      {version}"
                 );
             }
             State::Starting => println!(
-                "model     tinfoil-proxy is checking the model's enclave"
+                "model     tinfoil-proxy is checking Tinfoil's enclave"
             ),
             State::Failed(why) => {
                 let why = shown(why);
                 println!(
-                    "MODEL     the model's enclave couldn't be checked: {why}"
+                    "MODEL     Tinfoil's enclave couldn't be checked: {why}"
                 );
                 println!("          so each turn fails");
             }

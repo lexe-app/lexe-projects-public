@@ -428,7 +428,7 @@ async fn a_proxy_that_cant_check_fails_each_turn() {
         let Some(Outcome::Failed { message }) = world.outcome(asked) else {
             panic!("The turn didn't fail");
         };
-        let checked = "The model's enclave couldn't be checked: ";
+        let checked = "Tinfoil's enclave couldn't be checked: ";
         assert!(message.starts_with(checked), "{message}");
         assert!(message.contains(&said), "{message}");
         let state = settled(&running).await;

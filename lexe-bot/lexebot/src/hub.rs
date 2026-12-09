@@ -1,7 +1,8 @@
 //! What the home tells its clients, through every session: the computer, its
-//! disk and each chat's run, a release of `lexebot` ready to restart into,
-//! the items still being made, which a client that starts watching mid-run
-//! gets so far, and what it can connect and how each connect flow ended.
+//! disk and each chat's run, what its checkers verified of the enclaves it
+//! calls, a release of `lexebot` ready to restart into, the items still being
+//! made, which a client that starts watching mid-run gets so far, and what it
+//! can connect and how each connect flow ended.
 //! None of it lasts; the log has everything that must.
 //!
 //! Each client has a queue of its own. A client adds each delta to the
@@ -20,6 +21,7 @@ use std::{
 
 use lexe_bot_agent::agent::AgentHarness;
 use lexe_bot_core::{
+    enclave::{EnclaveCheck, Enclaves},
     ids::{ChatId, ConnectFlowId, NodeId},
     log::{Outcome, RecordRef},
     release::Release,
@@ -28,9 +30,9 @@ use lexe_bot_core::{
         Run, RunState, SandboxState, ToClient,
     },
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 
-use crate::backend::Backend;
+use crate::{backend::Backend, proxy::Serves};
 
 /// A connected client, on the relay or the local socket.
 pub type ClientId = u64;
@@ -54,6 +56,8 @@ pub struct Hub {
     next_id: AtomicU64,
     /// Notified as each run ends.
     run_ended: Notify,
+    /// Changes as each client connects.
+    connects: watch::Sender<()>,
 }
 
 struct HubState {
@@ -66,6 +70,8 @@ struct HubState {
     /// The computer's disk, as last measured.
     disk: Option<DiskUse>,
     sandbox: Option<SandboxState>,
+    /// What the home's checkers last verified.
+    enclaves: Enclaves,
     /// Why the log is unavailable now, which every run's error says.
     log: Option<String>,
     /// Why the home halted, once it has.
@@ -128,7 +134,11 @@ impl Hub {
     /// How many flows' ends it remembers.
     const RECENT_ENDS: usize = 16;
 
-    pub fn new(computer: ComputerState, sandbox: Option<SandboxState>) -> Self {
+    pub fn new(
+        computer: ComputerState,
+        enclaves: Enclaves,
+        sandbox: Option<SandboxState>,
+    ) -> Self {
         let state = HubState {
             clients: BTreeMap::new(),
             runs: BTreeMap::new(),
@@ -136,6 +146,7 @@ impl Hub {
             computer,
             disk: None,
             sandbox,
+            enclaves,
             log: None,
             halted: None,
             update: None,
@@ -147,6 +158,7 @@ impl Hub {
             state: Mutex::new(state),
             next_id: AtomicU64::new(0),
             run_ended: Notify::new(),
+            connects: watch::Sender::new(()),
         }
     }
 
@@ -181,6 +193,7 @@ impl Hub {
         if fine {
             state.clients.insert(id, client);
         }
+        self.connects.send_replace(());
         id
     }
 
@@ -396,6 +409,26 @@ impl Hub {
         self.run_ended.notified().await;
     }
 
+    /// The checker of `serves` last verified `check`, which every status
+    /// says from now.
+    pub fn set_enclave(&self, serves: Serves, check: EnclaveCheck) {
+        let mut state = self.state.lock().unwrap();
+        let mut enclaves = state.enclaves.clone();
+        match serves {
+            Serves::Models => enclaves.models = check,
+            Serves::Search => enclaves.search = Some(check),
+        }
+        if state.enclaves != enclaves {
+            state.enclaves = enclaves;
+            state.send_status();
+        }
+    }
+
+    /// A receiver that changes as each client connects.
+    pub fn connects(&self) -> watch::Receiver<()> {
+        self.connects.subscribe()
+    }
+
     /// Tells `client` alone `message`, returning whether it was there to
     /// take it.
     pub fn send_to(&self, client: ClientId, message: ToClient) -> bool {
@@ -461,7 +494,7 @@ impl HubState {
             halted: self.halted.clone(),
             disk: self.disk,
             changes_files: true,
-            enclaves: None,
+            enclaves: Some(self.enclaves.clone()),
         }
     }
 
@@ -536,6 +569,13 @@ mod test {
 
     use super::*;
 
+    /// The checks of a home that calls its provider directly, and has no
+    /// search.
+    const DIRECT: Enclaves = Enclaves {
+        models: EnclaveCheck::Direct,
+        search: None,
+    };
+
     fn recv_all(
         rx: &mut mpsc::Receiver<(ClientId, Outbound)>,
     ) -> Vec<ToClient> {
@@ -550,7 +590,8 @@ mod test {
     /// open item's text so far, then follows along.
     #[test]
     fn a_late_watcher_catches_up() {
-        let hub = Hub::new(ComputerState::Ready, Some(SandboxState::InForce));
+        let sandbox = Some(SandboxState::InForce);
+        let hub = Hub::new(ComputerState::Ready, DIRECT, sandbox);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -586,7 +627,7 @@ mod test {
             halted: None,
             disk: None,
             changes_files: true,
-            enclaves: None,
+            enclaves: Some(DIRECT),
         };
         let connections = ToClient::Connections {
             state: ConnectionsState::Starting,
@@ -609,7 +650,7 @@ mod test {
     /// so far.
     #[test]
     fn a_late_watcher_learns_a_calls_name() {
-        let hub = Hub::new(ComputerState::Ready, None);
+        let hub = Hub::new(ComputerState::Ready, DIRECT, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -642,7 +683,7 @@ mod test {
     #[test]
     fn a_disk_measure_says_only_what_matters() {
         const GIB: u64 = 1 << 30;
-        let hub = Hub::new(ComputerState::Ready, None);
+        let hub = Hub::new(ComputerState::Ready, DIRECT, None);
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
         recv_all(&mut rx);
@@ -674,10 +715,22 @@ mod test {
         assert_eq!(disks(), [Some(used(21 * GIB))]);
     }
 
+    /// A receiver of [`Hub::connects`] sees a connect that came before it
+    /// looked.
+    #[test]
+    fn a_connect_is_kept_until_seen() {
+        let hub = Hub::new(ComputerState::Ready, DIRECT, None);
+        let connects = hub.connects();
+        assert!(!connects.has_changed().unwrap());
+        let (tx, _rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        hub.connect(tx);
+        assert!(connects.has_changed().unwrap());
+    }
+
     /// A late watcher gets the tail of a long item, marked as cut.
     #[test]
     fn a_long_item_is_cut() {
-        let hub = Hub::new(ComputerState::Ready, None);
+        let hub = Hub::new(ComputerState::Ready, DIRECT, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -704,7 +757,7 @@ mod test {
     /// no turn will finish, so a late watcher isn't sent it.
     #[test]
     fn a_run_waiting_for_approval_drops_what_was_left_open() {
-        let hub = Hub::new(ComputerState::Ready, None);
+        let hub = Hub::new(ComputerState::Ready, DIRECT, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -729,7 +782,7 @@ mod test {
     /// item's text whole.
     #[test]
     fn a_client_that_falls_behind_gets_the_text_whole() {
-        let hub = Hub::new(ComputerState::Ready, None);
+        let hub = Hub::new(ComputerState::Ready, DIRECT, None);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);

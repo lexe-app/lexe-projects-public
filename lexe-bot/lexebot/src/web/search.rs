@@ -2,7 +2,7 @@
 //! in an enclave of Tinfoil's and asks Exa from there
 //! (<https://docs.tinfoil.sh/guides/web-search>). A search goes through a
 //! `tinfoil-proxy` pinned to that enclave, which checks the enclave as the
-//! model's proxy checks the model's ([`crate::proxy`]) and seals each
+//! models' proxy checks Tinfoil's router ([`crate::proxy`]) and seals each
 //! request to it. It carries the home's own key, so its account pays for it
 //! as for its models. A cloud home's host runs the proxy, at the URL its
 //! image names in `LEXE_BOT_SEARCH_URL`; a machine home on Tinfoil runs one
@@ -13,7 +13,7 @@
 //! (<https://docs.tinfoil.sh/guides/mcp-websearch>). Nothing here logs a
 //! query, a result or the key.
 
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::GUIDELINES;
-use crate::{proxy::Proxied, untrusted};
+use crate::{checker::Checker, proxy::Proxied, untrusted};
 
 /// Searches the web through Tinfoil's search server, with the home's key.
 pub struct WebSearch {
@@ -260,7 +260,7 @@ impl Server {
     /// Any other is taken for none, and its fault logged.
     pub fn host(url: Option<String>) -> Self {
         let url = url.filter(|url| {
-            helpers::loopback_http(url)
+            Checker::origin(url)
                 .inspect_err(|fault| {
                     tracing::warn!(
                         "LEXE_BOT_SEARCH_URL {fault}, so the home has no web \
@@ -465,21 +465,5 @@ mod helpers {
             framed["age"] = untrusted::short(date);
         }
         framed
-    }
-
-    /// Checks that `url` is http to a loopback address, as a search proxy's
-    /// is, or says what it is instead.
-    pub(super) fn loopback_http(url: &str) -> Result<(), &'static str> {
-        let url = reqwest::Url::parse(url).map_err(|_| "isn't a URL")?;
-        if url.scheme() != "http" {
-            return Err("isn't http");
-        }
-        // An IPv6 address is in brackets.
-        let host = url.host_str().unwrap_or_default();
-        let ip = host.trim_start_matches('[').trim_end_matches(']');
-        match ip.parse::<IpAddr>() {
-            Ok(ip) if ip.is_loopback() => Ok(()),
-            _ => Err("isn't to a loopback IP address"),
-        }
     }
 }

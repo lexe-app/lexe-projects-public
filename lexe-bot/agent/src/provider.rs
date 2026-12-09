@@ -215,9 +215,9 @@ pub enum ProviderError {
          model."
     )]
     Response(String),
-    /// The enclave that serves the model couldn't be checked, for this
-    /// reason, so the request wasn't sent.
-    #[error("The model's enclave couldn't be checked: {0}")]
+    /// Tinfoil's enclave couldn't be checked, for this reason, so the
+    /// request wasn't sent.
+    #[error("Tinfoil's enclave couldn't be checked: {0}")]
     Unchecked(String),
 }
 

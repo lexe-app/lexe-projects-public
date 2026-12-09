@@ -12,7 +12,8 @@
 //! clients that watch them, through the backend's relay (`relay`) or a
 //! machine's local socket (`local`), in agent sessions (`hub`). Every model
 //! request passes through its inference tap (`tap`), and a machine home's
-//! to Tinfoil through Tinfoil's proxy, which checks the enclave (`proxy`).
+//! to Tinfoil through Tinfoil's proxy, which checks the enclave (`proxy`);
+//! the home tells its clients what each such check verified (`checker`).
 //! It connects the user's mail and calendar, keeping their tokens in a
 //! vault at the backend (`connections`).
 //!
@@ -26,6 +27,7 @@ mod agent_memory;
 mod backend;
 mod browser;
 mod cards;
+mod checker;
 pub mod cli;
 pub mod connections;
 mod cron;

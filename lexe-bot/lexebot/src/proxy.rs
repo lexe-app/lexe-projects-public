@@ -1,9 +1,11 @@
 //! A machine home's `tinfoil-proxy`: Tinfoil's own program, patched only to
-//! refuse requests from web pages, which checks the enclave that serves the
-//! model before a turn reaches it. It checks the enclave's hardware
-//! evidence, that its code is Tinfoil's signed release, and that the TLS key
-//! it answers with is the attested one, then listens on loopback and passes
-//! each request on, sealed to the enclave.
+//! refuse requests from web pages, which checks Tinfoil's enclave before a
+//! turn reaches it. For the models, that is the enclave of Tinfoil's router,
+//! which, Tinfoil says, checks the model's enclave in turn before passing a
+//! request on to it. The proxy checks the enclave's hardware evidence, that
+//! its code is Tinfoil's signed release, and that the TLS key it answers with
+//! is the attested one, then listens on loopback and passes each request on,
+//! sealed to the enclave.
 //!
 //! A home whose provider is Tinfoil's runs it as a child process, and sends
 //! every turn through it, none until it has checked the enclave and said it
@@ -15,7 +17,7 @@ use std::{
     convert::Infallible,
     env,
     ffi::OsString,
-    fs, io,
+    fs, future, io,
     net::SocketAddr,
     os::unix::fs::MetadataExt,
     path::{self, Path, PathBuf},
@@ -38,7 +40,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{backend::Backoff, tap::Connect};
+use crate::{
+    backend::{Backend, BackendError, Backoff},
+    tap::Connect,
+};
 
 /// A machine home's proxy, as found at its start.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -55,7 +60,8 @@ pub struct Proxy {
 /// Which of Tinfoil's enclaves a proxy checks and passes requests on to.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Serves {
-    /// The model's, which Tinfoil's SDK picks from its routers.
+    /// The router's, which Tinfoil's SDK picks from Tinfoil's routers, and
+    /// which passes each request on to the model's.
     Models,
     /// Tinfoil's search server's, pinned to its host and to the repository
     /// whose signed release it must run.
@@ -109,6 +115,10 @@ impl Proxy {
     /// Names the program, in place of the one beside `lexebot`.
     pub const VAR: &str = "LEXEBOT_TINFOIL_PROXY";
     pub const READY_WITHIN: Duration = Duration::from_secs(60);
+    /// The longest verification document read.
+    pub(crate) const MAX_DOCUMENT: usize = 64 << 10;
+    /// How long a read of the document may take.
+    const READ_WITHIN: Duration = Duration::from_secs(5);
 
     /// The proxy of a machine home whose provider is at `provider_url`, if
     /// that is Tinfoil's: the program [`Self::VAR`] names, or else the one
@@ -297,6 +307,35 @@ impl Proxy {
         ))
     }
 
+    /// The verification document of the proxy at `address`, which says
+    /// what it last verified. Fails with why it can't be read.
+    pub(crate) async fn document(
+        address: SocketAddr,
+    ) -> Result<Vec<u8>, String> {
+        // On loopback, so never through a proxy `HTTP_PROXY` names, nor
+        // wherever a redirect points.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Self::READ_WITHIN)
+            .build()
+            .expect("A client of loopback builds");
+        let url = format!("http://{address}/verification-document");
+        let response = client.get(url).send().await;
+        let response = response.map_err(|e| e.without_url().to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("it answered {status}"));
+        }
+        let body = Backend::body(response, Self::MAX_DOCUMENT).await;
+        body.map_err(|e| match e {
+            BackendError::TooLong { max } => {
+                format!("its document is over {max} bytes")
+            }
+            e => e.to_string(),
+        })
+    }
+
     /// Why a turn fails while the proxy isn't ready within `ready_within`.
     fn not_ready(ready_within: Duration) -> String {
         format!(
@@ -309,7 +348,7 @@ impl Serves {
     /// The enclave, in a log's words.
     fn enclave(self) -> &'static str {
         match self {
-            Self::Models => "the model's enclave",
+            Self::Models => "Tinfoil's router enclave",
             Self::Search => "Tinfoil's search enclave",
         }
     }
@@ -331,6 +370,24 @@ impl Serves {
 impl Proxied {
     pub fn state(&self) -> State {
         self.state.borrow().clone()
+    }
+
+    /// Returns at the next change of its state that this hasn't returned
+    /// for; never once the proxy has stopped.
+    pub(crate) async fn changed(&mut self) {
+        if self.state.changed().await.is_err() {
+            future::pending::<()>().await;
+        }
+    }
+
+    /// A proxy whose state is what `state` holds, as a test sets it.
+    #[cfg(test)]
+    pub(crate) fn fake(state: watch::Receiver<State>) -> Self {
+        Self {
+            state,
+            path: "/v1".to_owned(),
+            ready_within: Proxy::READY_WITHIN,
+        }
     }
 
     /// The server's URL at the proxy, once it has checked the enclave,
@@ -580,19 +637,12 @@ mod helpers {
             version: String,
         }
 
-        let unsaid = |e: reqwest::Error| {
-            let e = e.without_url();
-            format!("tinfoil-proxy didn't say its version: {e}")
-        };
-        // On loopback, so never through a proxy `HTTP_PROXY` names.
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("A client of loopback builds");
-        let url = format!("http://{address}/verification-document");
-        let response = client.get(url).send().await.map_err(unsaid)?;
-        let response = response.error_for_status().map_err(unsaid)?;
-        let document = response.json::<Document>().await.map_err(unsaid)?;
+        let unsaid =
+            |e: String| format!("tinfoil-proxy didn't say its version: {e}");
+        let document = Proxy::document(address).await.map_err(unsaid)?;
+        // Not serde's error, which may quote the document.
+        let document = serde_json::from_slice::<Document>(&document)
+            .map_err(|_| unsaid("its document is malformed".to_owned()))?;
         Ok(document.runtime.software.version)
     }
 

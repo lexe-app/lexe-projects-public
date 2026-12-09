@@ -160,7 +160,7 @@ pub struct About {
     // compat: Absent from builds before numbered releases.
     #[serde(default)]
     pub version: Option<String>,
-    /// How the model's enclave is checked, if the home's turns go through
+    /// How Tinfoil's enclave is checked, if the home's turns go through
     /// `tinfoil-proxy`.
     // compat: Absent from a daemon older than the field.
     #[serde(default)]

@@ -62,7 +62,7 @@ keeps your user manager running.
 Without the account's password, retire the home from another device, then run
 `lexebot uninstall` and remove the state directory and any keychain item.
 
-With Tinfoil, the default provider, `tinfoil-proxy` checks the model's enclave
+With Tinfoil, the default provider, `tinfoil-proxy` checks Tinfoil's enclave
 before any turn reaches it.
 `lexebot` runs the proxy that `LEXEBOT_TINFOIL_PROXY` names, or else the one
 beside it, never one on the `PATH`.

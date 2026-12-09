@@ -39,6 +39,7 @@ use crate::{
     },
     browser::Browser,
     cards,
+    checker::Checkers,
     connections::{self, ConnectionSource, Connections},
     files::{InFlight, Uploads},
     home::Home,
@@ -413,6 +414,12 @@ impl Running {
             }
             None => (None, None),
         };
+        let checkers = Checkers::new(
+            &place,
+            &provider_url,
+            proxy.as_ref(),
+            search.as_ref(),
+        );
         let backend = Arc::new(Backend::new(
             &config.backend_url,
             secret.derive_agent_key_pair(),
@@ -675,7 +682,11 @@ impl Running {
                 Some(Marks::new(key, computer.clone()))
             }
         };
-        let hub = Hub::new(helpers::computer_shown(&log, &*computer), sandbox);
+        let hub = Hub::new(
+            helpers::computer_shown(&log, &*computer),
+            checkers.enclaves(),
+            sandbox,
+        );
         let home = Arc::new(Home {
             psk: secret.derive_session_psk(&id),
             config,
@@ -715,6 +726,10 @@ impl Running {
         ];
         serving.extend(proxy_task);
         serving.extend(search_task);
+        serving.push(tasks.spawn({
+            let home = home.clone();
+            async move { checkers.report(&home.hub).await }
+        }));
         serving.extend(watching);
         serving.push(tasks.spawn(relay::run(home.clone())));
         serving.push(tasks.spawn(helpers::watch_computer(home.clone())));
