@@ -262,17 +262,11 @@ impl HostClient {
         let token = control_token.expose_secret();
         let response = self.client.post(url).bearer_auth(token).send().await?;
         let status = response.status();
-        let e = match read::<Empty>(response).await {
-            Ok(Empty {}) => return Ok(TakeKms::Taken),
-            Err(e) => e,
-        };
-        let hostd_status = e.downcast_ref::<HostdError>().map(|e| e.status);
-        match hostd_status {
-            Some(status) if status.is_client_error() => Ok(TakeKms::Refused(e)),
-            // A route the host's release lacks has no error of hostd's.
-            None if status == reqwest::StatusCode::NOT_FOUND =>
-                Ok(TakeKms::NoRoute),
-            _ => Err(e),
+        match read::<Empty>(response).await {
+            Ok(Empty {}) => Ok(TakeKms::Taken),
+            // hostd's refusal, or a route its release lacks (404).
+            Err(e) if status.is_client_error() => Ok(TakeKms::Refused(e)),
+            Err(e) => Err(e),
         }
     }
 
@@ -295,10 +289,7 @@ impl HostClient {
 pub enum TakeKms {
     /// It is a KMS host, as its TPM records.
     Taken,
-    /// Its release has no `POST /keys/kms`: it predates hosts recording
-    /// their role.
-    NoRoute,
-    /// It refused, in hostd's words, as a tenant host does.
+    /// It refused, as a tenant host does, with a client error.
     Refused(anyhow::Error),
 }
 
