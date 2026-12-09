@@ -436,6 +436,60 @@ async fn a_call_the_browser_didnt_answer_says_how_to_get_past_it() {
     assert_eq!(loaded.url, url);
 }
 
+/// A session whose own tab hangs closes it by its number, and opens the page
+/// again in a new tab, as [`Words::LEXEBOT`]'s `hung` says: the close asks
+/// the browser, not the page. With the browser's last tab, the browser
+/// exits, and the open starts it again.
+#[tokio::test(start_paused = true)]
+async fn a_session_closes_its_own_tab_that_hangs() {
+    let own = |tabs: Vec<(u32, Option<InUse>)>| {
+        let own = tabs.iter().find(|(_, in_use)| *in_use == Some(InUse::Here));
+        own.map(|(number, _)| *number)
+    };
+    for last in [false, true] {
+        let (browser, computer) = FakeBrowser::on_machine();
+        let (url, elsewhere) = ("https://example.com/", "https://other.com/");
+        serve(&browser, url, "Example");
+        serve(&browser, elsewhere, "Other");
+        let (driver, on) = (test_driver(), &*computer);
+        match last {
+            true => browser.exit_with_last_tab(),
+            false => {
+                let other = Some(Session::new(&[1; 16]).unwrap());
+                open_in(&driver, on, other, elsewhere).await.unwrap();
+            }
+        }
+        open(&driver, on, url).await.unwrap();
+        let hung = own(listed(&driver, on, None).await).unwrap();
+
+        browser.hang(url);
+        let Err(DriverError::Failed(why)) = read(&driver, on, None).await
+        else {
+            panic!("Read a page that hangs");
+        };
+        let hang = Words::LEXEBOT.hung;
+        assert_eq!(why, format!("The browser didn't answer in time. {hang}"));
+
+        // The close waits on no call to the page, not even until it times out.
+        let began = time::Instant::now();
+        let closed = driver.close(on, None, hung, &mut |_| ()).await;
+        assert!(began.elapsed() < Duration::from_secs(1));
+        match (last, closed) {
+            (false, Ok(left)) =>
+                assert!(left.iter().all(|tab| tab.number != hung)),
+            (true, Err(DriverError::Failed(why))) =>
+                assert_eq!(why, Driver::LAST_TAB),
+            (_, closed) =>
+                panic!("Closed with last {last}: {:?}", closed.err()),
+        }
+        let loaded = open(&driver, on, url).await.unwrap();
+        assert_eq!(loaded.url, url);
+        let new = own(listed(&driver, on, None).await).unwrap();
+        assert_ne!(new, hung);
+        assert_eq!(browser.starts(), if last { 2 } else { 1 });
+    }
+}
+
 /// A closed tab the browser still lists past [`Driver::CLOSING`], as a page
 /// might keep it, is open again: listed, under a new number, and counted
 /// against the bound, which closes it first, as no call has used it.

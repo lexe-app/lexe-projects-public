@@ -109,6 +109,9 @@ struct Fake {
     /// Whether it exits once it answers the close of its last tab, as a
     /// real browser does.
     exiting_with_last_tab: bool,
+    /// The tabs whose page hangs, by target: no call to the page is
+    /// answered.
+    hung: HashSet<String>,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -568,6 +571,17 @@ impl FakeBrowser {
         self.0.lock().unwrap().exiting_with_last_tab = true;
     }
 
+    /// Has each tab that now shows the page at `url` hang, as a page whose
+    /// code loops: no call to the page is answered, nor does it paint, while
+    /// the browser answers its own calls, as to list or close its tabs.
+    #[cfg(test)]
+    pub(crate) fn hang(&self, url: &str) {
+        let mut fake = self.0.lock().unwrap();
+        let tabs = fake.tabs.iter().filter(|tab| tab.url == url);
+        let targets = tabs.map(|tab| tab.target.clone()).collect::<Vec<_>>();
+        fake.hung.extend(targets);
+    }
+
     /// Starts it as a person would, without the driver.
     pub fn run(&self) -> u16 {
         self.0.lock().unwrap().start()
@@ -826,18 +840,23 @@ impl Fake {
 
     /// What it sends for `command`, and whether it then closes. The tab
     /// paints after input and a navigation. The tabs closed by the command
-    /// before are gone once it answers this one.
+    /// before are gone once it answers this one. A page that hangs answers
+    /// nothing.
     fn answer(&mut self, command: &Value) -> (Vec<Value>, bool) {
         self.commands.push(command.clone());
+        let method = command["method"].as_str().unwrap_or_default();
+        let session = command["sessionId"].as_str().unwrap_or_default();
+        let target = Self::target_of(session);
+        if target.is_some_and(|target| self.hung.contains(target)) {
+            return (Vec::new(), false);
+        }
         let gone = mem::take(&mut self.closed);
         let (mut sent, closing) = self.respond(command);
         self.tabs.retain(|tab| !gone.contains(&tab.target));
         sent.extend(gone.iter().map(|target| Self::destroyed(target)));
-        let method = command["method"].as_str().unwrap_or_default();
-        let session = command["sessionId"].as_str().unwrap_or_default();
         let painting =
             method.starts_with("Input.") || method.starts_with("Page.navigate");
-        if let Some(target) = Self::target_of(session).filter(|_| painting) {
+        if let Some(target) = target.filter(|_| painting) {
             sent.extend(self.paint(target));
         }
         (sent, closing)
