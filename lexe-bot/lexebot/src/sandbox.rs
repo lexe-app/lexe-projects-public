@@ -565,6 +565,16 @@ mod seatbelt {
                 // sandbox: `shortcuts run`.
                 "(deny mach-lookup \
                  (global-name \"com.apple.siri.VoiceShortcuts.xpc\"))",
+                // The service that shows an alert as the system's, which
+                // could ask for the user's password in a dialog that
+                // `lexebot` itself never shows.
+                "(deny mach-lookup \
+                 (global-name \"com.apple.UNCUserNotification\"))",
+                // Keystrokes and clicks posted as the user's, which would
+                // drive the apps outside the sandbox. Apple's profile for
+                // its `writeconfig` helper refuses them too, with Apple
+                // events.
+                "(deny hid-control)",
                 // Other processes' control and read ports, which a debugger
                 // reads `lexebot`'s memory through.
                 "(deny mach-priv-task-port mach-task-read (target others))",
@@ -1457,10 +1467,11 @@ mod test {
     }
 
     /// Seatbelt refuses the services by which apps act for a command
-    /// outside the sandbox: Services and Shortcuts.
+    /// outside the sandbox: Services, Shortcuts and system alerts, and
+    /// input posted as the user's.
     #[cfg(target_os = "macos")]
     #[test]
-    fn seatbelt_refuses_services() {
+    fn seatbelt_refuses_services_and_input() {
         let profile =
             seatbelt::profile(&[], &[], &Whitelist::default()).unwrap();
         for rule in [
@@ -1473,6 +1484,9 @@ mod test {
              \"com.apple.appkit.xpc.sandboxedServiceRunner\"))",
             "(deny mach-lookup \
              (global-name \"com.apple.siri.VoiceShortcuts.xpc\"))",
+            "(deny mach-lookup \
+             (global-name \"com.apple.UNCUserNotification\"))",
+            "(deny hid-control)",
         ] {
             assert!(profile.lines().any(|line| line == rule), "{rule}");
         }
