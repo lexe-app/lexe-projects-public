@@ -736,10 +736,11 @@ pub async fn pair(socket: &Path) -> anyhow::Result<()> {
 
 /// `lexebot folders`: the folders shared with the agent, its own first.
 pub async fn folders(socket: &Path) -> anyhow::Result<()> {
+    let home = env::var_os("HOME").context("HOME is not set")?;
     let shared = helpers::folders(socket, LocalRequest::Folders).await?;
-    for Share { path, access } in shared {
-        let path = helpers::shown(&path.to_string_lossy()).into_owned();
-        println!("{path}  {}", access.shown());
+    for share in shared {
+        let path = share.shown(Path::new(&home));
+        println!("{path}  {}", share.access.shown());
     }
     Ok(())
 }
@@ -767,7 +768,7 @@ pub async fn share(
     let shared = helpers::folders(socket, request).await?;
     let share = shared.into_iter().find(|share| share.path == named.real);
     let share = share.context("lexebot didn't share it")?;
-    let path = named.shown();
+    let path = share.shown(Path::new(&home));
     println!("Shared {path}, to {}.", share.access.shown());
     Ok(())
 }

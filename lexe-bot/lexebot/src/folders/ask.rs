@@ -108,7 +108,7 @@ fn offer(folders: &Folders, asker: &mut impl Asker) -> anyhow::Result<()> {
         }
         match share(folders, &typed, asker)? {
             Ok(share) => {
-                let path = helpers::shown(&folders.home, &share.path);
+                let path = share.shown(&folders.home);
                 let access = share.access.shown();
                 asker.say(&format!("Shared {path}, to {access}."));
                 prompt = "Another folder (Enter to finish): ";

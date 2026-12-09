@@ -386,6 +386,14 @@ impl Folders {
     }
 }
 
+impl Share {
+    /// Its path as the agent reads it: from `~` in the home folder at
+    /// `home`, control characters escaped.
+    pub fn shown(&self, home: &Path) -> String {
+        helpers::shown(&helpers::real(home), &self.path)
+    }
+}
+
 impl Access {
     /// What the agent may do, in words.
     pub fn shown(self) -> &'static str {
@@ -722,6 +730,22 @@ mod test {
             path: path.to_owned(),
             access,
         }
+    }
+
+    /// A share reads from `~` in the home folder, found through a link to
+    /// it too, escaped, and in full outside it.
+    #[test]
+    fn a_share_as_shown() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = machine(temp.path()).home;
+        let link = temp.path().join("link");
+        symlink(&home, &link).unwrap();
+        let shown = |path: PathBuf| share(&path, Access::Read).shown(&link);
+
+        assert_eq!(shown(home.clone()), "~");
+        assert_eq!(shown(home.join("docs")), "~/docs");
+        assert_eq!(shown(home.join("a\nb")), r"~/a\nb");
+        assert_eq!(shown(PathBuf::from("/opt/docs")), "/opt/docs");
     }
 
     /// A root where drives mount is governed though missing, so that a drive
