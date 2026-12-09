@@ -265,6 +265,8 @@ struct Servers {
     hold_tenant_reads: bool,
     /// Holds lexe.cloud's tokens until cleared.
     hold_cloud_auth: bool,
+    /// Holds lexe.bot's tokens until cleared.
+    hold_bot_auth: bool,
     /// Holds the relay's attestations of the desktop's host until cleared.
     hold_attestations: bool,
     /// Attests the desktop's host for another nonce, which fails its check.
@@ -3229,6 +3231,7 @@ impl Platform for TestPlatform {
                     || (url.ends_with("/tenant") && servers.hold_tenant_reads)
                     || (url.ends_with("/api/v1/auth")
                         && servers.hold_cloud_auth)
+                    || (url == BOT_AUTH_URL && servers.hold_bot_auth)
                     || (url.contains("/relay/")
                         && url.contains("/attest")
                         && servers.hold_attestations)
@@ -5529,13 +5532,16 @@ fn account_unknown(watch: &Watch) -> bool {
     watch.sync() == Some(&unknown)
 }
 
+/// lexe.bot's route for a token for an account key.
+const BOT_AUTH_URL: &str = "http://bot.test/v1/auth";
+
 /// How many tokens for an account key lexe.bot was asked for.
 fn token_asks(platform: &TestPlatform) -> usize {
     let servers = platform.servers();
     servers
         .urls
         .iter()
-        .filter(|url| url.ends_with("/v1/auth"))
+        .filter(|url| *url == BOT_AUTH_URL)
         .count()
 }
 

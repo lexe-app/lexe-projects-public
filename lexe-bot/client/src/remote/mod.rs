@@ -110,6 +110,8 @@ struct Shared {
     unreadable: bool,
     /// lexe.bot's bearer token for the account key.
     token: Option<Token>,
+    /// While one request mints that token, the others that wait for it.
+    minting: Option<Vec<oneshot::Sender<()>>>,
     /// lexe.cloud's for the user key.
     cloud_token: Option<Token>,
     /// While lexe.bot says that no account has the account key.
@@ -1091,6 +1093,7 @@ impl Ctx {
             shared.epoch += 1;
             shared.unlocked = None;
             shared.token = None;
+            shared.minting = None;
             shared.cloud_token = None;
             shared.unknown_key = None;
             shared.awaiting = None;
@@ -1269,22 +1272,38 @@ impl Ctx {
     // --- Tokens --- //
 
     /// lexe.bot's bearer token for the account key, minted again shortly
-    /// before it expires. Once lexe.bot says that no account has the key,
-    /// it fails at once until [`UnknownKey`]'s wait ends, then asks again.
+    /// before it expires. The account's tasks often need it at once, and
+    /// each mint spends the key's budget at lexe.bot, which the account's
+    /// other devices share. So one request mints it while the rest wait.
+    /// Once lexe.bot says that no account has the key, it fails at once
+    /// until [`UnknownKey`]'s wait ends, then asks again.
     async fn token(&self) -> Result<String, TaskError> {
-        let now_ms = self.platform.now_ms();
-        let now = now_ms / 1000;
         let unknown = || TaskError::Other(ErrorView::account_unknown());
-        {
-            let shared = self.lock();
-            if let Some(token) = shared.token.as_ref().filter(|t| fresh(t, now))
-            {
-                return Ok(token.token.clone());
-            }
-            if shared.unknown_key.as_ref().is_some_and(|k| k.waits(now_ms)) {
-                return Err(unknown());
-            }
-        }
+        let (now, _minting) = loop {
+            let now_ms = self.platform.now_ms();
+            let now = now_ms / 1000;
+            let minted = {
+                let mut shared = self.lock();
+                if let Some(token) =
+                    shared.token.as_ref().filter(|t| fresh(t, now))
+                {
+                    return Ok(token.token.clone());
+                }
+                if shared.unknown_key.as_ref().is_some_and(|k| k.waits(now_ms))
+                {
+                    return Err(unknown());
+                }
+                let Some(waiting) = shared.minting.as_mut() else {
+                    shared.minting = Some(Vec::new());
+                    break (now, Minting(self));
+                };
+                let (done, minted) = oneshot::channel();
+                waiting.push(done);
+                minted
+            };
+            // Whether or not that mint got a token, look again.
+            let _ = minted.await;
+        };
         let signed = self.with_keys(|keys| auth_request(&keys.account, now))?;
         let posted = self.bot.post::<_, AuthResponse>("/auth", &signed, None);
         let response = match posted.await {
@@ -1292,11 +1311,8 @@ impl Ctx {
             Err(e) if e.bot_kind() == Some(BotErrorKind::NotFound) => {
                 let now_ms = self.platform.now_ms();
                 let mut shared = self.lock();
-                let key = match shared.unknown_key.take() {
-                    // A request beside this one was refused first.
-                    Some(key) if key.waits(now_ms) => key,
-                    last => UnknownKey::at(now_ms, last.as_ref()),
-                };
+                let last = shared.unknown_key.take();
+                let key = UnknownKey::at(now_ms, last.as_ref());
                 shared.unknown_key = Some(key);
                 return Err(unknown());
             }
@@ -1309,6 +1325,16 @@ impl Ctx {
             expires_at: response.expires_at,
         });
         Ok(response.token)
+    }
+}
+
+/// Marks a mint of lexe.bot's token in flight until dropped, however the
+/// mint ends, so that those that wait for it then look again.
+struct Minting<'a>(&'a Ctx);
+
+impl Drop for Minting<'_> {
+    fn drop(&mut self) {
+        self.0.lock().minting = None;
     }
 }
 

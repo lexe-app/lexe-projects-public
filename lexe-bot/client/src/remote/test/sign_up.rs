@@ -1,6 +1,7 @@
 //! A new account is ready as soon as its recovery code shows, so that what
 //! the person asks once the code is saved runs, however long the cloud
-//! home's registration takes, and whether or not it fails.
+//! home's registration takes, and whether or not it fails. Its tasks then
+//! start together, and share one token.
 
 use lexe_bot_core::attach::AttachFlow;
 
@@ -59,6 +60,26 @@ async fn a_failed_registration_leaves_the_account_ready() {
     watch.until("the error", |w| !w.errors.is_empty()).await;
     watch.until("the credit history", history_read).await;
     assert!(watch.ready());
+}
+
+/// The new account's tasks and the cloud home's registration each need a
+/// token at once. One ask gets it for them all, as each spends the budget
+/// of tokens that lexe.bot keeps for the account key, which the account's
+/// other devices share.
+#[tokio::test]
+async fn asks_once_for_a_new_accounts_token() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().hold_bot_auth = true;
+    sign_up(&client, &mut watch).await;
+    // Meanwhile, the account's tasks need the token too.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    platform.servers().hold_bot_auth = false;
+    servers_hold(&platform, "the cloud home", |s| !s.homes.is_empty()).await;
+    let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+    watch.until("live", live).await;
+    assert_eq!(token_asks(&platform), 1);
 }
 
 /// Whether the credit history's read ended, and found the history.
