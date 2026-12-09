@@ -267,7 +267,7 @@ struct ServeArgs {
 #[derive(Clone, clap::Args)]
 struct CallArgs {
     #[command(flatten)]
-    computer: ComputerArgs,
+    desktop: DesktopArgs,
     /// Print the answer as JSON, as the service gave it.
     #[arg(long)]
     json: bool,
@@ -448,7 +448,7 @@ struct TabNumber(u32);
 
 /// Your desktop at lexe.cloud, and what its host must prove.
 #[derive(Clone, clap::Args)]
-struct ComputerArgs {
+struct DesktopArgs {
     /// lexe.cloud's URL.
     #[arg(
         long,
@@ -1226,8 +1226,8 @@ async fn answer(
 ) -> anyhow::Result<Option<serde_json::Value>> {
     let StepArgs { call, session } = args;
     let began = Instant::now();
-    let computer = computer(&call.computer)?;
-    let (mut stream, timings) = computer.open(Stream::Browser).await?;
+    let desktop = desktop(&call.desktop)?;
+    let (mut stream, timings) = desktop.open(Stream::Browser).await?;
 
     let stepped = Instant::now();
     let request = Request {
@@ -1257,7 +1257,7 @@ async fn answer(
 }
 
 /// Your desktop at lexe.cloud, as `args` name it.
-fn computer(args: &ComputerArgs) -> anyhow::Result<DesktopClient> {
+fn desktop(args: &DesktopArgs) -> anyhow::Result<DesktopClient> {
     let root_secret = read_root_secret(&args.root_secret_file)?;
     // clap takes one of the two.
     let trust = match &args.log_policy {
@@ -1555,8 +1555,8 @@ mod test {
     /// `args` as a `browser` command, on a desktop.
     fn browser(args: &[&str]) -> Result<BrowserCommand, clap::Error> {
         let base = ["lexe-cloud", "browser"];
-        let computer = ["--allow-fake-host", "--root-secret-file", "r.hex"];
-        let args = base.iter().chain(args).chain(&computer);
+        let desktop = ["--allow-fake-host", "--root-secret-file", "r.hex"];
+        let args = base.iter().chain(args).chain(&desktop);
         match Args::try_parse_from(args)?.command {
             Command::Browser(command) => Ok(command),
             _ => unreachable!(),

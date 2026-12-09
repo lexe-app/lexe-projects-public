@@ -22,11 +22,11 @@ struct Rig<B = FakeBrowser> {
 impl Rig {
     /// A service on a fake browser that serves the shop and its next page.
     fn new() -> Self {
-        let (browser, computer) = FakeBrowser::on_machine();
+        let (browser, machine) = FakeBrowser::on_machine();
         browser.serve(SHOP, shop("Cart: empty"));
         browser.serve(NEXT, next());
         let (command, display) = ("test-browser".to_owned(), ":7".to_owned());
-        let service = Arc::new(Service::on(computer, command, display));
+        let service = Arc::new(Service::on(machine, command, display));
         Self { browser, service }
     }
 }
@@ -42,8 +42,8 @@ impl Rig<()> {
         let command = env::var(Self::COMMAND_VAR).ok()?;
         let display = env::var(Self::DISPLAY_VAR);
         let display = display.unwrap_or_else(|_| ":1".to_owned());
-        let computer = Arc::new(ThisComputer::new(home.to_owned()));
-        let service = Arc::new(Service::on(computer, command, display));
+        let machine = Arc::new(ThisMachine::new(home.to_owned()));
+        let service = Arc::new(Service::on(machine, command, display));
         Some(Self {
             browser: (),
             service,
@@ -291,7 +291,7 @@ async fn a_download_comes_in_chunks() {
     let file = (0..MAX_CHUNK + 3).map(|n| n as u8).collect::<Vec<_>>();
     let path = format!("{DOWNLOADS}/{name}");
     rig.service
-        .computer
+        .machine
         .write(path.as_ref(), &file)
         .await
         .unwrap();
@@ -1001,10 +1001,9 @@ async fn dialogs_and_downloads_are_seen() {
 async fn reads_are_bounded() {
     let rig = Rig::new();
     rig.open("s", SHOP).await;
-    let (driver, computer) = (&rig.service.driver, &*rig.service.computer);
+    let (driver, machine) = (&rig.service.driver, &*rig.service.machine);
     let session = Some(Session::new(b"s").unwrap());
-    let (loaded, _) =
-        driver.read(computer, session, &mut |_| ()).await.unwrap();
+    let (loaded, _) = driver.read(machine, session, &mut |_| ()).await.unwrap();
     let all = loaded.text.view(page::View::Full);
     let read = |step: ReadStep, max: usize| {
         let happened = driver::Happened::default();
@@ -1123,7 +1122,7 @@ async fn steps_are_bounded_in_time() {
     rig.read("s").await;
     rig.open("t", NEXT).await;
     let tabs = format!("{DIR}/tabs.json");
-    let tabs = rig.service.computer.read(tabs.as_ref(), None).await;
+    let tabs = rig.service.machine.read(tabs.as_ref(), None).await;
     serde_json::from_slice::<Value>(&tabs.unwrap().data).unwrap();
 }
 
@@ -1376,7 +1375,7 @@ async fn uploads_are_kept_a_while() {
     upload("s", add).await.unwrap();
     let path = format!("{}/photo.png", folder(1));
     assert_eq!(rig.browser.files(), [[format!("/home/agent/{path}")]]);
-    let file = rig.service.computer.read(Path::new(&path), None).await;
+    let file = rig.service.machine.read(Path::new(&path), None).await;
     assert_eq!(file.unwrap().data, b"s");
     assert!(rig.browser.removed().is_empty());
 
@@ -1475,9 +1474,9 @@ async fn uploads_are_checked() {
 /// The service's start removes the files of its last run's uploads.
 #[tokio::test]
 async fn a_start_removes_the_last_uploads() {
-    let (fake, computer) = FakeBrowser::on_machine();
+    let (fake, machine) = FakeBrowser::on_machine();
     let (command, display) = ("test-browser".to_owned(), ":7".to_owned());
-    let service = Service::on(computer, command, display);
+    let service = Service::on(machine, command, display);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     LxTask::spawn("browser service", serve(listener, service)).detach();

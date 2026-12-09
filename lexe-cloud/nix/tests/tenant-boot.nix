@@ -737,7 +737,7 @@ in
         open_page(slot1)
         sleep(1, slot1, xfconfd_stopped=True)
 
-    with subtest("and again on the same ones, Brave's lock naming another computer"):
+    with subtest("and again on the same ones, Brave's lock naming another machine"):
         boot(2, slot1, brave_elsewhere=True)
         brave_quit(slot1)
         brave_restored(slot1)

@@ -24,11 +24,11 @@ use tokio::{
 };
 
 /// This container, whose home directory is `home`.
-pub struct ThisComputer {
+pub struct ThisMachine {
     home: PathBuf,
 }
 
-impl ThisComputer {
+impl ThisMachine {
     /// The most bytes of a command's output, on each of stdout and stderr,
     /// that are kept. The rest is read and dropped, so that the command
     /// doesn't block on a full pipe.
@@ -74,7 +74,7 @@ impl ThisComputer {
 }
 
 #[async_trait]
-impl Machine for ThisComputer {
+impl Machine for ThisMachine {
     async fn ready(&self) -> Result<(), MachineError> {
         Ok(())
     }
@@ -212,9 +212,9 @@ mod test {
     #[tokio::test]
     async fn commands_run_in_the_home_with_their_input() {
         let home = tempfile::tempdir().unwrap();
-        let computer = ThisComputer::new(home.path().to_owned());
+        let machine = ThisMachine::new(home.path().to_owned());
         let script = "pwd; echo \"$GREETING\"; cat; echo oops >&2; exit 3";
-        let output = computer
+        let output = machine
             .exec(Exec {
                 env: vec![("GREETING".to_owned(), "hi".to_owned())],
                 stdin: b"typed".to_vec(),
@@ -229,7 +229,7 @@ mod test {
         assert_eq!(output.stderr, b"oops\n");
         assert_eq!(output.status, Some(ExitStatus::Code(3)));
 
-        let missing = computer.exec(exec(&["no-such-command-here"])).await;
+        let missing = machine.exec(exec(&["no-such-command-here"])).await;
         assert!(matches!(missing, Err(MachineError::Other(_))));
     }
 
@@ -238,9 +238,9 @@ mod test {
     #[tokio::test]
     async fn commands_are_bounded() {
         let home = tempfile::tempdir().unwrap();
-        let computer = ThisComputer::new(home.path().to_owned());
+        let machine = ThisMachine::new(home.path().to_owned());
         let started = Instant::now();
-        let output = computer
+        let output = machine
             .exec(Exec {
                 timeout: Some(Duration::from_millis(200)),
                 ..exec(&["sleep", "10"])
@@ -250,11 +250,11 @@ mod test {
         assert_eq!(output.status, Some(ExitStatus::Killed));
         assert!(started.elapsed() < Duration::from_secs(5));
 
-        let output = computer
+        let output = machine
             .exec(exec(&["sh", "-c", "head -c 3000000 /dev/zero"]))
             .await
             .unwrap();
-        assert_eq!(output.stdout.len() as u64, ThisComputer::MAX_OUTPUT);
+        assert_eq!(output.stdout.len() as u64, ThisMachine::MAX_OUTPUT);
         assert_eq!(output.status, Some(ExitStatus::Code(0)));
     }
 
@@ -263,24 +263,24 @@ mod test {
     #[tokio::test]
     async fn files_are_the_homes() {
         let home = tempfile::tempdir().unwrap();
-        let computer = ThisComputer::new(home.path().to_owned());
+        let machine = ThisMachine::new(home.path().to_owned());
         let file = Path::new("a/b/file");
-        computer.write(file, b"0123456789").await.unwrap();
+        machine.write(file, b"0123456789").await.unwrap();
         let written = fs::read(home.path().join(file)).await.unwrap();
         assert_eq!(written, b"0123456789");
 
-        let read = computer.read(file, None).await.unwrap();
+        let read = machine.read(file, None).await.unwrap();
         assert_eq!((read.data.as_slice(), read.size), (&b"0123456789"[..], 10));
-        let read = computer.read(file, Some(2..5)).await.unwrap();
+        let read = machine.read(file, Some(2..5)).await.unwrap();
         assert_eq!((read.data.as_slice(), read.size), (&b"234"[..], 10));
-        let read = computer.read(file, Some(8..100)).await.unwrap();
+        let read = machine.read(file, Some(8..100)).await.unwrap();
         assert_eq!(read.data, b"89");
 
         let moved = Path::new("moved");
-        computer.rename(file, moved).await.unwrap();
-        let gone = computer.read(file, None).await;
+        machine.rename(file, moved).await.unwrap();
+        let gone = machine.read(file, None).await;
         assert!(matches!(gone, Err(MachineError::NotFound(_))));
-        assert_eq!(computer.read(moved, None).await.unwrap().size, 10);
+        assert_eq!(machine.read(moved, None).await.unwrap().size, 10);
     }
 
     /// A connection reaches a port of the loopback.
@@ -288,10 +288,10 @@ mod test {
     async fn connections_reach_the_loopback() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let computer = ThisComputer::new(PathBuf::from("/"));
+        let machine = ThisMachine::new(PathBuf::from("/"));
         let accepted =
             LxTask::spawn("accept", async move { listener.accept().await });
-        let mut connection = computer.connect(port).await.unwrap();
+        let mut connection = machine.connect(port).await.unwrap();
         connection.write_all(b"hi").await.unwrap();
         let (mut stream, _) = accepted.await.unwrap().unwrap();
         let mut heard = [0; 2];

@@ -689,7 +689,7 @@ mod test {
     /// After a start, a service that isn't up yet is tried again until it
     /// answers.
     #[tokio::test]
-    async fn a_started_computers_service_is_awaited() {
+    async fn a_started_desktops_service_is_awaited() {
         let (opened, tries) = open_fake(true, 2, NO_DESKTOP).await;
         opened.unwrap();
         assert_eq!(tries, 3);

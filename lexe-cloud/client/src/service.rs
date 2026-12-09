@@ -34,7 +34,7 @@ use crate::{
         Read, ReadStep, Reply, Request, STEP_TIMEOUT, Saved, Screenshot, Shown,
         Step, StepError, Tab, Tabs, View, Words,
     },
-    computer::ThisComputer,
+    machine::ThisMachine,
 };
 
 #[cfg(test)]
@@ -130,7 +130,7 @@ const WORDS: driver::Words = driver::Words {
 /// The browser a service drives, and the container it runs in.
 pub struct Service {
     driver: Driver,
-    computer: Arc<dyn Machine>,
+    machine: Arc<dyn Machine>,
     uploads: Mutex<Uploads>,
 }
 
@@ -175,14 +175,14 @@ impl Service {
     /// The service of this container's browser: `command`, on the `PATH`,
     /// shown on the X display `display`.
     pub fn new(command: String, display: String) -> anyhow::Result<Self> {
-        let computer = Arc::new(ThisComputer::from_env()?);
-        Ok(Self::on(computer, command, display))
+        let machine = Arc::new(ThisMachine::from_env()?);
+        Ok(Self::on(machine, command, display))
     }
 
-    /// The service of the browser on `computer`: `command`, shown on
+    /// The service of the browser on `machine`: `command`, shown on
     /// `display`.
     pub fn on(
-        computer: Arc<dyn Machine>,
+        machine: Arc<dyn Machine>,
         command: String,
         display: String,
     ) -> Self {
@@ -198,7 +198,7 @@ impl Service {
         };
         Self {
             driver: Driver::with_words(config, WORDS),
-            computer,
+            machine,
             uploads: Mutex::default(),
         }
     }
@@ -254,7 +254,7 @@ impl Service {
         session: Session,
         step: Step,
     ) -> Result<serde_json::Value, StepError> {
-        let (driver, computer) = (&self.driver, &*self.computer);
+        let (driver, machine) = (&self.driver, &*self.machine);
         let session = Some(session);
         let say = &mut |_: &str| ();
         let answer = match step {
@@ -263,14 +263,14 @@ impl Service {
             }),
             Step::Open { url } => {
                 let url = web_url(&url)?;
-                let outcome = driver.open(computer, session, &url, say).await;
+                let outcome = driver.open(machine, session, &url, say).await;
                 json(acted(outcome?))
             }
             Step::Back => self.act(session, Act::Back).await?,
             Step::Forward => self.act(session, Act::Forward).await?,
             Step::Reload => self.act(session, Act::Reload).await?,
             Step::Read(step) => {
-                let read = driver.read(computer, session, say).await;
+                let read = driver.read(machine, session, say).await;
                 let (loaded, happened) = read?;
                 json(read_lines(&loaded, happened, &step, MAX_READ_BYTES)?)
             }
@@ -310,16 +310,16 @@ impl Service {
                 self.act(session, act).await?
             }
             Step::Tabs => {
-                let listed = driver.tabs(computer, session, say).await;
+                let listed = driver.tabs(machine, session, say).await;
                 json(tabs(listed?))
             }
             Step::Switch { number } => {
-                let switched = driver.switch(computer, session, number, say);
+                let switched = driver.switch(machine, session, number, say);
                 let (loaded, happened) = switched.await?;
                 json(showing(&loaded, happened))
             }
             Step::Close { number } => {
-                let listed = driver.close(computer, session, number, say).await;
+                let listed = driver.close(machine, session, number, say).await;
                 // The tab went, though its close fails if the browser went
                 // with it.
                 let last = matches!(
@@ -335,7 +335,7 @@ impl Service {
             Step::NewTab { url } => {
                 let url = url.as_deref().map(web_url).transpose()?;
                 let opened =
-                    driver.open_tab(computer, session, url.as_ref(), say);
+                    driver.open_tab(machine, session, url.as_ref(), say);
                 json(acted(opened.await?))
             }
             Step::Page => json(self.page(session).await?),
@@ -346,7 +346,7 @@ impl Service {
             Step::WaitForLoad { timeout_ms } => {
                 let timeout = wait_timeout(timeout_ms)?;
                 let what = "The page didn't load";
-                let settled = driver.settle(computer, session, timeout, say);
+                let settled = driver.settle(machine, session, timeout, say);
                 let settled = async { Ok(settled.await?) };
                 let settled = wait_within(timeout, what, settled).await?;
                 let (loaded, happened) = settled;
@@ -365,11 +365,11 @@ impl Service {
                 json(waited.await?)
             }
             Step::Screenshot { full } => {
-                let shot = driver.screenshot(computer, session, full, say);
+                let shot = driver.screenshot(machine, session, full, say);
                 json(Screenshot { png: shot.await? })
             }
             Step::Eval { script } => {
-                let value = driver.eval(computer, session, script, say).await?;
+                let value = driver.eval(machine, session, script, say).await?;
                 json(Evaluated { value })
             }
             Step::Upload {
@@ -408,9 +408,9 @@ impl Service {
         let mut seen = Happened::default();
         let waiting = async move {
             loop {
-                let computer = &*self.computer;
+                let machine = &*self.machine;
                 let (loaded, happened) =
-                    self.driver.read(computer, session, say).await?;
+                    self.driver.read(machine, session, say).await?;
                 let mut found =
                     read_lines(&loaded, happened, &step, MAX_READ_BYTES)?;
                 add(&mut seen, mem::take(&mut found.happened));
@@ -427,7 +427,7 @@ impl Service {
     /// `session`'s tab, as [`Step::Tabs`] lists it.
     async fn page(&self, session: Option<Session>) -> Result<Tab, StepError> {
         let say = &mut |_: &str| ();
-        let listed = self.driver.tabs(&*self.computer, session, say).await?;
+        let listed = self.driver.tabs(&*self.machine, session, say).await?;
         let mut tabs = tabs(listed).tabs.into_iter();
         let here = tabs.find(|tab| tab.in_use == Some(InUse::Here));
         here.ok_or_else(|| failed(NO_TAB))
@@ -445,9 +445,9 @@ impl Service {
         let say = &mut |_: &str| ();
         let waiting = async move {
             loop {
-                let computer = &*self.computer;
+                let machine = &*self.machine;
                 let selects =
-                    self.driver.selects(computer, session, selector, say);
+                    self.driver.selects(machine, session, selector, say);
                 if selects.await? {
                     return self.page(session).await;
                 }
@@ -494,11 +494,11 @@ impl Service {
         self.remove_uploads(oldest).await;
 
         let path = format!("{UPLOADS}/{folder}/{name}");
-        let written = self.computer.write(Path::new(&path), &file).await;
+        let written = self.machine.write(Path::new(&path), &file).await;
         drop(file);
         let acted = match written {
             Ok(()) => self.act(session, Act::Upload { reference, path }).await,
-            Err(e) => Err(computer_failed(e)),
+            Err(e) => Err(machine_failed(e)),
         };
         let tab = match acted {
             Ok(_) => self.page(session).await.ok(),
@@ -531,11 +531,11 @@ impl Service {
         browser::check_file_name(name)?;
         let path = format!("{DOWNLOADS}/{name}");
         let range = from..from.saturating_add(MAX_CHUNK as u64);
-        let read = self.computer.read(Path::new(&path), Some(range)).await;
+        let read = self.machine.read(Path::new(&path), Some(range)).await;
         let read = read.map_err(|e| match e {
             MachineError::NotFound(_) =>
                 failed(format!("No file {name} in the Downloads folder")),
-            e => computer_failed(e),
+            e => machine_failed(e),
         })?;
         let end = from.saturating_add(read.data.len() as u64);
         Ok(json(Chunk {
@@ -568,7 +568,7 @@ impl Service {
             argv: rm.into_iter().chain(paths).collect(),
             ..Exec::default()
         };
-        let _ = self.computer.exec(exec).await;
+        let _ = self.machine.exec(exec).await;
     }
 
     /// Does `act` in `session`'s tab: an [`Acted`].
@@ -577,9 +577,9 @@ impl Service {
         session: Option<Session>,
         act: Act,
     ) -> Result<serde_json::Value, StepError> {
-        let computer = &*self.computer;
+        let machine = &*self.machine;
         let say = &mut |_: &str| ();
-        let outcome = self.driver.act(computer, session, act, say).await;
+        let outcome = self.driver.act(machine, session, act, say).await;
         Ok(json(acted(outcome?)))
     }
 }
@@ -747,8 +747,8 @@ fn malformed(msg: impl Into<String>) -> StepError {
 }
 
 /// The container's failure, as a step's.
-fn computer_failed(error: MachineError) -> StepError {
-    StepError::new(ErrorKind::Computer, error.to_string())
+fn machine_failed(error: MachineError) -> StepError {
+    StepError::new(ErrorKind::Machine, error.to_string())
 }
 
 fn failed(msg: impl Into<String>) -> StepError {
@@ -824,7 +824,7 @@ fn key_named(name: &str) -> Result<Key, StepError> {
 impl From<DriverError> for StepError {
     fn from(error: DriverError) -> Self {
         match error {
-            DriverError::Computer(e) => computer_failed(e),
+            DriverError::Computer(e) => machine_failed(e),
             DriverError::Failed(why) => failed(why),
             DriverError::Refused { why, named, words } => {
                 let named = match named {

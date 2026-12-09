@@ -470,7 +470,8 @@ pub enum ErrorKind {
     /// [`Words`].
     Refused,
     /// The container the browser runs in failed.
-    Computer,
+    #[serde(rename = "computer")]
+    Machine,
     /// The answer is larger than a reply can be.
     TooLarge,
     /// A wait ended before what it waited for came.
@@ -524,7 +525,7 @@ impl ErrorKind {
             Self::UnknownStep => "unknown_step",
             Self::Failed => "failed",
             Self::Refused => "refused",
-            Self::Computer => "computer",
+            Self::Machine => "computer",
             Self::TooLarge => "too_large",
             Self::TimedOut => "timed_out",
             Self::Other => "other",
@@ -747,7 +748,7 @@ mod test {
         };
         assert_eq!(error.kind, ErrorKind::Other);
         // The machine's kind keeps its first name.
-        let kind = serde_json::to_value(ErrorKind::Computer).unwrap();
+        let kind = serde_json::to_value(ErrorKind::Machine).unwrap();
         assert_eq!(kind, "computer");
 
         for kind in [
@@ -756,7 +757,7 @@ mod test {
             ErrorKind::UnknownStep,
             ErrorKind::Failed,
             ErrorKind::Refused,
-            ErrorKind::Computer,
+            ErrorKind::Machine,
             ErrorKind::TooLarge,
             ErrorKind::TimedOut,
         ] {
