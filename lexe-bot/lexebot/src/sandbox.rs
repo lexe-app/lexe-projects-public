@@ -604,13 +604,8 @@ mod bubblewrap {
         whitelist: &Whitelist,
     ) -> Result<Vec<String>, String> {
         let reach = |path: &Path| whitelist.reach(path);
-        // The reach at `path` before a mount there: none at a root, which is
-        // emptied, and else its folder's.
-        let outer =
-            |path: &Path| match whitelist.roots.iter().any(|r| r == path) {
-                true => Reach::None,
-                false => path.parent().map_or(Reach::Change, reach),
-            };
+        // The reach at `path` before a mount there: its folder's.
+        let outer = |path: &Path| path.parent().map_or(Reach::Change, reach);
         let mut args = vec![
             helpers::utf8(program)?,
             // A user namespace of its own, even where bwrap is set-user-ID:
@@ -621,33 +616,26 @@ mod bubblewrap {
             "/".to_owned(),
             "/".to_owned(),
         ];
-        // Each root emptied, as is each guarded folder that is reached.
-        // Each is made read-only last, once what is mounted in it has its
-        // mount point, so that a command can't write there and find nothing
-        // next time.
-        let mut emptied = Vec::new();
-        for root in &whitelist.roots {
-            // A missing root can't be mounted on, so a drive mounted there
-            // while the command runs is in its reach.
-            if !root.exists() {
-                continue;
-            }
-            let root = helpers::utf8(root)?;
-            args.extend(["--tmpfs".to_owned(), root.clone()]);
-            emptied.push(root);
-        }
-        // Then, shallow to deep, as a later mount on a directory covers
-        // those under it: each place whose reach differs from its folder's,
-        // and each directory above a protected place that commands reach,
-        // made a mount point, which can't be renamed to take the place out
-        // from under its mount.
+        // Each root and place whose reach differs from its folder's, so
+        // that a root is emptied unless shared whole, and each directory
+        // above a protected place that commands reach, made a mount point,
+        // which can't be renamed to take the place out from under its
+        // mount. A later mount on a directory covers those under it, so they
+        // go shallow to deep. The roots go among them, as a directory above
+        // a root is pinned where the user can write its folder, as in `/tmp`.
+        let roots = whitelist.roots.iter();
         let places = helpers::ordered(whitelist).into_iter();
-        let places = places.map(|place| &place.path);
+        let places = roots.chain(places.map(|place| &place.path));
         let places = places.filter(|path| reach(path) != outer(path));
         let pinned = pinned.iter().filter(|dir| reach(dir) > Reach::None);
         let mut mounts = places.chain(pinned).collect::<Vec<_>>();
         mounts.sort_by_key(|path| (path.components().count(), *path));
         mounts.dedup();
+        // Each folder emptied is made read-only last, once what is mounted
+        // in it has its mount point, so that a command can't write there and
+        // find nothing next time. A root shared whole isn't emptied, as its
+        // remount would then make the share mounted over it read-only.
+        let mut emptied = Vec::new();
         for path in mounts {
             let shown = helpers::utf8(path)?;
             // A link's own path can't be mounted on, so in an emptied folder
@@ -663,6 +651,8 @@ mod bubblewrap {
                 }
                 continue;
             }
+            // A missing path can't be mounted on, so a drive mounted at a
+            // missing root while the command runs is in its reach.
             if !path.exists() {
                 continue;
             }
@@ -956,7 +946,69 @@ mod test {
         assert_eq!(masked(args()), (true, true));
     }
 
-    /// Bubblewrap empties each root, then mounts, shallow to deep, each
+    /// Bubblewrap mounts a directory pinned above a root, as where the user
+    /// can write the folder of one above the home folder, before it empties
+    /// the root, which the directory's mount would otherwise cover.
+    #[test]
+    fn bubblewrap_pins_above_a_root_before_emptying_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let machine = temp.join("machine");
+        let (home, state_dir) = (machine.join("home"), machine.join("state"));
+        for dir in [&home, &state_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: Vec::new(),
+        };
+        let protected = [Protected {
+            path: state_dir.clone(),
+            access: Access::None,
+        }];
+        let pinned = [temp.clone(), machine.clone()];
+
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(program, &protected, &pinned, &whitelist);
+        let [temp, machine, home, state_dir] =
+            [temp, machine, home, state_dir].map(|p| p.display().to_string());
+        let expected = format!(
+            "--bind {temp} {temp} --bind {machine} {machine} --tmpfs {home} \
+             --tmpfs {state_dir} --remount-ro {home}"
+        );
+        assert_eq!(mounts(&args.unwrap()).join(" "), expected);
+    }
+
+    /// Bubblewrap leaves a root shared whole to change as it is, with no
+    /// mount of its own: emptied, its remount would make the share
+    /// read-only.
+    #[test]
+    fn bubblewrap_leaves_a_root_shared_whole_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        for dir in [".ssh", "docs"] {
+            fs::create_dir(home.join(dir)).unwrap();
+        }
+        let place = |path, kind| Place { path, kind };
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: vec![
+                place(home.clone(), PlaceKind::Shared(Reach::Change)),
+                place(home.join("docs"), PlaceKind::Shared(Reach::Read)),
+                place(home.join(".ssh"), PlaceKind::Guarded),
+            ],
+        };
+
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(program, &[], &[], &whitelist);
+        let [ssh, docs] =
+            [".ssh", "docs"].map(|rel| home.join(rel).display().to_string());
+        let expected =
+            format!("--tmpfs {ssh} --ro-bind {docs} {docs} --remount-ro {ssh}");
+        assert_eq!(mounts(&args.unwrap()).join(" "), expected);
+    }
+
+    /// Bubblewrap mounts, shallow to deep, each root, emptied, and each
     /// place whose reach differs from its folder's, remakes a tool's link,
     /// and masks only the protected places that commands reach.
     #[test]
@@ -1031,5 +1083,10 @@ mod test {
             ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--"].map(str::to_owned),
         );
         assert_eq!(args.unwrap(), expected);
+    }
+
+    /// The arguments that mount, between bubblewrap's own and the command's.
+    fn mounts(args: &[String]) -> &[String] {
+        &args[5..args.len() - 3]
     }
 }

@@ -161,6 +161,91 @@ impl World {
     }
 }
 
+/// A machine whose home folder lies deep in a folder the user can write,
+/// beside its state directory, so that the directories above it are pinned:
+/// the sandbox of its walls, which must be in force.
+struct DeepHome {
+    _temp: TempDir,
+    home: PathBuf,
+    wrapper: Vec<String>,
+}
+
+impl DeepHome {
+    /// The machine, its home folder shared whole if `whole`, or `None` where
+    /// bubblewrap can't run at all, as without user namespaces, which it
+    /// says.
+    async fn new(whole: bool) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        if let Err(why) = Self::bubblewrap_runs() {
+            eprintln!("Skipped, as bubblewrap can't run here: {why}");
+            return None;
+        }
+        // In `/tmp`, which every user can write.
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = temp.path().canonicalize().unwrap().join("machine");
+        let (home, state_dir) = (dir.join("home"), dir.join("state"));
+        for dir in [&home, &state_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(state_dir.join("secret"), "the secret").unwrap();
+        fs::write(home.join("notes.txt"), "hi").unwrap();
+        let shared = match whole {
+            true => json!([{ "path": home, "access": "change" }]),
+            false => json!([]),
+        };
+        let list = json!({ "version": 1, "shared": shared });
+        fs::write(state_dir.join("folders.json"), list.to_string()).unwrap();
+        let machine = Machine {
+            tmux: vec![home.join("tmux")],
+            own_tmux: home.join("own-tmux"),
+            #[cfg(target_os = "linux")]
+            config: home.join(".config"),
+            ..Machine::of(&home, &state_dir)
+        };
+        match Walls::build(&machine, true).await.unwrap().sandbox {
+            Sandbox::InForce(wrapper) => Some(Self {
+                _temp: temp,
+                home,
+                wrapper,
+            }),
+            Sandbox::Off(why) => panic!("The sandbox is off: {why}"),
+        }
+    }
+
+    /// Runs `command` in the sandbox, its `~/` the home folder: its output,
+    /// or if it fails, its errors.
+    fn run(&self, command: &str) -> Result<String, String> {
+        let home = format!("{}/", self.home.display());
+        let command = command.replace("~/", &home);
+        let (program, args) = self.wrapper.split_first().unwrap();
+        let output = process::Command::new(program)
+            .args(args)
+            .args(["/bin/sh", "-c", &command])
+            .output()
+            .unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        match output.status.success() {
+            true => Ok(text(&output.stdout)),
+            false => Err(text(&output.stderr)),
+        }
+    }
+
+    /// Why bubblewrap can't run a command here, whatever its mounts, if it
+    /// can't.
+    #[cfg(target_os = "linux")]
+    fn bubblewrap_runs() -> Result<(), String> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let output = process::Command::new(Machine::trusted_bwrap(&path)?)
+            .args(["--unshare-user", "--dev-bind", "/", "/", "true"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
+    }
+}
+
 /// A command in the sandbox can't read the state directory however it gets
 /// there, nor reach `lexebot`'s socket, nor move it away; it still does what
 /// the user can elsewhere.
@@ -848,6 +933,35 @@ async fn a_change_to_the_list_holds_for_the_next_command() {
     world.shell("echo there >> ~/notes.txt").await.unwrap();
     let notes = fs::read_to_string(home.join("notes.txt")).unwrap();
     assert_eq!(notes, "hithere\n");
+}
+
+/// With the home folder deep in a folder the user can write, the
+/// directories above it are pinned, and the sandbox still holds: a command
+/// reaches only what is shared there, and nothing of the state directory.
+#[tokio::test]
+async fn a_home_deep_in_a_writable_folder_is_closed() {
+    let Some(deep) = DeepHome::new(false).await else {
+        return;
+    };
+    deep.run("cat ~/notes.txt").unwrap_err();
+    let listed = deep.run("ls -A ~/");
+    assert!(!format!("{listed:?}").contains("notes"), "{listed:?}");
+    deep.run("echo x > ~/new.txt").unwrap_err();
+    deep.run("cat ~/../state/secret").unwrap_err();
+    deep.run("echo x > ~/lexebot/new.txt").unwrap();
+    assert!(deep.home.join("lexebot/new.txt").exists());
+}
+
+/// With the home folder shared whole, a command changes what is in it.
+#[tokio::test]
+async fn a_home_shared_whole_can_be_changed() {
+    let Some(deep) = DeepHome::new(true).await else {
+        return;
+    };
+    deep.run("echo there >> ~/notes.txt").unwrap();
+    let notes = fs::read_to_string(deep.home.join("notes.txt")).unwrap();
+    assert_eq!(notes, "hithere\n");
+    deep.run("cat ~/../state/secret").unwrap_err();
 }
 
 #[cfg(target_os = "macos")]
