@@ -818,6 +818,42 @@ async fn nothing_comes_through_from_a_runtime_directory_a_command_made() {
     world.refused(&secret).await;
 }
 
+/// A command can't see the shared memory that the user's programs made,
+/// in `/dev/shm` or System V's, and its own still works.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_cant_see_shared_memory_made_outside() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    let shm = format!("/dev/shm/lexe-bot-test-{}", process::id());
+    fs::write(&shm, "the secret").unwrap();
+    let read = world.shell(&format!("cat {shm}")).await;
+    fs::remove_file(&shm).unwrap();
+    assert!(!format!("{read:?}").contains("the secret"), "{read:?}");
+    assert!(read.is_err());
+
+    // A message queue, which `ipcs` reports missing with no error.
+    let made = process::Command::new("ipcmk").arg("-Q").output().unwrap();
+    let made = String::from_utf8(made.stdout).unwrap();
+    let id = made.trim().rsplit(' ').next().unwrap();
+    let queue = format!("ipcs -q -i {id} 2>&1");
+    let outside = process::Command::new("/bin/sh")
+        .args(["-c", &queue])
+        .output()
+        .unwrap();
+    let inside = world.shell(&queue).await;
+    let _ = process::Command::new("ipcrm").args(["-q", id]).status();
+    let outside = String::from_utf8(outside.stdout).unwrap();
+    assert!(!outside.contains("not found"), "{outside}");
+    assert!(inside.unwrap().contains("not found"));
+
+    let own = "python3 -I -c 'from multiprocessing import shared_memory; \
+               memory = shared_memory.SharedMemory(create=True, size=8); \
+               memory.close(); memory.unlink()'";
+    world.shell(own).await.unwrap();
+}
+
 /// `ps` runs in the sandbox, outside it, as `/bin/ps` only: another program
 /// of its name is sandboxed.
 #[cfg(target_os = "macos")]

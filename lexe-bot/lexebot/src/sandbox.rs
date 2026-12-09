@@ -761,6 +761,9 @@ mod bubblewrap {
             // the kernel then refuses commands other processes' `/proc`
             // entries and ptrace, which lead around the mount namespace.
             "--unshare-user".to_owned(),
+            // An IPC namespace of its own, without the System V shared
+            // memory, semaphores and message queues of the user's programs.
+            "--unshare-ipc".to_owned(),
             "--dev-bind".to_owned(),
             "/".to_owned(),
             "/".to_owned(),
@@ -837,6 +840,12 @@ mod bubblewrap {
             }
             replaced.push((dir, bridges));
         }
+        // POSIX shared memory, emptied for each command.
+        if let Some(shm) = &session.shm
+            && reach(shm) > Reach::None
+        {
+            args.extend(["--tmpfs".to_owned(), helpers::utf8(shm)?]);
+        }
         // Whether `path` is gone with a runtime directory replaced.
         let gone = |path: &Path| {
             replaced.iter().any(|(dir, bridges)| {
@@ -885,6 +894,8 @@ mod bubblewrap {
         /// Commands' own runtime directory, which replaces each of
         /// `runtime`.
         pub own_runtime: PathBuf,
+        /// `/dev/shm`, if there.
+        pub shm: Option<PathBuf>,
         /// Whether commands reach `~/.gnupg`, and with it the user's
         /// gpg-agent.
         pub gnupg: bool,
@@ -953,6 +964,7 @@ mod bubblewrap {
                 runtime,
                 sealed,
                 own_runtime: start::resolved(&own_runtime),
+                shm: Path::new("/dev/shm").canonicalize().ok(),
                 gnupg: reached(".gnupg"),
             })
         }
@@ -1828,6 +1840,7 @@ mod test {
         let mut expected = vec![
             "/usr/bin/bwrap".to_owned(),
             "--unshare-user".to_owned(),
+            "--unshare-ipc".to_owned(),
             "--dev-bind".to_owned(),
             "/".to_owned(),
             "/".to_owned(),
@@ -1902,6 +1915,7 @@ mod test {
                 sealed: vec![xdg.clone(), by_uid.clone()],
                 own_runtime: own.clone(),
                 gnupg,
+                ..Session::default()
             };
             let program = Path::new("/usr/bin/bwrap");
             let args = bubblewrap::args(
@@ -1977,6 +1991,28 @@ mod test {
         fs::remove_dir(run.join("gnupg")).unwrap();
         fs::write(run.join("gnupg"), "").unwrap();
         assert!(bridges(vec![run.clone()]).is_empty());
+    }
+
+    /// Bubblewrap gives commands an IPC namespace of their own, and empties
+    /// `/dev/shm` for each.
+    #[test]
+    fn bubblewrap_gives_commands_their_own_shared_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let shm = temp.path().canonicalize().unwrap();
+        let session = Session {
+            shm: Some(shm.clone()),
+            ..Session::default()
+        };
+        let program = Path::new("/usr/bin/bwrap");
+        let whitelist = Whitelist::default();
+        let args = bubblewrap::args(program, &[], &[], &whitelist, &session);
+        let args = args.unwrap();
+        let head = ["--unshare-user", "--unshare-ipc", "--dev-bind", "/", "/"];
+        assert_eq!(args[1..6], head);
+        assert_eq!(
+            mounts(&args).join(" "),
+            format!("--tmpfs {}", shm.display())
+        );
     }
 
     /// The user's runtime directories are the one `$XDG_RUNTIME_DIR` names,
