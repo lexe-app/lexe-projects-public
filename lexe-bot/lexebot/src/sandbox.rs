@@ -15,7 +15,7 @@
 
 use std::{
     env, fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -78,10 +78,22 @@ pub struct Machine {
     /// autostart entries are.
     #[cfg(target_os = "linux")]
     pub config: PathBuf,
-    /// `$XDG_RUNTIME_DIR`, where the user's service manager and session bus
-    /// listen.
+    /// Where the user's Emacs servers listen without a runtime directory:
+    /// `/tmp/emacs<uid>`, and the same under `$TMPDIR`.
     #[cfg(target_os = "linux")]
-    pub runtime: Option<PathBuf>,
+    pub emacs: Vec<PathBuf>,
+    /// The user's runtime directories, where the services of their session
+    /// listen: `$XDG_RUNTIME_DIR`, and `/run/user/<uid>`.
+    #[cfg(target_os = "linux")]
+    pub runtime: Vec<PathBuf>,
+    /// Those of `runtime` that no command could have made, moved or
+    /// written, by real paths.
+    #[cfg(target_os = "linux")]
+    pub sealed: Vec<PathBuf>,
+    /// Where commands' own runtime directory is kept, which replaces the
+    /// user's.
+    #[cfg(target_os = "linux")]
+    pub own_run: PathBuf,
     /// `$DBUS_SESSION_BUS_ADDRESS`.
     #[cfg(target_os = "linux")]
     pub bus: Option<String>,
@@ -191,6 +203,14 @@ impl Machine {
                 .flatten()
                 .map(|dir| dir.join(format!("tmux-{uid}")))
                 .collect();
+        #[cfg(target_os = "linux")]
+        let mut emacs = [PathBuf::from("/tmp"), env::temp_dir()]
+            .map(|dir| dir.join(format!("emacs{uid}")))
+            .to_vec();
+        #[cfg(target_os = "linux")]
+        emacs.dedup();
+        #[cfg(target_os = "linux")]
+        let runtime = Self::runtime(env::var_os("XDG_RUNTIME_DIR"), uid);
         Self {
             tmux,
             own_tmux: env::temp_dir().join(format!("lexe-bot-tmux-{uid}")),
@@ -201,7 +221,13 @@ impl Machine {
             #[cfg(target_os = "linux")]
             config: Service::config_home(&home),
             #[cfg(target_os = "linux")]
-            runtime: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            emacs,
+            #[cfg(target_os = "linux")]
+            sealed: Self::sealed(&runtime),
+            #[cfg(target_os = "linux")]
+            runtime,
+            #[cfg(target_os = "linux")]
+            own_run: env::temp_dir().join(format!("lexe-bot-run-{uid}")),
             #[cfg(target_os = "linux")]
             bus: env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
             home,
@@ -237,6 +263,32 @@ impl Machine {
             )),
         }
     }
+
+    /// The runtime directories of the user `uid`: `xdg`, the value of
+    /// `$XDG_RUNTIME_DIR`, and `/run/user/<uid>`, which `systemd` makes
+    /// whatever the variable says.
+    #[cfg(target_os = "linux")]
+    fn runtime(xdg: Option<std::ffi::OsString>, uid: u32) -> Vec<PathBuf> {
+        let xdg = xdg.filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        let by_uid = PathBuf::from(format!("/run/user/{uid}"));
+        let mut dirs = xdg.into_iter().chain([by_uid]).collect::<Vec<_>>();
+        dirs.dedup();
+        dirs
+    }
+
+    /// Those of `runtime` that no command could have made, moved or
+    /// written, as no directory above them is the user's or writable by
+    /// them: true of `/run/user/<uid>`, untrue of one in `/tmp` or the
+    /// home folder.
+    #[cfg(target_os = "linux")]
+    fn sealed(runtime: &[PathBuf]) -> Vec<PathBuf> {
+        let in_sealed = |dir: &PathBuf| {
+            let above = dir.parent();
+            above.is_some_and(|above| helpers::unreplaceable(above).is_ok())
+        };
+        let real = runtime.iter().map(|dir| start::resolved(dir));
+        real.filter(in_sealed).collect()
+    }
 }
 
 /// The places on `machine` that the agent's file calls refuse and its
@@ -269,6 +321,17 @@ pub fn protected(machine: &Machine) -> Vec<Protected> {
             Err(why) => tracing::warn!("Not protecting tmux's sockets: {why}"),
         }
     }
+    // The sockets of the user's Emacs servers, where `emacsclient --eval`
+    // has Emacs run Lisp outside the sandbox, made and left out as tmux's
+    // are.
+    #[cfg(target_os = "linux")]
+    for dir in &machine.emacs {
+        match helpers::users_dir(dir) {
+            Ok(_) => places.push((dir.clone(), Access::None)),
+            Err(why) =>
+                tracing::debug!("Not protecting Emacs's sockets: {why}"),
+        }
+    }
     #[cfg(target_os = "macos")]
     places.extend([
         // What launchd runs at login, outside the sandbox. `lexebot`'s own
@@ -297,7 +360,7 @@ pub fn protected(machine: &Machine) -> Vec<Protected> {
             // What the desktop starts at login, outside the sandbox.
             (made(config.join("autostart")), Access::Read),
         ]);
-        if let Some(runtime) = &machine.runtime {
+        for runtime in &machine.runtime {
             places.extend([
                 // The user's service manager's own socket: `systemd-run`
                 // starts what it is told outside the sandbox.
@@ -406,14 +469,15 @@ impl Sandbox {
 }
 
 /// The sandbox commands run in within a whitelist, built again for a
-/// command that starts while other roots of it are there than at the last
-/// build, as bubblewrap can mask only a root that is there.
+/// command that starts while other roots of it, or other paths of the
+/// session it replaces, are there than at the last build, as bubblewrap
+/// can mount only on a path that is there.
 #[derive(Debug)]
 pub struct LiveWrapper {
     machine: Machine,
     protected: Vec<Protected>,
     whitelist: Arc<Whitelist>,
-    /// Which roots were there at the last build, and what it built.
+    /// Which paths were there at the last build, and what it built.
     built: Mutex<(Vec<bool>, Vec<String>)>,
 }
 
@@ -424,7 +488,7 @@ impl LiveWrapper {
         protected: &[Protected],
         whitelist: Arc<Whitelist>,
     ) -> Result<Self, String> {
-        let there = helpers::there(&whitelist);
+        let there = helpers::there(machine, &whitelist);
         let wrapper = helpers::wrapper(machine, protected, &whitelist)?;
         Ok(Self {
             machine: machine.clone(),
@@ -437,7 +501,7 @@ impl LiveWrapper {
 
 impl Wrapper for LiveWrapper {
     fn argv(&self) -> Result<Vec<String>, String> {
-        let there = helpers::there(&self.whitelist);
+        let there = helpers::there(&self.machine, &self.whitelist);
         let mut built = self.built.lock().unwrap();
         if built.0 != there {
             let (machine, protected) = (&self.machine, &self.protected);
@@ -670,14 +734,16 @@ mod bubblewrap {
 
     /// `bwrap` at `program` and its arguments, which run a command in a
     /// mount namespace where each root of `whitelist` that is there is empty
-    /// but for what its places give, and each protected place is hidden or
-    /// read-only. Unprivileged, it sets no-new-privileges, so set-user-ID
-    /// programs, `sudo` among them, don't gain their owner's rights.
+    /// but for what its places give, `session` is replaced, and each
+    /// protected place is hidden or read-only. Unprivileged, it sets
+    /// no-new-privileges, so set-user-ID programs, `sudo` among them, don't
+    /// gain their owner's rights.
     pub(super) fn args(
         program: &Path,
         protected: &[Protected],
         pinned: &[PathBuf],
         whitelist: &Whitelist,
+        session: &Session,
     ) -> Result<Vec<String>, String> {
         let reach = |path: &Path| whitelist.reach(path);
         // The reach at `path` before a mount there: its folder's.
@@ -752,12 +818,39 @@ mod bubblewrap {
             }
             args.extend(mount.into_iter().map(str::to_owned));
         }
+        // Each of the user's runtime directories that commands reach,
+        // replaced with their own, which outlives a command, and in it what
+        // is bound through from the user's.
+        let own = helpers::utf8(&session.own_runtime)?;
+        let mut replaced = Vec::new();
+        for dir in session
+            .runtime
+            .iter()
+            .filter(|dir| reach(dir) > Reach::None)
+        {
+            let shown = helpers::utf8(dir)?;
+            args.extend(["--bind".to_owned(), own.clone(), shown]);
+            let bridges = session.bridges(dir);
+            for bridge in &bridges {
+                let bridge = helpers::utf8(bridge)?;
+                args.extend(["--bind".to_owned(), bridge.clone(), bridge]);
+            }
+            replaced.push((dir, bridges));
+        }
+        // Whether `path` is gone with a runtime directory replaced.
+        let gone = |path: &Path| {
+            replaced.iter().any(|(dir, bridges)| {
+                path.starts_with(dir)
+                    && !bridges.iter().any(|bridge| path.starts_with(bridge))
+            })
+        };
         // Each protected place that commands reach, as the rest are gone.
         for place in protected {
             // A link's own path can't be mounted on; its target is.
             if place.path.is_symlink()
                 || kept_link_above(&place.path)
                 || reach(&place.path) == Reach::None
+                || gone(&place.path)
             {
                 continue;
             }
@@ -772,11 +865,148 @@ mod bubblewrap {
         for dir in emptied {
             args.extend(["--remount-ro".to_owned(), dir]);
         }
-        // Clients then fail at once, rather than at the hidden socket.
-        args.extend(
-            ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--"].map(str::to_owned),
-        );
+        // Clients then fail at once, rather than at a hidden socket.
+        for var in Session::UNSET {
+            args.extend(["--unsetenv".to_owned(), var.to_owned()]);
+        }
+        args.push("--".to_owned());
         Ok(args)
+    }
+
+    /// The user's session as the sandbox replaces it, by real paths, as it
+    /// was when the sandbox was built.
+    #[derive(Debug, Default)]
+    pub(super) struct Session {
+        /// The user's runtime directories that are there.
+        pub runtime: Vec<PathBuf>,
+        /// Those of `runtime` that no command could have made or written,
+        /// the only ones anything is bound through from.
+        pub sealed: Vec<PathBuf>,
+        /// Commands' own runtime directory, which replaces each of
+        /// `runtime`.
+        pub own_runtime: PathBuf,
+        /// Whether commands reach `~/.gnupg`, and with it the user's
+        /// gpg-agent.
+        pub gnupg: bool,
+    }
+
+    impl Session {
+        /// What is bound through from a runtime directory, each if there
+        /// and of its kind: Docker's socket and Podman's folder.
+        const DOCKER: [(&str, fn(&fs::FileType) -> bool); 2] = [
+            ("docker.sock", FileTypeExt::is_socket),
+            ("podman", fs::FileType::is_dir),
+        ];
+        /// gpg-agent's folder, bound through where commands reach
+        /// `~/.gnupg`.
+        const GNUPG: (&str, fn(&fs::FileType) -> bool) =
+            ("gnupg", fs::FileType::is_dir);
+        /// The variables that name what is gone: the session bus, and
+        /// Wayland's, PulseAudio's and PipeWire's sockets.
+        const UNSET: [&str; 4] = [
+            "DBUS_SESSION_BUS_ADDRESS",
+            "WAYLAND_DISPLAY",
+            "PULSE_SERVER",
+            "PIPEWIRE_REMOTE",
+        ];
+
+        /// `machine`'s session within `whitelist`, commands' own directories
+        /// made. Fails if they can't be made the user's alone.
+        #[cfg(target_os = "linux")]
+        pub(super) fn of(
+            machine: &Machine,
+            whitelist: &Whitelist,
+        ) -> Result<Self, String> {
+            // Private, as what is in it is then.
+            helpers::private(&machine.own_run)?;
+            let own_runtime = machine.own_run.join("runtime");
+            helpers::users_dir(&own_runtime)?;
+            let mut runtime = machine
+                .runtime
+                .iter()
+                .filter_map(|dir| dir.canonicalize().ok())
+                .collect::<Vec<_>>();
+            runtime.dedup();
+            // A command that could write a runtime directory could put a
+            // link there, even after any check, which bubblewrap would
+            // follow: so nothing is bound through from one.
+            let sealed = runtime
+                .iter()
+                .filter(|&dir| {
+                    machine.sealed.contains(dir)
+                        && helpers::users_own(dir, fs::FileType::is_dir)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if sealed.len() < runtime.len() {
+                tracing::debug!(
+                    "Nothing is bound through from a runtime directory that \
+                     commands could have made or written"
+                );
+            }
+            let home = start::resolved(&machine.home);
+            let reached = |rel: &str| {
+                let real = start::resolved(&home.join(rel));
+                whitelist.reach(&real) > Reach::None
+            };
+            Ok(Self {
+                runtime,
+                sealed,
+                own_runtime: start::resolved(&own_runtime),
+                gnupg: reached(".gnupg"),
+            })
+        }
+
+        /// The paths on `machine` whose presence decides what the sandbox
+        /// replaces.
+        #[cfg(target_os = "linux")]
+        pub(super) fn watched(machine: &Machine) -> Vec<PathBuf> {
+            let names = Self::DOCKER.into_iter().chain([Self::GNUPG]);
+            let names = names.map(|(name, _)| name).chain([""]);
+            let runtime = machine.runtime.iter();
+            runtime
+                .flat_map(|dir| names.clone().map(|name| dir.join(name)))
+                .collect()
+        }
+
+        /// Commands' own directories, which are bound in from where
+        /// commands reach them too.
+        pub(super) fn own(&self) -> Vec<PathBuf> {
+            vec![self.own_runtime.clone()]
+        }
+
+        /// What is bound through from the user's runtime directory `dir`, if
+        /// no command could have made or written it: Docker's socket and
+        /// Podman's folder, and gpg-agent's folder if commands reach
+        /// `~/.gnupg`, each as it is there, if the user's own and of its
+        /// kind. Not what a command could have made its path in its own
+        /// runtime directory a link to, which bubblewrap would follow.
+        pub(super) fn bridges(&self, dir: &Path) -> Vec<PathBuf> {
+            if !self.sealed.iter().any(|sealed| sealed == dir) {
+                return Vec::new();
+            }
+            let gnupg = self.gnupg.then_some(Self::GNUPG);
+            let names = Self::DOCKER.into_iter().chain(gnupg);
+            names
+                .map(|(name, kind)| (dir.join(name), kind))
+                .filter(|(path, kind)| {
+                    helpers::users_own(path, *kind) && !self.linked(dir, path)
+                })
+                .map(|(path, _)| path)
+                .collect()
+        }
+
+        /// Whether a link is at `path`'s place in commands' own runtime
+        /// directory, which replaces `dir`, or above it there.
+        fn linked(&self, dir: &Path, path: &Path) -> bool {
+            let Ok(rel) = path.strip_prefix(dir) else {
+                return false;
+            };
+            let own = self.own_runtime.join(rel);
+            let mut below =
+                own.ancestors().take_while(|p| *p != self.own_runtime);
+            below.any(Path::is_symlink)
+        }
     }
 
     /// Makes each guarded place of `whitelist` that is missing in a folder
@@ -804,9 +1034,19 @@ mod bubblewrap {
 mod helpers {
     use super::*;
 
-    /// Which of `whitelist`'s roots are there.
-    pub(super) fn there(whitelist: &Whitelist) -> Vec<bool> {
-        whitelist.roots.iter().map(|root| root.exists()).collect()
+    /// Which of `whitelist`'s roots, and of the paths whose presence
+    /// decides what the sandbox replaces on `machine`, are there.
+    pub(super) fn there(machine: &Machine, whitelist: &Whitelist) -> Vec<bool> {
+        let roots = whitelist.roots.iter();
+        let mut there = roots.map(|root| root.exists()).collect::<Vec<_>>();
+        #[cfg(target_os = "linux")]
+        {
+            let watched = bubblewrap::Session::watched(machine);
+            there.extend(watched.iter().map(|path| path.exists()));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = machine;
+        there
     }
 
     /// The program, and its arguments, that run a command in the sandbox
@@ -819,7 +1059,7 @@ mod helpers {
         #[cfg(target_os = "macos")]
         {
             let _ = machine;
-            let pinned = pinned(protected, whitelist);
+            let pinned = pinned(protected, whitelist, &[]);
             let profile = seatbelt::profile(protected, &pinned, whitelist)?;
             let program = "/usr/bin/sandbox-exec";
             Ok([program, "-p", &profile, "--"].map(str::to_owned).to_vec())
@@ -833,8 +1073,9 @@ mod helpers {
             // The guarded places first, so that the directories made above
             // them are pinned too.
             bubblewrap::make_guarded(whitelist);
-            let pinned = pinned(protected, whitelist);
-            bubblewrap::args(bwrap, protected, &pinned, whitelist)
+            let session = bubblewrap::Session::of(machine, whitelist)?;
+            let pinned = pinned(protected, whitelist, &session.own());
+            bubblewrap::args(bwrap, protected, &pinned, whitelist, &session)
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
@@ -844,23 +1085,30 @@ mod helpers {
     }
 
     /// The directories above each protected place, and each path of each
-    /// guarded place of `whitelist`, that the user could rename, as they
-    /// can write the directory each is in: outermost first. Each is named
-    /// by its own path with the links above it resolved, where Seatbelt
-    /// judges a rename and bubblewrap can mount, so a link among them is
-    /// pinned itself, as replacing it would move what is below it.
+    /// guarded place of `whitelist`, and each of `sources` and those above
+    /// it, that the user could rename, as they can write the directory
+    /// each is in: outermost first. Each is named by its own path with the
+    /// links above it resolved, where Seatbelt judges a rename and
+    /// bubblewrap can mount, so a link among them is pinned itself, as
+    /// replacing it would move what is below it. A source is a directory
+    /// bubblewrap binds elsewhere, which a command could otherwise replace
+    /// with a link for the next command's sandbox to follow.
     pub(super) fn pinned(
         protected: &[Protected],
         whitelist: &Whitelist,
+        sources: &[PathBuf],
     ) -> Vec<PathBuf> {
         let guarded = whitelist
             .places
             .iter()
             .filter(|place| place.kind == PlaceKind::Guarded);
         let paths = protected.iter().map(|place| &place.path);
-        let mut pinned = paths
+        let above = paths
             .chain(guarded.map(|place| &place.path))
-            .flat_map(|path| path.ancestors().skip(1))
+            .flat_map(|path| path.ancestors().skip(1));
+        let sources = sources.iter().flat_map(|path| path.ancestors());
+        let mut pinned = above
+            .chain(sources)
             .filter_map(|dir| {
                 let (parent, name) = dir.parent().zip(dir.file_name())?;
                 let parent = start::resolved(parent);
@@ -927,15 +1175,19 @@ mod helpers {
         Ok(metadata.mode())
     }
 
+    /// Makes `dir` as [`users_dir`] does, if it is the user's alone.
+    pub(super) fn private(dir: &Path) -> Result<(), String> {
+        match users_dir(dir)? & 0o077 {
+            0 => Ok(()),
+            _ => Err(format!("{} is open to other users", dir.display())),
+        }
+    }
+
     /// The variable that has commands' tmux servers listen in `dir`, made,
     /// if it is the user's alone. Without it, their servers meet the
     /// protected default.
     pub(super) fn tmux_env(dir: &Path) -> Vec<(String, String)> {
-        let private = users_dir(dir).and_then(|mode| match mode & 0o077 {
-            0 => utf8(dir),
-            _ => Err(format!("{} is open to other users", dir.display())),
-        });
-        match private {
+        match private(dir).and_then(|()| utf8(dir)) {
             Ok(dir) => vec![("TMUX_TMPDIR".to_owned(), dir)],
             Err(why) => {
                 tracing::warn!("Commands get no tmux of their own: {why}");
@@ -948,6 +1200,16 @@ mod helpers {
     pub(super) fn uid() -> u32 {
         // SAFETY: Only reads this process's user id.
         unsafe { libc::getuid() }
+    }
+
+    /// Whether `path` itself, not a link, is the user's own and of the kind
+    /// that `is` tests.
+    pub(super) fn users_own(
+        path: &Path,
+        is: fn(&fs::FileType) -> bool,
+    ) -> bool {
+        let meta = fs::symlink_metadata(path);
+        meta.is_ok_and(|meta| is(&meta.file_type()) && meta.uid() == uid())
     }
 
     /// `program`'s real path, if the user can't replace it: neither it nor
@@ -1038,9 +1300,9 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::{fs::symlink, net::UnixListener};
 
-    use super::*;
+    use super::{bubblewrap::Session, *};
 
     /// Bubblewrap masks a root only while it is there, as it can't mount on
     /// a missing one: the arguments built once it appears mask it.
@@ -1056,7 +1318,10 @@ mod test {
             places: Vec::new(),
         };
         let program = Path::new("/usr/bin/bwrap");
-        let args = || bubblewrap::args(program, &[], &[], &whitelist).unwrap();
+        let args = || {
+            bubblewrap::args(program, &[], &[], &whitelist, &Session::default())
+                .unwrap()
+        };
         let shown = root.display().to_string();
         let masked = |args: Vec<String>| {
             let has = |flag: &str| {
@@ -1093,7 +1358,13 @@ mod test {
         let pinned = [temp.clone(), machine.clone()];
 
         let program = Path::new("/usr/bin/bwrap");
-        let args = bubblewrap::args(program, &protected, &pinned, &whitelist);
+        let args = bubblewrap::args(
+            program,
+            &protected,
+            &pinned,
+            &whitelist,
+            &Session::default(),
+        );
         let [temp, machine, home, state_dir] =
             [temp, machine, home, state_dir].map(|p| p.display().to_string());
         let expected = format!(
@@ -1124,7 +1395,13 @@ mod test {
         };
 
         let program = Path::new("/usr/bin/bwrap");
-        let args = bubblewrap::args(program, &[], &[], &whitelist);
+        let args = bubblewrap::args(
+            program,
+            &[],
+            &[],
+            &whitelist,
+            &Session::default(),
+        );
         let [ssh, docs] =
             [".ssh", "docs"].map(|rel| home.join(rel).display().to_string());
         let expected =
@@ -1288,8 +1565,13 @@ mod test {
                 places: shared.chain(tools).collect(),
             };
             let program = Path::new("/usr/bin/bwrap");
-            let args =
-                bubblewrap::args(program, &protected, &pinned, &whitelist);
+            let args = bubblewrap::args(
+                program,
+                &protected,
+                &pinned,
+                &whitelist,
+                &Session::default(),
+            );
             let args = args.unwrap();
             mounts(&args).iter().map(PathBuf::from).collect::<Vec<_>>()
         };
@@ -1345,7 +1627,7 @@ mod test {
             access: Access::Read,
         }];
         // Those above the temporary folder vary with the system.
-        let pinned = helpers::pinned(&protected, &whitelist);
+        let pinned = helpers::pinned(&protected, &whitelist, &[]);
         let pinned = pinned.into_iter().filter(|dir| dir.starts_with(&temp));
         let pinned = pinned.collect::<Vec<_>>();
 
@@ -1363,7 +1645,13 @@ mod test {
         assert_eq!(pinned, expected);
 
         let program = Path::new("/usr/bin/bwrap");
-        let args = bubblewrap::args(program, &protected, &pinned, &whitelist);
+        let args = bubblewrap::args(
+            program,
+            &protected,
+            &pinned,
+            &whitelist,
+            &Session::default(),
+        );
         let shown = |path: &Path| path.display().to_string();
         let [temp, home, media] = [&temp, &home, &media].map(|dir| shown(dir));
         let [config, chrome, systemd, user, local, share, keyrings] = [
@@ -1415,7 +1703,7 @@ mod test {
                 })
                 .collect(),
         };
-        let pinned = helpers::pinned(&[], &whitelist);
+        let pinned = helpers::pinned(&[], &whitelist, &[]);
         let profile = seatbelt::profile(&[], &pinned, &whitelist).unwrap();
         let pins = |dir: &Path| {
             let dir = helpers::quoted(dir).unwrap();
@@ -1529,7 +1817,13 @@ mod test {
         let pinned = [home.clone(), home.join("docs")];
 
         let program = Path::new("/usr/bin/bwrap");
-        let args = bubblewrap::args(program, &protected, &pinned, &whitelist);
+        let args = bubblewrap::args(
+            program,
+            &protected,
+            &pinned,
+            &whitelist,
+            &Session::default(),
+        );
         let at = |rel: &str| home.join(rel).display().to_string();
         let mut expected = vec![
             "/usr/bin/bwrap".to_owned(),
@@ -1560,15 +1854,163 @@ mod test {
         for dir in [home.display().to_string(), at("docs/.ssh")] {
             expected.extend(["--remount-ro".to_owned(), dir]);
         }
-        expected.extend(
-            ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--"].map(str::to_owned),
-        );
+        for var in [
+            "DBUS_SESSION_BUS_ADDRESS",
+            "WAYLAND_DISPLAY",
+            "PULSE_SERVER",
+            "PIPEWIRE_REMOTE",
+        ] {
+            expected.extend(["--unsetenv".to_owned(), var.to_owned()]);
+        }
+        expected.push("--".to_owned());
         assert_eq!(args.unwrap(), expected);
     }
 
-    /// The arguments that mount, between bubblewrap's own and the command's.
+    /// Bubblewrap replaces each of the user's runtime directories that
+    /// commands reach with their own, and binds through Docker's and
+    /// Podman's sockets as they are there, and gpg-agent's only while
+    /// commands reach `~/.gnupg`, but not through a link that a command left
+    /// in its own. The protected places in a runtime directory are gone with
+    /// it; those elsewhere stay.
+    #[test]
+    fn bubblewrap_replaces_the_runtime_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [home, xdg, by_uid, own, state] =
+            ["home", "xdg", "user", "own", "state"].map(|dir| temp.join(dir));
+        // One in the home folder, which isn't shared.
+        let closed = home.join("run");
+        for dir in [&closed, &xdg, &own, &state] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for dir in ["gnupg", "podman", "systemd"] {
+            fs::create_dir_all(by_uid.join(dir)).unwrap();
+        }
+        UnixListener::bind(xdg.join("docker.sock")).unwrap();
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: Vec::new(),
+        };
+        let protected =
+            [by_uid.join("systemd"), state.clone()].map(|path| Protected {
+                path,
+                access: Access::None,
+            });
+        let built = |gnupg| {
+            let session = Session {
+                runtime: vec![closed.clone(), xdg.clone(), by_uid.clone()],
+                sealed: vec![xdg.clone(), by_uid.clone()],
+                own_runtime: own.clone(),
+                gnupg,
+            };
+            let program = Path::new("/usr/bin/bwrap");
+            let args = bubblewrap::args(
+                program,
+                &protected,
+                &[],
+                &whitelist,
+                &session,
+            );
+            mounts(&args.unwrap()).join(" ")
+        };
+        let shown = |path: &Path| path.display().to_string();
+        let [home, xdg, by_uid, own, state] =
+            [&home, &xdg, &by_uid, &own, &state].map(|dir| shown(dir));
+
+        let expected = format!(
+            "--tmpfs {home} --bind {own} {xdg} \
+             --bind {xdg}/docker.sock {xdg}/docker.sock --bind {own} {by_uid} \
+             --bind {by_uid}/podman {by_uid}/podman --tmpfs {state} \
+             --remount-ro {home}"
+        );
+        assert_eq!(built(false), expected);
+        let expected = format!(
+            "--tmpfs {home} --bind {own} {xdg} \
+             --bind {xdg}/docker.sock {xdg}/docker.sock --bind {own} {by_uid} \
+             --bind {by_uid}/podman {by_uid}/podman \
+             --bind {by_uid}/gnupg {by_uid}/gnupg --tmpfs {state} \
+             --remount-ro {home}"
+        );
+        assert_eq!(built(true), expected);
+
+        fs::remove_file(format!("{xdg}/docker.sock")).unwrap();
+        symlink("/", format!("{own}/podman")).unwrap();
+        let expected = format!(
+            "--tmpfs {home} --bind {own} {xdg} --bind {own} {by_uid} \
+             --tmpfs {state} --remount-ro {home}"
+        );
+        assert_eq!(built(false), expected);
+    }
+
+    /// Nothing is bound through from a runtime directory a command could
+    /// have made or written, and from one it couldn't, only what is the
+    /// user's own and of its kind: not a link planted for bubblewrap to
+    /// follow, a folder in place of Docker's socket, or a file in place of
+    /// gpg-agent's folder.
+    #[test]
+    fn bubblewrap_bridges_only_what_no_command_could_have_planted() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [run, own, state] =
+            ["run", "own", "state"].map(|dir| temp.join(dir));
+        for dir in [&run.join("gnupg"), &own, &state] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        UnixListener::bind(run.join("docker.sock")).unwrap();
+        symlink(&state, run.join("podman")).unwrap();
+        let bridges = |sealed| {
+            let session = Session {
+                sealed,
+                own_runtime: own.clone(),
+                gnupg: true,
+                ..Session::default()
+            };
+            session.bridges(&run)
+        };
+
+        assert!(bridges(Vec::new()).is_empty());
+        let expected = [run.join("docker.sock"), run.join("gnupg")];
+        assert_eq!(bridges(vec![run.clone()]), expected);
+
+        fs::remove_file(run.join("docker.sock")).unwrap();
+        fs::create_dir(run.join("docker.sock")).unwrap();
+        fs::remove_dir(run.join("gnupg")).unwrap();
+        fs::write(run.join("gnupg"), "").unwrap();
+        assert!(bridges(vec![run.clone()]).is_empty());
+    }
+
+    /// The user's runtime directories are the one `$XDG_RUNTIME_DIR` names,
+    /// and `/run/user/<uid>` whether or not it is set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runtime_directories_are_found_by_the_variable_and_the_uid() {
+        let runtime =
+            |xdg: Option<&str>| Machine::runtime(xdg.map(Into::into), 7);
+        let by_uid = PathBuf::from("/run/user/7");
+        assert_eq!(runtime(None), [by_uid.clone()]);
+        assert_eq!(runtime(Some("")), [by_uid.clone()]);
+        assert_eq!(runtime(Some("/run/user/7")), [by_uid.clone()]);
+        let xdg = PathBuf::from("/tmp/run");
+        assert_eq!(runtime(Some("/tmp/run")), [xdg, by_uid]);
+    }
+
+    /// A runtime directory is sealed only where no directory above it is
+    /// the user's or writable by them, as in `/run`, not in a temporary
+    /// folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_runtime_directory_is_sealed_only_out_of_the_users_reach() {
+        let temp = tempfile::tempdir().unwrap();
+        let sealed = PathBuf::from("/run/lexe-bot-test");
+        let runtime = [sealed.clone(), temp.path().join("run")];
+        assert_eq!(Machine::sealed(&runtime), [sealed]);
+    }
+
+    /// The arguments that mount, between bubblewrap's own and the unsets.
     fn mounts(args: &[String]) -> &[String] {
-        &args[5..args.len() - 3]
+        let start = args.iter().position(|arg| arg == "--dev-bind").unwrap();
+        let end = args.iter().position(|arg| arg == "--unsetenv").unwrap();
+        &args[start + 3..end]
     }
 
     /// The mounts built for `whitelist` once the guarded places it misses
@@ -1576,7 +2018,8 @@ mod test {
     fn made_mounts(whitelist: &Whitelist) -> String {
         bubblewrap::make_guarded(whitelist);
         let program = Path::new("/usr/bin/bwrap");
-        let args = bubblewrap::args(program, &[], &[], whitelist);
+        let args =
+            bubblewrap::args(program, &[], &[], whitelist, &Session::default());
         mounts(&args.unwrap()).join(" ")
     }
 }

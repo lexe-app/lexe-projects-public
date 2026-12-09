@@ -740,7 +740,14 @@ mod test {
         let state_dir = home.join(".lexe-bot");
         fs::create_dir_all(&state_dir).unwrap();
         fs::create_dir(home.join(OWN)).unwrap();
-        Machine::of(&home, &state_dir)
+        // The user's places that a test makes, in this home instead.
+        Machine {
+            #[cfg(target_os = "linux")]
+            emacs: vec![home.join("emacs")],
+            #[cfg(target_os = "linux")]
+            own_run: home.join("own-run"),
+            ..Machine::of(&home, &state_dir)
+        }
     }
 
     /// The folders `shared` on `machine`, its state directory protected.

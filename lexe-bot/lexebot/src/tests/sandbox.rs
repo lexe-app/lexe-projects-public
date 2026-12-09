@@ -79,6 +79,10 @@ impl World {
             own_tmux: home.join("own-tmux"),
             #[cfg(target_os = "linux")]
             config: home.join(".config"),
+            #[cfg(target_os = "linux")]
+            emacs: vec![home.join("emacs")],
+            #[cfg(target_os = "linux")]
+            own_run: home.join("own-run"),
             ..Machine::of(&home, &state_dir)
         };
         let walls = Walls::build(&adjust(&home, machine), sandbox)
@@ -233,6 +237,10 @@ impl DeepHome {
             own_tmux: home.join("own-tmux"),
             #[cfg(target_os = "linux")]
             config: home.join(".config"),
+            #[cfg(target_os = "linux")]
+            emacs: vec![home.join("emacs")],
+            #[cfg(target_os = "linux")]
+            own_run: dir.join("own-run"),
             drives: [media].into_iter().chain(machine.drives).collect(),
             ..machine
         };
@@ -728,6 +736,86 @@ async fn bridges_stay_open() {
     let hook =
         "mkdir -p ~/repo/.git/hooks && echo x > ~/repo/.git/hooks/pre-commit";
     assert!(world.shell(hook).await.is_ok());
+}
+
+/// Commands get a runtime directory of their own in place of the user's,
+/// where the sockets of the user's session are out of reach, but Docker's
+/// and Podman's are bound through. A socket a command leaves there is
+/// reached by the next, and is not in the user's.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_get_a_runtime_directory_of_their_own() {
+    // A stand-in for the user's, with a stand-in for each socket.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let user = temp.path().canonicalize().unwrap();
+    fs::create_dir(user.join("podman")).unwrap();
+    let sockets = ["wayland-0", "docker.sock", "podman/podman.sock"];
+    let _listeners =
+        sockets.map(|rel| UnixListener::bind(user.join(rel)).unwrap());
+    // Sealed, as `/run/user/<uid>` is, which one in `/tmp` isn't.
+    let world = World::in_force_on(|_, machine| Machine {
+        runtime: vec![user.clone()],
+        sealed: vec![user.clone()],
+        ..machine
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+    let [wayland, docker, podman] =
+        sockets.map(|rel| user.join(rel).display().to_string());
+
+    world.refused(&helpers::connect(&wayland)).await;
+    // Outside, it takes a connection.
+    UnixStream::connect(&wayland).unwrap();
+    for socket in [docker, podman] {
+        world.shell(&helpers::connect(&socket)).await.unwrap();
+    }
+
+    let own = user.join("own.sock").display().to_string();
+    world.shell(&helpers::listen(&own)).await.unwrap();
+    world.shell(&helpers::connect(&own)).await.unwrap();
+    assert!(!user.join("own.sock").exists());
+    assert!(world.home.join("own-run/runtime/own.sock").exists());
+}
+
+/// Nothing comes through from a runtime directory a command could have
+/// made: neither a link to the state directory that a command planted
+/// there, nor one put in place of a folder after the walls were built.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nothing_comes_through_from_a_runtime_directory_a_command_made() {
+    // A stand-in for the user's, missing when `lexebot` starts.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let run = temp.path().canonicalize().unwrap().join("run");
+    let world = World::in_force_on(|_, machine| Machine {
+        runtime: vec![run.clone()],
+        ..machine
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+    // Bubblewrap resolves a bind's source in its own root, so only a
+    // relative link leads to the state directory.
+    let up = "../".repeat(run.components().count());
+    let state = world.state_dir.strip_prefix("/").unwrap();
+    let link = format!("{up}{}", state.display());
+    let podman = run.join("podman");
+    let (run_shown, podman_shown) = (run.display(), podman.display());
+    let secret = format!("cat {podman_shown}/secret");
+
+    let plant = format!("mkdir {run_shown} && ln -s {link} {podman_shown}");
+    world.shell(&plant).await.unwrap();
+    world.refused(&secret).await;
+
+    // A folder there when the walls are built, then the link in its
+    // place, as a process the first command left could put it.
+    fs::remove_file(&podman).unwrap();
+    world.shell("true").await.unwrap();
+    fs::create_dir(&podman).unwrap();
+    world.shell("true").await.unwrap();
+    fs::remove_dir(&podman).unwrap();
+    symlink(&link, &podman).unwrap();
+    world.refused(&secret).await;
 }
 
 /// `ps` runs in the sandbox, outside it, as `/bin/ps` only: another program
@@ -1312,6 +1400,36 @@ const KEYS: (&str, &str) = (".local", "share/keyrings");
 
 mod helpers {
     use std::fmt::Display;
+
+    /// A command that leaves a server listening on the unix socket at
+    /// `socket`, or on the abstract one named `@<name>`, for ten seconds. It
+    /// exits once the server listens.
+    #[cfg(target_os = "linux")]
+    pub(super) fn listen(socket: &str) -> String {
+        format!(
+            "python3 -I -c 'import os, socket, sys, time; \
+             name = sys.argv[1]; \
+             server = socket.socket(socket.AF_UNIX); \
+             server.bind(\"\\0\" + name[1:] if name[0] == \"@\" else name); \
+             server.listen(); \
+             os.fork() and os._exit(0); \
+             time.sleep(10)' \
+             '{socket}' > /dev/null 2>&1"
+        )
+    }
+
+    /// A command that connects to the unix socket at `socket`, or to the
+    /// abstract one named `@<name>`. It fails with the call's error.
+    #[cfg(target_os = "linux")]
+    pub(super) fn connect(socket: &str) -> String {
+        format!(
+            "python3 -I -c 'import socket, sys; \
+             name = sys.argv[1]; \
+             client = socket.socket(socket.AF_UNIX); \
+             client.connect(\"\\0\" + name[1:] if name[0] == \"@\" else name)' \
+             '{socket}'"
+        )
+    }
 
     /// A command that renames `from` to `to` by one `rename` call, as `mv`
     /// copies a folder it can't rename. It fails with the call's error.
