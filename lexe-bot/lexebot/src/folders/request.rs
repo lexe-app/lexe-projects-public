@@ -149,6 +149,18 @@ impl Asked {
         let real = plain
             .canonicalize()
             .map_err(|_| format!("{path} isn't an existing folder"))?;
+        // Only a folder is shared, so a file's refusal names its folder, or
+        // why that folder can't be shared either.
+        if real.is_file()
+            && let Some(folder) = real.parent()
+        {
+            return Err(folders.refusal(folder).unwrap_or_else(|| {
+                let folder = super::helpers::escaped(folder);
+                format!(
+                    "{path} is a file: ask for the folder it is in, {folder}."
+                )
+            }));
+        }
         if real != plain {
             let real = real.display();
             return Err(format!(
@@ -335,6 +347,71 @@ mod test {
         assert_eq!(gated(&input), (None, None));
         let refused = Err(helpers::NOT_ACCESS.to_owned());
         assert_eq!(run(&tool, input, false).await, refused);
+    }
+
+    /// A call that gives a file is refused with the folder it is in, which
+    /// then asks as any folder does, or with why that folder can't be
+    /// shared either. A missing path and a folder are as before.
+    #[tokio::test]
+    async fn a_file_names_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = folders::machine(temp.path());
+        let (home, state_dir) = (&machine.home, &machine.state_dir);
+        let outside = temp.path().canonicalize().unwrap();
+        for dir in ["notes", "docs", ".ssh"] {
+            fs::create_dir(home.join(dir)).unwrap();
+        }
+        let (own, open) = (state_dir.join("c"), outside.join("d"));
+        let files = ["notes/a", "docs/b", ".ssh/key"].map(|f| home.join(f));
+        for file in files.iter().chain([&own, &open]) {
+            fs::write(file, "x").unwrap();
+        }
+        symlink(home.join("docs/b"), home.join("notes/to-b")).unwrap();
+        let shared = vec![folders::share(&home.join("docs"), Access::Read)];
+        let tool = RequestFolder(Arc::new(folders::folders(&machine, shared)));
+        let gated = |input: &Value| {
+            let gate = tool.gate(Mode::Auto, input);
+            (gate, tool.gate_reason(Mode::Auto, input))
+        };
+
+        // Not shared, shared to read only, guarded, and reached by a link:
+        // the file names its folder, which then asks.
+        let cases = [
+            ("~/notes/a", "read", "notes", GateReason::Share),
+            ("~/docs/b", "change", "docs", GateReason::Share),
+            ("~/.ssh/key", "read", ".ssh", GateReason::ShareGuarded),
+            ("~/notes/to-b", "change", "docs", GateReason::Share),
+        ];
+        for (file, access, dir, reason) in cases {
+            let call = input(file, access);
+            assert_eq!(gated(&call), (None, None), "{file}");
+            let folder = home.join(dir).display().to_string();
+            let why = format!(
+                "{file} is a file: ask for the folder it is in, {folder}."
+            );
+            assert_eq!(run(&tool, call, false).await, Err(why));
+            let asks = (Some(Gate::Approval), Some(reason));
+            assert_eq!(gated(&input(&folder, access)), asks, "{folder}");
+        }
+
+        // A file in a folder that can't be shared says why.
+        let (state_dir, outside) = (state_dir.display(), outside.display());
+        let refused = [
+            (own, format!("{state_dir} is lexebot's own, never shared")),
+            (open, format!("{outside} is already open to the agent")),
+        ];
+        for (file, why) in refused {
+            let call = input(&file.display().to_string(), "read");
+            assert_eq!(gated(&call), (None, None), "{why}");
+            assert_eq!(run(&tool, call, false).await, Err(why));
+        }
+
+        // A missing path and a folder, as before.
+        let missing = "~/notes/gone isn't an existing folder".to_owned();
+        let call = input("~/notes/gone", "read");
+        assert_eq!(run(&tool, call, false).await, Err(missing));
+        let asks = (Some(Gate::Approval), Some(GateReason::Share));
+        assert_eq!(gated(&input("~/notes", "read")), asks);
     }
 
     /// An approval shares nothing: the call says how the user shares the
