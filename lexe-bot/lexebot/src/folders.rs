@@ -283,8 +283,8 @@ impl Folders {
         if self.bounds.borrow().workdir.is_some() {
             lines.push(format!("Commands start in {own}."));
         }
-        if cfg!(target_os = "macos") && self.sandbox.is_some() {
-            lines.push(helpers::MACOS_SANDBOX.to_owned());
+        if self.sandbox.is_some() {
+            lines.push(helpers::SANDBOX.to_owned());
         }
         lines.join("\n")
     }
@@ -526,15 +526,30 @@ mod helpers {
         that is not shared, call request_folder: the user decides, on the \
         computer itself. Look for no other way in.";
 
-    /// What the `<folders>` section says on macOS while commands run in the
+    /// What the `<folders>` section says while commands run in the
     /// sandbox.
-    pub(super) const MACOS_SANDBOX: &str = "Commands run in macOS's sandbox. \
-        In it `open`, Apple events to other apps, Services, `shortcuts` and \
-        new `launchctl` jobs are refused, and so is `defaults write` unless \
-        `~/Library/Preferences` is shared to change. `diskutil` does not \
-        work, and `hdiutil attach` exits 0 without attaching anything. \
-        `swift build` needs `--disable-sandbox`. When the task needs one of \
-        the refused things, give the user the command to run themselves.";
+    #[cfg(target_os = "macos")]
+    pub(super) const SANDBOX: &str = "Commands run in macOS's sandbox. In \
+        it `open`, Apple events to other apps, Services, `shortcuts` and new \
+        `launchctl` jobs are refused, and so is `defaults write` unless \
+        `~/Library/Preferences` is shared to change. `SSH_AUTH_SOCK` is set \
+        only when `~/.ssh` is shared. `diskutil` does not work, and \
+        `hdiutil attach` exits 0 without attaching anything. `swift build` \
+        needs `--disable-sandbox`. When the task needs one of the refused \
+        things, give the user the command to run themselves.";
+    /// What the `<folders>` section says while commands run in the
+    /// sandbox.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) const SANDBOX: &str = "Commands run in a sandbox. In it the \
+        desktop's display and sound are not given to commands, so a program \
+        that needs a window must run headless. An X server for later \
+        commands must be started with `-nolisten local`, as in `Xvfb :99 \
+        -nolisten local`; `xvfb-run` works within one command. \
+        `SSH_AUTH_SOCK` is set only when `~/.ssh` is shared, and the user's \
+        gpg agent is reachable only when `~/.gnupg` is. The user's session \
+        bus and service manager are closed. When the task needs one of \
+        these, ask for the folder or give the user the command to run \
+        themselves.";
 
     /// The bounds of the agent of a home whose user's home folder is at the
     /// real path `home`, for `shared`, its commands run in `sandbox`'s
@@ -945,15 +960,14 @@ mod test {
         assert_eq!(folders.section(), section);
     }
 
-    /// The section says what the sandbox refuses on macOS, only while
-    /// commands run in it.
+    /// The section says what the sandbox refuses, only while commands run
+    /// in it.
     #[test]
     fn the_section_says_what_the_sandbox_refuses() {
         let temp = tempfile::tempdir().unwrap();
         let machine = machine(temp.path());
-        let says = |folders: &Folders| {
-            folders.section().contains(helpers::MACOS_SANDBOX)
-        };
+        let says =
+            |folders: &Folders| folders.section().contains(helpers::SANDBOX);
         assert!(!says(&folders(&machine, Vec::new())));
 
         let sandboxed = Folders::new(&machine, Vec::new(), Vec::new(), true);
@@ -962,7 +976,7 @@ mod test {
         if cfg!(target_os = "linux") && sandboxed.is_err() {
             return;
         }
-        assert_eq!(says(&sandboxed.unwrap()), cfg!(target_os = "macos"));
+        assert!(says(&sandboxed.unwrap()));
     }
 
     /// A place is named by its plain path, by its own path with the folders
