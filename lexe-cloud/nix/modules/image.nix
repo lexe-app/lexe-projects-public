@@ -175,10 +175,17 @@ in
       "${config.boot.initrd.systemd.package}/bin/udevadm trigger --action=change --settle /dev/mapper/var"
     ];
   };
+  # cryptsetup's generator has systemd wait for the mapping without end,
+  # as it would for a passphrase. Past this bound, a boot whose /var has
+  # not come says so on the console and fails, which azure.nix's
+  # `boot.panic_on_fail` turns into a reboot.
   fileSystems."/var" = {
     device = "/dev/mapper/var";
     fsType = "ext4";
-    options = [ "noinit_itable" ];
+    options = [
+      "noinit_itable"
+      "x-systemd.device-timeout=5min"
+    ];
     noCheck = true;
   };
 
