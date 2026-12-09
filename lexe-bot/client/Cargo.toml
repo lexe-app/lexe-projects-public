@@ -1,6 +1,6 @@
 [package]
 name = "lexe-bot-client"
-version = "0.0.3"
+version = "0.0.4"
 license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.bot: the clients' core, under the web client and the app"
 authors = { workspace = true }

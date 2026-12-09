@@ -1,6 +1,6 @@
 [package]
 name = "lexe-bot-core"
-version = "0.0.3"
+version = "0.0.4"
 license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.bot: types shared by lexebot, its clients and the backend"
 authors = { workspace = true }
