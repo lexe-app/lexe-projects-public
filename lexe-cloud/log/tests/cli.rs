@@ -1,7 +1,8 @@
 //! A round trip through the `lexe-cloud-log` binary: keys, a log and a fake
 //! witness, the fixture manifest appended and cosigned, and its bundle, which
 //! the verifier accepts until the image is revoked. And a key piped out, and
-//! a log checked and signed against a client's policy.
+//! a log checked and signed against a client's policy. And the KMS log's
+//! audit, by its exit status.
 
 use std::{
     fs,
@@ -10,8 +11,16 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::log::{LogError, verify_release};
-use lexe_cloud_core::log::{LogPolicy, ReleaseProof, WitnessKey};
+use lexe_cloud_core::{
+    kms::{CertKey, KmsHostId},
+    kms_log::{KmsLogEntry, KmsLogEvent, KmsLogPolicy},
+    log::{LogPolicy, ReleaseProof, WitnessKey},
+    measure::Sha256Digest,
+};
+use lexe_cloud_log::dir::KmsLogDir;
+use lexe_crypto::ed25519;
 
 const BIN: &str = env!("CARGO_BIN_EXE_lexe-cloud-log");
 const ORIGIN: &str = "example.com/releases";
@@ -189,4 +198,81 @@ fn sign_by_a_policy_with_a_piped_key() {
     assert!(stderr.contains("not logged"), "{stderr}");
     append(&log_key, &release_key).unwrap();
     run(&["bundle", &dir, "0.1.0"]);
+}
+
+/// `audit` exits 0 for a KMS log that passes, 1 for one that fails, and 2
+/// for a log it cannot read.
+#[test]
+fn audit_exits_by_what_it_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name).to_str().unwrap().to_owned();
+
+    // An empty release log and its policy, which needs no witness.
+    let log_public_key = run(&["keygen", &path("log.key")]);
+    let release_public_key = run(&["keygen", &path("release.key")]);
+    let (releases, log_key) = (path("releases"), path("log.key"));
+    run(&["init", &releases, "--log-key", &log_key, "--origin", ORIGIN]);
+    let policy = serde_json::json!({
+        "log_name": ORIGIN,
+        "log_key": log_public_key.trim(),
+        "release_key": release_public_key.trim(),
+        "witness_keys": [],
+        "witness_threshold": 0,
+        "floor": null,
+    });
+    fs::write(path("policy.json"), policy.to_string()).unwrap();
+
+    // An empty KMS log and its policy.
+    let kms_key = ed25519::KeyPair::for_test(1);
+    let kms_origin = "example.com/kms-log";
+    let mut kms_log =
+        KmsLogDir::init(&tmp.path().join("kms-log"), kms_origin, &kms_key)
+            .unwrap();
+    let kms_policy = KmsLogPolicy {
+        log_key: *kms_key.public_key(),
+        log_name: kms_origin.to_owned(),
+    };
+    let kms_policy = serde_json::to_string(&kms_policy).unwrap();
+    fs::write(path("kms-policy.json"), kms_policy).unwrap();
+
+    let audit = |kms_log: &str| {
+        let output = Command::new(BIN)
+            .args(["audit", kms_log, "--kms-policy", &path("kms-policy.json")])
+            .args(["--release-log", &path("releases")])
+            .args(["--release-policy", &path("policy.json")])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), stdout)
+    };
+    let summary =
+        "Audited example.com/kms-log at 0 entries: 0 failed, 0 notes\n";
+    assert_eq!(audit(&path("kms-log")), (0, summary.to_owned()));
+
+    // A KMS host whose report is missing.
+    let event = KmsLogEvent::KmsHost {
+        host: KmsHostId {
+            cert_key: CertKey::from_array([4; 65]),
+            vm: Sha256Digest::new([5; 32]),
+        },
+        release: semver::Version::new(0, 1, 0),
+        report: Sha256Digest::new([6; 32]),
+    };
+    let entry = KmsLogEntry {
+        recorded_at: 1,
+        event,
+    };
+    kms_log.record(entry, &kms_key).unwrap();
+    let (status, stdout) = audit(&path("kms-log"));
+    assert_eq!(status, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("FAILED entry 0: Failed to read"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("at 1 entries: 1 failed, 0 notes\n"),
+        "{stdout}"
+    );
+
+    assert_eq!(audit(&path("none")).0, 2);
 }

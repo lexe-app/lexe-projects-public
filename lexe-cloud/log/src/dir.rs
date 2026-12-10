@@ -195,7 +195,7 @@ impl<E: Entry> TileLog<E> {
 
     /// Signs `entry` with `entry_key` and appends it, then signs the new
     /// checkpoint with `log_key`. Returns its index.
-    fn append(
+    pub(crate) fn append(
         &mut self,
         entry: E,
         entry_key: &ed25519::KeyPair,
@@ -412,6 +412,17 @@ impl KmsLogDir {
 /// The KMS log's report file named `hash`, in its directory.
 pub fn report_path(hash: &Sha256Digest) -> String {
     format!("reports/{hash}")
+}
+
+/// The files besides the checkpoint that [`TileLog::open`] reads from a log
+/// of `tree_size` entries: its entry bundles and level 0 tiles.
+pub fn leaf_tiles(tree_size: u64) -> impl Iterator<Item = String> {
+    tiles(0, tree_size).flat_map(|(index, width)| {
+        [
+            tile_path("entries", index, width),
+            tile_path("0", index, width),
+        ]
+    })
 }
 
 /// The tiles holding hashes `start..end` of a level that has `end` hashes,

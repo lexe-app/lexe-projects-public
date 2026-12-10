@@ -1,11 +1,12 @@
 //! `lexe-cloud-log`: publish lexe.cloud's release log, a tlog-tiles
-//! directory that a CDN serves.
+//! directory that a CDN serves, and audit the KMS log.
 
 use std::{
     fs,
     io::{self, IsTerminal, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
+    process::ExitCode,
     sync::Arc,
     time::Duration,
 };
@@ -13,10 +14,13 @@ use std::{
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand};
 use lexe_cloud_core::{
-    log::LogPolicy, measure::Sha256Digest, release::ImageRelease,
+    log::{Checkpoint, LogPolicy, SignedNote},
+    measure::Sha256Digest,
+    release::ImageRelease,
 };
 use lexe_cloud_log::{
-    dir::LogDir,
+    audit::{self, Audit},
+    dir::{KmsLogDir, LogDir},
     key, unix_now,
     witness::{self, FakeWitness},
 };
@@ -26,7 +30,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
-#[command(version, about = "Publish lexe.cloud's release log")]
+#[command(
+    version,
+    about = "Publish lexe.cloud's release log, and audit its KMS log"
+)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -82,6 +89,11 @@ enum Command {
         #[arg(long)]
         policy: PathBuf,
     },
+    /// Audit the KMS log: each KMS host against its report and the release
+    /// log, and each handoff against the hosts before it. Prints each
+    /// failure and note; exits 1 if anything failed, and 2 if a log cannot
+    /// be read.
+    Audit(AuditArgs),
     /// Ask witnesses to cosign the checkpoint (c2sp.org/tlog-witness).
     CosignWith {
         dir: PathBuf,
@@ -124,6 +136,31 @@ struct Keys {
     policy: Option<PathBuf>,
 }
 
+/// The logs an audit reads: each a directory, or the URL it is served at.
+#[derive(clap::Args)]
+struct AuditArgs {
+    /// The KMS log, e.g. `https://app.lexe.cloud/kms-log`.
+    kms_log: String,
+    /// The KMS log's policy: its name and key.
+    #[arg(long)]
+    kms_policy: PathBuf,
+    /// The release log, e.g. `https://app.lexe.cloud/releases`.
+    #[arg(long)]
+    release_log: String,
+    /// The release log's `policy.json`.
+    #[arg(long)]
+    release_policy: PathBuf,
+    /// A checkpoint of the KMS log kept from an earlier audit, which the
+    /// log must extend.
+    #[arg(long)]
+    since: Option<PathBuf>,
+}
+
+/// `audit`'s exit status when the KMS log fails.
+const AUDIT_FAILED: u8 = 1;
+/// `audit`'s exit status when a log cannot be read.
+const UNREADABLE: u8 = 2;
+
 /// The flake's `manifest` output: an [`ImageRelease`] and the version its
 /// image claims.
 #[derive(Deserialize)]
@@ -134,8 +171,8 @@ struct Manifest {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-    match Args::parse().command {
+async fn main() -> anyhow::Result<ExitCode> {
+    let result = match Args::parse().command {
         Command::Keygen { file } => keygen(&file),
         Command::Init {
             dir,
@@ -194,6 +231,8 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Check { dir, policy } =>
             check_log(&LogDir::open(&dir)?, &read_json(&policy)?),
+        // Its exit status says what it found.
+        Command::Audit(args) => return Ok(args.run().await),
         Command::CosignWith { dir, witnesses } =>
             cosign_with(&dir, &witnesses).await,
         Command::Witness {
@@ -217,7 +256,8 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .context("Witness failed")
         }
-    }
+    };
+    result.map(|()| ExitCode::SUCCESS)
 }
 
 fn keygen(file: &Path) -> anyhow::Result<()> {
@@ -287,6 +327,82 @@ impl Keys {
     }
 }
 
+impl AuditArgs {
+    /// Prints what the audit found, and returns its exit status.
+    async fn run(&self) -> ExitCode {
+        let (checkpoint, audit) = match self.audit().await {
+            Ok(audited) => audited,
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                return ExitCode::from(UNREADABLE);
+            }
+        };
+        for finding in &audit.findings {
+            println!("{finding}");
+        }
+        let Checkpoint {
+            origin, tree_size, ..
+        } = checkpoint;
+        let (failed, notes) = (audit.failures(), audit.notes());
+        println!(
+            "Audited {origin} at {tree_size} entries: {failed} failed, \
+             {notes} notes"
+        );
+        if audit.passed() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(AUDIT_FAILED)
+        }
+    }
+
+    /// Reads both logs, copying any served at a URL, and audits the KMS
+    /// log's checkpoint.
+    async fn audit(&self) -> anyhow::Result<(Checkpoint, Audit)> {
+        let tmp = tempfile::tempdir()
+            .context("Failed to create a temporary directory")?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let kms_dir = match url(&self.kms_log) {
+            Some(url) => {
+                let dir = tmp.path().join("kms-log");
+                audit::fetch_log(&client, url, &dir).await?;
+                audit::fetch_reports(&client, url, &dir).await?;
+                dir
+            }
+            None => PathBuf::from(&self.kms_log),
+        };
+        let release_dir = match url(&self.release_log) {
+            Some(url) => {
+                let dir = tmp.path().join("releases");
+                audit::fetch_log(&client, url, &dir).await?;
+                dir
+            }
+            None => PathBuf::from(&self.release_log),
+        };
+
+        let kms_log = KmsLogDir::open(&kms_dir)?;
+        let release_log = LogDir::open(&release_dir)?;
+        let since = self.since.as_deref().map(read_note).transpose()?;
+        let audit = audit::audit(
+            &kms_log,
+            &read_json(&self.kms_policy)?,
+            &release_log,
+            &read_json(&self.release_policy)?,
+            since.as_ref(),
+            audit::verify_hardware,
+            unix_now(),
+        );
+        Ok((kms_log.checkpoint().clone(), audit))
+    }
+}
+
+/// `log` without a trailing slash, if it is a URL.
+fn url(log: &str) -> Option<&str> {
+    let is_url = log.starts_with("https://") || log.starts_with("http://");
+    is_url.then(|| log.trim_end_matches('/'))
+}
+
 /// Checks that `log` is the one `policy` trusts: its name, its checkpoint
 /// signed by the policy's log key, and its tiles.
 fn check_log(log: &LogDir, policy: &LogPolicy) -> anyhow::Result<()> {
@@ -303,6 +419,13 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
     let json = fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
     serde_json::from_str(&json)
+        .with_context(|| format!("Malformed {}", path.display()))
+}
+
+fn read_note(path: &Path) -> anyhow::Result<SignedNote> {
+    let note = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    SignedNote::try_from(note)
         .with_context(|| format!("Malformed {}", path.display()))
 }
 

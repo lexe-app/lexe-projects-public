@@ -1,7 +1,7 @@
 [package]
 name = "lexe-cloud-log"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "lexe.cloud: publish the release log and gather witness cosignatures"
+description = "lexe.cloud: publish the release log, gather witness cosignatures, and audit the KMS log"
 authors = { workspace = true }
 edition = { workspace = true }
 version = { workspace = true }
@@ -35,9 +35,11 @@ reqwest = { workspace = true, features = ["rustls-tls"] }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [dev-dependencies]
 lexe-tokio = { workspace = true }
 
-tempfile = { workspace = true }
+rcgen = { workspace = true }
+ring = { workspace = true }

@@ -52,7 +52,8 @@ image, provisions containers and answers clients.
 - `hostd/`: `lexe-cloud-hostd`, the daemon in the image.
 - `client/`: `lexe-cloud-client`, which verifies a host before it talks to
   its hostd, and the `lexe-cloud` CLI.
-- `log/`: `lexe-cloud-log`, which publishes the release log.
+- `log/`: `lexe-cloud-log`, which publishes the release log and audits
+  the KMS log.
 - `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client, with
   the client's side of provisioning and of the KMS.
 - `nix/`: the host and its image: NixOS modules (`modules/`), packages
@@ -191,6 +192,28 @@ cargo run -p lexe-cloud-log -- revocations site > revocations.json
 [checkpoint]: https://c2sp.org/tlog-checkpoint
 [tlog-cosignature]: https://c2sp.org/tlog-cosignature
 [signed note]: https://c2sp.org/signed-note
+
+## The KMS log
+
+The control plane keeps a second log of the same format, the KMS log, at
+`/kms-log/` beside the release log, signed by a key of its own
+(`core/src/kms_log.rs`). It records each host it verified as a KMS host,
+by the hash of the report it verified, served at
+`/kms-log/reports/<sha256>`, and each handoff of the cached keys from one
+KMS host to the next, as the old host signed it. To audit it against each
+environment's `nix/hosts/<env>-kms-log-policy.json`:
+
+```sh
+cargo run -p lexe-cloud-log -- audit https://app.lexe.cloud/kms-log \
+  --kms-policy kms-log-policy.json \
+  --release-log https://app.lexe.cloud/releases --release-policy policy.json
+```
+
+The audit verifies each report, with the Intel collateral it carries, as a
+KMS host's on a release the release log had published and not revoked when
+the host was recorded, and checks that the handoffs form one chain. It
+prints each failure and note, and exits 1 if anything failed. `--since`
+takes a checkpoint kept from an earlier audit, which the log must extend.
 
 ## Development
 
