@@ -5,7 +5,7 @@
 //! read.
 
 use std::{
-    fs::{File, OpenOptions, Permissions},
+    fs::{File, OpenOptions},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -688,7 +688,10 @@ mod helpers {
     /// another user's, is refused.
     #[cfg(unix)]
     pub(super) fn make_private(dir: &Path, path: &Path) -> io::Result<()> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::{
+            fs::Permissions,
+            os::unix::fs::{MetadataExt, PermissionsExt},
+        };
 
         // SAFETY: `geteuid` has no preconditions, and never fails.
         let me = unsafe { libc::geteuid() };
@@ -1056,7 +1059,7 @@ mod test {
     #[cfg(unix)]
     #[tokio::test]
     async fn makes_the_database_private() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lexe-bot.sqlite");
