@@ -2514,9 +2514,10 @@ mod test {
         let runtime =
             |xdg: Option<&str>| Machine::runtime(xdg.map(Into::into), 7);
         let by_uid = PathBuf::from("/run/user/7");
-        assert_eq!(runtime(None), [by_uid.clone()]);
-        assert_eq!(runtime(Some("")), [by_uid.clone()]);
-        assert_eq!(runtime(Some("/run/user/7")), [by_uid.clone()]);
+        let only_by_uid = [by_uid.clone()];
+        assert_eq!(runtime(None), only_by_uid);
+        assert_eq!(runtime(Some("")), only_by_uid);
+        assert_eq!(runtime(Some("/run/user/7")), only_by_uid);
         let xdg = PathBuf::from("/tmp/run");
         assert_eq!(runtime(Some("/tmp/run")), [xdg, by_uid]);
     }
