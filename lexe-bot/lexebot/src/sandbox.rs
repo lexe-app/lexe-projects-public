@@ -641,6 +641,14 @@ mod seatbelt {
                  \"com.apple.automator.xpc.workflowServiceRunner\") \
                  (xpc-service-name \
                  \"com.apple.appkit.xpc.sandboxedServiceRunner\"))",
+                // The pasteboard service, through which a command would read
+                // what the user copied and change what they paste next:
+                // `pbcopy`, `pbpaste`. Nor can it reach Universal Clipboard's
+                // services, which pass the clipboard between devices.
+                "(deny mach-lookup \
+                 (global-name \"com.apple.pasteboard.1\") \
+                 (global-name-regex \
+                 #\"\\.ua(useractivity|shared)pasteboard\"))",
                 // Shortcuts, which runs the user's shortcuts outside the
                 // sandbox: `shortcuts run`.
                 "(deny mach-lookup \
@@ -1983,8 +1991,8 @@ mod test {
     }
 
     /// Seatbelt refuses the services by which apps act for a command
-    /// outside the sandbox: Services, Shortcuts, system alerts and
-    /// preference writes, and input posted as the user's.
+    /// outside the sandbox: Services, the clipboard, Shortcuts, system
+    /// alerts and preference writes, and input posted as the user's.
     #[cfg(target_os = "macos")]
     #[test]
     fn seatbelt_refuses_services_and_input() {
@@ -1998,6 +2006,10 @@ mod test {
              \"com.apple.automator.xpc.workflowServiceRunner\") \
              (xpc-service-name \
              \"com.apple.appkit.xpc.sandboxedServiceRunner\"))",
+            "(deny mach-lookup \
+             (global-name \"com.apple.pasteboard.1\") \
+             (global-name-regex \
+             #\"\\.ua(useractivity|shared)pasteboard\"))",
             "(deny mach-lookup \
              (global-name \"com.apple.siri.VoiceShortcuts.xpc\"))",
             "(deny mach-lookup \

@@ -1522,9 +1522,9 @@ async fn commands_cant_reach_the_disk_services() {
 
 /// A command can't reach the services by which apps act for it outside the
 /// sandbox: the list of Services, the port of an app that performs them,
-/// Shortcuts, and the service that shows system alerts. Each name is only
-/// looked up, which sends its service nothing, and outside the sandbox each
-/// is found.
+/// the pasteboard service and Universal Clipboard's, Shortcuts, and the
+/// service that shows system alerts. Each name is only looked up, which
+/// sends its service nothing, and outside the sandbox each is found.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn commands_cant_reach_services() {
@@ -1534,6 +1534,9 @@ async fn commands_cant_reach_services() {
     for name in [
         "com.apple.pbs.fetch_services",
         "com.apple.finder.ServiceProvider",
+        "com.apple.pasteboard.1",
+        "com.apple.coreservices.uauseractivitypasteboardclient.xpc",
+        "com.apple.coreservices.uasharedpasteboardmanager.xpc",
         "com.apple.siri.VoiceShortcuts.xpc",
         "com.apple.UNCUserNotification",
     ] {

@@ -529,14 +529,15 @@ mod helpers {
     /// What the `<folders>` section says while commands run in the
     /// sandbox.
     #[cfg(target_os = "macos")]
-    pub(super) const SANDBOX: &str = "Commands run in macOS's sandbox. In \
-        it `open`, Apple events to other apps, Services, `shortcuts` and new \
-        `launchctl` jobs are refused, and so is `defaults write` unless \
-        `~/Library/Preferences` is shared to change. `SSH_AUTH_SOCK` is set \
-        only when `~/.ssh` is shared. `diskutil` does not work, and \
-        `hdiutil attach` exits 0 without attaching anything. `swift build` \
-        needs `--disable-sandbox`. When the task needs one of the refused \
-        things, give the user the command to run themselves.";
+    pub(super) const SANDBOX: &str = "Commands run in macOS's sandbox. In it \
+        `open`, Apple events to other apps, Services, `shortcuts`, the \
+        clipboard (`pbcopy`, `pbpaste`) and new `launchctl` jobs are refused, \
+        and so is `defaults write` unless `~/Library/Preferences` is shared \
+        to change. `SSH_AUTH_SOCK` is set only when `~/.ssh` is shared. \
+        `diskutil` does not work, and `hdiutil attach` exits 0 without \
+        attaching anything. `swift build` needs `--disable-sandbox`. When the \
+        task needs one of the refused things, give the user the command to \
+        run themselves.";
     /// What the `<folders>` section says while commands run in the
     /// sandbox.
     #[cfg(not(target_os = "macos"))]
