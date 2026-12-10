@@ -7,6 +7,8 @@
 //! - [`measure`]: what a platform measures and the digests involved.
 //! - [`release`]: the release manifest and the policy for trusting a host.
 //! - [`log`]: the release log a client trusts releases from, and its proofs.
+//! - [`kms_log`]: the KMS log, of each KMS host and handoff, with the reports
+//!   that prove them.
 //! - [`attest`]: the attestation document a host serves and its freshness
 //!   binding.
 //! - [`keys`]: the root secret `R` and the keys derived from it.
@@ -25,6 +27,7 @@ pub mod hostd_api;
 pub mod ids;
 pub mod keys;
 pub mod kms;
+pub mod kms_log;
 pub mod log;
 pub mod measure;
 pub mod provision;

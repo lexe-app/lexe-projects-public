@@ -31,7 +31,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
 use lexe_sha256::sha256;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{measure::Sha256Digest, release::ImageRelease};
 
@@ -72,6 +72,18 @@ pub struct SignedEntry(pub SignedNote);
 impl SignedEntry {
     /// The release key's name in the note's signature line.
     pub const KEY_NAME: &str = "lexe.cloud/release";
+}
+
+/// What a log of this format records in each leaf: JSON in a note signed
+/// under [`Self::KEY_NAME`]. The release log's is [`LogEntry`], and the KMS
+/// log's [`KmsLogEntry`](crate::kms_log::KmsLogEntry).
+pub trait Entry: Serialize + DeserializeOwned {
+    /// The name of the key that signs entries, in the note's signature line.
+    const KEY_NAME: &str;
+}
+
+impl Entry for LogEntry {
+    const KEY_NAME: &str = SignedEntry::KEY_NAME;
 }
 
 // --- Checkpoints --- //
