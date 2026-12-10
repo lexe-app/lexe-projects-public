@@ -24,6 +24,7 @@ use crate::{
     hostd_api,
     ids::{ContainerId, DataDiskId, HostId, InstanceId},
     keys::UserPk,
+    kms::{CertKey, KmsHostId},
     log::{LogEntry, SignedNote},
     measure::{Measurements, Sha256Digest},
     release::ImageRelease,
@@ -852,6 +853,52 @@ pub struct LogWitness {
     pub cosigned_at: Option<u64>,
 }
 
+/// `GET /api/v1/transparency/kms-log`: the KMS log ([`kms_log`]), as the
+/// control plane read it and checked it against its key: the KMS hosts it
+/// records, and the handoffs between them.
+///
+/// [`kms_log`]: crate::kms_log
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KmsLogSummary {
+    /// The checkpoint note as served.
+    pub checkpoint: SignedNote,
+    /// The log's name, which also names its key.
+    pub origin: String,
+    pub tree_size: u64,
+    pub root_hash: Sha256Digest,
+    pub log_key: ed25519::PublicKey,
+    /// Every KMS host it records, oldest first.
+    pub hosts: Vec<KmsHostRow>,
+    /// When the control plane read the log, in unix seconds.
+    pub read_at: u64,
+}
+
+/// A KMS host the KMS log records.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KmsHostRow {
+    /// Its entry's index in the log.
+    pub index: u64,
+    pub host: KmsHostId,
+    pub release: semver::Version,
+    /// When the control plane recorded it, in unix seconds.
+    pub recorded_at: u64,
+    /// The SHA-256 of its report, the file `reports/<hex>` beside the log.
+    pub report: Sha256Digest,
+    /// The handoff to it, if the log records one.
+    pub took_over: Option<KmsTakeover>,
+}
+
+/// A handoff the KMS log records, to the host whose row holds it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KmsTakeover {
+    /// Its entry's index in the log.
+    pub index: u64,
+    /// The old host's certificate key.
+    pub from: CertKey,
+    /// When the old host handed off, in unix seconds.
+    pub at: u64,
+}
+
 // --- Credits --- //
 
 /// `GET /api/v1/credits`: the caller's prepaid credit, in USD cents.
@@ -1161,6 +1208,37 @@ mod test {
         assert_eq!(serde_json::to_value(&host).unwrap(), json);
         let parsed = serde_json::from_value::<FleetHost>(json).unwrap();
         assert_eq!(parsed, host);
+    }
+
+    /// Pins the names of a KMS host on the transparency page.
+    #[test]
+    fn kms_host_row_json_snapshot() {
+        let row = KmsHostRow {
+            index: 2,
+            host: KmsHostId {
+                cert_key: CertKey::from_array([1; 65]),
+                vm: Sha256Digest::new([2; 32]),
+            },
+            release: semver::Version::new(0, 0, 55),
+            recorded_at: 3,
+            report: Sha256Digest::new([4; 32]),
+            took_over: Some(KmsTakeover {
+                index: 5,
+                from: CertKey::from_array([6; 65]),
+                at: 7,
+            }),
+        };
+        let json = serde_json::json!({
+            "index": 2,
+            "host": { "cert_key": "01".repeat(65), "vm": "02".repeat(32) },
+            "release": "0.0.55",
+            "recorded_at": 3,
+            "report": "04".repeat(32),
+            "took_over": { "index": 5, "from": "06".repeat(65), "at": 7 },
+        });
+        assert_eq!(serde_json::to_value(&row).unwrap(), json);
+        let parsed = serde_json::from_value::<KmsHostRow>(json).unwrap();
+        assert_eq!(parsed, row);
     }
 
     #[test]
