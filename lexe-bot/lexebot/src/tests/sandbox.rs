@@ -85,6 +85,8 @@ impl World {
             own_run: home.join("own-run"),
             #[cfg(target_os = "linux")]
             x11: home.join("x11"),
+            #[cfg(target_os = "linux")]
+            ice: home.join("ice"),
             ssh_agent: None,
             ..Machine::of(&home, &state_dir)
         };
@@ -264,6 +266,8 @@ impl DeepHome {
             own_run: dir.join("own-run"),
             #[cfg(target_os = "linux")]
             x11: dir.join("x11"),
+            #[cfg(target_os = "linux")]
+            ice: dir.join("ice"),
             ssh_agent: None,
             drives: [media].into_iter().chain(machine.drives).collect(),
             ..machine
@@ -879,36 +883,60 @@ async fn commands_cant_see_shared_memory_made_outside() {
 }
 
 /// The user's X servers are out of a command's reach, and so are the
-/// variables that name them. A command's own server, listening on a socket
-/// with a path alone, is reached by the next command.
+/// variables that name them, as [`sockets_replaced`] checks.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn commands_cant_reach_the_users_x_server() {
-    // A stand-in for the X servers' directory, with a server.
+    let named = [("DISPLAY", ":0"), ("XAUTHORITY", "/tmp/xauth")];
+    let stand_in = |machine, x11| Machine { x11, ..machine };
+    sockets_replaced(stand_in, "X11-unix", named).await;
+}
+
+/// The user's X session manager, which runs the command that a client gives
+/// to restart it, is out of a command's reach, and so are the variables
+/// that name it and its key, as [`sockets_replaced`] checks.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn commands_cant_reach_the_users_session_manager() {
+    let manager = "local/host:@/tmp/.ICE-unix/7,unix/host:/tmp/.ICE-unix/7";
+    let named = [("SESSION_MANAGER", manager), ("ICEAUTHORITY", "/tmp/ice")];
+    let stand_in = |machine, ice| Machine { ice, ..machine };
+    sockets_replaced(stand_in, "ICE-unix", named).await;
+}
+
+/// Checks the walls of a machine whose directory of sockets `stand_in`
+/// replaces with a temporary one where a server listens: a command can't
+/// reach that server, nor has `named`, the variables that name it, and a
+/// server that a command leaves there, listening on a socket with a path
+/// alone, is in commands' own directory `own` and reached by the next
+/// command.
+#[cfg(target_os = "linux")]
+async fn sockets_replaced(
+    stand_in: impl FnOnce(Machine, PathBuf) -> Machine,
+    own: &str,
+    named: [(&str, &str); 2],
+) {
     let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let x11 = temp.path().canonicalize().unwrap();
-    let _server = UnixListener::bind(x11.join("X0")).unwrap();
-    let world = World::in_force_on(|_, machine| Machine {
-        x11: x11.clone(),
-        ..machine
-    });
+    let dir = temp.path().canonicalize().unwrap();
+    let _server = UnixListener::bind(dir.join("0")).unwrap();
+    let world = World::in_force_on(|_, machine| stand_in(machine, dir.clone()));
     let Some(world) = world.await else {
         return;
     };
-    let [server, own] = ["X0", "X99"].map(|name| x11.join(name));
-    let [server, own] = [&server, &own].map(|path| path.display().to_string());
+    let [server, left] = ["0", "99"].map(|name| dir.join(name));
+    let [server, left] =
+        [&server, &left].map(|path| path.display().to_string());
 
     world.refused(&helpers::connect(&server)).await;
     // Outside, it takes a connection.
     UnixStream::connect(&server).unwrap();
 
-    let named = [("DISPLAY", ":0"), ("XAUTHORITY", "/tmp/xauth")];
     assert_eq!(world.seen(&named).await, "none none\n");
 
-    world.shell(&helpers::listen(&own)).await.unwrap();
-    world.shell(&helpers::connect(&own)).await.unwrap();
-    assert!(!x11.join("X99").exists());
-    assert!(world.home.join("own-run/X11-unix/X99").exists());
+    world.shell(&helpers::listen(&left)).await.unwrap();
+    world.shell(&helpers::connect(&left)).await.unwrap();
+    assert!(!dir.join("99").exists());
+    assert!(world.home.join("own-run").join(own).join("99").exists());
 }
 
 /// The user's ssh agent goes with `~/.ssh`: a command reaches its socket,

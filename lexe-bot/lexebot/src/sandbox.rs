@@ -93,12 +93,15 @@ pub struct Machine {
     #[cfg(target_os = "linux")]
     pub sealed: Vec<PathBuf>,
     /// Where commands' own runtime directory is kept, which replaces the
-    /// user's, and their own X11 directory.
+    /// user's, and their own X11 and ICE directories.
     #[cfg(target_os = "linux")]
     pub own_run: PathBuf,
     /// `/tmp/.X11-unix`, where X servers listen.
     #[cfg(target_os = "linux")]
     pub x11: PathBuf,
+    /// `/tmp/.ICE-unix`, where the X session manager listens.
+    #[cfg(target_os = "linux")]
+    pub ice: PathBuf,
     /// `$DBUS_SESSION_BUS_ADDRESS`.
     #[cfg(target_os = "linux")]
     pub bus: Option<String>,
@@ -238,6 +241,8 @@ impl Machine {
             own_run: env::temp_dir().join(format!("lexe-bot-run-{uid}")),
             #[cfg(target_os = "linux")]
             x11: PathBuf::from("/tmp/.X11-unix"),
+            #[cfg(target_os = "linux")]
+            ice: PathBuf::from("/tmp/.ICE-unix"),
             #[cfg(target_os = "linux")]
             bus: env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
             home,
@@ -877,13 +882,21 @@ mod bubblewrap {
         {
             args.extend(["--tmpfs".to_owned(), helpers::utf8(shm)?]);
         }
-        // X servers' sockets, replaced with commands' own, which outlive a
+        // X servers' sockets, and the session manager's, which runs the
+        // command that a client gives to restart it outside the sandbox,
+        // each directory replaced with commands' own, which outlive a
         // command.
-        if let Some(x11) = &session.x11
-            && reach(x11) > Reach::None
-        {
-            let own = helpers::utf8(&session.own_x11)?;
-            args.extend(["--bind".to_owned(), own, helpers::utf8(x11)?]);
+        let x_session = [
+            (&session.x11, &session.own_x11),
+            (&session.ice, &session.own_ice),
+        ];
+        for (dir, own) in x_session {
+            if let Some(dir) = dir
+                && reach(dir) > Reach::None
+            {
+                let own = helpers::utf8(own)?;
+                args.extend(["--bind".to_owned(), own, helpers::utf8(dir)?]);
+            }
         }
         // Whether `path` is gone with a runtime directory replaced.
         let gone = |path: &Path| {
@@ -940,6 +953,10 @@ mod bubblewrap {
         pub x11: Option<PathBuf>,
         /// Commands' own X11 directory, which replaces `x11`.
         pub own_x11: PathBuf,
+        /// `/tmp/.ICE-unix`, if there.
+        pub ice: Option<PathBuf>,
+        /// Commands' own ICE directory, which replaces `ice`.
+        pub own_ice: PathBuf,
         /// Whether commands reach `~/.gnupg`, and with it the user's
         /// gpg-agent.
         pub gnupg: bool,
@@ -959,14 +976,16 @@ mod bubblewrap {
             ("gnupg", fs::FileType::is_dir);
         /// The variables that name what is gone: the session bus,
         /// Wayland's, PulseAudio's and PipeWire's sockets, and the X server
-        /// and its key.
-        const UNSET: [&str; 6] = [
+        /// and the session manager with their keys.
+        const UNSET: [&str; 8] = [
             "DBUS_SESSION_BUS_ADDRESS",
             "WAYLAND_DISPLAY",
             "PULSE_SERVER",
             "PIPEWIRE_REMOTE",
             "DISPLAY",
             "XAUTHORITY",
+            "SESSION_MANAGER",
+            "ICEAUTHORITY",
         ];
 
         /// `machine`'s session within `whitelist`, with `ssh_agent`,
@@ -983,7 +1002,8 @@ mod bubblewrap {
             helpers::private(&machine.own_run)?;
             let own_runtime = machine.own_run.join("runtime");
             let own_x11 = machine.own_run.join("X11-unix");
-            for dir in [&own_runtime, &own_x11] {
+            let own_ice = machine.own_run.join("ICE-unix");
+            for dir in [&own_runtime, &own_x11, &own_ice] {
                 helpers::users_dir(dir)?;
             }
             let mut runtime = machine
@@ -1016,6 +1036,8 @@ mod bubblewrap {
                 shm: Path::new("/dev/shm").canonicalize().ok(),
                 x11: machine.x11.canonicalize().ok(),
                 own_x11: start::resolved(&own_x11),
+                ice: machine.ice.canonicalize().ok(),
+                own_ice: start::resolved(&own_ice),
                 gnupg: helpers::reached(machine, whitelist, ".gnupg"),
                 ssh_agent,
             })
@@ -1030,14 +1052,18 @@ mod bubblewrap {
             let runtime = machine.runtime.iter();
             runtime
                 .flat_map(|dir| names.clone().map(|name| dir.join(name)))
-                .chain([machine.x11.clone()])
+                .chain([machine.x11.clone(), machine.ice.clone()])
                 .collect()
         }
 
         /// Commands' own directories, which are bound in from where
         /// commands reach them too.
         pub(super) fn own(&self) -> Vec<PathBuf> {
-            vec![self.own_runtime.clone(), self.own_x11.clone()]
+            vec![
+                self.own_runtime.clone(),
+                self.own_x11.clone(),
+                self.own_ice.clone(),
+            ]
         }
 
         /// What is bound through from the user's runtime directory `dir`, if
@@ -2106,6 +2132,8 @@ mod test {
             "PIPEWIRE_REMOTE",
             "DISPLAY",
             "XAUTHORITY",
+            "SESSION_MANAGER",
+            "ICEAUTHORITY",
             "SSH_AUTH_SOCK",
         ] {
             expected.extend(["--unsetenv".to_owned(), var.to_owned()]);
@@ -2250,23 +2278,26 @@ mod test {
         );
     }
 
-    /// Bubblewrap replaces the X servers' directory with commands' own, if
-    /// it is there and commands reach it, and bubblewrap pins commands' own
-    /// directories, from where commands reach them too.
+    /// Bubblewrap replaces the X servers' and the session manager's
+    /// directories with commands' own, each if it is there and commands
+    /// reach it, and bubblewrap pins commands' own directories, from where
+    /// commands reach them too.
     #[test]
-    fn bubblewrap_replaces_the_x_servers_directory() {
+    fn bubblewrap_replaces_the_x_session_directories() {
         let temp = tempfile::tempdir().unwrap();
         let temp = temp.path().canonicalize().unwrap();
-        let [x11, own] = ["x11", "own"].map(|dir| temp.join(dir));
-        let [own_runtime, own_x11] =
-            ["runtime", "X11-unix"].map(|dir| own.join(dir));
-        for dir in [&x11, &own_runtime, &own_x11] {
+        let [x11, ice, own] = ["x11", "ice", "own"].map(|dir| temp.join(dir));
+        let [own_runtime, own_x11, own_ice] =
+            ["runtime", "X11-unix", "ICE-unix"].map(|dir| own.join(dir));
+        for dir in [&x11, &ice, &own_runtime, &own_x11, &own_ice] {
             fs::create_dir_all(dir).unwrap();
         }
         let session = Session {
             x11: Some(x11.clone()),
+            ice: Some(ice.clone()),
             own_runtime,
             own_x11,
+            own_ice,
             ..Session::default()
         };
         let whitelist = Whitelist::default();
@@ -2276,11 +2307,14 @@ mod test {
         let program = Path::new("/usr/bin/bwrap");
         let args =
             bubblewrap::args(program, &[], &pinned, &whitelist, &session);
-        let [x11, own] = [&x11, &own].map(|dir| dir.display().to_string());
+        let [x11, ice, own] =
+            [&x11, &ice, &own].map(|dir| dir.display().to_string());
 
         let expected = format!(
-            "--bind {own} {own} --bind {own}/X11-unix {own}/X11-unix \
-             --bind {own}/runtime {own}/runtime --bind {own}/X11-unix {x11}"
+            "--bind {own} {own} --bind {own}/ICE-unix {own}/ICE-unix \
+             --bind {own}/X11-unix {own}/X11-unix \
+             --bind {own}/runtime {own}/runtime \
+             --bind {own}/X11-unix {x11} --bind {own}/ICE-unix {ice}"
         );
         assert_eq!(mounts(&args.unwrap()).join(" "), expected);
     }
