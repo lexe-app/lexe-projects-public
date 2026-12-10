@@ -1,9 +1,9 @@
-//! Signing the log's notes: entries with the release key, checkpoints with
-//! the log key, and cosignatures with a witness key.
+//! Signing the logs' notes: entries with the key of their kind, checkpoints
+//! with the log key, and cosignatures with a witness key.
 
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::log::{
-    Checkpoint, Cosignature, KeyId, LogEntry, NoteError, NoteSignature,
+    Checkpoint, Cosignature, Entry, KeyId, LogEntry, NoteError, NoteSignature,
     SignatureType, SignedEntry, SignedNote,
 };
 use lexe_crypto::ed25519;
@@ -26,12 +26,16 @@ pub fn sign_entry(
     entry: &LogEntry,
     release_key: &ed25519::KeyPair,
 ) -> SignedEntry {
+    SignedEntry(sign_leaf(entry, release_key))
+}
+
+/// Signs `entry`, of any log, with `key`, under its kind's key name.
+pub fn sign_leaf<E: Entry>(entry: &E, key: &ed25519::KeyPair) -> SignedNote {
     let json = serde_json::to_string(entry).expect("Entries serialize");
     let text = format!("{json}\n");
-    let signature = sign_note(&text, SignedEntry::KEY_NAME, release_key);
+    let signature = sign_note(&text, E::KEY_NAME, key);
     // Compact JSON is one line without control characters.
-    let note = SignedNote::new(&text, &[signature]).expect("Valid note");
-    SignedEntry(note)
+    SignedNote::new(&text, &[signature]).expect("Valid note")
 }
 
 /// Signs `checkpoint` with the log key, named by the log's origin. Fails if

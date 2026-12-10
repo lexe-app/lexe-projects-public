@@ -1,8 +1,10 @@
 //! Publishes lexe.cloud's release log ([`lexe_cloud_core::log`]) as a
 //! directory of static files, and gathers witness cosignatures on its
-//! checkpoints.
+//! checkpoints. The KMS log ([`lexe_cloud_core::kms_log`]) is a directory of
+//! the same format.
 //!
-//! - [`dir`]: the log directory: entries, tiles and the checkpoint.
+//! - [`dir`]: a log directory: entries, tiles and the checkpoint.
+//! - [`key`]: secret key files.
 //! - [`merkle`]: RFC 6962 roots and proofs.
 //! - [`sign`]: signing entries, checkpoints and cosignatures.
 //! - [`witness`]: the tlog-witness protocol, and a fake witness for tests.
@@ -10,6 +12,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod dir;
+pub mod key;
 pub mod merkle;
 pub mod sign;
 pub mod witness;

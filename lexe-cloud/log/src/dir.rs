@@ -1,5 +1,5 @@
-//! A release log on disk: the static files of [tlog-tiles], which a CDN
-//! serves as they are.
+//! A log on disk, the release log ([`LogDir`]) or the KMS log
+//! ([`KmsLogDir`]): the static files of [tlog-tiles], served as they are.
 //!
 //! - `checkpoint`: the signed checkpoint and its witness cosignatures.
 //! - `tile/<L>/<N>[.p/<W>]`: Merkle tree tiles of up to 256 hashes. Level 0
@@ -7,6 +7,8 @@
 //!   on level `L - 1`.
 //! - `tile/entries/<N>[.p/<W>]`: the entries themselves, each prefixed with its
 //!   length as a big-endian `u16`.
+//! - `reports/<sha256>`: the KMS log's reports, which its entries name by hash
+//!   ([`KmsLogDir::add_report`]).
 //!
 //! A partial tile, `W` hashes wide, stays beside the full tile that later
 //! supersedes it, since clients may hold a checkpoint that needs it.
@@ -22,9 +24,11 @@ use anyhow::{Context, ensure};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::log::verify_note_signature;
 use lexe_cloud_core::{
+    kms_log::{KmsLogEntry, report_hash},
     log::{
-        Checkpoint, InclusionProof, LogEntry, LogEvent, Note, NoteSignature,
-        ReleaseProof, SignedEntry, SignedNote, empty_root, leaf_hash,
+        Checkpoint, Entry, InclusionProof, LogEntry, LogEvent, Note,
+        NoteSignature, ReleaseProof, SignedEntry, SignedNote, empty_root,
+        leaf_hash,
     },
     measure::Sha256Digest,
     release::ImageRelease,
@@ -36,18 +40,25 @@ use crate::{merkle, sign};
 /// Hashes or entries in a full tile.
 const TILE_WIDTH: u64 = 256;
 
-/// A release log, read from its directory.
-pub struct LogDir {
+/// A log of entries `E`, read from its directory.
+pub struct TileLog<E> {
     dir: PathBuf,
     checkpoint: Checkpoint,
     /// The checkpoint note as served, cosignatures included.
     note: SignedNote,
-    entries: Vec<(SignedEntry, LogEntry)>,
+    /// Each entry as signed and as parsed.
+    entries: Vec<(SignedNote, E)>,
     /// The hashes in the level 0 tiles.
     leaves: Vec<Sha256Digest>,
 }
 
-impl LogDir {
+/// The release log.
+pub type LogDir = TileLog<LogEntry>;
+
+/// The KMS log, and its reports.
+pub type KmsLogDir = TileLog<KmsLogEntry>;
+
+impl<E: Entry> TileLog<E> {
     /// Creates an empty log named `origin` in `dir`, which must be empty or
     /// not exist.
     pub fn init(
@@ -136,46 +147,6 @@ impl LogDir {
         Ok(())
     }
 
-    /// Appends release `version` of `image`. Versions must increase along
-    /// the log, so that "older" means the same in versions and in the log.
-    pub fn append_release(
-        &mut self,
-        version: semver::Version,
-        image: ImageRelease,
-        published_at: u64,
-        release_key: &ed25519::KeyPair,
-        log_key: &ed25519::KeyPair,
-    ) -> anyhow::Result<u64> {
-        if let Some(newest) = self.releases().map(|(_, v, _)| v).max() {
-            ensure!(
-                version > *newest,
-                "Release {version} is not newer than {newest}, already logged"
-            );
-        }
-        let event = LogEvent::Release { version, image };
-        self.append(event, published_at, release_key, log_key)
-    }
-
-    /// Appends a revocation of the logged image `image_id`.
-    pub fn revoke(
-        &mut self,
-        image_id: Sha256Digest,
-        reason: String,
-        published_at: u64,
-        release_key: &ed25519::KeyPair,
-        log_key: &ed25519::KeyPair,
-    ) -> anyhow::Result<u64> {
-        let logged = self
-            .releases()
-            .any(|(_, _, image)| image.image_id == image_id);
-        ensure!(logged, "Image {image_id} is not in the log");
-        let revoked =
-            self.revocations().any(|(_, revoked)| revoked == image_id);
-        ensure!(!revoked, "Image {image_id} is already revoked");
-        let event = LogEvent::Revocation { image_id, reason };
-        self.append(event, published_at, release_key, log_key)
-    }
-
     /// Adds witness cosignature lines to the checkpoint, replacing earlier
     /// ones from the same keys.
     pub fn add_cosignatures(&mut self, lines: &str) -> anyhow::Result<()> {
@@ -202,39 +173,6 @@ impl LogDir {
         Ok(())
     }
 
-    /// The proof that the entry at `index` is in the checkpoint's tree.
-    pub fn prove(&self, index: u64) -> ReleaseProof {
-        let (entry, _) = &self.entries[index as usize];
-        let hashes = merkle::inclusion_proof(&self.leaves, index as usize);
-        ReleaseProof {
-            entry: entry.clone(),
-            proof: InclusionProof {
-                leaf_index: index,
-                hashes,
-            },
-            checkpoint: self.note.clone(),
-        }
-    }
-
-    /// Every release: its index, version and image.
-    pub fn releases(
-        &self,
-    ) -> impl Iterator<Item = (u64, &semver::Version, &ImageRelease)> {
-        self.events().filter_map(|(index, event)| match event {
-            LogEvent::Release { version, image } =>
-                Some((index, version, image)),
-            LogEvent::Revocation { .. } => None,
-        })
-    }
-
-    /// Every revocation: its index and the image it revokes.
-    pub fn revocations(&self) -> impl Iterator<Item = (u64, Sha256Digest)> {
-        self.events().filter_map(|(index, event)| match event {
-            LogEvent::Revocation { image_id, .. } => Some((index, *image_id)),
-            LogEvent::Release { .. } => None,
-        })
-    }
-
     pub fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
     }
@@ -251,32 +189,23 @@ impl LogDir {
 
     /// Every entry, in log order, as signed and as parsed. Only [`Self::check`]
     /// ties them to the checkpoint; nothing here checks their signatures.
-    pub fn entries(&self) -> &[(SignedEntry, LogEntry)] {
+    pub fn entries(&self) -> &[(SignedNote, E)] {
         &self.entries
     }
 
-    fn events(&self) -> impl Iterator<Item = (u64, &LogEvent)> {
-        let events = self.entries.iter().map(|(_, entry)| &entry.event);
-        (0..).zip(events)
-    }
-
-    /// Signs and appends an entry, then signs the new checkpoint.
+    /// Signs `entry` with `entry_key` and appends it, then signs the new
+    /// checkpoint with `log_key`. Returns its index.
     fn append(
         &mut self,
-        event: LogEvent,
-        published_at: u64,
-        release_key: &ed25519::KeyPair,
+        entry: E,
+        entry_key: &ed25519::KeyPair,
         log_key: &ed25519::KeyPair,
     ) -> anyhow::Result<u64> {
         // Never extend a log that is not what its checkpoint says.
         self.check(log_key.public_key())?;
 
-        let entry = LogEntry {
-            published_at,
-            event,
-        };
-        let signed = sign::sign_entry(&entry, release_key);
-        let length = signed.0.as_str().len();
+        let signed = sign::sign_leaf(&entry, entry_key);
+        let length = signed.as_str().len();
         ensure!(
             length <= usize::from(u16::MAX),
             "Entry is {length} bytes long"
@@ -308,7 +237,7 @@ impl LogDir {
 
             let mut bundle = Vec::new();
             for (entry, _) in &self.entries[range.clone()] {
-                let entry = entry.0.as_str().as_bytes();
+                let entry = entry.as_str().as_bytes();
                 let length = u16::try_from(entry.len()).expect("Checked");
                 bundle.extend_from_slice(&length.to_be_bytes());
                 bundle.extend_from_slice(entry);
@@ -359,6 +288,132 @@ impl LogDir {
     }
 }
 
+impl LogDir {
+    /// Appends release `version` of `image`. Versions must increase along
+    /// the log, so that "older" means the same in versions and in the log.
+    pub fn append_release(
+        &mut self,
+        version: semver::Version,
+        image: ImageRelease,
+        published_at: u64,
+        release_key: &ed25519::KeyPair,
+        log_key: &ed25519::KeyPair,
+    ) -> anyhow::Result<u64> {
+        if let Some(newest) = self.releases().map(|(_, v, _)| v).max() {
+            ensure!(
+                version > *newest,
+                "Release {version} is not newer than {newest}, already logged"
+            );
+        }
+        let event = LogEvent::Release { version, image };
+        let entry = LogEntry {
+            published_at,
+            event,
+        };
+        self.append(entry, release_key, log_key)
+    }
+
+    /// Appends a revocation of the logged image `image_id`.
+    pub fn revoke(
+        &mut self,
+        image_id: Sha256Digest,
+        reason: String,
+        published_at: u64,
+        release_key: &ed25519::KeyPair,
+        log_key: &ed25519::KeyPair,
+    ) -> anyhow::Result<u64> {
+        let logged = self
+            .releases()
+            .any(|(_, _, image)| image.image_id == image_id);
+        ensure!(logged, "Image {image_id} is not in the log");
+        let revoked =
+            self.revocations().any(|(_, revoked)| revoked == image_id);
+        ensure!(!revoked, "Image {image_id} is already revoked");
+        let event = LogEvent::Revocation { image_id, reason };
+        let entry = LogEntry {
+            published_at,
+            event,
+        };
+        self.append(entry, release_key, log_key)
+    }
+
+    /// The proof that the entry at `index` is in the checkpoint's tree.
+    pub fn prove(&self, index: u64) -> ReleaseProof {
+        let (entry, _) = &self.entries[index as usize];
+        let hashes = merkle::inclusion_proof(&self.leaves, index as usize);
+        ReleaseProof {
+            entry: SignedEntry(entry.clone()),
+            proof: InclusionProof {
+                leaf_index: index,
+                hashes,
+            },
+            checkpoint: self.note.clone(),
+        }
+    }
+
+    /// Every release: its index, version and image.
+    pub fn releases(
+        &self,
+    ) -> impl Iterator<Item = (u64, &semver::Version, &ImageRelease)> {
+        self.events().filter_map(|(index, event)| match event {
+            LogEvent::Release { version, image } =>
+                Some((index, version, image)),
+            LogEvent::Revocation { .. } => None,
+        })
+    }
+
+    /// Every revocation: its index and the image it revokes.
+    pub fn revocations(&self) -> impl Iterator<Item = (u64, Sha256Digest)> {
+        self.events().filter_map(|(index, event)| match event {
+            LogEvent::Revocation { image_id, .. } => Some((index, *image_id)),
+            LogEvent::Release { .. } => None,
+        })
+    }
+
+    fn events(&self) -> impl Iterator<Item = (u64, &LogEvent)> {
+        let events = self.entries.iter().map(|(_, entry)| &entry.event);
+        (0..).zip(events)
+    }
+}
+
+impl KmsLogDir {
+    /// Signs `entry` with the log's key, which signs its checkpoints too,
+    /// and appends it. Returns its index.
+    pub fn record(
+        &mut self,
+        entry: KmsLogEntry,
+        log_key: &ed25519::KeyPair,
+    ) -> anyhow::Result<u64> {
+        self.append(entry, log_key, log_key)
+    }
+
+    /// Stores a report's file under its hash, unless it is stored already,
+    /// and returns the hash.
+    pub fn add_report(&self, file: &[u8]) -> anyhow::Result<Sha256Digest> {
+        let hash = report_hash(file);
+        let path = report_path(&hash);
+        if !self.dir.join(&path).exists() {
+            self.write(&path, file)?;
+        }
+        Ok(hash)
+    }
+
+    /// The report file named `hash`, which must hash to it.
+    pub fn report(&self, hash: &Sha256Digest) -> anyhow::Result<Vec<u8>> {
+        let file = read(&self.dir, &report_path(hash))?;
+        ensure!(
+            report_hash(&file) == *hash,
+            "Report {hash} does not hash to its name"
+        );
+        Ok(file)
+    }
+}
+
+/// The KMS log's report file named `hash`, in its directory.
+pub fn report_path(hash: &Sha256Digest) -> String {
+    format!("reports/{hash}")
+}
+
 /// The tiles holding hashes `start..end` of a level that has `end` hashes,
 /// as (index, width) pairs.
 fn tiles(start: u64, end: u64) -> impl Iterator<Item = (u64, u64)> {
@@ -391,10 +446,10 @@ fn tile_path(level: &str, index: u64, width: u64) -> String {
 }
 
 /// Parses an entry bundle of `width` entries.
-fn parse_bundle(
+fn parse_bundle<E: Entry>(
     bundle: &[u8],
     width: u64,
-) -> anyhow::Result<Vec<(SignedEntry, LogEntry)>> {
+) -> anyhow::Result<Vec<(SignedNote, E)>> {
     let mut entries = Vec::new();
     let mut rest = bundle;
     while let Some((length, tail)) = rest.split_first_chunk::<2>() {
@@ -408,7 +463,7 @@ fn parse_bundle(
         let note = SignedNote::try_from(note).context("Malformed entry")?;
         let entry = serde_json::from_str(note.parse().text)
             .context("Malformed entry")?;
-        entries.push((SignedEntry(note), entry));
+        entries.push((note, entry));
     }
     ensure!(
         rest.is_empty() && entries.len() as u64 == width,
@@ -417,8 +472,8 @@ fn parse_bundle(
     Ok(entries)
 }
 
-fn leaf_hash_of(entry: &SignedEntry) -> Sha256Digest {
-    leaf_hash(entry.0.as_str().as_bytes())
+fn leaf_hash_of(entry: &SignedNote) -> Sha256Digest {
+    leaf_hash(entry.as_str().as_bytes())
 }
 
 fn read(dir: &Path, path: &str) -> anyhow::Result<Vec<u8>> {
@@ -429,7 +484,11 @@ fn read(dir: &Path, path: &str) -> anyhow::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod test {
-    use lexe_cloud_core::measure::AzureCvmMeasurements;
+    use lexe_cloud_core::{
+        kms::{CertKey, KmsHostId},
+        kms_log::KmsLogEvent,
+        measure::AzureCvmMeasurements,
+    };
 
     use super::*;
 
@@ -553,5 +612,39 @@ mod test {
         assert!(LogDir::init(dir.path(), "example.com/log", &log_key).is_err());
         let empty = tempfile::tempdir().unwrap();
         assert!(LogDir::init(empty.path(), "example log", &log_key).is_err());
+    }
+
+    /// The KMS log reads back as written, and its reports by their hashes.
+    #[test]
+    fn kms_log_round_trips_with_its_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = ed25519::KeyPair::for_test(1);
+        let origin = "example.com/kms-log";
+        let mut log = KmsLogDir::init(dir.path(), origin, &key).unwrap();
+        let hash = log.add_report(b"report").unwrap();
+        assert_eq!(log.add_report(b"report").unwrap(), hash);
+        let entry = KmsLogEntry {
+            recorded_at: 1,
+            event: KmsLogEvent::KmsHost {
+                host: KmsHostId {
+                    cert_key: CertKey::from_array([1; 65]),
+                    vm: Sha256Digest::new([2; 32]),
+                },
+                release: semver::Version::new(0, 1, 0),
+                report: hash,
+            },
+        };
+        assert_eq!(log.record(entry.clone(), &key).unwrap(), 0);
+
+        let reopened = KmsLogDir::open(dir.path()).unwrap();
+        reopened.check(key.public_key()).unwrap();
+        assert_eq!(reopened.entries()[0].1, entry);
+        assert_eq!(reopened.report(&hash).unwrap(), b"report");
+
+        // A file that doesn't hash to its name is no report, and the KMS
+        // log is no release log.
+        fs::write(dir.path().join(report_path(&hash)), b"other").unwrap();
+        assert!(reopened.report(&hash).is_err());
+        assert!(LogDir::open(dir.path()).is_err());
     }
 }

@@ -6,7 +6,6 @@ use std::{
     io::{self, IsTerminal, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
-    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -18,7 +17,7 @@ use lexe_cloud_core::{
 };
 use lexe_cloud_log::{
     dir::LogDir,
-    unix_now,
+    key, unix_now,
     witness::{self, FakeWitness},
 };
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -143,7 +142,7 @@ async fn main() -> anyhow::Result<()> {
             log_key,
             origin,
         } => {
-            let log_key = read_key(&log_key)?;
+            let log_key = key::read(&log_key)?;
             LogDir::init(&dir, &origin, &log_key).map(|_| ())
         }
         Command::Append {
@@ -204,7 +203,7 @@ async fn main() -> anyhow::Result<()> {
             origin,
             log_public_key,
         } => {
-            let key = read_key(&key)?;
+            let key = key::read(&key)?;
             let listener = TcpListener::bind(listen)
                 .await
                 .with_context(|| format!("Failed to listen on {listen}"))?;
@@ -222,13 +221,9 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn keygen(file: &Path) -> anyhow::Result<()> {
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let key = ed25519::KeyPair::from_rng(&mut SysRng::new());
-
     // For a pipe, the secret alone goes to stdout.
     if file == Path::new("-") {
+        let key = ed25519::KeyPair::from_rng(&mut SysRng::new());
         let mut stdout = io::stdout();
         ensure!(
             !stdout.is_terminal(),
@@ -241,15 +236,7 @@ fn keygen(file: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut out = options
-        .open(file)
-        .with_context(|| format!("Failed to create {}", file.display()))?;
-    writeln!(out, "{}", hex::encode(key.secret_key()))
-        .with_context(|| format!("Failed to write {}", file.display()))?;
+    let key = key::create(file)?;
     println!("{}", key.public_key());
     Ok(())
 }
@@ -282,8 +269,8 @@ impl Keys {
         &self,
         log: &LogDir,
     ) -> anyhow::Result<(ed25519::KeyPair, ed25519::KeyPair)> {
-        let log_key = read_key(&self.log_key)?;
-        let release_key = read_key(&self.release_key)?;
+        let log_key = key::read(&self.log_key)?;
+        let release_key = key::read(&self.release_key)?;
         if let Some(policy) = &self.policy {
             let policy = read_json::<LogPolicy>(policy)?;
             check_log(log, &policy)?;
@@ -317,13 +304,6 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
         .with_context(|| format!("Failed to read {}", path.display()))?;
     serde_json::from_str(&json)
         .with_context(|| format!("Malformed {}", path.display()))
-}
-
-fn read_key(path: &Path) -> anyhow::Result<ed25519::KeyPair> {
-    let key = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
-    ed25519::KeyPair::from_str(key.trim())
-        .with_context(|| format!("Malformed key in {}", path.display()))
 }
 
 fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
