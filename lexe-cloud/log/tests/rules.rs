@@ -392,6 +392,58 @@ async fn older_than_the_floor_is_rejected() {
     );
 }
 
+/// Staging's dated trials are older than their release, as semver orders
+/// them: the log takes a trial, a second the same day, then the release, and
+/// no trial after it; a client that accepted a trial accepts the release, and
+/// one that accepted the release refuses the trials.
+#[tokio::test]
+async fn trials_are_older_than_their_release() {
+    let mut setup = Setup::new().await;
+    let [trial, second, release, late] = [
+        "0.1.1-20261211",
+        "0.1.1-20261211.2",
+        "0.1.1",
+        "0.1.1-20261212",
+    ]
+    .map(|version| version.parse::<semver::Version>().unwrap());
+    setup.append(v(1), image(1, false));
+    setup.append(trial.clone(), image(2, false));
+    setup.append(second.clone(), image(3, false));
+    setup.append(release.clone(), image(4, false));
+    let (release_key, log_key) = (&setup.release_key, &setup.log_key);
+    let err = setup
+        .log
+        .append_release(late, image(5, false), 1, release_key, log_key)
+        .unwrap_err();
+    assert!(err.to_string().contains("not newer"), "{err}");
+    setup.cosign(2).await;
+    let mut policy = setup.policy();
+
+    let accepted = verify_release(&setup.bundle(&trial), &policy, &[]).unwrap();
+    policy.floor = Some(accepted.floor);
+    assert!(verify_release(&setup.bundle(&release), &policy, &[]).is_ok());
+    assert_eq!(
+        verify_release(&setup.bundle(&v(1)), &policy, &[]),
+        Err(LogError::ReleaseRollback {
+            found: v(1),
+            floor: trial.clone(),
+        }),
+    );
+
+    let accepted =
+        verify_release(&setup.bundle(&release), &policy, &[]).unwrap();
+    policy.floor = Some(accepted.floor);
+    for older in [trial, second] {
+        assert_eq!(
+            verify_release(&setup.bundle(&older), &policy, &[]),
+            Err(LogError::ReleaseRollback {
+                found: older,
+                floor: release.clone(),
+            }),
+        );
+    }
+}
+
 /// Trust holds through a roll, as the relay serves each host its own
 /// release's proof from the live log: a browser whose floor is 0.1.0 keeps
 /// accepting 0.1.0 hosts once 0.2.0 is logged, its floor's tree size growing

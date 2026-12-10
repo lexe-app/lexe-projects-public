@@ -2183,6 +2183,33 @@ mod test {
         assert_eq!(held.floor, floor(9, "0.3.0"));
     }
 
+    /// Staging's dated trials are older than their release, as semver orders
+    /// them: a floor at a version refuses those before it, and a trial's
+    /// floor, raised after its release's, lowers nothing.
+    #[test]
+    fn trials_are_older_than_their_release() {
+        let kms_host = KmsHost::new(Log::new().policy(), "0.1.0");
+        let mut state = kms_host.service.state.lock().unwrap();
+        let held = &mut state.serving().unwrap().held;
+        let order = [
+            "0.1.0",
+            "0.1.1-20261211",
+            "0.1.1-20261211.2",
+            "0.1.1-20261211.10",
+            "0.1.1-20261212",
+            "0.1.1",
+        ];
+        for (older, newer) in order.iter().zip(&order[1..]) {
+            held.raise_floor(&floor(1, newer));
+            held.check_floor(&floor(1, newer)).unwrap();
+            let err = held.check_floor(&floor(1, older));
+            assert_err(err, |e| matches!(e, KmsError::TargetUntrusted(_)));
+        }
+
+        held.raise_floor(&floor(1, "0.1.1-20261212"));
+        assert_eq!(held.floor.version, "0.1.1".parse().unwrap());
+    }
+
     /// An owner's records keep the latest [`MAX_RECORDS`] releases.
     #[test]
     fn records_keep_the_latest_releases() {
