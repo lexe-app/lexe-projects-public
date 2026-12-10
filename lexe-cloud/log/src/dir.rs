@@ -24,7 +24,7 @@ use anyhow::{Context, ensure};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::log::verify_note_signature;
 use lexe_cloud_core::{
-    kms_log::{KmsLogEntry, report_hash},
+    kms_log::{HostReport, KmsLogEntry, report_hash},
     log::{
         Checkpoint, Entry, InclusionProof, LogEntry, LogEvent, Note,
         NoteSignature, ReleaseProof, SignedEntry, SignedNote, empty_root,
@@ -38,7 +38,7 @@ use lexe_crypto::ed25519;
 use crate::{merkle, sign};
 
 /// Hashes or entries in a full tile.
-const TILE_WIDTH: u64 = 256;
+pub(crate) const TILE_WIDTH: u64 = 256;
 
 /// A log of entries `E`, read from its directory.
 pub struct TileLog<E> {
@@ -388,8 +388,9 @@ impl KmsLogDir {
     }
 
     /// Stores a report's file under its hash, unless it is stored already,
-    /// and returns the hash.
+    /// and returns the hash. Refuses one over [`HostReport::MAX_FILE_LEN`].
     pub fn add_report(&self, file: &[u8]) -> anyhow::Result<Sha256Digest> {
+        check_report_len(file)?;
         let hash = report_hash(file);
         let path = report_path(&hash);
         if !self.dir.join(&path).exists() {
@@ -398,9 +399,11 @@ impl KmsLogDir {
         Ok(hash)
     }
 
-    /// The report file named `hash`, which must hash to it.
+    /// The report file named `hash`, which must hash to it and be no larger
+    /// than [`HostReport::MAX_FILE_LEN`].
     pub fn report(&self, hash: &Sha256Digest) -> anyhow::Result<Vec<u8>> {
         let file = read(&self.dir, &report_path(hash))?;
+        check_report_len(&file)?;
         ensure!(
             report_hash(&file) == *hash,
             "Report {hash} does not hash to its name"
@@ -412,6 +415,13 @@ impl KmsLogDir {
 /// The KMS log's report file named `hash`, in its directory.
 pub fn report_path(hash: &Sha256Digest) -> String {
     format!("reports/{hash}")
+}
+
+/// Fails if a report's file is over [`HostReport::MAX_FILE_LEN`].
+fn check_report_len(file: &[u8]) -> anyhow::Result<()> {
+    let (len, max) = (file.len(), HostReport::MAX_FILE_LEN);
+    ensure!(len <= max, "Report is {len} bytes, more than {max}");
+    Ok(())
 }
 
 /// The files besides the checkpoint that [`TileLog::open`] reads from a log
@@ -657,5 +667,13 @@ mod test {
         fs::write(dir.path().join(report_path(&hash)), b"other").unwrap();
         assert!(reopened.report(&hash).is_err());
         assert!(LogDir::open(dir.path()).is_err());
+
+        // A report over the limit is neither stored nor read.
+        let large = vec![b'a'; HostReport::MAX_FILE_LEN + 1];
+        assert!(log.add_report(&large).is_err());
+        let hash = report_hash(&large);
+        fs::write(dir.path().join(report_path(&hash)), &large).unwrap();
+        let err = reopened.report(&hash).unwrap_err();
+        assert!(err.to_string().contains("more than"), "{err:#}");
     }
 }

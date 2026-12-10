@@ -81,6 +81,11 @@ pub struct KmsLogPolicy {
 }
 
 impl HostReport {
+    /// The most bytes a report's file may hold: the KMS log stores none
+    /// larger, and an audit reads none larger. A real one is tens of
+    /// kilobytes.
+    pub const MAX_FILE_LEN: usize = 1 << 20;
+
     /// The report's file: its compact JSON.
     pub fn to_file(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("Reports serialize")

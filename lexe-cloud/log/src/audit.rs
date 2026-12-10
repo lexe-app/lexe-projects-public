@@ -12,6 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    error::Error,
     fmt, fs,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -32,7 +33,7 @@ use lexe_cloud_core::{
 };
 
 use crate::{
-    dir::{KmsLogDir, LogDir, leaf_tiles, report_path},
+    dir::{KmsLogDir, LogDir, TILE_WIDTH, leaf_tiles, report_path},
     merkle,
 };
 
@@ -212,63 +213,117 @@ pub fn verify_hardware(
     Ok(())
 }
 
+/// The most entries a log may have for an audit to fetch it. A KMS log
+/// grows by two entries a roll and a release log by one a release, so no
+/// real log comes near.
+const MAX_TREE_SIZE: u64 = 100_000;
+/// The most bytes an audit reads of a checkpoint: a few lines, and a
+/// signature line of about 100 bytes from the log and each witness.
+const MAX_CHECKPOINT_LEN: usize = 16 * 1024;
+/// The most bytes an audit reads of a level 0 tile: 256 hashes.
+const MAX_TILE_LEN: usize = TILE_WIDTH as usize * 32;
+/// The most bytes an audit reads of an entry bundle: 256 entries, each at
+/// most `u16::MAX` bytes after its 2-byte length.
+const MAX_BUNDLE_LEN: usize = TILE_WIDTH as usize * (2 + u16::MAX as usize);
+
+/// A file over the most bytes an audit reads of its kind.
+#[derive(Debug)]
+pub struct TooLarge {
+    url: String,
+    max_len: usize,
+}
+
+impl fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { url, max_len } = self;
+        write!(f, "{url}: more than {max_len} bytes")
+    }
+}
+
+impl Error for TooLarge {}
+
 /// Copies the log served at `url` into `dir`: its checkpoint, and the tiles
-/// and entries [`TileLog::open`](crate::dir::TileLog::open) reads.
+/// and entries [`TileLog::open`](crate::dir::TileLog::open) reads. Fails on
+/// a file over its kind's limit, or a log of more entries than an audit
+/// fetches.
 pub async fn fetch_log(
     client: &reqwest::Client,
     url: &str,
     dir: &Path,
 ) -> anyhow::Result<()> {
-    let note = fetch(client, url, "checkpoint", dir)
+    let note = fetch(client, url, "checkpoint", MAX_CHECKPOINT_LEN, dir)
         .await?
         .with_context(|| format!("{url} has no checkpoint"))?;
     let note = String::from_utf8(note).context("Checkpoint is not UTF-8")?;
     let note = SignedNote::try_from(note).context("Malformed checkpoint")?;
     let checkpoint =
         Checkpoint::parse(note.parse().text).context("Malformed checkpoint")?;
+    let size = checkpoint.tree_size;
+    ensure!(
+        size <= MAX_TREE_SIZE,
+        "{url} has {size} entries, more than the {MAX_TREE_SIZE} an audit \
+         fetches"
+    );
 
-    for path in leaf_tiles(checkpoint.tree_size) {
-        let file = fetch(client, url, &path, dir).await?;
+    for path in leaf_tiles(size) {
+        let max_len = if path.starts_with("tile/entries/") {
+            MAX_BUNDLE_LEN
+        } else {
+            MAX_TILE_LEN
+        };
+        let file = fetch(client, url, &path, max_len, dir).await?;
         ensure!(file.is_some(), "{url}/{path} is not found");
     }
     Ok(())
 }
 
-/// Copies from `url` the reports that the KMS log copied into `dir` names.
-/// A report the server lacks is left out, for the audit to fail.
+/// Copies from `url` the reports that the KMS log copied into `dir` names,
+/// and returns those left out as too large. A report the server lacks, or
+/// one over [`HostReport::MAX_FILE_LEN`], is left out, for the audit to fail.
 pub async fn fetch_reports(
     client: &reqwest::Client,
     url: &str,
     dir: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<TooLarge>> {
     let log = KmsLogDir::open(dir)?;
+    let mut too_large = Vec::new();
     for (_, entry) in log.entries() {
-        if let KmsLogEvent::KmsHost { report, .. } = &entry.event {
-            fetch(client, url, &report_path(report), dir).await?;
+        let KmsLogEvent::KmsHost { report, .. } = &entry.event else {
+            continue;
+        };
+        let (path, max_len) = (report_path(report), HostReport::MAX_FILE_LEN);
+        // Any error but the report's size fails the copy.
+        if let Err(e) = fetch(client, url, &path, max_len, dir).await {
+            too_large.push(e.downcast::<TooLarge>()?);
         }
     }
-    Ok(())
+    Ok(too_large)
 }
 
 /// GETs `url/path` into `dir/path`, and returns it; `None` if the server
-/// has no such file.
+/// has no such file. Stops reading, and fails with [`TooLarge`], once the
+/// body is over `max_len` bytes.
 async fn fetch(
     client: &reqwest::Client,
     url: &str,
     path: &str,
+    max_len: usize,
     dir: &Path,
 ) -> anyhow::Result<Option<Vec<u8>>> {
-    let failed = || format!("Failed to fetch {url}/{path}");
-    let response = client
-        .get(format!("{url}/{path}"))
-        .send()
-        .await
-        .with_context(failed)?;
+    let url = format!("{url}/{path}");
+    let failed = || format!("Failed to fetch {url}");
+    let response = client.get(&url).send().await.with_context(failed)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    let response = response.error_for_status().with_context(failed)?;
-    let file = response.bytes().await.with_context(failed)?.to_vec();
+    let mut response = response.error_for_status().with_context(failed)?;
+    let mut file = Vec::new();
+    while let Some(chunk) = response.chunk().await.with_context(failed)? {
+        if file.len() + chunk.len() > max_len {
+            return Err(TooLarge { url, max_len }.into());
+        }
+        file.extend_from_slice(&chunk);
+    }
 
     let path = dir.join(path);
     let parent = path.parent().expect("Has a parent");
@@ -1131,18 +1186,7 @@ mod test {
         setup.record_host(&a, 100);
         setup.record_host(&b, 200);
         setup.record_link(&a, &b, 300);
-
-        // Serves the setup's directory.
-        let dir = setup.dir.path().to_owned();
-        let serve = move |uri: Uri| {
-            let file = fs::read(dir.join(uri.path().trim_start_matches('/')));
-            async move { file.map_err(|_| StatusCode::NOT_FOUND) }
-        };
-        let router = axum::Router::new().fallback(serve);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = async move { axum::serve(listener, router).await };
-        LxTask::spawn("server", server).detach();
+        let url = serve(setup.dir.path().to_owned()).await;
 
         let client = reqwest::Client::new();
         let (_copy, kms_log, release_log) =
@@ -1173,6 +1217,107 @@ mod test {
 
         let err = copy(&client, &url, "none").await.err().unwrap();
         assert!(err.to_string().contains("has no checkpoint"), "{err:#}");
+    }
+
+    /// An audit reads no file over its kind's limit, nor a log of more
+    /// entries than it fetches: either leaves the log unread. A report over
+    /// its limit is left out, and fails its entry alone.
+    #[tokio::test]
+    async fn fetches_are_bounded() {
+        let mut setup = Setup::new();
+        let (a, b) = (Host::new(1), Host::new(2));
+        setup.record_host(&a, 100);
+        setup.record_host(&b, 200);
+        setup.record_link(&a, &b, 300);
+        let url = serve(setup.dir.path().to_owned()).await;
+        let client = reqwest::Client::new();
+
+        // A file at its limit is read (and found malformed); one byte more
+        // fails the copy, naming the file and the limit.
+        let mut tiles = leaf_tiles(3);
+        let (bundle, tile) = (tiles.next().unwrap(), tiles.next().unwrap());
+        let limits = [
+            ("checkpoint", MAX_CHECKPOINT_LEN),
+            (bundle.as_str(), MAX_BUNDLE_LEN),
+            (tile.as_str(), MAX_TILE_LEN),
+        ];
+        for (path, max_len) in limits {
+            let file = setup.kms_dir().join(path);
+            let served = fs::read(&file).unwrap();
+            fs::write(&file, vec![b'a'; max_len]).unwrap();
+            let err = copy(&client, &url, "kms").await.err().unwrap();
+            assert!(!err.is::<TooLarge>(), "{err:#}");
+
+            fs::write(&file, vec![b'a'; max_len + 1]).unwrap();
+            let err = copy(&client, &url, "kms").await.err().unwrap();
+            let expected =
+                format!("{url}/kms/{path}: more than {max_len} bytes");
+            assert_eq!(err.to_string(), expected);
+            fs::write(&file, served).unwrap();
+        }
+
+        // A log of more entries than an audit fetches is not fetched.
+        let checkpoint = setup.kms_dir().join("checkpoint");
+        let served = fs::read_to_string(&checkpoint).unwrap();
+        let size = MAX_TREE_SIZE + 1;
+        let longer = served.replacen("\n3\n", &format!("\n{size}\n"), 1);
+        fs::write(&checkpoint, longer).unwrap();
+        let err = copy(&client, &url, "kms").await.err().unwrap();
+        let expected = format!(
+            "{url}/kms has {size} entries, more than the {MAX_TREE_SIZE} an \
+             audit fetches"
+        );
+        assert_eq!(err.to_string(), expected);
+        fs::write(&checkpoint, served).unwrap();
+
+        // A report over its limit is left out, and fails its entry alone.
+        let reports = setup.kms_dir().join("reports");
+        let report = fs::read_dir(&reports).unwrap().next().unwrap();
+        let report = report.unwrap().path();
+        let max_len = HostReport::MAX_FILE_LEN;
+        fs::write(&report, vec![b'a'; max_len + 1]).unwrap();
+        let copied = tempfile::tempdir().unwrap();
+        let kms_url = format!("{url}/kms");
+        fetch_log(&client, &kms_url, copied.path()).await.unwrap();
+        let too_large = fetch_reports(&client, &kms_url, copied.path())
+            .await
+            .unwrap()
+            .iter()
+            .map(TooLarge::to_string)
+            .collect::<Vec<_>>();
+        let name = report.file_name().unwrap().to_str().unwrap();
+        let expected =
+            format!("{kms_url}/reports/{name}: more than {max_len} bytes");
+        assert_eq!(too_large, [expected]);
+
+        let (_copy, kms_log, release_log) =
+            copy(&client, &url, "kms").await.unwrap();
+        let (kms_policy, release_policy) =
+            (setup.kms_policy(), setup.release_policy());
+        let audit = audit(
+            &kms_log,
+            &kms_policy,
+            &release_log,
+            &release_policy,
+            None,
+            fake_verify,
+            NOW,
+        );
+        assert_eq!(audit.failures(), 1, "{audit:#?}");
+    }
+
+    /// Serves `dir`'s files, and returns their URL.
+    async fn serve(dir: PathBuf) -> String {
+        let serve = move |uri: Uri| {
+            let file = fs::read(dir.join(uri.path().trim_start_matches('/')));
+            async move { file.map_err(|_| StatusCode::NOT_FOUND) }
+        };
+        let router = axum::Router::new().fallback(serve);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = async move { axum::serve(listener, router).await };
+        LxTask::spawn("server", server).detach();
+        url
     }
 
     /// Copies the KMS log served at `url/kms_path`, and the release log at

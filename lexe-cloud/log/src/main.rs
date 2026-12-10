@@ -367,7 +367,12 @@ impl AuditArgs {
             Some(url) => {
                 let dir = tmp.path().join("kms-log");
                 audit::fetch_log(&client, url, &dir).await?;
-                audit::fetch_reports(&client, url, &dir).await?;
+                // The audit fails the entries whose reports are left out.
+                let too_large =
+                    audit::fetch_reports(&client, url, &dir).await?;
+                for report in too_large {
+                    println!("Left out {report}");
+                }
                 dir
             }
             None => PathBuf::from(&self.kms_log),
