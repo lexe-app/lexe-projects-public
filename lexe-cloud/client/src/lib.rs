@@ -33,6 +33,7 @@ use lexe_cloud_core::{
         CachedKeyResponse, Handoffs, RecordsRequest, RecordsResponse,
         SealedCachedKey, SealingKeyRequest, SealingKeyResponse,
     },
+    kms_log::HostReport,
     measure::Sha256Digest,
     release::VmPolicy,
 };
@@ -108,6 +109,19 @@ impl HostClient {
         expect: Expect,
         collateral: Collateral,
     ) -> Result<Self, ConnectError> {
+        let (client, _report) =
+            Self::connect_with_report(url, policy, expect, collateral).await?;
+        Ok(client)
+    }
+
+    /// [`Self::connect`], which also returns the report it verified the
+    /// host by.
+    pub async fn connect_with_report(
+        url: &str,
+        policy: &VmPolicy,
+        expect: Expect,
+        collateral: Collateral,
+    ) -> Result<(Self, HostReport), ConnectError> {
         let url = url.trim_end_matches('/').to_owned();
 
         // The document, over TLS that records the host's certificate.
@@ -157,14 +171,20 @@ impl HostClient {
         .context("The host failed attestation")?;
 
         let client = build_client(Arc::new(PinnedVerifier::new(tls_cert)))?;
-        Ok(Self {
+        let client = Self {
             client,
             url,
             verified,
             nonce,
             host_pk,
             vm: doc.evidence.vm(),
-        })
+        };
+        let report = HostReport {
+            doc,
+            tls_cert: cert.to_vec(),
+            collateral: Some(collateral),
+        };
+        Ok((client, report))
     }
 
     /// What the host proved about itself.
