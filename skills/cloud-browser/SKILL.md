@@ -1,5 +1,5 @@
 ---
-name: lexe-cloud-browser
+name: cloud-browser
 description: >-
   Drive the browser in a person's lexe.cloud desktop from their Mac with
   the `lexe-cloud browser` CLI: open pages, read them as lines with
