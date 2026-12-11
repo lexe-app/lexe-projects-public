@@ -15,11 +15,14 @@
 //! lexe.cloud's API ([`cloud::CloudClient`]) and its relay.
 
 use std::{
+    fs::{self, DirBuilder, OpenOptions},
+    io::{self, Write},
+    path::Path,
     sync::Arc,
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, bail};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{Expect, Verified, fetch};
 use lexe_cloud_core::{
@@ -367,6 +370,44 @@ fn fetch_failed(e: anyhow::Error) -> ConnectError {
 struct HostdError {
     status: reqwest::StatusCode,
     error: ErrorResponse,
+}
+
+/// Writes `contents` to `path`, readable by its user alone, in directories
+/// it makes readable by them alone: whole, to a new file beside it, then
+/// renamed over it.
+pub fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    let display = path.display();
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        bail!("{display} is not a file's path");
+    };
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(dir)
+        .with_context(|| format!("Failed to create {}", dir.display()))?;
+
+    let name = name.to_string_lossy();
+    let pid = std::process::id();
+    let temp = dir.join(format!(".{name}.{pid}.tmp"));
+    let written =
+        create_private(&temp, contents).and_then(|()| fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written.with_context(|| format!("Failed to write {display}"))
+}
+
+/// Writes `contents` to a new file at `path`, readable by its user alone.
+fn create_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
 }
 
 #[cfg(test)]

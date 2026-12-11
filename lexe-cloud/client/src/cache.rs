@@ -7,8 +7,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, DirBuilder, OpenOptions},
-    io::{self, Write},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -20,6 +19,8 @@ use lexe_cloud_core::{
     log::{Floor, LogPolicy},
 };
 use serde::{Deserialize, Serialize};
+
+use crate::write_private;
 
 /// How long a verified host may open sessions without being verified again.
 pub const HOST_TTL_SECS: u64 = 10 * 60;
@@ -107,29 +108,12 @@ impl Cache {
             .unwrap_or_default()
     }
 
-    /// Writes the cache to `path`, readable by its user alone: whole, to a
-    /// file beside it, then renamed over it.
+    /// Writes the cache to `path`, readable by its user alone, as
+    /// [`write_private`] does.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let display = path.display();
-        let dir = path.parent().context("The cache's path has no directory")?;
-        let mut builder = DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(dir)
-            .with_context(|| format!("Failed to create {}", dir.display()))?;
-
         let json =
             serde_json::to_vec_pretty(self).expect("The cache serializes");
-        let pid = std::process::id();
-        let temp = dir.join(format!(".cache.json.{pid}.tmp"));
-        let written =
-            write_private(&temp, &json).and_then(|()| fs::rename(&temp, path));
-        if written.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        written.with_context(|| format!("Failed to write {display}"))
+        write_private(path, &json)
     }
 
     /// The account's token, unless it expires within `TOKEN_MARGIN_SECS`.
@@ -171,17 +155,6 @@ impl Cache {
     fn account(&mut self, account: &str) -> &mut Account {
         self.accounts.entry(account.to_owned()).or_default()
     }
-}
-
-/// Writes `contents` to a new file at `path`, readable by its user alone.
-fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()
 }
 
 #[cfg(test)]
