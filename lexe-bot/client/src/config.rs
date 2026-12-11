@@ -1,7 +1,7 @@
 //! What a client is built for: everything that differs by deployment and
 //! that no server may choose for it.
 
-use lexe_bot_core::{deploy::Origins, version::Software};
+use lexe_bot_core::{deploy::Deployment, version::Software};
 use lexe_cloud_core::log::LogPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -75,16 +75,33 @@ impl Config {
         }
     }
 
-    /// Staging's, on staging.lexe.cloud.
-    pub fn staging(device_name: String, software: Software) -> Self {
-        // The same file that staging's image builds into its key service.
-        let release_log = include_str!(
-            "../../../lexe-cloud/nix/hosts/staging-log-policy.json"
-        );
+    /// `deployment`'s, at its origins, pinning the release log of its
+    /// lexe.cloud: the file that lexe.cloud's images for that deployment
+    /// build into their key service.
+    pub fn deployed(
+        deployment: Deployment,
+        device_name: String,
+        software: Software,
+    ) -> Self {
+        let (environment, release_log) = match deployment {
+            Deployment::Staging => (
+                Environment::Staging,
+                include_str!(
+                    "../../../lexe-cloud/nix/hosts/staging-log-policy.json"
+                ),
+            ),
+            Deployment::Prod => (
+                Environment::Prod,
+                include_str!(
+                    "../../../lexe-cloud/nix/hosts/prod-log-policy.json"
+                ),
+            ),
+        };
+        let origins = deployment.origins();
         Self {
-            environment: Environment::Staging,
-            backend_url: Origins::STAGING.backend.to_owned(),
-            cloud_url: Origins::STAGING.cloud.to_owned(),
+            environment,
+            backend_url: origins.backend.to_owned(),
+            cloud_url: origins.cloud.to_owned(),
             release_log: Some(
                 serde_json::from_str(release_log).expect("A log policy"),
             ),
@@ -99,12 +116,26 @@ impl Config {
 mod test {
     use super::*;
 
+    /// Each deployment's config is of that deployment, at its origins, and
+    /// pins the release log its lexe.cloud names, which takes no debug
+    /// release.
     #[test]
-    fn staging_pins_a_release_log() {
-        let app = Software::this_build(Software::APP, "ios");
-        let config = Config::staging("Phone".to_owned(), app);
-        let log = config.release_log.clone().unwrap();
-        assert_eq!(log.log_name, "staging.lexe.cloud/releases");
-        assert!(!log.allow_debug);
+    fn each_deployment_pins_its_release_log() {
+        for deployment in Deployment::ALL {
+            let app = Software::this_build(Software::APP, "ios");
+            let config = Config::deployed(deployment, "Phone".to_owned(), app);
+            assert_eq!(
+                serde_json::to_value(config.environment).unwrap(),
+                serde_json::to_value(deployment).unwrap(),
+            );
+            let origins = deployment.origins();
+            assert_eq!(config.backend_url, origins.backend);
+            assert_eq!(config.cloud_url, origins.cloud);
+
+            let log = config.release_log.unwrap();
+            let cloud = origins.cloud.strip_prefix("https://").unwrap();
+            assert_eq!(log.log_name, format!("{cloud}/releases"));
+            assert!(!log.allow_debug);
+        }
     }
 }

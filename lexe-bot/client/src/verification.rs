@@ -633,11 +633,12 @@ impl Verification {
     /// at `at` that its models' checker verified Tinfoil's router enclave
     /// ten minutes before, and that its web search's is starting.
     pub(crate) fn fake(at: u64) -> Self {
-        use lexe_bot_core::version::Software;
+        use lexe_bot_core::{deploy::Deployment, version::Software};
         use lexe_cloud_core::measure::AzureCvmMeasurements;
 
         let software = Software::this_build(Software::APP, "fake");
-        let config = Config::staging(String::new(), software);
+        let config =
+            Config::deployed(Deployment::Staging, String::new(), software);
         let proof = |tcb, key_host_role| Proof {
             version: "0.4.2".to_owned(),
             release: Some(Release {

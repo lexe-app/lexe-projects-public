@@ -56,7 +56,9 @@ impl Client {
     #[cfg(target_arch = "wasm32")]
     pub fn staging(device_name: String) -> Client {
         use lexe_bot_client::config::Config;
-        Self::with_config(Config::staging(device_name, web()))
+        use lexe_bot_core::deploy::Deployment;
+        let config = Config::deployed(Deployment::Staging, device_name, web());
+        Self::with_config(config)
     }
 
     /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
