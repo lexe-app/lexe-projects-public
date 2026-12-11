@@ -22,12 +22,13 @@ use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
         self, Acted, Chunk, DEFAULT_SESSION, MAX_CHUNK, MAX_SCRIPT, MAX_SCROLL,
-        MAX_UPLOAD, MAX_WAIT, PROTOCOL_VERSION, ReadStep, Reply, Request,
-        Screenshot, Step, View, text,
+        MAX_UPLOAD, MAX_WAIT, MIN_PORT, PROTOCOL_VERSION, ReadStep, Reply,
+        Request, Screenshot, Step, View, text,
     },
     cache,
     cloud::CloudClient,
     desktop::{DesktopClient, Stream, Timings, Trust},
+    port_forward,
     service::{self, Service},
 };
 use lexe_cloud_core::{
@@ -248,6 +249,11 @@ enum BrowserCommand {
     /// Wait for a text on the page, its load, a selector's match, or a
     /// time.
     Wait(WaitArgs),
+    /// Let the browser in your desktop reach servers on this computer: a
+    /// connection to a port on localhost there reaches the same port on
+    /// localhost here. Runs until Ctrl-C, or until the desktop sleeps,
+    /// which it doesn't keep awake.
+    PortForward(PortForwardArgs),
 }
 
 #[derive(clap::Args)]
@@ -261,6 +267,19 @@ struct ServeArgs {
     /// The X display the browser shows on: the desktop's.
     #[arg(long, env = "LEXE_CLOUD_BROWSER_DISPLAY", default_value = ":1")]
     display: String,
+}
+
+/// The ports a port-forward forwards, and the desktop it forwards them to.
+#[derive(clap::Args)]
+struct PortForwardArgs {
+    /// The ports, 1 to 8 of them, each 1024 or above.
+    #[arg(
+        required = true,
+        value_parser = clap::value_parser!(u16).range(i64::from(MIN_PORT)..),
+    )]
+    ports: Vec<u16>,
+    #[command(flatten)]
+    desktop: DesktopArgs,
 }
 
 /// Where a call goes, and how its answer prints.
@@ -902,6 +921,7 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
     };
     let (args, step) = match command {
         BrowserCommand::Serve(args) => return serve(args).await,
+        BrowserCommand::PortForward(args) => return port_forward(args).await,
         BrowserCommand::Ping(call) => {
             let session = DEFAULT_SESSION.to_owned();
             (StepArgs { call, session }, Step::Ping)
@@ -1052,6 +1072,38 @@ async fn browser(command: BrowserCommand) -> anyhow::Result<()> {
         }
     };
     take(args, step, text::answer).await
+}
+
+/// Forwards the ports `args` name in your desktop to the same ports here,
+/// until Ctrl-C, which ends it well, or until the stream ends.
+async fn port_forward(args: PortForwardArgs) -> anyhow::Result<()> {
+    let PortForwardArgs { ports, desktop: at } = args;
+    browser::check_ports(&ports).map_err(|e| anyhow!(text::error(&e)))?;
+    let (mut stream, _) = desktop(&at)?.open(Stream::PortForward).await?;
+    if let Err(e) = port_forward::start(&mut stream, &ports).await {
+        // Why the stream ended, if it ended early.
+        stream.finish().await.context("The browser stream failed")?;
+        return Err(e);
+    }
+    for port in &ports {
+        println!(
+            "Forwarding localhost:{port} in your desktop to localhost:{port} \
+             here."
+        );
+    }
+
+    let say = &mut |line: &str| eprintln!("{line}");
+    tokio::select! {
+        served = port_forward::serve(stream, &ports, say) => {
+            served.context("The port-forward broke")?;
+            bail!(
+                "The port-forward ended, as your desktop slept or moved to \
+                 another host. Run it again to wake the desktop."
+            )
+        }
+        stopped = tokio::signal::ctrl_c() =>
+            stopped.context("Failed to wait for Ctrl-C"),
+    }
 }
 
 /// Takes a picture of the page, as `args` say, writes it to `path`, or a

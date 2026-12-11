@@ -1,8 +1,9 @@
 //! The browser service, which each desktop's container runs on port 5903 as
 //! its agent user (`tenant.nix`): it drives the container's browser, through
 //! one [`Driver`] for its life, and answers one request per connection, as
-//! [`browser`] says. It logs only each step's kind and how it ended, never a
-//! session's name or what a step carries or answers.
+//! [`browser`] says; a port-forward's connection then carries the forward
+//! ([`port_forward`]). It logs only each step's kind and how it ended, never
+//! a session's name or what a step carries or answers.
 
 use std::{
     collections::VecDeque, io, mem, path::Path, sync::Arc, time::Duration,
@@ -20,9 +21,11 @@ use lexe_cloud_browser::{
 };
 use lexe_tokio::task::LxTask;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, SemaphorePermit},
 };
 use url::Url;
 
@@ -35,6 +38,7 @@ use crate::{
         Step, StepError, Tab, Tabs, View, Words,
     },
     machine::ThisMachine,
+    port_forward::{self, Listeners},
 };
 
 #[cfg(test)]
@@ -45,6 +49,9 @@ mod test;
 /// listener's backlog, until one of them ends: a refusal would fail the
 /// owner's own steps in a burst as surely as a flood's.
 const MAX_CONNECTIONS: usize = 16;
+/// How many port-forwards the service carries at once, whoever asked: each
+/// keeps its connection, so 12 of [`MAX_CONNECTIONS`] stay for steps.
+const MAX_FORWARDS: usize = 4;
 /// The most bytes of frames the service holds at once, across its
 /// connections, as shares of a KiB: a request's, from when its length is
 /// read until its step ends, and a reply's, from before it is framed until
@@ -132,6 +139,27 @@ pub struct Service {
     driver: Driver,
     machine: Arc<dyn Machine>,
     uploads: Mutex<Uploads>,
+    /// The port-forwards running, [`MAX_FORWARDS`] at most.
+    forwards: Semaphore,
+}
+
+/// What a request comes to: a reply, or a port-forward listening on its
+/// ports, which answers `ok` and then takes the connection over.
+enum Answer<'a> {
+    Reply(Reply),
+    Forward(Forward<'a>),
+}
+
+/// A port-forward started, holding its place among [`MAX_FORWARDS`].
+struct Forward<'a> {
+    listeners: Listeners,
+    _running: SemaphorePermit<'a>,
+}
+
+impl From<Reply> for Answer<'_> {
+    fn from(reply: Reply) -> Self {
+        Self::Reply(reply)
+    }
 }
 
 /// The files of uploads kept, under [`UPLOADS`], each until its session's
@@ -200,19 +228,21 @@ impl Service {
             driver: Driver::with_words(config, WORDS),
             machine,
             uploads: Mutex::default(),
+            forwards: Semaphore::new(MAX_FORWARDS),
         }
     }
 
-    /// Takes the step a request's `json` asks for, within `timeout`: its
-    /// kind, and the reply. `json` goes once parsed.
+    /// Takes the step a request's `json` asks for, within `timeout`, or
+    /// starts the port-forward it asks for: its kind, and what it came to.
+    /// `json` goes once parsed.
     async fn step(
         &self,
         json: Vec<u8>,
         timeout: Duration,
-    ) -> (&'static str, Reply) {
+    ) -> (&'static str, Answer<'_>) {
         let version = match browser::parse::<Version>(&json) {
             Ok(Version { v }) => v,
-            Err(e) => return ("-", bad_request(e.to_string())),
+            Err(e) => return ("-", bad_request(e.to_string()).into()),
         };
         if version != PROTOCOL_VERSION {
             let msg = format!(
@@ -220,23 +250,33 @@ impl Service {
                  protocol, not {version}"
             );
             let error = StepError::new(ErrorKind::UnknownVersion, msg);
-            return ("-", Reply::Error(error));
+            return ("-", Reply::Error(error).into());
         }
         let request = match browser::parse::<Request>(&json) {
             Ok(request) => request,
-            Err(e) => return ("-", bad_request(e.to_string())),
+            Err(e) => return ("-", bad_request(e.to_string()).into()),
         };
         drop(json);
         let kind = request.step.kind();
         if let Err(e) = browser::check_session(&request.session) {
-            return (kind, Reply::Error(e));
+            return (kind, Reply::Error(e).into());
         }
         let session = match Session::new(request.session.as_bytes()) {
             Ok(session) => session,
-            Err(e) => return (kind, Reply::Error(e.into())),
+            Err(e) => return (kind, Reply::Error(e.into()).into()),
         };
 
-        let taken = self.take(session, request.step);
+        let step = match request.step {
+            Step::PortForward { ports } => {
+                let answer = match self.port_forward(&ports).await {
+                    Ok(forward) => Answer::Forward(forward),
+                    Err(e) => Reply::Error(e).into(),
+                };
+                return (kind, answer);
+            }
+            step => step,
+        };
+        let taken = self.take(session, step);
         let reply = match tokio::time::timeout(timeout, taken).await {
             Ok(Ok(answer)) => Reply::Ok(answer),
             Ok(Err(e)) => Reply::Error(e),
@@ -245,7 +285,28 @@ impl Service {
                 Reply::Error(StepError::new(ErrorKind::Failed, msg))
             }
         };
-        (kind, reply)
+        (kind, reply.into())
+    }
+
+    /// Starts a forward of `ports`, unless [`MAX_FORWARDS`] run already, or
+    /// it can't listen on every port.
+    async fn port_forward(
+        &self,
+        ports: &[u16],
+    ) -> Result<Forward<'_>, StepError> {
+        browser::check_ports(ports)?;
+        let running = self.forwards.try_acquire().map_err(|_| {
+            let msg = format!(
+                "{MAX_FORWARDS} port-forwards run in the desktop already: \
+                 end one first"
+            );
+            StepError::new(ErrorKind::Refused, msg)
+        })?;
+        let listeners = Listeners::bind(ports).await?;
+        Ok(Forward {
+            listeners,
+            _running: running,
+        })
     }
 
     /// Takes `step` in `session`'s tab: its answer.
@@ -378,6 +439,10 @@ impl Service {
                 data,
             } => self.upload(session, reference, &name, data).await?,
             Step::Download { name, from } => self.download(&name, from).await?,
+            Step::PortForward { .. } => {
+                let msg = "A port-forward is a connection's own, in no session";
+                return Err(malformed(msg));
+            }
             Step::Unknown => {
                 let msg = "This service doesn't know the step";
                 return Err(StepError::new(ErrorKind::UnknownStep, msg));
@@ -631,46 +696,69 @@ async fn serve_with(
             .context("Failed to accept a connection")?;
         let (service, held) = (service.clone(), held.clone());
         let answer = async move {
-            answer(stream, &service, &held, limits).await;
+            if let Some((kind, outcome)) =
+                answer(stream, &service, &held, limits).await
+            {
+                eprintln!("{kind}: {outcome}");
+            }
             drop(slot);
         };
         LxTask::spawn_unlogged("browser request", answer).detach();
     }
 }
 
-/// Answers the one request on `stream`, then closes it, its frames holding
-/// their shares of `held` ([`MAX_HELD`]).
+/// Answers the one request on `stream`, its frames holding their shares of
+/// `held` ([`MAX_HELD`]), then closes it; a port-forward's once it has
+/// carried the forward, outside a step's bounds. What it logs: the request's
+/// kind and how it ended, unless the stream closed before a request.
 async fn answer(
-    mut stream: TcpStream,
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
     service: &Service,
     held: &Arc<Semaphore>,
     limits: Limits,
-) {
-    let (kind, reply) = match request(&mut stream, held, limits).await {
+) -> Option<(&'static str, &'static str)> {
+    let (kind, answer) = match request(&mut stream, held, limits).await {
         // Its share goes once the step ends.
         Ok(Some((json, _share))) => service.step(json, limits.step).await,
         // It closed before sending a request.
-        Ok(None) => return,
-        Err(e) => ("-", bad_request(e.to_string())),
+        Ok(None) => return None,
+        Err(e) => ("-", bad_request(e.to_string()).into()),
+    };
+    let (reply, forward) = match answer {
+        Answer::Reply(reply) => (reply, None),
+        Answer::Forward(forward) => (Reply::Ok(json!({})), Some(forward)),
     };
     let (reply, len) = fitted(reply, MAX_REPLY);
     let outcome = match &reply {
         Reply::Ok(_) => "ok",
         Reply::Error(e) => e.kind.name(),
     };
-    eprintln!("{kind}: {outcome}");
 
-    let _share = share(held, len, limits).await;
+    let share = share(held, len, limits).await;
     let frame = serde_json::to_vec(&reply).expect("A reply serializes");
     drop(reply);
     let sent = browser::send_frame(&mut stream, &frame);
-    let _ = tokio::time::timeout(limits.reply, sent).await;
+    let sent = tokio::time::timeout(limits.reply, sent).await;
+    drop(share);
+
+    let Some(Forward { listeners, .. }) = forward else {
+        return Some((kind, outcome));
+    };
+    if !matches!(sent, Ok(Ok(()))) {
+        return Some((kind, ErrorKind::Failed.name()));
+    }
+    let carried = port_forward::carry(listeners, stream).await;
+    let outcome = match carried {
+        Ok(()) => "ok",
+        Err(_) => ErrorKind::Failed.name(),
+    };
+    Some((kind, outcome))
 }
 
 /// The request on `stream`, read once its frame has its share of `held`,
 /// with the share; `None` if the stream closed before one started.
 async fn request(
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncRead + Unpin),
     held: &Arc<Semaphore>,
     limits: Limits,
 ) -> io::Result<Option<(Vec<u8>, OwnedSemaphorePermit)>> {

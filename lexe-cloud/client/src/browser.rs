@@ -12,7 +12,9 @@
 //! - A reply: `{"ok": {...}}`, or `{"error": {"kind": "...", "msg": "..."}}`.
 //!
 //! A `ping` answers `{"ok": {"version": "<the service's version>"}}`; each
-//! other [`Step`] says what it answers. A page's lines are the driver's
+//! other [`Step`] says what it answers. A [`Step::PortForward`] keeps its
+//! connection, for HTTP/2 ([`port_forward`](crate::port_forward)), once it
+//! has answered. A page's lines are the driver's
 //! (`lexe_cloud_browser::page`): what one can act on has a reference, as
 //! `[e3]`, which a step names as `e3`.
 //!
@@ -55,6 +57,11 @@ const _: () = assert!(MAX_REPLY >> 24 < b'A' as usize);
 pub const MAX_SESSION_NAME: usize = 64;
 /// The session a step runs in unless the caller names another.
 pub const DEFAULT_SESSION: &str = "default";
+/// The most ports a [`Step::PortForward`] names.
+pub const MAX_PORTS: usize = 8;
+/// The lowest port a [`Step::PortForward`] names: those below are the
+/// system's.
+pub const MIN_PORT: u16 = 1024;
 /// The most bytes of a page's lines a [`Read`] answers, one step reading on
 /// from where the last stopped: well under [`MAX_REPLY`].
 pub const MAX_READ_BYTES: usize = 1 << 20;
@@ -209,6 +216,12 @@ pub enum Step {
         #[serde(default)]
         from: u64,
     },
+    /// Listens on `ports` on the desktop's loopback, [`MAX_PORTS`] at most,
+    /// each [`MIN_PORT`] or above, and forwards each connection to the same
+    /// port on the caller's. Answers `{}`, then carries the connections
+    /// over HTTP/2 until the connection ends. A port it can't listen on
+    /// refuses the whole.
+    PortForward { ports: Vec<u16> },
     /// A step this version doesn't know, from a newer client.
     #[serde(other)]
     Unknown,
@@ -467,7 +480,7 @@ pub enum ErrorKind {
     /// The step failed, as its message says.
     Failed,
     /// The step was refused, as its message says, over the page's
-    /// [`Words`].
+    /// [`Words`] if it carries them.
     Refused,
     /// The container the browser runs in failed.
     #[serde(rename = "computer")]
@@ -511,6 +524,7 @@ impl Step {
             Self::Eval { .. } => "eval",
             Self::Upload { .. } => "upload",
             Self::Download { .. } => "download",
+            Self::PortForward { .. } => "port_forward",
             Self::Unknown => "unknown",
         }
     }
@@ -550,6 +564,28 @@ pub fn check_session(session: &str) -> Result<(), StepError> {
         let msg =
             format!("A session's name is 1 to {MAX_SESSION_NAME} bytes long");
         return Err(StepError::new(ErrorKind::BadRequest, msg));
+    }
+    Ok(())
+}
+
+/// Whether `ports` are a [`Step::PortForward`]'s: 1 to [`MAX_PORTS`] of
+/// them, each [`MIN_PORT`] or above, none twice.
+pub fn check_ports(ports: &[u16]) -> Result<(), StepError> {
+    let refused = |msg| Err(StepError::new(ErrorKind::Refused, msg));
+    if ports.is_empty() || ports.len() > MAX_PORTS {
+        return refused(format!("A port-forward names 1 to {MAX_PORTS} ports"));
+    }
+    if let Some(port) = ports.iter().find(|port| **port < MIN_PORT) {
+        return refused(format!(
+            "A port-forward takes no port below {MIN_PORT}, as {port} is"
+        ));
+    }
+    let twice = ports
+        .iter()
+        .enumerate()
+        .find(|(i, port)| ports[..*i].contains(port));
+    if let Some((_, port)) = twice {
+        return refused(format!("Port {port} is named twice"));
     }
     Ok(())
 }
@@ -728,6 +764,11 @@ mod test {
         let newer = json!({ "v": 1, "session": "s", "step": { "kind": "x" } });
         let newer = serde_json::from_value::<Request>(newer).unwrap();
         assert_eq!(newer.step, Step::Unknown);
+        // Its fields go unread with it.
+        let step = json!({ "kind": "x", "ports": [5173], "y": { "z": 1 } });
+        let newer = json!({ "v": 1, "session": "s", "step": step });
+        let newer = serde_json::from_value::<Request>(newer).unwrap();
+        assert_eq!(newer.step, Step::Unknown);
 
         let pong = Pong {
             version: "1.2.3".to_owned(),
@@ -789,6 +830,35 @@ mod test {
             enter: false,
         };
         assert_eq!(fill, expected);
+    }
+
+    /// A port-forward's kind is a name no step had before it, so that a
+    /// service that predates it answers `unknown_step`. A step with no
+    /// fields reads past those it is sent: had the kind been `forward`,
+    /// such a service would have gone forward a page and answered `ok`.
+    #[test]
+    fn an_old_service_doesnt_know_port_forward() {
+        let step = Step::PortForward {
+            ports: vec![5173, 8080],
+        };
+        let json = serde_json::to_value(&step).unwrap();
+        let expected = json!({ "kind": "port_forward", "ports": [5173, 8080] });
+        assert_eq!(json, expected);
+        assert_eq!(serde_json::from_value::<Step>(json.clone()).unwrap(), step);
+
+        // The steps of a service from before it, as far as they bear on it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OldStep {
+            Forward,
+            #[serde(other)]
+            Unknown,
+        }
+        let old = serde_json::from_value::<OldStep>(json).unwrap();
+        assert_eq!(old, OldStep::Unknown);
+        let forward = json!({ "kind": "forward", "ports": [5173] });
+        let old = serde_json::from_value::<OldStep>(forward).unwrap();
+        assert_eq!(old, OldStep::Forward);
     }
 
     #[test]

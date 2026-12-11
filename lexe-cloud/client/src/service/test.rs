@@ -1,14 +1,31 @@
-use std::{env, fs, net::SocketAddr, path::Path, time::Instant};
+use std::{
+    collections::HashMap,
+    env, fs,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+    pin::Pin,
+    sync::atomic::{AtomicUsize, Ordering},
+    task::{Context, Poll, ready},
+    time::Instant,
+};
 
 use axum::{Router, response::Html, routing::get};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lexe_cloud_browser::fake::{Arrival, FakeBrowser, Reaction, Site, node};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::{io::AsyncWriteExt, time};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadBuf, duplex},
+    net::TcpStream,
+    sync::mpsc,
+    time,
+};
 
 use super::*;
-use crate::browser::{DEFAULT_SESSION, MAX_FILE_NAME, MAX_SCROLL, text};
+use crate::{
+    browser::{DEFAULT_SESSION, MAX_FILE_NAME, MAX_SCROLL, text},
+    port_forward::{self, STREAM_WINDOW},
+};
 
 const SHOP: &str = "https://shop.example.com/";
 const NEXT: &str = "https://shop.example.com/next";
@@ -1108,11 +1125,11 @@ async fn steps_are_bounded_in_time() {
     let json = serde_json::to_vec(&request).unwrap();
     let started = Instant::now();
     let bound = Duration::from_millis(300);
-    let (kind, reply) = rig.service.step(json, bound).await;
+    let (kind, answer) = rig.service.step(json, bound).await;
     assert!(started.elapsed() < bound * 3);
     assert_eq!(kind, "click");
-    let Reply::Error(error) = reply else {
-        panic!("{reply:?}");
+    let Answer::Reply(Reply::Error(error)) = answer else {
+        panic!("expected an error");
     };
     assert_eq!(error.kind, ErrorKind::Failed);
     assert!(error.msg.contains("longer than"), "{error}");
@@ -1423,7 +1440,10 @@ async fn a_cut_upload_stays_kept() {
         step: upload,
     };
     let json = serde_json::to_vec(&request).unwrap();
-    let (_, reply) = rig.service.step(json, Duration::from_millis(300)).await;
+    let (_, answer) = rig.service.step(json, Duration::from_millis(300)).await;
+    let Answer::Reply(reply) = answer else {
+        panic!("expected a reply");
+    };
     assert_eq!(error_kind(reply), ErrorKind::Failed);
     let uploads = rig.service.uploads.lock().await;
     let kept = uploads
@@ -1484,4 +1504,521 @@ async fn a_start_removes_the_last_uploads() {
     let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
     assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
     assert_eq!(fake.removed(), [UPLOADS]);
+}
+
+// --- Port-forwards --- //
+
+/// The bytes the in-memory stream in the sealed stream's place holds each
+/// way, as the sealed stream's own.
+const STREAM_BUF: usize = 64 << 10;
+
+/// What the service logs of a request: its kind and how it ended.
+type Logged = Option<(&'static str, &'static str)>;
+
+/// `rig`'s service answering a request on `stream`, as it answers one from
+/// hostd: what it logs, once the request ends.
+fn answering(
+    rig: &Rig,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+) -> LxTask<Logged> {
+    let service = rig.service.clone();
+    let held = Arc::new(Semaphore::new(MAX_HELD >> 10));
+    let answered =
+        async move { answer(stream, &service, &held, Limits::SERVICE).await };
+    LxTask::spawn("the service's end", answered)
+}
+
+/// A connection to `rig`'s service over an in-memory stream, in the sealed
+/// stream's place: the client's end, and what the service logs once the
+/// request ends.
+fn connected(rig: &Rig) -> (DuplexStream, LxTask<Logged>) {
+    let (client, service_end) = duplex(STREAM_BUF);
+    (client, answering(rig, service_end))
+}
+
+/// Asks the service on `stream` to forward `ports`: its reply.
+async fn ask_forward(stream: &mut DuplexStream, ports: &[u16]) -> Reply {
+    let request = Request {
+        v: PROTOCOL_VERSION,
+        session: DEFAULT_SESSION.to_owned(),
+        step: Step::PortForward {
+            ports: ports.to_vec(),
+        },
+    };
+    browser::call(stream, &request).await.unwrap().unwrap()
+}
+
+/// A forward running on `rig`'s service.
+struct Forwarding {
+    /// What the CLI's end said.
+    said: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The CLI's end: how it ended.
+    cli: LxTask<anyhow::Result<()>>,
+    /// The service's end: what it logs once the forward ends.
+    service: LxTask<Logged>,
+}
+
+impl Forwarding {
+    /// A forward of `ports`, whose CLI's end reaches port `p` at
+    /// `127.0.0.1:q`, for each `(p, q)` of `servers`, as a server on the Mac.
+    async fn start(rig: &Rig, ports: &[u16], servers: &[(u16, u16)]) -> Self {
+        let servers = servers.iter().copied().collect::<HashMap<_, _>>();
+        let dial = move |port| {
+            let server = servers.get(&port).copied();
+            async move {
+                let server = (Ipv4Addr::LOCALHOST, server?);
+                TcpStream::connect(server).await.ok()
+            }
+        };
+        let (stream, service) = connected(rig);
+        Self::over(stream, service, ports, dial).await
+    }
+
+    /// A forward of `ports` on the service whose end of `stream` is
+    /// `service`, its CLI's end reaching a port as `dial` does.
+    async fn over<D, F, S>(
+        mut stream: DuplexStream,
+        service: LxTask<Logged>,
+        ports: &[u16],
+        dial: D,
+    ) -> Self
+    where
+        D: Fn(u16) -> F + Send + 'static,
+        F: Future<Output = Option<S>> + Send,
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        port_forward::start(&mut stream, ports).await.unwrap();
+        let said = Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let saying = said.clone();
+        let ports = ports.to_vec();
+        let serve = async move {
+            let say =
+                &mut |line: &str| saying.lock().unwrap().push(line.to_owned());
+            port_forward::serve_with(stream, &ports, dial, say).await
+        };
+        let cli = LxTask::spawn("the CLI's end", serve);
+        Self { said, cli, service }
+    }
+
+    fn said(&self) -> Vec<String> {
+        self.said.lock().unwrap().clone()
+    }
+}
+
+/// A server on `127.0.0.1`, as a dev server on the Mac, serving each
+/// connection with `serve`: its port.
+async fn mac_server<F>(serve: impl Fn(TcpStream) -> F + Send + 'static) -> u16
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serving = async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            LxTask::spawn("a Mac connection", serve(socket)).detach();
+        }
+    };
+    LxTask::spawn("a Mac server", serving).detach();
+    port
+}
+
+/// Sends back what a connection sends, then its end.
+async fn echo(mut socket: TcpStream) {
+    let (mut reader, mut writer) = socket.split();
+    let _ = tokio::io::copy(&mut reader, &mut writer).await;
+    let _ = writer.shutdown().await;
+}
+
+/// A port nothing listens on, on either loopback, as far as one can tell.
+fn free_port() -> u16 {
+    loop {
+        let v4 = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        let port = v4.unwrap().local_addr().unwrap().port();
+        match std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+            _ => return port,
+        }
+    }
+}
+
+/// A connection from a page in the desktop to `port` on its loopback.
+async fn page(port: u16) -> TcpStream {
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap()
+}
+
+/// Sends `bytes` on `socket`, and reads them back.
+async fn echoed(socket: &mut TcpStream, bytes: &[u8]) {
+    socket.write_all(bytes).await.unwrap();
+    let mut back = vec![0; bytes.len()];
+    socket.read_exact(&mut back).await.unwrap();
+    assert_eq!(back, bytes);
+}
+
+/// A forward carries a connection's bytes both ways, on `127.0.0.1` and on
+/// `::1`, and each way's end as it comes: a connection closed one way stays
+/// open the other.
+#[tokio::test]
+async fn a_forward_carries_bytes_both_ways() {
+    let rig = Rig::new();
+    let (answering, greeting) = (free_port(), free_port());
+    // Answers once its client is done: all it sent, after its end.
+    let answerer = mac_server(|mut socket| async move {
+        let mut sent = Vec::new();
+        socket.read_to_end(&mut sent).await.unwrap();
+        socket.write_all(&sent).await.unwrap();
+        socket.shutdown().await.unwrap();
+    })
+    .await;
+    // Says hello and ends its way, then hears its client out.
+    let (heard_tx, mut heard) = mpsc::unbounded_channel();
+    let greeter = mac_server(move |mut socket| {
+        let heard_tx = heard_tx.clone();
+        async move {
+            socket.write_all(b"hello").await.unwrap();
+            socket.shutdown().await.unwrap();
+            let mut sent = Vec::new();
+            socket.read_to_end(&mut sent).await.unwrap();
+            heard_tx.send(sent).unwrap();
+        }
+    })
+    .await;
+    let servers = [(answering, answerer), (greeting, greeter)];
+    let _forward =
+        Forwarding::start(&rig, &[answering, greeting], &servers).await;
+
+    let mut loopbacks = vec![IpAddr::from(Ipv4Addr::LOCALHOST)];
+    if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+        loopbacks.push(IpAddr::from(Ipv6Addr::LOCALHOST));
+    }
+    let sent = (0..=u8::MAX).cycle().take(1 << 20).collect::<Vec<_>>();
+    for ip in loopbacks {
+        let mut socket = TcpStream::connect((ip, answering)).await.unwrap();
+        socket.write_all(&sent).await.unwrap();
+        socket.shutdown().await.unwrap();
+        let mut back = Vec::new();
+        socket.read_to_end(&mut back).await.unwrap();
+        assert!(back == sent, "{ip}");
+
+        let mut socket = TcpStream::connect((ip, greeting)).await.unwrap();
+        let mut hello = Vec::new();
+        socket.read_to_end(&mut hello).await.unwrap();
+        assert_eq!(hello, b"hello", "{ip}");
+        socket.write_all(b"and you").await.unwrap();
+        socket.shutdown().await.unwrap();
+        assert_eq!(heard.recv().await.unwrap(), b"and you", "{ip}");
+    }
+}
+
+/// A connection whose reader on the Mac stalls holds no more of the
+/// forward than its stream's window, while another goes on. Once the reader
+/// reads, every byte comes, in order.
+#[tokio::test]
+async fn a_stalled_reader_holds_no_more_than_its_window() {
+    const MAC_BUF: usize = 16 << 10;
+    const SENT: usize = 8 << 20;
+    let rig = Rig::new();
+    let port = free_port();
+    // The Mac's ends of the forward's connections, in memory, so that no
+    // socket's buffers hide what the forward holds.
+    let (macs_tx, mut macs) = mpsc::unbounded_channel();
+    let dial = move |_| {
+        let (ours, theirs) = duplex(MAC_BUF);
+        macs_tx.send(theirs).unwrap();
+        async move { Some(ours) }
+    };
+    // What the service sends the CLI, counted.
+    let (stream, service_end) = duplex(STREAM_BUF);
+    let crossed = Arc::new(AtomicUsize::new(0));
+    let counted = Counted {
+        inner: service_end,
+        written: crossed.clone(),
+    };
+    let service = answering(&rig, counted);
+    let _forward = Forwarding::over(stream, service, &[port], dial).await;
+
+    // A page sends 8 MiB to a server on the Mac that reads none of it, until
+    // what crosses to the CLI stops.
+    let sent = (0..=u8::MAX).cycle().take(SENT).collect::<Vec<_>>();
+    let mut stalled_page = page(port).await;
+    let mut stalled = macs.recv().await.unwrap();
+    let sending = sent.clone();
+    let sending = LxTask::spawn("the stalled page", async move {
+        stalled_page.write_all(&sending).await.unwrap();
+    });
+    let mut held = 0;
+    loop {
+        time::sleep(Duration::from_millis(200)).await;
+        let now = crossed.load(Ordering::Relaxed);
+        if now == held && now > 0 {
+            break;
+        }
+        held = now;
+    }
+    // The stream's window, what the Mac's end of the connection holds, and
+    // HTTP/2's framing.
+    let window = usize::try_from(STREAM_WINDOW).unwrap();
+    let bound = window + MAC_BUF + (4 << 10);
+    assert!((window..=bound).contains(&held), "{held} over {bound}");
+
+    // Another connection goes on meanwhile.
+    let mut other_page = page(port).await;
+    let mut other = macs.recv().await.unwrap();
+    let other_sent = vec![7; 4 << 20];
+    let writing = async {
+        other_page.write_all(&other_sent).await.unwrap();
+        other_page.shutdown().await.unwrap();
+    };
+    let mut got = Vec::new();
+    let reading = other.read_to_end(&mut got);
+    let ((), read) = tokio::join!(writing, reading);
+    read.unwrap();
+    assert!(got == other_sent);
+
+    // The reader reads.
+    let mut got = vec![0; SENT];
+    stalled.read_exact(&mut got).await.unwrap();
+    assert!(got == sent);
+    sending.await.unwrap();
+}
+
+/// A stream that counts the bytes written to it.
+struct Counted<S> {
+    inner: S,
+    written: Arc<AtomicUsize>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let written = ready!(Pin::new(&mut self.inner).poll_write(cx, buf))?;
+        self.written.fetch_add(written, Ordering::Relaxed);
+        Poll::Ready(Ok(written))
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Nothing listening on a port on the Mac closes that connection alone,
+/// which the CLI says once, until a connection reaches the port.
+#[tokio::test]
+async fn nothing_listening_closes_that_connection_alone() {
+    let rig = Rig::new();
+    let (served, unserved, nobody) = (free_port(), free_port(), free_port());
+    let echoer = mac_server(echo).await;
+    let servers = [(served, echoer), (unserved, nobody)];
+    let forward = Forwarding::start(&rig, &[served, unserved], &servers).await;
+    let mut kept = page(served).await;
+    echoed(&mut kept, b"a").await;
+
+    // Closed, with no byte, each time.
+    let unreached = async || {
+        let mut closed = page(unserved).await;
+        let mut read = Vec::new();
+        closed.read_to_end(&mut read).await.unwrap();
+        assert!(read.is_empty());
+    };
+    unreached().await;
+    unreached().await;
+    let nothing = format!("Nothing listens on localhost:{unserved} here.");
+    assert_eq!(forward.said(), [nothing.as_str()]);
+    echoed(&mut kept, b"b").await;
+
+    // Said again once a server came and went.
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, nobody)).await;
+    let server = server.unwrap();
+    let mut reached = page(unserved).await;
+    reached.write_all(b"c").await.unwrap();
+    let (mut accepted, _) = server.accept().await.unwrap();
+    let mut byte = [0];
+    accepted.read_exact(&mut byte).await.unwrap();
+    drop((server, accepted, reached));
+    unreached().await;
+    assert_eq!(forward.said(), [nothing.as_str(), nothing.as_str()]);
+}
+
+/// A forward is refused whole, listening on none of its ports, if it names
+/// none, more than 8, one below 1024, one twice, or one the desktop can't
+/// listen on; or if 4 run already, whoever asked, until one ends.
+#[tokio::test]
+async fn forwards_are_refused_whole() {
+    let rig = Rig::new();
+    let free = free_port();
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    let nine = (0..9).map(|_| free_port()).collect::<Vec<_>>();
+    let refused = [
+        vec![],
+        nine,
+        vec![free, 1023],
+        vec![free, free],
+        vec![free, taken_port],
+    ];
+    for ports in refused {
+        let (mut stream, logged) = connected(&rig);
+        let reply = ask_forward(&mut stream, &ports).await;
+        assert_eq!(error_kind(reply), ErrorKind::Refused, "{ports:?}");
+        assert_eq!(logged.await.unwrap(), Some(("port_forward", "refused")));
+        let connected = TcpStream::connect((Ipv4Addr::LOCALHOST, free)).await;
+        connected.unwrap_err();
+    }
+    drop(taken);
+
+    let mut running = Vec::new();
+    for _ in 0..MAX_FORWARDS {
+        let (mut stream, logged) = connected(&rig);
+        let reply = ask_forward(&mut stream, &[free_port()]).await;
+        assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+        running.push((stream, logged));
+    }
+    let (mut stream, logged) = connected(&rig);
+    let reply = ask_forward(&mut stream, &[free]).await;
+    assert_eq!(error_kind(reply), ErrorKind::Refused);
+    assert_eq!(logged.await.unwrap(), Some(("port_forward", "refused")));
+
+    let (stream, logged) = running.pop().unwrap();
+    drop(stream);
+    assert_eq!(logged.await.unwrap(), Some(("port_forward", "ok")));
+    let (mut stream, _logged) = connected(&rig);
+    let reply = ask_forward(&mut stream, &[free]).await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+}
+
+/// The 33rd connection at once waits, unaccepted, until one of the 32
+/// before it ends.
+#[tokio::test]
+async fn the_33rd_connection_waits() {
+    let rig = Rig::new();
+    let port = free_port();
+    let echoer = mac_server(echo).await;
+    let _forward = Forwarding::start(&rig, &[port], &[(port, echoer)]).await;
+    let mut carried = Vec::new();
+    for _ in 0..port_forward::MAX_CONNECTIONS {
+        let mut socket = page(port).await;
+        echoed(&mut socket, b"a").await;
+        carried.push(socket);
+    }
+
+    let mut waiting = page(port).await;
+    waiting.write_all(b"b").await.unwrap();
+    let mut byte = [0];
+    let read = waiting.read_exact(&mut byte);
+    time::timeout(Duration::from_millis(300), read)
+        .await
+        .unwrap_err();
+    drop(carried.pop());
+    waiting.read_exact(&mut byte).await.unwrap();
+    assert_eq!(&byte, b"b");
+}
+
+/// Once the stream ends, as at the CLI's Ctrl-C, the forward's listeners
+/// and its connections close.
+#[tokio::test]
+async fn the_listeners_go_with_the_stream() {
+    let rig = Rig::new();
+    let port = free_port();
+    let echoer = mac_server(echo).await;
+    let forward = Forwarding::start(&rig, &[port], &[(port, echoer)]).await;
+    let mut carried = page(port).await;
+    echoed(&mut carried, b"a").await;
+
+    forward.cli.abort();
+    let logged = forward.service.await.unwrap();
+    assert_eq!(logged, Some(("port_forward", "ok")));
+    let mut rest = Vec::new();
+    let read = carried.read_to_end(&mut rest).await;
+    assert!(read.is_err() || rest.is_empty(), "{read:?}");
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap_err();
+}
+
+/// Steps answer while a forward runs, idle and busy alike.
+#[tokio::test]
+async fn steps_answer_while_a_forward_runs() {
+    let rig = Rig::new();
+    let addr = serving(&rig, Limits::SERVICE).await;
+    let ping = async || {
+        let mut pinger = pinging(addr).await;
+        let reply = browser::recv::<Reply>(&mut pinger, MAX_REPLY).await;
+        assert!(matches!(reply.unwrap(), Some(Reply::Ok(_))));
+    };
+    let port = free_port();
+    let echoer = mac_server(echo).await;
+    let _forward = Forwarding::start(&rig, &[port], &[(port, echoer)]).await;
+    ping().await;
+
+    // 8 MiB through the forward, with a ping after the first.
+    let (mut reader, mut writer) = page(port).await.into_split();
+    let writing = LxTask::spawn("a busy page", async move {
+        let chunk = vec![7; 1 << 20];
+        for _ in 0..8 {
+            writer.write_all(&chunk).await.unwrap();
+        }
+        writer.shutdown().await.unwrap();
+    });
+    let mut first = vec![0; 1 << 20];
+    reader.read_exact(&mut first).await.unwrap();
+    ping().await;
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).await.unwrap();
+    assert_eq!(first.len() + rest.len(), 8 << 20);
+    writing.await.unwrap();
+}
+
+/// The service logs a forward by its kind and how it ended, never a port:
+/// refused, or ended once it carried a connection.
+#[tokio::test]
+async fn no_log_line_of_a_forward_carries_a_port() {
+    let rig = Rig::new();
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (mut stream, logged) = connected(&rig);
+    let Reply::Error(error) = ask_forward(&mut stream, &[port]).await else {
+        panic!("expected a refusal");
+    };
+    // The reply names it, for the CLI.
+    assert!(error.msg.contains(&port.to_string()), "{error}");
+    let refused = logged.await.unwrap().unwrap();
+    drop(taken);
+
+    let echoer = mac_server(echo).await;
+    let forward = Forwarding::start(&rig, &[port], &[(port, echoer)]).await;
+    echoed(&mut page(port).await, b"a").await;
+    forward.cli.abort();
+    let ended = forward.service.await.unwrap().unwrap();
+
+    assert_eq!(refused, ("port_forward", "refused"));
+    assert_eq!(ended, ("port_forward", "ok"));
+    for (kind, outcome) in [refused, ended] {
+        let line = format!("{kind}: {outcome}");
+        assert!(!line.contains(&port.to_string()), "{line}");
+    }
 }

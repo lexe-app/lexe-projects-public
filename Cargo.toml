@@ -76,6 +76,8 @@ axum = { version = "0.8", default-features = false, features = [
 axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 # Converting to/from base 64.
 base64 = "0.23"
+# Byte buffers, as h2 carries them
+bytes = "1"
 # Datetime utilities
 chrono = { version = "0.4", default-features = false }
 # Derive-based CLI arg parsing
@@ -100,6 +102,10 @@ futures-channel = "0.3"
 futures-core = "0.3"
 futures-executor = "0.3"
 futures-util = { version = "0.3", default-features = false }
+# HTTP/2, which carries a port-forward's connections over one stream
+h2 = "0.4"
+# HTTP's types, as h2 takes them
+http = "1"
 # The images a message shows the model: their sizes, and those to scale,
 # decoded and made JPEGs. Only the formats the model takes.
 image = { version = "0.25", default-features = false, features = [

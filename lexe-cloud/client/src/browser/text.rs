@@ -46,9 +46,12 @@ pub fn answer(
             format!("{}\n{}\n", tab.title, tab.url)
         }
         Step::Eval { .. } => evaluated(serde_json::from_value(ok)?),
-        // The CLI writes a picture or a download to a file, and says where.
-        Step::Screenshot { .. } | Step::Download { .. } | Step::Unknown =>
-            format!("{ok}\n"),
+        // The CLI writes a picture or a download to a file, and says where;
+        // a port-forward says what it forwards.
+        Step::Screenshot { .. }
+        | Step::Download { .. }
+        | Step::PortForward { .. }
+        | Step::Unknown => format!("{ok}\n"),
     };
     Ok(text)
 }

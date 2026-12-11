@@ -37,9 +37,12 @@ lexe-tokio = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
+bytes = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 dcap-qvl = { workspace = true }
 futures-util = { workspace = true, features = ["sink", "std"] }
+h2 = { workspace = true }
+http = { workspace = true }
 reqwest = { workspace = true, features = [
     "http2",
     "json",
@@ -58,6 +61,7 @@ tokio = { workspace = true, features = [
     "net",
     "process",
     "rt",
+    "signal",
     "sync",
     "time",
 ] }

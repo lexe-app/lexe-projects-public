@@ -48,6 +48,7 @@ pub mod cache;
 pub mod cloud;
 pub mod desktop;
 pub mod machine;
+pub mod port_forward;
 pub mod sealed;
 pub mod service;
 pub mod tls;

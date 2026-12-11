@@ -107,6 +107,9 @@ pub enum Trust {
 pub enum Stream {
     /// The browser service.
     Browser,
+    /// The browser service, for a port-forward, which keeps the desktop
+    /// awake only as it opens: it reports no input, which alone would.
+    PortForward,
 }
 
 /// How long each part of [`DesktopClient::open`] took, by the wall clock.
@@ -147,15 +150,21 @@ impl Stream {
     /// Its path under the relay's `/relay/{instance_id}/`.
     fn path(self) -> &'static str {
         match self {
-            Self::Browser => "browser",
+            Self::Browser | Self::PortForward => "browser",
         }
     }
 
     /// The stream a session for it is bound to.
     fn kind(self) -> StreamKind {
         match self {
-            Self::Browser => StreamKind::Browser,
+            Self::Browser | Self::PortForward => StreamKind::Browser,
         }
+    }
+
+    /// Whether its client reports its user's input to the relay, which
+    /// then alone keeps the desktop awake.
+    fn reports_input(self) -> bool {
+        matches!(self, Self::PortForward)
     }
 }
 
@@ -449,7 +458,12 @@ impl DesktopClient {
             agree(&request, &response, client_key, cert_key).context(failed)?;
         let socket = self
             .cloud
-            .open_stream(&host.instance_id, stream.path(), &response.session_id)
+            .open_stream(
+                &host.instance_id,
+                stream.path(),
+                &response.session_id,
+                stream.reports_input(),
+            )
             .await
             .context(failed)?;
         Ok(SealedStream::new(socket, &key))

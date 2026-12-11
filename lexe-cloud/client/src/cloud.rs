@@ -230,15 +230,21 @@ impl CloudClient {
     }
 
     /// Opens the desktop's stream at `path`, e.g. `browser`, which `session`
-    /// opens once.
+    /// opens once. If the client `reports_input`, only the input it reports
+    /// keeps the desktop awake, not the stream's traffic.
     pub async fn open_stream(
         &self,
         instance_id: &InstanceId,
         path: &str,
         session: &SessionId,
+        reports_input: bool,
     ) -> Result<WebSocket, CloudError> {
         let ws = &self.ws;
-        let url = format!("{ws}/relay/{instance_id}/{path}?session={session}");
+        let mut url =
+            format!("{ws}/relay/{instance_id}/{path}?session={session}");
+        if reports_input {
+            url.push_str("&reports_input=true");
+        }
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
