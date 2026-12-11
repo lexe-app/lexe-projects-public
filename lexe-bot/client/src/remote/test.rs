@@ -31,11 +31,12 @@ use lexe_bot_core::{
         PayMethod as WirePayMethod, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
         PlanState, PlanStatus, PortalResponse, PutDesktopRequest,
-        PutHomeRequest, RELAY_WAITING, ReadResponse, RemoveEmailRequest,
-        Renewal, RenewalRequest, ResetResponse, ResetStartRequest,
-        SealedRecord, SetEmailRequest, SetPasswordRequest, SignedPayload,
-        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
-        TopUpRequest, WaitlistJoinRequest, WakeResponse, WakeTimings,
+        PutHomeRequest, RELAY_WAITING, ReadResponse, RecoverStartRequest,
+        RecoverStartResponse, RecoveryPair, RemoveEmailRequest, Renewal,
+        RenewalRequest, ResetResponse, ResetStartRequest, SealedRecord,
+        SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
+        SignupCodeRequest, SignupResponse, TokenMessage, TopUpRequest,
+        WaitlistJoinRequest, WakeResponse, WakeTimings,
         WalletKind as WireWalletKind, WalletStanding as WireStanding,
         WalletStatus,
     },
@@ -45,8 +46,8 @@ use lexe_bot_core::{
         ModelId, NodeId, RoutineId, WriterId,
     },
     keys::{
-        AgentSecret, AuthSecret, BotSeed, HomeKey, KdfParams, SealedSeed,
-        SessionPsk,
+        AgentSecret, AuthSecret, BotSeed, HomeKey, InvalidRecoveryCode,
+        KdfParams, RecoveryCode, SealedSeed, SessionPsk,
     },
     log::{
         Body, Connection, ConnectionProvider as WireProvider,
@@ -503,6 +504,7 @@ struct FakeAccount {
     kdf: KdfParams,
     auth_hash: [u8; 32],
     sealed_seed: SealedSeed,
+    recovery: Option<RecoveryPair>,
     email: Option<String>,
     /// The mail provider refuses `email`, until it changes.
     email_refused: bool,
@@ -609,6 +611,7 @@ impl Servers {
             (Method::Delete, "/v1/account/email") =>
                 self.remove_email(bearer, &body),
             (Method::Post, "/v1/auth") => self.auth(&body, now),
+            (Method::Post, "/v1/recover/start") => self.recover_start(&body),
             (Method::Get, "/v1/account") => self.account(bearer),
             (Method::Get, "/v1/credits") => self.credits_page(
                 bearer,
@@ -782,6 +785,7 @@ impl Servers {
     ) {
         let account = self.accounts.get_mut(&number).unwrap();
         let old = std::mem::replace(&mut account.pk, pk);
+        account.recovery = None;
         self.reset_keys.push((old, at));
         for bearer in self.tokens.values_mut() {
             if matches!(bearer, Bearer::Bot(of) if *of == number) {
@@ -907,6 +911,7 @@ impl Servers {
                 kdf: signup.kdf,
                 auth_hash: signup.auth_secret.sha256(),
                 sealed_seed: signup.sealed_seed,
+                recovery: Some(signup.recovery),
                 email,
                 email_refused: false,
             },
@@ -979,6 +984,7 @@ impl Servers {
         account.auth_hash = reset.auth_secret.sha256();
         account.sealed_seed = reset.sealed_seed;
         self.reset_account(number, reset.pk, now);
+        self.accounts.get_mut(&number).unwrap().recovery = Some(reset.recovery);
         let cloud = reset.cloud.expect("A cloud home");
         let CloudPayload::SponsorGrant(grant) =
             cloud.grant.verify(now).expect("A signed grant")
@@ -1315,11 +1321,30 @@ impl Servers {
             kdf: KdfParams::from_rng(&mut SysRng::new()),
             auth_hash: [0; 32],
             sealed_seed: SealedSeed(Vec::new()),
+            recovery: None,
             email: Some(email.to_owned()),
             email_refused: false,
         };
         let number = AccountNumber::from_rng(&mut SysRng::new());
         self.accounts.insert(number, account);
+    }
+
+    /// The seed sealed under the recovery code whose id the request
+    /// names, if a live account has it.
+    fn recover_start(&self, body: &[u8]) -> Answer {
+        let hash = parse::<RecoverStartRequest>(body)?.recovery_id.sha256();
+        let sealed_seed = self
+            .accounts
+            .iter()
+            .filter(|(number, _)| !self.deleted_accounts.contains(number))
+            .filter_map(|(_, account)| account.recovery.as_ref())
+            .find(|pair| pair.recovery_id.sha256() == hash)
+            .map(|pair| pair.sealed_seed.clone())
+            .ok_or_else(|| {
+                let message = "No account has this recovery code";
+                refused(404, BotErrorKind::NotFound, message)
+            })?;
+        Ok(json!(RecoverStartResponse { sealed_seed }))
     }
 
     fn auth(&mut self, body: &[u8], now: u64) -> Answer {
@@ -1377,6 +1402,7 @@ impl Servers {
             account,
             email: found.email.clone(),
             email_refused: found.email_refused,
+            no_recovery_code: found.recovery.is_none(),
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
@@ -3772,6 +3798,12 @@ fn forgotten(notice: ErrorView) -> impl Fn(&Watch) -> bool {
     }
 }
 
+/// lexe.bot's answer to a recovery code that no account has.
+fn no_recovery_account() -> ErrorView {
+    let message = "No account has this recovery code";
+    ErrorView::new(ErrorKind::RecoveryCode, message)
+}
+
 /// The account's deletion, while it is ready.
 fn deletion(w: &Watch) -> Option<&AccountDeletion> {
     match &w.session {
@@ -3875,8 +3907,13 @@ async fn signs_up_locks_and_signs_in() {
         .until("weak password", |w| w.signed_out_with(ErrorKind::Password))
         .await;
     let code = sign_up(&client, &mut watch).await;
-    BotSeed::from_text(code.expose()).unwrap();
+    let code = RecoveryCode::from_text(code.expose()).unwrap();
     let number = *platform.servers().accounts.keys().next().unwrap();
+    let stored = platform.servers().accounts[&number]
+        .recovery
+        .as_ref()
+        .map(|pair| pair.recovery_id.sha256());
+    assert_eq!(stored, Some(code.derive_recovery_id().sha256()));
     // The cloud home is the server's.
     let (_, cloud) = platform.servers().homes.pop_first().unwrap();
     assert_eq!(cloud.kind, HomeKind::Cloud);
@@ -4153,7 +4190,7 @@ async fn takes_an_account_already_deleted_as_deleted() {
 /// An account deleted elsewhere is forgotten on each device signed in to
 /// it, which says so and then asks the server nothing more. Signing in to it
 /// again is refused as for a wrong password, as lexe.bot answers, and its
-/// recovery code says it was deleted.
+/// recovery code finds no account.
 #[tokio::test]
 async fn forgets_an_account_deleted_elsewhere() {
     let (client, platform) = client();
@@ -4204,14 +4241,14 @@ async fn forgets_an_account_deleted_elsewhere() {
         })
         .await;
     watch
-        .until("deleted", forgotten(ErrorView::account_deleted()))
+        .until("no account", forgotten(no_recovery_account()))
         .await;
 }
 
 /// An account reset elsewhere is forgotten on a device signed in to it,
 /// which says when, and asks the server nothing more, whichever way lexe.bot
 /// tells it: a refused key, or the close of the live log or of a relay
-/// session. The old recovery code is then refused, saying so.
+/// session. The old recovery code then finds no account.
 #[tokio::test]
 async fn forgets_an_account_reset_elsewhere() {
     const AT: u64 = 1_795_000_000;
@@ -4246,8 +4283,9 @@ async fn forgets_an_account_reset_elsewhere() {
         code,
         password: Secret::new("a brand new passphrase, quite long"),
     });
-    let refused = ErrorView::recovery_code_reset(Some(AT));
-    watch.until("refused", forgotten(refused)).await;
+    watch
+        .until("refused", forgotten(no_recovery_account()))
+        .await;
 
     // The live log's close.
     let (_client, platform, mut watch) = signed_up().await;
@@ -9284,24 +9322,28 @@ async fn recovers() {
         })
         .await;
 
-    // Another seed's code matches no account.
-    let other = BotSeed::from_rng(&mut SysRng::new()).to_text();
+    // Another code matches no account.
+    let other = RecoveryCode::from_rng(&mut SysRng::new()).to_text();
     client.dispatch(Intent::Recover {
         code: Secret::new(other.expose_secret().clone()),
         password: Secret::new("a brand new passphrase, quite long"),
     });
-    let none = ErrorView::new(
-        ErrorKind::RecoveryCode,
-        "No account has this recovery code",
-    );
     watch
-        .until("no account", |w| {
-            matches!(
-                &w.session,
-                Some(SessionView::SignedOut { error: Some(e), .. }) if *e == none
-            )
-        })
+        .until("no account", forgotten(no_recovery_account()))
         .await;
+
+    // A seed's text, as codes were before they could be replaced, is sent
+    // nowhere.
+    let requests = platform.servers().requests;
+    let old = BotSeed::from_rng(&mut SysRng::new()).to_text();
+    client.dispatch(Intent::Recover {
+        code: Secret::new(old.expose_secret().clone()),
+        password: Secret::new("a brand new passphrase, quite long"),
+    });
+    let message = InvalidRecoveryCode::Old.to_string();
+    let old = ErrorView::new(ErrorKind::RecoveryCode, message);
+    watch.until("old", forgotten(old)).await;
+    assert_eq!(platform.servers().requests, requests);
 
     // The code alone finds its account, as lexe.bot numbers it.
     client.dispatch(Intent::Recover {
@@ -11275,13 +11317,20 @@ async fn reads_the_sample_logs() {
         let mut watch = Watch::new(&client);
         watch.until("start", Watch::started).await;
         let number = AccountNumber::from_rng(&mut SysRng::new());
+        let code = RecoveryCode::from_rng(&mut SysRng::new());
         {
             let mut servers = platform.servers();
+            let rng = &mut SysRng::new();
             let account = FakeAccount {
                 pk: sample.account_pk(),
-                kdf: KdfParams::from_rng(&mut SysRng::new()),
+                kdf: KdfParams::from_rng(rng),
                 auth_hash: [0; 32],
                 sealed_seed: SealedSeed(Vec::new()),
+                recovery: Some(RecoveryPair::new(
+                    rng,
+                    &code,
+                    &sample.bot_seed(),
+                )),
                 email: None,
                 email_refused: false,
             };
@@ -11292,7 +11341,7 @@ async fn reads_the_sample_logs() {
             // What this device would write stays in its outbox.
             servers.refuse_appends = true;
         }
-        let code = sample.bot_seed().to_text();
+        let code = code.to_text();
         client.dispatch(Intent::Recover {
             code: Secret::new(code.expose_secret().clone()),
             password: Secret::new(PASSWORD),

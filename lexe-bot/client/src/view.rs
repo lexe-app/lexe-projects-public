@@ -672,15 +672,6 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
-    /// A recovery code refused, as its account was reset since, at
-    /// `reset_at` if lexe.bot said when.
-    pub(crate) fn recovery_code_reset(reset_at: Option<u64>) -> Self {
-        let reset = Self::reset_on(reset_at);
-        let message =
-            format!("{reset}. This recovery code no longer opens it.");
-        Self::new(ErrorKind::RecoveryCode, message)
-    }
-
     /// "This account was reset on" and the date, if `reset_at` says when.
     fn reset_on(reset_at: Option<u64>) -> String {
         match reset_at {

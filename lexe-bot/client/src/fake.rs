@@ -102,7 +102,7 @@ use lexe_bot_core::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
     },
-    keys::{AttachSecret, BotSeed, HomeKey},
+    keys::{AttachSecret, HomeKey, RecoveryCode},
     log::{
         BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
         Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
@@ -1253,8 +1253,8 @@ impl Ctx {
     /// Shows the recovery code of `world`'s new account, which starts with
     /// its cloud home.
     fn show_new(&self, world: &mut World) {
-        let seed = secrecy::Secret::new(world.seed);
-        let code = BotSeed::new(seed).to_text();
+        let code = secrecy::Secret::new(World::RECOVERY_CODE);
+        let code = RecoveryCode::new(code).to_text();
         let code = Secret::new(code.expose_secret().clone());
         let cloud = world.next_id::<HomeId>();
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
@@ -1463,12 +1463,10 @@ impl Ctx {
         self.ready(number);
     }
 
-    /// Recovers the fake's account, whichever its number.
+    /// Recovers the fake's account by any recovery code.
     async fn recover(&self, code: Secret, password: Secret) {
-        let checked = BotSeed::from_text(code.expose())
-            .map_err(|_| {
-                ErrorView::new(ErrorKind::RecoveryCode, "Not a recovery code")
-            })
+        let checked = RecoveryCode::from_text(code.expose())
+            .map_err(|e| ErrorView::new(ErrorKind::RecoveryCode, e.to_string()))
             .and_then(|_| check_password(password.expose(), None));
         if let Err(error) = checked {
             return self.signed_out(error);
@@ -4663,6 +4661,8 @@ impl World {
     const SATS_PER_CENT: u64 = 10;
     /// The name this device goes by.
     const DEVICE_NAME: &str = "This device";
+    /// The account's recovery code, the same each time.
+    const RECOVERY_CODE: [u8; 16] = [0xc0; 16];
 
     /// An account with no homes, the same each time, so that a screen of it
     /// is too, made at `now` in unix milliseconds. Its plan never ends, as a
@@ -7406,7 +7406,7 @@ mod test {
         else {
             unreachable!("Just matched");
         };
-        BotSeed::from_text(code.expose()).unwrap();
+        RecoveryCode::from_text(code.expose()).unwrap();
         client.dispatch(Intent::RecoveryCodeSaved);
         ui.until("ready", ready).await;
         assert!(ui.mirror.chats.is_empty());

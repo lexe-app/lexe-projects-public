@@ -10,16 +10,16 @@ use lexe_bot_core::{
         CloudSponsorResponse, DeleteAccountRequest, EmailRequest, Empty,
         FlowResponse, HomeStatus, LinkRequest, LinkResponse, LoginCodeRequest,
         LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, MailedCode, PutHomeRequest, RemoveEmailRequest,
-        Renewal, ResetRequest, ResetResponse, ResetStartRequest,
-        SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupCodeResponse, SignupRequest, SignupResponse,
-        WaitlistJoinRequest,
+        LoginStartResponse, MailedCode, PutHomeRequest, RecoverStartRequest,
+        RecoverStartResponse, RecoveryPair, RemoveEmailRequest, Renewal,
+        ResetRequest, ResetResponse, ResetStartRequest, SetEmailRequest,
+        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
+        SignupCodeResponse, SignupRequest, SignupResponse, WaitlistJoinRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{
-        AuthSecret, BotSeed, KdfParams, SealedSeed, StretchedPassword,
-        UnlockKey,
+        AuthSecret, BotSeed, KdfParams, RecoveryCode, SealedRecoveryCode,
+        SealedSeed, StretchedPassword, UnlockKey, WrongPassword,
     },
     log::{Body, Home, HomeKind, Request},
 };
@@ -86,14 +86,22 @@ impl Drop for Stretched {
     }
 }
 
-/// A sign-up or a reset ready to send: its keys, its password stretched,
-/// and what the device keeps of it.
+/// A sign-up or a reset ready to send: its keys, its recovery code, its
+/// password stretched, and what the device keeps of it.
 struct SignUpAttempt {
     keys: Keys,
+    code: RecoveryCode,
     stretched: Stretched,
     unfinished: UnfinishedSignUp,
     /// The sign-up or reset this device began, which may have gone through.
     repeated: bool,
+}
+
+impl SignUpAttempt {
+    /// What the server keeps to find and open the seed by the code.
+    fn recovery(&self) -> RecoveryPair {
+        RecoveryPair::new(&mut SysRng::new(), &self.code, &self.keys.seed)
+    }
 }
 
 /// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
@@ -163,14 +171,29 @@ pub(super) struct EmailFlow {
 
 /// A sign-up begun on this device, as it keeps it until the sign-up
 /// completes: what sending it again takes, its seed sealed under the
-/// password, as the server keeps it too. A reset is kept likewise, with no
-/// invite.
+/// password, as the server keeps it too, and its recovery code likewise, so
+/// that a sign-up that went through shows the code the server has. A reset
+/// is kept likewise, with no invite.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct UnfinishedSignUp {
     kdf: KdfParams,
     sealed_seed: SealedSeed,
+    sealed_code: SealedRecoveryCode,
     home: HomeId,
     invite: Option<String>,
+}
+
+impl UnfinishedSignUp {
+    /// Its seed and recovery code, if `stretched` is its password's.
+    fn open(
+        &self,
+        stretched: &Stretched,
+    ) -> Result<(BotSeed, RecoveryCode), WrongPassword> {
+        let unlock = stretched.unlock();
+        let seed = unlock.open_seed(&self.sealed_seed)?;
+        let code = unlock.open_recovery_code(&self.sealed_code)?;
+        Ok((seed, code))
+    }
 }
 
 impl Ctx {
@@ -362,14 +385,14 @@ impl Ctx {
         if let Some(unfinished) = unfinished {
             let kdf = unfinished.kdf.clone();
             let stretched = self.stretch(password, kdf).await?;
-            let seed = stretched.unlock().open_seed(&unfinished.sealed_seed);
-            let seed = seed.map_err(|_| {
+            let (seed, code) = unfinished.open(&stretched).map_err(|_| {
                 let message =
                     "Not the password of the sign-up this device began";
                 TaskError::Other(ErrorView::new(ErrorKind::BadLogin, message))
             })?;
             return Ok(SignUpAttempt {
                 keys: Keys::new(seed),
+                code,
                 stretched,
                 unfinished,
                 repeated: true,
@@ -380,25 +403,29 @@ impl Ctx {
         self.new_sign_up(password, invite).await
     }
 
-    /// A new sign-up under `password`, which passed the checks: new keys,
-    /// with the seed sealed under the password.
+    /// A new sign-up under `password`, which passed the checks: new keys
+    /// and a new recovery code, both sealed under the password.
     async fn new_sign_up(
         &self,
         password: Secret,
         invite: Option<String>,
     ) -> Result<SignUpAttempt, TaskError> {
         let keys = Keys::from_rng(&mut SysRng::new());
+        let code = RecoveryCode::from_rng(&mut SysRng::new());
         let kdf = KdfParams::from_rng(&mut SysRng::new());
         let stretched = self.stretch(password, kdf.clone()).await?;
         let rng = &mut SysRng::new();
+        let unlock = stretched.unlock();
         let unfinished = UnfinishedSignUp {
             kdf,
-            sealed_seed: stretched.unlock().seal_seed(rng, &keys.seed),
+            sealed_seed: unlock.seal_seed(rng, &keys.seed),
+            sealed_code: unlock.seal_recovery_code(rng, &code),
             home: HomeId::from_rng(rng),
             invite,
         };
         Ok(SignUpAttempt {
             keys,
+            code,
             stretched,
             unfinished,
             repeated: false,
@@ -434,7 +461,10 @@ impl Ctx {
         log_epoch: Option<u32>,
     ) -> Result<(), TaskError> {
         let SignUpAttempt {
-            keys, unfinished, ..
+            keys,
+            code,
+            unfinished,
+            ..
         } = attempt;
         let home = unfinished.home;
         // Kept first, so that whatever is lost after, this device can write
@@ -452,8 +482,7 @@ impl Ctx {
         };
         self.keep(epoch, &account, &keys).await?;
         self.keep_sign_up(None).await?;
-        let code = keys.seed.to_text();
-        let code = Secret::new(code.expose_secret().clone());
+        let code = Secret::new(code.to_text().expose_secret().clone());
         let mut account = self.open(&account, keys, epoch)?;
 
         // The account starts with its cloud home, which the outbox adds to
@@ -537,6 +566,7 @@ impl Ctx {
             kdf: unfinished.kdf.clone(),
             auth_secret: attempt.stretched.auth(),
             sealed_seed: unfinished.sealed_seed.clone(),
+            recovery: attempt.recovery(),
             email: code,
             cloud: Some(CloudSignup {
                 home: unfinished.home,
@@ -624,9 +654,18 @@ impl Ctx {
     pub(super) async fn load_sign_up(
         &self,
     ) -> Result<Option<UnfinishedSignUp>, TaskError> {
-        let kept = self.platform.load(Self::SIGN_UP.into()).await?;
-        let kept = kept.map(|json| serde_json::from_slice(&json)).transpose();
-        kept.map_err(|e| TaskError::storage(e.to_string()))
+        self.load_unfinished(Self::SIGN_UP).await
+    }
+
+    /// The sign-up or reset kept under `key`, if any. A record this client
+    /// can't read, such as one kept before recovery codes could be replaced,
+    /// counts as none, so the next attempt starts anew.
+    async fn load_unfinished(
+        &self,
+        key: &str,
+    ) -> Result<Option<UnfinishedSignUp>, TaskError> {
+        let kept = self.platform.load(key.to_owned()).await?;
+        Ok(kept.and_then(|json| serde_json::from_slice(&json).ok()))
     }
 
     /// Keeps `unfinished`, or with `None` forgets the sign-up, and shows
@@ -1129,33 +1168,20 @@ impl Ctx {
         let task = SessionTask::Recover;
         let recovered = async {
             self.clear_leftover().await?;
-            let seed = BotSeed::from_text(code.expose()).map_err(|_| {
+            let code = RecoveryCode::from_text(code.expose()).map_err(|e| {
                 TaskError::Other(ErrorView::new(
                     ErrorKind::RecoveryCode,
-                    "Not a recovery code",
+                    e.to_string(),
                 ))
             })?;
             check_password(password.expose(), None)
                 .map_err(TaskError::Other)?;
-            let keys = Keys::new(seed);
 
             // The seed's account key proves the account, whose number the
             // server then tells.
             self.step(epoch, task, SessionStep::Contacting);
-            let token = self.token_for(&keys).await.map_err(|e| {
-                let TaskError::Api(e) = e else {
-                    return e;
-                };
-                TaskError::Other(match e.bot_kind() {
-                    Some(BotErrorKind::NotFound) => ErrorView::new(
-                        ErrorKind::RecoveryCode,
-                        "No account has this recovery code",
-                    ),
-                    Some(BotErrorKind::AccountReset) =>
-                        ErrorView::recovery_code_reset(e.reset_at()),
-                    _ => return TaskError::Api(e),
-                })
-            })?;
+            let keys = Keys::new(self.recovered_seed(&code).await?);
+            let token = self.token_for(&keys).await?;
             let found =
                 self.bot.get::<BotAccount>("/account", Some(&token)).await?;
             let number = found.account;
@@ -1188,6 +1214,33 @@ impl Ctx {
                 self.unlocked(epoch, task, &account, keys).await,
             Err(e) => self.signed_out(epoch, e.view()),
         }
+    }
+
+    /// The seed that the server keeps sealed under `code`'s key, which it
+    /// finds by the code's id.
+    async fn recovered_seed(
+        &self,
+        code: &RecoveryCode,
+    ) -> Result<BotSeed, TaskError> {
+        let request = RecoverStartRequest {
+            recovery_id: code.derive_recovery_id(),
+        };
+        let found = self
+            .bot
+            .post::<_, RecoverStartResponse>("/recover/start", &request, None)
+            .await
+            .map_err(|e| match e.bot_kind() {
+                Some(BotErrorKind::NotFound) =>
+                    TaskError::Other(ErrorView::new(
+                        ErrorKind::RecoveryCode,
+                        "No account has this recovery code",
+                    )),
+                _ => TaskError::Api(e),
+            })?;
+        // lexe.bot found its copy by the code, so it is at fault if the code
+        // doesn't open it.
+        let seed = code.derive_recovery_key().open_seed(&found.sealed_seed);
+        seed.map_err(|_| TaskError::other("lexe.bot's copy of the keys is bad"))
     }
 
     // --- Reset by email --- //
@@ -1341,14 +1394,13 @@ impl Ctx {
         password: Secret,
     ) -> Result<SignUpAttempt, TaskError> {
         check_password(password.expose(), None).map_err(TaskError::Other)?;
-        if let Some(kept) =
-            self.load_json::<UnfinishedSignUp>(Self::RESET).await?
-        {
+        if let Some(kept) = self.load_unfinished(Self::RESET).await? {
             let stretched =
                 self.stretch(password.clone(), kept.kdf.clone()).await?;
-            if let Ok(seed) = stretched.unlock().open_seed(&kept.sealed_seed) {
+            if let Ok((seed, code)) = kept.open(&stretched) {
                 return Ok(SignUpAttempt {
                     keys: Keys::new(seed),
+                    code,
                     stretched,
                     unfinished: kept,
                     repeated: true,
@@ -1377,6 +1429,7 @@ impl Ctx {
             kdf: unfinished.kdf.clone(),
             auth_secret: attempt.stretched.auth(),
             sealed_seed: unfinished.sealed_seed.clone(),
+            recovery: attempt.recovery(),
             cloud: Some(CloudSignup {
                 home: unfinished.home,
                 grant,

@@ -1482,6 +1482,7 @@ async fn account(
         account: password.account,
         email: password.email,
         email_refused: false,
+        no_recovery_code: false,
         balance_micro: 0,
         spendable_micro: 0,
         plan: None,

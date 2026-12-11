@@ -25,11 +25,14 @@
 //! - `POST /v1/reset`, signed: [`SignedRequest`] of [`ResetRequest`] →
 //!   [`ResetResponse`].
 //! - `POST /v1/reset/renewal`: [`LinkRequest`] → [`Renewal`].
+//! - `POST /v1/recover/start`: [`RecoverStartRequest`] →
+//!   [`RecoverStartResponse`].
 //! - `GET /v1/signup/policy`: → [`SignupPolicy`].
 //! - `POST /v1/waitlist/join`: [`WaitlistJoinRequest`] → [`Empty`].
 //! - `POST /v1/waitlist/confirm`: [`LinkRequest`] → [`Empty`].
 //! - `POST /v1/waitlist/leave`: [`LinkRequest`] → [`Empty`].
 //! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
+//! - `PUT /v1/account/recovery`, account: [`SetRecoveryRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
 //! - `POST /v1/account/email/code`, account: [`EmailRequest`] →
@@ -138,7 +141,7 @@ use lexe_cloud_core::{
     ids::{DataDiskId, InstanceId},
     keys::UserPk,
 };
-use lexe_crypto::ed25519;
+use lexe_crypto::{ed25519, rng::Crng};
 use lexe_serde::base64_or_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -147,7 +150,9 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::{
     attach::{AttachFlow, AttachMessage},
     ids::{AccountNumber, HomeId, ModelId},
-    keys::{AuthSecret, KdfParams, SealedSeed},
+    keys::{
+        AuthSecret, BotSeed, KdfParams, RecoveryCode, RecoveryId, SealedSeed,
+    },
     log::{ConnectionProvider, HomeKind, Usage},
     version::Software,
 };
@@ -192,6 +197,7 @@ pub struct SignupRequest {
     /// The server stores its SHA-256.
     pub auth_secret: AuthSecret,
     pub sealed_seed: SealedSeed,
+    pub recovery: RecoveryPair,
     /// For an account that signs in with an email, a code mailed to it by
     /// `POST /v1/signup/code`. The address is the code's flow's.
     pub email: Option<MailedCode>,
@@ -217,6 +223,16 @@ pub struct CloudSignup {
     /// lexe.cloud's `sponsor_grant`, signed by the user key derived from
     /// the account's root secret.
     pub grant: CloudSignedRequest,
+}
+
+/// The account's recovery code, as the server keeps it: the code's id, by
+/// which `POST /v1/recover/start` finds the account, and the account's seed
+/// sealed under the code's key, which that answers.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecoveryPair {
+    pub recovery_id: RecoveryId,
+    /// [`Self::SEALED_SEED_LEN`] bytes.
+    pub sealed_seed: SealedSeed,
 }
 
 /// Mints a bearer token for `pk`.
@@ -254,6 +270,23 @@ pub enum Scope {
     Account,
     /// The agent key: the routes a home calls, and the log and blobs.
     Agent,
+}
+
+impl RecoveryPair {
+    /// The length of a 32-byte seed sealed under a recovery key.
+    pub const SEALED_SEED_LEN: usize = 81;
+
+    /// The pair of `code` for the account of `seed`.
+    pub fn new<R: Crng>(
+        rng: &mut R,
+        code: &RecoveryCode,
+        seed: &BotSeed,
+    ) -> Self {
+        Self {
+            recovery_id: code.derive_recovery_id(),
+            sealed_seed: code.derive_recovery_key().seal_seed(rng, seed),
+        }
+    }
 }
 
 impl SignedRequest {
@@ -398,6 +431,16 @@ pub struct SetPasswordRequest {
     pub sealed_seed: SealedSeed,
 }
 
+/// `PUT /v1/account/recovery`: replaces the account's recovery code, or
+/// gives an account that has none its first. The user proves the password
+/// again, as for [`DeleteAccountRequest`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SetRecoveryRequest {
+    pub auth_secret: AuthSecret,
+    #[serde(flatten)]
+    pub recovery: RecoveryPair,
+}
+
 /// `POST /v1/account/delete`: deletes the account, at once and for good.
 /// A token alone is any device left unlocked, so the user proves the
 /// password again, with its auth secret as at `login/finish`.
@@ -418,6 +461,11 @@ pub struct Account {
     /// to it again. False when absent, as from an older server.
     #[serde(default)]
     pub email_refused: bool,
+    /// The account has no recovery code. One made before codes could be
+    /// replaced has none until it makes one. False when absent, as from an
+    /// older server.
+    #[serde(default)]
+    pub no_recovery_code: bool,
     /// As [`CreditsResponse::balance_micro`].
     pub balance_micro: i64,
     /// As [`CreditsResponse::spendable_micro`].
@@ -550,7 +598,25 @@ pub struct ResetRequest {
     pub kdf: KdfParams,
     pub auth_secret: AuthSecret,
     pub sealed_seed: SealedSeed,
+    pub recovery: RecoveryPair,
     pub cloud: Option<CloudSignup>,
+}
+
+/// `POST /v1/recover/start`: the sealed seed of the account whose recovery
+/// code has `recovery_id`, for the client to open and then set a password
+/// with, as at `PUT /v1/account/password`. 404 `NotFound` if no account
+/// has the code, as after it was replaced, or its account was reset or
+/// deleted.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecoverStartRequest {
+    pub recovery_id: RecoveryId,
+}
+
+/// `POST /v1/recover/start`'s response.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecoverStartResponse {
+    /// The account's seed, sealed under the recovery code's key.
+    pub sealed_seed: SealedSeed,
 }
 
 /// `POST /v1/reset`'s response.
@@ -3193,6 +3259,7 @@ impl fmt::Debug for SignupRequest {
             .field("kdf", &self.kdf)
             .field("auth_secret", &self.auth_secret)
             .field("sealed_seed", &self.sealed_seed)
+            .field("recovery", &self.recovery)
             .field("email", &self.email)
             .field("cloud", &self.cloud)
             .finish_non_exhaustive()
@@ -3343,9 +3410,17 @@ mod test {
             },
             auth_secret: AuthSecret::new(Secret::new([4; 32])),
             sealed_seed: SealedSeed(vec![5; 3]),
+            recovery: recovery(),
             email: None,
             cloud: None,
             invite: None,
+        }
+    }
+
+    fn recovery() -> RecoveryPair {
+        RecoveryPair {
+            recovery_id: RecoveryId::new(Secret::new([6; 32])),
+            sealed_seed: SealedSeed(vec![7; 3]),
         }
     }
 
@@ -3432,6 +3507,10 @@ mod test {
             "kdf": { "salt": "03".repeat(16), "m": 65536, "t": 3, "p": 1 },
             "auth_secret": "04".repeat(32),
             "sealed_seed": "050505",
+            "recovery": {
+                "recovery_id": "06".repeat(32),
+                "sealed_seed": "070707",
+            },
             "email": null,
             "cloud": null,
             "invite": null,
@@ -3447,8 +3526,10 @@ mod test {
 
         let req = SignedRequest::sign(&key_pair(), &payload);
         assert!(matches!(req.verify(NOW), Ok(SignedPayload::Signup(_))));
-        assert!(!format!("{payload:?}").contains(&"04".repeat(32)));
-        assert!(!format!("{req:?}").contains(&"04".repeat(32)));
+        for secret in ["04".repeat(32), "06".repeat(32), "070707".to_owned()] {
+            assert!(!format!("{payload:?}").contains(&secret));
+            assert!(!format!("{req:?}").contains(&secret));
+        }
         let invited = SignupRequest {
             invite: Some("K7QM-2XPA-9RTD-4HNC".to_owned()),
             ..signup()
@@ -3467,6 +3548,7 @@ mod test {
             kdf: signup.kdf,
             auth_secret: signup.auth_secret,
             sealed_seed: signup.sealed_seed,
+            recovery: signup.recovery,
             cloud: None,
         };
         let json = json!({
@@ -3478,6 +3560,10 @@ mod test {
             "kdf": { "salt": "03".repeat(16), "m": 65536, "t": 3, "p": 1 },
             "auth_secret": "04".repeat(32),
             "sealed_seed": "050505",
+            "recovery": {
+                "recovery_id": "06".repeat(32),
+                "sealed_seed": "070707",
+            },
             "cloud": null,
         });
         let payload = SignedPayload::Reset(reset);
@@ -3491,7 +3577,7 @@ mod test {
 
         let req = SignedRequest::sign(&key_pair(), &payload);
         assert!(matches!(req.verify(NOW), Ok(SignedPayload::Reset(_))));
-        for secret in ["secret".to_owned(), "04".repeat(32)] {
+        for secret in ["secret".to_owned(), "04".repeat(32), "06".repeat(32)] {
             assert!(!format!("{payload:?}").contains(&secret));
             assert!(!format!("{req:?}").contains(&secret));
         }
@@ -3645,6 +3731,34 @@ mod test {
         by_email.as_object_mut().unwrap().remove("code");
         assert!(parse(by_email).is_err());
 
+        // The pair's fields sit beside the auth secret.
+        let set_recovery = SetRecoveryRequest {
+            auth_secret: auth_secret(),
+            recovery: recovery(),
+        };
+        let json = json!({
+            "auth_secret": "01".repeat(32),
+            "recovery_id": "06".repeat(32),
+            "sealed_seed": "070707",
+        });
+        assert_eq!(serde_json::to_value(&set_recovery).unwrap(), json);
+        let parsed = serde_json::from_value::<SetRecoveryRequest>(json);
+        let parsed = parsed.unwrap().recovery;
+        assert_eq!(parsed.recovery_id.expose_secret(), &[6; 32]);
+        assert_eq!(parsed.sealed_seed, recovery().sealed_seed);
+        let debug = format!("{set_recovery:?}");
+        for secret in ["01", "06", "07"] {
+            assert!(!debug.contains(&secret.repeat(3)), "{debug}");
+        }
+        let start = RecoverStartRequest {
+            recovery_id: RecoveryId::new(Secret::new([6; 32])),
+        };
+        let json = json!({ "recovery_id": "06".repeat(32) });
+        assert_eq!(serde_json::to_value(&start).unwrap(), json);
+        // An id of 31 bytes isn't one.
+        let short = json!({ "recovery_id": "06".repeat(31) });
+        assert!(serde_json::from_value::<RecoverStartRequest>(short).is_err());
+
         let delete = DeleteAccountRequest {
             auth_secret: auth_secret(),
         };
@@ -3705,6 +3819,7 @@ mod test {
             "account": 1_234_567_894,
             "email": "max@example.com",
             "email_refused": true,
+            "no_recovery_code": true,
             "balance_micro": 5_000_000,
             "spendable_micro": 9_000_000,
             "plan": null,
@@ -3718,6 +3833,7 @@ mod test {
                 account: account(),
                 email: Some("max@example.com".to_owned()),
                 email_refused: true,
+                no_recovery_code: true,
                 balance_micro: 5_000_000,
                 spendable_micro: 9_000_000,
                 plan: None,
@@ -3731,13 +3847,15 @@ mod test {
             },
             account_json.clone(),
         );
-        // An older server's account, without `email_refused` or `connect`.
+        // An older server's account, without `email_refused`,
+        // `no_recovery_code` or `connect`.
         let mut older = account_json;
-        for field in ["email_refused", "connect"] {
+        for field in ["email_refused", "no_recovery_code", "connect"] {
             older.as_object_mut().unwrap().remove(field);
         }
         let older = serde_json::from_value::<Account>(older).unwrap();
         assert!(!older.email_refused);
+        assert!(!older.no_recovery_code);
         assert_eq!(older.connect, []);
         assert_round_trips(
             &HomesResponse { homes: vec![home] },
