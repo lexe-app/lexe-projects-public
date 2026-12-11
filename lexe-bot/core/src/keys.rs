@@ -26,6 +26,11 @@
 //! AttachSecret K ─┬─ "flow id" → AttachFlow: names a flow that adds a
 //!                 │              machine to the account (`attach.rs`)
 //!                 └─ "psk"     → the flow's Noise pre-shared key
+//!
+//! RecoveryCode C ─┬─ "recovery id"  → RecoveryId: names the account at the
+//!                 │                    server, which stores its SHA-256
+//!                 └─ "recovery key" → RecoveryKey: opens the copy of `S`
+//!                                      that the server keeps for the code
 //! ```
 //!
 //! Every arrow but Argon2id's is HKDF-SHA256: extract with the source's
@@ -120,9 +125,9 @@ pub struct AuthSecret(Secret<[u8; 32]>);
 /// Seals and opens the account's seed, which the server keeps sealed.
 pub struct UnlockKey(AesMasterKey);
 
-/// A seed sealed under an [`UnlockKey`] by `lexe_crypto::aes`. Serialized
-/// as a hex string.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// A seed sealed under an [`UnlockKey`] or a [`RecoveryKey`] by
+/// `lexe_crypto::aes`. Serialized as a hex string.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SealedSeed(#[serde(with = "hexstr_or_bytes")] pub Vec<u8>);
 
 /// A sealed seed that doesn't open: the wrong password, or not a seed of
@@ -309,47 +314,42 @@ impl AuthSecret {
 
 impl UnlockKey {
     const SEED_AAD: &[u8] = b"lexe.bot/sealed-seed/v1";
+    const CODE_AAD: &[u8] = b"lexe.bot/sealed-recovery-code/v1";
 
     pub fn seal_seed<R: Crng>(
         &self,
         rng: &mut R,
         seed: &BotSeed,
     ) -> SealedSeed {
-        self.seal(rng, Self::SEED_AAD, seed.0.expose_secret())
+        let seed = seed.0.expose_secret();
+        SealedSeed(helpers::seal(&self.0, rng, Self::SEED_AAD, seed))
     }
 
     pub fn open_seed(
         &self,
         sealed: &SealedSeed,
     ) -> Result<BotSeed, WrongPassword> {
-        self.open(Self::SEED_AAD, sealed).map(BotSeed)
+        let seed = helpers::open(&self.0, Self::SEED_AAD, &sealed.0);
+        seed.map(BotSeed).ok_or(WrongPassword)
     }
 
-    fn seal<R: Crng>(
+    /// Seals `code`, as a device keeps the code of a sign-up or a reset it
+    /// hasn't finished.
+    pub fn seal_recovery_code<R: Crng>(
         &self,
         rng: &mut R,
-        aad: &[u8],
-        seed: &[u8; 32],
-    ) -> SealedSeed {
-        let sealed = self
-            .0
-            .encrypt(rng, &[aad], Some(32), &|out| out.extend(seed));
-        SealedSeed(sealed)
+        code: &RecoveryCode,
+    ) -> SealedRecoveryCode {
+        let code = code.0.expose_secret();
+        SealedRecoveryCode(helpers::seal(&self.0, rng, Self::CODE_AAD, code))
     }
 
-    fn open(
+    pub fn open_recovery_code(
         &self,
-        aad: &[u8],
-        sealed: &SealedSeed,
-    ) -> Result<Secret<[u8; 32]>, WrongPassword> {
-        let plaintext = SecretVec::new(
-            self.0
-                .decrypt(&[aad], sealed.0.clone())
-                .map_err(|_| WrongPassword)?,
-        );
-        let seed = <[u8; 32]>::try_from(plaintext.expose_secret().as_slice())
-            .map_err(|_| WrongPassword)?;
-        Ok(Secret::new(seed))
+        sealed: &SealedRecoveryCode,
+    ) -> Result<RecoveryCode, WrongPassword> {
+        let code = helpers::open(&self.0, Self::CODE_AAD, &sealed.0);
+        code.map(RecoveryCode).ok_or(WrongPassword)
     }
 }
 
@@ -431,6 +431,141 @@ impl BotSeed {
 
     fn derive(&self, label: &[u8]) -> [u8; 32] {
         helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
+    }
+}
+
+// --- Recovery code --- //
+
+/// The account's recovery code `C`: 16 random bytes, apart from the seed.
+/// The server keeps a copy of the seed sealed under the code's
+/// [`RecoveryKey`], which it finds by the code's [`RecoveryId`]. Replacing
+/// the code replaces that copy, after which the old code opens nothing.
+pub struct RecoveryCode(Secret<[u8; 16]>);
+
+/// Names a [`RecoveryCode`]'s account at the server, which stores only the
+/// id's SHA-256. Serialized as a 64-character hex string.
+pub struct RecoveryId(Secret<[u8; 32]>);
+
+/// Seals and opens the copy of the seed that a [`RecoveryCode`] opens.
+pub struct RecoveryKey(AesMasterKey);
+
+/// A [`RecoveryCode`] sealed under an [`UnlockKey`] by `lexe_crypto::aes`.
+/// Serialized as a hex string.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SealedRecoveryCode(#[serde(with = "hexstr_or_bytes")] pub Vec<u8>);
+
+/// Text that isn't a recovery code. Its message is for the user.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidRecoveryCode {
+    /// Mistyped, or not a code at all.
+    #[error("Not a recovery code")]
+    Invalid,
+    /// A seed's text form ([`BotSeed::to_text`]), which recovery codes were
+    /// before they could be replaced.
+    #[error(
+        "This is an old recovery code. Sign in with your password and make \
+         a new one in Settings, or reset by email."
+    )]
+    Old,
+}
+
+/// A sealed seed that the recovery key doesn't open: not the copy of the
+/// code's account, or not a seed of that kind.
+#[derive(Debug, thiserror::Error)]
+#[error("The recovery code doesn't open its account's keys")]
+pub struct WrongRecoveryCode;
+
+impl RecoveryCode {
+    /// We salt the HKDF for domain separation purposes.
+    const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::RecoveryCode");
+    /// The code and its 4-byte checksum: 160 bits, exactly 32 base32
+    /// symbols.
+    const TEXT_BYTES: usize = 20;
+
+    pub fn new(code: Secret<[u8; 16]>) -> Self {
+        Self(code)
+    }
+
+    pub fn from_rng<R: Crng>(rng: &mut R) -> Self {
+        Self(Secret::new(rng.gen_bytes()))
+    }
+
+    /// The code written out for the user: the code and the first 4 bytes of
+    /// its SHA-256, in Crockford base32 and in groups of four, e.g.
+    /// `7ZQ4-1M8K-…`. 8 groups, and nothing like a wallet's word list.
+    pub fn to_text(&self) -> SecretString {
+        let code = self.0.expose_secret();
+        let checksum = sha256::digest(code);
+        let mut bytes = [0u8; Self::TEXT_BYTES];
+        bytes[..16].copy_from_slice(code);
+        bytes[16..].copy_from_slice(&checksum.as_slice()[..4]);
+        let bytes = Secret::new(bytes);
+        SecretString::new(crockford::encode(bytes.expose_secret()))
+    }
+
+    /// The code that `text` writes out, as [`BotSeed::from_text`] reads a
+    /// seed's. A seed's text form is refused as [`InvalidRecoveryCode::Old`].
+    pub fn from_text(text: &str) -> Result<Self, InvalidRecoveryCode> {
+        let Some(bytes) = crockford::decode::<{ Self::TEXT_BYTES }>(text)
+        else {
+            return Err(match BotSeed::from_text(text) {
+                Ok(_) => InvalidRecoveryCode::Old,
+                Err(InvalidSeedText) => InvalidRecoveryCode::Invalid,
+            });
+        };
+        let bytes = Secret::new(bytes);
+        let (code, checksum) = bytes.expose_secret().split_at(16);
+        let expected = sha256::digest(code);
+        if checksum != &expected.as_slice()[..4] {
+            return Err(InvalidRecoveryCode::Invalid);
+        }
+        let code = <[u8; 16]>::try_from(code).expect("Split at 16");
+        Ok(Self(Secret::new(code)))
+    }
+
+    pub fn derive_recovery_id(&self) -> RecoveryId {
+        RecoveryId(Secret::new(self.derive(b"recovery id")))
+    }
+
+    pub fn derive_recovery_key(&self) -> RecoveryKey {
+        let key = Secret::new(self.derive(b"recovery key"));
+        RecoveryKey(AesMasterKey::new(key.expose_secret()))
+    }
+
+    fn derive(&self, label: &[u8]) -> [u8; 32] {
+        helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
+    }
+}
+
+impl RecoveryId {
+    pub fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
+    }
+
+    /// What the server stores: SHA-256 of the id.
+    pub fn sha256(&self) -> [u8; 32] {
+        sha256::digest(self.0.expose_secret()).to_array()
+    }
+}
+
+impl RecoveryKey {
+    const SEED_AAD: &[u8] = b"lexe.bot/recovery-sealed-seed/v1";
+
+    pub fn seal_seed<R: Crng>(
+        &self,
+        rng: &mut R,
+        seed: &BotSeed,
+    ) -> SealedSeed {
+        let seed = seed.0.expose_secret();
+        SealedSeed(helpers::seal(&self.0, rng, Self::SEED_AAD, seed))
+    }
+
+    pub fn open_seed(
+        &self,
+        sealed: &SealedSeed,
+    ) -> Result<BotSeed, WrongRecoveryCode> {
+        let seed = helpers::open(&self.0, Self::SEED_AAD, &sealed.0);
+        seed.map(BotSeed).ok_or(WrongRecoveryCode)
     }
 }
 
@@ -591,7 +726,14 @@ macro_rules! impl_expose_secret {
     };
 }
 
-impl_expose_secret!(AgentSecret, AuthSecret, BotSeed, CacheSecret, SessionPsk);
+impl_expose_secret!(
+    AgentSecret,
+    AuthSecret,
+    BotSeed,
+    CacheSecret,
+    RecoveryId,
+    SessionPsk
+);
 
 /// The seed.
 impl ExposeSecret<[u8; 32]> for HomeKey {
@@ -639,7 +781,7 @@ macro_rules! impl_hex_secret {
     };
 }
 
-impl_hex_secret!(AgentSecret, AuthSecret, HomeKey);
+impl_hex_secret!(AgentSecret, AuthSecret, HomeKey, RecoveryId);
 
 /// Debug impls that never format the secret.
 macro_rules! impl_debug_redacted {
@@ -661,6 +803,11 @@ impl_debug_redacted!(
     BotSeed,
     CacheSecret,
     HomeKey,
+    RecoveryCode,
+    RecoveryId,
+    RecoveryKey,
+    SealedRecoveryCode,
+    SealedSeed,
     SessionPsk,
     StretchedPassword,
     UnlockKey
@@ -740,6 +887,28 @@ mod helpers {
         prk.expand(info, &mut out);
         out
     }
+
+    /// `secret` sealed under `key` by `lexe_crypto::aes`, with `aad`.
+    pub(super) fn seal<R: Crng, const N: usize>(
+        key: &AesMasterKey,
+        rng: &mut R,
+        aad: &[u8],
+        secret: &[u8; N],
+    ) -> Vec<u8> {
+        key.encrypt(rng, &[aad], Some(N), &|out| out.extend(secret))
+    }
+
+    /// The `N` bytes that `sealed` seals under `key` with `aad`, if it does.
+    pub(super) fn open<const N: usize>(
+        key: &AesMasterKey,
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Option<Secret<[u8; N]>> {
+        let plaintext = key.decrypt(&[aad], sealed.to_vec()).ok()?;
+        let plaintext = SecretVec::new(plaintext);
+        let secret = <[u8; N]>::try_from(plaintext.expose_secret().as_slice());
+        Some(Secret::new(secret.ok()?))
+    }
 }
 
 #[cfg(test)]
@@ -754,6 +923,11 @@ mod test {
 
     fn agent_secret(byte: u8) -> AgentSecret {
         AgentSecret::new(Secret::new([byte; 32]))
+    }
+
+    /// The code of bytes 0 to 15.
+    fn recovery_code() -> RecoveryCode {
+        RecoveryCode(Secret::new(std::array::from_fn(|i| i as u8)))
     }
 
     /// Cheap enough for tests; [`KdfParams::check`] refuses them.
@@ -1219,6 +1393,170 @@ mod test {
         for bad in [changed.as_str(), short, &long, "", "U", "not a seed"] {
             assert_eq!(BotSeed::from_text(bad).unwrap_err(), InvalidSeedText);
         }
+    }
+
+    /// Pins the recovery code's text form and its derivations. A change here
+    /// would strand every user who wrote theirs down. Recomputed
+    /// independently with Python's `hashlib` and `hmac`.
+    #[test]
+    fn recovery_code_snapshots() {
+        let code = recovery_code();
+        assert_eq!(
+            code.to_text().expose_secret(),
+            "000G-40R4-0M30-E209-185G-R38E-1YZ4-BJS6",
+        );
+        let id = code.derive_recovery_id();
+        assert_eq!(
+            hex::encode(id.expose_secret()),
+            "76d7e259c635e6926f226c35c0fc4dc329a530aac672a9a0a8d03ab388d25568",
+        );
+        assert_eq!(
+            hex::encode(&id.sha256()),
+            "ec73e4440b422f58cef15e544e02302d6ace84daede2fc4d6cf40bee92ad1e95",
+        );
+        assert_eq!(
+            hex::encode(&code.derive(b"recovery key")),
+            "0e9bf6c3bd77a359bd80892fa7cda8af22b4a0a4e852cbb1bb6796e381418dd8",
+        );
+
+        let json = serde_json::to_value(&id).unwrap();
+        assert_eq!(json, serde_json::json!(hex::encode(id.expose_secret())));
+        let parsed = serde_json::from_value::<RecoveryId>(json).unwrap();
+        assert_eq!(parsed.expose_secret(), id.expose_secret());
+        assert_eq!(format!("{code:?}"), "RecoveryCode(..)");
+        assert_eq!(format!("{id:?}"), "RecoveryId(..)");
+    }
+
+    /// Pins the copy of the seed that a recovery code opens: a seed sealed
+    /// once outside this code under the recovery key of `recovery_code()`
+    /// must open forever. It was sealed with Python's `hmac` and
+    /// `cryptography`, as `lexe_crypto::aes` does it.
+    #[test]
+    fn recovery_sealed_seed_snapshot() {
+        let sealed = SealedSeed(
+            hex::decode(
+                "0011111111111111111111111111111111111111111111111111111111111111\
+                 1135b975b519696c09772906941e011822cce8debefa0cd69813bcdfebc4a998\
+                 36f5779ef654e6fa701db98fbc056a39a3",
+            )
+            .unwrap(),
+        );
+        let key = recovery_code().derive_recovery_key();
+        let opened = key.open_seed(&sealed).unwrap();
+        assert_eq!(opened.expose_secret(), &[7; 32]);
+        assert_eq!(format!("{sealed:?}"), "SealedSeed(..)");
+    }
+
+    /// Pins how a device keeps the code of a sign-up it hasn't finished: a
+    /// code sealed once outside this code under the unlock key of "correct
+    /// horse" and `test_kdf()`, with Python's `hmac` and `cryptography`.
+    #[test]
+    fn sealed_recovery_code_snapshot() {
+        let key =
+            StretchedPassword::new_unchecked("correct horse", &test_kdf())
+                .derive_unlock_key();
+        let sealed = SealedRecoveryCode(
+            hex::decode(
+                "0022222222222222222222222222222222222222222222222222222222222222\
+                 2277e7e06319445ad2817949f2ff46dd8405dedfa227e36c9528ab8ed5542330\
+                 d5",
+            )
+            .unwrap(),
+        );
+        let opened = key.open_recovery_code(&sealed).unwrap();
+        assert_eq!(opened.0.expose_secret(), recovery_code().0.expose_secret());
+        assert_eq!(format!("{sealed:?}"), "SealedRecoveryCode(..)");
+    }
+
+    /// A recovery key opens its own code's copy of the seed alone. Nor does
+    /// a key of the same bytes open across the password's and the code's
+    /// copies, or a sealed code as a seed.
+    #[test]
+    fn recovery_keys_open_their_own_copy_only() {
+        let mut rng = FastRng::from_u64(1);
+        let seed = bot_seed(7);
+        let code = RecoveryCode::from_rng(&mut rng);
+        let key = code.derive_recovery_key();
+        let sealed = key.seal_seed(&mut rng, &seed);
+        assert_eq!(sealed.0.len(), 1 + 32 + 32 + 16);
+        let opened = key.open_seed(&sealed).unwrap();
+        assert_eq!(opened.expose_secret(), seed.expose_secret());
+        let other = RecoveryCode::from_rng(&mut rng).derive_recovery_key();
+        other.open_seed(&sealed).unwrap_err();
+
+        let as_recovery = RecoveryKey(AesMasterKey::new(&[9; 32]));
+        let as_unlock = UnlockKey(AesMasterKey::new(&[9; 32]));
+        let by_recovery = as_recovery.seal_seed(&mut rng, &seed);
+        as_unlock.open_seed(&by_recovery).unwrap_err();
+        let by_unlock = as_unlock.seal_seed(&mut rng, &seed);
+        as_recovery.open_seed(&by_unlock).unwrap_err();
+        let sealed_code = as_unlock.seal_recovery_code(&mut rng, &code);
+        let opened = as_unlock.open_recovery_code(&sealed_code).unwrap();
+        assert_eq!(opened.0.expose_secret(), code.0.expose_secret());
+        as_unlock
+            .open_seed(&SealedSeed(sealed_code.0.clone()))
+            .unwrap_err();
+    }
+
+    #[test]
+    fn recovery_codes_round_trip_and_catch_typos() {
+        let mut rng = FastRng::from_u64(1);
+        for _ in 0..100 {
+            let code = RecoveryCode::from_rng(&mut rng);
+            let text = code.to_text();
+            let text = text.expose_secret();
+            assert_eq!(text.len(), 32 + 7);
+            assert!(text.split('-').all(|group| group.len() == 4), "{text}");
+
+            let parsed = RecoveryCode::from_text(text).unwrap();
+            assert_eq!(parsed.0.expose_secret(), code.0.expose_secret());
+
+            // As a user might type it.
+            let typed = text
+                .replace('-', " ")
+                .to_lowercase()
+                .replace('0', "o")
+                .replace('1', "l");
+            let parsed = RecoveryCode::from_text(&typed).unwrap();
+            assert_eq!(parsed.0.expose_secret(), code.0.expose_secret());
+        }
+
+        let text = recovery_code().to_text();
+        let text = text.expose_secret();
+        // A changed symbol fails the checksum, and a missing or extra one
+        // fails the length check.
+        let changed = format!("A{}", &text[1..]);
+        let short = &text[1..];
+        let long = format!("{text}0");
+        for bad in [changed.as_str(), short, &long, "", "U", "not a code"] {
+            assert_eq!(
+                RecoveryCode::from_text(bad).unwrap_err(),
+                InvalidRecoveryCode::Invalid,
+            );
+        }
+    }
+
+    /// A seed's text form, which recovery codes were before they could be
+    /// replaced, is told apart from a mistyped code, as typed too.
+    #[test]
+    fn old_recovery_codes_are_told_apart() {
+        let text = bot_seed(3).to_text();
+        let text = text.expose_secret();
+        let typed = text.replace('-', " ").to_lowercase();
+        for old in [text.as_str(), &typed] {
+            let err = RecoveryCode::from_text(old).unwrap_err();
+            assert_eq!(err, InvalidRecoveryCode::Old);
+        }
+        let changed = format!("A{}", &text[1..]);
+        assert_eq!(
+            RecoveryCode::from_text(&changed).unwrap_err(),
+            InvalidRecoveryCode::Invalid,
+        );
+        assert_eq!(
+            InvalidRecoveryCode::Old.to_string(),
+            "This is an old recovery code. Sign in with your password and \
+             make a new one in Settings, or reset by email.",
+        );
     }
 
     #[test]
