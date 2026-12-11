@@ -268,6 +268,12 @@ pub fn reworded(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// The backend that `lexebot login` logs in to unless given one: that of
+/// the deployment that lexebot was installed from.
+pub fn installed_backend() -> anyhow::Result<&'static str> {
+    update::Layout::of_user()?.installed_backend()
+}
+
 /// `lexebot login --password`: asks for the account's email or number and
 /// its password, and by email for the code mailed there, then makes this
 /// machine a home; or finishes the login that began to.

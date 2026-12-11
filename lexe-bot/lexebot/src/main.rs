@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use lexe_bot_core::{deploy::Origins, ids::ChatId};
+use lexe_bot_core::ids::ChatId;
 use lexebot::{
     agent::{self, RealWiring},
     cli,
@@ -97,9 +97,10 @@ enum Command {
     /// device where you are signed in, keeps what the home needs here, and
     /// installs its service.
     Login {
-        /// lexe.bot's backend.
-        #[arg(long, default_value = Origins::STAGING.backend)]
-        backend: String,
+        /// lexe.bot's backend; that of the deployment that lexebot was
+        /// installed from unless given.
+        #[arg(long)]
+        backend: Option<String>,
         /// lexe.bot's web client, where the link to approve opens; the
         /// backend's origin unless given.
         #[arg(long)]
@@ -260,6 +261,10 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<Exit> {
             provider,
             name,
         } => {
+            let backend = match backend {
+                Some(backend) => backend,
+                None => cli::installed_backend()?.to_owned(),
+            };
             let web = web.unwrap_or_else(|| backend.clone());
             let login = Login {
                 backend_url: backend,

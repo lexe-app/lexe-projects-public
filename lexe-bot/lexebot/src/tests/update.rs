@@ -632,6 +632,45 @@ fn deployment_of_home_or_installer() {
     assert_eq!(deployment().unwrap(), Deployment::Prod);
 }
 
+/// Unless given a backend, `lexebot login` logs in to the backend of the
+/// deployment whose origin was recorded, as the deployment names it, and
+/// refuses a record of any other origin.
+#[test]
+fn login_takes_only_an_installed_deployments_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout {
+        releases: dir.path().to_owned(),
+        link: dir.path().join("lexebot"),
+    };
+    let record = |origin: &str| {
+        let path = layout.releases.join("origin");
+        fs::write(path, format!("{origin}\n")).unwrap();
+    };
+    let refusal = || format!("{:#}", layout.installed_backend().unwrap_err());
+
+    // No record.
+    let expected = "No record says where lexebot was installed from, so name \
+                    lexe.bot's backend with --backend";
+    assert_eq!(refusal(), expected);
+
+    // A record of another HTTPS origin.
+    record("https://example.com");
+    let expected = "lexebot was installed from https://example.com, which is \
+                    no deployment of lexe.bot, so name lexe.bot's backend \
+                    with --backend";
+    assert_eq!(refusal(), expected);
+
+    // A deployment's origin, as the installer records it, or with another
+    // case and a slash: the deployment's own backend.
+    for deployment in Deployment::ALL {
+        let backend = deployment.origins().backend;
+        record(backend);
+        assert_eq!(layout.installed_backend().unwrap(), backend);
+        record(&format!("{}/", backend.to_uppercase()));
+        assert_eq!(layout.installed_backend().unwrap(), backend);
+    }
+}
+
 /// With no home, an update restarts no service.
 #[test]
 fn no_home_restarts_nothing() {

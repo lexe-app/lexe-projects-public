@@ -173,24 +173,45 @@ impl Layout {
         })
     }
 
+    /// The backend that `lexebot login` logs in to unless given one: that of
+    /// the deployment whose origin was last recorded. A record of another
+    /// origin is refused, as the login would trust its host.
+    pub fn installed_backend(&self) -> anyhow::Result<&'static str> {
+        let remedy = "so name lexe.bot's backend with --backend";
+        let Some(origin) = self.installed_origin()? else {
+            bail!("No record says where lexebot was installed from, {remedy}");
+        };
+        let deployment = helpers::deployment(&origin).with_context(|| {
+            format!(
+                "lexebot was installed from {origin}, which is no deployment \
+                 of lexe.bot, {remedy}"
+            )
+        })?;
+        Ok(deployment.origins().backend)
+    }
+
+    /// The origin last installed from, if one was recorded.
+    fn installed_origin(&self) -> anyhow::Result<Option<String>> {
+        let path = self.releases.join(Self::ORIGIN);
+        match fs::read_to_string(&path) {
+            Ok(origin) => Ok(Some(origin.trim().to_owned())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e)
+                .with_context(|| format!("Failed to read {}", path.display())),
+        }
+    }
+
     /// The deployment whose origin was recorded, for a machine with no home
     /// at `state_dir`.
     fn installed_from(&self, state_dir: &Path) -> anyhow::Result<Deployment> {
-        let path = self.releases.join(Self::ORIGIN);
-        let origin = match fs::read_to_string(&path) {
-            Ok(origin) => origin,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
+        let Some(origin) = self.installed_origin()? else {
+            bail!(
                 "No home at {}, nor a record of where lexebot was installed \
                  from: install it again, or `lexebot login` first",
                 state_dir.display(),
-            ),
-            Err(e) =>
-                return Err(e).with_context(|| {
-                    format!("Failed to read {}", path.display())
-                }),
+            );
         };
-        let origin = origin.trim();
-        helpers::deployment(origin).with_context(|| {
+        helpers::deployment(&origin).with_context(|| {
             format!(
                 "lexebot was installed from {origin}, which publishes no \
                  release of it: install it again, or `lexebot login` first"
@@ -202,12 +223,11 @@ impl Layout {
     /// so that an update finds the deployment once no home is there. A
     /// failure only warns.
     fn record_origin(&self, deployment: Deployment) {
-        let path = self.releases.join(Self::ORIGIN);
-        let recorded = fs::read_to_string(&path).ok();
-        let recorded = recorded.and_then(|o| helpers::deployment(o.trim()));
-        if recorded == Some(deployment) {
+        let recorded = self.installed_origin().ok().flatten();
+        if recorded.and_then(|o| helpers::deployment(&o)) == Some(deployment) {
             return;
         }
+        let path = self.releases.join(Self::ORIGIN);
         let origin = format!("{}\n", deployment.origins().backend);
         if let Err(e) = start::write_whole(&path, origin.as_bytes()) {
             eprintln!(
