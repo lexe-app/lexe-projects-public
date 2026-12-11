@@ -3,9 +3,10 @@ name: lexe-browser
 description: >-
   Drive the browser in a person's lexe.cloud desktop from their Mac with
   the `lexe-cloud browser` CLI: open pages, read them as lines with
-  references, click, fill and select, carry files both ways, and keep a
-  tab per session. Use when a task needs a website worked in the person's
-  lexe.cloud desktop, such as a site they have signed in to there.
+  references, click, fill and select, carry files both ways, reach this
+  computer's local servers, and keep a tab per session. Use when a task
+  needs a website worked in the person's lexe.cloud desktop, such as a
+  site they have signed in to there.
 ---
 
 # The browser in a lexe.cloud desktop
@@ -123,6 +124,22 @@ Every step takes `--json`, to print its answer as JSON, and `--timing`.
   copies the file from the desktop's Downloads folder to this computer
   and prints where it went. It copies 1 GiB at most unless
   `--max-size <bytes>` allows more, and never writes over a file.
+
+## A server on this computer
+
+In the desktop, `localhost` is the desktop. To test a server running
+here, such as a dev server at `localhost:5173`, start a forward before
+the steps that need it, as a background task that keeps running:
+
+```sh
+lexe-cloud browser port-forward 5173 8080
+```
+
+Once it prints `Forwarding localhost:5173 in your desktop to
+localhost:5173 here.`, `open http://localhost:5173` reaches this
+computer's server. It takes up to 8 ports, each 1024 or above, and runs
+until Ctrl-C or until the desktop sleeps, which it doesn't keep awake. A
+page that can't connect means the forward has ended: start it again.
 
 ## When a step fails
 
