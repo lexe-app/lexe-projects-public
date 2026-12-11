@@ -15,6 +15,8 @@ use lexe_bot_client::{
     password, qr,
     view::{AttachmentView, ErrorView},
 };
+#[cfg(target_arch = "wasm32")]
+use lexe_bot_core::deploy::Deployment;
 use lexe_bot_core::{log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -55,10 +57,13 @@ impl Client {
     /// apart, e.g. "Firefox on Linux".
     #[cfg(target_arch = "wasm32")]
     pub fn staging(device_name: String) -> Client {
-        use lexe_bot_client::config::Config;
-        use lexe_bot_core::deploy::Deployment;
-        let config = Config::deployed(Deployment::Staging, device_name, web());
-        Self::with_config(config)
+        Self::deployed(Deployment::Staging, device_name)
+    }
+
+    /// A client of prod's servers, `device_name` as for [`Client::staging`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn prod(device_name: String) -> Client {
+        Self::deployed(Deployment::Prod, device_name)
     }
 
     /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
@@ -111,6 +116,12 @@ impl Client {
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(platform);
         Ok(Self(client::Client::fake(platform, scenario)))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn deployed(deployment: Deployment, device_name: String) -> Client {
+        use lexe_bot_client::config::Config;
+        Self::with_config(Config::deployed(deployment, device_name, web()))
     }
 
     #[cfg(target_arch = "wasm32")]
