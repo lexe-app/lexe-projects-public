@@ -36,6 +36,16 @@ deletion: AccountDeletion | null,
  */
 email_change: EmailChange | null, 
 /**
+ * The account has no recovery code, as an account made before codes
+ * could be replaced. `replace_recovery_code` makes its first one.
+ */
+no_recovery_code: boolean, 
+/**
+ * A replacement of the recovery code under way, or why the last was
+ * refused.
+ */
+recovery_change: RecoveryChange | null, 
+/**
  * The computer this device adds to the account, from the link that
  * `lexebot login` showed on it, until cancelled.
  */
@@ -1196,7 +1206,7 @@ password: Secret | null, } | { "kind": "resend_code",
  * As for `enter_code`, for a sign-in: lexe.bot mails it another
  * code only for its password.
  */
-password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
+password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "replace_recovery_code", password: Secret, } | { "kind": "cancel_recovery_code" } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
 /**
  * As typed: case, spaces and dashes don't matter.
  */
@@ -1711,6 +1721,13 @@ dark: Array<boolean>, };
  * Where a question is, tagged by its `kind`.
  */
 export type QuestionState = { "kind": "waiting" } | { "kind": "answered", picked: number | null, };
+
+/**
+ * Where a replacement of the account's recovery code is, tagged by its
+ * `kind`. The old code works until lexe.bot takes the new one, which only
+ * `recovery_code_saved` sends.
+ */
+export type RecoveryChange = { "kind": "stretching" } | { "kind": "showing", code: Secret, error: ErrorView | null, maybe_taken: boolean, } | { "kind": "sending", code: Secret, } | { "kind": "refused", error: ErrorView, };
 
 /**
  * A release log, by its name.

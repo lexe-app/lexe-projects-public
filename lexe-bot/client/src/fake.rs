@@ -157,8 +157,8 @@ use crate::{
         self, AccountDeletion, AttachState, AttachmentView, CodeTask,
         ComputerView, ConnectState, DeletionState, EmailChange, ErrorKind,
         ErrorView, HomeState, LinkPurpose, LinkView, PairingState, PortalView,
-        RenewalView, SessionStep, SessionTask, SignupPolicy, SyncState,
-        WakeStep,
+        RecoveryChange, RenewalView, SessionStep, SessionTask, SignupPolicy,
+        SyncState, WakeStep,
     },
 };
 
@@ -1185,6 +1185,9 @@ impl Ctx {
             }
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
+            Intent::ReplaceRecoveryCode { password } =>
+                self.replace_recovery_code(password).await,
+            Intent::RecoveryCodeSaved => self.send_recovery_code().await,
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
             Intent::SetEmail { email } => self.set_email(email).await,
@@ -1253,9 +1256,7 @@ impl Ctx {
     /// Shows the recovery code of `world`'s new account, which starts with
     /// its cloud home.
     fn show_new(&self, world: &mut World) {
-        let code = secrecy::Secret::new(World::RECOVERY_CODE);
-        let code = RecoveryCode::new(code).to_text();
-        let code = Secret::new(code.expose_secret().clone());
+        let code = helpers::recovery_code(World::RECOVERY_CODES[0]);
         let cloud = world.next_id::<HomeId>();
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
         // Holding the world, so no record reaches the client between reading
@@ -1633,6 +1634,40 @@ impl Ctx {
         end(match current.expose() == WRONG_PASSWORD {
             true => Some(ErrorView::new(ErrorKind::BadLogin, "Wrong password")),
             false => None,
+        });
+    }
+
+    /// Shows a new recovery code, unless the password is
+    /// [`WRONG_PASSWORD`].
+    async fn replace_recovery_code(&self, password: Secret) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        self.platform.sleep(Duration::from_millis(1500)).await;
+        let change = match password.expose() {
+            WRONG_PASSWORD => {
+                let error =
+                    ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+                RecoveryChange::Refused { error }
+            }
+            _ => RecoveryChange::Showing {
+                code: helpers::recovery_code(World::RECOVERY_CODES[1]),
+                error: None,
+                maybe_taken: false,
+            },
+        };
+        client.update_account(|account| account.recovery_change = Some(change));
+    }
+
+    /// Takes the new recovery code shown.
+    async fn send_recovery_code(&self) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        self.platform.sleep(Self::LATENCY).await;
+        client.update_account(|account| {
+            account.recovery_change = None;
+            account.no_recovery_code = false;
         });
     }
 
@@ -4661,8 +4696,9 @@ impl World {
     const SATS_PER_CENT: u64 = 10;
     /// The name this device goes by.
     const DEVICE_NAME: &str = "This device";
-    /// The account's recovery code, the same each time.
-    const RECOVERY_CODE: [u8; 16] = [0xc0; 16];
+    /// The account's recovery code, and the one that replaces it, the same
+    /// each time.
+    const RECOVERY_CODES: [[u8; 16]; 2] = [[0xc0; 16], [0xc1; 16]];
 
     /// An account with no homes, the same each time, so that a screen of it
     /// is too, made at `now` in unix milliseconds. Its plan never ends, as a
@@ -5601,6 +5637,8 @@ impl World {
             changing_password: false,
             deletion: None,
             email_change: None,
+            no_recovery_code: false,
+            recovery_change: None,
             keys: Arc::new(Keys::from_seed_bytes(self.seed)),
             epoch: 0,
             state,
@@ -7010,6 +7048,12 @@ mod helpers {
         account.parse::<AccountNumber>().map_err(|e| {
             ErrorView::new(ErrorKind::AccountNumber, e.to_string())
         })
+    }
+
+    /// The recovery code of `bytes`, as shown.
+    pub(super) fn recovery_code(bytes: [u8; 16]) -> Secret {
+        let code = RecoveryCode::new(secrecy::Secret::new(bytes)).to_text();
+        Secret::new(code.expose_secret().clone())
     }
 
     /// `email` as the fake's server keeps it, trimmed and lowercased, or an

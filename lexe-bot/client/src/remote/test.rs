@@ -34,9 +34,9 @@ use lexe_bot_core::{
         PutHomeRequest, RELAY_WAITING, ReadResponse, RecoverStartRequest,
         RecoverStartResponse, RecoveryPair, RemoveEmailRequest, Renewal,
         RenewalRequest, ResetResponse, ResetStartRequest, SealedRecord,
-        SetEmailRequest, SetPasswordRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupResponse, TokenMessage, TopUpRequest,
-        WaitlistJoinRequest, WakeResponse, WakeTimings,
+        SetEmailRequest, SetPasswordRequest, SetRecoveryRequest, SignedPayload,
+        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
+        TopUpRequest, WaitlistJoinRequest, WakeResponse, WakeTimings,
         WalletKind as WireWalletKind, WalletStanding as WireStanding,
         WalletStatus,
     },
@@ -135,10 +135,10 @@ use crate::{
         DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
         HomeConnectView, HomeState, LinkPurpose, MemoryAuthor, MissedView,
         NextComputer, NotKeptReason, NwcWallet, PairingState, PayMethod,
-        PaymentState, PlanAction, PlanRenewal, PortalView, RenewalView,
-        RenewsBy, RunView, ScheduleView, SendMode, SessionStep, SessionTask,
-        SessionView, SignupPolicy, SyncState, TurnOutcome, WaitingView,
-        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
+        PaymentState, PlanAction, PlanRenewal, PortalView, RecoveryChange,
+        RenewalView, RenewsBy, RunView, ScheduleView, SendMode, SessionStep,
+        SessionTask, SessionView, SignupPolicy, SyncState, TurnOutcome,
+        WaitingView, WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -203,6 +203,9 @@ struct Servers {
     /// Loses the answer to the next deletion of the account, which goes
     /// through.
     lose_delete_answer: bool,
+    /// Loses the answer to the next change of the recovery code, which goes
+    /// through.
+    lose_recovery_answer: bool,
     /// Bearer tokens: lexe.bot's, by account, and lexe.cloud's, by user.
     tokens: BTreeMap<String, Bearer>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
@@ -641,6 +644,8 @@ impl Servers {
             (Method::Delete, "/v1/wallet") => self.disconnect_wallet(bearer),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(bearer, &body),
+            (Method::Put, "/v1/account/recovery") =>
+                self.set_recovery(bearer, &body),
             (Method::Post, "/v1/account/delete") =>
                 self.account_delete(bearer, &body),
             (Method::Put, path) if path.ends_with("/desktop") =>
@@ -1437,6 +1442,28 @@ impl Servers {
             return Err(payment_pending(charge));
         }
         self.delete_account(number);
+        Ok(json!({}))
+    }
+
+    /// Replaces the account's recovery code, unless the password is
+    /// another's, or another account has the code.
+    fn set_recovery(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+        let number = bot_account(bearer)?;
+        let request = parse::<SetRecoveryRequest>(body)?;
+        self.prove_password(number, &request.auth_secret)?;
+        let hash = request.recovery.recovery_id.sha256();
+        let taken = self
+            .accounts
+            .iter()
+            .filter(|(other, _)| **other != number)
+            .filter_map(|(_, account)| account.recovery.as_ref())
+            .any(|pair| pair.recovery_id.sha256() == hash);
+        if taken {
+            let message = "Another account has this recovery code";
+            return Err(refused(400, BotErrorKind::Rejection, message));
+        }
+        let account = self.accounts.get_mut(&number).unwrap();
+        account.recovery = Some(request.recovery);
         Ok(json!({}))
     }
 
@@ -3305,6 +3332,12 @@ impl Platform for TestPlatform {
                 servers.lose_delete_answer = false;
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
+            if url.ends_with("/v1/account/recovery")
+                && servers.lose_recovery_answer
+            {
+                servers.lose_recovery_answer = false;
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
             let pays = url.ends_with("/v1/topups")
                 || url.ends_with("/v1/plan/checkout");
             if pays && servers.lose_payment_answers > 0 {
@@ -3802,6 +3835,22 @@ fn forgotten(notice: ErrorView) -> impl Fn(&Watch) -> bool {
 fn no_recovery_account() -> ErrorView {
     let message = "No account has this recovery code";
     ErrorView::new(ErrorKind::RecoveryCode, message)
+}
+
+/// The account's replacement of its recovery code, while it is ready.
+fn recovery_change(w: &Watch) -> Option<RecoveryChange> {
+    match &w.session {
+        Some(SessionView::Ready { account }) => account.recovery_change.clone(),
+        _ => None,
+    }
+}
+
+/// The new recovery code shown, and why its last send failed, if it did.
+fn new_code(w: &Watch) -> Option<(Secret, Option<ErrorView>)> {
+    match recovery_change(w)? {
+        RecoveryChange::Showing { code, error, .. } => Some((code, error)),
+        _ => None,
+    }
 }
 
 /// The account's deletion, while it is ready.
@@ -7841,10 +7890,10 @@ async fn pastes_a_connection_string_and_keeps_it_nowhere() {
     assert!(written.iter().all(|value| !holds(value, SECRET)));
 }
 
-/// Passwords and the recovery code stay where they are used, the stretch
-/// and the code's parse: no intent's or update's `Debug` shows them, nor
-/// does a request or a stored value. Only the view of a new account's code
-/// shows it, once, for the user to write down.
+/// Passwords and recovery codes stay where they are used, the stretch and
+/// the code's parse: no intent's or update's `Debug` shows them, nor does a
+/// request or a stored value. Only the view of a new code shows it, for the
+/// user to write down.
 #[tokio::test]
 async fn keeps_passwords_and_the_code_nowhere() {
     const CHANGED: &str = "a second long and unusual passphrase";
@@ -7908,6 +7957,15 @@ async fn keeps_passwords_and_the_code_nowhere() {
         password: Secret::new(RECOVERED),
     });
     watch.until("recovered", Watch::ready).await;
+    dispatch(Intent::ReplaceRecoveryCode {
+        password: Secret::new(RECOVERED),
+    });
+    watch.until("the new code", |w| new_code(w).is_some()).await;
+    let replaced = new_code(&watch).unwrap().0.expose().to_owned();
+    dispatch(Intent::RecoveryCodeSaved);
+    watch
+        .until("replaced", |w| recovery_change(w).is_none())
+        .await;
     dispatch(Intent::DeleteAccount {
         password: Secret::new(RECOVERED),
     });
@@ -7921,12 +7979,16 @@ async fn keeps_passwords_and_the_code_nowhere() {
         sent.push(format!("{update:?}"));
     }
     assert!(sent.iter().any(|u| u.contains("RecoveryCode")));
+    assert!(sent.iter().any(|u| u.contains("Showing")));
+    sent.iter()
+        .for_each(|u| assert!(!u.contains(&replaced), "{u}"));
     sent.into_iter().for_each(hidden);
     let bodies = platform.servers().bodies.clone();
     assert!(!bodies.is_empty());
     let written = platform.written.lock().unwrap();
     for value in bodies.iter().chain(written.iter()) {
         assert!(secrets.iter().all(|s| !holds(value, s)));
+        assert!(!holds(value, &replaced));
     }
 }
 
@@ -9365,6 +9427,208 @@ async fn recovers() {
         password: Secret::new("a brand new passphrase, quite long"),
     });
     watch.until("unlocked", Watch::ready).await;
+}
+
+/// A new recovery code is made once the password checks out here, and
+/// sent only once saved. Until lexe.bot takes it the old code works, and
+/// one whose send failed stays shown, to send again; one cancelled is never
+/// sent. Once taken, the old code finds nothing, and the new one the
+/// account.
+#[tokio::test]
+async fn replaces_the_recovery_code() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    let old = sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let kept = || {
+        let servers = platform.servers();
+        let pair = servers.accounts[&number].recovery.as_ref().unwrap();
+        pair.recovery_id.sha256()
+    };
+    let old_kept = kept();
+    let replace = |password: &str| Intent::ReplaceRecoveryCode {
+        password: Secret::new(password),
+    };
+
+    // A wrong password makes no code.
+    client.dispatch(replace("not the password"));
+    let error = ErrorView::new(ErrorKind::BadLogin, "Wrong password");
+    let refused = Some(RecoveryChange::Refused { error });
+    watch
+        .until("refused", |w| recovery_change(w) == refused)
+        .await;
+
+    // One cancelled is never sent.
+    client.dispatch(replace(PASSWORD));
+    watch.until("shown", |w| new_code(w).is_some()).await;
+    let requests = platform.servers().requests;
+    client.dispatch(Intent::CancelRecoveryCode);
+    watch
+        .until("cancelled", |w| recovery_change(w).is_none())
+        .await;
+    assert_eq!(platform.servers().requests, requests);
+
+    // One whose send failed stays shown.
+    client.dispatch(replace(PASSWORD));
+    watch.until("shown again", |w| new_code(w).is_some()).await;
+    let (code, _) = new_code(&watch).unwrap();
+    let refusal = ErrorResponse::new(BotErrorKind::Rejection, "Refused");
+    platform.servers().refuse_on = Some(("/v1/account/recovery", 400, refusal));
+    client.dispatch(Intent::RecoveryCodeSaved);
+    let message =
+        "Refused. The old code works until lexe.bot takes the new one.";
+    let unsent = Some(RecoveryChange::Showing {
+        code: code.clone(),
+        error: Some(ErrorView::new(ErrorKind::Other, message)),
+        maybe_taken: false,
+    });
+    watch
+        .until("unsent", |w| recovery_change(w) == unsent)
+        .await;
+    assert_eq!(kept(), old_kept);
+
+    // Sent again.
+    platform.servers().refuse_on = None;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("sent", |w| recovery_change(w).is_none()).await;
+    let new = RecoveryCode::from_text(code.expose()).unwrap();
+    assert_eq!(kept(), new.derive_recovery_id().sha256());
+
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    let password = || Secret::new("a brand new passphrase, quite long");
+    client.dispatch(Intent::Recover {
+        code: old,
+        password: password(),
+    });
+    watch
+        .until("no account", forgotten(no_recovery_account()))
+        .await;
+    client.dispatch(Intent::Recover {
+        code,
+        password: password(),
+    });
+    watch.until("recovered", Watch::ready).await;
+}
+
+/// A send of the new recovery code that went unanswered, or met a server
+/// error, may have gone through. So the code stays shown, in words that say
+/// lexe.bot may have taken it, as every later failure's are. Sent again,
+/// it is the same request, which lexe.bot takes again; Cancel drops it.
+#[tokio::test]
+async fn a_send_without_an_answer_may_have_replaced_the_code() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let kept = || {
+        let servers = platform.servers();
+        let pair = servers.accounts[&number].recovery.as_ref().unwrap();
+        (pair.recovery_id.sha256(), pair.sealed_seed.clone())
+    };
+    let replace = || Intent::ReplaceRecoveryCode {
+        password: Secret::new(PASSWORD),
+    };
+    let maybe_taken = |w: &Watch| {
+        matches!(
+            recovery_change(w),
+            Some(RecoveryChange::Showing {
+                maybe_taken: true,
+                ..
+            })
+        )
+    };
+
+    // Its answer lost, the new code replaced the old, and stays shown.
+    client.dispatch(replace());
+    watch.until("shown", |w| new_code(w).is_some()).await;
+    let (code, _) = new_code(&watch).unwrap();
+    platform.servers().lose_recovery_answer = true;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    let showing = |kind, why: &str| {
+        let maybe = "lexe.bot may have taken the new code already, so keep it.";
+        Some(RecoveryChange::Showing {
+            code: code.clone(),
+            error: Some(ErrorView::new(kind, format!("{why} {maybe}"))),
+            maybe_taken: true,
+        })
+    };
+    let unanswered =
+        showing(ErrorKind::Network, "Can't reach lexe.bot. Try again.");
+    watch
+        .until("unanswered", |w| recovery_change(w) == unanswered)
+        .await;
+    let (taken, sealed) = kept();
+    let new = RecoveryCode::from_text(code.expose()).unwrap();
+    assert_eq!(taken, new.derive_recovery_id().sha256());
+
+    // A refusal after that says so too.
+    let refusal = ErrorResponse::new(BotErrorKind::Rejection, "Refused");
+    platform.servers().refuse_on = Some(("/v1/account/recovery", 400, refusal));
+    client.dispatch(Intent::RecoveryCodeSaved);
+    let refused = showing(ErrorKind::Other, "Refused.");
+    watch
+        .until("refused", |w| recovery_change(w) == refused)
+        .await;
+
+    // Sent again: the same pair, which lexe.bot takes as the account's own.
+    platform.servers().refuse_on = None;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("sent", |w| recovery_change(w).is_none()).await;
+    assert!(kept() == (taken, sealed));
+
+    // A server error may have let the send through, and Cancel drops the
+    // code.
+    client.dispatch(replace());
+    watch.until("shown again", |w| new_code(w).is_some()).await;
+    let failure = ErrorResponse::new(BotErrorKind::Server, "Failed");
+    platform.servers().refuse_on = Some(("/v1/account/recovery", 500, failure));
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("failed", maybe_taken).await;
+    platform.servers().refuse_on = None;
+    client.dispatch(Intent::CancelRecoveryCode);
+    watch
+        .until("cancelled", |w| recovery_change(w).is_none())
+        .await;
+}
+
+/// An account with no recovery code, as one made before codes could be
+/// replaced, says so, and a replacement makes its first.
+#[tokio::test]
+async fn makes_a_first_recovery_code() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    platform
+        .servers()
+        .accounts
+        .get_mut(&number)
+        .unwrap()
+        .recovery = None;
+    drop(watch);
+    drop(client);
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    let none = |w: &Watch| match &w.session {
+        Some(SessionView::Ready { account }) => account.no_recovery_code,
+        _ => false,
+    };
+    watch.until("no code", none).await;
+
+    client.dispatch(Intent::ReplaceRecoveryCode {
+        password: Secret::new(PASSWORD),
+    });
+    watch.until("shown", |w| new_code(w).is_some()).await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch
+        .until("made", |w| !none(w) && recovery_change(w).is_none())
+        .await;
+    assert!(platform.servers().accounts[&number].recovery.is_some());
 }
 
 // --- Signing up and in by email --- //

@@ -89,7 +89,8 @@ pub enum Intent {
     /// Gives up on the code, while the session is `awaiting_code`: it is
     /// then `signed_out`.
     CancelCode,
-    /// The user wrote down the recovery code.
+    /// The user wrote down the recovery code: a new account's, or the new
+    /// one of a `replace_recovery_code`, which this sends.
     RecoveryCodeSaved,
     Unlock {
         password: Secret,
@@ -102,6 +103,14 @@ pub enum Intent {
         current: Secret,
         password: Secret,
     },
+    /// Makes a new recovery code to replace the account's, once the
+    /// password checks out here, as the account's `recovery_change` shows.
+    ReplaceRecoveryCode {
+        password: Secret,
+    },
+    /// Drops the new recovery code shown, unsent, or clears why the last
+    /// replacement was refused.
+    CancelRecoveryCode,
     /// Deletes the account for good, with its password, as the account's
     /// `deletion` shows. Once lexe.bot deletes it, the device forgets it,
     /// and the session is `signed_out`. Nothing while a deletion is under

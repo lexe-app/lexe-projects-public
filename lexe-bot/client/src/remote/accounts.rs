@@ -13,8 +13,9 @@ use lexe_bot_core::{
         LoginStartResponse, MailedCode, PutHomeRequest, RecoverStartRequest,
         RecoverStartResponse, RecoveryPair, RemoveEmailRequest, Renewal,
         ResetRequest, ResetResponse, ResetStartRequest, SetEmailRequest,
-        SetPasswordRequest, SignedPayload, SignedRequest, SignupCodeRequest,
-        SignupCodeResponse, SignupRequest, SignupResponse, WaitlistJoinRequest,
+        SetPasswordRequest, SetRecoveryRequest, SignedPayload, SignedRequest,
+        SignupCodeRequest, SignupCodeResponse, SignupRequest, SignupResponse,
+        WaitlistJoinRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -47,7 +48,7 @@ use crate::{
     },
     view::{
         AccountDeletion, CodeTask, EmailChange, ErrorKind, ErrorView, LinkView,
-        RenewalView, SessionStep, SessionTask, SignupPolicy,
+        RecoveryChange, RenewalView, SessionStep, SessionTask, SignupPolicy,
     },
 };
 
@@ -169,6 +170,14 @@ pub(super) struct EmailFlow {
     mailed: FlowResponse,
 }
 
+/// The request that sends a new recovery code, held in memory only.
+pub(super) struct NewRecovery {
+    request: SetRecoveryRequest,
+    /// A send of it went unanswered, so lexe.bot may have taken it, and
+    /// any later failure says so.
+    maybe_taken: bool,
+}
+
 /// A sign-up begun on this device, as it keeps it until the sign-up
 /// completes: what sending it again takes, its seed sealed under the
 /// password, as the server keeps it too, and its recovery code likewise, so
@@ -275,6 +284,10 @@ impl Ctx {
             Intent::SignOut => self.sign_out().await,
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
+            Intent::ReplaceRecoveryCode { password } =>
+                self.replace_recovery_code(password).await,
+            Intent::RecoveryCodeSaved => self.send_recovery_code().await,
+            Intent::CancelRecoveryCode => self.lock().new_recovery = None,
             Intent::DeleteAccount { password } =>
                 self.delete_account(password).await,
             Intent::SetEmail { email } => self.set_email(email).await,
@@ -1632,6 +1645,118 @@ impl Ctx {
         };
         let error = changed.await.err().map(|e| e.view());
         self.update(|state| state.password_changed(error));
+    }
+
+    // --- The recovery code --- //
+
+    /// Makes a new recovery code, once `password` opens the account's seed
+    /// here, and shows it. The code is held in memory only, as is the
+    /// request that `send_recovery_code` sends.
+    async fn replace_recovery_code(&self, password: Secret) {
+        let (Some(account), Some(me)) = ({
+            let shared = self.lock();
+            (shared.account.clone(), shared.unlocked.clone())
+        }) else {
+            return;
+        };
+        let ctx = self.with_me(Some(me));
+        let made = async {
+            let stretched = self.stretch(password, account.kdf.clone()).await?;
+            let seed = stretched.unlock().open_seed(&account.sealed_seed);
+            let seed = seed.map_err(|_| {
+                TaskError::Other(ErrorView::new(
+                    ErrorKind::BadLogin,
+                    "Wrong password",
+                ))
+            })?;
+
+            let code = RecoveryCode::from_rng(&mut SysRng::new());
+            let rng = &mut SysRng::new();
+            ctx.hold_new_recovery(NewRecovery {
+                request: SetRecoveryRequest {
+                    auth_secret: stretched.auth(),
+                    recovery: RecoveryPair::new(rng, &code, &seed),
+                },
+                maybe_taken: false,
+            })?;
+            Ok::<_, TaskError>(Secret::new(
+                code.to_text().expose_secret().clone(),
+            ))
+        };
+        let change = match made.await {
+            Ok(code) => RecoveryChange::Showing {
+                code,
+                error: None,
+                maybe_taken: false,
+            },
+            Err(TaskError::Stopped) => return,
+            Err(e) => RecoveryChange::Refused { error: e.view() },
+        };
+        ctx.update_account(|account| account.recovery_change = Some(change));
+    }
+
+    /// Sends the new recovery code, which replaces the old once lexe.bot
+    /// takes it. A failure leaves it shown, to send again: after a refusal
+    /// the old code still works, but after no answer, or a server error,
+    /// lexe.bot may have taken the new one.
+    async fn send_recovery_code(&self) {
+        let Some(me) = self.lock().unlocked.clone() else {
+            return;
+        };
+        let ctx = self.with_me(Some(me));
+        let Some(mut new) = ctx.lock().new_recovery.take() else {
+            return;
+        };
+        let sent = async {
+            let token = ctx.token().await?;
+            let path = "/account/recovery";
+            let put = ctx
+                .bot
+                .put::<_, Empty>(path, &new.request, Some(&token))
+                .await;
+            new.maybe_taken |= put.as_ref().is_err_and(ApiError::unanswered);
+            put?;
+            Ok::<_, TaskError>(())
+        };
+        let error = match sent.await {
+            Ok(()) => None,
+            Err(TaskError::Stopped) => return,
+            Err(e) => {
+                let maybe_taken = new.maybe_taken;
+                if ctx.hold_new_recovery(new).is_err() {
+                    return;
+                }
+                let why = e.password_view();
+                let error = ErrorView::recovery_code_unsent(why, maybe_taken);
+                Some((error, maybe_taken))
+            }
+        };
+        ctx.update_account(|account| {
+            let Some(RecoveryChange::Sending { code }) =
+                account.recovery_change.take()
+            else {
+                return;
+            };
+            account.recovery_change =
+                error.map(|(error, maybe_taken)| RecoveryChange::Showing {
+                    code,
+                    error: Some(error),
+                    maybe_taken,
+                });
+            account.no_recovery_code &= account.recovery_change.is_some();
+        });
+    }
+
+    /// Holds `new`, a new recovery code's request, unless the session it
+    /// was made for ended.
+    fn hold_new_recovery(&self, new: NewRecovery) -> Result<(), TaskError> {
+        let me = self.me.as_ref().ok_or(TaskError::Stopped)?;
+        let mut shared = self.lock();
+        if shared.epoch != me.epoch {
+            return Err(TaskError::Stopped);
+        }
+        shared.new_recovery = Some(new);
+        Ok(())
     }
 
     // --- Deleting the account --- //

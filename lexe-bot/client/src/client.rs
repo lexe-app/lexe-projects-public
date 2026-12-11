@@ -52,9 +52,9 @@ use crate::{
         ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
         ConnectState, CreditHistoryView, CreditsView, EmailChange, ErrorKind,
         ErrorView, HomeView, LinkView, ModelView, NwcWallet, PayMethod,
-        PaymentState, PictureView, PortalView, RenewalView, RoutineView,
-        ScheduleView, SearchView, SendMode, SessionStep, SessionTask,
-        SessionView, SettingsView, SignupPolicy,
+        PaymentState, PictureView, PortalView, RecoveryChange, RenewalView,
+        RoutineView, ScheduleView, SearchView, SendMode, SessionStep,
+        SessionTask, SessionView, SettingsView, SignupPolicy,
     },
 };
 
@@ -347,6 +347,11 @@ pub(crate) struct Account {
     pub deletion: Option<AccountDeletion>,
     /// A change of the email under way, or why the last was refused.
     pub email_change: Option<EmailChange>,
+    /// As [`AccountView::no_recovery_code`].
+    pub no_recovery_code: bool,
+    /// A replacement of the recovery code under way, or why the last was
+    /// refused.
+    pub recovery_change: Option<RecoveryChange>,
     /// Shared with the tasks working for this unlock.
     pub keys: Arc<Keys>,
     /// Names this unlock, so that a task working for an earlier one, or for
@@ -970,8 +975,51 @@ impl State {
                     let account = self.session.take_account();
                     let account = account.expect("A new account");
                     self.session = Session::Ready(account);
+                    return Vec::new();
                 }
-                Vec::new()
+                // A replacement's new code, sent once at a time.
+                let Some(account) = self.session.account_mut() else {
+                    return Vec::new();
+                };
+                let Some(RecoveryChange::Showing { code, .. }) =
+                    &account.recovery_change
+                else {
+                    return Vec::new();
+                };
+                let code = code.clone();
+                account.recovery_change =
+                    Some(RecoveryChange::Sending { code });
+                vec![Effect::Account(intent)]
+            }
+            Intent::ReplaceRecoveryCode { .. } => {
+                let Session::Ready(account) = &mut self.session else {
+                    return Vec::new();
+                };
+                // One at a time.
+                let (None | Some(RecoveryChange::Refused { .. })) =
+                    account.recovery_change
+                else {
+                    return Vec::new();
+                };
+                account.recovery_change = Some(RecoveryChange::Stretching);
+                vec![Effect::Account(intent)]
+            }
+            Intent::CancelRecoveryCode => {
+                let Some(account) = self.session.account_mut() else {
+                    return Vec::new();
+                };
+                match account.recovery_change {
+                    // The backend drops the new code's request it holds.
+                    Some(RecoveryChange::Showing { .. }) => {
+                        account.recovery_change = None;
+                        vec![Effect::Account(intent)]
+                    }
+                    Some(RecoveryChange::Refused { .. }) => {
+                        account.recovery_change = None;
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                }
             }
             intent => {
                 let Session::Ready(account) = &mut self.session else {
@@ -1194,6 +1242,8 @@ impl State {
                     changing_password: account.changing_password,
                     deletion: account.deletion.clone(),
                     email_change: account.email_change.clone(),
+                    no_recovery_code: account.no_recovery_code,
+                    recovery_change: account.recovery_change.clone(),
                     attach: account
                         .state
                         .attaching
@@ -1807,6 +1857,8 @@ impl Account {
             | Intent::Lock
             | Intent::SignOut
             | Intent::ChangePassword { .. }
+            | Intent::ReplaceRecoveryCode { .. }
+            | Intent::CancelRecoveryCode
             | Intent::DeleteAccount { .. }
             | Intent::DismissAccountDeletion
             | Intent::EnterCode { .. }
@@ -2389,6 +2441,8 @@ mod test {
                 changing_password: false,
                 deletion: None,
                 email_change: None,
+                no_recovery_code: false,
+                recovery_change: None,
                 keys: Arc::new(keys()),
                 epoch: 0,
                 state,

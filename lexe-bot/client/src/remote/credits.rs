@@ -35,6 +35,7 @@ impl Ctx {
             account.email = found.email.clone();
             account.email_refused =
                 found.email.is_some() && found.email_refused;
+            account.no_recovery_code = found.no_recovery_code;
             account.state.cloud_connectable = Some(found.connect.clone());
             account.state.read_credit(Credits::from(&found))
         });

@@ -58,7 +58,7 @@ use crate::{
         BoxFuture, DEVICE_SECRET, Lease, MaybeSendSync, Platform, PlatformError,
     },
     remote::{
-        accounts::{AwaitingCode, EmailFlow},
+        accounts::{AwaitingCode, EmailFlow, NewRecovery},
         http::{ApiError, Http, Server},
         outbox::Keep,
         sessions::{Command, Start},
@@ -121,6 +121,9 @@ struct Shared {
     /// The new email that the unlocked account's `set_email` mailed a code
     /// to.
     email_flow: Option<EmailFlow>,
+    /// The new recovery code that the unlocked account's
+    /// `replace_recovery_code` made, until sent or dropped.
+    new_recovery: Option<NewRecovery>,
     /// Counts the ends of unlocked sessions, and the starts of attempts to
     /// open one: what a task working for an earlier one finds changed.
     epoch: u64,
@@ -939,6 +942,8 @@ impl Ctx {
             changing_password: false,
             deletion: None,
             email_change: None,
+            no_recovery_code: false,
+            recovery_change: None,
             keys: Arc::new(keys),
             epoch,
             state,
@@ -1099,6 +1104,7 @@ impl Ctx {
             shared.unknown_key = None;
             shared.awaiting = None;
             shared.email_flow = None;
+            shared.new_recovery = None;
             shared.sessions.clear();
             shared.waking.clear();
             shared.starting.clear();

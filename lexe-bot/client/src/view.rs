@@ -192,6 +192,12 @@ pub struct AccountView {
     pub deletion: Option<AccountDeletion>,
     /// A change of the email under way, or why the last was refused.
     pub email_change: Option<EmailChange>,
+    /// The account has no recovery code, as an account made before codes
+    /// could be replaced. `replace_recovery_code` makes its first one.
+    pub no_recovery_code: bool,
+    /// A replacement of the recovery code under way, or why the last was
+    /// refused.
+    pub recovery_change: Option<RecoveryChange>,
     /// The computer this device adds to the account, from the link that
     /// `lexebot login` showed on it, until cancelled.
     pub attach: Option<AttachState>,
@@ -245,6 +251,32 @@ pub enum EmailChange {
     /// Asking lexe.bot to remove the email.
     Removing,
     /// Refused, or unanswered, so the email is as it was.
+    Refused { error: ErrorView },
+}
+
+/// Where a replacement of the account's recovery code is, tagged by its
+/// `kind`. The old code works until lexe.bot takes the new one, which only
+/// `recovery_code_saved` sends.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecoveryChange {
+    /// Stretching the password, to check it here.
+    Stretching,
+    /// The new code, to write down, which `recovery_code_saved` sends and
+    /// `cancel_recovery_code` drops. `error` says why the last send failed.
+    /// `maybe_taken` says that a send of it went unanswered, so lexe.bot may
+    /// have taken it, and the old code may no longer work.
+    Showing {
+        code: Secret,
+        error: Option<ErrorView>,
+        maybe_taken: bool,
+    },
+    /// Sending the new code.
+    Sending { code: Secret },
+    /// No code was made, for the reason `error` gives, such as a wrong
+    /// password.
     Refused { error: ErrorView },
 }
 
@@ -670,6 +702,20 @@ impl ErrorView {
         let message = "lexe.bot doesn't have this account any more. Sign out \
                        to use another account.";
         Self::new(ErrorKind::Other, message)
+    }
+
+    /// A new recovery code whose send failed, as `error` says why. Unless
+    /// `maybe_taken`, lexe.bot refused it, so the old code still works.
+    pub(crate) fn recovery_code_unsent(
+        error: ErrorView,
+        maybe_taken: bool,
+    ) -> Self {
+        let why = error.message.trim_end_matches('.');
+        let then = match maybe_taken {
+            false => "The old code works until lexe.bot takes the new one",
+            true => "lexe.bot may have taken the new code already, so keep it",
+        };
+        Self::new(error.kind, format!("{why}. {then}."))
     }
 
     /// "This account was reset on" and the date, if `reset_at` says when.

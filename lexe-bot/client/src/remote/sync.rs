@@ -1223,6 +1223,8 @@ mod bench {
             changing_password: false,
             deletion: None,
             email_change: None,
+            no_recovery_code: false,
+            recovery_change: None,
             keys: Arc::new(keys),
             epoch: 0,
             state,
