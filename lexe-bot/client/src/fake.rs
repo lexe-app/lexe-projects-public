@@ -1254,7 +1254,7 @@ impl Ctx {
     /// its cloud home.
     fn show_new(&self, world: &mut World) {
         let seed = secrecy::Secret::new(world.seed);
-        let code = BotSeed::new(seed).recovery_code();
+        let code = BotSeed::new(seed).to_text();
         let code = Secret::new(code.expose_secret().clone());
         let cloud = world.next_id::<HomeId>();
         world.add_home(cloud, HomeKind::Cloud, "Cloud", self.platform.now_ms());
@@ -1465,8 +1465,10 @@ impl Ctx {
 
     /// Recovers the fake's account, whichever its number.
     async fn recover(&self, code: Secret, password: Secret) {
-        let checked = BotSeed::from_recovery_code(code.expose())
-            .map_err(|e| ErrorView::new(ErrorKind::RecoveryCode, e.to_string()))
+        let checked = BotSeed::from_text(code.expose())
+            .map_err(|_| {
+                ErrorView::new(ErrorKind::RecoveryCode, "Not a recovery code")
+            })
             .and_then(|_| check_password(password.expose(), None));
         if let Err(error) = checked {
             return self.signed_out(error);
@@ -7404,7 +7406,7 @@ mod test {
         else {
             unreachable!("Just matched");
         };
-        BotSeed::from_recovery_code(code.expose()).unwrap();
+        BotSeed::from_text(code.expose()).unwrap();
         client.dispatch(Intent::RecoveryCodeSaved);
         ui.until("ready", ready).await;
         assert!(ui.mirror.chats.is_empty());

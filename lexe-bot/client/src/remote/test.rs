@@ -3875,7 +3875,7 @@ async fn signs_up_locks_and_signs_in() {
         .until("weak password", |w| w.signed_out_with(ErrorKind::Password))
         .await;
     let code = sign_up(&client, &mut watch).await;
-    BotSeed::from_recovery_code(code.expose()).unwrap();
+    BotSeed::from_text(code.expose()).unwrap();
     let number = *platform.servers().accounts.keys().next().unwrap();
     // The cloud home is the server's.
     let (_, cloud) = platform.servers().homes.pop_first().unwrap();
@@ -9285,7 +9285,7 @@ async fn recovers() {
         .await;
 
     // Another seed's code matches no account.
-    let other = BotSeed::from_rng(&mut SysRng::new()).recovery_code();
+    let other = BotSeed::from_rng(&mut SysRng::new()).to_text();
     client.dispatch(Intent::Recover {
         code: Secret::new(other.expose_secret().clone()),
         password: Secret::new("a brand new passphrase, quite long"),
@@ -11292,7 +11292,7 @@ async fn reads_the_sample_logs() {
             // What this device would write stays in its outbox.
             servers.refuse_appends = true;
         }
-        let code = sample.bot_seed().recovery_code();
+        let code = sample.bot_seed().to_text();
         client.dispatch(Intent::Recover {
             code: Secret::new(code.expose_secret().clone()),
             password: Secret::new(PASSWORD),

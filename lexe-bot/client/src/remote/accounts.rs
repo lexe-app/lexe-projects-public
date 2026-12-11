@@ -452,7 +452,7 @@ impl Ctx {
         };
         self.keep(epoch, &account, &keys).await?;
         self.keep_sign_up(None).await?;
-        let code = keys.seed.recovery_code();
+        let code = keys.seed.to_text();
         let code = Secret::new(code.expose_secret().clone());
         let mut account = self.open(&account, keys, epoch)?;
 
@@ -1129,13 +1129,12 @@ impl Ctx {
         let task = SessionTask::Recover;
         let recovered = async {
             self.clear_leftover().await?;
-            let seed =
-                BotSeed::from_recovery_code(code.expose()).map_err(|e| {
-                    TaskError::Other(ErrorView::new(
-                        ErrorKind::RecoveryCode,
-                        e.to_string(),
-                    ))
-                })?;
+            let seed = BotSeed::from_text(code.expose()).map_err(|_| {
+                TaskError::Other(ErrorView::new(
+                    ErrorKind::RecoveryCode,
+                    "Not a recovery code",
+                ))
+            })?;
             check_password(password.expose(), None)
                 .map_err(TaskError::Other)?;
             let keys = Keys::new(seed);

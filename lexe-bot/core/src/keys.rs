@@ -359,19 +359,18 @@ impl UnlockKey {
 /// derives. Only the user's devices hold it, and only while unlocked.
 pub struct BotSeed(Secret<[u8; 32]>);
 
-/// [`BotSeed`] written out for the user: the seed and the first 3 bytes of
-/// its SHA-256, in Crockford base32 and in groups of four, e.g.
-/// `7ZQ4-1M8K-…`. 14 groups, and nothing like a wallet's word list.
-pub struct RecoveryCode(SecretString);
-
-/// A recovery code that is mistyped or not one at all.
+/// Text that isn't a seed's text form ([`BotSeed::to_text`]): mistyped, or
+/// not one at all.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
-#[error("Not a recovery code")]
-pub struct InvalidRecoveryCode;
+#[error("Not a seed")]
+pub struct InvalidSeedText;
 
 impl BotSeed {
     /// We salt the HKDF for domain separation purposes.
     const HKDF_SALT: [u8; 32] = array::pad(*b"LEXE-REALM::BotSeed");
+    /// The seed and its 3-byte checksum: 280 bits, exactly 56 base32
+    /// symbols.
+    const TEXT_BYTES: usize = 35;
 
     pub fn new(bytes: Secret<[u8; 32]>) -> Self {
         Self(bytes)
@@ -400,30 +399,31 @@ impl BotSeed {
         AgentSecret::from_host_secret(&host)
     }
 
-    pub fn recovery_code(&self) -> RecoveryCode {
+    /// The seed written out, as an operator's key file keeps it: the seed
+    /// and the first 3 bytes of its SHA-256, in Crockford base32 and in
+    /// groups of four, e.g. `7ZQ4-1M8K-…`. 14 groups.
+    pub fn to_text(&self) -> SecretString {
         let seed = self.0.expose_secret();
         let checksum = sha256::digest(seed);
-        let mut bytes = [0u8; RecoveryCode::BYTES];
+        let mut bytes = [0u8; Self::TEXT_BYTES];
         bytes[..32].copy_from_slice(seed);
         bytes[32..].copy_from_slice(&checksum.as_slice()[..3]);
         let bytes = Secret::new(bytes);
-        RecoveryCode(SecretString::new(crockford::encode(
-            bytes.expose_secret(),
-        )))
+        SecretString::new(crockford::encode(bytes.expose_secret()))
     }
 
-    /// The seed a recovery code writes out. Takes any case, with or without
-    /// the dashes and spaces between groups, and reads `O` as `0` and `I`
-    /// and `L` as `1`, as Crockford's base32 does.
-    pub fn from_recovery_code(code: &str) -> Result<Self, InvalidRecoveryCode> {
+    /// The seed that `text` writes out, as [`Self::to_text`] does. Takes any
+    /// case, with or without the dashes and spaces between groups, and reads
+    /// `O` as `0` and `I` and `L` as `1`, as Crockford's base32 does.
+    pub fn from_text(text: &str) -> Result<Self, InvalidSeedText> {
         let bytes = Secret::new(
-            crockford::decode::<{ RecoveryCode::BYTES }>(code)
-                .ok_or(InvalidRecoveryCode)?,
+            crockford::decode::<{ Self::TEXT_BYTES }>(text)
+                .ok_or(InvalidSeedText)?,
         );
         let (seed, checksum) = bytes.expose_secret().split_at(32);
         let expected = sha256::digest(seed);
         if checksum != &expected.as_slice()[..3] {
-            return Err(InvalidRecoveryCode);
+            return Err(InvalidSeedText);
         }
         let seed = <[u8; 32]>::try_from(seed).expect("Split at 32");
         Ok(Self(Secret::new(seed)))
@@ -431,18 +431,6 @@ impl BotSeed {
 
     fn derive(&self, label: &[u8]) -> [u8; 32] {
         helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
-    }
-}
-
-impl RecoveryCode {
-    /// The seed and its 3-byte checksum: 280 bits, exactly 56 base32
-    /// symbols.
-    const BYTES: usize = 35;
-}
-
-impl ExposeSecret<String> for RecoveryCode {
-    fn expose_secret(&self) -> &String {
-        self.0.expose_secret()
     }
 }
 
@@ -673,7 +661,6 @@ impl_debug_redacted!(
     BotSeed,
     CacheSecret,
     HomeKey,
-    RecoveryCode,
     SessionPsk,
     StretchedPassword,
     UnlockKey
@@ -1185,57 +1172,52 @@ mod test {
         assert_eq!(format!("{a:?}"), "AgentSecret(..)");
     }
 
-    /// Pins the recovery code. A change here would strand every user who
-    /// wrote theirs down. Recomputed independently in Python.
+    /// Pins the seed's text form, which operators' key files hold.
+    /// Recomputed independently with Python's `hashlib`.
     #[test]
-    fn recovery_code_snapshot() {
+    fn seed_text_snapshot() {
         let seed = BotSeed::new(Secret::new(std::array::from_fn(|i| i as u8)));
-        let code = seed.recovery_code();
         assert_eq!(
-            code.expose_secret(),
+            seed.to_text().expose_secret(),
             "000G-40R4-0M30-E209-185G-R38E-1W81-\
              24GK-2GAH-C5RR-34D1-P70X-3RFP-63ED",
         );
-        assert_eq!(format!("{code:?}"), "RecoveryCode(..)");
     }
 
     #[test]
-    fn recovery_codes_round_trip_and_catch_typos() {
+    fn seed_texts_round_trip_and_catch_typos() {
         let mut rng = FastRng::from_u64(1);
         for _ in 0..100 {
             let seed = BotSeed::from_rng(&mut rng);
-            let code = seed.recovery_code();
-            let code = code.expose_secret();
-            assert_eq!(code.len(), 56 + 13);
-            assert!(code.split('-').all(|group| group.len() == 4), "{code}");
+            let text = seed.to_text();
+            let text = text.expose_secret();
+            assert_eq!(text.len(), 56 + 13);
+            assert!(text.split('-').all(|group| group.len() == 4), "{text}");
 
-            let parsed = BotSeed::from_recovery_code(code).unwrap();
+            let parsed = BotSeed::from_text(text).unwrap();
             assert_eq!(parsed.expose_secret(), seed.expose_secret());
 
             // As a user might type it.
-            let typed = code
+            let typed = text
                 .replace('-', " ")
                 .to_lowercase()
                 .replace('0', "o")
                 .replace('1', "l");
-            let parsed = BotSeed::from_recovery_code(&typed).unwrap();
+            let parsed = BotSeed::from_text(&typed).unwrap();
             assert_eq!(parsed.expose_secret(), seed.expose_secret());
         }
 
-        let code = bot_seed(0).recovery_code();
-        let code = code.expose_secret();
+        let text = bot_seed(0).to_text();
+        let text = text.expose_secret();
         // A changed symbol fails the checksum, and a missing or extra one
         // fails the length check.
-        let first = code.chars().next().unwrap();
+        let first = text.chars().next().unwrap();
         let other = if first == 'A' { 'B' } else { 'A' };
-        let changed = format!("{other}{}", &code[1..]);
-        let short = &code[1..];
-        let long = format!("{code}0");
-        for bad in [changed.as_str(), short, &long, "", "U", "not a code"] {
-            assert_eq!(
-                BotSeed::from_recovery_code(bad).unwrap_err(),
-                InvalidRecoveryCode,
-            );
+        let changed = format!("{other}{}", &text[1..]);
+        let short = &text[1..];
+        let long = format!("{text}0");
+        for bad in [changed.as_str(), short, &long, "", "U", "not a seed"] {
+            assert_eq!(BotSeed::from_text(bad).unwrap_err(), InvalidSeedText);
         }
     }
 
