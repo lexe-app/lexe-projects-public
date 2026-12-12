@@ -17,6 +17,9 @@ const current = (href: string) =>
   router.path === href ? ("page" as const) : undefined;
 
 const banner = $derived(bannerText(site.deployEnv, router.path));
+
+/** The header's and footer's logo: the logo kit's lockup, from `public/`. */
+const LOCKUP = "/lockup.svg";
 </script>
 
 <a class="skip-link" href="#main">Skip to content</a>
@@ -39,7 +42,9 @@ const banner = $derived(bannerText(site.deployEnv, router.path));
 
 <header class="site-header">
   <div class="wrap">
-    <Link href="/" class="wordmark" aria-label="lexe.cloud home">lexe.cloud</Link>
+    <Link href="/" class="home" aria-label="lexe.cloud home"
+      ><img class="logo" src={LOCKUP} alt="lexe.cloud" /></Link
+    >
     <nav aria-label="Main">
       {#if session.account?.admin}
         <Link href="/admin" class="nav-link" aria-current={current("/admin")}
@@ -65,7 +70,7 @@ const banner = $derived(bannerText(site.deployEnv, router.path));
 
 <footer class="site-footer">
   <div class="wrap">
-    <span class="wordmark small">lexe.cloud</span>
+    <img class="logo small" src={LOCKUP} alt="lexe.cloud" />
     <nav aria-label="Footer">
       <Link href="/verify">Verify</Link>
       <Link href="/transparency">Transparency</Link>

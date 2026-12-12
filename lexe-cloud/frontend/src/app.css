@@ -1,5 +1,5 @@
 /* All styles. The palette is Lexe's, from the landing pages' theme, and the
- * faces are theirs: Inter, JetBrains Mono, and Hubot Sans for the wordmark. */
+ * faces are theirs: Inter and JetBrains Mono. */
 
 @import "../theme/tokens.css";
 
@@ -126,6 +126,7 @@ code,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 1rem;
   height: 64px;
 }
 
@@ -133,21 +134,26 @@ code,
   display: flex;
   align-items: center;
   gap: 1.5rem;
+  white-space: nowrap;
 }
 
-/* The wordmark face, per `font-logo` in the landing pages' theme. */
-.wordmark {
-  font-family: "Hubot Sans Variable", var(--font-sans);
-  font-style: italic;
-  font-weight: 700;
-  font-size: 1.375rem;
-  letter-spacing: -0.06em;
-  color: var(--lx-foreground);
-  text-decoration: none;
+/* On a narrow screen, the header's logo shrinks to leave its nav room. */
+.site-header .home {
+  min-width: 0;
 }
 
-.wordmark.small {
-  font-size: 1rem;
+/* The logo kit's lockup, with a fifth of its height clear on every side, as
+ * the kit asks. It keeps its shape where it must shrink. */
+.logo {
+  display: block;
+  height: 24px;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left;
+}
+
+.logo.small {
+  height: 16px;
 }
 
 .nav-link {
@@ -175,11 +181,15 @@ main {
   font-size: 0.875rem;
 }
 
+/* On a narrow screen, the footer's nav goes under its logo. */
 .site-footer .wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  height: 64px;
+  gap: 0.5rem 1rem;
+  min-height: 64px;
+  padding-block: 1rem;
 }
 
 .site-footer nav {
