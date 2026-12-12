@@ -1,11 +1,17 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from "vitest";
+import { flushSync } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BlockContent, MdBlock } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import BlockView from "./BlockView.svelte";
 import { expanded } from "./expanded.svelte";
 import Reply from "./Reply.svelte";
+
+const copied = vi.hoisted(() => [] as string[]);
+vi.mock("../ui/clipboard", () => ({
+  copyWithToast: (text: string) => copied.push(text),
+}));
 
 const reply = (
   model: string,
@@ -30,6 +36,7 @@ const show = (model: string) =>
 afterEach(() => {
   views.models = [];
   expanded.clear();
+  copied.length = 0;
 });
 
 describe("the model under a reply", () => {
@@ -120,5 +127,110 @@ describe("a line the model wrote", () => {
       });
       expect(breaks(target)).toEqual([2]);
     }
+  });
+});
+
+describe("reporting a reply", () => {
+  /** The labels of the actions under `target`'s reply, in order. */
+  const actions = (target: Element) =>
+    [...target.querySelectorAll(".actions button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+  /** Opens the dialog on reporting `target`'s reply. */
+  const report = (target: Element) => {
+    target.querySelector<HTMLElement>("[aria-label='Report reply']")!.click();
+    flushSync();
+    return target.querySelector("dialog")!;
+  };
+
+  it("is an action of a turn's last reply, after Fork", () => {
+    expect(actions(show("m").target)).toEqual([
+      "Copy reply",
+      "Regenerate reply",
+      "Fork chat from here",
+      "Report reply",
+    ]);
+  });
+
+  it("is no action of a reply mid-turn or streaming", () => {
+    const shown = [
+      { content: reply("m"), endsTurn: false },
+      { content: { ...reply("m"), streaming: true }, endsTurn: true },
+    ].map(({ content, endsTurn }) =>
+      render(Reply, {
+        chat: "c1",
+        content,
+        running: false,
+        endsTurn,
+        effectsAfter: () => [],
+      }),
+    );
+    for (const { target } of shown) expect(actions(target)).toEqual([]);
+  });
+
+  it("opens a dialog that says where to write", () => {
+    const shown = show("m");
+    const dialog = report(shown.target);
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector("h2")?.textContent).toBe("Report this reply");
+    expect(shown.lines()).toEqual([
+      "Lexe can't read your chats, so we see a reply only if you send it " +
+        "to us. To report one that is harmful or wrong, write to " +
+        "support@lexe.bot and include what it said.",
+    ]);
+    expect(
+      [...dialog.querySelectorAll("button, a")].map((e) =>
+        e.textContent?.trim(),
+      ),
+    ).toEqual(["Close", "Copy address", "Write an email"]);
+  });
+
+  it("starts a mail to support that names only the reply's model", () => {
+    views.models = [
+      {
+        id: "glm-5.3",
+        name: "GLM 5.3",
+        default: true,
+        relative_cost: null,
+        price: null,
+        sees_images: false,
+      },
+    ];
+    const markdown: MdBlock[] = [
+      { kind: "paragraph", inlines: [{ kind: "text", text: "Sail at noon." }] },
+    ];
+    const shown = render(Reply, {
+      chat: "c1",
+      content: { ...reply("glm-5.3"), markdown },
+      running: false,
+      endsTurn: true,
+      effectsAfter: () => [],
+    });
+    report(shown.target);
+
+    const href = shown.control("Write an email").getAttribute("href")!;
+    const url = new URL(href);
+    const query = new URLSearchParams(url.search);
+    expect(url.protocol).toBe("mailto:");
+    expect(url.pathname).toBe("support@lexe.bot");
+    expect([...query.keys()]).toEqual(["subject", "body"]);
+    expect(query.get("subject")).toBe("Report a reply");
+    expect(query.get("body")).toBe(
+      "Model: GLM 5.3\r\n\r\nWhat the reply said, and what was wrong with it:",
+    );
+    // Spaces are %20, since a mail app reads "+" as a plus.
+    expect(href).not.toContain("+");
+    expect(decodeURIComponent(href)).not.toContain("noon");
+  });
+
+  it("copies the address, and closes by Close", () => {
+    const shown = show("m");
+    const dialog = report(shown.target);
+    shown.click("Copy address");
+    expect(copied).toEqual(["support@lexe.bot"]);
+    expect(dialog.open).toBe(true);
+
+    shown.click("Close");
+    expect(shown.target.querySelector("dialog")).toBeNull();
   });
 });

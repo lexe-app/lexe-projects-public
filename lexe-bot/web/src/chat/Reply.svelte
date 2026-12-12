@@ -7,11 +7,13 @@ import Branches from "./Branches.svelte";
 import Markdown from "./Markdown.svelte";
 import { markdownText } from "./markdown";
 import { confirmPastEffects } from "./past";
+import ReportReply from "./ReportReply.svelte";
+import { REPORT } from "./report";
 
 /**
  * A reply of the agent's. The last of a turn has its versions, Copy,
- * Regenerate (a new version) and Fork (a new chat from here) under it; while
- * it streams, only its versions.
+ * Regenerate (a new version), Fork (a new chat from here) and Report under
+ * it; while it streams, only its versions.
  */
 let {
   chat,
@@ -33,6 +35,9 @@ let {
 const model = $derived(
   views.models.find((m) => m.id === content.model)?.name ?? content.model,
 );
+
+/** The dialog on reporting the reply is open. */
+let reporting = $state(false);
 
 async function regenerate() {
   if (!(await confirmPastEffects("Regenerate", effectsAfter()))) return;
@@ -91,8 +96,20 @@ async function fork() {
       >
         <Icon name="branch" size={15} />
       </button>
+      <button
+        type="button"
+        class="ghost icon sm"
+        aria-label={REPORT.action}
+        title="Report"
+        onclick={() => (reporting = true)}
+      >
+        <Icon name="flag" size={15} />
+      </button>
       {#if model}<span class="model">{model}</span>{/if}
     </div>
+  {/if}
+  {#if reporting}
+    <ReportReply {model} onclose={() => (reporting = false)} />
   {/if}
 </div>
 
