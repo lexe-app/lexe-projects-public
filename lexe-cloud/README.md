@@ -2,10 +2,10 @@
 
 lexe.cloud is a confidential desktop in the cloud, on Intel TDX,
 that only its user can see into. This directory holds the code a
-lexe.cloud host proves it is running, and the code that checks the proof.
-It is public so that anyone can read it, rebuild it and verify a host
-against it. The control plane, the web client and the operations docs are
-private.
+lexe.cloud host proves it is running, the code that checks the proof, and
+the site, whose pages run that check in a browser. It is public so that
+anyone can read it, rebuild it and verify a host against it. The control
+plane and the operations docs are private.
 
 A host is a confidential VM on Azure. It runs each user's desktop in a
 NixOS *container* of its own. hostd, the daemon in the host's
@@ -56,6 +56,10 @@ image, provisions containers and answers clients.
   the KMS log.
 - `wasm/`: `lexe-cloud-wasm`, the verifier built for the web client, with
   the client's side of provisioning and of the KMS.
+- `frontend/`: the site: the landing page, the app that opens a desktop
+  in a browser, `/verify` and the admin page. `src/lib/desktop/` checks a
+  host with `wasm/`'s verifier, agrees a session with it and seals the
+  desktop's stream; `src/lib/verify/` is `/verify`'s check.
 - `nix/`: the host and its image: NixOS modules (`modules/`), packages
   (`pkgs/`), the host's configuration and each environment's log policy
   (`hosts/`), and tests that run on VMs (`tests/`).
@@ -214,6 +218,18 @@ KMS host's on a release the release log had published and not revoked when
 the host was recorded, and checks that the handoffs form one chain. It
 prints each failure and note, and exits 1 if anything failed. `--since`
 takes a checkpoint kept from an earlier audit, which the log must extend.
+
+## The site
+
+`just frontend-ci` builds the site to `frontend/out/` from a clean install,
+then lints, type-checks and tests it. It needs Node 22 or later, and what
+`wasm-build` needs: rustup, Nix and jq. The site trusts the release log
+whose policy is built into it: staging's, unless `LEXE_CLOUD_LOG_POLICY`
+names another, as `nix/hosts/prod-log-policy.json`.
+
+A browser runs the code its server sends at each visit. So this source
+shows how a page checks a host, not that the page you were sent does. The
+`lexe-cloud` CLI makes the same checks from a binary you build yourself.
 
 ## Development
 

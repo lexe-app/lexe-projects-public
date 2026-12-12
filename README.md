@@ -9,7 +9,8 @@ that anyone can read it, rebuild it, and verify a machine against it.
   and its model, the API and the end-to-end encrypted agent session.
 - `lexe-cloud/`: [lexe.cloud](https://lexe.cloud), a confidential desktop
   on Intel TDX. The measured host image, the daemon inside it, the
-  attestation verifier, the release log's tools, and a client CLI.
+  attestation verifier, the release log's tools, a client CLI, and the
+  site.
 
 This repo is a read-only mirror of the `public/` folder of Lexe's private
 projects repo, where Lexe's newer products start out. Much of what is here
