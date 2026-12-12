@@ -29,6 +29,7 @@ import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
     show
         FailedPage,
+        ModelConsentPage,
         OpenElsewherePage,
         RecoveryCodePage,
         SignedOutFlow,
@@ -119,8 +120,9 @@ class _TitleBarInset extends StatelessWidget {
 }
 
 /// The screen for the session: the signed-out flow, the recovery code,
-/// unlocking, or the chats. Leaving `ready` closes every page opened over
-/// the chats. Errors no view shows appear for a moment at the bottom.
+/// unlocking, or the chats, after the agreement that the device asks for
+/// before an account's first use. Leaving `ready` closes every page opened
+/// over the chats. Errors no view shows appear for a moment at the bottom.
 class SessionGate extends StatefulWidget {
   const SessionGate({
     super.key,
@@ -219,6 +221,8 @@ class _SessionGateState extends State<SessionGate> {
           account: account,
           error: error,
         ),
+        ReadySessionView(:final account) when !account.modelConsent =>
+          ModelConsentPage(store: this.store),
         ReadySessionView() => HomeShell(store: this.store),
         OpenElsewhereSessionView(:final error) => OpenElsewherePage(
           onUseHere: () => this.store.dispatch(const rs.UseHereIntent()),

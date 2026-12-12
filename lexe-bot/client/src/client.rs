@@ -285,6 +285,9 @@ pub(crate) struct State {
     /// Whether this device keeps the account's seed across restarts, where
     /// its user chooses; None where the platform always keeps it.
     pub keep_unlocked: Option<bool>,
+    /// Whether the user agreed, on this device since signing in, that what
+    /// they send goes to the AI models.
+    pub model_consent: bool,
     /// What the user did while the client started, to run once it has.
     held: Vec<Intent>,
     /// This device's IANA time zone, as its UI last told it.
@@ -861,6 +864,7 @@ impl State {
                 SeedKept::Always => None,
                 SeedKept::Chosen => Some(true),
             },
+            model_consent: false,
             held: Vec::new(),
             tz: None,
             #[cfg(test)]
@@ -926,6 +930,10 @@ impl State {
             Intent::KeepUnlocked { .. } => match self.keep_unlocked {
                 Some(_) => vec![Effect::Account(intent)],
                 None => Vec::new(),
+            },
+            Intent::ConsentToModels => match self.session {
+                Session::Ready(_) => vec![Effect::Account(intent)],
+                _ => Vec::new(),
             },
             Intent::DeleteAccount { .. } => {
                 let Session::Ready(account) = &mut self.session else {
@@ -1287,6 +1295,7 @@ impl State {
                         .map(|attaching| attaching.state.clone()),
                     sync: account.state.sync_view(),
                     keep_unlocked: self.keep_unlocked,
+                    model_consent: self.model_consent,
                 },
             },
             Session::Locked { number, error } => SessionView::Locked {
@@ -1894,6 +1903,7 @@ impl Account {
             | Intent::Unlock { .. }
             | Intent::Lock
             | Intent::KeepUnlocked { .. }
+            | Intent::ConsentToModels
             | Intent::SignOut
             | Intent::ChangePassword { .. }
             | Intent::ReplaceRecoveryCode { .. }

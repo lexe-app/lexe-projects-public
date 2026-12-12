@@ -13,6 +13,9 @@
 //!   deleting the account, which otherwise signs out. Signing up checks the
 //!   password's strength, then shows a real recovery code for a new, empty
 //!   account. Recovering takes any well-formed recovery code.
+//! - A scenario that starts signed in has agreed to send what the user writes
+//!   to the AI models. An account signed in or up here hasn't, as on a new
+//!   device, until `consent_to_models`; signing out forgets it.
 //! - Signing up with an email, or in with one, mails [`MAILED_CODE`] there,
 //!   which the session then awaits; any other code is wrong. `resend_code`
 //!   mails it again once, and is then refused, as too many codes were sent.
@@ -1187,10 +1190,13 @@ impl Ctx {
             // The fake keeps no seed, so the choice is all there is.
             Intent::KeepUnlocked { keep } =>
                 self.update_state(|state| state.keep_unlocked = Some(keep)),
+            Intent::ConsentToModels =>
+                self.update_state(|state| state.model_consent = true),
             Intent::SignOut => {
                 self.step(SessionTask::SignOut, SessionStep::Clearing).await;
-                self.update(|session| {
-                    *session = Session::SignedOut { error: None }
+                self.update_state(|state| {
+                    state.session = Session::SignedOut { error: None };
+                    state.model_consent = false;
                 });
             }
             Intent::ChangePassword { current, password } =>
@@ -1821,10 +1827,11 @@ impl Ctx {
 
     /// Signs a ready account out, as it was deleted or reset, with `notice`.
     fn gone(&self, notice: ErrorView) {
-        self.update(|session| {
-            if let Session::Ready(_) = session {
+        self.update_state(|state| {
+            if let Session::Ready(_) = state.session {
                 let error = Some(notice);
-                *session = Session::SignedOut { error };
+                state.session = Session::SignedOut { error };
+                state.model_consent = false;
             }
         });
     }
@@ -1972,6 +1979,7 @@ impl Ctx {
         let unfinished = self.scenario == Scenario::SignUpUnfinished;
         self.update_state(|state| {
             state.sign_up_unfinished = unfinished;
+            state.model_consent = matches!(session, Session::Ready(_));
             state.session = session;
         });
         if matches!(

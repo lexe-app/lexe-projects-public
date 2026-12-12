@@ -554,6 +554,7 @@ void main() {
               emailRefused: false,
               changingPassword: false,
               noRecoveryCode: false,
+              modelConsent: true,
               sync_: SyncView(
                 state: OfflineSyncState(
                   error: ErrorView(

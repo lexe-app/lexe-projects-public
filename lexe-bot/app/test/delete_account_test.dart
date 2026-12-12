@@ -151,6 +151,7 @@ void deletion(TestStore t, AccountDeletion? deletion) => t.apply(
         emailRefused: false,
         changingPassword: false,
         noRecoveryCode: false,
+        modelConsent: true,
         deletion: deletion,
         sync_: readyAccount.sync_,
       ),

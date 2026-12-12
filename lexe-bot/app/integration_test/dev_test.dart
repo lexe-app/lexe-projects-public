@@ -69,6 +69,7 @@ void main() {
     await h.shoot("dev-03-recovery-code");
     await h.tap(find.byType(Checkbox));
     await h.tap(find.text("Continue"));
+    await t.agree();
 
     // --- The cloud home wakes, and this client provisions it --- //
 

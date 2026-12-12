@@ -145,6 +145,7 @@ use crate::{
 mod attach;
 mod blobs;
 mod browser;
+mod consent;
 mod desktop_view;
 mod disk;
 mod enclaves;
@@ -3215,6 +3216,8 @@ struct Clearing {
     forgets_failing: AtomicUsize,
     /// How many stores of a secret are still to fail.
     keeps_failing: AtomicUsize,
+    /// The key whose stores fail while it is set.
+    stores_failing: Mutex<Option<&'static str>>,
 }
 
 #[derive(Default)]
@@ -3479,6 +3482,11 @@ impl Platform for TestPlatform {
         if write && self.full.load(Ordering::SeqCst) {
             let full = PlatformError::Storage("The disk is full".to_owned());
             return Box::pin(async { Err(full) });
+        }
+        let failing = *self.clearing.stores_failing.lock().unwrap();
+        if writes.iter().any(|(key, _)| Some(key.as_str()) == failing) {
+            let failed = PlatformError::Storage("The disk failed".to_owned());
+            return Box::pin(async { Err(failed) });
         }
         let values = writes.iter().filter_map(|(_, value)| value.clone());
         self.written.lock().unwrap().extend(values);

@@ -219,6 +219,7 @@ void main() {
                           emailRefused: false,
                           changingPassword: false,
                           noRecoveryCode: false,
+                          modelConsent: true,
                           sync_: readyAccount.sync_,
                         ),
                       ),

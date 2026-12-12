@@ -213,6 +213,10 @@ pub struct AccountView {
     /// As the `signed_out` session's. Switched off, the device forgets the
     /// seed at once, and the session goes on; on, it keeps it at once.
     pub keep_unlocked: Option<bool>,
+    /// Whether the user agreed, on this device since signing in, that what
+    /// they send goes to the AI models, as `consent_to_models` does. Until
+    /// they have, the UI shows nothing else of the account.
+    pub model_consent: bool,
 }
 
 /// Where a `delete_account` is, tagged by its `kind`. Once it is done, the

@@ -742,6 +742,9 @@ impl Ctx {
     /// This device's choice to keep the account unlocked, as JSON, where
     /// the platform leaves it to the user: absent while never made.
     const KEEP_UNLOCKED: &str = "keep-unlocked";
+    /// The user's agreement that what they send goes to the AI models, as
+    /// JSON: `true`, or absent until given.
+    const MODEL_CONSENT: &str = "model-consent";
     /// How often storage that another client holds up is tried again.
     const BLOCKED_RETRY: Duration = match cfg!(test) {
         true => Duration::from_millis(10),
@@ -790,7 +793,8 @@ impl Ctx {
     }
 
     /// The account the device keeps, if any, with its keys if it keeps the
-    /// seed. The client takes this device's choice to keep it, if any.
+    /// seed. The client takes this device's choice to keep it, if any, and
+    /// the user's consent to the models.
     async fn load(
         &self,
     ) -> Result<Option<(StoredAccount, Option<Keys>)>, TaskError> {
@@ -806,6 +810,11 @@ impl Ctx {
                 tracing::warn!("Couldn't forget a kept seed: {e}");
             }
         }
+        // Read leniently too: anything but `true` asks again.
+        let consent = self.platform.load(Self::MODEL_CONSENT.into()).await?;
+        let consent =
+            consent.and_then(|json| serde_json::from_slice(&json).ok());
+        self.update(|state| state.model_consent = consent.unwrap_or(false));
         let device = self.platform.load_secret(Self::DEVICE.into()).await?;
         let account = self.platform.load(Self::ACCOUNT.into()).await?;
         let account = account
@@ -857,9 +866,11 @@ impl Ctx {
 
     /// Deletes everything the device keeps, then gives it a new identity, as
     /// the last was the account's. The choice to keep an account unlocked is
-    /// the device's, so it is kept again.
+    /// the device's, so it is kept again. The consent to the models was given
+    /// for the account's sign-in here, so it goes.
     async fn clear_device(&self) -> Result<(), TaskError> {
         self.write(|p| p.clear()).await?;
+        self.update(|state| state.model_consent = false);
         let device = self.new_device().await?;
         self.lock().device = Some(device);
         match self.read_state(|state| state.keep_unlocked).flatten() {

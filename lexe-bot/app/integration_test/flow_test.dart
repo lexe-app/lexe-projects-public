@@ -1,5 +1,6 @@
 // The whole flow on the fake, on a device: sign up with an email and the
-// code mailed to it, save the recovery code, send, watch a streamed reply
+// code mailed to it, save the recovery code, agree to where what you send
+// goes, send, watch a streamed reply
 // with a tool call, approve, stop a long one, rewind, edit, regenerate,
 // fork, change the password, lock and unlock, then sign in to the fake's
 // seeded account, pair its machine home and look through its chats. It
@@ -129,6 +130,14 @@ class Tour {
     }
     await this.tester.enterText(field, text);
     await this.h.settle(const Duration(milliseconds: 200));
+  }
+
+  /// Agrees on the step before the account's first use on this device,
+  /// shooting it as `shot` if given.
+  Future<void> agree({String? shot}) async {
+    await this.h.until(find.text("Before you start"));
+    if (shot != null) await this.h.shoot(shot);
+    await this.press(find.text("Agree and continue"));
   }
 
   /// Taps a form's button, which may be under the keyboard or below the
@@ -289,6 +298,7 @@ class Tour {
     await h.shoot("06-recovery-code");
     await h.tap(find.byType(Checkbox));
     await h.tap(find.text("Continue"));
+    await this.agree(shot: "06-model-consent");
 
     // --- A chat --- //
 
@@ -432,6 +442,7 @@ class Tour {
     await this.type(this.field("Password"), password);
     await h.shoot("24-sign-in");
     await this.press(find.widgetWithText(FilledButton, "Sign in"));
+    await this.agree();
     await h.until(
       find.text("Weekly report"),
       timeout: const Duration(seconds: 30),

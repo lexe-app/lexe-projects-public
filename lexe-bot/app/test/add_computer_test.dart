@@ -33,6 +33,7 @@ void main() {
             emailRefused: false,
             changingPassword: false,
             noRecoveryCode: false,
+            modelConsent: true,
             sync_: const SyncView(
               state: LiveSyncState(),
               withheld: 0,

@@ -1,6 +1,7 @@
 // Before the account is ready: sign up, sign in, recover, the new account's
-// recovery code, and unlocking. Also the notices that stand in for the app,
-// as when it must be updated.
+// recovery code, the agreement before its first use on a device, and
+// unlocking. Also the notices that stand in for the app, as when it must be
+// updated.
 
 import 'dart:async' show unawaited;
 import 'dart:math' show min;
@@ -21,8 +22,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SignedOutSessionView,
         SignupPolicy,
         WorkingSessionView;
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show TextInputFormatter;
+import 'package:lexe_bot/connections.dart' show privacyPolicy, terms;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
@@ -56,6 +59,7 @@ import 'package:lexe_bot/widget/components.dart'
         spacedGroups;
 import 'package:lexe_bot/widget/mailed_code.dart'
     show FakeMailNote, MailedCodeField, resentNote;
+import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A page of the signed-out flow: its fields, and its buttons at the bottom,
 /// full width, one above the other.
@@ -1580,6 +1584,107 @@ class _Labelled extends StatelessWidget {
       this.child,
     ],
   );
+}
+
+/// Before an account's first use on this device: where what the user sends
+/// goes, and their agreement, which the device keeps until it signs out.
+/// Nothing else of the account shows until they agree or sign out.
+class ModelConsentPage extends StatelessWidget {
+  const ModelConsentPage({super.key, required this.store});
+
+  final ClientStore store;
+
+  @override
+  Widget build(BuildContext context) => _FormPage(
+    body: const [
+      HeadingText(text: "Before you start"),
+      SubheadingText(
+        text:
+            "To answer you, your agent sends what you write, your files and "
+            "what it reads to an AI model. The models run in hardware "
+            "enclaves at Tinfoil. Neither Tinfoil nor Lexe can read what is "
+            "sent.",
+      ),
+      SizedBox(height: Space.s300),
+      SubheadingText(
+        text:
+            "When your agent searches the web, the words of the search go on "
+            "to the search provider Exa, without your identity.",
+      ),
+      SizedBox(height: Space.s300),
+      SubheadingText(
+        text: "Nothing of yours is used for ads or to train a model.",
+      ),
+      SizedBox(height: Space.s500),
+      _AgreementLine(),
+      SizedBox(height: Space.s500),
+    ],
+    buttons: [
+      LxFilledButton(
+        label: const Text("Agree and continue"),
+        onTap: () => this.store.dispatch(const rs.ConsentToModelsIntent()),
+      ),
+      const SizedBox(height: Space.s300),
+      TextButton(
+        onPressed: () => confirmSignOut(context, this.store),
+        child: const Text("Sign out"),
+      ),
+    ],
+  );
+}
+
+/// That continuing agrees to the terms and the privacy policy, each named
+/// as a link to its page.
+class _AgreementLine extends StatefulWidget {
+  const _AgreementLine();
+
+  @override
+  State<_AgreementLine> createState() => _AgreementLineState();
+}
+
+class _AgreementLineState extends State<_AgreementLine> {
+  final TapGestureRecognizer toTerms = TapGestureRecognizer()
+    ..onTap = () => unawaited(openLink(terms));
+  final TapGestureRecognizer toPrivacy = TapGestureRecognizer()
+    ..onTap = () => unawaited(openLink(privacyPolicy));
+
+  @override
+  void dispose() {
+    this.toTerms.dispose();
+    this.toPrivacy.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    TextSpan link(String text, TapGestureRecognizer recognizer) => TextSpan(
+      text: text,
+      style: TextStyle(
+        color: p.link,
+        decoration: TextDecoration.underline,
+        decorationColor: p.link.withValues(alpha: 0.5),
+      ),
+      recognizer: recognizer,
+      mouseCursor: SystemMouseCursors.click,
+    );
+    return Text.rich(
+      TextSpan(
+        children: [
+          const TextSpan(text: "By continuing you agree to the "),
+          link("Terms", this.toTerms),
+          const TextSpan(text: " and the "),
+          link("Privacy Policy", this.toPrivacy),
+          const TextSpan(text: "."),
+        ],
+      ),
+      style: Fonts.fontUI.copyWith(
+        color: p.fgSecondary,
+        fontSize: Fonts.size200,
+        height: 1.35,
+      ),
+    );
+  }
 }
 
 /// Locked: the password unlocks it again, or the user signs out.

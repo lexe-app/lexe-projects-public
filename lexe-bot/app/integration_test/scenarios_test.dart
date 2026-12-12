@@ -226,6 +226,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await enterCode(t, "Sign in");
     await h.until(find.text("Contacting lexe.bot"));
     await h.shoot("39-code-checking", settle: Duration.zero);
+    // Signed in on a new device, the step before its first use there.
+    await t.agree(shot: "39-model-consent");
     await ready(t);
   },
   "code_wrong": (t) async {
@@ -241,6 +243,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("A new code is on its way."));
     await h.shoot("39-code-resent");
     await enterCode(t, "Sign in");
+    await t.agree();
     await ready(t);
   },
   "email_taken": (t) async {

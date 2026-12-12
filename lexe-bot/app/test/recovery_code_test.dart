@@ -57,6 +57,7 @@ AccountView account({RecoveryChange? change, bool noCode = false}) =>
       emailRefused: false,
       changingPassword: false,
       noRecoveryCode: noCode,
+      modelConsent: true,
       recoveryChange: change,
       sync_: readyAccount.sync_,
     );

@@ -282,6 +282,7 @@ impl Ctx {
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.lock_account().await,
             Intent::KeepUnlocked { keep } => self.keep_unlocked(keep).await,
+            Intent::ConsentToModels => self.consent_to_models().await,
             Intent::SignOut => self.sign_out().await,
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
@@ -1572,6 +1573,20 @@ impl Ctx {
         if let Err(e) = kept.await {
             self.error(e);
         }
+    }
+
+    /// Keeps the user's consent to send what they write to the AI models,
+    /// until a sign-out clears it. A failure leaves it unset, saying why.
+    async fn consent_to_models(&self) {
+        // A sign-out that ran first has cleared the device, so keeping it now
+        // would pass it to the next account to sign in here.
+        if self.lock().unlocked.is_none() {
+            return;
+        }
+        if let Err(e) = self.keep_json(Self::MODEL_CONSENT, Some(&true)).await {
+            return self.error(e);
+        }
+        self.update(|state| state.model_consent = true);
     }
 
     /// Signs out once the device forgets the account, and its own identity,

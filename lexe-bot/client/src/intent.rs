@@ -102,6 +102,10 @@ pub enum Intent {
     KeepUnlocked {
         keep: bool,
     },
+    /// Agrees that what the user sends goes to the AI models, as the
+    /// account's `model_consent` shows. The device keeps the agreement until
+    /// it signs out.
+    ConsentToModels,
     /// Forgets the account on this device.
     SignOut,
     ChangePassword {
