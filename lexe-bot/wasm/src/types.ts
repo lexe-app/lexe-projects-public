@@ -730,6 +730,21 @@ state: DeletionState | null, };
 export type DepositView = { "kind": "no_cloud_home" } | { "kind": "kept", expires_at: number, } | { "kind": "checking" } | { "kind": "working" } | { "kind": "not_kept", reason: NotKeptReason, };
 
 /**
+ * Why a desktop view closed.
+ */
+export type DesktopClosed = "person" | "slept" | "dropped" | "tampered" | "untrusted" | "not_cloud" | "failed";
+
+/**
+ * Where a desktop view is on its way to the screen.
+ */
+export type DesktopStep = "waking" | "checking" | "connecting" | "open" | "reconnecting";
+
+/**
+ * What a desktop view shows next, tagged by its `kind`.
+ */
+export type DesktopViewEvent = { "kind": "step", step: DesktopStep, } | { "kind": "data", data: Uint8Array<ArrayBuffer>, } | { "kind": "closed", cause: DesktopClosed, why: string, };
+
+/**
  * A cloud computer's disk: the filesystem that holds the agent's home.
  */
 export type DiskView = { 
