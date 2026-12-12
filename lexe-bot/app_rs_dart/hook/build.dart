@@ -1,4 +1,4 @@
-// Builds `lexe-bot/app-rs` with Cargo for the platform that Flutter builds
+// Builds `../app-rs` with Cargo for the platform that Flutter builds
 // for, `flutter test`'s host included, and bundles it as the code asset that
 // the bindings in `lib/ffi/` load. Flutter runs it again only once a file it
 // was built from has changed.

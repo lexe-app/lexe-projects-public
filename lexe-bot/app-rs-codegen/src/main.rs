@@ -1,5 +1,5 @@
-//! Generates the Dart side of `lexe-bot/app-rs` with UniFFI's Dart generator,
-//! replacing what is in `lexe-bot/app_rs_dart/lib/ffi/`. With `--check`, it
+//! Generates the Dart side of `../app-rs` with UniFFI's Dart generator,
+//! replacing what is in `../app_rs_dart/lib/ffi/`. With `--check`, it
 //! still regenerates the bindings, but fails if they changed. The app's `just
 //! rs-codegen` and `just rs-codegen-check` run it.
 //!

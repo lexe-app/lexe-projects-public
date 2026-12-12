@@ -1,5 +1,5 @@
 {
-  "about": "Web tools' calls as lexebot finishes them (public/lexe-bot/lexebot/src/web.rs, web/search.rs), for both clients' tests: each call's arguments, and its output, which is this text if a string and else this JSON as lexebot writes it. The search's first two results are its fake search server's, and the rest have a title of markdown and HTML and addresses that must not be links. `unexpected` is not of lexebot's shape. `addresses` are outside addresses: those a link may go to, and those that must stay text. `unmarked` pairs a search result's text with how it shows: as prose, its markdown's marks dropped and the rest left as it is.",
+  "about": "Web tools' calls as lexebot finishes them (../lexebot/src/web.rs, web/search.rs), for both clients' tests: each call's arguments, and its output, which is this text if a string and else this JSON as lexebot writes it. The search's first two results are its fake search server's, and the rest have a title of markdown and HTML and addresses that must not be links. `unexpected` is not of lexebot's shape. `addresses` are outside addresses: those a link may go to, and those that must stay text. `unmarked` pairs a search result's text with how it shows: as prose, its markdown's marks dropped and the rest left as it is.",
   "search": {
     "input": {
       "query": "quokka diet"

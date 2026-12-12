@@ -9,11 +9,11 @@ import { unmarked } from "./tool";
 
 type Call = Extract<BlockContent, { kind: "tool_call" }>;
 
-/** A web call of `lexe-bot/fixtures/web-results.json`, the app's too. */
+/** A web call of `../fixtures/web-results.json`, the app's too. */
 type Fixture = { input: object; output: unknown };
 
 // The app's types leave out Node's, so import `node:fs` by a name they
-// can't see. Tests run in `lexe-bot/web`.
+// can't see. Tests run in `web/`.
 const fs = "node:fs";
 const { readFileSync } = await import(/* @vite-ignore */ fs);
 const fixture = JSON.parse(

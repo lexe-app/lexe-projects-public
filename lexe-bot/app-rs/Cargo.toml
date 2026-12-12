@@ -56,11 +56,11 @@ workspace = true
 
 # The fake serves the UI's development and its scripted flows; `uniffi`
 # derives UniFFI's traits on the types that cross to Dart.
-lexe-bot-client = { path = "../../public/lexe-bot/client", features = [
+lexe-bot-client = { path = "../client", features = [
     "fake",
     "uniffi",
 ] }
-lexe-bot-core = { path = "../../public/lexe-bot/core" }
+lexe-bot-core = { path = "../core" }
 lexe-sha256 = { workspace = true }
 
 # --- WORKSPACE --- #

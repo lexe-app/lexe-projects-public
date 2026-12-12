@@ -4,7 +4,7 @@ set -euo pipefail
 # Prints Sparkle's feed and key for deployment $1's Mac app, as lines for
 # $GITHUB_ENV, whose FLUTTER_XCODE_ variables reach the app's Info.plist: the
 # appcast at the deployment's backend, and its release key in base64. Both
-# come from public/lexe-bot/core/src/deploy.rs, which `lexebot` trusts too.
+# come from ../core/src/deploy.rs, which `lexebot` trusts too.
 # The app takes one key, so a deployment with none or more is refused.
 
 die() {
@@ -18,7 +18,7 @@ case $1 in
   prod) name=PROD variant=Prod ;;
   *) die "No deployment $1" ;;
 esac
-deploy_rs=$(dirname "$0")/../../public/lexe-bot/core/src/deploy.rs
+deploy_rs=$(dirname "$0")/../core/src/deploy.rs
 
 # The backend of `Origins::<name>`.
 origin=$(awk -v start="pub const $name: Self = Self {" '
