@@ -1,6 +1,8 @@
 //! Credit and money in words: the one place the clients turn an amount into
 //! text, which the UIs call through their bindings.
 
+use lexe_bot_core::api::ModelPrice;
+
 /// One credit, in USD micro-dollars: a tenth of a cent.
 pub(crate) const CREDIT_MICRO: i64 = 1_000;
 /// One cent, in USD micro-dollars.
@@ -43,6 +45,28 @@ pub fn signed_words(micro: i64) -> String {
     helpers::signed(sign, credits)
 }
 
+/// `micro` USD micro-dollars charged, as a price: whole credits, rounded
+/// up, so that a price never reads lower than it is: `75 credits`.
+pub(crate) fn price_words(micro: u64) -> String {
+    helpers::counted(helpers::credits_up(micro))
+}
+
+/// A model's `price` per million tokens, as a picker shows it: whole
+/// credits, rounded up as [`price_words`], for input, cached input where it
+/// is priced apart, and output: `900 in · 15 cached · 2,175 out`.
+pub(crate) fn model_price_words(price: &ModelPrice) -> String {
+    let credits = |micro| helpers::grouped(helpers::credits_up(micro));
+    let (input, output) =
+        (credits(price.input_micro), credits(price.output_micro));
+    match price.cached_input_micro {
+        Some(cached) => {
+            let cached = credits(cached);
+            format!("{input} in · {cached} cached · {output} out")
+        }
+        None => format!("{input} in · {output} out"),
+    }
+}
+
 /// `cents` USD cents, as a price: whole dollars grouped by thousands, and
 /// cents only where there are some: `$25`, `$12.50`, `$1,000`.
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "dollar_words"))]
@@ -66,10 +90,20 @@ pub fn top_up_words(cents: i64) -> String {
 pub(crate) mod helpers {
     /// `credits`, with `sign` in front of their count: `−1 credit`.
     pub(super) fn signed(sign: &str, credits: i64) -> String {
-        let credits = credits.unsigned_abs();
+        let counted = counted(credits.unsigned_abs());
+        format!("{sign}{counted}")
+    }
+
+    /// `micro` USD micro-dollars in whole credits, rounded up.
+    pub(super) fn credits_up(micro: u64) -> u64 {
+        micro.div_ceil(super::CREDIT_MICRO.unsigned_abs())
+    }
+
+    /// `credits` with their unit: `1 credit`, `2,175 credits`.
+    pub(super) fn counted(credits: u64) -> String {
         let unit = if credits == 1 { "credit" } else { "credits" };
         let credits = grouped(credits);
-        format!("{sign}{credits} {unit}")
+        format!("{credits} {unit}")
     }
 
     /// `n`, its digits grouped by thousands: `1,234,567`.
@@ -147,6 +181,31 @@ mod test {
         for (cents, expected) in cases {
             assert_eq!(top_up_words(cents), expected, "{cents}");
         }
+    }
+
+    #[test]
+    fn says_prices_toward_more_credit() {
+        let cases = [
+            (0, "0 credits"),
+            (1, "1 credit"),
+            (1_000, "1 credit"),
+            (1_001, "2 credits"),
+            (75_000, "75 credits"),
+            (2_175_000, "2,175 credits"),
+        ];
+        for (micro, expected) in cases {
+            assert_eq!(price_words(micro), expected, "{micro}");
+        }
+
+        let mut price = ModelPrice {
+            input_micro: 900_000,
+            output_micro: 2_174_001,
+            cached_input_micro: Some(15_000),
+        };
+        let words = model_price_words(&price);
+        assert_eq!(words, "900 in · 15 cached · 2,175 out");
+        price.cached_input_micro = None;
+        assert_eq!(model_price_words(&price), "900 in · 2,175 out");
     }
 
     #[test]

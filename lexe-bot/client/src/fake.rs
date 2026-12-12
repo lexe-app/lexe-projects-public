@@ -177,7 +177,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     topup_methods: vec![PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice],
     lexe_read_only: false,
     plan_free_months: 0,
-    search_micro: None,
+    search_micro: Some(75_000),
 });
 
 /// The password that the fake treats as wrong.
@@ -6959,22 +6959,23 @@ I'll email this to the team.";
         })
     }
 
-    /// The models the fake offers: the default, which is the cheapest and
-    /// sees images, one that costs 3.5 times as much, and one without a
-    /// price.
+    /// The models the fake offers, each priced at 1.5 times its list: the
+    /// default, which is the cheapest and sees images, one that costs 3.5
+    /// times as much, and one without a price.
     pub(super) fn models() -> Vec<ModelView> {
         let model = |id: &str, name: &str, price: Option<(u64, u64)>| {
-            let list_price =
-                price.map(|(input_micro, output_micro)| ModelPrice {
-                    input_micro,
-                    output_micro,
-                    cached_input_micro: None,
-                });
+            let priced = |input: u64, output: u64| ModelPrice {
+                input_micro: input,
+                output_micro: output,
+                cached_input_micro: None,
+            };
             ModelInfo {
                 id: ModelId::from(id),
                 name: name.to_owned(),
-                list_price,
-                price: None,
+                list_price: price.map(|(input, output)| priced(input, output)),
+                price: price.map(|(input, output)| {
+                    priced(input * 3 / 2, output * 3 / 2)
+                }),
                 sees_images: id == MODEL,
             }
         };

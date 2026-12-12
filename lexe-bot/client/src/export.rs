@@ -368,6 +368,7 @@ mod test {
             name: "GLM 5.3".to_owned(),
             default: true,
             relative_cost: None,
+            price: None,
             sees_images: false,
         }];
         (log, re)

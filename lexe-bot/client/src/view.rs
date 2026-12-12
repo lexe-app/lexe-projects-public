@@ -370,6 +370,9 @@ pub struct ModelView {
     /// parts input to one part output at list prices. `None` if it has no
     /// price, or fewer than two models have one, or the cheapest is free.
     pub relative_cost: Option<f64>,
+    /// What a turn on it is charged, in credits per million tokens:
+    /// `900 in · 15 cached · 2,175 out`. `None` if the server gives none.
+    pub price: Option<String>,
     /// It sees the images a message attaches. One that doesn't is given each
     /// image's file alone, which a composer says.
     pub sees_images: bool,
@@ -399,6 +402,7 @@ impl ModelView {
             relative_cost: turn
                 .zip(cheapest)
                 .map(|(turn, cheapest)| turn as f64 / cheapest as f64),
+            price: model.price.as_ref().map(credit::model_price_words),
             sees_images: model.sees_images,
         });
         views.collect()
@@ -2639,6 +2643,9 @@ pub struct OfferView {
     /// The months free after those the account's first payment for the plan
     /// pays for. 0 once it has paid, or where none are offered.
     pub plan_free_months: u32,
+    /// What a web search is charged: `75 credits`. `None` if the server
+    /// gives no price.
+    pub search_price: Option<String>,
 }
 
 /// A payment this device started: on Stripe's page, or by the connected
@@ -2894,6 +2901,27 @@ mod test {
         let free =
             vec![model("free", Some((0, 0))), model("glm", Some((1, 1)))];
         assert_eq!(costs(free), [None, None]);
+    }
+
+    /// Each model's price in credits, as the server gives it.
+    #[test]
+    fn prices_read_in_credits() {
+        let mut priced = model("glm", None);
+        priced.price = Some(ModelPrice {
+            input_micro: 2_700_000,
+            output_micro: 8_625_000,
+            cached_input_micro: Some(675_000),
+        });
+        let response = ModelsResponse {
+            models: vec![priced, model("qwen", None)],
+            default: ModelId::from("glm"),
+        };
+        let prices = ModelView::list(response)
+            .into_iter()
+            .map(|view| view.price)
+            .collect::<Vec<_>>();
+        let glm = "2,700 in · 675 cached · 8,625 out".to_owned();
+        assert_eq!(prices, [Some(glm), None]);
     }
 
     /// A server from before list prices gives models a client shows

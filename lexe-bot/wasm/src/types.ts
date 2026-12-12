@@ -1423,6 +1423,11 @@ default: boolean,
  */
 relative_cost: number | null, 
 /**
+ * What a turn on it is charged, in credits per million tokens:
+ * `900 in · 15 cached · 2,175 out`. `None` if the server gives none.
+ */
+price: string | null, 
+/**
  * It sees the images a message attaches. One that doesn't is given each
  * image's file alone, which a composer says.
  */
@@ -1492,7 +1497,12 @@ lexe_read_only: boolean,
  * The months free after those the account's first payment for the plan
  * pays for. 0 once it has paid, or where none are offered.
  */
-plan_free_months: number, };
+plan_free_months: number, 
+/**
+ * What a web search is charged: `75 credits`. `None` if the server
+ * gives no price.
+ */
+search_price: string | null, };
 
 /**
  * Where an order stands. A UI shows the first four as steps of a row,

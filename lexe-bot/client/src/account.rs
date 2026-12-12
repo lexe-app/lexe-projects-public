@@ -3744,6 +3744,7 @@ mod helpers {
             top_up_max: credit::dollars(offer.topup_max_cents),
             lexe_read_only: offer.lexe_read_only,
             plan_free_months: offer.plan_free_months,
+            search_price: offer.search_micro.map(credit::price_words),
         }
     }
 
