@@ -23,7 +23,7 @@ anyhow = "1"
 futures-util = { version = "0.3", default-features = false, features = [
     "sink",
 ] }
-lexe-sha256 = "0.1.30"
+lexe-sha256 = "0.1.27"
 secrecy = "0.8"
 tempfile = "3"
 thiserror = "2"
