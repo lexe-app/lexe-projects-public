@@ -144,9 +144,10 @@ rpassword = "7"
 # Pure Rust RSA implementation by RustCrypto, for the vTPM's signatures. 0.9
 # is the latest stable release; it uses the `digest` 0.10 generation.
 rsa = { version = "0.9", default-features = false, features = ["std"] }
-# Native SQLite, built from source, for the app's replica. The app builds the
-# client in the root workspace, where sqlx links SQLite too. Only one crate
-# may link it, so keep libsqlite3-sys at the version sqlx takes there.
+# Native SQLite, built from source, for the app's replica. The root workspace
+# builds the client too, for lexe.bot's end-to-end tests, beside sqlx, which
+# links SQLite as well. Only one crate may link it, so keep libsqlite3-sys at
+# the version sqlx takes there.
 rusqlite = { version = "0.32", features = ["bundled"] }
 # Safe bindings to POSIX syscalls
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
