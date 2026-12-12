@@ -223,6 +223,8 @@ struct Servers {
     lose_recovery_answer: bool,
     /// Bearer tokens: lexe.bot's, by account, and lexe.cloud's, by user.
     tokens: BTreeMap<String, Bearer>,
+    /// The tokens that `DELETE /v1/auth` ended, in order.
+    ended_tokens: Vec<String>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
     /// Whose each home is, where an account told the server of it.
     owners: BTreeMap<HomeId, AccountNumber>,
@@ -288,6 +290,8 @@ struct Servers {
     hold_cloud_auth: bool,
     /// Holds lexe.bot's tokens until cleared.
     hold_bot_auth: bool,
+    /// Holds lexe.bot's ends of tokens, `DELETE /v1/auth`, until cleared.
+    hold_token_ends: bool,
     /// Holds the relay's attestations of the desktop's host until cleared.
     hold_attestations: bool,
     /// Attests the desktop's host for another nonce, which fails its check.
@@ -609,6 +613,9 @@ impl Servers {
             return self.blob(request.method, bearer, hash, body);
         }
         let answer = match (request.method, path.split('?').next().unwrap()) {
+            // Before `gone`, as lexe.bot ends a token without asking whose
+            // it is.
+            (Method::Delete, "/v1/auth") => self.end_token(token),
             _ if let Some(gone) = gone => Err(gone),
             (Method::Get, "/v1/cloud/sponsor") =>
                 Ok(json!({ "sponsor_pk": sponsor_pk() })),
@@ -1419,6 +1426,15 @@ impl Servers {
             expires_at: now + 600,
             sign_in_generation,
         })))
+    }
+
+    fn end_token(&mut self, token: Option<String>) -> Answer {
+        let Some(token) = token else {
+            return Err(refused(401, BotErrorKind::Unauthorized, "No token"));
+        };
+        self.tokens.remove(&token);
+        self.ended_tokens.push(token);
+        Ok(json!({}))
     }
 
     fn account(&mut self, bearer: Option<Bearer>) -> Answer {
@@ -3388,7 +3404,12 @@ impl Platform for TestPlatform {
                     || (url.ends_with("/tenant") && servers.hold_tenant_reads)
                     || (url.ends_with("/api/v1/auth")
                         && servers.hold_cloud_auth)
-                    || (url == BOT_AUTH_URL && servers.hold_bot_auth)
+                    || (url == BOT_AUTH_URL
+                        && request.method == Method::Post
+                        && servers.hold_bot_auth)
+                    || (url == BOT_AUTH_URL
+                        && request.method == Method::Delete
+                        && servers.hold_token_ends)
                     || (url.contains("/relay/")
                         && url.contains("/attest")
                         && servers.hold_attestations)
@@ -4339,11 +4360,22 @@ async fn a_sign_out_that_cant_clear_stays_as_it_was() {
     };
     platform.clearing.fails.store(true, Ordering::SeqCst);
 
-    // Unlocked, it opens again.
+    // Unlocked, it opens again, and mints a token in place of the one that
+    // signing out ended.
+    let minted = platform.servers().tokens.clone();
     client.dispatch(Intent::SignOut);
     watch.until("the failure", disk_failed).await;
     assert!(Watch::ready(&watch), "{:?}", watch.session);
     assert!(kept().await);
+    let new_token = |s: &Servers| {
+        s.tokens.iter().any(|(token, bearer)| {
+            matches!(bearer, Bearer::Bot(_)) && !minted.contains_key(token)
+        })
+    };
+    servers_hold(&platform, "a new token", new_token).await;
+    let ended = platform.servers().ended_tokens.clone();
+    assert_eq!(ended.len(), 1);
+    assert!(minted.contains_key(&ended[0]));
 
     // Locked, it stays locked, and unlocks.
     client.dispatch(Intent::Lock);
@@ -4381,6 +4413,52 @@ async fn signs_out_once_cleared_though_renewing_fails() {
         .await;
     let kept = platform.native.load("account".to_owned()).await;
     assert_eq!(kept.unwrap(), None);
+}
+
+/// Signing out has lexe.bot end the device's token, once, while the device
+/// still keeps the account.
+#[tokio::test]
+async fn signing_out_ends_the_token_before_the_clear() {
+    let (client, platform, mut watch) = signed_up().await;
+    let minted = platform.servers().tokens.clone();
+    let held = platform.clearing.gate.clone().lock_owned().await;
+    client.dispatch(Intent::SignOut);
+    let ended = |s: &Servers| !s.ended_tokens.is_empty();
+    servers_hold(&platform, "the token ended", ended).await;
+    let kept = platform.native.load("account".to_owned()).await;
+    assert!(kept.unwrap().is_some());
+
+    drop(held);
+    watch.until("signed out", signed_out(true)).await;
+    let servers = platform.servers();
+    assert_eq!(servers.ended_tokens.len(), 1);
+    let ended = &servers.ended_tokens[0];
+    assert!(matches!(minted.get(ended), Some(Bearer::Bot(_))));
+    assert!(!servers.tokens.contains_key(ended));
+}
+
+/// Signing out signs out, saying nothing of it, whether lexe.bot refuses to
+/// end the token, as an older one or a token it doesn't know does, can't be
+/// reached, or takes too long to answer.
+#[tokio::test]
+async fn signs_out_whatever_ending_the_token_answers() {
+    let refuse = |servers: &mut Servers, status, kind| {
+        let error = ErrorResponse::new(kind, "Refused");
+        servers.refuse_on = Some(("/v1/auth", status, error));
+    };
+    let cases: [(&str, &dyn Fn(&mut Servers)); 4] = [
+        ("older", &|s| refuse(s, 404, BotErrorKind::NotFound)),
+        ("unknown", &|s| refuse(s, 401, BotErrorKind::Unauthorized)),
+        ("down", &|s| s.kill_bot(Down::Unanswered)),
+        ("slow", &|s| s.hold_token_ends = true),
+    ];
+    for (case, set_up) in cases {
+        let (client, platform, mut watch) = signed_up().await;
+        set_up(&mut platform.servers());
+        client.dispatch(Intent::SignOut);
+        watch.until(case, signed_out(true)).await;
+        assert!(watch.errors.is_empty(), "{case}: {:?}", watch.errors);
+    }
 }
 
 /// Deleting the account stretches the password, then asks lexe.bot, while

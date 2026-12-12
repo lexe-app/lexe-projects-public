@@ -2,8 +2,9 @@
 //! password, and recovery. The password is stretched on the device, and the
 //! server sees neither it nor the seed.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, pin::pin, sync::Arc, time::Duration};
 
+use futures_util::future;
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AuthResponse, BotErrorKind, CloudSignup,
@@ -225,6 +226,11 @@ impl Ctx {
     const DISCONNECT_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(10),
         false => Duration::from_secs(1),
+    };
+    /// How long signing out waits for lexe.bot to end the device's token.
+    const END_TOKEN_WAIT: Duration = match cfg!(test) {
+        true => Duration::from_millis(50),
+        false => Duration::from_secs(3),
     };
 
     pub(super) async fn account(&self, intent: Intent) {
@@ -1600,18 +1606,35 @@ impl Ctx {
 
     /// Signs out once the device forgets the account, and its own identity,
     /// which was the account's: meanwhile the session is working on it, so
-    /// nothing is sent. A clear that fails keeps the account on the device,
-    /// so it stays as it was, saying why, and Sign out can be asked again.
+    /// no message is sent. A clear that fails keeps the account on the
+    /// device, so it stays as it was, saying why, and Sign out can be asked
+    /// again.
+    ///
+    /// Before the clear, lexe.bot is asked to end the device's token, for
+    /// [`Self::END_TOKEN_WAIT`] at most. The answer changes nothing. A token
+    /// lexe.bot didn't end expires within minutes, and a device that stays
+    /// signed in mints another, as after any expiry.
     async fn sign_out(&self) {
-        let (account, keys) = {
+        let (account, keys, token) = {
             let shared = self.lock();
             let keys = shared.unlocked.as_ref().map(|me| me.keys.clone());
-            (shared.account.clone(), keys)
+            let token = shared.token.as_ref().map(|t| t.token.clone());
+            (shared.account.clone(), keys, token)
         };
         self.set_session(Session::Working {
             task: SessionTask::SignOut,
             step: SessionStep::Clearing,
         });
+
+        // The session's tasks end first, so that none uses the token once
+        // it ends, or mints another.
+        self.end_session().await;
+        if let Some(token) = token {
+            let ended = pin!(self.bot.delete::<Empty>("/auth", Some(&token)));
+            let waited = self.platform.sleep(Self::END_TOKEN_WAIT);
+            future::select(ended, waited).await;
+        }
+
         let Err(e) = self.forget_account().await else {
             return self.set_session(Session::SignedOut { error: None });
         };
