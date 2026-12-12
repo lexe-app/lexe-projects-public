@@ -34,6 +34,10 @@ impl Deployment {
         [ed25519::PublicKey::new(hex::decode_const(
             b"ebcf01a0bb8b093487c5008c4dad844084579d397f2be3017725b9c144393a36",
         ))];
+    const PROD_RELEASE_KEYS: [ed25519::PublicKey; 1] =
+        [ed25519::PublicKey::new(hex::decode_const(
+            b"67050994bad67125af98d4f7435a4f7e74b2e8373798e9ebb51b335eae92157b",
+        ))];
 
     pub const fn origins(self) -> Origins {
         match self {
@@ -48,7 +52,7 @@ impl Deployment {
     pub const fn release_keys(self) -> &'static [ed25519::PublicKey] {
         match self {
             Self::Staging => &Self::STAGING_RELEASE_KEYS,
-            Self::Prod => &[],
+            Self::Prod => &Self::PROD_RELEASE_KEYS,
         }
     }
 }
