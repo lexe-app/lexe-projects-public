@@ -1183,6 +1183,9 @@ impl Ctx {
                     };
                 }
             }),
+            // The fake keeps no seed, so the choice is all there is.
+            Intent::KeepUnlocked { keep } =>
+                self.update_state(|state| state.keep_unlocked = Some(keep)),
             Intent::SignOut => {
                 self.step(SessionTask::SignOut, SessionStep::Clearing).await;
                 self.update(|session| {
@@ -7905,6 +7908,7 @@ mod test {
             let session = SessionView::SignedOut {
                 error: Some(notice),
                 sign_up_unfinished: false,
+                keep_unlocked: None,
             };
             move |m: &Mirror| m.session.as_ref() == Some(&session)
         };
@@ -8958,6 +8962,7 @@ mod test {
                 Some(SessionView::SignedOut {
                     error: None,
                     sign_up_unfinished: false,
+                    keep_unlocked: None,
                 })
             )
         })
@@ -9038,6 +9043,7 @@ mod test {
                 Some(SessionView::SignedOut {
                     error: e,
                     sign_up_unfinished: true,
+                    keep_unlocked: None,
                 }) => e.as_ref().map(|e| e.kind) == error,
                 _ => false,
             }

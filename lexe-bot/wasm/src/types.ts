@@ -53,7 +53,12 @@ attach: AttachState | null,
 /**
  * How this device's copy of the account's log stands.
  */
-sync: SyncView, };
+sync: SyncView, 
+/**
+ * As the `signed_out` session's. Switched off, the device forgets the
+ * seed at once, and the session goes on; on, it keeps it at once.
+ */
+keep_unlocked: boolean | null, };
 
 /**
  * A table column's alignment.
@@ -1226,7 +1231,7 @@ password: Secret | null, } | { "kind": "resend_code",
  * As for `enter_code`, for a sign-in: lexe.bot mails it another
  * code only for its password.
  */
-password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "replace_recovery_code", password: Secret, } | { "kind": "cancel_recovery_code" } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
+password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "keep_unlocked", keep: boolean, } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "replace_recovery_code", password: Secret, } | { "kind": "cancel_recovery_code" } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
 /**
  * As typed: case, spaces and dashes don't matter.
  */
@@ -2007,7 +2012,14 @@ error: ErrorView | null,
  * answer lost: `sign_up` with its password finishes it, whatever
  * else it says, and `discard_sign_up` forgets it.
  */
-sign_up_unfinished: boolean, } | { "kind": "working", task: SessionTask, step: SessionStep, 
+sign_up_unfinished: boolean, 
+/**
+ * Whether this device keeps the account unlocked across restarts,
+ * where its user chooses, as in a browser: `keep_unlocked` switches
+ * it, and a sign-up, sign-in or unlock follows it. None where the
+ * device always does, as the apps.
+ */
+keep_unlocked: boolean | null, } | { "kind": "working", task: SessionTask, step: SessionStep, 
 /**
  * The task's steps, in order, of which `step` is one.
  */
@@ -2070,7 +2082,11 @@ account: string,
 /**
  * Why the last unlock failed.
  */
-error: ErrorView | null, } | { "kind": "update_required", message: string, };
+error: ErrorView | null, 
+/**
+ * As `signed_out`'s.
+ */
+keep_unlocked: boolean | null, } | { "kind": "update_required", message: string, };
 
 /**
  * The account's settings, which its homes follow.

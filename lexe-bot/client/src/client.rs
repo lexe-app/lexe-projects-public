@@ -46,7 +46,7 @@ use crate::{
     keys::Keys,
     live_view::LiveView,
     picture::Kind,
-    platform::{MaybeSendSync, Platform},
+    platform::{MaybeSendSync, Platform, SeedKept},
     update::Update,
     view::{
         AccountDeletion, AccountView, ApprovalMode, AttachmentView, Block,
@@ -282,6 +282,9 @@ pub(crate) struct State {
     once: Vec<Update>,
     /// A sign-up this device began may have reached the server.
     pub sign_up_unfinished: bool,
+    /// Whether this device keeps the account's seed across restarts, where
+    /// its user chooses; None where the platform always keeps it.
+    pub keep_unlocked: Option<bool>,
     /// What the user did while the client started, to run once it has.
     held: Vec<Intent>,
     /// This device's IANA time zone, as its UI last told it.
@@ -397,7 +400,7 @@ impl Client {
         session: Session,
         backend: Box<dyn Backend>,
     ) -> Self {
-        let mut state = State::new(session);
+        let mut state = State::new(session, platform.seed_kept());
         state.emit(platform.now_ms());
         let inner = Arc::new_cyclic(|me| Inner {
             platform,
@@ -845,13 +848,19 @@ impl Inner {
 }
 
 impl State {
-    fn new(session: Session) -> Self {
+    /// On a platform that keeps the seed `seed_kept`: where the user
+    /// chooses, the choice is on until the backend reads it.
+    fn new(session: Session, seed_kept: SeedKept) -> Self {
         Self {
             session,
             sent: Views::default(),
             subscribers: Vec::new(),
             once: Vec::new(),
             sign_up_unfinished: false,
+            keep_unlocked: match seed_kept {
+                SeedKept::Always => None,
+                SeedKept::Chosen => Some(true),
+            },
             held: Vec::new(),
             tz: None,
             #[cfg(test)]
@@ -913,6 +922,10 @@ impl State {
             Intent::ResumeCode { .. } => match self.session {
                 Session::SignedOut { .. } => vec![Effect::Account(intent)],
                 _ => Vec::new(),
+            },
+            Intent::KeepUnlocked { .. } => match self.keep_unlocked {
+                Some(_) => vec![Effect::Account(intent)],
+                None => Vec::new(),
             },
             Intent::DeleteAccount { .. } => {
                 let Session::Ready(account) = &mut self.session else {
@@ -1223,6 +1236,7 @@ impl State {
             Session::SignedOut { error } => SessionView::SignedOut {
                 error: error.clone(),
                 sign_up_unfinished: self.sign_up_unfinished,
+                keep_unlocked: self.keep_unlocked,
             },
             Session::Working { task, step } => SessionView::Working {
                 task: *task,
@@ -1272,11 +1286,13 @@ impl State {
                         .as_ref()
                         .map(|attaching| attaching.state.clone()),
                     sync: account.state.sync_view(),
+                    keep_unlocked: self.keep_unlocked,
                 },
             },
             Session::Locked { number, error } => SessionView::Locked {
                 account: number.to_string(),
                 error: error.clone(),
+                keep_unlocked: self.keep_unlocked,
             },
             Session::UpdateRequired { message } =>
                 SessionView::UpdateRequired {
@@ -1877,6 +1893,7 @@ impl Account {
             | Intent::RecoveryCodeSaved
             | Intent::Unlock { .. }
             | Intent::Lock
+            | Intent::KeepUnlocked { .. }
             | Intent::SignOut
             | Intent::ChangePassword { .. }
             | Intent::ReplaceRecoveryCode { .. }
@@ -2469,7 +2486,8 @@ mod test {
                 epoch: 0,
                 state,
             };
-            let mut state = State::new(Session::Ready(Box::new(account)));
+            let session = Session::Ready(Box::new(account));
+            let mut state = State::new(session, SeedKept::Always);
             state.emit(0);
             let mut harness = Self {
                 log,

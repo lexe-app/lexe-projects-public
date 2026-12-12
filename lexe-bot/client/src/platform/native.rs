@@ -25,7 +25,7 @@ use tokio_tungstenite::{
 
 use crate::platform::{
     BoxFuture, CONNECT_TIMEOUT, HttpRequest, HttpResponse, Kept, KeptData,
-    Lease, Method, Platform, PlatformError, Socket, SocketMessage,
+    Lease, Method, Platform, PlatformError, SeedKept, Socket, SocketMessage,
 };
 
 /// The app's [`Platform`]. A clone shares its database.
@@ -566,8 +566,8 @@ impl Platform for NativePlatform {
         })
     }
 
-    fn keeps_secrets(&self) -> bool {
-        true
+    fn seed_kept(&self) -> SeedKept {
+        SeedKept::Always
     }
 
     fn load_secret(

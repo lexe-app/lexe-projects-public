@@ -146,15 +146,13 @@ pub trait Platform: MaybeSendSync + 'static {
         writes: Vec<(String, Option<Vec<u8>>)>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
-    /// Whether secrets stored here are kept where only this user and app
-    /// can read them, such as the OS keychain. If so, the client keeps the
-    /// account's seed across restarts, and stays unlocked; if not, it keeps
-    /// the seed in memory only.
+    /// When the client keeps the account's seed across restarts, and so
+    /// stays unlocked. Otherwise it keeps the seed in memory only.
     ///
     /// Secrets last as long as the rest of what is stored, except that a
     /// platform may lose them alone, and the client then starts as a new
     /// device.
-    fn keeps_secrets(&self) -> bool;
+    fn seed_kept(&self) -> SeedKept;
 
     /// A secret the client stored under `key`, such as the device's key.
     fn load_secret(
@@ -193,6 +191,17 @@ pub trait Platform: MaybeSendSync + 'static {
     /// newer layout, as a newer build's tab can on the web. This one then
     /// can't read it until it reloads.
     fn newer_layout(&self) -> BoxFuture<'static, ()>;
+}
+
+/// When a [`Platform`]'s client keeps the account's seed across restarts.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SeedKept {
+    /// Always, as secrets stored here are kept where only this user and app
+    /// can read them, such as the OS keychain.
+    Always,
+    /// While this device's user chooses, as secrets stored here are kept no
+    /// safer than the rest, as in a browser, which a user may share.
+    Chosen,
 }
 
 /// An entry of the log, as the replica keeps it.

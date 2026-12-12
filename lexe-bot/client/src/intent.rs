@@ -97,6 +97,11 @@ pub enum Intent {
     },
     /// Forgets the keys until `unlock`.
     Lock,
+    /// Switches whether this device keeps the account unlocked across
+    /// restarts, where the session's `keep_unlocked` shows a choice.
+    KeepUnlocked {
+        keep: bool,
+    },
     /// Forgets the account on this device.
     SignOut,
     ChangePassword {

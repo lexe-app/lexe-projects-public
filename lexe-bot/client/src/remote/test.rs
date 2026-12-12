@@ -123,8 +123,8 @@ use crate::{
     intent::{Intent, Secret},
     platform::{
         BoxFuture, DEVICE_SECRET, HttpRequest, HttpResponse, Kept, KeptData,
-        Lease, Method, Platform, PlatformError, Socket, SocketMessage,
-        native::NativePlatform,
+        Lease, Method, Platform, PlatformError, SeedKept, Socket,
+        SocketMessage, native::NativePlatform,
     },
     update::Update,
     verification::HostCheckView,
@@ -144,6 +144,7 @@ use crate::{
 
 mod attach;
 mod blobs;
+mod browser;
 mod desktop_view;
 mod disk;
 mod enclaves;
@@ -3171,6 +3172,8 @@ struct TestPlatform {
     held_load: Mutex<Option<HeldLoad>>,
     /// The latest reading of [`Platform::now_ms`].
     last_ms: AtomicU64,
+    /// Natively always; in a browser, by the user's choice.
+    seed_kept: SeedKept,
 }
 
 /// The next load of `key`, which [`TestPlatform`] reads only once `release`
@@ -3208,6 +3211,8 @@ struct Clearing {
     fails: AtomicBool,
     /// How many clears failed.
     failed: AtomicUsize,
+    /// How many deletes of a secret are still to fail.
+    forgets_failing: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -3488,8 +3493,8 @@ impl Platform for TestPlatform {
         })
     }
 
-    fn keeps_secrets(&self) -> bool {
-        true
+    fn seed_kept(&self) -> SeedKept {
+        self.seed_kept
     }
 
     fn load_secret(
@@ -3507,6 +3512,12 @@ impl Platform for TestPlatform {
         key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let failing = &self.clearing.forgets_failing;
+        if value.is_none() && failing.load(Ordering::SeqCst) > 0 {
+            failing.fetch_sub(1, Ordering::SeqCst);
+            let failed = PlatformError::Storage("The disk failed".to_owned());
+            return Box::pin(async { Err(failed) });
+        }
         self.written.lock().unwrap().extend(value.clone());
         self.native.store_secret(key, value)
     }
@@ -3725,6 +3736,18 @@ fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
 
 /// A fresh device's platform, with servers of its own.
 fn device() -> Arc<TestPlatform> {
+    device_keeping(SeedKept::Always)
+}
+
+/// A fresh browser's platform, which keeps the seed while its user chooses
+/// to, with servers of its own.
+fn browser() -> Arc<TestPlatform> {
+    device_keeping(SeedKept::Chosen)
+}
+
+/// A fresh platform that keeps the seed `seed_kept`, with servers of its
+/// own.
+fn device_keeping(seed_kept: SeedKept) -> Arc<TestPlatform> {
     let servers = Servers {
         balance_micro: 5_000_000,
         ..Servers::default()
@@ -3740,6 +3763,7 @@ fn device() -> Arc<TestPlatform> {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept,
     })
 }
 
@@ -3833,6 +3857,13 @@ fn signed_out(cleared: bool) -> impl Fn(&Watch) -> bool {
     }
 }
 
+/// Whether the client said that the disk failed, as [`TestPlatform`] fails.
+fn disk_failed(w: &Watch) -> bool {
+    w.errors
+        .iter()
+        .any(|e| e.message.contains("The disk failed"))
+}
+
 /// Signed out, as the account was deleted or reset, with `notice`.
 fn forgotten(notice: ErrorView) -> impl Fn(&Watch) -> bool {
     move |w| match &w.session {
@@ -3914,6 +3945,7 @@ fn another_device(platform: &TestPlatform) -> Arc<TestPlatform> {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept: SeedKept::Always,
     })
 }
 
@@ -3955,7 +3987,8 @@ async fn signs_up_locks_and_signs_in() {
         watch.session,
         Some(SessionView::SignedOut {
             error: None,
-            sign_up_unfinished: false
+            sign_up_unfinished: false,
+            keep_unlocked: None,
         })
     );
 
@@ -4031,7 +4064,8 @@ async fn signs_up_locks_and_signs_in() {
                 w.session,
                 Some(SessionView::SignedOut {
                     error: None,
-                    sign_up_unfinished: false
+                    sign_up_unfinished: false,
+                    keep_unlocked: None,
                 })
             )
         })
@@ -4061,6 +4095,30 @@ async fn signs_up_locks_and_signs_in() {
         .await;
     watch.until("signed in", Watch::ready).await;
     assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// A lock whose seed can't be deleted, which a restart would open, leaves
+/// the account open, saying why; asked again, it locks.
+#[tokio::test]
+async fn a_lock_that_cant_forget_the_seed_stays_open() {
+    let (client, platform, mut watch) = signed_up().await;
+    let seed_kept = async || {
+        let seed = platform.native.load_secret("seed".to_owned()).await;
+        seed.unwrap().is_some()
+    };
+    platform.clearing.forgets_failing.store(1, Ordering::SeqCst);
+    client.dispatch(Intent::Lock);
+    watch.until("the failure", disk_failed).await;
+    assert!(Watch::ready(&watch), "{:?}", watch.session);
+    assert!(seed_kept().await);
+
+    client.dispatch(Intent::Lock);
+    watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { error: None, .. }))
+        })
+        .await;
+    assert!(!seed_kept().await);
 }
 
 /// Signing out shows signed out only once the device holds nothing of the
@@ -4570,6 +4628,7 @@ async fn keeps_an_account_reset_by_another_client() {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);
@@ -9358,6 +9417,7 @@ async fn keeps_a_sign_up_the_server_may_yet_make() {
             Some(SessionView::SignedOut {
                 error: Some(error),
                 sign_up_unfinished,
+                keep_unlocked: None,
             }) => error.kind == kind && *sign_up_unfinished == unfinished,
             _ => false,
         }
@@ -10009,6 +10069,7 @@ async fn refuses_a_sign_up_for_its_invite_before_mailing() {
         Some(SessionView::SignedOut {
             error: Some(error),
             sign_up_unfinished: false,
+            keep_unlocked: None,
         }) => error.kind == ErrorKind::Invite,
         _ => false,
     };
@@ -10075,6 +10136,7 @@ async fn refuses_a_sign_up_by_email() {
             Some(SessionView::SignedOut {
                 error: Some(error),
                 sign_up_unfinished: false,
+                keep_unlocked: None,
             }) => *error == ErrorView::email_taken(),
             _ => false,
         })
@@ -10093,6 +10155,7 @@ async fn refuses_a_sign_up_by_email() {
             Some(SessionView::SignedOut {
                 error: Some(error),
                 sign_up_unfinished: false,
+                keep_unlocked: None,
             }) => error.kind == ErrorKind::Invite,
             _ => false,
         })
@@ -10141,6 +10204,7 @@ async fn finishes_a_sign_up_by_email_whose_answer_was_lost() {
             Some(SessionView::SignedOut {
                 error: Some(error),
                 sign_up_unfinished: true,
+                keep_unlocked: None,
             }) => error.kind == ErrorKind::Network,
             _ => false,
         })
@@ -11104,6 +11168,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept: SeedKept::Always,
     });
     {
         let mut servers = other.servers();
@@ -11887,6 +11952,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept: SeedKept::Always,
     });
     let client = Client::new(config(), platform.clone());
     let mut watch = Watch::new(&client);
@@ -12260,6 +12326,7 @@ async fn an_accounts_tasks_end_with_it() {
                 == Some(SessionView::SignedOut {
                     error: None,
                     sign_up_unfinished: false,
+                    keep_unlocked: None,
                 })
         })
         .await;
@@ -12482,6 +12549,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);
@@ -12706,6 +12774,7 @@ async fn finishes_a_sign_up_whose_answer_was_lost() {
             Some(SessionView::SignedOut {
                 error: Some(error),
                 sign_up_unfinished: true,
+                keep_unlocked: None,
             }) => error.kind == kind,
             _ => false,
         }
@@ -12777,6 +12846,7 @@ async fn one_client_at_a_time() {
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
         last_ms: AtomicU64::default(),
+        seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab);
     let mut second_watch = Watch::new(&second);

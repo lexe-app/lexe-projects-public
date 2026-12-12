@@ -281,6 +281,7 @@ impl Ctx {
             Intent::CancelCode => self.cancel_code(),
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.lock_account().await,
+            Intent::KeepUnlocked { keep } => self.keep_unlocked(keep).await,
             Intent::SignOut => self.sign_out().await,
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
@@ -1504,8 +1505,11 @@ impl Ctx {
         }
     }
 
-    /// Locks the account: its seed is gone before it shows as locked.
+    /// Locks the account: its seed is gone before it shows as locked. An
+    /// unlocked account whose seed can't be deleted, which a restart would
+    /// open, opens again, saying why, so that Lock can be asked again.
     async fn lock_account(&self) {
+        let keys = self.lock().unlocked.as_ref().map(|me| me.keys.clone());
         let Some(account) = self.end_session().await else {
             // A code awaited, which ending the session dropped, is given up.
             self.update(|state| {
@@ -1515,12 +1519,43 @@ impl Ctx {
             });
             return;
         };
-        let deleted = self.write(|p| p.store_secret(Self::SEED.into(), None));
-        let error = deleted.await.err().map(|e| e.view());
+        let error = match (self.forget_seed().await, keys) {
+            (Ok(()), _) => None,
+            (Err(e), Some(keys)) if !matches!(e, TaskError::Stopped) => {
+                let keys = Keys::from_seed_bytes(*keys.seed_bytes());
+                let epoch = self.lock().epoch;
+                self.unlock_with(&account, keys, epoch).await;
+                return self.error(e);
+            }
+            (Err(e), _) => Some(e.view()),
+        };
         self.set_session(Session::Locked {
             number: account.number,
             error,
         });
+    }
+
+    /// Keeps this device's choice to keep the account unlocked across
+    /// restarts, with the seed to match at once: switched off, the seed goes
+    /// before the choice is kept, so that a failure leaves the choice as it
+    /// was, and the session goes on with the seed in memory; switched on
+    /// while unlocked, the seed is kept after the choice.
+    async fn keep_unlocked(&self, keep: bool) {
+        let kept = async {
+            if !keep {
+                self.forget_seed().await?;
+            }
+            self.keep_json(Self::KEEP_UNLOCKED, Some(&keep)).await?;
+            self.update(|state| state.keep_unlocked = Some(keep));
+            let unlocked = self.lock().unlocked.clone();
+            match unlocked {
+                Some(me) if keep => self.keep_seed(me.epoch, &me.keys).await,
+                _ => Ok(()),
+            }
+        };
+        if let Err(e) = kept.await {
+            self.error(e);
+        }
     }
 
     /// Signs out once the device forgets the account, and its own identity,

@@ -1,7 +1,8 @@
 //! The browser's platform: tasks on the page's event loop, the global
 //! `fetch` and `WebSocket`, and storage in IndexedDB. A browser keeps nothing
-//! safer than the page that reads it, so secrets go to IndexedDB too, and the
-//! client keeps the account's seed in memory only.
+//! safer than the page that reads it, so secrets go to IndexedDB too, as they
+//! are, and the client keeps the account's seed there only while this
+//! browser's user chooses to.
 //!
 //! It runs in a window, a worker, or Node, which has the same timers, clock,
 //! `fetch` and `WebSocket`, but no IndexedDB.
@@ -30,7 +31,7 @@ use web_sys::{
 
 use crate::platform::{
     BoxFuture, CONNECT_TIMEOUT, HttpRequest, HttpResponse, Kept, KeptData,
-    Lease, Method, Platform, PlatformError, Socket, SocketMessage,
+    Lease, Method, Platform, PlatformError, SeedKept, Socket, SocketMessage,
 };
 
 /// The browser's [`Platform`].
@@ -688,8 +689,8 @@ impl Platform for WebPlatform {
         self.set_all(Self::KV, writes)
     }
 
-    fn keeps_secrets(&self) -> bool {
-        false
+    fn seed_kept(&self) -> SeedKept {
+        SeedKept::Chosen
     }
 
     fn load_secret(

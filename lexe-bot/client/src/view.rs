@@ -44,6 +44,11 @@ pub enum SessionView {
         /// answer lost: `sign_up` with its password finishes it, whatever
         /// else it says, and `discard_sign_up` forgets it.
         sign_up_unfinished: bool,
+        /// Whether this device keeps the account unlocked across restarts,
+        /// where its user chooses, as in a browser: `keep_unlocked` switches
+        /// it, and a sign-up, sign-in or unlock follows it. None where the
+        /// device always does, as the apps.
+        keep_unlocked: Option<bool>,
     },
     /// Signing up, signing in, recovering or unlocking.
     Working {
@@ -110,6 +115,8 @@ pub enum SessionView {
         account: String,
         /// Why the last unlock failed.
         error: Option<ErrorView>,
+        /// As `signed_out`'s.
+        keep_unlocked: Option<bool>,
     },
     /// lexe.bot's servers no longer take this version of the client, so it
     /// does nothing more, and the UI asks the user to update it, in
@@ -203,6 +210,9 @@ pub struct AccountView {
     pub attach: Option<AttachState>,
     /// How this device's copy of the account's log stands.
     pub sync: SyncView,
+    /// As the `signed_out` session's. Switched off, the device forgets the
+    /// seed at once, and the session goes on; on, it keeps it at once.
+    pub keep_unlocked: Option<bool>,
 }
 
 /// Where a `delete_account` is, tagged by its `kind`. Once it is done, the

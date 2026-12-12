@@ -12,9 +12,9 @@
 //! - [`wallet`]: connecting a wallet, and disconnecting it.
 //!
 //! What the device keeps, through the platform: its own identity and the
-//! account's seed as secrets, the latter only where the platform keeps
-//! secrets safely, and the account's sealed seed, so that it can unlock
-//! offline.
+//! account's seed as secrets, the latter where the platform keeps secrets
+//! safely or the user chose to stay unlocked, and the account's sealed seed,
+//! so that it can unlock offline.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,7 +55,8 @@ use crate::{
     intent::{Intent, Secret},
     keys::{Device, Keys},
     platform::{
-        BoxFuture, DEVICE_SECRET, Lease, MaybeSendSync, Platform, PlatformError,
+        BoxFuture, DEVICE_SECRET, Lease, MaybeSendSync, Platform,
+        PlatformError, SeedKept,
     },
     remote::{
         accounts::{AwaitingCode, EmailFlow, NewRecovery},
@@ -702,7 +703,8 @@ impl Ctx {
     }
 
     /// Lets the lease go to the client that asked, once what this one wrote
-    /// is stored: the account locks here.
+    /// is stored: the session ends here, and what the device keeps, its
+    /// seed too, stays for that client.
     async fn release(&self) {
         self.flush_outbox().await;
         self.end_session().await;
@@ -737,6 +739,9 @@ impl Ctx {
     const DEVICE: &str = DEVICE_SECRET;
     const ACCOUNT: &str = "account";
     const SEED: &str = "seed";
+    /// This device's choice to keep the account unlocked, as JSON, where
+    /// the platform leaves it to the user: absent while never made.
+    const KEEP_UNLOCKED: &str = "keep-unlocked";
     /// How often storage that another client holds up is tried again.
     const BLOCKED_RETRY: Duration = match cfg!(test) {
         true => Duration::from_millis(10),
@@ -785,10 +790,22 @@ impl Ctx {
     }
 
     /// The account the device keeps, if any, with its keys if it keeps the
-    /// seed.
+    /// seed. The client takes this device's choice to keep it, if any.
     async fn load(
         &self,
     ) -> Result<Option<(StoredAccount, Option<Keys>)>, TaskError> {
+        if self.platform.seed_kept() == SeedKept::Chosen {
+            // On unless switched off, and read leniently, as no secret.
+            let kept = self.platform.load(Self::KEEP_UNLOCKED.into()).await?;
+            let keep = kept.and_then(|json| serde_json::from_slice(&json).ok());
+            let keep = keep.unwrap_or(true);
+            self.update(|state| state.keep_unlocked = Some(keep));
+            // A seed kept with the choice off, as a switch cut short would
+            // leave it, goes unread; one that won't go is tried next start.
+            if !keep && let Err(e) = self.forget_seed().await {
+                tracing::warn!("Couldn't forget a kept seed: {e}");
+            }
+        }
         let device = self.platform.load_secret(Self::DEVICE.into()).await?;
         let account = self.platform.load(Self::ACCOUNT.into()).await?;
         let account = account
@@ -815,7 +832,7 @@ impl Ctx {
                 self.new_device().await?
             }
         };
-        let seed = match account.is_some() && self.platform.keeps_secrets() {
+        let seed = match account.is_some() && self.keeps_seed() {
             true => self.platform.load_secret(Self::SEED.into()).await?,
             false => None,
         };
@@ -839,16 +856,23 @@ impl Ctx {
     }
 
     /// Deletes everything the device keeps, then gives it a new identity, as
-    /// the last was the account's.
+    /// the last was the account's. The choice to keep an account unlocked is
+    /// the device's, so it is kept again.
     async fn clear_device(&self) -> Result<(), TaskError> {
         self.write(|p| p.clear()).await?;
         let device = self.new_device().await?;
         self.lock().device = Some(device);
-        Ok(())
+        match self.read_state(|state| state.keep_unlocked).flatten() {
+            Some(keep) =>
+                self.keep_json(Self::KEEP_UNLOCKED, Some(&keep)).await,
+            None => Ok(()),
+        }
     }
 
-    /// Keeps `account`, and its seed where the platform keeps secrets
-    /// safely, unless the attempt `epoch` names was overtaken.
+    /// Keeps `account`, and its seed where [`Self::keeps_seed`], unless the
+    /// attempt `epoch` names was overtaken. A seed kept beside another
+    /// account's record goes first, so that wherever the writes are cut
+    /// short, a record is kept with its own seed or none.
     async fn keep(
         &self,
         epoch: u64,
@@ -856,6 +880,10 @@ impl Ctx {
         keys: &Keys,
     ) -> Result<(), TaskError> {
         self.check_epoch(epoch)?;
+        let stored = self.lock().account.clone();
+        if stored.is_some_and(|kept| kept.sealed_seed != account.sealed_seed) {
+            self.forget_seed().await?;
+        }
         self.keep_account(account).await?;
         self.keep_seed(epoch, keys).await
     }
@@ -872,21 +900,39 @@ impl Ctx {
         Ok(())
     }
 
-    /// Keeps the seed where the platform keeps secrets safely, unless the
-    /// attempt `epoch` names was overtaken. A lock or sign-out that overtook
-    /// it while the seed was stored runs once it ends, and deletes the seed.
+    /// Keeps the seed where [`Self::keeps_seed`], unless the attempt `epoch`
+    /// names was overtaken. A lock or sign-out that overtook it while the
+    /// seed was stored runs once it ends, and deletes the seed.
     async fn keep_seed(
         &self,
         epoch: u64,
         keys: &Keys,
     ) -> Result<(), TaskError> {
         self.check_epoch(epoch)?;
-        if self.platform.keeps_secrets() {
+        if self.keeps_seed() {
             let seed = keys.seed_bytes().to_vec();
             self.write(|p| p.store_secret(Self::SEED.into(), Some(seed)))
                 .await?;
         }
         self.check_epoch(epoch)
+    }
+
+    /// Deletes the account's kept seed, if any.
+    async fn forget_seed(&self) -> Result<(), TaskError> {
+        self.write(|p| p.store_secret(Self::SEED.into(), None))
+            .await
+    }
+
+    /// Whether the device keeps the account's seed across restarts: always
+    /// where the platform keeps secrets safely, else while this device's
+    /// user chooses to.
+    fn keeps_seed(&self) -> bool {
+        match self.platform.seed_kept() {
+            SeedKept::Always => true,
+            SeedKept::Chosen => self
+                .read_state(|state| state.keep_unlocked == Some(true))
+                .unwrap_or(false),
+        }
     }
 
     /// The value kept under `key`, as JSON, if any.
@@ -1218,6 +1264,11 @@ impl Ctx {
             current
         });
         set == Some(true)
+    }
+
+    /// Reads the client's state, if the client is still there.
+    fn read_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
+        Some(self.client.upgrade()?.read(read))
     }
 
     /// Changes the client's state, if the client is still there.
