@@ -1495,6 +1495,7 @@ async fn account(
             plan_methods: Vec::new(),
             topup_methods: Vec::new(),
             lexe_read_only: false,
+            plan_free_months: 0,
         },
         homes: Vec::new(),
         wallet: None,

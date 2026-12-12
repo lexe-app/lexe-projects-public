@@ -2884,6 +2884,7 @@ pub(crate) mod test {
                 plan_methods: Vec::new(),
                 topup_methods: Vec::new(),
                 lexe_read_only: false,
+                plan_free_months: 0,
             };
             Ok(CreditsResponse {
                 balance_micro,

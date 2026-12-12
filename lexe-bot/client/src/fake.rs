@@ -175,6 +175,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     plan_methods: vec![PayMethod::Card, PayMethod::Wallet],
     topup_methods: vec![PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice],
     lexe_read_only: false,
+    plan_free_months: 0,
 });
 
 /// The password that the fake treats as wrong.

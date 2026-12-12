@@ -805,6 +805,11 @@ pub struct Offer {
     /// so that it pays nothing. False from a server before this field.
     #[serde(default)]
     pub lexe_read_only: bool,
+    /// The months free with the account's first payment for the plan, after
+    /// those it pays for. 0 once it has paid, where none are offered, or
+    /// from a server before this field.
+    #[serde(default)]
+    pub plan_free_months: u32,
 }
 
 /// Where an account's plan stands.
@@ -2353,9 +2358,10 @@ pub struct Charged {
 pub struct BooksSummary {
     /// The payments by method and purpose, a cell for each pair paid.
     pub takings: Vec<Takings>,
-    /// The months of the plan that payments of more than $0 granted.
+    /// The months of the plan that payments of more than $0 paid for.
     pub plan_months_sold: u64,
-    /// The months of the plan granted for $0, as comps are.
+    /// The months of the plan granted for $0, as comps and a first
+    /// payment's free months are.
     pub plan_months_given: u64,
     /// Credit that top-ups granted, in USD micro-dollars, and what of it was
     /// bought: the rest paid off debts.
@@ -3442,6 +3448,7 @@ mod test {
                 PayMethod::Invoice,
             ],
             lexe_read_only: false,
+            plan_free_months: 1,
         }
     }
 
@@ -3455,6 +3462,7 @@ mod test {
             "plan_methods": ["card", "wallet"],
             "topup_methods": ["card", "wallet", "invoice"],
             "lexe_read_only": false,
+            "plan_free_months": 1,
         })
     }
 
@@ -4021,6 +4029,20 @@ mod test {
         older.as_object_mut().unwrap().remove("lexe_read_only");
         let older = serde_json::from_value::<Offer>(older).unwrap();
         assert_eq!(older, offer());
+    }
+
+    /// A client reads a server's offer from before free months as offering
+    /// none.
+    #[test]
+    fn an_older_offer_has_no_free_months() {
+        let mut older = offer_json();
+        older.as_object_mut().unwrap().remove("plan_free_months");
+        let older = serde_json::from_value::<Offer>(older).unwrap();
+        let none = Offer {
+            plan_free_months: 0,
+            ..offer()
+        };
+        assert_eq!(older, none);
     }
 
     #[test]

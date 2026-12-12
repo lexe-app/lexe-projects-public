@@ -4575,6 +4575,7 @@ mod test {
                 plan_methods: vec![api::PayMethod::Card],
                 topup_methods: vec![api::PayMethod::Card],
                 lexe_read_only: false,
+                plan_free_months: 0,
             },
             wallet: None,
             card_subscription: false,

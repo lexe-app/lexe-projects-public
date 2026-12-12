@@ -3748,6 +3748,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
         WirePayMethod::Invoice,
     ],
     lexe_read_only: false,
+    plan_free_months: 0,
 });
 
 /// Signs up, and says the recovery code is saved; returns it.
