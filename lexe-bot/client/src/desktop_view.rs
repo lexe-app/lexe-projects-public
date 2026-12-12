@@ -4,21 +4,26 @@
 //! that client sends back.
 //!
 //! Opening a view wakes the desktop, as a request of the person's does, and
-//! waits for its home to come up. Each stream then goes as lexe.cloud's own
-//! viewer's does: the relay passes on the host's attestation for a fresh
-//! nonce, which the client verifies as provisioning does; the view agrees a
-//! session bound to the screen with that host (`lexe_cloud_core::session`),
-//! and opens the screen under it. Every binary message is sealed with the
-//! session's key, so the relay in between sees, and can change, nothing but
-//! ciphertext: a message from the host that fails to open, or any text from
-//! it, closes the view as tampered.
+//! waits until its home's computer is ready. Each stream then goes as
+//! lexe.cloud's own viewer's does: the relay passes on the host's attestation
+//! for a fresh nonce, which the client verifies as provisioning does; the view
+//! agrees a session bound to the screen with that host
+//! (`lexe_cloud_core::session`), and opens the screen under it. Every binary
+//! message is sealed with the session's key, so the relay in between sees, and
+//! can change, nothing but ciphertext: a message from the host that fails to
+//! open, or any text from it, closes the view as tampered.
 //!
 //! A stream that drops is opened again, each time under a new session, after
 //! each of [`RECONNECT_WAITS`] in turn, until it opens or the desktop is found
-//! asleep. A host that fails its check, or a tampered stream, closes the view
-//! for good. A message over `MAX_MESSAGE` closes the socket as the relay's
-//! own close would, so the view takes it as a drop rather than tampering; a
-//! relay can drop a stream anyway, and the reconnects are bounded.
+//! asleep. A first open is tried again, after waking the home anew, if the
+//! host refuses the session, as it does until the desktop is up, or if it
+//! finds the desktop asleep, as a home that just slept may still read online;
+//! but only for `ADMITS_WITHIN` once the computer is ready. Any other
+//! failure of a first open closes the view. A host that fails its check, or
+//! a tampered stream, closes the view for good. A message over `MAX_MESSAGE`
+//! closes the socket as the relay's own close would, so the view takes it as a
+//! drop rather than tampering; a relay can drop a stream anyway, and the
+//! reconnects are bounded.
 //!
 //! The relay can't see input in the sealed stream, so only the view's reports
 //! of the person's input, at most one every [`REPORT_EVERY`], keep the desktop
@@ -68,7 +73,7 @@ use ts_rs::TS;
 use crate::{
     client::{Effect, Inner},
     platform::{Socket, SocketMessage},
-    view::{ErrorView, HomeState},
+    view::{ComputerView, ErrorView, HomeState},
 };
 
 /// The least time between two reports of the person's input: lexe.cloud's
@@ -98,9 +103,9 @@ pub(crate) const STAYED_OPEN: Duration = match cfg!(test) {
     false => Duration::from_secs(30),
 };
 
-/// How often a view looks at its home while the desktop wakes, and at the
-/// account while the screen is open.
-const LOOK_EVERY: Duration = match cfg!(test) {
+/// How often a view looks at its home while the desktop wakes, or tries its
+/// first open again, and at the account while the screen is open.
+pub(crate) const LOOK_EVERY: Duration = match cfg!(test) {
     true => Duration::from_millis(20),
     false => Duration::from_secs(1),
 };
@@ -112,8 +117,17 @@ const WAKE_SHOWS: Duration = match cfg!(test) {
     false => Duration::from_secs(10),
 };
 
-/// The longest a view waits for its home to come up.
-const WAKE_BOUND: Duration = match cfg!(test) {
+/// How long after its computer is ready a host may still refuse a session.
+/// It admits one only once the desktop is up, which it waits for at most
+/// 60 s, and the desktop takes a few seconds of its own besides.
+pub(crate) const ADMITS_WITHIN: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(90),
+};
+
+/// The longest a view takes to open its screen first, waiting for the
+/// desktop to come up and trying again included.
+pub(crate) const WAKE_BOUND: Duration = match cfg!(test) {
     true => Duration::from_secs(5),
     false => Duration::from_secs(10 * 60),
 };
@@ -261,6 +275,10 @@ type Closing = (DesktopClosed, String);
 enum Attempt {
     /// It opened, and dropped after it stayed open for `lasted`.
     Dropped { lasted: Duration },
+    /// The desktop sleeps.
+    Asleep,
+    /// The host refused the session, as `why` says.
+    Refused { why: String },
     /// It failed in a way a later attempt may not, as `why` says.
     Failed { why: String },
     /// The view closes.
@@ -293,6 +311,9 @@ pub(crate) enum DesktopFailure {
     Asleep,
     /// The host failed its check, as `why` says: it is not trusted.
     Untrusted { why: String },
+    /// The host refused the session, as `why` says: it does until the
+    /// container runs, which gives the container its owner.
+    Refused { why: String },
     /// Anything else, as `why` says.
     Failed { why: String },
 }
@@ -499,41 +520,77 @@ impl View {
     /// Wakes `home`'s desktop, then opens its screen, and opens it again
     /// after each drop while that may help: why the view closes.
     async fn drive(&self, home: HomeId) -> Closing {
-        if let Err(closing) = self.wait_awake(home).await {
+        if let Err(closing) = self.open_first(home).await {
             return closing;
         }
         let mut waits = RECONNECT_WAITS.iter();
-        let mut opened = false;
         loop {
-            match self.attempt(opened).await {
-                Attempt::Closed(closing) => return closing,
-                // Only a stream that opened is opened again.
-                Attempt::Failed { why } if !opened =>
-                    return (DesktopClosed::Failed, why),
-                Attempt::Failed { .. } => (),
-                Attempt::Dropped { lasted } => {
-                    opened = true;
-                    if lasted >= STAYED_OPEN {
-                        waits = RECONNECT_WAITS.iter();
-                    }
-                }
-            }
             let Some(wait) = waits.next() else {
                 return (DesktopClosed::Dropped, words::DROPPED.into());
             };
             self.set_step(DesktopStep::Reconnecting);
             self.client.platform.sleep(*wait).await;
+            match self.attempt(true).await {
+                Attempt::Closed(closing) => return closing,
+                Attempt::Asleep =>
+                    return (DesktopClosed::Slept, words::SLEPT.into()),
+                Attempt::Dropped { lasted } if lasted >= STAYED_OPEN =>
+                    waits = RECONNECT_WAITS.iter(),
+                Attempt::Dropped { .. }
+                | Attempt::Refused { .. }
+                | Attempt::Failed { .. } => (),
+            }
+        }
+    }
+
+    /// Wakes `home`'s desktop and opens its screen, until the stream first
+    /// drops; or why the view closes.
+    async fn open_first(&self, home: HomeId) -> Result<(), Closing> {
+        let bound_at = self.now() + WAKE_BOUND.as_millis() as u64;
+        // When the wait last saw the computer turn ready, or first saw it so.
+        let mut ready_at = 0;
+        let mut retrying = false;
+        loop {
+            let waited = self.wait_awake(home, bound_at).await?;
+            if waited || !retrying {
+                ready_at = self.now();
+            }
+
+            // A host refuses a session until the desktop is up, a moment
+            // after its computer is ready, and a home whose desktop just
+            // slept may still read online. So an open the host refuses, or
+            // that finds the desktop asleep, is tried again, after the wake
+            // and the wait, until the host should have admitted it.
+            let closing = match self.attempt(retrying && !waited).await {
+                Attempt::Dropped { .. } => return Ok(()),
+                Attempt::Closed(closing) => return Err(closing),
+                Attempt::Failed { why } =>
+                    return Err((DesktopClosed::Failed, why)),
+                Attempt::Refused { why } => (DesktopClosed::Failed, why),
+                Attempt::Asleep => (DesktopClosed::Slept, words::SLEPT.into()),
+            };
+            let next_at = self.now() + LOOK_EVERY.as_millis() as u64;
+            let admits_by = ready_at + ADMITS_WITHIN.as_millis() as u64;
+            if next_at >= admits_by.min(bound_at) {
+                return Err(closing);
+            }
+            retrying = true;
+            self.client.platform.sleep(LOOK_EVERY).await;
         }
     }
 
     /// Wakes `home`'s desktop as a request of the person's does, and waits
-    /// until the home is up: or why the view closes.
-    async fn wait_awake(&self, home: HomeId) -> Result<(), Closing> {
+    /// until its computer is ready, at most until `bound_at`: whether it
+    /// waited at all, showing the wake; or why the view closes.
+    async fn wait_awake(
+        &self,
+        home: HomeId,
+        bound_at: u64,
+    ) -> Result<bool, Closing> {
         self.client.run(vec![Effect::Ready { home, make: false }]);
-        let began = self.now();
-        let shows_at = began + WAKE_SHOWS.as_millis() as u64;
-        let bound_at = began + WAKE_BOUND.as_millis() as u64;
+        let shows_at = self.now() + WAKE_SHOWS.as_millis() as u64;
         let mut woke = false;
+        let mut waited = false;
         loop {
             let state = self.client.read(|state| {
                 let account = state.session.account()?;
@@ -547,8 +604,15 @@ impl View {
             // Until its wake shows, the home's state may be the last wake's.
             let shown = woke || now >= shows_at;
             match state {
-                Some(HomeState::Online { .. } | HomeState::Halted { .. }) =>
-                    return Ok(()),
+                Some(HomeState::Online { computer }) => match computer {
+                    ComputerView::Ready => return Ok(waited),
+                    ComputerView::Failed =>
+                        return Err((
+                            DesktopClosed::Failed,
+                            words::COMPUTER_FAILED.into(),
+                        )),
+                    ComputerView::Starting | ComputerView::Absent => (),
+                },
                 Some(HomeState::Waking { .. }) => woke = true,
                 Some(HomeState::Failed { error }) if shown =>
                     return Err((DesktopClosed::Failed, error.message)),
@@ -563,16 +627,21 @@ impl View {
             if now >= bound_at {
                 return Err((DesktopClosed::Failed, words::UNWOKEN.into()));
             }
+            if !waited {
+                waited = true;
+                self.set_step(DesktopStep::Waking);
+            }
             self.client.platform.sleep(LOOK_EVERY).await;
         }
     }
 
     /// Checks the desktop's host, agrees a session with it, and opens the
-    /// screen under it until the stream ends. While `reconnecting`, the view
-    /// shows that alone until the screen opens.
-    async fn attempt(&self, reconnecting: bool) -> Attempt {
+    /// screen under it until the stream ends. While `quiet`, as it opens the
+    /// screen again or tries a first open again, the view shows the step it
+    /// is at until the screen opens.
+    async fn attempt(&self, quiet: bool) -> Attempt {
         let step = |step| {
-            if !reconnecting {
+            if !quiet {
                 self.set_step(step);
             }
         };
@@ -818,10 +887,10 @@ impl Open {
 impl From<DesktopFailure> for Attempt {
     fn from(failure: DesktopFailure) -> Self {
         match failure {
-            DesktopFailure::Asleep =>
-                Self::Closed((DesktopClosed::Slept, words::SLEPT.into())),
+            DesktopFailure::Asleep => Self::Asleep,
             DesktopFailure::Untrusted { why } =>
                 Self::Closed((DesktopClosed::Untrusted, why)),
+            DesktopFailure::Refused { why } => Self::Refused { why },
             DesktopFailure::Failed { why } => Self::Failed { why },
         }
     }
@@ -860,4 +929,6 @@ mod words {
         "A message from the host failed to verify, so the desktop closed.";
     pub(super) const NOT_CLOUD: &str = "Only a cloud home has a desktop.";
     pub(super) const UNWOKEN: &str = "The desktop didn't wake. Try again.";
+    /// As the home's row says of a failed computer.
+    pub(super) const COMPUTER_FAILED: &str = "Its computer failed to start.";
 }

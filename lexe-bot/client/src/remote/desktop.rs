@@ -9,6 +9,7 @@ use std::time::Duration;
 use lexe_cloud_attest::Expect;
 use lexe_cloud_core::{
     attest::Nonce,
+    hostd_api::HostdErrorKind,
     session::{
         self, AgreeError, ClientKey, SessionRequest, SessionResponse,
         StreamKind,
@@ -19,7 +20,10 @@ use ring::rand::SystemRandom;
 
 use crate::{
     desktop_view::{DesktopFailure, DesktopHost, DesktopStream, MAX_MESSAGE},
-    remote::{Ctx, TaskError},
+    remote::{
+        Ctx, TaskError,
+        http::{ApiError, Server},
+    },
     verification::Host,
 };
 
@@ -93,7 +97,19 @@ impl Ctx {
             .cloud
             .post::<_, SessionResponse>(&path, &request, Some(&token))
             .await
-            .map_err(|e| failed(e.into()))?;
+            .map_err(|e| match e {
+                // The host's own refusal, which it gives until the container
+                // runs, as the container gets its owner only then.
+                ApiError::Refused {
+                    server: Server::Cloud,
+                    status: Some(403),
+                    code,
+                    message,
+                    ..
+                } if code == HostdErrorKind::NotOwner.code() =>
+                    DesktopFailure::Refused { why: message },
+                e => failed(e.into()),
+            })?;
         let key =
             session::agree(&request, &response, client_key, &host.cert_key)
                 .map_err(|e| match e {

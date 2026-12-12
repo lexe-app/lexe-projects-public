@@ -17,12 +17,16 @@ use ring::agreement::{
 
 use super::*;
 use crate::desktop_view::{
-    DesktopClosed, DesktopStep, DesktopView, DesktopViewEvent, RECONNECT_WAITS,
-    REPORT_EVERY, STAYED_OPEN,
+    ADMITS_WITHIN, DesktopClosed, DesktopStep, DesktopView, DesktopViewEvent,
+    LOOK_EVERY, RECONNECT_WAITS, REPORT_EVERY, STAYED_OPEN, WAKE_BOUND,
 };
 
 /// The VNC server's greeting, which the fake host sends first on a stream.
 const GREETING: &[u8] = b"RFB 003.008\n";
+
+/// hostd's refusal of a session for a container that has no owner, or that
+/// it doesn't have.
+const NOT_OWNER: &str = "Not signed by the container's owner";
 
 /// The fake host's screen: the sessions it agreed and the streams opened.
 #[derive(Default)]
@@ -31,6 +35,11 @@ pub(super) struct FakeScreen {
     sign: Signing,
     /// Refuses every open, as for a session that expired.
     late: bool,
+    /// How many sessions it refuses before it agrees one, as hostd refuses
+    /// each until its container runs, which gives the container its owner.
+    refusals: usize,
+    /// When each session was asked for, refused or not.
+    asked: Vec<tokio::time::Instant>,
     /// Each session agreed, in order.
     agreed: Vec<Agreed>,
     /// Each stream opened, in order, until the test drops it.
@@ -84,11 +93,20 @@ impl Servers {
         let request = parse::<SessionRequest>(body)?;
         let host = self.host.as_ref().unwrap();
         let owner = self.cloud_user.unwrap();
-        if request.container_id != host.tenant
+        let screen = &mut self.screen;
+        screen.asked.push(tokio::time::Instant::now());
+        let unowned = screen.refusals > 0;
+        screen.refusals = screen.refusals.saturating_sub(1);
+        if unowned
+            || request.container_id != host.tenant
             || request.verify(&owner).is_err()
         {
-            let msg = "Not signed by the container's owner";
-            return Err(refused(403, BotErrorKind::Unauthorized, msg));
+            let not_owner = ErrorResponse {
+                code: HostdErrorKind::NotOwner.code(),
+                msg: NOT_OWNER.to_owned(),
+                data: None,
+            };
+            return Err((403, not_owner));
         }
 
         let rng = SystemRandom::new();
@@ -204,6 +222,8 @@ struct Opened {
     view: DesktopView,
     /// What the home's sessions received.
     received: Arc<Mutex<Vec<ToHome>>>,
+    /// What the home's sessions are to send.
+    sends: Arc<Mutex<Vec<ToClient>>>,
 }
 
 impl Opened {
@@ -213,9 +233,23 @@ impl Opened {
 
     /// Opens the view once `set` has set the servers up.
     async fn with(set: impl FnOnce(&mut Servers)) -> Self {
+        Self::on(ComputerState::Ready, set).await
+    }
+
+    /// Opens the view, on the home online with its computer `computer`, once
+    /// `set` has set the servers up.
+    async fn on(
+        computer: ComputerState,
+        set: impl FnOnce(&mut Servers),
+    ) -> Self {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        let (received, _) = lexebot_heard(&platform, &client, home);
+        lexebot_greets(&platform, &client, home, vec![status(computer)]);
+        let (received, sends) = {
+            let servers = platform.servers();
+            let lexebot = &servers.lexebots[&home];
+            (lexebot.received.clone(), lexebot.sends.clone())
+        };
         watch.until("online", online(home)).await;
         set(&mut platform.servers());
         let view = client.desktop_view(&home.to_string());
@@ -224,7 +258,20 @@ impl Opened {
             platform,
             view,
             received,
+            sends,
         }
+    }
+
+    /// The home's computer turns `computer`, as its next status says.
+    fn computer(&self, computer: ComputerState) {
+        self.sends.lock().unwrap().push(status(computer));
+    }
+
+    /// How many times the view asked the relay for the host or a session.
+    fn relayed(&self) -> usize {
+        let servers = self.platform.servers();
+        let relayed = servers.urls.iter().filter(|u| u.contains("/relay/"));
+        relayed.count()
     }
 
     async fn next(&self) -> DesktopViewEvent {
@@ -633,6 +680,131 @@ async fn a_view_closes_for_each_cause() {
     assert_eq!(view.next().await, event);
 }
 
+/// A view opened on a home online whose computer isn't ready, as it starts
+/// or before the home's first status, shows the wake and asks nothing of the
+/// host until the computer is ready. Then it opens the screen.
+#[tokio::test]
+async fn waits_for_the_computer_to_open_the_screen() {
+    for computer in [ComputerState::Starting, ComputerState::Absent] {
+        let opened = Opened::on(computer, |_| ()).await;
+        tokio::time::pause();
+        assert_eq!(opened.next().await, step(DesktopStep::Waking));
+        tokio::time::sleep(WAKE_BOUND / 2).await;
+        assert_eq!(opened.relayed(), 0, "{computer:?}");
+
+        opened.computer(ComputerState::Ready);
+        opened.open().await;
+        tokio::time::resume();
+    }
+}
+
+/// The wait for the computer ends at the wake's bound, if the computer is
+/// never ready; at once if it fails, saying so as the home's row does; and
+/// at once if the account locks. None asks anything of the host.
+#[tokio::test]
+async fn the_wait_ends_at_the_bound_or_a_failure_or_a_lock() {
+    let opened = Opened::on(ComputerState::Starting, |_| ()).await;
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let why = opened.closed(DesktopClosed::Failed).await;
+    assert_eq!(why, "The desktop didn't wake. Try again.");
+    assert!(began.elapsed() >= WAKE_BOUND - LOOK_EVERY * 5);
+    assert_eq!(opened.relayed(), 0);
+    tokio::time::resume();
+
+    let opened = Opened::on(ComputerState::Starting, |_| ()).await;
+    opened.computer(ComputerState::Failed);
+    let why = opened.closed(DesktopClosed::Failed).await;
+    assert_eq!(why, "Its computer failed to start.");
+    assert_eq!(opened.relayed(), 0);
+
+    let opened = Opened::on(ComputerState::Starting, |_| ()).await;
+    opened.client.dispatch(Intent::Lock);
+    let why = opened.closed(DesktopClosed::Failed).await;
+    assert_eq!(why, ErrorView::locked().message);
+    assert_eq!(opened.relayed(), 0);
+}
+
+/// A host refuses a session until the desktop is up, which may be a moment
+/// after the computer is ready. A view tries a refused first open again,
+/// whether it waited for the computer or found it ready, until the host
+/// admits one.
+#[tokio::test]
+async fn tries_a_refused_first_open_again() {
+    let refused = |s: &mut Servers| s.screen.refusals = 3;
+    let opened = Opened::on(ComputerState::Starting, refused).await;
+    opened.computer(ComputerState::Ready);
+    opened.open().await;
+    assert_eq!(opened.screen(|s| s.asked.len()), 4);
+
+    let opened = Opened::with(refused).await;
+    opened.open().await;
+    assert_eq!(opened.screen(|s| s.asked.len()), 4);
+}
+
+/// A refusal that never ends closes the view with the host's words once the
+/// host should have admitted a session, asking at most once a look.
+#[tokio::test]
+async fn a_refusal_that_never_ends_closes_the_view() {
+    let opened = Opened::with(|s| s.screen.refusals = usize::MAX).await;
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    assert_eq!(opened.closed(DesktopClosed::Failed).await, NOT_OWNER);
+    assert!(began.elapsed() >= ADMITS_WITHIN - LOOK_EVERY * 5);
+    assert!(began.elapsed() <= ADMITS_WITHIN);
+
+    let asked = opened.screen(|s| s.asked.clone());
+    let most = ADMITS_WITHIN.as_millis() / LOOK_EVERY.as_millis();
+    assert!(asked.len() > 1 && asked.len() <= most as usize, "{asked:?}");
+    assert!(asked.windows(2).all(|w| w[1] - w[0] >= LOOK_EVERY));
+}
+
+/// A home that read online with its computer ready, as one whose desktop
+/// just slept may, and whose host refuses the session, is woken once it
+/// reads asleep, and the screen opens once the desktop is up again.
+#[tokio::test]
+async fn wakes_a_refused_home_that_turns_asleep() {
+    let opened = Opened::with(|s| s.screen.refusals = usize::MAX).await;
+    tokio::time::pause();
+    let home = *opened.platform.servers().homes.keys().next().unwrap();
+    while opened.next().await != step(DesktopStep::Connecting) {}
+    let refused = async || opened.screen(|s| !s.asked.is_empty());
+    poll_until("refused", refused).await;
+
+    // The desktop sleeps, so the view waits for it again, and wakes it.
+    {
+        let mut servers = opened.platform.servers();
+        servers.asleep = true;
+        servers.lexebots.remove(&home);
+        servers.hold_wakes = true;
+    }
+    assert_eq!(opened.next().await, step(DesktopStep::Waking));
+    opened.screen(|s| s.refusals = 0);
+    let ready = vec![status(ComputerState::Ready)];
+    lexebot_greets(&opened.platform, &opened.client, home, ready);
+    opened.platform.servers().hold_wakes = false;
+
+    opened.open().await;
+    assert_eq!(opened.platform.servers().wakes, 1);
+}
+
+/// Any failure of a first open but the host's refusal closes the view at
+/// once, whether it waited for the computer or found it ready.
+#[tokio::test]
+async fn closes_on_another_failure_of_a_first_open() {
+    let late = |s: &mut Servers| s.screen.late = true;
+    let opened = Opened::on(ComputerState::Starting, late).await;
+    opened.computer(ComputerState::Ready);
+    let why = opened.closed(DesktopClosed::Failed).await;
+    assert_eq!(why, "Can't reach lexe.cloud. Try again.");
+    assert_eq!(opened.screen(|s| s.asked.len()), 1);
+
+    let opened = Opened::with(late).await;
+    let why = opened.closed(DesktopClosed::Failed).await;
+    assert_eq!(why, "Can't reach lexe.cloud. Try again.");
+    assert_eq!(opened.screen(|s| s.asked.len()), 1);
+}
+
 /// The changes of control of the desktop that `received` holds: each one's
 /// `take`.
 fn controls(received: &Mutex<Vec<ToHome>>) -> Vec<bool> {
@@ -642,4 +814,25 @@ fn controls(received: &Mutex<Vec<ToHome>>) -> Vec<bool> {
         _ => None,
     });
     controls.collect()
+}
+
+/// The view's event of step `step`.
+fn step(step: DesktopStep) -> DesktopViewEvent {
+    DesktopViewEvent::Step { step }
+}
+
+/// A status as `lexebot`'s, with its computer `computer` and nothing
+/// running.
+fn status(computer: ComputerState) -> ToClient {
+    ToClient::Status {
+        computer,
+        runs: Vec::new(),
+        sandbox: None,
+        lexebot: None,
+        update: None,
+        halted: None,
+        disk: None,
+        changes_files: false,
+        enclaves: None,
+    }
 }
