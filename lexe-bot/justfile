@@ -1,6 +1,9 @@
 # lexe.bot's crates in the public workspace (`..`), and lexe.cloud's browser
-# driver, which `lexebot` drives its browser with. Recipes run in this
-# directory.
+# driver, which `lexebot` drives its browser with; the web client, `web/`; and
+# the app, `app/`. Recipes run in this directory.
+
+# The Flutter app and its Rust side: `just app <recipe>`.
+mod app
 
 # The recipes check these crates alone, so that lexe.cloud's others never fail
 # them.
@@ -14,6 +17,7 @@ ai-rust-ci:
     just cargo-clippy
     just cargo-clippy --features lexe-bot-client/uniffi
     just wasm-check
+    just app rs-check
 
 cargo-check *args:
     cargo check {{ crates }} --all-targets {{ args }}
@@ -91,3 +95,51 @@ _wasm command args:
     CC_wasm32_unknown_unknown="$clang/bin/clang" \
         AR_wasm32_unknown_unknown="$bintools/bin/llvm-ar" \
         cargo {{ command }} --target wasm32-unknown-unknown {{ args }}
+
+# --- Web client --- #
+
+# Run the web client on the fake client under Vite, on :5173.
+web-dev: web-install web-wasm
+    cd web && npm run dev
+
+# Install the web client's dependencies from the lockfile.
+web-install:
+    cd web && npm install --no-fund --no-audit
+
+# Build the web client to web/out/, running `client` (web/src/lib/client.ts):
+# `fake`, `staging` or `prod`.
+web-build client="fake": web-install web-wasm
+    cd web && VITE_LEXE_BOT_CLIENT={{ client }} npm run build
+
+# Build the clients' core for browsers into web/wasm/.
+web-wasm: (wasm-build "web/wasm")
+
+# Where `web-shots` leaves its screenshots: `LEXE_BOT_WEB_SCREENSHOTS`, else
+# `screenshots` in web/.
+web_screenshots := env("LEXE_BOT_WEB_SCREENSHOTS", "screenshots")
+
+# Screenshot each of the fake's scenarios (web/src/lib/client.ts), and pages
+# past their first such as the credit page, or only those `names`
+# (web/scripts/shots.mjs), in Chromium and WebKit, on a desktop and a phone,
+# light and dark, with a report of what has focus in each. Installing
+# Playwright's browsers leaves other versions' in place.
+[doc("Screenshot the web client on the fake, or only its pages `names`")]
+web-shots *names: web-install web-wasm
+    cd web && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install chromium webkit
+    cd web && node scripts/shots.mjs "{{ web_screenshots }}" {{ names }}
+
+# Lint and format-check the web client.
+web-check: web-install
+    cd web && npm run check
+
+# Type-check the web client, including .svelte files.
+web-typecheck: web-install web-wasm
+    cd web && npm run typecheck
+
+# Run the web client's unit tests.
+web-test: web-install web-wasm
+    cd web && npm test
+
+# Fix the web client's formatting.
+web-fmt: web-install
+    cd web && npm run fmt

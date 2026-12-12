@@ -4,8 +4,8 @@ lexe.bot is an AI agent with its own computer, whose data only its user sees.
 Its daemon, `lexebot`, runs on a lexe.cloud host or on the user's own machine.
 What the user's devices and `lexebot` share is sealed under keys only the user
 holds, and signed by whichever of them wrote it.
-This directory is the code that runs in those places, public so that anyone
-can check what it does with their data.
+This directory is the code that runs in those places and on the user's
+devices, public so that anyone can check what it does with their data.
 
 ## Guide to this directory
 
@@ -19,17 +19,29 @@ can check what it does with their data.
 - `client/`: `lexe-bot-client`, the core under the web client and the app:
   keys, sync and the agent session. `client/README.md` is for a UI's author.
 - `wasm/`: `lexe-bot-wasm`, the client for browsers, through wasm-bindgen.
+- `web/`: the web client, a Svelte app over `wasm`.
+- `app/`: the Flutter app, for iOS, Android, macOS, Linux and Windows.
+  `app-rs/` is the client behind UniFFI, `app-rs-codegen/` generates its Dart
+  bindings, and `app_rs_dart/` holds them.
+- `fixtures/`: data that the web client's tests and the app's share.
 
-The crates are in the repository's one Cargo workspace (`../Cargo.toml`), with
-lexe.cloud's (`../lexe-cloud/`), some of which they use.
-From this directory, with `rustup`, Nix, `jq` and, for `wasm-smoke`, Node:
+The crates are in the repository's Cargo workspace (`../Cargo.toml`), with
+lexe.cloud's (`../lexe-cloud/`), some of which they use, except the app's two,
+which are a workspace of their own, rooted at `app-rs/`.
+From this directory, with `rustup`, Nix, `jq`, Node for `wasm-smoke` and the
+web client, and Flutter for the app:
 
 ```sh
-just ai-rust-ci                  # check, format, docs, clippy, and wasm32
+just ai-rust-ci                  # check, format, docs, clippy, wasm32, app-rs
 just cargo-test                  # the tests
 just wasm-build <dir>            # the browser client's module and bindings
 just wasm-smoke                  # drive the fake client through a chat in Node
 just wasm-bench                  # time reading 100,000 records in wasm
+just web-dev                     # the web client on the fake, under Vite
+just web-check                   # its lint and format check
+just web-typecheck               # its type check
+just web-test                    # its tests
+just app ci                      # the app's local CI
 ```
 
 ## lexebot
