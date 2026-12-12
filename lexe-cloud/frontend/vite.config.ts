@@ -14,9 +14,9 @@ const logPolicy = readFileSync(
 // `LEXE_CLOUD_SOURCE_URL`, which the Nix package sets once it is public; or
 // none.
 const sourceUrl = process.env.LEXE_CLOUD_SOURCE_URL || null;
-// The backend's default prices, for the landing page, prerendered without
-// the API.
-const prices = readFileSync("../../../lexe-cloud/backend/prices.json", "utf8");
+// The prices the landing page shows, prerendered without the API, which
+// the control plane takes as its defaults.
+const prices = readFileSync("prices.json", "utf8");
 
 export default defineConfig({
   plugins: [svelte()],
@@ -33,8 +33,6 @@ export default defineConfig({
       "/api": { target: "http://127.0.0.1:3100", ws: true },
       "/fake": "http://127.0.0.1:3100",
     },
-    // The palette and the favicon come from `www/theme`.
-    fs: { allow: [".", "../../../www/theme"] },
   },
   test: { include: ["src/**/*.test.ts"] },
 });

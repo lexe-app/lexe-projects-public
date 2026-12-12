@@ -1,7 +1,7 @@
 /* All styles. The palette is Lexe's, from the landing pages' theme, and the
  * faces are theirs: Inter, JetBrains Mono, and Hubot Sans for the wordmark. */
 
-@import "../../../../www/theme/tokens.css";
+@import "../theme/tokens.css";
 
 :root {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
