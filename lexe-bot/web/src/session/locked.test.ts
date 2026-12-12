@@ -37,6 +37,7 @@ const READY = {
     changing_password: false,
     deletion: null,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   } as AccountView,
 } as SessionView;
 

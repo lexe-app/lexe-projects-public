@@ -36,7 +36,10 @@ describe("email sign-in, on the fake", () => {
   });
 
   it("signs in by email with its code", { timeout: 30_000 }, async () => {
-    const { fill, submit, shows } = await startApp("signed_out", "/sign-in");
+    const { click, fill, submit, shows } = await startApp(
+      "signed_out",
+      "/sign-in",
+    );
     await shows("Email or account number");
     fill("input[autocomplete=username]", "user@example.com");
     fill("input[autocomplete=current-password]", PASSWORD);
@@ -44,6 +47,8 @@ describe("email sign-in, on the fake", () => {
     await shows("Enter the sign-in code we sent to user@example.com.");
     fill(CODE, "1234-5678");
     submit();
+    await shows("Before you start");
+    click("Agree and continue");
     await shows("New chat");
   });
 

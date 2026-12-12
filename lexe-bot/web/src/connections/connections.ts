@@ -58,8 +58,17 @@ export const OFFERS = {
   { title: string; does: string; icon: string }
 >;
 
-/** lexe.bot's privacy policy, which the step before a sign-in links to. */
+/**
+ * lexe.bot's privacy policy, which the step before a sign-in links to, as
+ * does the step before an account's first use on a device.
+ */
 export const PRIVACY_POLICY = "https://lexe.bot/privacy";
+
+/**
+ * lexe.bot's terms, which the step before an account's first use on a
+ * device links to.
+ */
+export const TERMS = "https://lexe.bot/terms";
 
 /**
  * What the step before `provider`'s sign-in says of connecting `grants`:

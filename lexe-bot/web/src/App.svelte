@@ -27,6 +27,7 @@ import CodePage from "./session/CodePage.svelte";
 import { CodeStep } from "./session/codeStep";
 import { GoneNotice } from "./session/gone.svelte";
 import Locked from "./session/Locked.svelte";
+import ModelConsent from "./session/ModelConsent.svelte";
 import Notice from "./session/Notice.svelte";
 import Scenarios from "./session/Scenarios.svelte";
 import SignedOut from "./session/SignedOut.svelte";
@@ -44,6 +45,16 @@ const FAILED =
 
 const route = $derived(parseRoute(router.path, router.search));
 const session = $derived(views.session);
+/**
+ * The open account: ready, and its person agreed to send what they write to
+ * the AI models. Until they have, the page shows nothing of it, and what a
+ * link asked of it waits.
+ */
+const account = $derived(
+  session?.kind === "ready" && session.account.model_consent
+    ? session.account
+    : null,
+);
 /** Why the client didn't load: `?fake=<name>` named no scenario, or else. */
 let loadError = $state<UnknownScenario | "failed" | null>(null);
 /**
@@ -93,10 +104,10 @@ function load() {
   );
 }
 
-// Once signed in, a wallet's return goes to the account, then to Credits,
+// Once the account is open, a wallet's return goes to it, then to Credits,
 // and the sign-in pages give way to a new chat.
 $effect(() => {
-  if (session?.kind !== "ready") return;
+  if (!account) return;
   if (walletReturn !== null) {
     dispatch({ kind: "wallet_returned", query: walletReturn });
     walletReturn = null;
@@ -106,22 +117,21 @@ $effect(() => {
   }
 });
 
-// A computer's link leaves the address at once, and opens once signed in.
+// A computer's link leaves the address at once, and opens once the account
+// is open.
 $effect(() => {
   if (route.page === "add" && router.hash) takeAddLink();
 });
 $effect(() => {
-  if (session?.kind === "ready" && addLink.secret) openAddLink(addLink.secret);
+  if (account && addLink.secret) openAddLink(addLink.secret);
 });
 $effect(() => {
-  if (session?.kind === "ready") followAdding(session.account.attach);
+  if (account) followAdding(account.attach);
 });
 
 // A chat's page opens its chat.
 $effect(() => {
-  if (session?.kind === "ready" && route.page === "chat") {
-    openRoutedChat(route.chat);
-  }
+  if (account && route.page === "chat") openRoutedChat(route.chat);
 });
 
 /** That the account was deleted or reset, here or in another tab. */
@@ -133,8 +143,7 @@ $effect(() => gone.follow(session));
 const notices = new TurnNotices();
 onDestroy(() => notices.close());
 $effect(() => {
-  const live =
-    session?.kind === "ready" && session.account.sync.state.kind === "live";
+  const live = account?.sync.state.kind === "live";
   notices.follow(views.chats, views.blocks, live);
 });
 
@@ -212,7 +221,7 @@ const signedOutPage = $derived(
 $effect(() => {
   const chat = views.chat?.title;
   const title =
-    session?.kind !== "ready"
+    account === null
       ? null
       : route.page === "settings"
         ? "Settings"
@@ -332,8 +341,10 @@ $effect(() => {
     working={session.kind === "working" ? session : null}
     keepUnlocked={session.kind === "locked" ? session.keep_unlocked : null}
   />
+{:else if account}
+  <Main {route} {account} />
 {:else if session.kind === "ready"}
-  <Main {route} account={session.account} />
+  <ModelConsent email={session.account.email} />
 {/if}
 
 <div class="sr-only" role="status" aria-live="polite">{live.message}</div>

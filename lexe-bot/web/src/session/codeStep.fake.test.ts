@@ -116,6 +116,8 @@ describe("a code step across a reload, on the fake", () => {
     expect(resent).toBeGreaterThan(Date.now() - MINUTE);
     fill(CODE, "1234-5678");
     submit();
+    await shows("Before you start");
+    click("Agree and continue");
     await shows("New chat");
     expect(kept()).toBeNull();
   });
@@ -124,7 +126,10 @@ describe("a code step across a reload, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     keepSignIn(MINUTE);
-    const { fill, submit, shows } = await startApp("signed_out", "/sign-in");
+    const { click, fill, submit, shows } = await startApp(
+      "signed_out",
+      "/sign-in",
+    );
     await shows("Enter the sign-in code we sent to user@example.com.");
     fill(CODE, "1234-5678");
     fill("input[autocomplete=current-password]", "wrong password");
@@ -132,6 +137,8 @@ describe("a code step across a reload, on the fake", () => {
     await shows("Wrong email or password");
     fill("input[autocomplete=current-password]", PASSWORD);
     submit();
+    await shows("Before you start");
+    click("Agree and continue");
     await shows("New chat");
   });
 
