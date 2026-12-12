@@ -1,0 +1,41 @@
+# The Lexe app's lints (`public/app/analysis_options.yaml` in the Lexe
+# monorepo), with its custom rules from `app_lints`.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  plugins:
+    - custom_lint
+
+custom_lint:
+  rules:
+    # Field and method access always says `this.`, so that a field never
+    # reads as a local.
+    - require_this: true
+
+linter:
+  rules:
+    unnecessary_this: false
+    # Pass the function itself, not a lambda that calls it.
+    unnecessary_lambdas: true
+    always_declare_return_types: true
+    type_annotate_public_apis: true
+    only_throw_errors: true
+    # Rust-style ignored arguments.
+    no_leading_underscores_for_local_identifiers: false
+    avoid_void_async: true
+    # Spawn a future with `unawaited(..)`.
+    unawaited_futures: true
+    unnecessary_await_in_return: true
+    combinators_ordering: true
+    directives_ordering: true
+    avoid_relative_lib_imports: true
+    always_use_package_imports: true
+    sort_unnamed_constructors_first: true
+    flutter_style_todos: true
+    prefer_final_fields: true
+    prefer_final_in_for_each: true
+    prefer_void_to_null: false
+    prefer_null_aware_method_calls: true
+    join_return_with_assignment: true
+    sort_pub_dependencies: true
+    secure_pubspec_urls: true

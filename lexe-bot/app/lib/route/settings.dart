@@ -1,0 +1,1418 @@
+// Settings: the account, its password, the homes, the recovery code,
+// locking or signing out, and deleting the account.
+
+import 'dart:async' show StreamSubscription;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AccountView,
+        ApprovalMode,
+        AwaitingCodeEmailChange,
+        CheckingDepositView,
+        ConfirmingEmailChange,
+        CreditsView,
+        DepositView,
+        EmailChange,
+        ErrorKind,
+        ErrorView,
+        FailedNotKeptReason,
+        HomeKind,
+        HomeView,
+        InForceSandboxView,
+        KeptDepositView,
+        NeverOpenedNotKeptReason,
+        NoCloudHomeDepositView,
+        NotKeptDepositView,
+        OffSandboxView,
+        PasswordChangedUpdate,
+        ReadySessionView,
+        RefusedEmailChange,
+        RemovingEmailChange,
+        SendMode,
+        SendingEmailChange,
+        SendingRecoveryChange,
+        SettingsView,
+        ShowingRecoveryChange,
+        WaitingNotKeptReason,
+        WorkingDepositView;
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/appearance.dart' show Appearance;
+import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/models.dart' show captions;
+import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
+import 'package:lexe_bot/route/credits.dart' show openCredits;
+import 'package:lexe_bot/route/delete_account.dart' show confirmDeleteAccount;
+import 'package:lexe_bot/route/recovery_code.dart' show openReplaceRecoveryCode;
+import 'package:lexe_bot/route/routines.dart' show openRoutines;
+import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
+import 'package:lexe_bot/route/verification.dart' show openVerification;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
+import 'package:lexe_bot/widget/components.dart'
+    show
+        AccountNumber,
+        DoneNote,
+        ErrorLine,
+        ErrorMessage,
+        ErrorMessageSection,
+        PasswordField,
+        PasswordVerdict,
+        ScrollableSinglePageBody,
+        SectionLabel,
+        Spinner,
+        announce,
+        bareAccountNumber,
+        confirmForGood,
+        copyText,
+        openPage,
+        smallOutlined;
+import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
+import 'package:lexe_bot/widget/homes.dart'
+    show
+        DiskRow,
+        HomeTile,
+        computerDeleted,
+        newComputer,
+        offeredWake,
+        removing,
+        restartToUpdate,
+        showPairDialog,
+        showRemoveHomeDialog;
+import 'package:lexe_bot/widget/mailed_code.dart'
+    show FakeMailNote, MailedCodeField, resentNote;
+import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
+import 'package:lexe_bot/widget/models.dart' show ModelChoice, ModelsCaption;
+import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
+
+/// Opens settings: a page on a phone, a dialog on a wide screen, scrolled to
+/// the disk of the home `diskOf` or to what the home `memoryOf` remembers if
+/// given. A link to a chat from the routines closes it too, then calls
+/// `onChat`.
+Future<void> openSettings(
+  BuildContext context,
+  ClientStore store, {
+  required ValueChanged<String> onChat,
+  String? diskOf,
+  String? memoryOf,
+}) => openPage(
+  context,
+  (inDialog) => SettingsPage(
+    store: store,
+    onChat: onChat,
+    inDialog: inDialog,
+    diskOf: diskOf,
+    memoryOf: memoryOf,
+  ),
+);
+
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({
+    super.key,
+    required this.store,
+    required this.onChat,
+    this.inDialog = false,
+    this.diskOf,
+    this.memoryOf,
+  });
+
+  final ClientStore store;
+
+  /// Opens a chat, after the routines' link to it closes this.
+  final ValueChanged<String> onChat;
+
+  /// Shown in a dialog, which closes, rather than a page, which goes back.
+  final bool inDialog;
+
+  /// The home whose disk's row it opens scrolled to.
+  final String? diskOf;
+
+  /// The home whose memory it opens scrolled to.
+  final String? memoryOf;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.store;
+    final p = LxPalette.of(context);
+    return Scaffold(
+      backgroundColor: this.inDialog ? p.surface : p.background,
+      appBar: AppBar(
+        backgroundColor: this.inDialog ? p.surface : p.background,
+        title: const Text("Settings"),
+        automaticallyImplyLeading: false,
+        leading: IconButton(
+          tooltip: "Close",
+          onPressed: () => Navigator.of(context).pop(),
+          icon: Icon(this.inDialog ? LxIcons.close : LxIcons.back),
+        ),
+      ),
+      body: ValueListenableBuilder(
+        valueListenable: store.session,
+        builder: (context, session, _) {
+          // Locked or signed out, which the app's gate shows instead.
+          if (session is! ReadySessionView) return const SizedBox.shrink();
+          final account = session.account;
+          return ScrollableSinglePageBody(
+            // A dialog is as wide as its page may be.
+            useFullWidth: this.inDialog,
+            padding: EdgeInsets.zero,
+            // So the disk's row is built to scroll to, however far down.
+            lazy: false,
+            body: [
+              const SectionLabel("ACCOUNT"),
+              ListTile(
+                title: const Text("Account number"),
+                subtitle: AccountNumber(account.number),
+                trailing: IconButton(
+                  tooltip: "Copy",
+                  onPressed: () => copyText(
+                    context,
+                    bareAccountNumber(account.number),
+                    what: "Account number",
+                  ),
+                  icon: const Icon(LxIcons.copy, size: 18),
+                ),
+              ),
+              EmailSetting(store: store, account: account),
+              ListTile(
+                title: const Text("Credits"),
+                trailing: CreditsLabel(credits: store.credits),
+                onTap: () => openCredits(context, store),
+              ),
+              const SectionLabel("AGENT"),
+              _AgentSettings(store: store, onChat: this.onChat),
+              const SectionLabel("PASSWORD"),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+                child: ChangePasswordForm(
+                  store: store,
+                  changing: account.changingPassword,
+                ),
+              ),
+              const SectionLabel("HOMES"),
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  store.homes,
+                  store.credits,
+                  store.settings,
+                ]),
+                builder: (context, _) => Column(
+                  children: [
+                    for (final home in store.homes.value)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.s200,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            HomeTile(
+                              home: home,
+                              credits: store.readCredit,
+                              note: homeNote(home),
+                              dispatch: store.dispatch,
+                              onPair: () =>
+                                  showPairDialog(context, store, home.id),
+                              onCredits: () => openCredits(context, store),
+                              onUpdate: () =>
+                                  restartToUpdate(context, store, home.id),
+                            ),
+                            if (home.disk case final disk?)
+                              DiskRow(
+                                disk: disk,
+                                reveal: home.id == this.diskOf,
+                              ),
+                            HomeConnections(
+                              home: home,
+                              dispatch: store.dispatch,
+                            ),
+                            if (!removing(home))
+                              HomeMemory(
+                                home: home,
+                                on: store.settings.value?.memory ?? true,
+                                dispatch: store.dispatch,
+                                reveal: home.id == this.memoryOf,
+                              ),
+                            if (!removing(home))
+                              HomeSecrets(
+                                home: home,
+                                credits: store.readCredit,
+                                dispatch: store.dispatch,
+                              ),
+                            if (home.deletion != null && !removing(home))
+                              // Under the tile's title.
+                              Padding(
+                                padding: const EdgeInsets.only(left: 36),
+                                child: TextButton(
+                                  onPressed: () => showRemoveHomeDialog(
+                                    context,
+                                    store,
+                                    home.id,
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: p.error,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text("Remove this home"),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: const Icon(LxIcons.add),
+                title: const Text("Add a computer"),
+                onTap: () => openAddComputer(context, store),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s400,
+                  Space.s100,
+                  Space.s400,
+                  0,
+                ),
+                child: Text(
+                  "New chats run on the home that is checked. A machine home "
+                  "is the agent on your own computer: pair this device with "
+                  "it to use it.",
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgTertiary,
+                    fontSize: Fonts.size100,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+              const SectionLabel("APPEARANCE"),
+              const _AppearanceSetting(),
+              const SectionLabel("SECURITY"),
+              RecoveryCodeSetting(store: store, account: account),
+              ListTile(
+                leading: const Icon(LxIcons.shield),
+                title: const Text("Verification"),
+                subtitle: const Text("What this device checked of the hosts"),
+                onTap: () => openVerification(context, store),
+              ),
+              ListTile(
+                leading: const Icon(LxIcons.lock),
+                title: const Text("Lock"),
+                subtitle: const Text("Forget the keys until you unlock"),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  store.dispatch(const rs.LockIntent());
+                },
+              ),
+              ListTile(
+                leading: Icon(LxIcons.logout, color: p.error),
+                title: Text("Sign out", style: TextStyle(color: p.error)),
+                subtitle: const Text("Forget the account on this device"),
+                onTap: () => confirmSignOut(context, store),
+              ),
+              // Apple requires deleting the account to be findable in the
+              // app, so it stays here, last and apart from the rest, not
+              // behind a menu.
+              Divider(height: Space.s600, color: p.border),
+              ListTile(
+                leading: Icon(LxIcons.delete, color: p.error),
+                title: Text("Delete account", style: TextStyle(color: p.error)),
+                onTap: () => confirmDeleteAccount(context, store),
+              ),
+              const SizedBox(height: Space.s600),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// The recovery code's row, which replaces it, or makes an account's first
+/// (`no_recovery_code`), and says once lexe.bot took the new one.
+class RecoveryCodeSetting extends StatefulWidget {
+  const RecoveryCodeSetting({
+    super.key,
+    required this.store,
+    required this.account,
+  });
+
+  final ClientStore store;
+  final AccountView account;
+
+  @override
+  State<RecoveryCodeSetting> createState() => _RecoveryCodeSettingState();
+}
+
+/// Whether lexe.bot took a new recovery code, as its replacement ended.
+enum _Taken { yes, maybe }
+
+class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
+  static const String replacedNote = "New recovery code saved";
+  static const String maybeNote =
+      "lexe.bot may have taken your new recovery code. Keep it, or make "
+      "another to be sure.";
+
+  /// Whether lexe.bot took a new code since this row last opened the
+  /// replacement: maybe, once it was left after a send went unanswered.
+  _Taken? taken;
+
+  @override
+  void didUpdateWidget(RecoveryCodeSetting old) {
+    super.didUpdateWidget(old);
+    if (this.widget.account.recoveryChange != null) return;
+    final taken = switch (old.account.recoveryChange) {
+      SendingRecoveryChange() => _Taken.yes,
+      ShowingRecoveryChange(maybeTaken: true) => _Taken.maybe,
+      _ => null,
+    };
+    if (taken == null) return;
+    this.taken = taken;
+    announce(this.context, taken == _Taken.yes ? replacedNote : maybeNote);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final first = this.widget.account.noRecoveryCode;
+    final warning = this.taken == _Taken.maybe
+        ? maybeNote
+        : first
+        ? "Your old recovery code no longer works. Make a new one."
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          leading: const Icon(LxIcons.key),
+          title: Text(first ? "Make a recovery code" : "Replace recovery code"),
+          subtitle: warning != null
+              ? Text(warning, style: TextStyle(color: p.warning))
+              : const Text(
+                  "If you lost your recovery code, or someone else may have "
+                  "seen it, replace it. The old one then stops working.",
+                ),
+          onTap: () {
+            this.setState(() => this.taken = null);
+            openReplaceRecoveryCode(context, this.widget.store);
+          },
+        ),
+        if (this.taken == _Taken.yes)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s200),
+            child: DoneNote(replacedNote),
+          ),
+      ],
+    );
+  }
+}
+
+/// The app's theme on this device: the system's, light or dark.
+class _AppearanceSetting extends StatelessWidget {
+  const _AppearanceSetting();
+
+  @override
+  Widget build(BuildContext context) {
+    final appearance = Appearance.of(context);
+    return RadioGroup<ThemeMode>(
+      groupValue: appearance.value,
+      onChanged: (mode) => appearance.choose(mode ?? ThemeMode.system),
+      child: const Column(
+        children: [
+          RadioListTile.adaptive(
+            value: ThemeMode.system,
+            title: Text("System"),
+          ),
+          RadioListTile.adaptive(value: ThemeMode.light, title: Text("Light")),
+          RadioListTile.adaptive(value: ThemeMode.dark, title: Text("Dark")),
+        ],
+      ),
+    );
+  }
+}
+
+/// The account's email: the address with "Change" and "Remove", and a warning
+/// while mail to it isn't getting through, or "None" with "Add". Adding or
+/// changing it takes a code mailed to the new address, with the password, in
+/// a form under the row, which the account's `email_change` drives. Removing
+/// it takes the password, in a dialog.
+class EmailSetting extends StatefulWidget {
+  const EmailSetting({super.key, required this.store, required this.account});
+
+  final ClientStore store;
+  final AccountView account;
+
+  @override
+  State<EmailSetting> createState() => _EmailSettingState();
+}
+
+class _EmailSettingState extends State<EmailSetting> {
+  final TextEditingController email = TextEditingController();
+  final TextEditingController code = TextEditingController();
+
+  /// The password, emptied as it's sent.
+  final TextEditingController password = TextEditingController();
+  final FocusNode passwordField = FocusNode();
+
+  /// The form is open: from "Add" or "Change" until the change ends.
+  bool editing = false;
+
+  /// The code awaited, with where it went, for `confirming`, which doesn't
+  /// say.
+  AwaitingCodeEmailChange? sent;
+
+  /// A new code was asked for, and has neither been refused nor sent.
+  bool resent = false;
+
+  @override
+  void initState() {
+    super.initState();
+    this.follow(null);
+  }
+
+  @override
+  void didUpdateWidget(EmailSetting oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    this.follow(oldWidget.account.emailChange);
+  }
+
+  @override
+  void dispose() {
+    this.email.dispose();
+    this.code.dispose();
+    this.password.dispose();
+    this.passwordField.dispose();
+    super.dispose();
+  }
+
+  /// Follows the change on from `old`, and announces each new error.
+  void follow(EmailChange? old) {
+    final change = this.widget.account.emailChange;
+    if (change case final AwaitingCodeEmailChange sent) {
+      // Another address's code starts afresh.
+      if (sent.email != this.sent?.email) this.code.clear();
+      this.sent = sent;
+      this.editing = true;
+    }
+    // The code was taken, though no frame may have seen it `confirming`.
+    if (change == null &&
+        (old is AwaitingCodeEmailChange || old is ConfirmingEmailChange)) {
+      this.close();
+    }
+
+    final error = _changeError(change);
+    if (old != null && error != null && error != _changeError(old)) {
+      this.resent = false;
+      announce(this.context, error.message);
+      // A wrong password puts the cursor back in its field, once enabled.
+      if (change is AwaitingCodeEmailChange &&
+          error.kind == ErrorKind.badLogin) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (this.mounted) this.passwordField.requestFocus();
+        });
+      }
+    }
+  }
+
+  /// Closes the form, forgetting what it held.
+  void close() {
+    this.editing = false;
+    this.sent = null;
+    this.resent = false;
+    this.email.clear();
+    this.code.clear();
+    this.password.clear();
+  }
+
+  /// Opens the form, clearing a refused removal.
+  void open() {
+    if (this.widget.account.emailChange is RefusedEmailChange) {
+      this.widget.store.dispatch(const rs.CancelEmailChangeIntent());
+    }
+    this.setState(() => this.editing = true);
+  }
+
+  void cancel() {
+    if (this.widget.account.emailChange
+        case AwaitingCodeEmailChange() || RefusedEmailChange()) {
+      this.widget.store.dispatch(const rs.CancelEmailChangeIntent());
+    }
+    this.setState(this.close);
+  }
+
+  void send() {
+    final email = this.email.text.trim();
+    if (email.isEmpty) return;
+    this.widget.store.dispatch(rs.SetEmailIntent(email: email));
+  }
+
+  /// Sends the code and the password, emptying the password's field before
+  /// anything else can read it.
+  void confirm() {
+    final password = this.password.text;
+    if (this.code.text.trim().isEmpty || password.isEmpty) return;
+    this.password.clear();
+    this.setState(() => this.resent = false);
+    this.widget.store.dispatch(
+      rs.ConfirmEmailIntent(code: this.code.text, password: password),
+    );
+  }
+
+  void resend() {
+    this.setState(() {
+      this.code.clear();
+      this.resent = true;
+    });
+    this.widget.store.dispatch(const rs.ResendEmailCodeIntent());
+    announce(this.context, resentNote);
+  }
+
+  Future<void> remove() => showDialog<void>(
+    context: this.context,
+    builder: (context) => _RemoveEmailDialog(
+      store: this.widget.store,
+      number: this.widget.account.number,
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final account = this.widget.account;
+    final current = account.email;
+    final change = account.emailChange;
+    final busy = switch (change) {
+      SendingEmailChange() ||
+      ConfirmingEmailChange() ||
+      RemovingEmailChange() => true,
+      _ => false,
+    };
+    final secondary = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
+
+    // The tile's own padding, for what is under it.
+    const inset = EdgeInsets.symmetric(horizontal: Space.s400);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(title: const Text("Email"), subtitle: Text(current ?? "None")),
+        if (account.emailRefused)
+          Padding(
+            padding: inset.copyWith(bottom: Space.s200),
+            child: Text(
+              "Mail to this address isn't getting through. Change it, or "
+              "notices and a reset link won't reach you.",
+              style: secondary.copyWith(color: p.warning),
+            ),
+          ),
+        if (current != null && !this.editing)
+          Padding(
+            padding: inset,
+            child: Text(
+              "You sign in with it. Each sign-in with it takes a code from "
+              "your inbox.",
+              style: secondary,
+            ),
+          ),
+        Padding(
+          padding: inset.copyWith(top: Space.s300, bottom: Space.s300),
+          child: switch ((this.editing, busy)) {
+            (true, _) => this.form(change),
+            (false, true) => const Align(
+              alignment: Alignment.centerLeft,
+              child: Spinner(size: 16),
+            ),
+            (false, false) => Wrap(
+              spacing: Space.s200,
+              runSpacing: Space.s200,
+              children: [
+                OutlinedButton(
+                  onPressed: this.open,
+                  style: smallOutlined(),
+                  child: Text(current == null ? "Add" : "Change"),
+                ),
+                if (current != null)
+                  OutlinedButton(
+                    onPressed: this.remove,
+                    style: smallOutlined(),
+                    child: const Text("Remove"),
+                  ),
+              ],
+            ),
+          },
+        ),
+      ],
+    );
+  }
+
+  /// The address to send a code to, or the code that went to it.
+  Widget form(EmailChange? change) {
+    final store = this.widget.store;
+    final sent = switch (change) {
+      AwaitingCodeEmailChange() || ConfirmingEmailChange() => this.sent,
+      _ => null,
+    };
+    final codeStep = sent != null;
+    final busy =
+        change is SendingEmailChange || change is ConfirmingEmailChange;
+    final error = _changeError(change);
+    // A code's or a password's error shows by its field, an address's by
+    // its own, and any other under them.
+    String? errorOf(ErrorKind kind) =>
+        error?.kind == kind ? error!.message : null;
+    final fieldKinds = codeStep
+        ? const [ErrorKind.badCode, ErrorKind.badLogin]
+        : const [ErrorKind.email];
+    final other = fieldKinds.contains(error?.kind) ? null : error?.message;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          this.widget.account.email == null
+              ? "Add an email"
+              : "Change your email",
+          style: Fonts.fontUI.copyWith(fontVariations: [Fonts.weightSemiBold]),
+        ),
+        const SizedBox(height: Space.s300),
+        if (sent != null) ...[
+          Text(
+            "Enter the code we sent to ${sent.email}. It works for 10 "
+            "minutes.",
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(this.context).foreground,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: Space.s300),
+          MailedCodeField(
+            controller: this.code,
+            enabled: !busy,
+            errorText: errorOf(ErrorKind.badCode),
+            onSubmitted: this.confirm,
+          ),
+          if (this.resent) ...[
+            const SizedBox(height: Space.s300),
+            const DoneNote(resentNote),
+          ],
+          if (sent.mailKept) ...[
+            const SizedBox(height: Space.s300),
+            FakeMailNote(server: store.server, email: sent.email),
+          ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: busy ? null : this.resend,
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              child: const Text("Send a new code"),
+            ),
+          ),
+          PasswordField(
+            controller: this.password,
+            focusNode: this.passwordField,
+            label: "Password",
+            enabled: !busy,
+            errorText: errorOf(ErrorKind.badLogin),
+            onSubmitted: this.confirm,
+          ),
+        ] else
+          TextField(
+            controller: this.email,
+            autofocus: true,
+            enabled: !busy,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            autocorrect: false,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => this.send(),
+            decoration: InputDecoration(
+              labelText: "Email",
+              errorText: errorOf(ErrorKind.email),
+              errorMaxLines: 3,
+            ),
+          ),
+        if (other != null) ...[
+          const SizedBox(height: Space.s300),
+          ErrorLine(other),
+        ],
+        const SizedBox(height: Space.s300),
+        OverflowBar(
+          alignment: MainAxisAlignment.end,
+          overflowAlignment: OverflowBarAlignment.end,
+          spacing: Space.s200,
+          children: [
+            TextButton(
+              onPressed: busy ? null : this.cancel,
+              child: const Text("Cancel"),
+            ),
+            ListenableBuilder(
+              listenable: Listenable.merge([
+                this.email,
+                this.code,
+                this.password,
+              ]),
+              builder: (context, _) {
+                final filled = codeStep
+                    ? this.code.text.trim().isNotEmpty &&
+                          this.password.text.isNotEmpty
+                    : this.email.text.trim().isNotEmpty;
+                return FilledButton(
+                  onPressed: busy || !filled
+                      ? null
+                      : codeStep
+                      ? this.confirm
+                      : this.send,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(120, 44),
+                  ),
+                  child: busy
+                      ? const Spinner(size: 16)
+                      : Text(codeStep ? "Confirm" : "Send code"),
+                );
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Removes the account's email, with its password. While the core removes
+/// it, the field and buttons are off, and it can't be left; it closes once
+/// the email is gone. A refusal says why under the field, which is empty and
+/// focused again. Leaving clears the refusal.
+class _RemoveEmailDialog extends StatefulWidget {
+  const _RemoveEmailDialog({required this.store, required this.number});
+
+  final ClientStore store;
+
+  /// The account's number, which signs in once the email is gone.
+  final String number;
+
+  @override
+  State<_RemoveEmailDialog> createState() => _RemoveEmailDialogState();
+}
+
+class _RemoveEmailDialogState extends State<_RemoveEmailDialog> {
+  final TextEditingController password = TextEditingController();
+  final FocusNode field = FocusNode();
+
+  /// The change as last seen, to tell a new refusal.
+  EmailChange? seen;
+
+  @override
+  void initState() {
+    super.initState();
+    this.seen = this.change;
+    this.widget.store.session.addListener(this.onSession);
+  }
+
+  @override
+  void dispose() {
+    this.widget.store.session.removeListener(this.onSession);
+    this.password.dispose();
+    this.field.dispose();
+    super.dispose();
+  }
+
+  AccountView? get account => switch (this.widget.store.session.value) {
+    ReadySessionView(:final account) => account,
+    _ => null,
+  };
+
+  EmailChange? get change => this.account?.emailChange;
+
+  /// Closes once the email is gone, and focuses the field again on each new
+  /// refusal, once it is enabled.
+  void onSession() {
+    if (this.account?.email == null) {
+      // Once only, as the session may change again before it is gone.
+      this.widget.store.session.removeListener(this.onSession);
+      Navigator.of(this.context).pop();
+      return;
+    }
+    final change = this.change;
+    if (change is RefusedEmailChange && change != this.seen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (this.mounted) this.field.requestFocus();
+      });
+    }
+    this.seen = change;
+  }
+
+  /// Sends the password, emptying the field before anything else can read
+  /// it.
+  void remove() {
+    final password = this.password.text;
+    this.password.clear();
+    this.widget.store.dispatch(rs.RemoveEmailIntent(password: password));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.widget.store;
+    final p = LxPalette.of(context);
+    // Its groups stay on one line.
+    final number = this.widget.number.replaceAll(" ", "\u00a0");
+    return ListenableBuilder(
+      listenable: Listenable.merge([store.session, this.password]),
+      builder: (context, _) {
+        final change = this.change;
+        final busy = change is RemovingEmailChange;
+        final refused = switch (change) {
+          RefusedEmailChange(:final error) => error.message,
+          _ => null,
+        };
+
+        return PopScope(
+          canPop: !busy,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop && this.change is RefusedEmailChange) {
+              store.dispatch(const rs.CancelEmailChangeIntent());
+            }
+          },
+          child: AlertDialog(
+            title: const Text("Remove your email?"),
+            content: SizedBox(
+              width: 380,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    "You'll sign in with your account number, $number, and "
+                    "your password. Make sure you have it saved.",
+                    style: Fonts.fontUI.copyWith(
+                      color: p.fgSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: Space.s500),
+                  PasswordField(
+                    controller: this.password,
+                    focusNode: this.field,
+                    label: "Password",
+                    enabled: !busy,
+                    errorText: refused,
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(context).pop(),
+                child: const Text("Cancel"),
+              ),
+              FilledButton(
+                onPressed: busy || this.password.text.isEmpty
+                    ? null
+                    : this.remove,
+                style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+                child: busy
+                    ? const Spinner(size: 16)
+                    : const Text("Remove email"),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Why the last step of an email change failed: a wrong code or password,
+/// or a refusal.
+ErrorView? _changeError(EmailChange? change) => switch (change) {
+  AwaitingCodeEmailChange(:final error) => error,
+  RefusedEmailChange(:final error) => error,
+  _ => null,
+};
+
+/// The model menu's value for its captions, which no model's id is.
+const String _captionValue = "";
+
+/// What the account's homes follow: the default model, which calls wait for
+/// approval, whether mail and invites do, whether they may work with nobody
+/// present, and whether new chats start with what the agent remembers.
+class _AgentSettings extends StatelessWidget {
+  const _AgentSettings({required this.store, required this.onChat});
+
+  final ClientStore store;
+
+  /// Opens a chat, from the routines.
+  final ValueChanged<String> onChat;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.store;
+    final p = LxPalette.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        store.settings,
+        store.models,
+        store.homes,
+        store.credits,
+      ]),
+      builder: (context, _) {
+        final settings = store.settings.value;
+        if (settings == null) return const SizedBox.shrink();
+        final toWake = _depositWake(
+          settings,
+          store.homes.value,
+          store.readCredit,
+        );
+        final asking = stillAsking(store.homes.value);
+        final away = depositLines(settings, wake: toWake?.label);
+        // Writes the given settings, and the rest as the store has them now,
+        // which another device may have changed while a confirmation was open.
+        void set({
+          String? model,
+          ApprovalMode? mode,
+          SendMode? send,
+          bool? memory,
+        }) {
+          final now = store.settings.value;
+          if (now == null) return;
+          store.dispatch(
+            rs.SetSettingsIntent(
+              model: model ?? now.model,
+              mode: mode ?? now.mode,
+              send: send ?? now.send.mode,
+              memory: memory ?? now.memory,
+            ),
+          );
+        }
+
+        final send = settings.send;
+        final models = store.models.value;
+        final defaultModel = models
+            .where((model) => model.default_)
+            .firstOrNull;
+        // Each row's value, name and model, the default's first. The closed
+        // menu shows the chosen one's name alone.
+        final choices = [
+          (
+            null,
+            defaultModel == null ? "Default" : "Default (${defaultModel.name})",
+            defaultModel,
+          ),
+          for (final model in models) (model.id, model.name, model),
+        ];
+        final lines = captions(models);
+        return Column(
+          children: [
+            // The menu under its label, where a model's long name fits.
+            ListTile(
+              title: const Text("Model for new chats"),
+              subtitle: DropdownButton<String?>(
+                value: settings.model,
+                isExpanded: true,
+                underline: const SizedBox.shrink(),
+                onChanged: (model) => store.dispatch(
+                  rs.SetSettingsIntent(
+                    model: model,
+                    mode: settings.mode,
+                    send: settings.send.mode,
+                    memory: settings.memory,
+                  ),
+                ),
+                selectedItemBuilder: (context) => [
+                  if (lines.isNotEmpty) const SizedBox.shrink(),
+                  for (final (_, name, _) in choices) Text(name),
+                ],
+                items: [
+                  if (lines.isNotEmpty)
+                    DropdownMenuItem(
+                      value: _captionValue,
+                      enabled: false,
+                      child: ModelsCaption(lines: lines),
+                    ),
+                  for (final (value, name, model) in choices)
+                    DropdownMenuItem(
+                      value: value,
+                      child: model == null
+                          ? Text(name)
+                          : ModelChoice(model: model, name: name),
+                    ),
+                ],
+              ),
+            ),
+            // Before the agent changes things, it asks or goes ahead, but a
+            // machine home without a sandbox still asks for some tools.
+            RadioGroup<ApprovalMode>(
+              groupValue: settings.mode,
+              onChanged: (mode) => set(mode: mode),
+              child: Column(
+                children: [
+                  const ListTile(
+                    title: Text("Before the agent changes things"),
+                  ),
+                  const RadioListTile.adaptive(
+                    value: ApprovalMode.ask,
+                    title: Text("Ask me first"),
+                  ),
+                  RadioListTile.adaptive(
+                    value: ApprovalMode.auto,
+                    title: const Text("Go ahead without asking"),
+                    subtitle: switch (settings.mode) {
+                      ApprovalMode.auto when asking.isNotEmpty => Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final line in asking)
+                            Padding(
+                              padding: const EdgeInsets.only(top: Space.s100),
+                              child: Text(line),
+                            ),
+                        ],
+                      ),
+                      _ => null,
+                    },
+                  ),
+                ],
+              ),
+            ),
+            // A mail sent can't be taken back, so turning it on asks first.
+            SwitchListTile.adaptive(
+              title: Text(send.label),
+              subtitle: Text(
+                send.detail,
+                style: TextStyle(color: p.fgSecondary),
+              ),
+              value: send.mode == SendMode.auto,
+              onChanged: (on) async {
+                if (on) {
+                  final confirm = send.confirm;
+                  final sure = await confirmForGood(
+                    context,
+                    title: confirm.title,
+                    body: confirm.body,
+                    action: confirm.action,
+                  );
+                  if (!sure) return;
+                }
+                set(send: on ? SendMode.auto : SendMode.ask);
+              },
+            ),
+            // What lexe.cloud holds of the cloud home, which nothing here
+            // changes.
+            if (away.isNotEmpty)
+              ListTile(
+                title: const Text("While you're away"),
+                subtitle: DefaultTextStyle.merge(
+                  style: TextStyle(color: p.fgSecondary),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Space.s200,
+                    children: [for (final line in away) Text(line)],
+                  ),
+                ),
+              ),
+            if (toWake != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s400,
+                  0,
+                  Space.s400,
+                  Space.s200,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton(
+                    onPressed: () =>
+                        store.dispatch(rs.WakeIntent(home: toWake.home.id)),
+                    style: smallOutlined(),
+                    child: Text(toWake.label),
+                  ),
+                ),
+              ),
+            SwitchListTile.adaptive(
+              title: const Text("Remember across chats"),
+              subtitle: Text(
+                "When this is off, new chats start without the memory and "
+                "your agent adds nothing to it. What is kept stays until you "
+                "clear it.",
+                style: TextStyle(color: p.fgSecondary),
+              ),
+              value: settings.memory,
+              onChanged: (memory) => set(memory: memory),
+            ),
+            ListTile(
+              title: const Text("Your routines"),
+              subtitle: const Text("Prompts your homes run on a schedule"),
+              trailing: const Icon(LxIcons.chevronRight),
+              onTap: () => openRoutines(context, store, onChat: this.onChat),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// The lines under "While you're away", which say no more and no less than
+/// the copies of the cloud home's key with lexe.cloud's key service let
+/// lexe.cloud do: the copy on the key host offered now, then each earlier
+/// one, which nobody can withdraw. None while there is nothing to say. A
+/// line that asks for a wake names the button labelled `wake`, if one is
+/// offered.
+List<String> depositLines(
+  SettingsView settings, {
+  String? wake,
+  DateTime? now,
+}) {
+  String date(int expiresAt) =>
+      date_format.formatDay(expiresAt * 1000, now: now);
+  final current = _depositLine(settings.deposit, wake, date);
+  return [
+    ?current,
+    for (final copy in settings.earlierDeposits)
+      "An earlier copy stays with lexe.cloud until ${date(copy.expiresAt)}. "
+          "It can't be withdrawn.",
+  ];
+}
+
+/// The wake the lines offer while the cloud home needs to wake once from
+/// this device: the one its tile offers, with the tile's label.
+({HomeView home, String label})? _depositWake(
+  SettingsView settings,
+  List<HomeView> homes,
+  CreditsView? credits,
+) {
+  if (settings.deposit case NotKeptDepositView(
+    reason: NeverOpenedNotKeptReason(),
+  )) {
+    final home = homes.where((home) => home.kind == HomeKind.cloud).firstOrNull;
+    if (home == null) return null;
+    final label = offeredWake(home, credits);
+    return label == null ? null : (home: home, label: label);
+  }
+  return null;
+}
+
+/// The line for the copy on the key host offered now, and the label of the
+/// `wake` offered, if any; `date` says a copy's expiry.
+String? _depositLine(
+  DepositView deposit,
+  String? wake,
+  String Function(int expiresAt) date,
+) => switch (deposit) {
+  NoCloudHomeDepositView() || CheckingDepositView() => null,
+  KeptDepositView(:final expiresAt) =>
+    "lexe.cloud holds your cloud home's key until ${date(expiresAt)}, and "
+        "can start it for a routine while your devices are away.",
+  WorkingDepositView() => "Leaving your cloud home's key with lexe.cloud…",
+  NotKeptDepositView(:final reason) => switch (reason) {
+    NeverOpenedNotKeptReason() =>
+      "Routines can't start your cloud home yet. It needs to wake once from "
+          "this device: send it a message"
+          "${wake == null ? "" : ", or press $wake"}.",
+    FailedNotKeptReason(:final error) =>
+      "Couldn't leave the key with lexe.cloud: ${error.message}",
+    WaitingNotKeptReason() =>
+      "The key is left with lexe.cloud the next time this device connects "
+          "to your cloud home.",
+  },
+};
+
+/// The line under a home's row: a machine home's sandbox, or what became of
+/// the cloud home's computer.
+String? homeNote(HomeView home) =>
+    sandboxLine(home) ?? computerDeleted(home) ?? newComputer(home);
+
+/// The line under a machine home's row: in force, its sandbox walls off the
+/// agent's programs there; off, the tools that run programs ask every time,
+/// whatever the mode. None for the cloud home, or a machine home that hasn't
+/// said or says what this version doesn't know.
+String? sandboxLine(HomeView home) => switch (home.sandbox) {
+  InForceSandboxView() => "Programs the agent runs here are sandboxed.",
+  OffSandboxView(:final why, :final asks) when asks.isEmpty =>
+    "No sandbox here (${_bare(why)}).",
+  OffSandboxView(:final why, :final asks) =>
+    "No sandbox here (${_bare(why)}), so ${_listed(asks)} ${_ask(asks)} "
+        "every time.",
+  _ => null,
+};
+
+/// Under "Go ahead without asking", while it is chosen: a line for each
+/// machine home whose sandbox is off, where its tools still ask.
+List<String> stillAsking(List<HomeView> homes) => [
+  for (final home in homes)
+    if (home.sandbox case OffSandboxView(:final asks) when asks.isNotEmpty)
+      "On ${home.name}, ${_listed(asks)} still ${_ask(asks)}: it has no "
+          "sandbox.",
+];
+
+/// Tools as a person lists them: `shell`, `shell and search`, `a, b and c`.
+String _listed(List<String> tools) => tools.length < 2
+    ? tools.join()
+    : "${tools.take(tools.length - 1).join(", ")} and ${tools.last}";
+
+/// The verb for `tools`, one or more.
+String _ask(List<String> tools) => tools.length == 1 ? "asks" : "ask";
+
+/// `why` as it comes, trimmed, without a full stop of its own to end it.
+String _bare(String why) => why.trim().replaceFirst(RegExp(r"\.$"), "");
+
+/// Changes the password: the current one, a new one with the core's
+/// verdict, typed again, and how the change went.
+class ChangePasswordForm extends StatefulWidget {
+  const ChangePasswordForm({
+    super.key,
+    required this.store,
+    required this.changing,
+  });
+
+  final ClientStore store;
+
+  /// A change is under way.
+  final bool changing;
+
+  @override
+  State<ChangePasswordForm> createState() => _ChangePasswordFormState();
+}
+
+class _ChangePasswordFormState extends State<ChangePasswordForm> {
+  final TextEditingController current = TextEditingController();
+  final TextEditingController password = TextEditingController();
+  final TextEditingController confirm = TextEditingController();
+  late final StreamSubscription<PasswordChangedUpdate> outcomes;
+  bool passwordOk = false;
+
+  /// A change was asked for, so the confirmation says if it differs.
+  bool checked = false;
+
+  /// How the last change asked for here ended: none while there is none.
+  PasswordChangedUpdate? outcome;
+
+  @override
+  void initState() {
+    super.initState();
+    this.outcomes = this.widget.store.passwordChanged.listen((outcome) {
+      this.setState(() {
+        this.outcome = outcome;
+        if (outcome.error != null) return;
+        this.current.clear();
+        this.password.clear();
+        this.confirm.clear();
+        this.checked = false;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    this.outcomes.cancel().ignore();
+    this.current.dispose();
+    this.password.dispose();
+    this.confirm.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    if (!this.passwordOk || this.current.text.isEmpty) return;
+    this.setState(() {
+      this.outcome = null;
+      this.checked = true;
+    });
+    if (this.confirm.text != this.password.text) return;
+    this.widget.store.dispatch(
+      rs.ChangePasswordIntent(
+        current: this.current.text,
+        password: this.password.text,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final changing = this.widget.changing;
+    return AutofillGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            "Your password encrypts your account. Your recovery code stays "
+            "the same when you change it.",
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size200,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: Space.s300),
+          PasswordField(controller: this.current, label: "Current password"),
+          const SizedBox(height: Space.s300),
+          PasswordField(
+            controller: this.password,
+            label: "New password",
+            newPassword: true,
+            onSubmitted: this.submit,
+            scrollPadding: PasswordVerdict.fieldScrollPadding,
+          ),
+          const SizedBox(height: Space.s300),
+          PasswordVerdict(
+            password: this.password,
+            onVerdict: (ok) => this.setState(() => this.passwordOk = ok),
+          ),
+          const SizedBox(height: Space.s300),
+          ListenableBuilder(
+            listenable: Listenable.merge([this.password, this.confirm]),
+            builder: (context, _) => PasswordField(
+              controller: this.confirm,
+              label: "Confirm new password",
+              newPassword: true,
+              errorText: this.checked && this.confirm.text != this.password.text
+                  ? "The passwords don't match."
+                  : null,
+              onSubmitted: this.submit,
+            ),
+          ),
+          const SizedBox(height: Space.s400),
+          Row(
+            children: [
+              Expanded(
+                child: switch (this.outcome) {
+                  _ when changing => const SizedBox.shrink(),
+                  PasswordChangedUpdate(:final error?) => ErrorMessageSection(
+                    ErrorMessage(
+                      title: "Couldn't change the password",
+                      message: error.message,
+                    ),
+                  ),
+                  PasswordChangedUpdate() => Row(
+                    children: [
+                      Icon(LxIcons.done, size: 18, color: p.success, fill: 1),
+                      const SizedBox(width: Space.s200),
+                      Text(
+                        "Password changed",
+                        style: Fonts.fontUI.copyWith(
+                          color: p.success,
+                          fontSize: Fonts.size200,
+                        ),
+                      ),
+                    ],
+                  ),
+                  null => const SizedBox.shrink(),
+                },
+              ),
+              const SizedBox(width: Space.s300),
+              FilledButton(
+                onPressed: this.passwordOk && !changing ? this.submit : null,
+                style: FilledButton.styleFrom(minimumSize: const Size(160, 44)),
+                child: changing
+                    ? const Spinner(size: 16)
+                    : const Text("Change password"),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

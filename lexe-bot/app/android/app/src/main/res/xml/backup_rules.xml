@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup, up to Android 11: all of the app's data but the device's own
+     secret, the core's DEVICE_SECRET, so that a phone restored from a backup
+     is another device. The account's seed travels. -->
+<full-backup-content>
+    <exclude domain="file" path="secrets/device" />
+    <exclude domain="file" path="secrets/device.new" />
+</full-backup-content>

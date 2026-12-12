@@ -1,0 +1,63 @@
+// @vitest-environment happy-dom
+import { flushSync } from "svelte";
+import { describe, expect, it, vi } from "vitest";
+import type { AccountView, Client } from "../../wasm/lexe_bot_wasm.js";
+import { connect } from "../lib/views.svelte";
+import Main from "../main/Main.svelte";
+import { render } from "../test/mount.svelte";
+
+vi.mock("../lib/client", async (actual) => ({
+  ...(await actual<object>()),
+  checkPassword: () => null,
+}));
+
+const sent: { kind: string }[] = [];
+connect({
+  subscribe() {},
+  dispatch: (intent: { kind: string }) => sent.push(intent),
+} as unknown as Client);
+
+const account = (deletion: AccountView["deletion"] = null) =>
+  ({
+    number: "1234 567 894",
+    email: null,
+    email_refused: false,
+    changing_password: false,
+    deletion,
+    sync: { state: { kind: "live" } },
+  }) as AccountView;
+
+describe("deleting the account, from Settings", () => {
+  it("starts last in Settings, apart from the rest", () => {
+    const { target, click, text } = render(Main, {
+      route: { page: "settings" },
+      account: account(),
+    });
+    const last = target.querySelector(".sections")?.lastElementChild;
+    expect(last?.textContent?.trim()).toBe("Delete account");
+    expect(text()).not.toContain("Delete your account");
+    click("Delete account");
+    expect(target.querySelector("dialog h2")?.textContent).toBe(
+      "Delete your account",
+    );
+  });
+
+  it("stays on another page while it works, until left", () => {
+    const { target, click, set } = render(Main, {
+      route: { page: "settings" },
+      account: account(),
+    });
+    click("Delete account");
+    set({
+      account: account({ kind: "stretching" }),
+      route: { page: "routines" },
+    });
+    expect(target.querySelector("dialog")?.open).toBe(true);
+
+    set({ account: account() });
+    click("Cancel");
+    flushSync();
+    expect(target.querySelector("dialog")).toBeNull();
+    expect(sent).toEqual([{ kind: "dismiss_account_deletion" }]);
+  });
+});

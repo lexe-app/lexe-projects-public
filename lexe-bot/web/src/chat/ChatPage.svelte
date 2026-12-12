@@ -1,0 +1,771 @@
+<script lang="ts">
+import { type Snippet, untrack } from "svelte";
+import type {
+  Block,
+  HomeView,
+  HostCheckView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { needsPlan, standing } from "../credits/out";
+import PlanWelcome from "../credits/PlanWelcome.svelte";
+import { paidWords } from "../credits/payment";
+import { freeTimeLine } from "../credits/plan";
+import { openDesktopView } from "../desktop/open";
+import { deleteChat } from "../lib/actions";
+import { announce } from "../lib/announce.svelte";
+import {
+  effectsAfter,
+  endsTurn,
+  foldApprovals,
+  tryAgainFrom,
+  versionPlace,
+} from "../lib/blocks";
+import { now } from "../lib/clock.svelte";
+import { waited } from "../lib/format";
+import { followLink, router, takeFragment } from "../lib/router.svelte";
+import { awaitsSync, dispatch, views } from "../lib/views.svelte";
+import HaltNotice from "../main/HaltNotice.svelte";
+import {
+  cantReach,
+  computerDeleted,
+  homeStatus,
+  newChatLead,
+  waitedFor,
+  waitsForCredit,
+  wakeLabel,
+} from "../main/homes";
+import VerifiedLine from "../settings/VerifiedLine.svelte";
+import { verifiedCheck } from "../settings/verification";
+import Icon from "../ui/Icon.svelte";
+import Menu from "../ui/Menu.svelte";
+import Spinner from "../ui/Spinner.svelte";
+import BlockView from "./BlockView.svelte";
+import Composer from "./Composer.svelte";
+import { finePrint } from "./composer";
+import { expanded } from "./expanded.svelte";
+import { exportChat } from "./export";
+import RenameField from "./RenameField.svelte";
+import { chatMarker } from "./run";
+import { switched } from "./switched";
+import VirtualList from "./VirtualList.svelte";
+import { openLiveView } from "./watch";
+
+/**
+ * The open chat, or a new one: its title and menu, its blocks in the list,
+ * what the agent is doing, and the composer, which takes files dropped
+ * anywhere on the page.
+ */
+let {
+  routed = null,
+  menuButton,
+}: {
+  /** The chat the address names, or null for a new one. */
+  routed?: string | null;
+  /** The drawer's button, on a phone. */
+  menuButton?: Snippet;
+} = $props();
+
+/** What the agent is doing, after the blocks: a label, and more on it. */
+interface Status {
+  label: string;
+  detail?: string | null;
+  /** Something is wrong: an alert, not a spinner. */
+  stuck?: boolean;
+  /** When the wait it names began (unix ms), to show how long it has run. */
+  since?: number | null;
+  /**
+   * What the user can do about it: wake the home that failed to, or see
+   * their credit, for want of which it was refused.
+   */
+  action?: { kind: "retry"; home: string } | { kind: "credits" };
+}
+
+/**
+ * A row of the list: a block, at its index in the blocks, what the agent is
+ * doing after them, or the cloud home's verified line before them.
+ */
+type Row =
+  | { key: string; block: Block; at: number }
+  | { key: "status"; status: Status }
+  | { key: "verified"; check: HostCheckView };
+
+const SUGGESTIONS = [
+  "Find this week's top science news",
+  "Plan a weekend in Lisbon and save it as a file",
+  "Remind me every Monday at 9 to water the plants",
+];
+
+/** The address names a chat that hasn't opened yet. */
+const awaited = $derived(routed !== null && routed !== views.chat?.id);
+/**
+ * On a new chat's page, the chat the core had open as the page came to it,
+ * which it keeps open until this page asks for none. While the address names
+ * no chat, any other chat the core opens is one a send from this page made.
+ */
+const left = $derived(
+  routed === null ? untrack(() => views.chat?.id) : undefined,
+);
+/**
+ * The open chat, if it is the one the address asks for: the chat it names,
+ * or on a new chat's page any but the one left open, so that the chat a send
+ * here makes shows before the address names it.
+ */
+const chat = $derived(
+  awaited || (routed === null && views.chat?.id === left) ? null : views.chat,
+);
+/** The blocks, each answered approval folded into its tool call's row. */
+const folded = $derived(foldApprovals(views.blocks.items));
+const blocks = $derived(folded.items);
+/** The chat's home, or where a new chat goes, unless a chat is awaited. */
+const home = $derived<HomeView | undefined>(
+  views.homes.find((h) => (chat ? h.id === chat.home : !awaited && h.selected)),
+);
+const running = $derived(!!chat && chat.run !== "idle");
+const halt = $derived(
+  home?.state.kind === "halted" ? home.state.halt : null,
+);
+/** The cloud home's last check, for the verified line of a chat on it. */
+const check = $derived(verifiedCheck(views.settings, home));
+/** The empty chat's lead, if its home's computer was deleted. */
+const deleted = $derived(home ? computerDeleted(home) : null);
+const account = $derived(
+  views.session?.kind === "ready" ? views.session.account : null,
+);
+const sync = $derived(account?.sync.state ?? null);
+const credits = $derived(views.credits);
+const at = $derived(standing(credits));
+/** The plan, in a new chat's place, while the account needs it to run. */
+const plan = $derived(!chat && needsPlan(at));
+/** A first sync lists only the chats made here until it ends. */
+const freeTime = $derived(
+  account?.sync.first_sync
+    ? null
+    : freeTimeLine(credits?.plan ?? null, views.chats.length),
+);
+/**
+ * The composer waits for the account's standing, and for a chat the address
+ * names to open. It gives way to the plan and to a halted home's notice.
+ */
+const composes = $derived(at !== "unread" && !plan && !halt && !awaited);
+
+/** What the agent is doing, unless the last block already shows it. */
+const status = $derived.by((): Status | null => {
+  if (!chat) return null;
+  const name = home?.name ?? "its home";
+  // Before the agent starts: the server out of reach or out of sync, its
+  // home waking, failed to, out of reach, or not yet taking the chat.
+  const waiting = chat.pending || chat.run !== "idle";
+  if (sync?.kind === "offline" && waiting) {
+    return { label: "Offline, retrying", detail: sync.error.message };
+  }
+  if (sync?.kind === "refused" && waiting) {
+    const detail = "This device has stopped syncing";
+    return { label: "Not sent", detail, stuck: true };
+  }
+  // The home's notice, under the list, says why.
+  if (chat.run === "halted") return halt && { label: halt.title, stuck: true };
+  const since = chat.waiting_since;
+  if (home?.state.kind === "waking" && waiting) {
+    return { label: `Waking ${name}`, detail: wakeLabel(home), since };
+  }
+  const out = home && waiting && waitsForCredit(home, credits);
+  if (out) return { ...out, stuck: true, action: { kind: "credits" } };
+  if (home?.state.kind === "failed" && home.kind === "cloud" && waiting) {
+    const detail = home.state.error.message;
+    const label = `Couldn't wake ${name}`;
+    const action = { kind: "retry", home: home.id } as const;
+    return { label, detail, stuck: true, action };
+  }
+  const away = home && waiting && cantReach(home);
+  if (away) return { ...away, stuck: true };
+  if (chat.pending || chat.run === "queued") {
+    const detail = home && homeStatus(home, credits).detail;
+    const label = `Waiting for ${home ? waitedFor(home) : name}`;
+    return { label, detail, since };
+  }
+  if (chat.run === "idle" || chat.run === "waiting_approval") return null;
+  // An answer that began and then stalled is the same wait, so this shows
+  // even under a streaming block.
+  if (chat.model_quiet) {
+    const detail =
+      "It can stay silent for minutes. " +
+      "Stop to try again or pick another model.";
+    return { label: "Still waiting for the model", detail, since };
+  }
+
+  const last = blocks.at(-1)?.content;
+  const streaming =
+    (last?.kind === "assistant" || last?.kind === "reasoning") &&
+    last.streaming;
+  const calling =
+    last?.kind === "tool_call" &&
+    (last.status === "running" || last.status === "writing");
+  if (streaming || calling) return null;
+  if (chat.run === "waking") return { label: `Waking ${name}`, since };
+  return { label: chat.run === "tool" ? "Working" : "Thinking", since };
+});
+
+const rows = $derived.by((): Row[] => {
+  const rows: Row[] = blocks.map((block, at) => ({
+    key: block.key,
+    block,
+    at,
+  }));
+  if (check) rows.unshift({ key: "verified", check });
+  if (status) rows.push({ key: "status", status });
+  return rows;
+});
+
+/** A message the user sends shows at the end, wherever the list was. */
+function onsend() {
+  list?.scrollToEnd();
+}
+
+/** Sends "Continue", as if typed, after a turn stopped at its bound. */
+function sendContinue() {
+  if (!chat) return;
+  dispatch({ kind: "send", chat: chat.id, text: "Continue", model: null });
+  onsend();
+}
+
+/** Wakes `home`, whose button goes as it wakes: focus goes to its row. */
+function wake(home: string, button: HTMLElement) {
+  dispatch({ kind: "wake", home });
+  button.closest("p")?.focus();
+}
+
+let atEnd = $state(true);
+let list = $state<VirtualList<Row>>();
+/**
+ * The block a search hit opens its chat at, from the address's fragment,
+ * until the chat's list takes it.
+ */
+let jump = $state<{ chat: string; key: string; mark: boolean } | null>(null);
+/** The title's field shows, to rename the chat. */
+let renaming = $state(false);
+let welcomeTitle = $state<HTMLElement>();
+/** Whether the plan showed, as of the last change. */
+let planShown = false;
+let composer = $state<HTMLElement>();
+let composerView = $state<Composer>();
+/** Whether a halted home's notice showed, as of the last change. */
+let haltShown = false;
+/** Files dragged over the page: the depth of elements they've entered. */
+let dragDepth = $state(0);
+
+function draggingFiles(e: DragEvent): boolean {
+  return !!e.dataTransfer?.types.includes("Files");
+}
+
+function ondragover(e: DragEvent) {
+  if (!draggingFiles(e)) return;
+  // Else the browser opens a file dropped here in place of the page.
+  e.preventDefault();
+  if (!composes) e.dataTransfer!.dropEffect = "none";
+}
+
+function ondrop(e: DragEvent) {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  if (composes) composerView?.attach([...e.dataTransfer!.files]);
+}
+
+// When the plan is paid and the welcome takes its place, the payment's
+// words are said, and focus that went with the plan goes to the welcome.
+$effect(() => {
+  if (planShown && !plan && !chat) {
+    const payment = credits?.payment;
+    if (payment?.purpose === "plan" && payment.state.kind === "paid") {
+      announce(paidWords(payment));
+    }
+    if (document.activeElement === document.body) welcomeTitle?.focus();
+  }
+  planShown = plan;
+});
+
+// Once the home starts over, the composer takes its notice's place, so
+// focus lost with the notice moves to the composer, except on a touch
+// screen, where focus would open the keyboard.
+$effect(() => {
+  const lost = document.activeElement === document.body;
+  if (haltShown && !halt && lost && !matchMedia("(pointer: coarse)").matches) {
+    composer?.querySelector("textarea")?.focus();
+  }
+  haltShown = !!halt;
+});
+
+// Before the list mounts, which may start at the fragment's block.
+$effect.pre(() => {
+  if (routed !== null && router.hash) {
+    jump = { chat: routed, key: takeFragment(), mark: true };
+  }
+});
+
+// Which blocks are open or collapsed is the open chat's alone. Each update of
+// the chat replaces its view, as when a turn starts, so this follows its id.
+const chatId = $derived(chat?.id);
+$effect(() => {
+  void chatId;
+  expanded.clear();
+  switched.to = null;
+});
+
+// After a switch of versions, the message they hang from shows at the top of
+// the view, once the version shows. It reads the blocks first, so that each
+// of their updates runs it. The core drops a switch asked for while the
+// chat's turn is open, so one still waiting then is forgotten.
+$effect.pre(() => {
+  const items = blocks;
+  const to = switched.to;
+  if (!chat || to?.chat !== chat.id) return;
+  if (chat.run !== "idle") {
+    switched.to = null;
+    return;
+  }
+  const key = versionPlace(items, to.node);
+  if (key === null) return;
+  switched.to = null;
+  jump = { chat: chat.id, key, mark: false };
+});
+</script>
+
+<!-- Dropping files is a shortcut; the composer's button attaches by
+     keyboard. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
+<div
+  class="chat-page"
+  ondragenter={(e) => draggingFiles(e) && dragDepth++}
+  ondragleave={() => dragDepth && dragDepth--}
+  {ondragover}
+  {ondrop}
+>
+  {#if dragDepth && composes}
+    <div class="drop" aria-hidden="true">
+      <Icon name="paperclip" size={28} />
+      Drop files to attach them
+    </div>
+  {/if}
+  <header class="chat-head">
+    {@render menuButton?.()}
+    {#if chat && renaming}
+      <RenameField {chat} ondone={() => (renaming = false)} />
+    {:else}
+      <h1 class="title">{chat ? chat.title : awaited ? "Chat" : "New chat"}</h1>
+    {/if}
+    {#if chat && chatMarker(chat) === "you"}
+      <span class="pill warn you">Waiting for you</span>
+    {/if}
+    {#if home}
+      <span class="where" title="Where this chat runs">
+        <Icon name={home.kind === "cloud" ? "cloud" : "laptop"} size={14} />
+        {home.name}
+      </span>
+    {/if}
+    {#if chat?.browser}
+      <button
+        type="button"
+        class="ghost sm"
+        aria-label="See the agent's browser"
+        onclick={() => openLiveView(chat.id, chat.home, false)}
+      >
+        <Icon name="eye" size={16} /> Browser
+      </button>
+    {/if}
+    {#if chat && home?.kind === "cloud"}
+      <button
+        type="button"
+        class="ghost sm"
+        onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
+      >
+        <Icon name="monitor" size={16} /> Desktop
+      </button>
+    {/if}
+    {#if chat}
+      <Menu label="Chat actions">
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => (renaming = true)}
+        >
+          <Icon name="pencil" size={16} /> Rename
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => dispatch({ kind: "fork", chat: chat.id, node: null })}
+        >
+          <Icon name="branch" size={16} /> New chat on this home
+        </button>
+        {#if chat.held}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => exportChat(chat.id)}
+          >
+            <Icon name="download" size={16} /> Export
+          </button>
+        {/if}
+        <hr />
+        <button
+          type="button"
+          role="menuitem"
+          class="danger"
+          onclick={() => deleteChat(chat)}
+        >
+          <Icon name="trash" size={16} /> Delete
+        </button>
+      </Menu>
+    {/if}
+  </header>
+
+  <div class="body">
+    {#if chat}
+      {#key chat.id}
+        <VirtualList
+          bind:this={list}
+          items={rows}
+          key={(row) => row.key}
+          label="Messages"
+          bind:atEnd
+          bind:jump={
+            () => (jump?.chat === chat.id ? jump : null),
+            () => (jump = null)
+          }
+        >
+          {#snippet row(row)}
+            {#if "block" in row}
+              {@const at = row.at}
+              <BlockView
+                block={row.block}
+                chat={chat.id}
+                {running}
+                halted={chat.run === "halted"}
+                endsTurn={endsTurn(blocks, at)}
+                effectsAfter={() => effectsAfter(blocks, at)}
+                answer={row.block.content.kind === "tool_call"
+                  ? folded.answers.get(row.block.content.node)
+                  : undefined}
+                turnMessage={row.block.content.kind === "turn_end"
+                  ? tryAgainFrom(blocks, at)
+                  : null}
+                oncontinue={at === blocks.length - 1 ? sendContinue : null}
+              />
+            {:else if "check" in row}
+              <p class="verified-row"><VerifiedLine check={row.check} /></p>
+            {:else}
+              {@const { label, detail, stuck, action, since } = row.status}
+              {@const clock = since == null ? null : waited(since, now())}
+              <p class={["run", stuck && "stuck"]} tabindex="-1">
+                {#if stuck}
+                  <Icon name="alert" size={14} />
+                {:else}
+                  <Spinner size={14} />
+                {/if}
+                <span>
+                  <span class={[!stuck && "shimmer"]}>
+                    {label}{clock ? ` · ${clock}` : stuck ? "" : "…"}
+                  </span>
+                  {#if detail}<span class="muted detail">{detail}</span>{/if}
+                </span>
+                {#if action?.kind === "retry"}
+                  <button
+                    type="button"
+                    class="secondary sm"
+                    onclick={(e) => wake(action.home, e.currentTarget)}
+                  >
+                    Try again
+                  </button>
+                {:else if action?.kind === "credits"}
+                  <a
+                    class="button secondary sm"
+                    href="/credits"
+                    onclick={(e) => followLink(e, "/credits")}
+                  >
+                    See your credit
+                  </a>
+                {/if}
+              </p>
+            {/if}
+          {/snippet}
+        </VirtualList>
+      {/key}
+      {#if !atEnd}
+        <button
+          type="button"
+          class="secondary icon jump"
+          aria-label="Jump to the latest"
+          onclick={() => list?.scrollToEnd("smooth")}
+        >
+          <Icon name="arrow-down" size={18} />
+        </button>
+      {/if}
+    {:else if halt && home}
+      <div class="welcome">
+        <h2>{halt.title}</h2>
+        <HaltNotice home={home.id} {halt} />
+      </div>
+    {:else if !credits || awaited}
+      <!-- Quiet until the account's standing says what invites a message,
+           and until a chat the address names opens. -->
+      <div class="welcome" aria-busy="true">
+        {#if sync?.kind === "offline"}
+          <p class="muted">{sync.error.message}</p>
+        {:else if routed !== null && awaitsSync(routed)}
+          <p class="muted">Loading chats…</p>
+        {:else}
+          <span class="sr-only">Loading</span>
+        {/if}
+      </div>
+    {:else if needsPlan(at)}
+      <div class="welcome">
+        <PlanWelcome {credits} need={at} {deleted} />
+      </div>
+    {:else}
+      <div class="welcome">
+        <h2 tabindex="-1" bind:this={welcomeTitle}>What should we do?</h2>
+        <p class="muted">
+          {#if deleted}
+            {deleted}
+          {:else}
+            {newChatLead(home)}
+            {#if at === "out"}
+              {credits.why_out_message}
+              <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
+                See your credit
+              </a>
+            {:else if at === "ready" && home?.state.kind === "asleep"}
+              It's asleep now, and wakes as you start to write.
+            {/if}
+          {/if}
+        </p>
+        {#if check}
+          <p><VerifiedLine {check} /></p>
+        {/if}
+        {#if freeTime}
+          <p>{freeTime}</p>
+        {/if}
+        <ul class="suggestions">
+          {#each SUGGESTIONS as text (text)}
+            <li>
+              <button
+                type="button"
+                class="secondary"
+                onclick={() =>
+                  dispatch({ kind: "send", chat: null, text, model: null })}
+              >
+                {text}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
+  </div>
+
+  {#if chat && halt && home}
+    <div class="foot">
+      <HaltNotice home={home.id} {halt} />
+    </div>
+  {:else if composes}
+    <div class="foot" bind:this={composer}>
+      <Composer {chat} bind:this={composerView} {onsend} />
+      <p class="fine">{finePrint(views.settings)}</p>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .chat-page {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+  }
+
+  /* Over the page while files are dragged over it. */
+  .drop {
+    position: absolute;
+    inset: var(--space-3);
+    z-index: 10;
+    display: grid;
+    gap: var(--space-2);
+    place-content: center;
+    justify-items: center;
+    border: 2px dashed var(--border-strong);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    color: var(--text-strong);
+    font-weight: var(--fw-label);
+    pointer-events: none;
+  }
+
+  .chat-head {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    height: 3.5rem;
+    padding: 0 var(--space-3) 0 var(--space-5);
+    flex: none;
+  }
+
+  .title {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--fs-base);
+    font-weight: var(--fw-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-head :global(.rename) {
+    max-width: 24rem;
+  }
+
+  .where {
+    display: inline-flex;
+    flex: none;
+    gap: var(--space-1);
+    align-items: center;
+    margin-right: auto;
+    padding: 0 var(--space-2);
+    height: 1.5rem;
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-label);
+  }
+
+  .body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .run {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    outline: none;
+    max-width: var(--w-chat);
+    margin: 0 auto;
+    padding: 0 var(--gutter) var(--space-5);
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .verified-row {
+    max-width: var(--w-chat);
+    margin: 0 auto;
+    padding: 0 var(--gutter) var(--space-4);
+    text-align: center;
+  }
+
+  .run.stuck > :global(svg) {
+    flex: none;
+    color: var(--bad);
+  }
+
+  .run.stuck .detail {
+    display: block;
+  }
+
+  .jump {
+    position: absolute;
+    bottom: var(--space-4);
+    left: 50%;
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+    transform: translateX(-50%);
+    animation: fade-in var(--dur) var(--ease);
+  }
+
+  /* The welcome, or the plan in its place, which may run past the page. */
+  .welcome {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    /* Centered, but a plan taller than the page would lose its top, so
+     * `safe` keeps the top in reach where the browser takes it. */
+    justify-content: center;
+    /* biome-ignore lint/suspicious/noDuplicateProperties: as above. */
+    justify-content: safe center;
+    height: 100%;
+    max-width: var(--w-chat);
+    margin: 0 auto;
+    padding: var(--space-8) var(--gutter);
+    overflow-y: auto;
+  }
+
+  .welcome :global(h2) {
+    outline: none;
+    font-size: var(--fs-2xl);
+    font-weight: 650;
+    letter-spacing: -0.025em;
+  }
+
+  .welcome p {
+    max-width: 32rem;
+  }
+
+  .suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-3) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .suggestions button {
+    height: auto;
+    min-height: 2.5rem;
+    padding: var(--space-2) var(--space-4);
+    border-radius: var(--radius-lg);
+    font-weight: var(--fw-label);
+    text-align: left;
+    white-space: normal;
+  }
+
+  .foot {
+    flex: none;
+    width: 100%;
+    max-width: calc(var(--w-chat) + 2 * var(--gutter));
+    margin: 0 auto;
+    padding: 0 var(--gutter) calc(var(--space-2) + env(safe-area-inset-bottom));
+  }
+
+  .fine {
+    margin-top: var(--space-2);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    text-align: center;
+  }
+
+  @media (max-width: 879px) {
+    .chat-head {
+      padding-left: var(--space-2);
+    }
+  }
+
+  @media (max-width: 639px) {
+    .fine {
+      display: none;
+    }
+
+    /* The text column spans the page, so the jump keeps to its right edge,
+     * where a reply's ragged lines leave the most room. */
+    .jump {
+      right: var(--space-2);
+      left: auto;
+      transform: none;
+    }
+
+    .foot {
+      padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom));
+    }
+  }
+</style>

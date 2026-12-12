@@ -1,0 +1,286 @@
+// How a home's files read on the Files page: their paths, the pictures it
+// shows, and why none show.
+
+import 'dart:convert' show jsonDecode, utf8;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AsleepHomeState,
+        ConnectingHomeState,
+        CreditsView,
+        ErrorKind,
+        FailedHomeState,
+        HaltedHomeState,
+        HomeKind,
+        HomeView,
+        NextComputer,
+        NoComputerHomeState,
+        OfflineHomeState,
+        OnlineHomeState,
+        ToolStatus,
+        UnpairedHomeState,
+        UnreachableHomeState,
+        WakingHomeState;
+import 'package:lexe_bot/widget/homes.dart'
+    show removing, unreachableWords, wakeRefused;
+
+/// A part of a folder's path, which goes to that folder.
+typedef Crumb = ({String label, String path});
+
+/// The parts of the folder at `path` on `home`: the agent's working
+/// directory, by the home's name, then for an absolute path the root, then
+/// each folder down to it. On a computer, the home's name stands for the
+/// list of the folders it shares, and `share`, the one that holds `path`, is
+/// a part whole.
+List<Crumb> crumbs(String home, String path, [String? share]) {
+  final all = <Crumb>[(label: home, path: "")];
+  var at = "";
+  if (share != null && (path == share || path.startsWith("$share/"))) {
+    all.add((label: share, path: share));
+    at = share;
+  } else if (path.startsWith("/")) {
+    all.add((label: "/", path: "/"));
+    at = "/";
+  }
+  final rest = path.substring(at.length).split("/");
+  for (final part in rest.where((part) => part.isNotEmpty)) {
+    at = childPath(at, part);
+    all.add((label: part, path: at));
+  }
+  return all;
+}
+
+/// The path of `name`, in the folder at `folder`.
+String childPath(String folder, String name) {
+  if (folder.isEmpty) return name;
+  return folder.endsWith("/") ? "$folder$name" : "$folder/$name";
+}
+
+/// The path of the folder that holds `path`.
+String parentPath(String path) {
+  final trimmed = path.replaceFirst(RegExp(r"/+$"), "");
+  final at = trimmed.lastIndexOf("/");
+  if (at < 0) return "";
+  return at == 0 ? "/" : trimmed.substring(0, at);
+}
+
+/// The last part of `path`.
+String baseName(String path) {
+  final last = path.replaceFirst(RegExp(r"/+$"), "").split("/").last;
+  return last.isEmpty ? path : last;
+}
+
+/// The tools that write the file their `path` names: the agent's, and the
+/// fake's.
+const Set<String> _writers = {"write", "edit", "write_file"};
+
+/// The file that a finished call wrote, as its `path` says, if it wrote one.
+String? writtenFile(String? name, ToolStatus status, String input) {
+  if (status != ToolStatus.done || !_writers.contains(name)) return null;
+  final Object? args;
+  try {
+    args = jsonDecode(input);
+  } on FormatException {
+    return null;
+  }
+  return switch (args) {
+    {"path": final String path} when path.isNotEmpty => path,
+    _ => null,
+  };
+}
+
+/// `text` in pieces of about `size` characters, each a run of whole lines
+/// where its lines are short enough, without the line break between two
+/// pieces: so that a long text lays out a piece at a time.
+List<String> textPieces(String text, {int size = 4096}) {
+  assert(size > 1, "A piece holds a character of two code units");
+  final pieces = <String>[];
+  var start = 0;
+  while (start < text.length) {
+    var end = start + size;
+    var next = end;
+    if (end >= text.length) {
+      // The last line's break would show as an empty line.
+      next = text.length;
+      end = text.endsWith("\n") ? next - 1 : next;
+    } else if (text.lastIndexOf("\n", end) case final at when at >= start) {
+      end = at;
+      next = at + 1;
+    } else if (isHighSurrogate(text.codeUnitAt(end - 1))) {
+      // A line longer than a piece breaks anywhere but within a character.
+      end = next = end - 1;
+    }
+    pieces.add(text.substring(start, end));
+    start = next;
+  }
+  return pieces;
+}
+
+/// Whether `unit` is the first of a character's two UTF-16 code units.
+bool isHighSurrogate(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
+
+/// Why `name` can't be a file's or folder's name in a folder, or null if it
+/// can be.
+String? badName(String name) {
+  if (name.contains("/")) return "A name can't hold a /.";
+  if (name == "." || name == "..") return "That name is taken by the system.";
+  return null;
+}
+
+/// The pictures shown in place, by their names' endings, as on the web.
+const Set<String> _pictures = {"gif", "jpeg", "jpg", "png", "svg", "webp"};
+
+/// Whether a file named `name` shows in place, as a picture.
+bool isPicture(String name) {
+  final dot = name.lastIndexOf(".");
+  return dot >= 0 && _pictures.contains(name.substring(dot + 1).toLowerCase());
+}
+
+/// Whether the file `name` is a PDF, by its name's ending.
+bool isPdf(String name) => name.toLowerCase().endsWith(".pdf");
+
+/// `name`, a file's on a home and so untrusted, as a name safe to write on
+/// this device: its last part, of letters, digits, spaces and `._()-`
+/// alone, with no dot or space at either end, and at most 200 bytes in
+/// UTF-8, cut before a short extension, which it keeps. An empty one is
+/// `file`, and one that Windows reserves, as `CON` or `com1.txt`, gets a
+/// `_` before it.
+String safeFileName(String name) {
+  final kept = _trimmed(baseName(name).replaceAll(_unsafe, ""));
+  final extension = _extension.firstMatch(kept)?[0] ?? "";
+  return _named(kept.substring(0, kept.length - extension.length), extension);
+}
+
+/// `name` as [safeFileName] makes it, but ending in `.pdf`.
+String safePdfName(String name) => _named(
+  baseName(name).replaceAll(_unsafe, "").replaceFirst(_pdfEnding, ""),
+  ".pdf",
+);
+
+/// `stem`, trimmed and cut to fit at most 200 bytes with `extension`, then
+/// `extension`. An empty stem is `file`, and a name that Windows reserves
+/// gets a `_` before it.
+String _named(String stem, String extension) {
+  var start = _trimmed(stem);
+  if (start.isEmpty) start = "file";
+  if (_reserved.hasMatch("$start$extension")) start = "_$start";
+  final room = 200 - utf8.encode(extension).length;
+  return "${_trimmed(_cutToBytes(start, room))}$extension";
+}
+
+/// `text`'s longest start of at most `most` bytes in UTF-8.
+String _cutToBytes(String text, int most) {
+  var bytes = 0;
+  return String.fromCharCodes(
+    text.runes.takeWhile((rune) {
+      bytes += switch (rune) {
+        < 0x80 => 1,
+        < 0x800 => 2,
+        < 0x10000 => 3,
+        _ => 4,
+      };
+      return bytes <= most;
+    }),
+  );
+}
+
+String _trimmed(String text) => text.replaceAll(_untrimmed, "");
+
+final _unsafe = RegExp(r"[^\p{L}\p{N} ._()-]", unicode: true);
+final _pdfEnding = RegExp(r"\.pdf[. ]*$", caseSensitive: false);
+final _untrimmed = RegExp(r"^[. ]+|[. ]+$");
+final _extension = RegExp(r"\.[^.]{1,16}$");
+
+/// A name Windows reserves for a device, whatever its case and extension.
+final _reserved = RegExp(
+  r"^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]) *(\.|$)",
+  caseSensitive: false,
+);
+
+/// What the user can do for a home whose files can't show.
+enum NoticeAction { wake, credits, pair }
+
+/// Why a home's files can't show, and what mends it.
+typedef FilesNotice = ({
+  /// A heading, for a home the client can't reach.
+  String? title,
+  String text,
+  NoticeAction? action,
+
+  /// The wake's label, for [NoticeAction.wake].
+  String? wakeLabel,
+});
+
+/// Why `home`'s files can't show now, with the account's `credits`, and
+/// what mends it; or null while its session is open, and its files are
+/// asked of it.
+FilesNotice? filesNotice(HomeView home, CreditsView? credits) {
+  final name = home.name;
+  final refused = wakeRefused(home, credits);
+  FilesNotice notice(
+    String text, {
+    String? title,
+    NoticeAction? action,
+    String? wakeLabel,
+  }) => (
+    title: title,
+    text: text,
+    // A home being removed has nothing to do but wait.
+    action: removing(home) ? null : action,
+    wakeLabel: wakeLabel,
+  );
+  FilesNotice wakes(String text, String label) =>
+      notice(text, action: NoticeAction.wake, wakeLabel: label);
+
+  return switch (home.state) {
+    OnlineHomeState() || HaltedHomeState() => null,
+    AsleepHomeState() when refused => notice(
+      "$name is asleep. ${credits?.whyOutMessage ?? "Wake it to see its files."}",
+      action: NoticeAction.credits,
+    ),
+    // The credit, once read, may yet refuse a wake.
+    AsleepHomeState() when credits == null => notice(
+      "$name is asleep. Wake it to see its files.",
+    ),
+    AsleepHomeState() => wakes(
+      "$name is asleep. Wake it to see its files.",
+      "Wake now",
+    ),
+    WakingHomeState() => notice(
+      "$name is waking. Its files show once it's up.",
+    ),
+    ConnectingHomeState() => notice("Connecting to $name…"),
+    UnreachableHomeState() => notice(
+      unreachableWords(home)!,
+      title: "Can't reach $name",
+    ),
+    OfflineHomeState() => notice(
+      "$name is offline. Its files show once it's back.",
+    ),
+    UnpairedHomeState() => notice(
+      "Pair this device with $name to see its files.",
+      action: NoticeAction.pair,
+    ),
+    NoComputerHomeState(:final next) => switch (next) {
+      NextComputer.withPlan => notice(
+        "$name has no computer, so it has no files.",
+        action: NoticeAction.credits,
+      ),
+      NextComputer.whenUsed => wakes(
+        "$name has no computer, so it has no files.",
+        "Start now",
+      ),
+    },
+    FailedHomeState(:final error) => switch (error.kind) {
+      ErrorKind.noCredit => notice(
+        "$name didn't start: ${error.message}",
+        action: NoticeAction.credits,
+      ),
+      _ when home.kind == HomeKind.cloud => wakes(
+        "$name didn't start: ${error.message}",
+        "Try again",
+      ),
+      _ => notice("$name didn't start: ${error.message}"),
+    },
+  };
+}

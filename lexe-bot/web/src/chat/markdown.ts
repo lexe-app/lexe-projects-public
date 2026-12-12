@@ -1,0 +1,722 @@
+/**
+ * Renders the core's parsed markdown to DOM, node by node. Text only ever
+ * becomes text nodes, never HTML; links keep only `http`, `https` and
+ * `mailto` URLs; nothing from a message names an element, an attribute or a
+ * style. The core already makes the tree safe, and this holds even for a
+ * tree that isn't. Code is coloured by `./highlight`, loaded once a code
+ * block shows, by the same rules. Math is drawn by `./math`, loaded once a
+ * formula shows, in KaTeX's own elements, classes and styles, which a
+ * formula's TeX picks among within the bounds that `./math` sets.
+ */
+
+import type {
+  Align,
+  Inline,
+  ListItem,
+  MdBlock,
+} from "../../wasm/lexe_bot_wasm.js";
+
+const WEB_SCHEMES = new Set(["http:", "https:"]);
+const SAFE_SCHEMES = new Set([...WEB_SCHEMES, "mailto:"]);
+
+/** `url`, if a link may go there, with a scheme of `schemes`. */
+export function safeUrl(url: unknown, schemes = SAFE_SCHEMES): string | null {
+  if (typeof url !== "string") return null;
+  try {
+    const parsed = new URL(url);
+    if (!schemes.has(parsed.protocol)) return null;
+    const web = WEB_SCHEMES.has(parsed.protocol);
+    return web && misleads(url, parsed) ? null : parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/** `url`, if it is a web page's address that a link may go to. */
+export function pageUrl(url: unknown): string | null {
+  return safeUrl(url, WEB_SCHEMES);
+}
+
+/**
+ * Whether web address `url`, parsed as `parsed`, opens a host other than the
+ * one it reads as. Userinfo makes a browser do so, as
+ * `https://bank.example@evil.example` opens `evil.example`, and so does a `\`
+ * before the path. A browser drops tabs and line breaks before it parses, so
+ * they can hide either from the text, and an address holding one is refused.
+ * The core's `safe_url` applies the same rule to a reply's links.
+ */
+function misleads(url: string, parsed: URL): boolean {
+  if (parsed.username || parsed.password || !parsed.host) return true;
+  if (/[\t\n\r]/.test(url)) return true;
+  const rest = url.slice(url.indexOf(":") + 1).replace(/^[/\\]+/, "");
+  return /^[^/?#]*[@\\]/.test(rest);
+}
+
+/** The previous render's blocks, by container, as JSON, to reuse their DOM. */
+const rendered = new WeakMap<Element, string[]>();
+
+/**
+ * Renders `blocks` into `container`, keeping the DOM of each block that is
+ * the same as last time, so that a streamed reply redraws only its tail and
+ * a selection in it survives. While `streaming`, the last block's code
+ * stays plain, to be coloured once, when the block is done, but its
+ * formulas, each closed, are drawn at once. With `breaks`, as in a chat, a
+ * line break in a paragraph's source is drawn as one; without, as in a
+ * file, it is a space, as CommonMark has it.
+ */
+export function renderMarkdown(
+  container: HTMLElement,
+  blocks: readonly MdBlock[],
+  streaming = false,
+  breaks = false,
+): void {
+  const before = rendered.get(container) ?? [];
+  const after = blocks.map((block) => JSON.stringify(block));
+  // Marked, so that the block renders again once it is done.
+  if (streaming && after.length) after[after.length - 1] += " (streaming)";
+  const doc = container.ownerDocument;
+  for (let i = 0; i < after.length; i++) {
+    if (before[i] === after[i] && container.children[i]) continue;
+    const node = renderBlock(doc, blocks[i], 0, breaks);
+    if (!streaming || i < after.length - 1) colourCode(node);
+    drawMath(node);
+    const old = container.children[i];
+    if (old) old.replaceWith(node);
+    else container.append(node);
+  }
+  while (container.children.length > after.length) {
+    container.lastElementChild?.remove();
+  }
+  rendered.set(container, after);
+}
+
+/** The most quotes and lists, or spans, rendered inside one another. */
+const MAX_DEPTH = 10;
+
+function renderBlock(
+  doc: Document,
+  block: MdBlock,
+  depth: number,
+  breaks: boolean,
+): Element {
+  switch (block.kind) {
+    case "paragraph":
+      return withInlines(doc, doc.createElement("p"), block.inlines, 0, breaks);
+    case "heading":
+      return heading(doc, block.level, block.inlines, breaks);
+    case "quote":
+      return withBlocks(
+        doc,
+        doc.createElement("blockquote"),
+        block.blocks,
+        depth,
+        breaks,
+      );
+    case "list":
+      return list(doc, block.start, block.items, depth, breaks);
+    case "code":
+      return codeBlock(doc, block.lang, block.text);
+    case "table":
+      return table(doc, block.align, block.head, block.rows);
+    case "rule":
+      return doc.createElement("hr");
+    case "footnotes":
+      return footnotes(doc, block.notes, depth, breaks);
+    default:
+      // A kind this UI doesn't know renders as nothing.
+      return doc.createElement("div");
+  }
+}
+
+/** The notes, at the end, set off by a rule and in smaller text. */
+function footnotes(
+  doc: Document,
+  notes: MdBlock[][],
+  depth: number,
+  breaks: boolean,
+): Element {
+  const element = doc.createElement("ol");
+  element.className = "footnotes";
+  element.setAttribute("aria-label", "Footnotes");
+  if (!Array.isArray(notes) || depth >= MAX_DEPTH) return element;
+  fitMarkers(element, notes.length);
+  for (const note of notes) {
+    // Focusable, as its reference's target.
+    const li = doc.createElement("li");
+    li.tabIndex = -1;
+    element.append(withBlocks(doc, li, note, depth, breaks));
+  }
+  return element;
+}
+
+/**
+ * A footnote's raised number: a link to its note's link if the note is only
+ * a link, else to the note, which it scrolls to and focuses.
+ */
+function footnoteRef(
+  doc: Document,
+  number: number,
+  url: string | null,
+  linked: boolean,
+): Element {
+  const sup = doc.createElement("sup");
+  sup.className = "footnote-ref";
+  const shown = Number.isSafeInteger(number) ? String(number) : "?";
+  if (linked) {
+    sup.textContent = shown;
+    return sup;
+  }
+  const link = doc.createElement("a");
+  link.textContent = shown;
+  link.setAttribute("aria-label", `Footnote ${shown}`);
+  const href = safeUrl(url);
+  if (href) {
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer nofollow";
+  } else {
+    link.href = `#footnote-${shown}`;
+    link.addEventListener("click", (event) => {
+      const note = noteOf(link, number);
+      if (!note) return;
+      event.preventDefault();
+      note.scrollIntoView({ block: "nearest" });
+      note.focus({ preventScroll: true });
+    });
+  }
+  sup.append(link);
+  return sup;
+}
+
+/**
+ * The note numbered `number` in the footnotes of the nearest ancestor of
+ * `from` that holds some.
+ */
+function noteOf(from: Element, number: number): HTMLElement | null {
+  for (let at = from.parentElement; at; at = at.parentElement) {
+    const notes = [...at.children].find((child) =>
+      child.classList.contains("footnotes"),
+    );
+    if (notes) return (notes.children[number - 1] as HTMLElement) ?? null;
+  }
+  return null;
+}
+
+function withBlocks(
+  doc: Document,
+  parent: Element,
+  blocks: readonly MdBlock[],
+  depth: number,
+  breaks: boolean,
+): Element {
+  if (depth >= MAX_DEPTH || !Array.isArray(blocks)) return parent;
+  for (const block of blocks) {
+    parent.append(renderBlock(doc, block, depth + 1, breaks));
+  }
+  return parent;
+}
+
+/**
+ * A heading two levels down, below the page's and the chat's own; its class
+ * keeps the size its level asks for.
+ */
+function heading(
+  doc: Document,
+  level: number,
+  inlines: Inline[],
+  breaks: boolean,
+): Element {
+  const clamped = Number.isInteger(level) ? Math.min(Math.max(level, 1), 6) : 1;
+  const tag = HEADING_TAGS[Math.min(clamped + 2, 6) - 1];
+  const element = doc.createElement(tag);
+  element.className = `h${clamped}`;
+  return withInlines(doc, element, inlines, 0, breaks);
+}
+
+const HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
+
+function list(
+  doc: Document,
+  start: number | null,
+  items: ListItem[],
+  depth: number,
+  breaks: boolean,
+): Element {
+  const ordered = typeof start === "number" && Number.isSafeInteger(start);
+  const element = doc.createElement(ordered ? "ol" : "ul");
+  if (ordered && start !== 1) (element as HTMLOListElement).start = start;
+  if (!Array.isArray(items) || depth >= MAX_DEPTH) return element;
+  if (ordered) fitMarkers(element, Math.max(start, start + items.length - 1));
+  for (const item of items) {
+    const li = doc.createElement("li");
+    if (typeof item.checked === "boolean") {
+      li.className = "task";
+      const box = doc.createElement("input");
+      box.type = "checkbox";
+      box.checked = item.checked;
+      box.disabled = true;
+      li.append(box);
+    }
+    element.append(withBlocks(doc, li, item.blocks, depth, breaks));
+  }
+  return element;
+}
+
+/**
+ * Sets `--digits` on ordered list `element` to the number of digits in its
+ * largest number, which the stylesheet makes room for in its padding.
+ */
+function fitMarkers(element: HTMLElement, largest: number) {
+  element.style.setProperty("--digits", String(String(largest).length));
+}
+
+/** The most of a code block's text that is coloured; more stays plain. */
+export const MAX_COLOURED = 50_000;
+
+/** Each code block's code to colour: its language and text. */
+const toColour = new WeakMap<Element, { lang: string; text: string }>();
+
+/**
+ * A chunk that `load` loads on first use. Each `use` runs with it once it
+ * has loaded. If the load fails, no `use` runs, and the next tries again.
+ */
+function lazy<T>(name: string, load: () => Promise<T>) {
+  let chunk: T | undefined;
+  let loading: Promise<void> | undefined;
+  return (use: (chunk: T) => void) => {
+    if (chunk) return use(chunk);
+    loading ??= load().then(
+      (loaded) => {
+        chunk = loaded;
+      },
+      (e) => {
+        loading = undefined;
+        console.error(`${name} didn't load`, e);
+      },
+    );
+    loading.then(() => chunk && use(chunk));
+  };
+}
+
+const withHighlighter = lazy("The highlighter", () => import("./highlight"));
+
+/** Colours each code block's code in `node` once the highlighter loads. */
+function colourCode(node: Element): void {
+  const codes = [...node.querySelectorAll("code")].filter((code) =>
+    toColour.has(code),
+  );
+  if (!codes.length) return;
+  withHighlighter((highlighter) => {
+    for (const code of codes) {
+      const { lang, text } = toColour.get(code)!;
+      highlighter.highlight(code, lang, text);
+    }
+  });
+}
+
+/** Each formula's span: its TeX, and whether it is display math. */
+const formulas = new WeakMap<Element, { tex: string; display: boolean }>();
+
+const withMath = lazy("KaTeX", () => import("./math"));
+
+/** Draws each formula in `node` once KaTeX loads. */
+function drawMath(node: Element): void {
+  const spans = [...node.querySelectorAll(".math")].filter((span) =>
+    formulas.has(span),
+  );
+  if (!spans.length) return;
+  watchCopies(node.ownerDocument);
+  withMath((math) => {
+    for (const span of spans) {
+      const { tex, display } = formulas.get(span)!;
+      if (math.draw(span, tex, display)) span.classList.add("drawn");
+    }
+  });
+}
+
+/** Code in a box, with its language and a copy button above it. */
+function codeBlock(doc: Document, lang: string | null, text: string): Element {
+  const box = doc.createElement("div");
+  box.className = "code-block";
+  const bar = doc.createElement("div");
+  bar.className = "code-bar";
+  const label = doc.createElement("span");
+  label.textContent = typeof lang === "string" && lang ? lang : "text";
+  const copy = doc.createElement("button");
+  copy.type = "button";
+  copy.className = "ghost sm copy";
+  copy.textContent = "Copy";
+  copy.setAttribute("aria-label", "Copy code");
+  copy.addEventListener("click", () => copyCode(copy, String(text)));
+  bar.append(label, copy);
+
+  // Focusable, so that the keyboard can scroll its long lines.
+  const pre = doc.createElement("pre");
+  pre.tabIndex = 0;
+  const code = doc.createElement("code");
+  code.textContent = String(text);
+  if (
+    typeof lang === "string" &&
+    lang &&
+    code.textContent.length <= MAX_COLOURED
+  ) {
+    toColour.set(code, { lang, text: code.textContent });
+  }
+  pre.append(code);
+  box.append(bar, pre);
+  return box;
+}
+
+async function copyCode(button: HTMLButtonElement, text: string) {
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch {
+    // The browser refused; say so.
+  }
+  button.textContent = copied ? "Copied" : "Copy failed";
+  setTimeout(() => (button.textContent = "Copy"), 2000);
+}
+
+const ALIGN_CLASSES: Partial<Record<Align, string>> = {
+  left: "align-left",
+  center: "align-center",
+  right: "align-right",
+};
+
+function table(
+  doc: Document,
+  align: Align[],
+  head: Inline[][],
+  rows: Inline[][][],
+): Element {
+  // Wide tables scroll inside their own box.
+  const scroll = doc.createElement("div");
+  scroll.className = "table-scroll";
+  scroll.tabIndex = 0;
+  const element = doc.createElement("table");
+  const row = (cells: Inline[][], tag: "th" | "td") => {
+    const tr = doc.createElement("tr");
+    (Array.isArray(cells) ? cells : []).forEach((cell, i) => {
+      const td = doc.createElement(tag);
+      const aligned = Array.isArray(align) ? ALIGN_CLASSES[align[i]] : null;
+      if (aligned) td.className = aligned;
+      // A cell is one line, with no break in it.
+      tr.append(withInlines(doc, td, cell, 0, false));
+    });
+    return tr;
+  };
+  const thead = doc.createElement("thead");
+  thead.append(row(head, "th"));
+  const tbody = doc.createElement("tbody");
+  for (const cells of Array.isArray(rows) ? rows : []) {
+    tbody.append(row(cells, "td"));
+  }
+  element.append(thead, tbody);
+  scroll.append(element);
+  return scroll;
+}
+
+/**
+ * `parent` with `inlines` in it, each soft break a line break if `breaks`;
+ * `linked` if it is in a link already.
+ */
+function withInlines(
+  doc: Document,
+  parent: Element,
+  inlines: readonly Inline[],
+  depth: number,
+  breaks: boolean,
+  linked = false,
+): Element {
+  if (!Array.isArray(inlines)) return parent;
+  for (const [i, inline] of inlines.entries()) {
+    const node = renderInline(doc, inline, depth, breaks, linked);
+    if (!node) continue;
+    // A comma between adjacent references, so that 1 and 3 don't read 13.
+    if (
+      inline.kind === "footnote_ref" &&
+      inlines[i - 1]?.kind === "footnote_ref"
+    ) {
+      (node as Element).prepend(",");
+    }
+    parent.append(node);
+  }
+  return parent;
+}
+
+function renderInline(
+  doc: Document,
+  inline: Inline,
+  depth: number,
+  breaks: boolean,
+  linked: boolean,
+): Node | null {
+  const nested = (tag: string, inlines: Inline[]) =>
+    depth >= MAX_DEPTH
+      ? doc.createTextNode(inlinesText(inlines))
+      : withInlines(
+          doc,
+          doc.createElement(tag),
+          inlines,
+          depth + 1,
+          breaks,
+          linked,
+        );
+  switch (inline.kind) {
+    case "text":
+      return doc.createTextNode(String(inline.text));
+    case "code": {
+      const code = doc.createElement("code");
+      code.textContent = String(inline.text);
+      return code;
+    }
+    case "math": {
+      const display = inline.display === true;
+      const math = doc.createElement("span");
+      math.className = display ? "math display" : "math";
+      math.textContent = String(inline.text);
+      // Focusable, so that the keyboard can scroll a wide one.
+      if (display) math.tabIndex = 0;
+      formulas.set(math, { tex: math.textContent, display });
+      return math;
+    }
+    case "emphasis":
+      return nested("em", inline.inlines);
+    case "strong":
+      return nested("strong", inline.inlines);
+    case "strikethrough":
+      return nested("del", inline.inlines);
+    case "link": {
+      // A link in a link, as an image in one becomes, is its text.
+      const url = safeUrl(inline.url);
+      if (!url || linked || depth >= MAX_DEPTH) {
+        return nested("span", inline.inlines);
+      }
+      const link = doc.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer nofollow";
+      return withInlines(doc, link, inline.inlines, depth + 1, breaks, true);
+    }
+    case "soft_break":
+      return breaks ? doc.createElement("br") : doc.createTextNode(" ");
+    case "hard_break":
+      return doc.createElement("br");
+    case "footnote_ref":
+      return footnoteRef(doc, inline.number, inline.url, linked);
+    default:
+      return null;
+  }
+}
+
+// --- As text --- //
+
+/** `blocks` as plain text, roughly as markdown: for copying and reading out. */
+export function markdownText(blocks: readonly MdBlock[]): string {
+  return blocks.map((block) => blockText(block, "")).join("\n\n");
+}
+
+function blockText(block: MdBlock, indent: string): string {
+  switch (block.kind) {
+    case "paragraph":
+      return indent + inlinesMarkdown(block.inlines);
+    case "heading": {
+      const hashes = "#".repeat(block.level);
+      return `${indent}${hashes} ${inlinesMarkdown(block.inlines)}`;
+    }
+    case "quote":
+      return block.blocks.map((b) => blockText(b, `${indent}> `)).join("\n");
+    case "list":
+      return block.items
+        .map((item, i) => {
+          const mark = block.start === null ? "-" : `${block.start + i}.`;
+          const box =
+            item.checked === null ? "" : item.checked ? "[x] " : "[ ] ";
+          const [first, ...rest] = item.blocks.map((b) =>
+            blockText(b, `${indent}  `),
+          );
+          const head = `${indent}${mark} ${box}${(first ?? "").trimStart()}`;
+          return [head, ...rest].join("\n");
+        })
+        .join("\n");
+    case "code": {
+      const fence = `${indent}\`\`\``;
+      const text = block.text.replace(/\n$/, "");
+      return `${fence}${block.lang ?? ""}\n${text}\n${fence}`;
+    }
+    case "table": {
+      const row = (cells: Inline[][]) =>
+        `${indent}| ${cells.map(inlinesMarkdown).join(" | ")} |`;
+      return [row(block.head), ...block.rows.map(row)].join("\n");
+    }
+    case "rule":
+      return `${indent}---`;
+    case "footnotes":
+      return block.notes
+        .map((note, i) => {
+          const text = note.map((b) => blockText(b, "")).join(" ");
+          return `${indent}[^${i + 1}]: ${text}`;
+        })
+        .join("\n");
+    default:
+      return "";
+  }
+}
+
+/**
+ * The text of `inlines` with their links, bare if a link's text is its URL,
+ * and the footnotes' references, but no other formatting.
+ */
+function inlinesMarkdown(inlines: readonly Inline[]): string {
+  if (!Array.isArray(inlines)) return "";
+  return inlines
+    .map((inline) => {
+      switch (inline.kind) {
+        case "emphasis":
+        case "strong":
+        case "strikethrough":
+          return inlinesMarkdown(inline.inlines);
+        case "link":
+          return linkMarkdown(String(inline.url), inline.inlines);
+        case "footnote_ref":
+          return `[^${inline.number}]`;
+        case "math":
+          return mathMarkdown(String(inline.text), inline.display === true);
+        case "soft_break":
+          return "\n";
+        default:
+          return inlinesText([inline]);
+      }
+    })
+    .join("");
+}
+
+/**
+ * A formula as markdown: between `$`, or `$$` for display math. A `$` beside
+ * a space neither opens nor closes math, so the TeX is trimmed.
+ */
+function mathMarkdown(tex: string, display: boolean): string {
+  const mark = display ? "$$" : "$";
+  return `${mark}${tex.trim()}${mark}`;
+}
+
+/** The documents whose copies `copyMath` handles. */
+const watched = new WeakSet<Document>();
+
+/** Has `copyMath` handle each copy in `doc`, once. */
+function watchCopies(doc: Document): void {
+  if (watched.has(doc)) return;
+  watched.add(doc);
+  doc.addEventListener("copy", (event) => copyMath(doc, event));
+}
+
+/**
+ * Copies the selection in `doc`, if it holds a formula, with each formula
+ * whole and as markdown, not as it is drawn: as text, and as HTML.
+ */
+function copyMath(doc: Document, event: ClipboardEvent): void {
+  const selection = doc.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return;
+  if (!event.clipboardData) return;
+  const range = selection.getRangeAt(0).cloneRange();
+  const start = mathOf(range.startContainer);
+  if (start) range.setStartBefore(start);
+  const end = mathOf(range.endContainer);
+  if (end) range.setEndAfter(end);
+  const spans = [...doc.querySelectorAll(".math")].filter((span) =>
+    range.intersectsNode(span),
+  );
+  if (!spans.some((span) => formulas.has(span))) return;
+
+  // The range holds each span whole, so the clones are in the spans' order.
+  const copy = doc.createElement("div");
+  copy.append(range.cloneContents());
+  copy.querySelectorAll(".math").forEach((clone, i) => {
+    const formula = formulas.get(spans[i]);
+    if (formula)
+      clone.replaceChildren(mathMarkdown(formula.tex, formula.display));
+  });
+  // Laid out, but out of sight, for its text to have its line breaks.
+  copy.style.cssText = "position: fixed; left: -100vw; top: 0";
+  doc.body.append(copy);
+  // biome-ignore lint/performance/useDomNodeTextContent: for line breaks.
+  event.clipboardData.setData("text/plain", copy.innerText);
+  event.clipboardData.setData("text/html", copy.innerHTML);
+  copy.remove();
+  event.preventDefault();
+}
+
+/** The formula's span that holds `node`, if any. */
+function mathOf(node: Node): Element | null | undefined {
+  const element =
+    node.nodeType === Node.ELEMENT_NODE
+      ? (node as Element)
+      : node.parentElement;
+  return element?.closest(".math");
+}
+
+/**
+ * A URL that the core links when bare in text, and takes whole: `http` or
+ * `https`, a host, no `<`, and no punctuation at its end.
+ */
+const BARE_URL = /^https?:\/\/[\p{L}\p{N}][^<]*(?<![?!.,:*_~])$/u;
+
+/**
+ * A link as markdown that parses back to it: bare if its text is its URL and
+ * the core links that bare, else `[text](url)`, with `\`, `[` and `]` escaped
+ * in the text. A URL that can't stand bare there is in `<>`, with its `\`,
+ * `<` and `>` escaped and a line break percent-encoded, as neither form holds
+ * one.
+ */
+function linkMarkdown(url: string, inlines: readonly Inline[]): string {
+  const text = inlinesMarkdown(inlines);
+  const bare = standsBare(url);
+  if (bare && (!text || text === url) && BARE_URL.test(url)) return url;
+  const angled = url
+    .replace(/[\\<>]/g, "\\$&")
+    .replace(/[\r\n]/g, encodeURIComponent);
+  const dest = bare ? url : `<${angled}>`;
+  return `[${text.replace(/[\\[\]]/g, "\\$&")}](${dest})`;
+}
+
+/**
+ * Whether `url` can stand bare as a link's destination: it has no space,
+ * control character or `\`, doesn't begin with `<`, and its parentheses pair.
+ */
+function standsBare(url: string): boolean {
+  if (!url || url.startsWith("<") || /[\s\p{Cc}\\]/u.test(url)) return false;
+  let depth = 0;
+  for (const c of url) {
+    if (c === "(") depth++;
+    else if (c === ")" && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/** The text of `inlines`, without their formatting. */
+function inlinesText(inlines: readonly Inline[]): string {
+  if (!Array.isArray(inlines)) return "";
+  return inlines
+    .map((inline) => {
+      switch (inline.kind) {
+        case "text":
+        case "code":
+        case "math":
+          return String(inline.text);
+        case "emphasis":
+        case "strong":
+        case "strikethrough":
+        case "link":
+          return inlinesText(inline.inlines);
+        case "soft_break":
+          return " ";
+        case "hard_break":
+          return "\n";
+        default:
+          return "";
+      }
+    })
+    .join("");
+}

@@ -1,0 +1,847 @@
+// The app's copy of the client's views. It applies each batch of updates the
+// client sends, and widgets listen to the parts they show.
+
+import 'dart:async' show StreamController, unawaited;
+import 'dart:io' show FileSystemException;
+
+import 'package:app_rs_dart/ffi/app_rs.dart'
+    show AppClient, ChatExport, FailedCallException;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        ApprovalBlockContent,
+        AssistantBlockContent,
+        AttachmentView,
+        Block,
+        BlocksUpdate,
+        ChatSummary,
+        ChatUpdate,
+        ChatView,
+        ChatsUpdate,
+        ComposerUpdate,
+        ConnectIntent,
+        CreditHistoryUpdate,
+        CreditHistoryView,
+        CreditsUpdate,
+        CreditsView,
+        DismissConnectionIntent,
+        EffectBlockContent,
+        ErrorKind,
+        ErrorUpdate,
+        ErrorView,
+        FailedSessionView,
+        HandOverBlockContent,
+        HomeView,
+        HomesUpdate,
+        Intent,
+        ModelView,
+        ModelsUpdate,
+        OffSearchView,
+        OfferBlockContent,
+        OpenChatIntent,
+        OpenConnectState,
+        PasswordChangedUpdate,
+        QuestionBlockContent,
+        ReasoningBlockContent,
+        RoutineView,
+        RoutinesUpdate,
+        RunView,
+        SearchUpdate,
+        SearchView,
+        SessionUpdate,
+        SessionView,
+        SettingsUpdate,
+        SettingsView,
+        ShowBranchIntent,
+        SignupPolicy,
+        SummaryBlockContent,
+        ToolCallBlockContent,
+        UnsentUpdate,
+        Update,
+        UserBlockContent;
+import 'package:flutter/foundation.dart';
+import 'package:lexe_bot/live_view.dart' show OpenLiveView;
+import 'package:lexe_bot/transfers.dart'
+    show ClientFileCalls, FileCalls, PlatformSaver, Saver, Transfers, saveFile;
+import 'package:lexe_bot/widget/markdown.dart' show openLink;
+
+/// Text for a composer, by the key of its [ClientStore.drafts].
+typedef ComposerText = ({String draft, String text});
+
+/// A block to show at the top of chat `chat`'s list, by its key: a search
+/// hit's message, marked, or the message a switch of versions hangs from.
+typedef BlockJump = ({String chat, String key, bool mark});
+
+/// Seals a file and uploads it: what a message needs to carry it. Throws a
+/// [FailedCallException] with why it couldn't.
+typedef Attach =
+    Future<AttachmentView> Function(
+      String name,
+      String mediaType,
+      Uint8List data,
+    );
+
+/// Holds what the client last said of each view, and sends it intents.
+class ClientStore {
+  /// A store that sends intents to `dispatch`, and applies each batch of
+  /// updates that `nextUpdates` returns until it returns none. With no
+  /// `nextUpdates`, it applies only the updates passed to [apply].
+  ClientStore({
+    required void Function(Intent) dispatch,
+    Future<List<Update>> Function()? nextUpdates,
+    Future<ErrorView?> Function(String email)? askReset,
+    Future<SignupPolicy?> Function()? signupPolicy,
+    Future<ErrorView?> Function(String email)? joinWaitlist,
+    Attach? attach,
+    Future<ChatExport> Function(String chat)? exportChat,
+    Future<Uint8List> Function(AttachmentView file)? loadPicture,
+    FileCalls? fileCalls,
+    OpenLiveView? liveView,
+    Saver saver = const PlatformSaver(),
+    this.server = const FakeServer(),
+    VoidCallback? onClose,
+  }) : _dispatch = dispatch,
+       _askReset = askReset,
+       _signupPolicy = signupPolicy,
+       _joinWaitlist = joinWaitlist,
+       _attach = attach,
+       _exportChat = exportChat,
+       _loadPicture = loadPicture,
+       _fileCalls = fileCalls,
+       _liveView = liveView,
+       _saver = saver,
+       _onClose = onClose {
+    if (nextUpdates != null) unawaited(this._pull(nextUpdates));
+  }
+
+  /// A store over `client`, which it lets go when closed. Its downloads go
+  /// where `saver` puts them, and its calls on files go through `fileCalls`
+  /// if given, else straight to `client`.
+  factory ClientStore.client(
+    AppClient client, {
+    Server server = const FakeServer(),
+    FileCalls? fileCalls,
+    Saver saver = const PlatformSaver(),
+  }) => ClientStore(
+    dispatch: (intent) => client.dispatch(intent: intent),
+    nextUpdates: client.nextUpdates,
+    askReset: (email) => client.askReset(email: email),
+    signupPolicy: client.signupPolicy,
+    joinWaitlist: (email) => client.joinWaitlist(email: email),
+    attach: (name, mediaType, data) async {
+      final attached = client.attach(
+        name: name,
+        mediaType: mediaType,
+        data: data,
+      );
+      return (await attached).attachment;
+    },
+    exportChat: (chat) => client.exportChat(chat: chat),
+    loadPicture: (file) => client.picture(file: file),
+    fileCalls: fileCalls ?? ClientFileCalls(client),
+    liveView: (chat, maxWidth) =>
+        client.liveView(chat: chat, maxWidth: maxWidth),
+    saver: saver,
+    server: server,
+    onClose: () {
+      // Ends the pending call for updates, which holds the client.
+      client.close();
+      client.dispose();
+    },
+  );
+
+  /// A store whose client couldn't start: `failed` with `error`.
+  factory ClientStore.failed(ErrorView error) => ClientStore(dispatch: (_) {})
+    ..apply(
+      SessionUpdate(
+        session: FailedSessionView(error: error, unreadable: false),
+      ),
+    );
+
+  final void Function(Intent) _dispatch;
+  final Future<ErrorView?> Function(String email)? _askReset;
+  final Future<SignupPolicy?> Function()? _signupPolicy;
+  final Future<ErrorView?> Function(String email)? _joinWaitlist;
+  final Attach? _attach;
+  final Future<ChatExport> Function(String chat)? _exportChat;
+  final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
+  final FileCalls? _fileCalls;
+  final OpenLiveView? _liveView;
+  final Saver _saver;
+  final VoidCallback? _onClose;
+
+  /// The server that the client talks to.
+  final Server server;
+
+  /// Signing up takes an invite: the server is staging's.
+  bool get asksInvite => switch (this.server) {
+    RemoteServer(:final staging) => staging,
+    FakeServer() => false,
+  };
+
+  /// None until the client's first update.
+  final ValueNotifier<SessionView?> session = ValueNotifier(null);
+  final ValueNotifier<List<ChatSummary>> chats = ValueNotifier(const []);
+  final ValueNotifier<ChatView?> chat = ValueNotifier(null);
+  final BlockList blocks = BlockList();
+  final ValueNotifier<List<HomeView>> homes = ValueNotifier(const []);
+  final ValueNotifier<CreditsView?> credits = ValueNotifier(null);
+
+  /// The credit as last read, which the device keeps. A device that kept
+  /// none has none until its first read, and until then no screen shows as
+  /// fact that the account has a plan or not.
+  CreditsView? get readCredit => this.credits.value;
+
+  /// Null until `openCredits`.
+  final ValueNotifier<CreditHistoryView?> creditHistory = ValueNotifier(null);
+  final ValueNotifier<List<ModelView>> models = ValueNotifier(const []);
+
+  /// None until the account is unlocked.
+  final ValueNotifier<SettingsView?> settings = ValueNotifier(null);
+  final ValueNotifier<List<RoutineView>> routines = ValueNotifier(const []);
+  final ValueNotifier<SearchView> search = ValueNotifier(const OffSearchView());
+
+  /// The model the next new chat starts on; none for the default.
+  final ValueNotifier<String?> newChatModel = ValueNotifier(null);
+
+  /// The block that the chat [openChat] opened goes to, or the message whose
+  /// version the user switched to, until the chat's list takes it.
+  final ValueNotifier<BlockJump?> jump = ValueNotifier(null);
+
+  /// The version the user last switched to, by the node it begins with, until
+  /// the open chat shows it, or until its turn shows open, as the client then
+  /// drops the switch.
+  ({String chat, String node})? _switched;
+
+  /// Each chat's unsent text in the composer; a new chat's under "".
+  final Map<String, String> drafts = {};
+
+  /// Each composer's files, by the key of its draft, kept until sent.
+  final Map<String, ValueNotifier<List<ComposerFile>>> _files = {};
+
+  final StreamController<ComposerText> _composer = StreamController.broadcast(
+    sync: true,
+  );
+  final StreamController<ErrorView> _errors = StreamController.broadcast();
+  final StreamController<PasswordChangedUpdate> _passwordChanged =
+      StreamController.broadcast(sync: true);
+  final StreamController<void> _resumeRefused = StreamController.broadcast();
+
+  /// Text the client put in a composer's draft: a rewound message's, or a
+  /// refused send's.
+  Stream<ComposerText> get composer => this._composer.stream;
+
+  /// Failures that no view shows, for a moment's notice.
+  Stream<ErrorView> get errors => this._errors.stream;
+
+  /// Each refusal to resume the plan's renewal, as nothing could renew it.
+  /// The plan's section says it in place, and with none showing, [errors]
+  /// does.
+  Stream<void> get resumeRefused => this._resumeRefused.stream;
+
+  /// How each `change_password` ended.
+  Stream<PasswordChangedUpdate> get passwordChanged =>
+      this._passwordChanged.stream;
+
+  /// The homes whose flow a `connect` from this device started, and whose
+  /// sign-in opens in the browser once the flow opens. A flow that opens
+  /// otherwise, as one started before the app, waits for the user.
+  final Set<String> _connecting = {};
+
+  void dispatch(Intent intent) {
+    if (intent case ConnectIntent(:final home)) this._connecting.add(home);
+    if (intent case DismissConnectionIntent(:final home)) {
+      this._connecting.remove(home);
+    }
+    if (intent case ShowBranchIntent(:final chat, :final node)) {
+      this._switched = (chat: chat, node: node);
+    }
+    // A jump left pending doesn't carry over to a chat opened after it.
+    if (intent is OpenChatIntent) {
+      this.jump.value = null;
+      this._switched = null;
+    }
+    this._dispatch(intent);
+  }
+
+  /// Opens chat `chat`, or a new chat, at block `at` if it shows it, else at
+  /// its end.
+  void openChat(String? chat, {String? at}) {
+    this.dispatch(OpenChatIntent(chat: chat));
+    if (chat != null && at != null) {
+      this.jump.value = (chat: chat, key: at, mark: true);
+    }
+  }
+
+  /// Asks lexe.bot to mail `email` a link that resets its account, if an
+  /// account has this address. Gives why it couldn't ask, if it couldn't.
+  /// Only a store over a client can.
+  Future<ErrorView?> askReset(String email) => this._askReset!(email);
+
+  /// Whether signing up needs an invite: none if lexe.bot couldn't say, or
+  /// the store is over no client.
+  Future<SignupPolicy?> signupPolicy() async => this._signupPolicy?.call();
+
+  /// Asks lexe.bot to mail `email` a link that confirms its place on the
+  /// waiting list. Gives why it couldn't ask, if it couldn't. Only a store
+  /// over a client can.
+  Future<ErrorView?> joinWaitlist(String email) => this._joinWaitlist!(email);
+
+  /// The files in the composer of draft `draft`, in the order attached.
+  ValueListenable<List<ComposerFile>> files(String draft) =>
+      this._filesOf(draft);
+
+  ValueNotifier<List<ComposerFile>> _filesOf(String draft) =>
+      this._files.putIfAbsent(draft, () => ValueNotifier(const []));
+
+  /// Uploads the file `name` of `size` bytes for the composer of draft
+  /// `draft`, which shows it uploading at once, then attached or why it
+  /// failed. It reads the file with `read` only once the files attached
+  /// before it are uploaded, as the client uploads one at a time, so that
+  /// one file's bytes are held at a time. Only a store over a client can.
+  Future<void> attach(
+    String draft, {
+    required String name,
+    required int size,
+    required String mediaType,
+    required Future<Uint8List> Function() read,
+  }) {
+    final file = ComposerFile(
+      name: name,
+      size: size,
+      mediaType: mediaType,
+      read: read,
+    );
+    final files = this._filesOf(draft);
+    files.value = [...files.value, file];
+    return this._upload(files, file);
+  }
+
+  /// Uploads `file` of the composer of draft `draft` again, in its place,
+  /// if it failed and can be read again.
+  Future<void> retryFile(String draft, ComposerFile file) {
+    final files = this._filesOf(draft);
+    final shown = files.value.any((other) => identical(other, file));
+    if (!shown || !file.canRetry) return Future.value();
+    final again = file.withState(const UploadingFile());
+    files.value = [
+      for (final other in files.value) identical(other, file) ? again : other,
+    ];
+    return this._upload(files, again);
+  }
+
+  /// Uploads `file`, of `files`, once the uploads asked for before it are
+  /// done, and puts it in its place attached or failed.
+  Future<void> _upload(
+    ValueNotifier<List<ComposerFile>> files,
+    ComposerFile file,
+  ) {
+    // A file removed before it uploads isn't read, and stays removed.
+    bool shown() => !this.isClosed && files.value.contains(file);
+    final upload = this._uploads.then((_) async {
+      if (!shown()) return;
+      FileState state;
+      try {
+        final data = await file.read!();
+        state = AttachedFile(
+          await this._attach!(file.name, file.mediaType, data),
+        );
+      } on FailedCallException catch (e) {
+        state = FailedFile(e.error.message);
+      } on Exception catch (e) {
+        state = FailedFile("It couldn't be attached: $e");
+      }
+      if (!shown()) return;
+      files.value = [
+        for (final other in files.value)
+          identical(other, file) ? other.withState(state) : other,
+      ];
+    });
+    this._uploads = upload;
+    return upload;
+  }
+
+  /// The last upload asked for, which the next waits for.
+  Future<void> _uploads = Future.value();
+
+  /// Takes `file` out of the composer of draft `draft`.
+  void removeFile(String draft, ComposerFile file) {
+    final files = this._filesOf(draft);
+    files.value = [...files.value.where((shown) => !identical(shown, file))];
+  }
+
+  /// Empties the composer of draft `draft` of its files.
+  void clearFiles(String draft) => this._filesOf(draft).value = const [];
+
+  /// Saves chat `chat` as a Markdown file, which the client makes from what
+  /// this device holds, where the saver places it: in the save dialog on a
+  /// desktop, by the share sheet on a phone. A failure shows in [errors],
+  /// but a dialog closed with no place chosen is no failure. Only a store
+  /// over a client can.
+  Future<void> exportChat(String chat) async {
+    final ErrorView error;
+    try {
+      final export = await this._exportChat!(chat);
+      return await saveFile(this._saver, export.name, export.data);
+    } on FailedCallException catch (e) {
+      error = e.error;
+    } on Exception catch (e) {
+      final why = switch (e) {
+        FileSystemException(:final osError, :final message) =>
+          osError?.message ?? message,
+        _ => "$e",
+      };
+      final message = "It couldn't be saved: $why";
+      error = ErrorView(kind: ErrorKind.other, message: message);
+    }
+    if (!this.isClosed) this._errors.add(error);
+  }
+
+  /// The most pictures kept, each at most 1 MiB.
+  static const _maxPictures = 32;
+
+  /// The pictures kept, by hash, the one drawn last at the end.
+  final Map<String, Future<Uint8List>> _pictures = {};
+
+  /// Picture `file`'s bytes, downloaded unless it is kept, as the core's
+  /// check passes them: it fails for bytes a device mustn't draw. Only a
+  /// store over a client can.
+  Future<Uint8List> picture(AttachmentView file) {
+    final hash = file.hash;
+    var picture = this._pictures.remove(hash);
+    if (picture == null) {
+      final download = picture = this._loadPicture!(file);
+      // A failed download is forgotten, so that the card shown again
+      // retries.
+      unawaited(
+        download.then(
+          (_) {},
+          onError: (Object _) {
+            if (this._pictures[hash] == download) this._pictures.remove(hash);
+          },
+        ),
+      );
+    }
+    this._pictures[hash] = picture;
+    if (this._pictures.length > _maxPictures) {
+      this._pictures.remove(this._pictures.keys.first);
+    }
+    return picture;
+  }
+
+  /// The client's calls on homes' files. Only a store over a client can.
+  FileCalls get fileCalls => this._fileCalls!;
+
+  /// Opens the client's view of a chat's tab. Only a store over a client
+  /// can.
+  OpenLiveView get liveView => this._liveView!;
+
+  /// The uploads and downloads of homes' files, which go on as the Files
+  /// page closes. Only a store over a client has any.
+  Transfers get transfers =>
+      this._transfers ??= Transfers(this.fileCalls, this._saver);
+  Transfers? _transfers;
+
+  /// Whether [close] let the client go.
+  bool isClosed = false;
+
+  /// Stops following the client, lets it go, and disposes the views.
+  void close() {
+    assert(!this.isClosed);
+    this.isClosed = true;
+    this._onClose?.call();
+
+    for (final view in <ChangeNotifier>[
+      this.session,
+      this.chats,
+      this.chat,
+      this.blocks,
+      this.homes,
+      this.credits,
+      this.models,
+      this.settings,
+      this.routines,
+      this.search,
+      this.newChatModel,
+      this.jump,
+      ...this._files.values,
+      ?this._transfers,
+    ]) {
+      view.dispose();
+    }
+    unawaited(this._composer.close());
+    unawaited(this._errors.close());
+    unawaited(this._passwordChanged.close());
+    unawaited(this._resumeRefused.close());
+  }
+
+  /// Applies each batch that `nextUpdates` returns, in order, until it
+  /// returns none or the store closes. A batch that arrives once it has
+  /// closed changes nothing. A failed call, as when Rust panics, ends the
+  /// pulling, so the session fails with its error rather than the views
+  /// stopping without a word.
+  Future<void> _pull(Future<List<Update>> Function() nextUpdates) async {
+    while (!this.isClosed) {
+      final List<Update> batch;
+      try {
+        batch = await nextUpdates();
+      } catch (error, stack) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: "the store",
+            context: ErrorDescription("while taking the client's updates"),
+          ),
+        );
+        if (this.isClosed) return;
+        final view = ErrorView(kind: ErrorKind.other, message: "$error");
+        this.apply(
+          SessionUpdate(
+            session: FailedSessionView(error: view, unreadable: false),
+          ),
+        );
+        return;
+      }
+      if (this.isClosed || batch.isEmpty) return;
+      batch.forEach(this.apply);
+    }
+  }
+
+  /// Applies `update` to the views.
+  void apply(Update update) {
+    switch (update) {
+      case SessionUpdate(:final session):
+        this.session.value = session;
+      case ChatsUpdate(:final chats):
+        this.chats.value = chats;
+      case ChatUpdate(:final chat):
+        // Another chat's blocks are gone; all of the new one's follow.
+        if (chat?.id != this.chat.value?.id) this.blocks.clear();
+        // The client drops a switch asked for while the chat's turn is open.
+        if (chat != null &&
+            chat.run != RunView.idle &&
+            this._switched?.chat == chat.id) {
+          this._switched = null;
+        }
+        this.chat.value = chat;
+      case BlocksUpdate(:final chat):
+        this.blocks.apply(update);
+        // Once the version the user switched to shows, the list goes to the
+        // message it hangs from.
+        if (this._switched case (chat: final at, :final node) when at == chat) {
+          if (this.blocks.versionPlace(node) case final key?) {
+            this._switched = null;
+            this.jump.value = (chat: chat, key: key, mark: false);
+          }
+        }
+      case HomesUpdate(:final homes):
+        this.homes.value = homes;
+        this._openSignIns(homes);
+      case CreditsUpdate(:final credits):
+        this.credits.value = credits;
+      case CreditHistoryUpdate(:final history):
+        this.creditHistory.value = history;
+      case ModelsUpdate(:final models):
+        this.models.value = models;
+      case SettingsUpdate(:final settings):
+        this.settings.value = settings;
+      case RoutinesUpdate(:final routines):
+        this.routines.value = routines;
+      case SearchUpdate(:final search):
+        this.search.value = search;
+      case PasswordChangedUpdate():
+        this._passwordChanged.add(update);
+      case ComposerUpdate(:final chat, :final text, :final attachments):
+        this._fillComposer(chat, text, attachments);
+      case UnsentUpdate(:final chat, :final text, :final attachments):
+        // Never over what the user has written or attached since.
+        final draft = chat ?? "";
+        final empty =
+            (this.drafts[draft]?.isEmpty ?? true) &&
+            this._filesOf(draft).value.isEmpty;
+        if (empty) this._fillComposer(draft, text, attachments);
+      case ErrorUpdate(:final error)
+          when error.kind == ErrorKind.nothingToResume &&
+              this._resumeRefused.hasListener:
+        this._resumeRefused.add(null);
+      case ErrorUpdate(:final error):
+        this._errors.add(error);
+    }
+  }
+
+  /// Makes `text` and `attachments` the draft under `draft`, and tells its
+  /// composer.
+  void _fillComposer(
+    String draft,
+    String text,
+    List<AttachmentView> attachments,
+  ) {
+    this.drafts[draft] = text;
+    this._filesOf(draft).value = [
+      for (final attachment in attachments) ComposerFile.attached(attachment),
+    ];
+    this._composer.add((draft: draft, text: text));
+  }
+
+  /// Opens the sign-in of each flow that a `connect` from this device
+  /// started, once, as it opens.
+  void _openSignIns(List<HomeView> homes) {
+    for (final home in homes) {
+      if (!this._connecting.contains(home.id)) continue;
+      if (home.connect.flow?.state case OpenConnectState(:final link)) {
+        this._connecting.remove(home.id);
+        unawaited(openLink(link));
+      }
+    }
+  }
+
+  /// The selected home, where a new chat goes.
+  HomeView? get selectedHome =>
+      this.homes.value.where((home) => home.selected).firstOrNull;
+
+  /// The home `id`, if the client knows it.
+  HomeView? home(String id) =>
+      this.homes.value.where((home) => home.id == id).firstOrNull;
+
+  /// The model a chat uses when it names none: the settings', else the
+  /// default.
+  String? get defaultModel =>
+      this.settings.value?.model ??
+      this.models.value.where((model) => model.default_).firstOrNull?.id;
+
+  /// The model of open chat `chat`, or with none, a new chat's: the one
+  /// chosen for it, else the default.
+  String? modelOf(String? chat) => chat == null
+      ? this.newChatModel.value ?? this.defaultModel
+      : this.chat.value?.model ?? this.defaultModel;
+
+  /// Whether model `id` sees images. One the client doesn't list doesn't.
+  bool seesImages(String? id) =>
+      this.models.value.any((model) => model.id == id && model.seesImages);
+
+  /// Model `id`'s name for the user, or the default's for none.
+  String modelName(String? id) {
+    final model = id ?? this.defaultModel;
+    for (final choice in this.models.value) {
+      if (choice.id == model) return choice.name;
+    }
+    return model ?? "Default model";
+  }
+}
+
+/// A file in a composer, which a message carries once it is attached.
+final class ComposerFile {
+  const ComposerFile({
+    required this.name,
+    required this.size,
+    required this.mediaType,
+    this.state = const UploadingFile(),
+    this.read,
+  });
+
+  /// A file attached already, as a rewind gives it back.
+  ComposerFile.attached(AttachmentView attachment)
+    : this(
+        name: attachment.name ?? attachment.mediaType,
+        size: attachment.size,
+        mediaType: attachment.mediaType,
+        state: AttachedFile(attachment),
+      );
+
+  final String name;
+
+  /// In bytes.
+  final int size;
+  final String mediaType;
+  final FileState state;
+
+  /// Reads the file picked, to upload it; none for one a rewind gave back
+  /// attached.
+  final Future<Uint8List> Function()? read;
+
+  bool get isImage => this.mediaType.startsWith("image/");
+
+  /// Whether "Try again" uploads it again: it failed, and it can be read.
+  bool get canRetry => this.state is FailedFile && this.read != null;
+
+  ComposerFile withState(FileState state) => ComposerFile(
+    name: this.name,
+    size: this.size,
+    mediaType: this.mediaType,
+    state: state,
+    read: this.read,
+  );
+}
+
+/// Where a composer's file is.
+sealed class FileState {
+  const FileState();
+}
+
+final class UploadingFile extends FileState {
+  const UploadingFile();
+}
+
+/// Uploaded, as `attachment`, which a send carries.
+final class AttachedFile extends FileState {
+  const AttachedFile(this.attachment);
+
+  final AttachmentView attachment;
+}
+
+/// Its upload failed, for `why`.
+final class FailedFile extends FileState {
+  const FailedFile(this.why);
+
+  final String why;
+}
+
+/// The server a store's client talks to, as the app's flavor picks it.
+sealed class Server {
+  const Server();
+
+  /// The origin of this server's web app, where people pay when the app
+  /// takes no payment.
+  String get web;
+}
+
+/// The client's fake, with no server, whose mailed code is always
+/// `1234-5678`.
+final class FakeServer extends Server {
+  const FakeServer();
+
+  /// Prod's, as the fake stands in for prod.
+  @override
+  String get web => "https://app.lexe.bot";
+}
+
+/// A dev stack's server, or staging's, at `origin`. Each keeps the last mail
+/// to some addresses, or all, for a page to show, and says so of each code.
+final class RemoteServer extends Server {
+  const RemoteServer(this.origin, {this.staging = false});
+
+  final String origin;
+
+  /// Its own: the backend serves the web app too.
+  @override
+  String get web => this.origin;
+
+  /// Staging's. Its web page is behind a gate but its API isn't, so it asks
+  /// the apps for an invite.
+  final bool staging;
+
+  /// The page that shows the last mail kept for `to`.
+  String mailPage(String to) =>
+      "${this.origin}/fake/mail?to=${Uri.encodeQueryComponent(to)}";
+}
+
+/// The open chat's blocks, in order, each in a notifier of its own so that
+/// an update redraws only the blocks it names. It notifies its own listeners
+/// when the order changes.
+class BlockList extends ChangeNotifier {
+  List<String> _keys = const [];
+  final Map<String, ValueNotifier<Block>> _blocks = {};
+
+  /// Each approval block's key, by the tool call it asks about.
+  final Map<String, String> _approvals = {};
+
+  /// Each block's key, oldest first.
+  List<String> get keys => this._keys;
+
+  int get length => this._keys.length;
+
+  /// The block `key`, which [keys] lists.
+  ValueListenable<Block> operator [](String key) => this._blocks[key]!;
+
+  /// Applies a `blocks` update, which replaces the blocks it holds, and the
+  /// order if it holds one.
+  void apply(BlocksUpdate update) {
+    for (final block in update.blocks) {
+      if (block.content case ApprovalBlockContent(:final call)) {
+        this._approvals[call] = block.key;
+      }
+      final notifier = this._blocks[block.key];
+      if (notifier == null) {
+        this._blocks[block.key] = ValueNotifier(block);
+      } else {
+        notifier.value = block;
+      }
+    }
+
+    final keys = update.keys;
+    if (keys == null) return;
+    // A removed block's widget may listen until it is rebuilt, so its
+    // notifier stays undisposed.
+    final kept = keys.toSet();
+    this._blocks.removeWhere((key, _) => !kept.contains(key));
+    this._approvals.removeWhere((_, key) => !kept.contains(key));
+    this._keys = List.unmodifiable(keys);
+    this.notifyListeners();
+  }
+
+  /// The approval block that asks about tool call `call`, if any.
+  ValueListenable<Block>? approvalOf(String call) {
+    final key = this._approvals[call];
+    return key == null ? null : this._blocks[key];
+  }
+
+  /// The message to show at the top of the view once the version that begins
+  /// at node `node` shows: the message itself for an edit's version, or the
+  /// message above it for an answer's. Null until it shows.
+  String? versionPlace(String node) {
+    for (final key in this._keys) {
+      final shows = switch (this._blocks[key]?.value.content) {
+        UserBlockContent(node: final at) ||
+        AssistantBlockContent(node: final at) ||
+        ReasoningBlockContent(node: final at) ||
+        ApprovalBlockContent(call: final at) ||
+        ToolCallBlockContent(node: final at) ||
+        OfferBlockContent(call: final at) ||
+        QuestionBlockContent(call: final at) ||
+        HandOverBlockContent(call: final at) ||
+        SummaryBlockContent(node: final at) ||
+        EffectBlockContent(node: final at) => at == node,
+        _ => false,
+      };
+      if (shows) return this.turnOf(key);
+    }
+    return null;
+  }
+
+  /// The nearest user message at or before block `key`, which starts its
+  /// turn.
+  String? turnOf(String key) {
+    for (var i = this._keys.indexOf(key); i >= 0; i--) {
+      final block = this._blocks[this._keys[i]]?.value;
+      if (block?.content is UserBlockContent) return block!.key;
+    }
+    return null;
+  }
+
+  /// The descriptions of the effects after block `key`, which can't be
+  /// taken back.
+  List<String> effectsAfter(String key) => [
+    for (final later in this._keys.skip(this._keys.indexOf(key) + 1))
+      if (this._blocks[later]?.value.content case EffectBlockContent(
+        :final what,
+      ))
+        what,
+  ];
+
+  @override
+  void dispose() {
+    for (final block in this._blocks.values) {
+      block.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Forgets every block, as when another chat opens.
+  void clear() {
+    if (this._keys.isEmpty && this._blocks.isEmpty) return;
+    this._blocks.clear();
+    this._approvals.clear();
+    this._keys = const [];
+    this.notifyListeners();
+  }
+}

@@ -1,0 +1,3 @@
+# Dart and Flutter build output.
+.dart_tool/
+build/

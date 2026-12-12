@@ -1,0 +1,1385 @@
+// Screenshots each of the fake's scenarios (src/lib/client.ts), and the
+// pages past their first, under Vite's dev server, in Chromium and WebKit, on
+// a desktop and a phone, light and dark: `node scripts/shots.mjs <out>
+// [name...]` writes `<out>/<browser>/<size>-<theme>/<name>-<step>.png`, of
+// each scenario or page, or only those named, and lists each with what has
+// focus and whether the page scrolls sideways.
+
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { chromium, webkit } from "playwright";
+import { createServer } from "vite";
+
+const BROWSERS = { chromium, webkit };
+const SIZES = {
+  desktop: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 },
+  phone: {
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    hasTouch: true,
+    isMobile: true,
+  },
+};
+const THEMES = ["light", "dark"];
+// A password strong enough for the core's check.
+const PASSWORD = "violet quartz harbor ninety";
+
+/**
+ * What each scenario shows, past its first screen: `shot(step)` saves the
+ * page as it is, or `shot(step, tab)` another tab. A phone's drawer holds
+ * the homes and the sync state.
+ */
+const SCENARIOS = {
+  signed_out: async () => {},
+  invite_required: async ({ page, shot }) => {
+    await page.getByRole("button", { name: "I have an invite code" }).click();
+    await shot("has-invite");
+    await signUp(page, PASSWORD, "new@example.com");
+    await page.getByText(/needs .*invite/).waitFor();
+    await shot("no-invite");
+  },
+  sign_up_unfinished: async ({ page, shot }) => {
+    // The fake's wrong password is not the unfinished sign-up's.
+    await signUp(page, "wrong password");
+    await page.getByText("Not the password").waitFor();
+    await shot("wrong-password");
+  },
+  code_sign_up: async ({ page, shot }) => {
+    // A new code clears the one typed.
+    await page.getByLabel("Code", { exact: true }).fill("1111-2222");
+    await page.getByRole("button", { name: "Send a new code" }).click();
+    await page
+      .locator(".code-form")
+      .getByText("A new code is on its way.")
+      .waitFor();
+    await shot("sent-again");
+  },
+  code_sign_in: async ({ page, shot }) => {
+    // The code screen stays while the sign-in goes on.
+    await enterCode(page, "1234-5678");
+    await shot("signing-in");
+  },
+  code_wrong: async () => {},
+  code_spent: async ({ page, shot }) => {
+    await enterCode(page, "1234-5678");
+    await page.getByText("That code is wrong").waitFor();
+    await shot("spent");
+    await page.getByRole("button", { name: "Send a new code" }).click();
+    await page
+      .locator(".code-form")
+      .getByText("A new code is on its way.")
+      .waitFor();
+    await shot("sent-again");
+  },
+  email_taken: async ({ page, shot }) => {
+    await enterCode(page, "1234-5678");
+    await page.getByText("That email signs in to another account").waitFor();
+    await shot("taken");
+  },
+  signed_in: async (ctx) => {
+    await drawer(ctx);
+    await signOut(ctx);
+  },
+  sync_offline: (ctx) => sendUnsynced(ctx, "Offline, retrying"),
+  sync_refused: (ctx) => sendUnsynced(ctx, "Not sent"),
+  cloud_start_failed: async (ctx) => {
+    // The wake that sending starts waits for a new host, which fails to
+    // start as the first did.
+    const { page, shot } = ctx;
+    await send(page, "Look at my notes");
+    await page.getByText("Starting a new host").first().waitFor();
+    await shot("booting");
+    await page.getByText("Couldn't wake Cloud").waitFor({ timeout: 30_000 });
+    await shot("failed");
+    const chat = page.getByRole("main");
+    await chat.getByRole("button", { name: "Try again" }).click();
+    await page.getByText("Waking Cloud").waitFor();
+    await shot("retrying");
+    await drawer(ctx);
+  },
+  cloud_no_host: async (ctx) => {
+    // The wake that sending starts is refused at once, as the first was.
+    const { page, shot } = ctx;
+    await send(page, "Look at my notes");
+    await page.getByText("Couldn't wake Cloud").waitFor({ timeout: 30_000 });
+    await shot("failed");
+    await drawer(ctx);
+  },
+  home_unreachable: async (ctx) => {
+    // The chat waits on Cloud, which no try reaches.
+    const { page, shot } = ctx;
+    await send(page, "Look at my notes");
+    await page.getByRole("main").getByText("Can't reach Cloud").waitFor();
+    await shot("sent");
+    await drawer(ctx);
+  },
+  sandbox_off_waiting: async (ctx) => {
+    const { page, shot } = ctx;
+    await drawer(ctx);
+    await page.getByRole("link", { name: /This week's notes/ }).click();
+    await page.getByText(/^Asks first because/).waitFor();
+    await page.waitForTimeout(400);
+    await shot("asks");
+  },
+  no_credit: async (ctx) => {
+    // A new chat on Cloud, whose wake is refused.
+    const { page, shot } = ctx;
+    const chat = page.getByRole("main");
+    await send(page, "Look at my notes");
+    await chat.getByText("Credit below zero").waitFor();
+    // The composer's focus, back after sending, wakes it once more.
+    await page.waitForTimeout(800);
+    await chat.getByText("Credit below zero").waitFor();
+    await shot("cloud");
+
+    // A turn on the laptop, paired, ends for want of credit.
+    await drawer(ctx);
+    await page.getByRole("button", { name: "Pair this device" }).click();
+    await page.getByLabel("Pairing code for Work laptop").fill("1234 5678");
+    await page.getByRole("button", { name: "Pair", exact: true }).click();
+    const laptop = page.getByRole("button", { name: /^Work laptop/ });
+    await laptop.getByText("Online").waitFor();
+    await laptop.click();
+    await page.getByRole("button", { name: "New chat" }).click();
+    await send(page, "Give me a quick fact");
+    await chat.getByRole("note").getByText("credits below zero").waitFor();
+    await shot("turn");
+  },
+  computer_deleted: (ctx) => computer(ctx, /^This home's computer was deleted/),
+  computer_deleted_active: (ctx) =>
+    computer(ctx, /^This home's computer was deleted/),
+  computer_new: (ctx) => computer(ctx, /^This is a new computer/),
+  deleted_elsewhere: async ({ page, shot }) => {
+    await page.getByText("This account was deleted.").waitFor();
+    await shot("deleted");
+  },
+  browser_hand_over: liveView,
+  // A name the fake lacks, for which the page lists those it has.
+  no_such_scenario: async () => {},
+};
+
+/**
+ * Pages past a scenario's first: each from its scenario, at its path, and
+ * its `splash`, where it says more than "Loading".
+ */
+const PAGES = {
+  credits: { scenario: "signed_in", path: "/credits", show: loadMore },
+  credits_out: { scenario: "no_credit", path: "/credits", show: () => {} },
+  credits_fail: { scenario: "credits_fail", path: "/credits", show: failTwice },
+  plan_none: { scenario: "plan_none", path: "/credits", show: () => {} },
+  plan_used_up: { scenario: "plan_used_up", path: "/credits", show: () => {} },
+  plan_lapsed: { scenario: "plan_lapsed", path: "/credits", show: () => {} },
+  plan_cancelled: {
+    scenario: "plan_cancelled",
+    path: "/credits",
+    show: () => {},
+  },
+  plan_comped: { scenario: "plan_comped", path: "/credits", show: () => {} },
+  plan_portal: { scenario: "signed_in", path: "/credits", show: portal },
+  search: { scenario: "signed_in", path: "/", show: search },
+  checkout_paid: {
+    scenario: "checkout_paid",
+    path: "/credits",
+    show: payThenTopUp,
+  },
+  checkout_fails: {
+    scenario: "checkout_fails",
+    path: "/credits",
+    show: (ctx) => startPlan(ctx, () => ctx.page.getByRole("alert"), "failed"),
+  },
+  checkout_expires: {
+    scenario: "checkout_expires",
+    path: "/credits",
+    show: (ctx) =>
+      startPlan(ctx, () => ctx.page.getByText("expired"), "expired"),
+  },
+  checkout_done: {
+    scenario: "signed_in",
+    path: "/checkout/done",
+    show: () => {},
+  },
+  deposit_kept: {
+    scenario: "deposit_kept",
+    path: "/settings",
+    show: away,
+  },
+  deposit_earlier: {
+    scenario: "deposit_earlier",
+    path: "/settings",
+    show: away,
+  },
+  deposit_failed: {
+    scenario: "deposit_failed",
+    path: "/settings",
+    show: waits,
+  },
+  verification: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: async ({ page, shot }) => {
+      const section = page.getByRole("region", { name: "Verification" });
+      const measurements = section.getByText("Measurements", { exact: true });
+      await measurements.first().click();
+      const heading = (name) => section.getByRole("heading", { name });
+      await heading("Your cloud home").scrollIntoViewIfNeeded();
+      await shot("hosts");
+      // The cloud home's report, from the fake's: the models' measurements
+      // are the last list.
+      await measurements.last().click();
+      await heading("The models").scrollIntoViewIfNeeded();
+      await shot("models");
+      await section.getByText("What this app trusts").click();
+      await heading("Check it yourself").scrollIntoViewIfNeeded();
+      await shot("yourself");
+    },
+  },
+  sandbox_in_force: {
+    scenario: "sandbox_in_force",
+    path: "/settings",
+    show: (ctx) => sandbox(ctx, /sandboxed/),
+  },
+  sandbox_off: {
+    scenario: "sandbox_off",
+    path: "/settings",
+    show: async (ctx) => {
+      await sandbox(ctx, /^No sandbox here/);
+      await ctx.page.getByLabel("Go ahead without asking").check();
+      const asking = ctx.page.getByText(/still ask/);
+      await asking.scrollIntoViewIfNeeded();
+      await ctx.shot("auto");
+    },
+  },
+  secrets_kept: {
+    scenario: "secrets_kept",
+    path: "/settings",
+    show: async ({ page, shot }) => {
+      const secrets = page.locator(".secrets");
+      await secrets.scrollIntoViewIfNeeded();
+      await shot("list");
+      await secrets.getByRole("button", { name: "Add a secret" }).click();
+      // A made-up name and site, and never a value.
+      await secrets.getByLabel("Name", { exact: true }).fill("bank-password");
+      const pageUse = secrets.getByLabel("Typed into a page");
+      await pageUse.check();
+      await secrets
+        .getByLabel("Sites, one per line")
+        .fill("login.bank.example");
+      // The uses and the sites at the centre, all a phone has room for.
+      await pageUse.evaluate((e) => e.scrollIntoView({ block: "center" }));
+      await shot("form");
+    },
+  },
+  secret_typed: {
+    scenario: "secrets_kept",
+    path: "/",
+    show: async ({ page, size, shot }) => {
+      if (size === "phone") {
+        await page.getByRole("button", { name: "Chats and homes" }).click();
+      }
+      await page.getByRole("link", { name: "Signing in to the shop" }).click();
+      const title = page.getByText("Typed a secret into");
+      await title.waitFor();
+      await title.scrollIntoViewIfNeeded();
+      await shot("card");
+    },
+  },
+  unreachable_settings: {
+    scenario: "home_unreachable",
+    path: "/settings",
+    show: async ({ page, shot }) => {
+      const main = page.getByRole("main");
+      const homes = main.getByRole("heading", { name: "Homes" });
+      await homes.scrollIntoViewIfNeeded();
+      await shot("homes");
+    },
+  },
+  unreachable_files: {
+    scenario: "home_unreachable",
+    path: "/files",
+    show: () => {},
+  },
+  routine_waits: {
+    scenario: "routine_waits",
+    path: "/routines",
+    show: waitingChat,
+  },
+  routine_missed: {
+    scenario: "routine_missed",
+    path: "/routines",
+    show: drawer,
+  },
+  wallet_options: {
+    scenario: "signed_in",
+    path: "/credits",
+    show: walletOptions,
+  },
+  wallet_lexe: {
+    scenario: "connect_expires",
+    path: "/credits",
+    show: (ctx) => connectWallet(ctx, "Lexe", /^Waiting for your approval/),
+  },
+  connect_rejected: {
+    scenario: "connect_rejected",
+    path: "/credits",
+    show: (ctx) => connectWallet(ctx, "Alby Go", /^The wallet said/),
+  },
+  connect_expires: {
+    scenario: "connect_expires",
+    path: "/credits",
+    show: (ctx) => connectWallet(ctx, "Lexe", /^The request ran out/),
+  },
+  wallet_connected: {
+    scenario: "wallet_connected",
+    path: "/credits",
+    show: walletCard,
+  },
+  wallet_retrying: {
+    scenario: "wallet_retrying",
+    path: "/credits",
+    show: walletCard,
+  },
+  wallet_revoked: {
+    scenario: "wallet_revoked",
+    path: "/credits",
+    show: walletCard,
+  },
+  wallet_expired: {
+    scenario: "wallet_expired",
+    path: "/credits",
+    show: walletCard,
+  },
+  wallets_off: { scenario: "no_credit", path: "/credits", show: () => {} },
+  wallet_charge_slow: {
+    scenario: "wallet_charge_slow",
+    path: "/credits",
+    show: async (ctx) => {
+      await planFromWallet(ctx, "Charging your wallet…", "charging");
+      await waitShot(ctx, /^Paid\./, "paid");
+    },
+  },
+  wallet_charge_fails: {
+    scenario: "wallet_charge_fails",
+    path: "/credits",
+    show: async (ctx) => {
+      await planFromWallet(ctx, "Charging your wallet…", "charging");
+      await waitShot(ctx, "Try again", "failed");
+    },
+  },
+  invoice_paid: {
+    scenario: "invoice_paid",
+    path: "/credits",
+    show: async (ctx) => {
+      await topUp(ctx, "Pay a Lightning invoice");
+      await waitShot(ctx, "Pay this from any Lightning wallet.", "invoice");
+      await waitShot(ctx, /^Paid\./, "paid");
+    },
+  },
+  invoice_expires: {
+    scenario: "invoice_expires",
+    path: "/credits",
+    show: async (ctx) => {
+      await topUp(ctx, "Pay a Lightning invoice");
+      await waitShot(ctx, "This invoice expired unpaid.", "expired");
+    },
+  },
+  top_up_methods: {
+    scenario: "wallet_connected",
+    path: "/credits",
+    show: async (ctx) => {
+      await ctx.page.getByRole("button", { name: "Add credits" }).click();
+      await waitShot(ctx, "Pay a Lightning invoice", "form");
+    },
+  },
+  plan_wallet_instead: {
+    scenario: "signed_in",
+    path: "/credits",
+    show: (ctx) => planAfterConnect(ctx, "Renew from wallet instead"),
+  },
+  plan_wallet_renews: {
+    scenario: "plan_comped",
+    path: "/credits",
+    show: (ctx) => planAfterConnect(ctx, "Renew from wallet"),
+  },
+  wallet_return: {
+    scenario: "signed_in",
+    path: "/connect/nwc/return?flow=fake-1&pubkey=ab&relay=wss://r.invalid",
+    splash: "Connecting your wallet",
+    show: async (ctx) => {
+      const disconnect = ctx.page.getByRole("button", { name: "Disconnect" });
+      await disconnect.waitFor({ timeout: 15_000 });
+      await walletCard(ctx);
+    },
+  },
+  wallet_page_return: {
+    scenario: "signed_in",
+    path: "/credits",
+    show: (ctx) => pageReturn(ctx, { closes: true }),
+  },
+  wallet_handed_back: {
+    scenario: "signed_in",
+    path: "/credits",
+    show: (ctx) => pageReturn(ctx, { closes: false }),
+  },
+  wallet_return_signed_out: {
+    scenario: "signed_out",
+    path: "/connect/nwc/return?flow=fake-1&pubkey=ab&relay=wss://r.invalid",
+    splash: "Connecting your wallet",
+    show: () => {},
+  },
+  delete_entry: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: async ({ page, shot }) => {
+      const entry = page.getByRole("button", { name: "Delete account" });
+      await entry.scrollIntoViewIfNeeded();
+      await shot("entry");
+    },
+  },
+  delete_signed_in: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: openDeletion,
+  },
+  delete_wallet: {
+    scenario: "wallet_connected",
+    path: "/settings",
+    show: openDeletion,
+  },
+  delete_nothing_paid: {
+    scenario: "plan_none",
+    path: "/settings",
+    show: async (ctx) => {
+      await spendCredit(ctx.page);
+      await openDeletion(ctx);
+    },
+  },
+  delete_wrong_password: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: (ctx) => deleteWith(ctx, "wrong password", "Wrong password"),
+  },
+  delete_payment_pending: {
+    scenario: "delete_payment_pending",
+    path: "/settings",
+    show: (ctx) => deleteWith(ctx, PASSWORD, /^A payment is under way/),
+  },
+  delete_done: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: (ctx) => deleteWith(ctx, PASSWORD, "Your account was deleted."),
+  },
+  delete_other_tab: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: deleteInOtherTab,
+  },
+  sign_up_forms: {
+    scenario: "signed_out",
+    path: "/",
+    show: async ({ page, shot }) => {
+      // An address the core refuses, by its field.
+      await signUp(page, PASSWORD, "not an address");
+      await page.getByText("Not an email address").waitFor();
+      await shot("bad-email");
+      await page
+        .getByRole("button", { name: "Sign up without an email" })
+        .click();
+      await shot("no-email");
+    },
+  },
+  sign_up_email: {
+    scenario: "signed_out",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await signUp(page, PASSWORD, "new@example.com");
+      await page.getByText("Check your email").waitFor();
+      await shot("code");
+      await enterCode(page, "1111-2222");
+      await page.getByText("That code is wrong or has expired.").waitFor();
+      await shot("wrong");
+      await enterCode(page, "1234 5678");
+      await shot("entering");
+      await page.getByText("Save your recovery code").waitFor();
+      await shot("recovery-code");
+    },
+  },
+  use_another_email: {
+    scenario: "signed_out",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await signUp(page, PASSWORD, "new@example.com");
+      await page.getByRole("button", { name: "Use another email" }).click();
+      await page.getByRole("button", { name: "Continue" }).waitFor();
+      await shot("form");
+    },
+  },
+  sign_in_email: {
+    scenario: "signed_out",
+    path: "/sign-in",
+    show: async ({ page, shot }) => {
+      await page.getByLabel("Email or account number").fill("user@example.com");
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await page.getByText("Check your email").waitFor();
+      await shot("code");
+      await page.getByRole("button", { name: "Back" }).click();
+      await page.getByRole("button", { name: "Sign in" }).waitFor();
+      await shot("back");
+    },
+  },
+  recover: { scenario: "signed_out", path: "/recover", show: () => {} },
+  waitlist_join: {
+    scenario: "invite_required",
+    path: "/waitlist",
+    show: async ({ page, shot }) => {
+      await page.getByLabel("Email", { exact: true }).fill("new@example.com");
+      await page.getByRole("button", { name: "Join", exact: true }).click();
+      await page.getByText(/link in it works for an hour/).waitFor();
+      await shot("mailed");
+    },
+  },
+  waitlist_open: {
+    scenario: "signed_out",
+    path: "/waitlist",
+    show: async ({ page, shot }) => {
+      await page.getByLabel("Email", { exact: true }).fill("new@example.com");
+      await page.getByRole("button", { name: "Join", exact: true }).click();
+      await page.getByText("Sign-up is open").waitFor();
+      await shot("open");
+    },
+  },
+  waitlist_confirm: {
+    scenario: "invite_required",
+    path: "/waitlist/confirm#confirm",
+    show: () => {},
+  },
+  waitlist_confirm_gone: {
+    scenario: "invite_required",
+    path: "/waitlist/confirm#lapsed",
+    show: () => {},
+  },
+  waitlist_leave: {
+    scenario: "invite_required",
+    path: "/waitlist/leave#leave",
+    show: () => {},
+  },
+  invite_link: {
+    scenario: "invite_required",
+    path: "/sign-up#lexe-friends",
+    show: () => {},
+  },
+  email_none: {
+    scenario: "email_none",
+    path: "/settings",
+    show: async (ctx) => {
+      const { page, shot } = ctx;
+      const dialog = await openEmail(ctx, "Add email", "add");
+      await sendCode(dialog, "nope");
+      await dialog.getByText("Not an email address").waitFor();
+      await shot("bad-email");
+      await sendCode(dialog, "new@example.com");
+      await shot("sending");
+      await dialog.getByText("Enter the code we sent to").waitFor();
+      await shot("code");
+      await confirmCode(dialog, "1111-2222");
+      await dialog.getByText("That code is wrong").waitFor();
+      await shot("wrong-code");
+      await confirmCode(dialog, "1234-5678");
+      await dialog.waitFor({ state: "detached" });
+      await page.getByText("You sign in with it.").waitFor();
+      await shot("added");
+    },
+  },
+  email_adding: { scenario: "email_adding", path: "/settings", show: () => {} },
+  email_changing: {
+    scenario: "email_changing",
+    path: "/settings",
+    show: async ({ page, shot }) => {
+      const dialog = page.locator("dialog");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "detached" });
+      await shot("row");
+      await page.getByRole("button", { name: "Remove email" }).click();
+      await removeEmail(page);
+      await page.getByRole("button", { name: "Add email" }).waitFor();
+      await shot("removed");
+    },
+  },
+  email_refused: {
+    scenario: "email_refused",
+    path: "/settings",
+    show: async (ctx) => {
+      const { page, shot } = ctx;
+      const dialog = await openEmail(ctx, "Change email", "change");
+      await sendCode(dialog, "new@example.com");
+      await dialog.getByText("Too many codes").waitFor();
+      await shot("refused");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("button", { name: "Remove email" }).click();
+      await shot("remove");
+      await removeEmail(page);
+      await shot("removing");
+      await page.locator("dialog").getByText("Can't reach").waitFor();
+      await shot("remove-refused");
+    },
+  },
+  email_undeliverable: {
+    scenario: "email_undeliverable",
+    path: "/settings",
+    show: async (ctx) => {
+      const { page, shot } = ctx;
+      const dialog = await openEmail(ctx, "Change email", "change");
+      await sendCode(dialog, "new@example.com");
+      await confirmCode(dialog, "1234-5678");
+      await dialog.waitFor({ state: "detached" });
+      await page.getByText("new@example.com").waitFor();
+      await shot("changed");
+    },
+  },
+  email_taken_settings: {
+    scenario: "email_taken",
+    path: "/",
+    show: async (ctx) => {
+      // Signed up without an email, then an address taken by its code.
+      const { page, size } = ctx;
+      await page.getByRole("button", { name: "Use another email" }).click();
+      await signUp(page, PASSWORD);
+      await page.getByText("I saved my recovery code").click();
+      await page.getByRole("button", { name: "Continue" }).click();
+      if (size === "phone") {
+        await page.getByRole("button", { name: "Chats and homes" }).click();
+      }
+      await page.getByRole("button", { name: "Account" }).click();
+      await page.getByRole("menuitem", { name: "Settings" }).click();
+      const dialog = await openEmail(ctx, "Add email", "add");
+      await sendCode(dialog, "taken@example.com");
+      await confirmCode(dialog, "1234-5678");
+      await dialog
+        .getByText("That email signs in to another account")
+        .waitFor();
+      await ctx.shot("taken");
+    },
+  },
+  recovery_code: {
+    scenario: "signed_out",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await signUp(page, PASSWORD);
+      await page.getByText("Save your recovery code").waitFor();
+      await selectNumber(page.locator("dd .account-number"));
+      await shot("selected");
+    },
+  },
+  account_number: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: async ({ page, shot }) => {
+      await selectNumber(page.locator("dd .account-number"));
+      await shot("settings");
+      await page.getByRole("button", { name: "Lock", exact: true }).click();
+      await page.getByText("Unlock lexe.bot").waitFor();
+      await selectNumber(page.locator(".lead .account-number"));
+      await shot("locked");
+    },
+  },
+  remove_home: {
+    scenario: "signed_in",
+    path: "/settings",
+    show: (ctx) => removeHome(ctx, { fails: false }),
+  },
+  remove_home_fails: {
+    scenario: "delete_fails",
+    path: "/settings",
+    show: (ctx) => removeHome(ctx, { fails: true }),
+  },
+  memory: { scenario: "signed_in", path: "/", show: memory },
+  footnotes: { scenario: "signed_in", path: "/", show: footnotes },
+  math: { scenario: "signed_in", path: "/", show: math },
+  question: { scenario: "signed_in", path: "/", show: question },
+  pictures: { scenario: "signed_in", path: "/", show: pictures },
+  products: { scenario: "signed_in", path: "/", show: products },
+  order: { scenario: "signed_in", path: "/", show: order },
+  export: { scenario: "signed_in", path: "/", show: exportChat },
+};
+
+/** Reads the credit history's next page, from the end of its first. */
+async function loadMore({ page, shot }) {
+  const more = page.getByRole("button", { name: "Load more" });
+  await more.scrollIntoViewIfNeeded();
+  await shot("end");
+  const rows = await page.locator(".entry").count();
+  await more.click();
+  await page.waitForFunction(
+    (rows) => document.querySelectorAll(".entry").length > rows,
+    rows,
+  );
+  await shot("more");
+}
+
+/**
+ * Fails the first page and then the next, each once: with no rows, then with
+ * the rows kept; "Try again" reads each.
+ */
+async function failTwice({ page, shot }) {
+  const retry = page.getByRole("button", { name: "Try again" });
+  await retry.waitFor();
+  await shot("failed");
+  await retry.click();
+  const more = page.getByRole("button", { name: "Load more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.click();
+  await retry.scrollIntoViewIfNeeded();
+  await shot("more-failed");
+  await retry.click();
+  await more.waitFor();
+  await shot("more");
+}
+
+/** Settings' "While you're away": what lexe.cloud holds of the key. */
+async function away({ page, shot }) {
+  const block = page.getByRole("group", { name: "While you're away" });
+  await block.scrollIntoViewIfNeeded();
+  await shot("away");
+}
+
+/** Goes to `path` without a page load, which would start the fake again. */
+async function go(page, path) {
+  await page.evaluate((path) => {
+    history.pushState(null, "", path);
+    dispatchEvent(new PopStateEvent("popstate"));
+  }, path);
+}
+
+/** Adds a routine on Cloud, which the page shows waiting for a device. */
+async function addRoutine(page) {
+  await page.getByLabel("What should the agent do?").fill("Water the plants");
+  await page.getByRole("button", { name: "Add routine" }).click();
+  await page.getByText("Waits for one of your devices").waitFor();
+}
+
+/** A routine on Cloud, whose key lexe.cloud doesn't keep, waits. */
+async function waits(ctx) {
+  const { page, shot } = ctx;
+  await away(ctx);
+  await go(page, "/routines");
+  await addRoutine(page);
+  await page
+    .getByText("Waits for one of your devices")
+    .scrollIntoViewIfNeeded();
+  await shot("routine");
+}
+
+/** The chat whose routine run waits for you: in the list, then open. */
+async function waitingChat(ctx) {
+  const { page, shot } = ctx;
+  await drawer(ctx);
+  await page.getByRole("link", { name: /Today's date/ }).click();
+  const header = page.locator("header.chat-head");
+  await header.getByText("Waiting for you", { exact: true }).waitFor();
+  await page.waitForTimeout(400);
+  await shot("chat");
+}
+
+/** The laptop's row in Settings, with what its sandbox `line` says. */
+async function sandbox({ page, shot }, line) {
+  const said = page.getByText(line);
+  await said.scrollIntoViewIfNeeded();
+  await shot("home");
+}
+
+/**
+ * A cloud home's computer, deleted or new: the list, then its row in
+ * Settings, whose `line` says so, then a chat sent to it.
+ */
+async function computer(ctx, line) {
+  const { page, size, shot } = ctx;
+  await drawer(ctx);
+  if (size === "phone") await page.keyboard.press("Escape");
+  await go(page, "/settings");
+  await page.getByText(line).scrollIntoViewIfNeeded();
+  await shot("settings");
+  await go(page, "/");
+  await send(page, "Look at my notes");
+  await page.waitForTimeout(800);
+  await shot("sent");
+}
+
+/** The credit page's wallet card, scrolled to its top. */
+async function walletCard({ page, shot }) {
+  const title = page.getByRole("heading", { name: "Bitcoin wallet" });
+  await title.evaluate((e) => e.parentElement.scrollIntoView());
+  await shot("wallet");
+}
+
+/** The ways to connect a wallet, then Zeus's paste, empty. */
+async function walletOptions(ctx) {
+  await walletCard(ctx);
+  await ctx.page.getByRole("button", { name: "Zeus", exact: true }).click();
+  await ctx.page
+    .getByRole("button", { name: "Connect", exact: true })
+    .scrollIntoViewIfNeeded();
+  await ctx.shot("paste");
+}
+
+/** Connects `wallet`, until the flow's panel says `line`. */
+async function connectWallet({ page, shot }, wallet, line) {
+  await page.getByRole("button", { name: wallet, exact: true }).click();
+  const said = page.getByText(line);
+  await said.waitFor({ timeout: 15_000 });
+  await said.evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("flow");
+}
+
+/**
+ * Picks Coinos, whose page, served here, sends a tab without an opener back
+ * to the return page. The app's tab takes the query and closes it; or,
+ * unless `closes`, as where a browser won't, the return page says so.
+ */
+async function pageReturn({ page, shot }, { closes }) {
+  const context = page.context();
+  if (!closes) await context.addInitScript(() => (window.close = () => {}));
+  await context.route("https://wallet.invalid/**", (route) => {
+    const flow = new URL(route.request().url()).searchParams.get("flow");
+    const query = `flow=${flow}&pubkey=ab&relay=wss://r.invalid`;
+    const back = `${url}connect/nwc/return?${query}&fake=signed_in`;
+    const body = `<script>if (!opener) location.replace("${back}")</script>`;
+    return route.fulfill({ contentType: "text/html", body });
+  });
+  const popup = page.waitForEvent("popup");
+  await page.getByRole("button", { name: "Coinos", exact: true }).click();
+  const tab = await popup;
+  if (closes) {
+    await tab.waitForEvent("close", { timeout: 15_000 });
+    const disconnect = page.getByRole("button", { name: "Disconnect" });
+    await disconnect.waitFor({ timeout: 15_000 });
+    await walletCard({ page, shot });
+  } else {
+    await tab.getByText("Back in lexe.bot").waitFor({ timeout: 15_000 });
+    await shot("handed-back", tab);
+  }
+}
+
+/** Waits for `text`, then shoots the page there, as `step`. */
+async function waitShot({ page, shot }, text, step) {
+  const shown = page.getByText(text, { exact: typeof text === "string" });
+  await shown.first().waitFor({ timeout: 15_000 });
+  await shown.first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot(step);
+}
+
+/** Starts the plan from the wallet, until `text` shows. */
+async function planFromWallet(ctx, text, step) {
+  const name = "Start the plan from wallet";
+  await ctx.page.getByRole("button", { name }).click();
+  await waitShot(ctx, text, step);
+}
+
+/** Tops up the suggested amount by the button named `name`. */
+async function topUp({ page }, name) {
+  await page.getByRole("button", { name: "Add credits" }).click();
+  await page.getByRole("button", { name }).click();
+}
+
+/** Connects Lexe's wallet, then shows the plan's `button` for it. */
+async function planAfterConnect(ctx, button) {
+  const { page, shot } = ctx;
+  await page.getByRole("button", { name: "Lexe", exact: true }).click();
+  const offered = page.getByRole("button", { name: button, exact: true });
+  await offered.waitFor({ timeout: 15_000 });
+  await page.evaluate(() => scrollTo(0, 0));
+  await shot("plan");
+}
+
+/** Selects the account number `shown`, which must copy as bare digits. */
+async function selectNumber(shown) {
+  const copied = await shown.evaluate((number) => {
+    getSelection().selectAllChildren(number);
+    return getSelection().toString();
+  });
+  if (!/^\d+$/.test(copied)) throw new Error(`Copied "${copied}"`);
+}
+
+/** Opens the account's deletion from Settings, as `step` if any. */
+async function openDeletion({ page, shot }, step = "confirm") {
+  await page.getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByText("What is deleted").waitFor();
+  if (step) await shot(step);
+}
+
+/**
+ * Deletes the account with `password`, which leaves the field as it goes,
+ * until `said` shows: no screen is saved while the field holds it.
+ */
+async function deleteWith(ctx, password, said) {
+  await openDeletion(ctx, null);
+  const dialog = ctx.page.getByRole("dialog");
+  await dialog.getByLabel("Password", { exact: true }).fill(password);
+  await dialog.getByRole("button", { name: "Delete account" }).click();
+  await ctx.page.getByText(said).waitFor({ timeout: 15_000 });
+  await ctx.shot("said");
+}
+
+/**
+ * No scenario has neither plan nor credit: `plan_none`'s credit, once read,
+ * spent in the page's copy of the views, through Vite's module of them.
+ */
+async function spendCredit(page) {
+  await page.getByText("Credits", { exact: true }).waitFor();
+  await page.evaluate(async () => {
+    const { views } = await import("/src/lib/views.svelte.ts");
+    views.credits = {
+      ...views.credits,
+      balance_micro: 0,
+      balance: "0 credits",
+      spendable: "0 credits",
+    };
+  });
+}
+
+/** Another tab, open on the account, as this one deletes it. */
+async function deleteInOtherTab(ctx) {
+  const other = await ctx.page.context().newPage();
+  await other.goto(ctx.page.url());
+  await other.getByText("lexe.bot is open in another tab").waitFor();
+  await deleteWith(ctx, PASSWORD, "Your account was deleted.");
+  await other.getByText("Your account was deleted.").waitFor();
+  await ctx.shot("other-tab", other);
+}
+
+/** Opens Stripe's portal for the card and the renewal. */
+async function portal({ page, shot }) {
+  await page.getByRole("button", { name: "Manage on Stripe" }).click();
+  await page.getByRole("link", { name: "Manage on Stripe" }).waitFor();
+  await shot("portal");
+}
+
+/**
+ * Searches the chats, in a phone's drawer: by the text of an answer, the
+ * matches marked in its excerpt, then for words no chat holds.
+ */
+async function search({ page, size, shot }) {
+  if (size === "phone") {
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+  }
+  const box = page.getByRole("searchbox", { name: "Search chats" });
+  await box.fill("pasteis belem");
+  await page.locator(".hit .excerpt").waitFor();
+  await shot("text");
+  await box.fill("lisbon");
+  await page.locator(".hit", { hasNot: page.locator(".excerpt") }).waitFor();
+  await shot("title");
+  await box.fill("pasteis tokyo");
+  await page.getByText("No chats match.").waitFor();
+  await shot("none");
+}
+
+/** Starts the plan's checkout, until what `ends` it shows, as `step`. */
+async function startPlan({ page, shot }, ends, step) {
+  await page.getByRole("button", { name: "Start the plan" }).click();
+  await page.getByRole("link", { name: "Pay on Stripe" }).waitFor();
+  await shot("ready");
+  await ends().waitFor({ timeout: 15_000 });
+  await shot(step);
+}
+
+/** Pays for the plan, then for a top-up, each on Stripe's page. */
+async function payThenTopUp(ctx) {
+  const { page, shot } = ctx;
+  const paid = page.getByText(/^Paid\./);
+  await startPlan(ctx, () => paid, "paid");
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Add credits" }).click();
+  await page.getByText("25,000 credits", { exact: true }).waitFor();
+  await shot("top-up");
+  await page.getByRole("button", { name: "Pay $25" }).click();
+  await paid.waitFor({ timeout: 15_000 });
+  await shot("top-up-paid");
+}
+
+/** Removes the laptop from Settings, through the dialog's steps. */
+async function removeHome({ page, shot }, { fails }) {
+  await page.getByRole("button", { name: "Remove this home" }).click();
+  const dialog = page.locator("dialog[open]");
+  await shot("dialog");
+  await dialog
+    .getByLabel("Type the home's name to confirm")
+    .fill("Work laptop");
+  await shot("matched");
+  await dialog.getByRole("button", { name: "Remove" }).click();
+  await shot("removing");
+  if (fails) {
+    await dialog.getByRole("alert").waitFor();
+    await shot("failed");
+  } else {
+    await dialog.waitFor({ state: "detached" });
+    await shot("removed");
+  }
+}
+
+/**
+ * Sends a message, which stays pending while the server is out of sync, as
+ * the chat's `status` says.
+ */
+async function sendUnsynced(ctx, status) {
+  await send(ctx.page, "Look at my notes");
+  await ctx.page.getByRole("main").getByText(status).waitFor();
+  await ctx.shot("sent");
+  await drawer(ctx);
+}
+
+/** Signs up with `email`, or without one if none. */
+async function signUp(page, password, email) {
+  if (email) await page.getByLabel("Email", { exact: true }).fill(email);
+  else {
+    await page
+      .getByRole("button", { name: "Sign up without an email" })
+      .click();
+  }
+  for (const field of await page.locator("input[type=password]").all()) {
+    await field.fill(password);
+  }
+  const submit = email ? "Continue" : "Create account";
+  await page.getByRole("button", { name: submit }).click();
+}
+
+/** Enters a mailed code on the code screen. */
+async function enterCode(page, code) {
+  await page.getByLabel("Code", { exact: true }).fill(code);
+  await page.getByLabel("Code", { exact: true }).press("Enter");
+}
+
+/** Opens Settings' email dialog by its `button`. */
+async function openEmail({ page, shot }, button, step) {
+  await page.getByRole("button", { name: button }).click();
+  const dialog = page.locator("dialog");
+  await dialog.waitFor();
+  await shot(step);
+  return dialog;
+}
+
+async function sendCode(dialog, email) {
+  await dialog.getByLabel("Email", { exact: true }).fill(email);
+  await dialog.getByRole("button", { name: "Send code" }).click();
+}
+
+async function confirmCode(dialog, code) {
+  await dialog.getByLabel("Code", { exact: true }).fill(code);
+  await dialog.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+}
+
+/** Removes the email from its open dialog, with the password. */
+async function removeEmail(page) {
+  const dialog = page.locator("dialog");
+  await dialog.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Remove email" }).click();
+}
+
+/**
+ * A message the fake's agent keeps, its call, and the call's link to what
+ * the home remembers in Settings.
+ */
+async function memory({ page, shot }) {
+  await send(page, "Please remember I like tea");
+  await page
+    .getByRole("region", { name: "Messages" })
+    .getByText("Noted in my memory")
+    .waitFor();
+  await shot("chat");
+  await page.getByRole("link", { name: "What it remembers" }).click();
+  const block = page.locator(".memory:focus");
+  await block.waitFor();
+  await shot("settings");
+
+  // An edit, which Save and Cancel follow, and the switch.
+  const field = block.getByRole("textbox");
+  await field.fill(`${await field.inputValue()}\nDrinks it green.`);
+  await shot("edited");
+  const memoryOn = page.getByRole("checkbox", { name: /Remember across/ });
+  await memoryOn.scrollIntoViewIfNeeded();
+  await shot("switch");
+}
+
+/**
+ * A reply that cites its sources in footnotes, and one with a closing list
+ * of them, each at its end.
+ */
+async function footnotes({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  // Each long URL must wrap within its reply, not widen it.
+  const replied = async (text) => {
+    await messages.getByText(text).waitFor();
+    await messages.locator(".caret").waitFor({ state: "detached" });
+    const wide = await messages
+      .locator(".md")
+      .evaluateAll((mds) => mds.some((md) => md.scrollWidth > md.clientWidth));
+    if (wide) throw new Error(`A reply with "${text}" overflows its width`);
+  };
+  await send(page, "Is March a good time for Lisbon? Cite with footnotes.");
+  await replied("one day in three");
+  await shot("footnotes");
+  await send(page, "What's on in Lisbon in March? List your sources.");
+  await replied("Sources:");
+  await shot("sources");
+}
+
+/**
+ * A reply with formulas inline and on lines of their own, one wider than a
+ * phone, one in colour, drawn without it, one with a link, left as written,
+ * and money beside them: its end, then its start.
+ */
+async function math({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Show me some formulas.");
+  await messages.getByText("shows as written").waitFor();
+  await messages.locator(".caret").waitFor({ state: "detached" });
+  await messages.locator(".math.drawn").first().waitFor();
+  const reply = messages.locator(".md").last();
+  const seen = await reply.evaluate((md) => ({
+    drawn: md.querySelectorAll(".math.drawn").length,
+    left: md.querySelectorAll(".math:not(.drawn)").length,
+    wide: md.scrollWidth > md.clientWidth,
+    widened: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+  if (seen.drawn !== 11 || seen.left !== 1 || seen.wide || seen.widened) {
+    throw new Error(
+      `The formulas aren't as they should be: ${JSON.stringify(seen)}`,
+    );
+  }
+  await shot("math-end");
+  await reply.evaluate((md) => md.scrollIntoView({ block: "start" }));
+  await shot("math-start");
+}
+
+/**
+ * A chat's menu and its row's, each with Export, which saves the chat as a
+ * Markdown file named for it. A phone's drawer holds the rows.
+ */
+async function exportChat({ page, size, shot }) {
+  const title = "Three days in Lisbon";
+  const drawer = () =>
+    page.getByRole("button", { name: "Chats and homes" }).click();
+  if (size === "phone") await drawer();
+  await page.getByRole("link", { name: title }).click();
+  await page.getByRole("main").getByText("Day 1").first().waitFor();
+  await page.getByRole("button", { name: "Chat actions" }).click();
+  await shot("chat-menu");
+  const saved = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: "Export" }).click();
+  const name = (await saved).suggestedFilename();
+  if (name !== `${title}.md`) throw new Error(`Saved as ${name}`);
+
+  if (size === "phone") await drawer();
+  await page.getByRole("button", { name: `More for ${title}` }).click();
+  await shot("row-menu");
+}
+
+/** A question with a button per option, waiting, then answered by a tap. */
+async function question({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  const options = messages.getByRole("group", { name: "Which size?" });
+  await send(page, "Help me choose a shirt");
+  await options.locator("button:enabled").first().waitFor();
+  await shot("waiting");
+  await options.getByRole("button", { name: "Medium" }).click();
+  await messages.getByText("Medium it is.").waitFor();
+  await shot("answered");
+}
+
+/** The fake's three made-up pictures of mugs, once each is drawn. */
+async function pictures({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Show me pictures of mugs");
+  await messages.getByText("Here are three mugs.", { exact: false }).waitFor();
+  const card = messages.getByRole("list", { name: "Pictures" });
+  await page.waitForFunction(
+    () => document.querySelectorAll(".pictures img").length === 3,
+  );
+  await card.scrollIntoViewIfNeeded();
+  await shot("shown");
+}
+
+/** The fake's four mugs, once the three with pictures are drawn. */
+async function products({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Show me some products");
+  await messages
+    .getByText("I would take the blue one", { exact: false })
+    .waitFor();
+  const card = messages.getByRole("list", { name: "Products" });
+  await page.waitForFunction(
+    () => document.querySelectorAll(".products img").length === 3,
+  );
+  // The row is taller than a screen, so it shows from its top once the
+  // reply ends.
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  await card.evaluate((row) => row.scrollIntoView({ block: "start" }));
+  await shot("shown");
+}
+
+/** The fake's order, out for delivery, then delayed. */
+async function order({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Where is my order?");
+  const card = messages.getByRole("region", { name: /^Order from/ }).last();
+  await card.waitFor();
+  await card.scrollIntoViewIfNeeded();
+  await shot("out-for-delivery");
+  await send(page, "Is my order delayed?");
+  await messages.getByText("Delayed", { exact: true }).waitFor();
+  await card.scrollIntoViewIfNeeded();
+  await shot("delayed");
+}
+
+/**
+ * The agent's hand-over of its browser, then the live view of the tab:
+ * watching, in control, and paused once nothing happened for 3 minutes,
+ * which the page's clock skips.
+ */
+async function liveView({ page, size, shot }) {
+  await page.clock.install();
+  if (size === "phone") {
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+  }
+  await page.getByRole("link", { name: "A mug from the shop" }).click();
+  const card = page.locator(".block.hand_over");
+  await card.waitFor();
+  await card.scrollIntoViewIfNeeded();
+  await shot("card");
+  await page.getByRole("button", { name: "Watch" }).click();
+  const view = page.getByRole("dialog", { name: "Your agent's browser" });
+  await view.getByRole("img").waitFor();
+  await shot("watching");
+  await view.getByRole("button", { name: "Take control" }).click();
+  await view.getByText("You have control").waitFor();
+  await shot("control");
+  await page.clock.fastForward("03:10");
+  await view.getByRole("button", { name: "Go on" }).waitFor();
+  await shot("paused");
+}
+
+async function send(page, text) {
+  await page.locator("#composer-text").fill(text);
+  await page.getByRole("button", { name: "Send" }).click();
+}
+
+async function drawer({ page, size, shot }) {
+  if (size !== "phone") return;
+  await page.getByRole("button", { name: "Chats and homes" }).click();
+  await page.waitForTimeout(400);
+  await shot("drawer");
+}
+
+/** Signs out from the account's menu, through its steps. */
+async function signOut({ page, shot }) {
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await shot("sign-out");
+  await page
+    .locator("dialog")
+    .getByRole("button", { name: "Sign out" })
+    .click();
+  // The fake clears this device for 400 ms.
+  await page.getByText("Signing out").waitFor();
+  await shot("signing-out");
+  await page.getByText("Create your account").waitFor();
+  await shot("signed-out");
+}
+
+/** What has focus, and whether the page is wider than its window. */
+function describePage() {
+  const active = document.activeElement;
+  const name = active?.getAttribute("aria-label") ?? active?.textContent ?? "";
+  const focus =
+    !active || active === document.body
+      ? "body"
+      : `${active.tagName.toLowerCase()} "${name.trim().slice(0, 40)}"`;
+  const sideways = document.documentElement.scrollWidth > innerWidth;
+  return `focus ${focus}${sideways ? ", SCROLLS SIDEWAYS" : ""}`;
+}
+
+const [out, ...names] = process.argv.slice(2);
+if (!out) throw new Error("Usage: node scripts/shots.mjs <out> [name...]");
+await rm(out, { recursive: true, force: true });
+
+/** Each scenario at its first page, then each page past one. */
+const SHOTS = [
+  ...Object.entries(SCENARIOS).map(([name, show]) => ({
+    name,
+    scenario: name,
+    path: "/",
+    show,
+  })),
+  ...Object.entries(PAGES).map(([name, page]) => ({ name, ...page })),
+].filter(({ name }) => !names.length || names.includes(name));
+
+const server = await createServer({ logLevel: "warn" });
+await server.listen();
+const url = server.resolvedUrls.local[0];
+const report = [];
+let failures = 0;
+
+/** Shoots one of `SHOTS` in a fresh context of `browser`, into `dir`. */
+async function shoot({ browser, dir, size, options, theme, shown }) {
+  const { name, scenario, path, show, splash } = shown;
+  const context = await browser.newContext({
+    ...options,
+    colorScheme: theme,
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  let n = 0;
+  const shot = async (step, tab = page) => {
+    // The last change's style, and its fonts, settled.
+    await tab.waitForTimeout(100);
+    await tab.evaluate(() => document.fonts.ready);
+    const file = `${dir}/${name}-${++n}-${step}.png`;
+    await tab.screenshot({ path: file });
+    report.push(`${file}: ${await tab.evaluate(describePage)}`);
+  };
+  try {
+    // The query goes before a mailed link's fragment.
+    const [route, fragment] = path.split("#");
+    const join = route.includes("?") ? "&" : "?";
+    const hash = fragment === undefined ? "" : `#${fragment}`;
+    await page.goto(`${url}${route.slice(1)}${join}fake=${scenario}${hash}`);
+    if (splash) {
+      await page.locator(".splash").getByText(splash).waitFor();
+      await shot("splash");
+    }
+    await page.locator(".splash").waitFor({ state: "detached" });
+    await page.waitForTimeout(500);
+    await shot("start");
+    await show({ page, size, shot });
+  } catch (e) {
+    failures++;
+    report.push(`${dir}/${name}: FAILED ${e.message}`);
+  }
+  for (const error of errors) {
+    report.push(`${dir}/${name}: exception ${error}`);
+  }
+  await context.close();
+}
+
+try {
+  for (const [name, type] of Object.entries(BROWSERS)) {
+    const browser = await type.launch();
+    for (const [size, options] of Object.entries(SIZES)) {
+      for (const theme of THEMES) {
+        const dir = `${out}/${name}/${size}-${theme}`;
+        await mkdir(dir, { recursive: true });
+        for (const shown of SHOTS) {
+          await shoot({ browser, dir, size, options, theme, shown });
+        }
+      }
+    }
+    await browser.close();
+  }
+} finally {
+  await server.close();
+}
+
+await writeFile(`${out}/report.txt`, `${report.join("\n")}\n`);
+console.log(report.join("\n"));
+if (failures) process.exit(1);

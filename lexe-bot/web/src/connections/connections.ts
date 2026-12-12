@@ -1,0 +1,267 @@
+/**
+ * The user's mail and calendar, connected to a home at a provider: what the
+ * agent's offer to connect one says, how the home's flow that connects one
+ * shows, and what Settings says of each connection.
+ */
+
+import type {
+  ConnectableView,
+  ConnectFlowView,
+  ConnectionProvider,
+  ConnectionView,
+  Grant,
+  HomeView,
+  Secret,
+} from "../../wasm/lexe_bot_wasm.js";
+import { listed, sentence } from "../lib/format";
+import type { ConfirmOptions } from "../ui/confirm";
+
+export function providerName(provider: ConnectionProvider): string {
+  switch (provider) {
+    case "google":
+      return "Google";
+    case "microsoft":
+      return "Microsoft";
+    case "dropbox":
+      return "Dropbox";
+    case "unknown":
+      return "Another provider";
+  }
+}
+
+/**
+ * What an offer of a grant is called, what it lets the agent do, and its
+ * icon.
+ */
+export const OFFERS = {
+  mail: {
+    title: "Connect your mail",
+    does:
+      "The agent can read your mail and write drafts, and always asks " +
+      "before it sends one.",
+    icon: "mail",
+  },
+  calendar: {
+    title: "Connect your calendar",
+    does: "The agent can read your calendar and change its events.",
+    icon: "calendar",
+  },
+  files: {
+    title: "Connect your files",
+    does:
+      "The agent can find and read your files, and add new ones. It never " +
+      "changes or deletes one.",
+    icon: "folder",
+  },
+} as const satisfies Record<
+  Grant,
+  { title: string; does: string; icon: string }
+>;
+
+/** lexe.bot's privacy policy, which the step before a sign-in links to. */
+export const PRIVACY_POLICY = "https://lexe.bot/privacy";
+
+/**
+ * What the step before `provider`'s sign-in says of connecting `grants`:
+ * what the agent can do with each, then who keeps the access and where what
+ * the agent reads goes, as Google asks before its consent screen.
+ */
+export function disclosure(
+  provider: ConnectionProvider,
+  grants: readonly Grant[],
+): { title: string; lines: string[] } {
+  const does = GRANTS.filter((grant) => grants.includes(grant));
+  return {
+    title: `Before you continue to ${providerName(provider)}`,
+    lines: [...does.map((grant) => OFFERS[grant].does), ...DISCLOSED],
+  };
+}
+
+/**
+ * What the step says of every connection. Only a cloud home connects, and
+ * its model is Tinfoil's, behind its host's checker.
+ */
+const DISCLOSED = [
+  "The access goes to your cloud home, inside a confidential VM. Lexe's " +
+    "servers keep it only sealed and can't use it.",
+  "To answer you, the agent passes what it reads to the AI model, which " +
+    "runs in a hardware enclave at Tinfoil. Neither Tinfoil nor Lexe can " +
+    "read it.",
+  "Nothing you connect is used for ads or to train a model. You can " +
+    "disconnect in Settings at any time.",
+];
+
+/**
+ * What `home` can connect, or why it can't, as a sentence; null while the
+ * core doesn't know. A provider this version doesn't know can't be asked for.
+ */
+export function connectable(
+  home: HomeView | undefined,
+): ConnectableView | null {
+  const can = home?.connect.can;
+  if (!can) return null;
+  if (can.kind === "unavailable") return { ...can, why: sentence(can.why) };
+  const providers = can.providers.filter((p) => p.provider !== "unknown");
+  return { kind: "ready", providers };
+}
+
+/**
+ * How a home's flow shows: under way, open at the provider with the link
+ * to its sign-in, or the choices that start one, under a line on how the
+ * last ended.
+ */
+export type FlowPanel =
+  | { kind: "busy"; line: string }
+  | { kind: "open"; line: string; link: Secret }
+  | { kind: "choices"; line: string | null };
+
+/** The panel of `flow`, the flow this device runs on a home, if any. */
+export function flowPanel(flow: ConnectFlowView | null): FlowPanel {
+  if (!flow) return { kind: "choices", line: null };
+  const at = providerName(flow.provider);
+  const { state } = flow;
+  switch (state.kind) {
+    case "starting":
+    case "completing":
+      return { kind: "busy", line: "Opening the sign-in…" };
+    case "open":
+      return {
+        kind: "open",
+        line: `Finish signing in at ${at}.`,
+        link: state.link,
+      };
+    case "expired":
+      return { kind: "choices", line: "The sign-in expired." };
+    case "failed":
+      return { kind: "choices", line: sentence(state.error.message) };
+    case "rejected":
+      return {
+        kind: "choices",
+        line: sentence(state.why ?? `${at} refused the sign-in`),
+      };
+    // Its connection shows instead, so a connected flow says nothing.
+    case "connected":
+      return { kind: "choices", line: null };
+  }
+}
+
+/** What a connection grants: "Mail", "Mail and calendar", "Files"… */
+export function grantsWords(grants: readonly Grant[]): string {
+  const said = listed(GRANTS.filter((grant) => grants.includes(grant)));
+  return said.charAt(0).toUpperCase() + said.slice(1);
+}
+
+/** The grants, in the order a list of them names them. */
+const GRANTS: readonly Grant[] = ["mail", "calendar", "files"];
+
+/** A connection's icon: its first grant's, in the order lists name them. */
+export function grantsIcon(grants: readonly Grant[]) {
+  const first = GRANTS.find((grant) => grants.includes(grant)) ?? "mail";
+  return OFFERS[first].icon;
+}
+
+/** A grant's checkbox at `provider`, which names its drive for files. */
+export function grantLabel(provider: ConnectionProvider, grant: Grant) {
+  if (grant !== "files") return grantsWords([grant]);
+  if (provider === "google") return "Drive";
+  return provider === "microsoft" ? "OneDrive" : "Files";
+}
+
+/**
+ * What the form asks a provider for until the user ticks a box there: its
+ * one grant, else all but files, which the user ticks to let the agent in
+ * their drive.
+ */
+export function firstAsked(grants: readonly Grant[]): Grant[] {
+  if (grants.length === 1) return [...grants];
+  return grants.filter((grant) => grant !== "files");
+}
+
+/** A connection's line under its address: `Google · Mail and calendar`. */
+export function connectionSummary({
+  provider,
+  grants,
+}: ConnectionView): string {
+  return `${providerName(provider)} · ${grantsWords(grants)}`;
+}
+
+/**
+ * What a connection's state says: why it broke, that it went, and where to
+ * take lexe.bot's access away when the home couldn't.
+ */
+export type ConnectionLine = {
+  line: string;
+  revoke: { href: string; label: string } | null;
+};
+
+/** The line of `connection`'s state, none while it works. */
+export function connectionLine({
+  provider,
+  revoke_at,
+  state,
+}: ConnectionView): ConnectionLine | null {
+  const at = providerName(provider);
+  switch (state.kind) {
+    case "connected":
+      return null;
+    case "broken":
+      return { line: sentence(state.why), revoke: null };
+    case "disconnected": {
+      if (state.revoked) return { line: "Disconnected", revoke: null };
+      const line = `Disconnected here. ${at} may still list lexe.bot`;
+      if (!revoke_at) return { line: `${line}.`, revoke: null };
+      const revoke = { href: revoke_at, label: `Remove it at ${at}` };
+      return { line: `${line}:`, revoke };
+    }
+    case "unknown":
+      return { line: "Update lexe.bot to see this connection.", revoke: null };
+  }
+}
+
+/**
+ * Whether `home` may be asked now to connect at `provider`: it connects
+ * there, and runs no flow, or its flow ended.
+ */
+export function canConnect(
+  home: HomeView,
+  provider: ConnectionProvider,
+): boolean {
+  const can = connectable(home);
+  return (
+    flowPanel(home.connect.flow).kind === "choices" &&
+    can?.kind === "ready" &&
+    can.providers.some((p) => p.provider === provider)
+  );
+}
+
+/**
+ * What Disconnect asks first: what it takes away, and the other homes that
+ * lose the same account.
+ */
+export function disconnectDialog({
+  address,
+  also_on,
+  provider,
+}: ConnectionView): ConfirmOptions {
+  const at = providerName(provider);
+  const lost = "and chats that used it can't any more.";
+  // Microsoft has no way for an app to take its own access away.
+  const body = [
+    provider === "microsoft"
+      ? `lexe.bot forgets its access to ${address}, ${lost} ${at} lists ` +
+        "lexe.bot until you remove it there."
+      : `lexe.bot's access to ${address} is taken away at ${at}, ${lost}`,
+  ];
+  if (also_on.length) {
+    const loses = also_on.length === 1 ? "loses" : "lose";
+    body.push(
+      `${at} ends access for the whole account, so ${listed(also_on)} ` +
+        `${loses} it too.`,
+    );
+  }
+  return {
+    title: `Disconnect ${address}?`,
+    body: body.join(" "),
+    confirmLabel: "Disconnect",
+  };
+}

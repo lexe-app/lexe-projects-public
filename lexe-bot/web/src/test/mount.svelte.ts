@@ -1,0 +1,63 @@
+/**
+ * Mounting a component in a test, in happy-dom, to read what it shows and
+ * use its controls as a person would.
+ */
+
+import { type Component, flushSync, mount, unmount } from "svelte";
+import { afterEach } from "vitest";
+
+const mounted: Record<string, unknown>[] = [];
+
+afterEach(() => {
+  for (const app of mounted.splice(0)) unmount(app);
+  document.body.replaceChildren();
+});
+
+/**
+ * Mounts `component` with `props`, which `set` changes; the page it shows,
+ * and its controls.
+ */
+export function render<Props extends Record<string, unknown>>(
+  component: Component<Props>,
+  initial: Props,
+) {
+  const props = $state(initial);
+  const target = document.body.appendChild(document.createElement("div"));
+  mounted.push(mount(component, { target, props }));
+  flushSync();
+  const set = (change: Partial<Props>) => {
+    Object.assign(props, change);
+    flushSync();
+  };
+  const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
+  const text = () => words(target) ?? "";
+  /** Each paragraph's words, in order. */
+  const lines = () => [...target.querySelectorAll("p")].map(words);
+  /** The button or link named `name`, which the test fails without. */
+  const control = (name: string) => {
+    const all = target.querySelectorAll<HTMLElement>("button, a");
+    const found = [...all].find((e) => e.textContent?.trim() === name);
+    if (!found) throw new Error(`No control named ${name}: ${text()}`);
+    return found;
+  };
+  const click = (name: string) => {
+    control(name).click();
+    flushSync();
+  };
+  /** Types `value` into the field `selector` names, as a person would. */
+  const fill = (selector: string, value: string) => {
+    const field = target.querySelector<HTMLInputElement>(selector);
+    if (!field) throw new Error(`No field ${selector}: ${text()}`);
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  };
+  /** Sends the form that shows. */
+  const submit = () => {
+    target
+      .querySelector<HTMLFormElement>("form:not([hidden])")
+      ?.requestSubmit();
+    flushSync();
+  };
+  return { target, text, lines, control, click, fill, submit, set };
+}

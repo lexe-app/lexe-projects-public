@@ -1,0 +1,647 @@
+// The composer: where the user writes to the agent, and attaches files.
+
+import 'dart:async' show StreamSubscription, unawaited;
+import 'dart:convert' show utf8;
+import 'dart:io' show FileSystemException;
+
+import 'package:app_rs_dart/ffi/app_rs.dart'
+    show maxAttachmentBytes, maxAttachments;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:file_selector/file_selector.dart' show XFile, openFiles;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lexe_bot/store.dart'
+    show
+        AttachedFile,
+        ClientStore,
+        ComposerFile,
+        ComposerText,
+        FailedFile,
+        UploadingFile;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
+import 'package:lexe_bot/widget/components.dart'
+    show ErrorLine, Spinner, isApple, isDesktop;
+import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker;
+import 'package:mime/mime.dart' show lookupMimeType;
+
+/// The files the user picks in the system's picker, several at once; none
+/// if they cancel.
+typedef PickFiles = Future<List<XFile>> Function();
+
+/// The composer for `chat`, or for a new chat. It grows with its text. On a
+/// desktop, Enter sends and Shift+Enter breaks the line; Escape stops a turn.
+/// While a turn runs and the composer is empty, its button stops the turn.
+///
+/// Its attach button picks files, which upload at once and show as chips
+/// above the field until sent; a paste that would take the text past the
+/// core's cap is one such file. Send waits while any uploads, and takes files
+/// with no text.
+///
+/// Under the field, a bar holds the attach button and the model picker, and
+/// Send or Stop. The picker sets the open chat's model, or the model a new
+/// chat starts on.
+///
+/// It tells the client when it gains focus (`focus`), at each keystroke that
+/// changes the text (`typing`) and at each pointer down in it (`tap`), for
+/// the client to wake the home and warm the model's cache. It keeps each
+/// chat's unsent text and files.
+class Composer extends StatefulWidget {
+  const Composer({
+    super.key,
+    required this.store,
+    required this.chat,
+    required this.running,
+    this.autofocus = false,
+    this.onSend,
+    this.pickFiles = openFiles,
+  });
+
+  final ClientStore store;
+
+  /// None for a new chat.
+  final String? chat;
+
+  /// A turn runs, which the composer's button can stop.
+  final bool running;
+  final bool autofocus;
+
+  /// Called after each message it sends.
+  final VoidCallback? onSend;
+  final PickFiles pickFiles;
+
+  @override
+  State<Composer> createState() => ComposerState();
+}
+
+/// The largest file a message may carry, in bytes, and how many it may.
+final int _maxBytes = maxAttachmentBytes();
+final int _maxFiles = maxAttachments();
+
+class ComposerState extends State<Composer> {
+  final TextEditingController controller = TextEditingController();
+  final FocusNode focusNode = FocusNode(debugLabel: "Composer");
+  late final StreamSubscription<ComposerText> composerTexts;
+
+  /// Why each file the user last picked or dropped and the composer refused
+  /// wasn't attached, by name.
+  List<String> refused = const [];
+
+  String get draftKey => this.widget.chat ?? "";
+
+  List<ComposerFile> get files => this.widget.store.files(this.draftKey).value;
+
+  @override
+  void initState() {
+    super.initState();
+    this.controller.text = this.widget.store.drafts[this.draftKey] ?? "";
+    this.controller.addListener(this.onTextChanged);
+    this.focusNode.addListener(this.onFocusChanged);
+    this.composerTexts = this.widget.store.composer.listen((fill) {
+      if (fill.draft != this.draftKey) return;
+      this.setText(fill.text);
+      this.focusNode.requestFocus();
+    });
+    this.widget.store.files(this.draftKey).addListener(this.onFilesChanged);
+  }
+
+  @override
+  void didUpdateWidget(Composer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chat != this.widget.chat) {
+      final oldKey = oldWidget.chat ?? "";
+      this.widget.store.files(oldKey).removeListener(this.onFilesChanged);
+      this.widget.store.files(this.draftKey).addListener(this.onFilesChanged);
+      this.refused = const [];
+      this.setText(this.widget.store.drafts[this.draftKey] ?? "");
+      // Focus in one chat is focus in the next.
+      this.onFocusChanged();
+    }
+  }
+
+  @override
+  void dispose() {
+    this.composerTexts.cancel().ignore();
+    if (!this.widget.store.isClosed) {
+      this.widget.store
+          .files(this.draftKey)
+          .removeListener(this.onFilesChanged);
+    }
+    this.controller.dispose();
+    this.focusNode.dispose();
+    super.dispose();
+  }
+
+  void onFilesChanged() => this.setState(() {});
+
+  /// Sets the text, with the cursor at its end. The field's `onChanged` isn't
+  /// called for it, so a restored draft or a rewind's text sends no `typing`.
+  void setText(String text) {
+    this.controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  void onFocusChanged() {
+    if (this.focusNode.hasFocus) {
+      this.widget.store.dispatch(rs.FocusIntent(chat: this.widget.chat));
+    }
+  }
+
+  void onTyped(String _) {
+    this.widget.store.dispatch(rs.TypingIntent(chat: this.widget.chat));
+  }
+
+  void onPointerDown(PointerDownEvent _) {
+    this.widget.store.dispatch(rs.TapIntent(chat: this.widget.chat));
+  }
+
+  void onTextChanged() {
+    final text = this.controller.text;
+    if (text.isEmpty) {
+      this.widget.store.drafts.remove(this.draftKey);
+    } else {
+      this.widget.store.drafts[this.draftKey] = text;
+    }
+    // The send and stop buttons follow the text.
+    this.setState(() {});
+  }
+
+  /// Whether Send would send: text or a file, and every file attached. So a
+  /// file that failed holds the message until it is removed.
+  bool get canSend {
+    final files = this.files;
+    if (files.any((file) => file.state is! AttachedFile)) return false;
+    return this.controller.text.trim().isNotEmpty || files.isNotEmpty;
+  }
+
+  void send() {
+    if (!this.canSend) return;
+    final chat = this.widget.chat;
+    final attachments = [
+      for (final file in this.files)
+        if (file.state case AttachedFile(:final attachment)) attachment,
+    ];
+    this.widget.store.dispatch(
+      rs.SendIntent(
+        chat: chat,
+        text: this.controller.text.trim(),
+        model: chat == null ? this.widget.store.newChatModel.value : null,
+        attachments: attachments,
+      ),
+    );
+    this.widget.store.clearFiles(this.draftKey);
+    this.setState(() => this.refused = const []);
+    this.setText("");
+    this.widget.onSend?.call();
+  }
+
+  Future<void> attach() async {
+    final picked = await this.widget.pickFiles();
+    if (this.mounted) await this.take(picked);
+  }
+
+  /// Attaches `text`, pasted, as a text file: "Pasted text.txt", numbered
+  /// from the second.
+  void pasteAsFile(String text) {
+    final taken = {for (final file in this.files) file.name};
+    var name = "Pasted text.txt";
+    for (var n = 2; taken.contains(name); n++) {
+      name = "Pasted text $n.txt";
+    }
+    // A file in memory is named by its path.
+    final file = XFile.fromData(
+      utf8.encode(text),
+      path: name,
+      mimeType: "text/plain",
+    );
+    unawaited(this.take([file]));
+  }
+
+  /// Uploads each of `files` the composer takes: one over the limit, past
+  /// the most a message carries, or that can't be read, is refused at once,
+  /// by name, as is each of `folders`.
+  Future<void> take(
+    List<XFile> files, {
+    List<String> folders = const [],
+  }) async {
+    if (files.isEmpty && folders.isEmpty) return;
+    final draft = this.draftKey;
+    final store = this.widget.store;
+    final refused = [
+      for (final folder in folders)
+        "$folder isn't attached: only files attach, not folders.",
+    ];
+    var count = this.files.length;
+    for (final file in files) {
+      final int size;
+      try {
+        size = await file.length();
+      } on FileSystemException {
+        refused.add("${file.name} can't be read.");
+        continue;
+      }
+      if (count >= _maxFiles) {
+        refused.add(
+          "${file.name} isn't attached: a message can carry $_maxFiles "
+          "files at most.",
+        );
+      } else if (size > _maxBytes) {
+        refused.add("${file.name} is over ${formatBytes(_maxBytes)}.");
+      } else {
+        count++;
+        final mediaType = file.mimeType ?? lookupMimeType(file.name) ?? "";
+        unawaited(
+          store.attach(
+            draft,
+            name: file.name,
+            size: size,
+            mediaType: mediaType,
+            read: file.readAsBytes,
+          ),
+        );
+      }
+    }
+    if (this.mounted) this.setState(() => this.refused = refused);
+  }
+
+  void stop() {
+    final chat = this.widget.chat;
+    if (chat != null) this.widget.store.dispatch(rs.StopIntent(chat: chat));
+  }
+
+  /// Sets the open chat's model to `model`, or the one a new chat starts on.
+  /// On a desktop, the user goes on writing in the field.
+  void pickModel(String model) {
+    final store = this.widget.store;
+    final chat = this.widget.chat;
+    if (chat == null) {
+      store.newChatModel.value = model;
+    } else {
+      store.dispatch(rs.SetModelIntent(chat: chat, model: model));
+    }
+    if (isDesktop) this.focusNode.requestFocus();
+  }
+
+  /// On a desktop: Enter sends, unless an input method is composing;
+  /// Shift+Enter falls through to the field, which breaks the line.
+  KeyEventResult onKey(FocusNode node, KeyEvent event) {
+    if (!isDesktop || event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final enter =
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter;
+    final composing = this.controller.value.composing.isValid;
+    if (enter && !HardwareKeyboard.instance.isShiftPressed && !composing) {
+      this.send();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape && this.widget.running) {
+      this.stop();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final files = this.files;
+    final empty = this.controller.text.trim().isEmpty && files.isEmpty;
+    final stops = this.widget.running && empty;
+    final hint = this.widget.chat == null
+        ? "Ask lexe.bot to do something"
+        : "Reply to lexe.bot";
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r400),
+        border: Border.all(color: p.border),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0f000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Space.s200,
+          Space.s100,
+          Space.s200,
+          Space.s200,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.s200 + 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (files.isNotEmpty) ...[
+                    const SizedBox(height: Space.s200),
+                    Wrap(
+                      spacing: Space.s200,
+                      runSpacing: Space.s200,
+                      children: [
+                        for (final file in files)
+                          _FileChip(
+                            file: file,
+                            onRetry: file.canRetry
+                                ? () => unawaited(
+                                    this.widget.store.retryFile(
+                                      this.draftKey,
+                                      file,
+                                    ),
+                                  )
+                                : null,
+                            onRemove: () => this.widget.store.removeFile(
+                              this.draftKey,
+                              file,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (files.any((file) => file.isImage))
+                    this.imageLine(context),
+                  for (final why in this.refused) ...[
+                    const SizedBox(height: Space.s200),
+                    ErrorLine(why),
+                  ],
+                  this.field(context, hint: hint),
+                ],
+              ),
+            ),
+            this.bar(context, stops: stops),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// What the chat's model follows: the open chat, the models offered, a
+  /// new chat's pick and the settings' model.
+  Listenable get modelSources {
+    final store = this.widget.store;
+    return Listenable.merge([
+      store.chat,
+      store.models,
+      store.newChatModel,
+      store.settings,
+    ]);
+  }
+
+  /// Under an image, if the chosen model can't see images, says so. It
+  /// follows the model as the user changes it.
+  Widget imageLine(BuildContext context) {
+    final store = this.widget.store;
+    final p = LxPalette.of(context);
+    return ListenableBuilder(
+      listenable: this.modelSources,
+      builder: (context, _) {
+        if (store.seesImages(store.modelOf(this.widget.chat))) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: Space.s200),
+          child: Text(
+            "This model can't see images. It gets the file, not the picture.",
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size100,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// The field, at the box's full width.
+  Widget field(BuildContext context, {required String hint}) {
+    final p = LxPalette.of(context);
+    return Focus(
+      onKeyEvent: this.onKey,
+      child: Listener(
+        onPointerDown: this.onPointerDown,
+        child: TextField(
+          controller: this.controller,
+          focusNode: this.focusNode,
+          autofocus: this.widget.autofocus,
+          onChanged: this.onTyped,
+          inputFormatters: [OverCapPaste(this.pasteAsFile)],
+          minLines: 1,
+          maxLines: 10,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          textCapitalization: TextCapitalization.sentences,
+          style: Fonts.fontBody.copyWith(color: p.foreground),
+          decoration: InputDecoration(
+            hintText: hint,
+            filled: false,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: const EdgeInsets.only(
+              top: Space.s300,
+              bottom: Space.s100,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Under the field: the attach button and the model picker, then Send or
+  /// Stop. The picker's name is cut short before it would push Send.
+  Widget bar(BuildContext context, {required bool stops}) {
+    final p = LxPalette.of(context);
+    final store = this.widget.store;
+    return Row(
+      children: [
+        IconButton(
+          tooltip: "Attach files",
+          onPressed: () => unawaited(this.attach()),
+          color: p.fgSecondary,
+          icon: const Icon(LxIcons.attach, size: 20),
+        ),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: ListenableBuilder(
+              listenable: this.modelSources,
+              builder: (context, _) {
+                final model = store.modelOf(this.widget.chat);
+                return ModelPicker(
+                  model: model,
+                  name: store.modelName(model),
+                  models: store.models.value,
+                  onSelected: this.pickModel,
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(width: Space.s200),
+        _ComposerButton(
+          stops: stops,
+          enabled: stops || this.canSend,
+          onPressed: stops ? this.stop : this.send,
+        ),
+      ],
+    );
+  }
+}
+
+/// A file in the composer: its name and size, a spinner while it uploads or
+/// why it failed, and buttons that try a failed one again and remove it.
+class _FileChip extends StatelessWidget {
+  const _FileChip({
+    required this.file,
+    required this.onRetry,
+    required this.onRemove,
+  });
+
+  final ComposerFile file;
+
+  /// Uploads it again; none unless it failed.
+  final VoidCallback? onRetry;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final small = Fonts.fontUI.copyWith(
+      color: p.fgTertiary,
+      fontSize: Fonts.size100,
+    );
+    final (
+      Widget leading,
+      String detail,
+      Color color,
+    ) = switch (this.file.state) {
+      UploadingFile() => (
+        const Spinner(),
+        formatBytes(this.file.size),
+        p.fgTertiary,
+      ),
+      AttachedFile() => (
+        Icon(
+          this.file.isImage ? LxIcons.image : LxIcons.file,
+          size: 18,
+          color: p.fgSecondary,
+        ),
+        formatBytes(this.file.size),
+        p.fgTertiary,
+      ),
+      FailedFile(:final why) => (
+        Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
+        why,
+        p.error,
+      ),
+    };
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 320),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.sunken,
+          borderRadius: BorderRadius.circular(LxRadius.r300),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s300,
+            Space.s100,
+            Space.s100,
+            Space.s100,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              leading,
+              const SizedBox(width: Space.s200),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      this.file.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: Fonts.fontUI.copyWith(
+                        color: p.foreground,
+                        fontSize: Fonts.size200,
+                      ),
+                    ),
+                    Text(detail, style: small.copyWith(color: color)),
+                  ],
+                ),
+              ),
+              if (this.onRetry case final onRetry?)
+                IconButton(
+                  tooltip: "Try ${this.file.name} again",
+                  onPressed: onRetry,
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  color: p.fgSecondary,
+                  icon: const Icon(LxIcons.regenerate),
+                ),
+              IconButton(
+                tooltip: "Remove ${this.file.name}",
+                onPressed: this.onRemove,
+                iconSize: 16,
+                visualDensity: VisualDensity.compact,
+                color: p.fgSecondary,
+                icon: const Icon(LxIcons.close),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Send, or stop while a turn runs.
+class _ComposerButton extends StatelessWidget {
+  const _ComposerButton({
+    required this.stops,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final bool stops;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final shortcut = isApple ? "Return" : "Enter";
+    return IconButton.filled(
+      tooltip: this.stops
+          ? (isDesktop ? "Stop (Esc)" : "Stop")
+          : (isDesktop ? "Send ($shortcut)" : "Send"),
+      onPressed: this.enabled ? this.onPressed : null,
+      style: IconButton.styleFrom(
+        backgroundColor: p.foreground,
+        foregroundColor: p.background,
+        disabledBackgroundColor: p.border,
+        disabledForegroundColor: p.fgTertiary,
+        fixedSize: const Size.square(38),
+        minimumSize: const Size.square(38),
+      ),
+      icon: Icon(
+        this.stops ? LxIcons.stop : LxIcons.send,
+        size: 20,
+        fill: 1,
+        weight: 600,
+      ),
+    );
+  }
+}

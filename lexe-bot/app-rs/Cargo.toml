@@ -1,0 +1,105 @@
+# The app's Rust side, with `../app-rs-codegen`: a workspace and a lock of its
+# own, apart from the public workspace, whose sources and lock the host image
+# builds from, so that a change to the app doesn't change the image.
+[workspace]
+resolver = "2"
+
+members = [".", "../app-rs-codegen"]
+
+[workspace.package]
+authors = [
+    "Max Fang <max@lexe.app>",
+    "Philip Hayes <philip@lexe.app>",
+]
+edition = "2024"
+
+# As the public workspace's.
+[workspace.lints.clippy]
+# Default should be impl'd intentionally
+new_without_default = "allow"
+
+[workspace.dependencies]
+anyhow = "1"
+futures-util = { version = "0.3", default-features = false, features = [
+    "sink",
+] }
+lexe-sha256 = "0.1.30"
+secrecy = "0.8"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3" }
+
+# As the public workspace's: Argon2 at lexe.bot's costs, which the clients'
+# core derives keys with, takes minutes unoptimized.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+[package]
+name = "lexe-bot-app-rs"
+version = "0.0.0"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "lexe.bot: the app's Rust side, the clients' core behind UniFFI"
+authors = { workspace = true }
+edition = { workspace = true }
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+# --- LEXE --- #
+
+# The fake serves the UI's development and its scripted flows; `uniffi`
+# derives UniFFI's traits on the types that cross to Dart.
+lexe-bot-client = { path = "../../public/lexe-bot/client", features = [
+    "fake",
+    "uniffi",
+] }
+lexe-bot-core = { path = "../../public/lexe-bot/core" }
+lexe-sha256 = { workspace = true }
+
+# --- WORKSPACE --- #
+
+futures-util = { workspace = true }
+secrecy = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["registry", "std"] }
+
+# --- OTHER --- #
+
+# The device's time zone, which a routine's schedule names.
+iana-time-zone = "0.1"
+# Exactly the version that the client derives with, and that
+# `../app-rs-codegen`'s uniffi-dart generates the Dart side with.
+uniffi = { version = "=0.31.2", default-features = false }
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+
+# The keychain, which keeps the client's secrets on iOS, and on macOS in a
+# build signed for release.
+security-framework = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+
+# DPAPI, which seals the client's secrets on Windows.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
+
+[dev-dependencies]
+
+tempfile = { workspace = true }

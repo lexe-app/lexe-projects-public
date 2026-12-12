@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import type { AllowanceView } from "../../wasm/lexe_bot_wasm.js";
+import { creditsView } from "../test/credits";
+import { allowanceLine } from "./plan";
+import { summary } from "./summary";
+
+describe("the credit page's first lines, by the account's state", () => {
+  // Nov 20, 5:00 PM UTC, seen from Nov 14.
+  const resets_at = Date.UTC(2026, 10, 20, 17) / 1000;
+  const now = Date.UTC(2026, 10, 14, 12);
+  const usedUp =
+    "This week's allowance is used up. Add credits to go on now, or wait " +
+    "for it to reset.";
+  const noPlan = "lexe.bot needs its plan to run. Start it to go on.";
+
+  // The core's words for each state, as its tests have them, and what the
+  // page says first, then the allowance's line before its reset. The app's
+  // credits_test has the same rows.
+  const STATES: {
+    state: string;
+    why: string | null;
+    spendable: string;
+    from: string | null;
+    allowance: Pick<AllowanceView, "left" | "used_up" | "over"> | null;
+    top: string[];
+    line: string | null;
+  }[] = [
+    {
+      state: "a fresh week",
+      why: null,
+      spendable: "5,000 credits",
+      from: "5,000 of this week's 5,000, and 0 added.",
+      allowance: { left: "5,000", used_up: false, over: null },
+      top: ["5,000 credits left", "5,000 of this week's 5,000, and 0 added."],
+      line: "5,000 of 5,000 credits left · resets ",
+    },
+    {
+      state: "a week part used",
+      why: null,
+      spendable: "3,515 credits",
+      from: "3,515 of this week's 5,000, and 0 added.",
+      allowance: { left: "3,515", used_up: false, over: null },
+      top: ["3,515 credits left", "3,515 of this week's 5,000, and 0 added."],
+      line: "3,515 of 5,000 credits left · resets ",
+    },
+    {
+      state: "under a credit left",
+      why: null,
+      spendable: "under 1 credit",
+      from: null,
+      allowance: { left: "0", used_up: true, over: null },
+      top: ["under 1 credit left"],
+      line: "Used up · resets ",
+    },
+    {
+      state: "the allowance used up",
+      why: usedUp,
+      spendable: "0 credits",
+      from: null,
+      allowance: { left: "0", used_up: true, over: null },
+      top: [usedUp],
+      line: "Used up · resets ",
+    },
+    {
+      state: "owing past it, with credits added",
+      why: null,
+      spendable: "7,999 credits",
+      from: "None of this week's 5,000, and 10,000 added, less 2,001 owed.",
+      allowance: { left: "0", used_up: true, over: "2,001 credits" },
+      top: [
+        "7,999 credits left",
+        "None of this week's 5,000, and 10,000 added, less 2,001 owed.",
+      ],
+      line: "Over by 2,001 credits, paid first from the next allowance · ",
+    },
+    {
+      state: "no plan",
+      why: noPlan,
+      spendable: "0 credits",
+      from: null,
+      allowance: null,
+      top: [noPlan],
+      line: null,
+    },
+  ];
+
+  for (const { state, why, spendable, from, allowance, top, line } of STATES) {
+    it(state, () => {
+      const credits = creditsView(null, {
+        out_of_credit: why !== null,
+        why_out_message: why,
+        spendable,
+        spendable_from: from,
+      });
+      const said = summary(credits);
+      const lines =
+        said.kind === "out"
+          ? [said.why]
+          : [said.left, said.from].filter((line) => line !== null);
+      expect(lines).toEqual(top);
+      if (!allowance) {
+        expect(line).toBeNull();
+        return;
+      }
+      const shown = allowanceLine(
+        {
+          ...allowance,
+          size: "5,000 credits",
+          percent_used: allowance.used_up ? 100 : 0,
+          resets_at,
+        },
+        now,
+      );
+      expect(shown.startsWith(line!)).toBe(true);
+      expect(shown.slice(line!.length)).toMatch(
+        /^Nov 2[01], \d{1,2}:00 [AP]M$/,
+      );
+    });
+  }
+});

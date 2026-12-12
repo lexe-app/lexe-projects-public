@@ -1,0 +1,1068 @@
+// Signing up with an email or without, the screen for a mailed code, signing
+// in with an email or an account number, recovering, asking for a link that
+// resets the account, joining the waiting list, and the new account's
+// recovery code, from hand-made views and from the fake's.
+
+import 'dart:async' show Completer;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AwaitingCodeSessionView,
+        CancelCodeIntent,
+        CodeTask,
+        EnterCodeIntent,
+        ErrorKind,
+        ErrorView,
+        RecoverIntent,
+        RecoveryCodeSessionView,
+        ResendCodeIntent,
+        SessionStep,
+        SessionTask,
+        SessionUpdate,
+        SessionView,
+        SignInIntent,
+        SignUpIntent,
+        SignedOutSessionView,
+        SignupPolicy,
+        WorkingSessionView;
+import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/route/signed_out.dart' show RecoveryCodePage;
+import 'package:lexe_bot/store.dart'
+    show ClientStore, FakeServer, RemoteServer, Server;
+import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme;
+import 'package:lexe_bot/widget/components.dart' show AccountNumber, Spinner;
+
+import 'account_number_test.dart' show recordCopies;
+import 'fake.dart';
+import 'fixtures.dart';
+
+const strong = "a long and unusual passphrase";
+const signedOut = SignedOutSessionView(signUpUnfinished: false);
+const codeSignUp = AwaitingCodeSessionView(
+  task: CodeTask.signUp,
+  email: "new@example.com",
+  mailKept: true,
+  flow: "flow",
+  inviteMonths: 0,
+  mailedAt: 0,
+  passwordNeeded: false,
+);
+const codeSignIn = AwaitingCodeSessionView(
+  task: CodeTask.signIn,
+  email: "user@example.com",
+  mailKept: true,
+  flow: "flow",
+  inviteMonths: 0,
+  mailedAt: 0,
+  passwordNeeded: false,
+);
+
+/// The line that names where `codeSignUp`'s code went.
+const signUpSentTo =
+    "Enter the code we sent to new@example.com. It works for 10 minutes.";
+const keptNote = "Mail to this address is kept here, not sent.";
+const dev = RemoteServer("http://127.0.0.1:3300");
+const staging = RemoteServer("https://staging.lexe.bot", staging: true);
+
+Future<TestStore> pumpSession(
+  WidgetTester tester,
+  SessionView session, {
+  Server server = const FakeServer(),
+  SignupPolicy? policy,
+}) async {
+  tall(tester);
+  final t = TestStore(server: server)..answerPolicy = () async => policy;
+  t.apply(SessionUpdate(session: session));
+  await tester.pumpWidget(LexeBotApp(store: t.store));
+  await tester.pump();
+  // Past the zone the app tells the client at start.
+  t.dispatched.clear();
+  return t;
+}
+
+/// A window tall enough for each form and its buttons, which sit below it.
+void tall(WidgetTester tester) {
+  tester.view.physicalSize =
+      const Size(800, 1400) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+}
+
+Future<void> show(TestStore t, WidgetTester tester, SessionView session) async {
+  t.apply(SessionUpdate(session: session));
+  await frames(tester);
+}
+
+/// Pumps a few frames, as spinners never settle.
+Future<void> frames(WidgetTester tester) async {
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Finder field(String label) => find.widgetWithText(TextField, label);
+
+/// What the field labelled `label` holds.
+String textOf(WidgetTester tester, String label) =>
+    tester.widget<TextField>(field(label)).controller!.text;
+
+/// The error the field labelled `label` shows, if any.
+String? errorOf(WidgetTester tester, String label) =>
+    tester.widget<TextField>(field(label)).decoration!.errorText;
+
+/// Types `password` and its confirmation, and waits for the core's verdict.
+Future<void> typePasswords(
+  WidgetTester tester, {
+  String password = strong,
+  String? confirm,
+  String label = "Password",
+}) async {
+  await tester.enterText(field(label), password);
+  await tester.enterText(field("Confirm password"), confirm ?? password);
+  await verdict(tester);
+}
+
+/// Opens the form that asks for a reset link, by the recover form.
+Future<void> openReset(WidgetTester tester) async {
+  await tester.tap(find.text("Recover with a recovery code"));
+  await tester.pumpAndSettle();
+  await tester.tap(
+    find.text("Lost the recovery code too? Reset the account by email"),
+  );
+  await tester.pumpAndSettle();
+}
+
+/// Waits for the core's verdict on the password, which waits for typing to
+/// pause, and is asked again as the email changes.
+Future<void> verdict(WidgetTester tester) async {
+  for (var i = 0; i < 2; i++) {
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 500)),
+    );
+    await tester.pump();
+  }
+}
+
+void main() {
+  group("sign-up", () {
+    Future<TestStore> openSignUp(
+      WidgetTester tester, {
+      Server server = const FakeServer(),
+    }) async {
+      final t = await pumpSession(tester, signedOut, server: server);
+      await tester.tap(find.text("Create an account"));
+      await tester.pumpAndSettle();
+      return t;
+    }
+
+    testWidgets("asks for an email first, and goes without one, keeping "
+        "what was typed", (tester) async {
+      await openSignUp(tester);
+      expect(find.text("Create your account"), findsOneWidget);
+      expect(
+        find.text(
+          "Your password encrypts everything, so choose a strong one. "
+          "Nobody at lexe.bot can read it, or recover what it encrypts.",
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          "You sign in with it, and get your receipts there. If you lose "
+          "both your password and your recovery code, a link mailed to it "
+          "can reset your account: you keep the number, plan and credits, "
+          "and lose the chats and files. Anyone who can read that mailbox "
+          "can do the same.",
+        ),
+        findsOneWidget,
+      );
+      expect(field("Confirm password"), findsOneWidget);
+      expect(find.text("Continue"), findsOneWidget);
+      await tester.enterText(field("Email"), "new@example.com");
+      await tester.enterText(field("Password"), "typed");
+
+      await tester.tap(find.text("Sign up without an email"));
+      await tester.pumpAndSettle();
+      expect(field("Email"), findsNothing);
+      expect(
+        find.text(
+          "No email or phone number needed. You'll sign in with an account "
+          "number we give you, and your password, which encrypts everything.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.text("Create account"), findsOneWidget);
+      expect(textOf(tester, "Password"), "typed");
+
+      await tester.tap(find.text("Sign up with an email"));
+      await tester.pumpAndSettle();
+      expect(textOf(tester, "Email"), "new@example.com");
+      expect(textOf(tester, "Password"), "typed");
+    });
+
+    testWidgets("sends the email trimmed, or none", (tester) async {
+      final t = await openSignUp(tester);
+      final email = tester.widget<TextField>(field("Email"));
+      expect(email.autofillHints, contains(AutofillHints.username));
+      await tester.enterText(field("Email"), " new@example.com ");
+      await typePasswords(tester);
+      await tester.tap(find.text("Continue"));
+      await tester.pump();
+      expect(
+        t.dispatched.last,
+        const SignUpIntent(password: strong, email: "new@example.com"),
+      );
+      // As a password manager saves it.
+      expect(textOf(tester, "Email"), "new@example.com");
+
+      await tester.tap(find.text("Sign up without an email"));
+      await tester.pumpAndSettle();
+      // Trimming the email had the core judge the password again.
+      await verdict(tester);
+      await tester.tap(find.text("Create account"));
+      expect(t.dispatched.last, const SignUpIntent(password: strong));
+    });
+
+    testWidgets("sends nothing until the passwords match", (tester) async {
+      final t = await openSignUp(tester);
+      await tester.enterText(field("Email"), "new@example.com");
+      await typePasswords(tester, confirm: "a long and unusual passphras");
+      expect(find.text("The passwords don't match."), findsNothing);
+      await tester.tap(find.text("Continue"));
+      await tester.pump();
+      expect(t.dispatched, isEmpty);
+      expect(errorOf(tester, "Confirm password"), "The passwords don't match.");
+    });
+
+    testWidgets("shows an email's refusal by its field, the form as it was", (
+      tester,
+    ) async {
+      final t = await openSignUp(tester);
+      await tester.enterText(field("Email"), "taken@example.com");
+      await typePasswords(tester);
+      await tester.tap(find.text("Continue"));
+      await show(
+        t,
+        tester,
+        const AwaitingCodeSessionView(
+          task: CodeTask.signUp,
+          email: "taken@example.com",
+          mailKept: true,
+          flow: "flow",
+          inviteMonths: 0,
+          mailedAt: 0,
+          passwordNeeded: false,
+        ),
+      );
+      expect(find.text("Check your email"), findsOneWidget);
+
+      await show(
+        t,
+        tester,
+        const SignedOutSessionView(
+          signUpUnfinished: false,
+          error: ErrorView(
+            kind: ErrorKind.email,
+            message: "That email signs in to another account",
+          ),
+        ),
+      );
+      expect(find.text("Create your account"), findsOneWidget);
+      expect(textOf(tester, "Email"), "taken@example.com");
+      expect(textOf(tester, "Password"), strong);
+      expect(
+        errorOf(tester, "Email"),
+        "That email signs in to another account",
+      );
+    });
+
+    testWidgets("shows an invite's refusal, keeping the email", (tester) async {
+      final t = await openSignUp(tester);
+      expect(field("Invite code"), findsNothing);
+      await tester.enterText(field("Email"), "new@example.com");
+      await show(
+        t,
+        tester,
+        const SignedOutSessionView(
+          signUpUnfinished: false,
+          error: ErrorView(
+            kind: ErrorKind.invite,
+            message: "Sign-up needs a valid invite code",
+          ),
+        ),
+      );
+      expect(textOf(tester, "Email"), "new@example.com");
+      final invite = tester.widget<TextField>(field("Invite code"));
+      expect(invite.decoration!.errorText, "Sign-up needs a valid invite code");
+      expect(invite.decoration!.helperText, "lexe.bot is invite-only for now.");
+    });
+
+    const stagingHint =
+        "Staging only: this keeps people outside Lexe from making free "
+        "accounts. Get yours at staging.lexe.bot.";
+
+    testWidgets("asks staging's invite, and says why", (tester) async {
+      await openSignUp(tester, server: staging);
+      expect(field("Invite code"), findsOneWidget);
+      expect(find.text(stagingHint), findsOneWidget);
+      await tester.tap(find.text("Sign up without an email"));
+      await tester.pumpAndSettle();
+      expect(find.text(stagingHint), findsOneWidget);
+    });
+
+    testWidgets("no other server says staging's why", (tester) async {
+      for (final server in const <Server>[FakeServer(), dev]) {
+        await openSignUp(tester, server: server);
+        expect(field("Invite code"), findsNothing);
+        expect(find.text(stagingHint), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    });
+  });
+
+  group("the code screen", () {
+    testWidgets("at sign-up: the code as typed, a new one, another email", (
+      tester,
+    ) async {
+      final t = await pumpSession(tester, codeSignUp);
+      expect(find.text("Check your email"), findsOneWidget);
+      expect(find.text(signUpSentTo), findsOne);
+      expect(find.text("Spaces, dashes and case don't matter."), findsOne);
+      expect(
+        find.text("Signing in with your account number takes no code."),
+        findsNothing,
+      );
+      expect(find.textContaining("This invite"), findsNothing);
+      final code = tester.widget<TextField>(field("Code"));
+      expect(code.autofillHints, [AutofillHints.oneTimeCode]);
+      expect(code.autocorrect, isFalse);
+      expect(code.enableSuggestions, isFalse);
+      expect(code.inputFormatters, isNull);
+
+      // Nothing to send until something is typed.
+      final button = find.widgetWithText(FilledButton, "Create account");
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      await tester.enterText(field("Code"), " 1234 abCD ");
+      await tester.pump();
+      await tester.tap(button);
+      expect(t.dispatched.last, const EnterCodeIntent(code: " 1234 abCD "));
+
+      await tester.tap(find.text("Send a new code"));
+      await tester.pump();
+      expect(t.dispatched.last, const ResendCodeIntent());
+      expect(textOf(tester, "Code"), isEmpty);
+      expect(find.text("A new code is on its way."), findsOneWidget);
+      // Until a code is entered.
+      await tester.enterText(field("Code"), "1234-5678");
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, "Create account"));
+      await tester.pump();
+      expect(find.text("A new code is on its way."), findsNothing);
+
+      await tester.tap(find.text("Use another email"));
+      expect(t.dispatched.last, const CancelCodeIntent());
+    });
+
+    testWidgets("at sign-in", (tester) async {
+      final t = await pumpSession(tester, codeSignIn);
+      expect(
+        find.text(
+          "Enter the sign-in code we sent to user@example.com. It works for "
+          "10 minutes.",
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text("Signing in with your account number takes no code."),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(FilledButton, "Sign in"), findsOneWidget);
+      await tester.tap(find.text("Back"));
+      expect(t.dispatched.last, const CancelCodeIntent());
+
+      // Back at the form to sign in, with the address.
+      await show(t, tester, signedOut);
+      expect(textOf(tester, "Email or account number"), "user@example.com");
+    });
+
+    testWidgets("stays up while the code is checked, then shows it wrong", (
+      tester,
+    ) async {
+      final t = await pumpSession(tester, codeSignIn);
+      await tester.enterText(field("Code"), "1111-2222");
+      await show(
+        t,
+        tester,
+        const WorkingSessionView(
+          task: SessionTask.signIn,
+          step: SessionStep.contacting,
+          steps: [SessionStep.contacting],
+        ),
+      );
+      expect(find.text("Check your email"), findsOneWidget);
+      expect(find.text("Contacting lexe.bot"), findsOneWidget);
+      expect(tester.widget<TextField>(field("Code")).enabled, isFalse);
+      final signIn = find.widgetWithText(FilledButton, "Sign in");
+      expect(tester.widget<FilledButton>(signIn).onPressed, isNull);
+
+      await show(
+        t,
+        tester,
+        const AwaitingCodeSessionView(
+          task: CodeTask.signIn,
+          email: "user@example.com",
+          mailKept: true,
+          flow: "flow",
+          inviteMonths: 0,
+          mailedAt: 0,
+          passwordNeeded: false,
+          error: ErrorView(
+            kind: ErrorKind.badCode,
+            message: "That code is wrong or has expired.",
+          ),
+        ),
+      );
+      expect(errorOf(tester, "Code"), "That code is wrong or has expired.");
+      expect(textOf(tester, "Code"), "1111-2222");
+      expect(tester.widget<TextField>(field("Code")).enabled, isTrue);
+    });
+
+    testWidgets("announces a wrong code where the platform announces", (
+      tester,
+    ) async {
+      final announced = <String>[];
+      tester.binding.defaultBinaryMessenger
+          .setMockDecodedMessageHandler<Object?>(SystemChannels.accessibility, (
+            message,
+          ) async {
+            final event = message! as Map<Object?, Object?>;
+            if (event["type"] == "announce") {
+              announced.add(
+                (event["data"]! as Map<Object?, Object?>)["message"]! as String,
+              );
+            }
+            return null;
+          });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockDecodedMessageHandler(SystemChannels.accessibility, null),
+      );
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(supportsAnnounce: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+
+      final t = await pumpSession(tester, codeSignIn);
+      expect(announced, isEmpty);
+      await show(
+        t,
+        tester,
+        const AwaitingCodeSessionView(
+          task: CodeTask.signIn,
+          email: "user@example.com",
+          mailKept: true,
+          flow: "flow",
+          inviteMonths: 0,
+          mailedAt: 0,
+          passwordNeeded: false,
+          error: ErrorView(
+            kind: ErrorKind.badCode,
+            message: "That code is wrong or has expired.",
+          ),
+        ),
+      );
+      expect(announced, ["That code is wrong or has expired."]);
+    });
+
+    for (final (months, line) in [
+      (1, "This invite includes your first month free."),
+      (3, "This invite includes your first 3 months free."),
+    ]) {
+      testWidgets("says an invite comps $months months", (tester) async {
+        await pumpSession(
+          tester,
+          AwaitingCodeSessionView(
+            task: CodeTask.signUp,
+            email: "new@example.com",
+            mailKept: true,
+            flow: "flow",
+            inviteMonths: months,
+            mailedAt: 0,
+            passwordNeeded: false,
+          ),
+        );
+        expect(find.text(line), findsOne);
+      });
+    }
+
+    testWidgets("tells the fake's code", (tester) async {
+      await pumpSession(tester, codeSignUp);
+      expect(find.text("Demo: the code is 1234-5678."), findsOneWidget);
+      expect(find.text(keptNote), findsNothing);
+    });
+
+    testWidgets("gives a server's page of mail, and copies it", (tester) async {
+      final copied = recordCopies(tester);
+      await pumpSession(
+        tester,
+        const AwaitingCodeSessionView(
+          task: CodeTask.signUp,
+          email: "a+b@c.co",
+          mailKept: true,
+          flow: "flow",
+          inviteMonths: 0,
+          mailedAt: 0,
+          passwordNeeded: false,
+        ),
+        server: dev,
+      );
+      const page = "http://127.0.0.1:3300/fake/mail?to=a%2Bb%40c.co";
+      expect(find.text(keptNote), findsOneWidget);
+      expect(find.text(page), findsOneWidget);
+      expect(find.text("Demo: the code is 1234-5678."), findsNothing);
+      await tester.tap(find.byTooltip("Copy"));
+      await tester.pump();
+      expect(copied, [page]);
+      expect(Uri.parse(page).queryParameters["to"], "a+b@c.co");
+    });
+
+    testWidgets("names no page for mail the server sent", (tester) async {
+      await pumpSession(
+        tester,
+        const AwaitingCodeSessionView(
+          task: CodeTask.signIn,
+          email: "user@example.com",
+          mailKept: false,
+          flow: "flow",
+          inviteMonths: 0,
+          mailedAt: 0,
+          passwordNeeded: false,
+        ),
+        server: dev,
+      );
+      const sentTo =
+          "Enter the sign-in code we sent to user@example.com. It works for 10 "
+          "minutes.";
+      expect(find.text(sentTo), findsOneWidget);
+      expect(find.text(keptNote), findsNothing);
+    });
+  });
+
+  group("signing in", () {
+    testWidgets("says plainly, over the form, that the account was reset", (
+      tester,
+    ) async {
+      const notice =
+          "This account was reset on Nov 20. Sign in with its new password.";
+      await pumpSession(
+        tester,
+        const SignedOutSessionView(
+          error: ErrorView(kind: ErrorKind.accountReset, message: notice),
+          signUpUnfinished: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(field("Email or account number"), findsOneWidget);
+
+      // A notice, not an error.
+      final shown = find.text(notice);
+      expect(shown, findsOneWidget);
+      final p = LxPalette.of(tester.element(shown));
+      expect(tester.widget<Text>(shown).style?.color, p.foreground);
+      expect(find.byIcon(LxIcons.error), findsNothing);
+      expect(find.text("Couldn't sign in"), findsNothing);
+
+      // Moving on from it, it is gone.
+      await tester.tap(find.byTooltip("Back"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OutlinedButton, "Sign in"));
+      await tester.pumpAndSettle();
+      expect(find.text(notice), findsNothing);
+    });
+
+    testWidgets("takes an email or an account number in one field", (
+      tester,
+    ) async {
+      final t = await pumpSession(tester, signedOut);
+      await tester.tap(find.widgetWithText(OutlinedButton, "Sign in"));
+      await tester.pumpAndSettle();
+      final name = tester.widget<TextField>(field("Email or account number"));
+      expect(name.autofillHints, [AutofillHints.username]);
+
+      // A number pasted grouped is kept bare, as autofill takes it, and
+      // drawn grouped.
+      await tester.enterText(field("Email or account number"), "1234 567 894");
+      await tester.enterText(field("Password"), "password");
+      await tester.pump();
+      expect(textOf(tester, "Email or account number"), "1234567894");
+      await tester.tap(find.widgetWithText(FilledButton, "Sign in"));
+      expect(
+        t.dispatched.last,
+        const SignInIntent(name: "1234567894", password: "password"),
+      );
+
+      await tester.enterText(
+        field("Email or account number"),
+        " user@example.com ",
+      );
+      await tester.tap(find.widgetWithText(FilledButton, "Sign in"));
+      await tester.pump();
+      expect(
+        t.dispatched.last,
+        const SignInIntent(name: "user@example.com", password: "password"),
+      );
+      expect(textOf(tester, "Email or account number"), "user@example.com");
+
+      const typo = "That isn't a lexe.bot account number: check it for a typo";
+      await show(
+        t,
+        tester,
+        const SignedOutSessionView(
+          signUpUnfinished: false,
+          error: ErrorView(kind: ErrorKind.accountNumber, message: typo),
+        ),
+      );
+      expect(errorOf(tester, "Email or account number"), typo);
+    });
+  });
+
+  testWidgets("recovering asks for the new password twice", (tester) async {
+    final t = await pumpSession(tester, signedOut);
+    await tester.tap(find.text("Recover with a recovery code"));
+    await tester.pumpAndSettle();
+    expect(field("Recovery code"), findsOneWidget);
+    await tester.enterText(field("Recovery code"), "ABCD EFGH");
+    await typePasswords(tester, label: "New password", confirm: "other");
+    await tester.tap(find.text("Recover account"));
+    await tester.pump();
+    expect(t.dispatched, isEmpty);
+    expect(errorOf(tester, "Confirm password"), "The passwords don't match.");
+
+    await typePasswords(tester, label: "New password");
+    await tester.tap(find.text("Recover account"));
+    expect(
+      t.dispatched.last,
+      const RecoverIntent(code: "ABCD EFGH", password: strong),
+    );
+  });
+
+  group("resetting by email", () {
+    const mailed = "If an account has this address, we've mailed it a link.";
+    const browser =
+        "Open the link in a browser to reset the account, then sign in here "
+        "with the new password.";
+    final send = find.byType(FilledButton);
+
+    testWidgets("asks for the address, trimmed, and says what comes next", (
+      tester,
+    ) async {
+      final t = await pumpSession(tester, signedOut);
+      await openReset(tester);
+      expect(find.text("Reset the account by email"), findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+
+      await tester.enterText(field("Email"), " user@example.com ");
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, "Send the link"));
+      await tester.pumpAndSettle();
+      expect(t.askedReset, ["user@example.com"]);
+      // As a password manager saves it.
+      expect(textOf(tester, "Email"), "user@example.com");
+      expect(find.text(mailed), findsOneWidget);
+      expect(find.text(browser), findsOneWidget);
+
+      // The answer is about the address it was given.
+      await tester.enterText(field("Email"), "other@example.com");
+      await tester.pump();
+      expect(find.text(mailed), findsNothing);
+      expect(find.widgetWithText(TextButton, "Sign in"), findsNothing);
+
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(t.askedReset, ["user@example.com", "other@example.com"]);
+      await tester.tap(find.widgetWithText(TextButton, "Sign in"));
+      await tester.pumpAndSettle();
+      expect(field("Email or account number"), findsOneWidget);
+    });
+
+    testWidgets("holds the form until lexe.bot answers", (tester) async {
+      final t = await pumpSession(tester, signedOut);
+      final answer = Completer<ErrorView?>();
+      t.answerReset = (_) => answer.future;
+      await openReset(tester);
+      await tester.enterText(field("Email"), "user@example.com");
+      await tester.pump();
+      await tester.tap(send);
+      await tester.pump();
+      expect(find.byType(Spinner), findsOneWidget);
+      expect(tester.widget<TextField>(field("Email")).enabled, isFalse);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+
+      answer.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.byType(Spinner), findsNothing);
+      expect(find.text(mailed), findsOneWidget);
+      expect(t.askedReset, ["user@example.com"]);
+    });
+
+    testWidgets("shows a refusal as the other forms do: an address's by its "
+        "field, else under the form", (tester) async {
+      final t = await pumpSession(tester, signedOut);
+      await openReset(tester);
+      await tester.enterText(field("Email"), "user@example.com");
+      await tester.pump();
+      for (final refusal in const [
+        ErrorView(kind: ErrorKind.rateLimited, message: "Too many attempts"),
+        ErrorView(kind: ErrorKind.network, message: "Can't reach lexe.bot"),
+      ]) {
+        t.answerReset = (_) async => refusal;
+        await tester.tap(send);
+        await tester.pumpAndSettle();
+        expect(find.text("Couldn't send the link"), findsOneWidget);
+        expect(find.text(refusal.message), findsOneWidget);
+        expect(find.text(mailed), findsNothing);
+        expect(errorOf(tester, "Email"), isNull);
+      }
+
+      const malformed = "That isn't an email address";
+      t.answerReset = (_) async =>
+          const ErrorView(kind: ErrorKind.email, message: malformed);
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(errorOf(tester, "Email"), malformed);
+      expect(find.text("Couldn't send the link"), findsNothing);
+    });
+  });
+
+  group("the waiting list", () {
+    const inviteOnly = "lexe.bot is invite-only for now.";
+    const mailed = "Check your mail to confirm your place.";
+    const browser = "The link in it works for an hour, and opens in a browser.";
+    final join = find.widgetWithText(FilledButton, "Join");
+
+    /// The join page, from a landing where signing up needs an invite.
+    Future<TestStore> openJoin(WidgetTester tester) async {
+      final t = await pumpSession(
+        tester,
+        signedOut,
+        policy: SignupPolicy.inviteOnly,
+      );
+      await tester.tap(find.text("Join the waiting list"));
+      await tester.pumpAndSettle();
+      return t;
+    }
+
+    testWidgets("is offered beside an invite where one is needed", (
+      tester,
+    ) async {
+      await pumpSession(tester, signedOut, policy: SignupPolicy.inviteOnly);
+      expect(find.text(inviteOnly), findsOneWidget);
+      expect(find.text("Create an account"), findsNothing);
+      await tester.tap(find.text("I have an invite code"));
+      await tester.pumpAndSettle();
+      expect(find.text("Create your account"), findsOneWidget);
+      final invite = tester.widget<TextField>(field("Invite code"));
+      expect(invite.decoration!.helperText, inviteOnly);
+    });
+
+    testWidgets("keeps staging's words on its invite", (tester) async {
+      await pumpSession(
+        tester,
+        signedOut,
+        server: staging,
+        policy: SignupPolicy.inviteOnly,
+      );
+      await tester.tap(find.text("I have an invite code"));
+      await tester.pumpAndSettle();
+      final invite = tester.widget<TextField>(field("Invite code"));
+      expect(invite.decoration!.helperText, startsWith("Staging only: "));
+    });
+
+    testWidgets("isn't offered where sign-up is open, or lexe.bot can't say", (
+      tester,
+    ) async {
+      for (final policy in const [SignupPolicy.open, null]) {
+        await pumpSession(tester, signedOut, policy: policy);
+        expect(find.text(inviteOnly), findsNothing);
+        expect(find.text("Join the waiting list"), findsNothing);
+        await tester.tap(find.text("Create an account"));
+        await tester.pumpAndSettle();
+        expect(field("Invite code"), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    });
+
+    testWidgets("joins the address, trimmed, and answers alike whatever it "
+        "is", (tester) async {
+      final t = await openJoin(tester);
+      expect(find.text("Join the waiting list"), findsOneWidget);
+      expect(tester.widget<FilledButton>(join).onPressed, isNull);
+
+      await tester.enterText(field("Email"), " user@example.com ");
+      await tester.pump();
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(t.joined, ["user@example.com"]);
+      expect(textOf(tester, "Email"), "user@example.com");
+      expect(find.text(mailed), findsOneWidget);
+      expect(find.text(browser), findsOneWidget);
+
+      // The answer is about the address it was given.
+      await tester.enterText(field("Email"), "other@example.com");
+      await tester.pump();
+      expect(find.text(mailed), findsNothing);
+    });
+
+    testWidgets("shows a refusal: an address's by its field, else under the "
+        "form", (tester) async {
+      final t = await openJoin(tester);
+      await tester.enterText(field("Email"), "user@example.com");
+      await tester.pump();
+      const full = "The waiting list is full for now. Try again tomorrow.";
+      t.answerJoin = (_) async =>
+          const ErrorView(kind: ErrorKind.rateLimited, message: full);
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(find.text("Couldn't join"), findsOneWidget);
+      expect(find.text(full), findsOneWidget);
+      expect(find.text(mailed), findsNothing);
+
+      const malformed = "That isn't an email address";
+      t.answerJoin = (_) async =>
+          const ErrorView(kind: ErrorKind.email, message: malformed);
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(errorOf(tester, "Email"), malformed);
+      expect(find.text("Couldn't join"), findsNothing);
+    });
+
+    testWidgets("leads to the sign-up where it's open", (tester) async {
+      final t = await openJoin(tester);
+      const open = "Sign-up is open, so there's no waiting list.";
+      t.answerJoin = (_) async =>
+          const ErrorView(kind: ErrorKind.signupOpen, message: open);
+      await tester.enterText(field("Email"), "user@example.com");
+      await tester.pump();
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(find.text(open), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, "Create an account"));
+      await tester.pumpAndSettle();
+      expect(find.text("Create your account"), findsOneWidget);
+    });
+  });
+
+  group("the recovery code", () {
+    const code = "ABCD EFGH IJKL MNOP";
+
+    Future<List<String>> pumpPage(WidgetTester tester, String? email) async {
+      final copied = recordCopies(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RecoveryCodePage(
+            store: TestStore().store,
+            account: "1234 567 894",
+            code: code,
+            email: email,
+          ),
+        ),
+      );
+      return copied;
+    }
+
+    testWidgets("with an email: the code alone", (tester) async {
+      final copied = await pumpPage(tester, "new@example.com");
+      expect(
+        find.text(
+          "If you forget your password, this code is the only way back to "
+          "your chats and files. Without it, an account with an email can "
+          "only be reset to empty. You won't see it again.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(AccountNumber), findsNothing);
+      expect(
+        find.text("You sign in with your account number and your password."),
+        findsNothing,
+      );
+      await tester.tap(find.text("Copy"));
+      await tester.pump();
+      expect(copied, [code]);
+    });
+
+    testWidgets("without: the number and the code", (tester) async {
+      final copied = await pumpPage(tester, null);
+      expect(find.byType(AccountNumber), findsOneWidget);
+      expect(
+        find.text("You sign in with your account number and your password."),
+        findsOneWidget,
+      );
+      await tester.tap(find.text("Copy both"));
+      await tester.pump();
+      expect(copied, [
+        "Account number: 1234567894\n"
+            "Recovery code:  $code\n"
+            "\n"
+            "You sign in with your account number and your password. The "
+            "recovery code lets you back in if you forget your password. "
+            "Anyone who has it can read your chats. Keep both somewhere "
+            "safe, such as a password manager. If you lose the code, or "
+            "someone else may have seen it, make a new one in Settings.\n",
+      ]);
+    });
+
+    testWidgets("the gate shows the account's form", (tester) async {
+      await pumpSession(
+        tester,
+        const RecoveryCodeSessionView(
+          account: "1234 567 894",
+          code: code,
+          email: "new@example.com",
+        ),
+      );
+      expect(find.text("Copy"), findsOneWidget);
+      expect(find.byType(AccountNumber), findsNothing);
+    });
+  });
+
+  group("on the fake", () {
+    /// The app over the fake in `scenario`, on its first view. The fake runs
+    /// outside the test's clock, which would hold its replies.
+    Future<ClientStore> start(WidgetTester tester, String scenario) async {
+      final store = await tester.runAsync(() async {
+        final store = startFake(scenario);
+        await until(() => store.session.value != null);
+        return store;
+      });
+      tall(tester);
+      await tester.pumpWidget(LexeBotApp(store: store!));
+      await frames(tester);
+      return store;
+    }
+
+    /// Waits until the fake asks for a code, which can come some time after
+    /// its first view.
+    Future<void> codeScreen(WidgetTester tester, ClientStore store) async {
+      await tester.runAsync(
+        () => until(() => store.session.value is AwaitingCodeSessionView),
+      );
+      await frames(tester);
+    }
+
+    /// Enters `code`, and waits until `done` holds.
+    Future<void> enter(
+      WidgetTester tester,
+      String code,
+      bool Function() done,
+    ) async {
+      await tester.enterText(field("Code"), code);
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, "Create account"));
+      await tester.runAsync(() => until(done));
+      await frames(tester);
+    }
+
+    testWidgets("signs up with an email, past a wrong code", (tester) async {
+      final store = await start(tester, "signed_out");
+      await tester.tap(find.text("Create an account"));
+      await tester.pumpAndSettle();
+      await tester.enterText(field("Email"), "new@example.com");
+      await typePasswords(tester);
+      await tester.tap(find.text("Continue"));
+      await codeScreen(tester, store);
+      expect(find.text(signUpSentTo), findsOne);
+
+      await enter(tester, "0000-0000", () {
+        final session = store.session.value;
+        return session is AwaitingCodeSessionView && session.error != null;
+      });
+      expect(errorOf(tester, "Code"), "That code is wrong or has expired.");
+
+      await enter(
+        tester,
+        "1234 5678",
+        () => store.session.value is RecoveryCodeSessionView,
+      );
+      expect(find.text("Save your recovery code"), findsOneWidget);
+      expect(find.text("Copy"), findsOneWidget);
+    });
+
+    testWidgets("lands on the sign-in form, with the notice, once the "
+        "account is reset elsewhere", (tester) async {
+      final store = await start(tester, "reset_elsewhere");
+      await tester.runAsync(
+        () => until(() => store.session.value is SignedOutSessionView),
+      );
+      await frames(tester);
+      final error = (store.session.value! as SignedOutSessionView).error!;
+      expect(error.kind, ErrorKind.accountReset);
+      expect(find.text(error.message), findsOneWidget);
+      expect(field("Email or account number"), findsOneWidget);
+    });
+
+    testWidgets("asks for a reset link: a malformed address refused by its "
+        "field, any other answered the same", (tester) async {
+      await start(tester, "signed_out");
+      await openReset(tester);
+      await tester.enterText(field("Email"), "not an address");
+      await tester.pump();
+      await tester.tap(find.byType(FilledButton));
+      await untilShown(
+        tester,
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.errorText != null,
+        ),
+      );
+
+      for (final email in ["user@example.com", "nobody@example.com"]) {
+        await tester.enterText(field("Email"), email);
+        await tester.pump();
+        await tester.tap(find.byType(FilledButton));
+        await untilShown(
+          tester,
+          find.text("If an account has this address, we've mailed it a link."),
+        );
+        expect(errorOf(tester, "Email"), isNull);
+      }
+    });
+
+    testWidgets("offers the waiting list where an invite is needed, and "
+        "joins it", (tester) async {
+      await start(tester, "invite_required");
+      await untilShown(tester, find.text("lexe.bot is invite-only for now."));
+      await tester.tap(find.text("Join the waiting list"));
+      await frames(tester);
+      await tester.enterText(field("Email"), "user@example.com");
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, "Join"));
+      await untilShown(
+        tester,
+        find.text("Check your mail to confirm your place."),
+      );
+    });
+
+    testWidgets("an email taken by the code's time goes back to the form", (
+      tester,
+    ) async {
+      final store = await start(tester, "email_taken");
+      await codeScreen(tester, store);
+      await enter(
+        tester,
+        "1234-5678",
+        () => store.session.value is SignedOutSessionView,
+      );
+      expect(find.text("Create your account"), findsOneWidget);
+      expect(textOf(tester, "Email"), "new@example.com");
+      expect(
+        errorOf(tester, "Email"),
+        "That email signs in to another account",
+      );
+    });
+  });
+}

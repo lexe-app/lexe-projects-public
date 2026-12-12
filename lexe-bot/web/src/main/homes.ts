@@ -1,0 +1,301 @@
+/** How a home's state reads. */
+
+import type {
+  CreditsView,
+  ErrorView,
+  HomeView,
+  WakeStep,
+} from "../../wasm/lexe_bot_wasm.js";
+import { outLabel, standing } from "../credits/out";
+import { day, sentence } from "../lib/format";
+
+/** The steps a person counts. A wake waiting for a new host is at the first. */
+const WAKE_STEPS: WakeStep[] = [
+  "placing",
+  "verifying",
+  "provisioning",
+  "starting",
+];
+
+const WAKE_LABELS: Record<WakeStep, string> = {
+  placing: "Finding a host",
+  booting: "Starting a new host. This can take about a minute.",
+  verifying: "Verifying the host",
+  provisioning: "Handing it your keys",
+  starting: "Starting your computer",
+};
+
+export interface HomeStatus {
+  label: string;
+  /** The pill's colour: online, on the way, or wrong. */
+  tone: "ok" | "warn" | "bad" | "";
+  /** More on the state, such as a wake's step. */
+  detail?: string | null;
+  /** For a wake: how far, from 0 to 1, or null while that isn't known. */
+  progress?: number | null;
+  /** What the user can do about it: wake it, or see their credit. */
+  action?: { kind: "wake"; label: string } | { kind: "credits" };
+}
+
+const CREDITS = { kind: "credits" } as const;
+
+/** How `home` reads, with the account's `credits`, null until read. */
+export function homeStatus(
+  home: HomeView,
+  credits: CreditsView | null,
+): HomeStatus {
+  if (removing(home)) return { label: "Removing", tone: "warn" };
+  const state = home.state;
+  switch (state.kind) {
+    case "asleep":
+      if (wakeRefused(home, credits)) {
+        return { label: outLabel(credits), tone: "bad", action: CREDITS };
+      }
+      return {
+        label: "Asleep",
+        tone: "",
+        // Writing wakes it only while the account can run, once known.
+        detail: standing(credits) === "ready" ? "Wakes when you write" : null,
+        action: wake(home, credits, "Wake now"),
+      };
+    // Its computer was deleted: a new one comes with the plan, or starts
+    // when it is next used, which "Start now" does.
+    case "no_computer":
+      return state.next === "with_plan"
+        ? {
+            label: "No computer",
+            tone: "",
+            detail: "Gets a new computer with the plan",
+            action: CREDITS,
+          }
+        : {
+            label: "No computer",
+            tone: "",
+            detail: "Gets a new computer when you write",
+            action: wake(home, credits, "Start now"),
+          };
+    case "waking": {
+      const at = WAKE_STEPS.indexOf(state.step);
+      return {
+        label: "Waking",
+        tone: "warn",
+        detail: wakeLabel(home),
+        // How long a new host takes to boot isn't known.
+        progress:
+          state.step === "booting" ? null : (at + 1) / (WAKE_STEPS.length + 1),
+      };
+    }
+    case "offline":
+      return {
+        label: "Offline",
+        tone: "",
+        detail: "Its computer isn't running lexe.bot",
+      };
+    case "connecting":
+      return { label: "Connecting", tone: "warn" };
+    // The client tries again by itself, so there is nothing to do.
+    case "unreachable":
+      return {
+        label: "Can't reach",
+        tone: "bad",
+        detail: tryingAgain(state.error),
+      };
+    case "unpaired":
+      return {
+        label: "Not paired",
+        tone: "warn",
+        detail:
+          state.pairing.kind === "checking"
+            ? "Checking the code…"
+            : "Its chats show here once paired",
+      };
+    case "online":
+      switch (state.computer) {
+        case "starting":
+          return {
+            label: "Online",
+            tone: "ok",
+            detail: "Its computer is starting",
+          };
+        case "failed":
+          return {
+            label: "Online",
+            tone: "bad",
+            detail: "Its computer failed to start",
+          };
+        default:
+          return { label: "Online", tone: "ok" };
+      }
+    // Its notice, under the home, says why and starts it over.
+    case "halted":
+      return { label: state.halt.title, tone: "bad" };
+    case "failed":
+      // Refused for want of credit, which only adding some mends.
+      if (state.error.kind === "no_credit") {
+        return {
+          label: outLabel(credits),
+          tone: "bad",
+          detail: state.error.message,
+          action: CREDITS,
+        };
+      }
+      return {
+        label: "Failed",
+        tone: "bad",
+        detail: state.error.message,
+        // A cloud home's wake failed, and may take another.
+        action:
+          home.kind === "cloud" ? wake(home, credits, "Try again") : undefined,
+      };
+  }
+}
+
+/**
+ * A wake of `home` by a button that says `label`. Credit may refuse it, so
+ * none is offered until the credit is read, and while the account is out
+ * of it, the credit page in its place.
+ */
+function wake(
+  home: HomeView,
+  credits: CreditsView | null,
+  label: string,
+): HomeStatus["action"] {
+  if (wakeRefused(home, credits)) return CREDITS;
+  return standing(credits) === "ready" ? { kind: "wake", label } : undefined;
+}
+
+/** Whether a wake of `home` would be refused for want of credit. */
+export function wakeRefused(
+  home: HomeView,
+  credits: CreditsView | null,
+): boolean {
+  return home.kind === "cloud" && !!credits?.out_of_credit;
+}
+
+/**
+ * Why a message waits on `home` for want of credit, in the core's words:
+ * its wake was refused for it, or it is a cloud home asleep while the
+ * account is out of credit, which only a wake asked for by name would try.
+ */
+export function waitsForCredit(
+  home: HomeView,
+  credits: CreditsView | null,
+): { label: string; detail: string } | null {
+  const state = home.state;
+  if (state.kind === "failed" && state.error.kind === "no_credit") {
+    return { label: outLabel(credits), detail: state.error.message };
+  }
+  const why = credits?.why_out_message;
+  if (state.kind === "asleep" && home.kind === "cloud" && why) {
+    return { label: outLabel(credits), detail: why };
+  }
+  return null;
+}
+
+/** A heading and words for `home` while the client can't reach it. */
+export function cantReach(
+  home: HomeView,
+): { label: string; detail: string } | null {
+  const state = home.state;
+  if (state.kind !== "unreachable") return null;
+  return {
+    label: `Can't reach ${home.name}`,
+    detail: tryingAgain(state.error),
+  };
+}
+
+/** `error`'s words, then that the client tries again by itself. */
+export function tryingAgain(error: ErrorView): string {
+  return `${sentence(error.message)} Trying again.`;
+}
+
+/** Whether `home`'s pairing form shows: `asked` for, or under way. */
+export function pairShown(home: HomeView, asked: boolean): boolean {
+  const state = home.state;
+  if (state.kind !== "unpaired") return false;
+  const { pairing } = state;
+  return asked || pairing.kind === "checking" || !!pairing.error;
+}
+
+/** Whether `home` is being removed: retiring it, or the server forgets it. */
+export function removing(home: HomeView): boolean {
+  const kind = home.deletion?.state?.kind;
+  return kind === "asked" || kind === "working";
+}
+
+/** Whether `typed` confirms removing `home`: its name, as the core checks. */
+export function confirmsName(typed: string, home: HomeView): boolean {
+  return typed.trim() === home.name;
+}
+
+/** The wake's step, as a phrase, while the home wakes. */
+export function wakeLabel(home: HomeView): string | null {
+  if (home.state.kind !== "waking") return null;
+  const step = home.state.step;
+  if (step === "booting") return WAKE_LABELS.booting;
+  const at = WAKE_STEPS.indexOf(step);
+  return `${WAKE_LABELS[step]} (${at + 1} of ${WAKE_STEPS.length})`;
+}
+
+/**
+ * What lexe.bot does on `home`, as a new chat's lead says it: on a cloud
+ * home, or with no home, on a computer of its own.
+ */
+export function newChatLead(home: HomeView | undefined): string {
+  return home?.kind === "machine"
+    ? `lexe.bot works on ${home.name} here, in the folders that computer ` +
+        "shares with it. It can run programs there, keep files, and work on " +
+        "a schedule."
+    : "lexe.bot has a computer of its own, and only you can see what's on " +
+        "it. It can search the web, keep files, and work on a schedule.";
+}
+
+/**
+ * For a cloud home whose computer was deleted: when, and what comes next,
+ * in Settings and in place of the empty chat's lead.
+ */
+export function computerDeleted(
+  home: HomeView,
+  now = Date.now(),
+): string | null {
+  const state = home.state;
+  if (state.kind !== "no_computer") return null;
+  const next =
+    state.next === "with_plan"
+      ? "A new one comes with the plan."
+      : "A new one starts when you next use it.";
+  const on = day(state.deleted_at * 1000, { now });
+  const deleted = `This home's computer was deleted on ${on}.`;
+  return `${deleted} ${next} Your chats are kept; its files are not.`;
+}
+
+/**
+ * A home's head line in Settings: its kind, then its detail, unless its
+ * computer was deleted, which the row's own sentence says in full.
+ */
+export function headLine(home: HomeView, credits: CreditsView | null): string {
+  const kind = home.kind === "cloud" ? "Cloud computer" : "Your machine";
+  if (home.state.kind === "no_computer") return kind;
+  const detail = homeStatus(home, credits).detail;
+  return detail ? `${kind} · ${detail}` : kind;
+}
+
+/** For a home on a new computer: what went with the one before, in Settings. */
+export function newComputer(home: HomeView, now = Date.now()): string | null {
+  const before = home.files_gone_before;
+  if (before === null) return null;
+  const on = day(before * 1000, { now });
+  return `This is a new computer. Files from before ${on} are gone.`;
+}
+
+/** The id of `home`'s disk row in Settings, for the sidebar's link to it. */
+export function diskRow(home: HomeView): string {
+  return `disk-${home.id}`;
+}
+
+/** Who a chat waits for, while its home doesn't take it yet. */
+export function waitedFor(home: HomeView): string {
+  return home.state.kind === "no_computer"
+    ? `${home.name}'s new computer`
+    : home.name;
+}

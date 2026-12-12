@@ -1,0 +1,286 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FakeScenario, Intent } from "../../wasm/lexe_bot_wasm.js";
+import { startApp, until } from "../test/app";
+import { sizeMessageList } from "../test/list";
+
+const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock("../lib/client", async (actual) => ({
+  ...(await actual<object>()),
+  makeClient,
+}));
+
+/** A value typed in the form, which nothing holds once the client has it. */
+const VALUE = "not-a-real-secret-0000";
+/** The line under the use "Typed into a page". */
+const PAGE_LINE =
+  "lexe.bot types it into a field for your agent, only on the sites you " +
+  "name. Your agent doesn't see it, but a command it runs could read it " +
+  "from the browser afterwards.";
+const words = (e: Element | null | undefined) =>
+  e?.textContent?.replace(/\s+/g, " ").trim();
+/** The values of the page's fields. */
+const held = () =>
+  [...document.querySelectorAll("input, textarea")].map(
+    (f) => (f as HTMLInputElement).value,
+  );
+
+afterEach(() => vi.restoreAllMocks());
+// For the chat whose card shows a typed secret.
+sizeMessageList();
+
+/**
+ * Settings on the fake's `scenario`, with the cloud home asleep and keeping
+ * secrets: each home's block of secrets, its controls, and the intents sent
+ * since.
+ */
+async function start(scenario: FakeScenario = "secrets_kept") {
+  const app = await startApp(scenario, "/settings");
+  const { views, target, flushSync } = app;
+  const block = (name: string) => {
+    const home = views.homes.find((h) => h.name === name);
+    return target.querySelector<HTMLElement>(`#secrets-${home?.id}`);
+  };
+  await until(() => {
+    flushSync();
+    expect(block("Cloud")?.querySelector("li")).toBeTruthy();
+  });
+
+  const { Client } = await import("../../wasm/lexe_bot_wasm.js");
+  const intents = vi.spyOn(Client.prototype, "dispatch");
+  const sent = (kind: Intent["kind"]) =>
+    intents.mock.calls
+      .map(([intent]) => intent as Intent)
+      .filter((intent) => intent.kind === kind);
+  const cloud = () => block("Cloud")!;
+  const listed = () =>
+    [...cloud().querySelectorAll("li")].map((li) => [
+      words(li.querySelector(".name")),
+      words(li.querySelector(".small")),
+    ]);
+  const press = (button: string, within: Element = cloud()) => {
+    [...within.querySelectorAll("button")]
+      .find((b) => words(b) === button)!
+      .click();
+    flushSync();
+  };
+  const input = (label: string) => {
+    const field = [...cloud().querySelectorAll("label")].find((l) =>
+      words(l)?.startsWith(label),
+    )!;
+    const id = field.getAttribute("for");
+    return (
+      id ? cloud().querySelector(`#${id}`) : field.querySelector("input")
+    ) as HTMLInputElement;
+  };
+  const type = (label: string, text: string) => {
+    const field = input(label);
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  };
+  const tick = (label: string) => {
+    input(label).click();
+    flushSync();
+  };
+  const dialog = () => document.querySelector("dialog");
+  /** Answers the dialog with its button `name`, and lets the page see it. */
+  const answer = async (name: string) => {
+    press(name, dialog()!);
+    await new Promise((resolve) => setTimeout(resolve));
+    flushSync();
+  };
+  return {
+    ...app,
+    block,
+    sent,
+    cloud,
+    listed,
+    press,
+    input,
+    type,
+    tick,
+    answer,
+  };
+}
+
+describe("a cloud home's secrets, in Settings on the fake", () => {
+  beforeEach(() => vi.resetModules());
+
+  it("lists each by name, its uses and sites, while the home sleeps", {
+    timeout: 30_000,
+  }, async () => {
+    const { block, listed, cloud, views } = await start();
+    expect(views.homes.find((h) => h.name === "Cloud")?.state.kind).toBe(
+      "asleep",
+    );
+    expect(words(cloud().querySelector("h4"))).toBe("Secrets");
+    expect(listed()).toEqual([
+      ["deploy-key", "In programs on the computer"],
+      ["shop-password", "In pages on accounts.shop.example"],
+      ["weather-key", "In requests to api.weather.example"],
+    ]);
+    expect(words(block("Work laptop"))).toBe(
+      "Only lexe.bot's cloud home keeps secrets.",
+    );
+  });
+
+  it("shows a refusal by its field, and lets go of the value while the save wakes the home", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, listed, press, input, type, tick, sent, flushSync, target } =
+      await start();
+    press("Add a secret");
+    const value = input("Value");
+    expect(value.type).toBe("password");
+    expect(value.autocomplete).toBe("off");
+    expect(words(cloud().querySelector("form"))).toContain(
+      "The agent never sees it. lexe.bot makes the request and gives the " +
+        "agent the answer.",
+    );
+    expect(words(cloud().querySelector("form"))).toContain(
+      "Kept out of the chat and the log. A program the agent writes could " +
+        "still print it or send it.",
+    );
+    expect(words(cloud().querySelector("form"))).toContain(PAGE_LINE);
+
+    type("Name", "Mail Key");
+    type("Value", VALUE);
+    tick("In requests to sites I name");
+    type("Sites, one per line", "api.mail.example");
+    press("Save");
+    await until(() => {
+      flushSync();
+      const name = input("Name");
+      expect(name.getAttribute("aria-invalid")).toBe("true");
+      const note = cloud().querySelector(`#${name.id}-note`);
+      expect(note?.className).toContain("error-text");
+    });
+
+    type("Name", "mail-key");
+    press("Save");
+    expect(sent("put_secret").at(-1)).toMatchObject({
+      name: "mail-key",
+      uses: ["request"],
+      sites: "api.mail.example",
+    });
+    await until(() => {
+      flushSync();
+      expect(words(cloud().querySelector(".callout"))).toMatch(
+        /^Cloud is (asleep|waking)\./,
+      );
+    });
+    expect(input("Name").value).toBe("mail-key");
+    expect(input("Value").value).toBe("");
+    expect(held()).not.toContain(VALUE);
+    await until(() => {
+      flushSync();
+      expect(listed().map(([name]) => name)).toEqual([
+        "deploy-key",
+        "mail-key",
+        "shop-password",
+        "weather-key",
+      ]);
+      expect(cloud().querySelector("form")).toBeNull();
+    });
+    expect(target.innerHTML).not.toContain(VALUE);
+    expect(held()).not.toContain(VALUE);
+  });
+
+  it("shows the home's refusal over an empty value, the name and sites kept", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, press, input, type, tick, flushSync, target } =
+      await start("secrets_full");
+    press("Add a secret");
+    type("Name", "mail-key");
+    type("Value", VALUE);
+    tick("In requests to sites I name");
+    type("Sites, one per line", "api.mail.example");
+    press("Save");
+    await until(() => {
+      flushSync();
+      expect(words(cloud().querySelector("form [role=alert]"))).toBe(
+        "This home keeps at most 50 secrets; delete one first",
+      );
+    });
+    expect(input("Name").value).toBe("mail-key");
+    expect(input("Sites, one per line").value).toBe("api.mail.example");
+    expect(input("Value").value).toBe("");
+    const note = cloud().querySelector(`#${input("Value").id}-note`);
+    expect(words(note)).toBe("Type the value again.");
+    expect(target.innerHTML).not.toContain(VALUE);
+    expect(held()).not.toContain(VALUE);
+  });
+
+  it("deletes one once asked", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, listed, press, answer, sent, flushSync } = await start();
+    const deploy = [...cloud().querySelectorAll("li")][0]!;
+    press("Delete", deploy);
+    expect(words(document.querySelector("dialog h2"))).toBe(
+      "Delete deploy-key?",
+    );
+    await answer("Delete");
+    expect(sent("delete_secret")).toEqual([
+      expect.objectContaining({ name: "deploy-key" }),
+    ]);
+    await until(() => {
+      flushSync();
+      expect(listed().map(([name]) => name)).toEqual([
+        "shop-password",
+        "weather-key",
+      ]);
+    });
+  });
+
+  it("shows the sites for requests or pages, and for a page that the site is the exact one", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, press, type, tick, sent } = await start();
+    const sites = () => cloud().querySelector("textarea");
+    const note = () => words(cloud().querySelector(`#${sites()?.id}-note`));
+    press("Add a secret");
+    expect(sites()).toBeNull();
+    tick("In programs on the computer");
+    expect(sites()).toBeNull();
+    tick("In requests to sites I name");
+    expect(sites()).not.toBeNull();
+    expect(note()).toBeUndefined();
+    tick("In requests to sites I name");
+    expect(sites()).toBeNull();
+    tick("Typed into a page");
+    expect(note()).toBe(
+      "For a page, the exact site it is on, such as accounts.example.com.",
+    );
+
+    type("Name", "bank-password");
+    type("Value", VALUE);
+    type("Sites, one per line", "login.bank.example");
+    press("Save");
+    expect(sent("put_secret").at(-1)).toMatchObject({
+      name: "bank-password",
+      uses: ["program", "page"],
+      sites: "login.bank.example",
+    });
+  });
+
+  it("titles a typed secret's card by its site, never by the secret", {
+    timeout: 30_000,
+  }, async () => {
+    const { target, shows, flushSync } = await startApp("secrets_kept");
+    await shows("Signing in to the shop");
+    [...target.querySelectorAll("a")]
+      .find((a) => words(a)?.includes("Signing in to the shop"))
+      ?.click();
+    const titles = () =>
+      [...target.querySelectorAll(".toggle")].map((t) => words(t) ?? "");
+    const typed = "Typed a secret into accounts.shop.example";
+    await until(() => {
+      flushSync();
+      expect(titles().some((t) => t.startsWith(typed))).toBe(true);
+    });
+    expect(titles().filter((t) => t.includes("shop-password"))).toEqual([]);
+  });
+});

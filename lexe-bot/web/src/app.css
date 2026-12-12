@@ -1,0 +1,712 @@
+/* The design system: Lexe's palette and faces, as lexe.cloud's frontend uses
+ * them, with a dark theme from the dark end of the same grey ramp, on the
+ * `data-theme` that public/theme.js sets. Components style themselves in their
+ * own <style> blocks; this file holds the tokens, the base elements and the
+ * shared classes. */
+
+@import "../theme/tokens.css";
+
+/* --- Tokens --- */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: var(--lx-grey-1000);
+  --bg-sidebar: var(--lx-grey-950);
+  --surface: var(--lx-grey-1000);
+  --surface-2: var(--lx-grey-925);
+  --surface-3: var(--lx-grey-875);
+  --border: var(--lx-clear-b-100);
+  --border-strong: var(--lx-clear-b-200);
+  --scrim: var(--lx-clear-b-300);
+
+  /* Text */
+  --text: var(--lx-grey-200);
+  --text-strong: var(--lx-grey-100);
+  --text-2: var(--lx-grey-350);
+  --text-muted: var(--lx-grey-450);
+
+  /* Brand and status. Green and lavender are Lexe's; text gets darker or
+   * lighter versions that read on each theme. */
+  --accent: var(--lx-accent);
+  --accent-soft: color-mix(in srgb, var(--lx-accent) 12%, transparent);
+  --focus: var(--lx-accent);
+  --ok: var(--lx-money-go-up);
+  --ok-text: #0b7a52;
+  --ok-soft: color-mix(in srgb, var(--lx-money-go-up) 14%, transparent);
+  --warn-text: #8a4b00;
+  --warn-soft: color-mix(in srgb, #f0a32a 16%, transparent);
+  --bad: var(--lx-error-text);
+  --bad-soft: color-mix(in srgb, var(--lx-error-text) 9%, transparent);
+  --info-soft: color-mix(
+    in srgb,
+    var(--lx-warning-background) 45%,
+    transparent
+  );
+  /* Code's keywords. Its other tokens take the colours above, each at least
+   * 4.5:1 on `--surface-2`, a code block's, in both themes. */
+  --code-keyword: color-mix(in srgb, var(--lx-link-text) 75%, black);
+
+  /* Type */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --font-logo: "Hubot Sans Variable", var(--font-sans);
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.875rem;
+  --fs-base: 1rem;
+  --fs-lg: 1.125rem;
+  --fs-xl: 1.375rem;
+  --fs-2xl: 1.75rem;
+  --fw-label: 500;
+  --fw-strong: 600;
+  --lh-body: 1.6;
+
+  /* Space, on a 4px grid */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+
+  /* Layout */
+  --w-chat: 48rem;
+  --w-sidebar: 17rem;
+  --w-card: 26rem;
+  --gutter: var(--space-6);
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgb(13 16 17 / 0.06);
+  --shadow-md:
+    0 1px 2px rgb(13 16 17 / 0.05), 0 6px 18px -6px rgb(13 16 17 / 0.12);
+  --shadow-lg:
+    0 2px 4px rgb(13 16 17 / 0.05), 0 20px 44px -12px rgb(13 16 17 / 0.24);
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: var(--lx-grey-150);
+  --bg-sidebar: var(--lx-grey-100);
+  --surface: var(--lx-grey-200);
+  --surface-2: var(--lx-grey-225);
+  --surface-3: var(--lx-grey-300);
+  --border: var(--lx-clear-w-100);
+  --border-strong: var(--lx-clear-w-200);
+  --scrim: var(--lx-clear-b-600);
+
+  --text: var(--lx-grey-850);
+  --text-strong: var(--lx-grey-950);
+  --text-2: var(--lx-grey-725);
+  --text-muted: var(--lx-grey-600);
+
+  --accent: color-mix(in oklab, var(--lx-accent) 40%, white);
+  --accent-soft: color-mix(in srgb, var(--lx-accent) 35%, transparent);
+  --focus: var(--accent);
+  --ok-text: #4fd6a3;
+  --warn-text: #f5c26b;
+  --warn-soft: color-mix(in srgb, #f0a32a 14%, transparent);
+  --bad: #ff8e7c;
+  --bad-soft: color-mix(in srgb, #ff6a52 14%, transparent);
+  --info-soft: color-mix(
+    in srgb,
+    var(--lx-warning-background) 12%,
+    transparent
+  );
+  --code-keyword: color-mix(in srgb, var(--lx-link-text) 70%, white);
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 20px -6px rgb(0 0 0 / 0.5);
+  --shadow-lg: 0 2px 4px rgb(0 0 0 / 0.4), 0 24px 48px -12px rgb(0 0 0 / 0.6);
+}
+
+@media (max-width: 639px) {
+  :root {
+    --gutter: var(--space-4);
+  }
+}
+
+/* biome-ignore-start lint/complexity/noImportantStyles: reduced motion wins. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* biome-ignore-end lint/complexity/noImportantStyles: reduced motion wins. */
+
+/* --- Base --- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  font-feature-settings: "cv11", "ss01";
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  color: var(--text-strong);
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: var(--fs-2xl);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+h2 {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-strong);
+}
+
+h3 {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-strong);
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+/* Code shows the characters typed, so no ligatures: `->` stays two. */
+code,
+kbd,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  font-variant-ligatures: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  top: var(--space-2);
+  left: -999px;
+  z-index: 100;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.skip-link:focus {
+  left: var(--space-2);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.small {
+  font-size: var(--fs-sm);
+}
+
+/* The wordmark, in the landing pages' logo face. */
+.wordmark {
+  color: var(--text-strong);
+  font-family: var(--font-logo);
+  font-size: 1.25rem;
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  text-decoration: none;
+}
+
+/* A message of the user's, as it was typed. */
+.bubble {
+  max-width: min(85%, 36rem);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm)
+    var(--radius-xl);
+  background: var(--surface-2);
+  color: var(--text-strong);
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* Light moving across text, while what it names is under way. */
+.shimmer {
+  background:
+    linear-gradient(
+      90deg,
+      var(--text-muted) 0%,
+      var(--text-strong) 50%,
+      var(--text-muted) 100%
+    )
+    0 0 / 200% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.6s linear infinite;
+}
+
+/* --- Controls --- */
+
+button,
+.button {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: center;
+  height: 2.5rem;
+  padding: 0 var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--text-strong);
+  color: var(--bg);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+button:hover,
+.button:hover {
+  background: var(--text-2);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button:disabled:hover {
+  background: var(--text-strong);
+}
+
+button.secondary,
+.button.secondary {
+  border-color: var(--border-strong);
+  background: transparent;
+  color: var(--text-strong);
+}
+
+button.secondary:hover,
+.button.secondary:hover {
+  background: var(--surface-2);
+}
+
+button.ghost {
+  background: transparent;
+  color: var(--text);
+}
+
+button.ghost:hover,
+button.ghost[aria-expanded="true"] {
+  background: var(--surface-2);
+  color: var(--text-strong);
+}
+
+button.secondary:disabled:hover,
+button.ghost:disabled:hover {
+  background: transparent;
+}
+
+button.danger {
+  background: var(--bad);
+  color: var(--bg);
+}
+
+button.danger:hover {
+  background: color-mix(in srgb, var(--bad) 85%, black);
+}
+
+button.sm,
+.button.sm {
+  height: 2rem;
+  padding: 0 var(--space-3);
+  font-size: var(--fs-xs);
+}
+
+/* A square button holding an icon; its label is `aria-label`. */
+button.icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border-radius: var(--radius);
+}
+
+button.icon.sm {
+  width: 2rem;
+  height: 2rem;
+}
+
+button.wide {
+  width: 100%;
+}
+
+/* A text button that reads as a link. */
+button.link {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: var(--fw-label);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.link:hover {
+  background: none;
+  color: var(--text-strong);
+}
+
+input,
+textarea,
+select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+}
+
+/* Drawn by the page, as WebKit's own select ignores its box's size: the
+ * chevron is two triangles, in the theme's colour. */
+select {
+  padding-right: 2.25rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 1.125rem) 50%,
+    calc(100% - 0.8125rem) 50%;
+  background-size: 0.3125rem 0.3125rem;
+  background-repeat: no-repeat;
+  appearance: none;
+}
+
+/* WebKit pads a date's or a time's fields, which makes it taller than the
+ * other inputs. */
+input::-webkit-datetime-edit {
+  padding: 0;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+  border-color: transparent;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+input[type="checkbox"] {
+  width: 1.125rem;
+  min-height: 0;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--text-strong);
+}
+
+/* A checkbox with its words beside it, the box by their first line. */
+.check {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+  cursor: pointer;
+}
+
+.check input {
+  flex: none;
+  margin-top: 0.15rem;
+}
+
+/* A form's field: label, control, then a hint or an error. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field > label,
+.field > .label {
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+}
+
+.hint {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.error-text {
+  color: var(--bad);
+  font-size: var(--fs-sm);
+}
+
+/* A notice in the flow: an error, a warning or a note. */
+.callout {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+
+.callout > svg {
+  margin-top: 0.15rem;
+}
+
+.callout.bad {
+  background: var(--bad-soft);
+  color: var(--text-strong);
+}
+
+.callout.bad > svg {
+  color: var(--bad);
+}
+
+.callout.warn {
+  background: var(--warn-soft);
+}
+
+/* The cards of the credit page, and of the plan on a new chat's page, under
+ * `credit-cards`. */
+.credit-cards .card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.credit-cards .label {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+}
+
+/* A small status label. */
+.pill {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  height: 1.375rem;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-label);
+  white-space: nowrap;
+}
+
+.pill.ok {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.pill.warn {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.pill.bad {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+/* A thin bar, its `span` filled to a share; `warn` while it is too full. */
+.meter {
+  overflow: hidden;
+  height: 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.meter.warn span {
+  background: var(--warn-text);
+}
+
+/* A popup list of actions, as `Menu` opens. */
+.menu {
+  min-width: 12rem;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.menu [role="menuitem"],
+.menu [role="menuitemradio"] {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: 2.25rem;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+  text-align: left;
+  text-decoration: none;
+}
+
+.menu [role^="menuitem"]:hover {
+  background: var(--surface-2);
+}
+
+.menu [role="menuitem"].danger {
+  color: var(--bad);
+}
+
+.menu hr {
+  margin: var(--space-1) 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: var(--scrim);
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}

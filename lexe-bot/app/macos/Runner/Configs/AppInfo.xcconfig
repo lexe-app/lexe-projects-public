@@ -1,0 +1,15 @@
+// Application-level settings for the Runner target. A flavor's build
+// configurations set the suffixes, so that each flavor installs apart.
+
+// A build with no flavor runs the fake, so it takes the design flavor's
+// suffixes. Only a configuration that sets them empty gets the store's id,
+// `bot.lexe.app`. xcconfig trims a value's leading space, so `$()` keeps it.
+FLAVOR_ID_SUFFIX = .design
+FLAVOR_NAME_SUFFIX = $() Design
+
+// The application's name, and the window's title.
+PRODUCT_NAME = lexe.bot$(FLAVOR_NAME_SUFFIX)
+
+PRODUCT_BUNDLE_IDENTIFIER = bot.lexe.app$(FLAVOR_ID_SUFFIX)
+
+PRODUCT_COPYRIGHT = Copyright © 2026 Lexe Corporation. All rights reserved.

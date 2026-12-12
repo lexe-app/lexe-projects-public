@@ -1,0 +1,899 @@
+// The open chat, or a new one: its header, its blocks and the composer.
+
+import 'dart:async' show unawaited;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AsleepHomeState,
+        ChatView,
+        CreditsView,
+        ErrorKind,
+        ErrorView,
+        FailedHomeState,
+        HaltedHomeState,
+        HomeKind,
+        HomeView,
+        NoComputerHomeState,
+        OfflineHomeState,
+        OfflineSyncState,
+        OnlineHomeState,
+        RefusedSyncState,
+        RunView,
+        SyncState,
+        UnpairedHomeState,
+        UnreachableHomeState,
+        WakingHomeState;
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/credits.dart' show freeTimeLine, planWanted;
+import 'package:lexe_bot/route/credits.dart' show PlanPrompt, openCredits;
+import 'package:lexe_bot/route/files.dart' show openFilesPage;
+import 'package:lexe_bot/route/live_view.dart' show openLiveView;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
+import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
+import 'package:lexe_bot/route/verification.dart' show openVerification;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/block_list.dart'
+    show BlockListView, BlockListViewState;
+import 'package:lexe_bot/widget/blocks.dart'
+    show BlockActions, CreditCallout, ErrorCallout;
+import 'package:lexe_bot/widget/chats.dart' show deleteChat, renameChat;
+import 'package:lexe_bot/widget/components.dart'
+    show LxLogo, ReadableWidth, Spinner, Waited, announce, isDesktop;
+import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
+import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
+import 'package:lexe_bot/widget/homes.dart'
+    show
+        HaltNotice,
+        HomeDot,
+        UnreachableNotice,
+        computerDeleted,
+        haltOf,
+        homeStatus,
+        newChatLead,
+        unreachableWords,
+        waitedFor;
+import 'package:lexe_bot/widget/sync.dart'
+    show SyncRefusedBanner, inFirstSync, syncOf;
+import 'package:lexe_bot/widget/verified.dart' show VerifiedLine, verifiedCheck;
+
+/// The open chat, or a new chat's welcome when none is open.
+class ChatPane extends StatefulWidget {
+  const ChatPane({super.key, required this.store, this.leading});
+
+  final ClientStore store;
+
+  /// Before the title, such as a phone's back button.
+  final Widget? leading;
+
+  @override
+  State<ChatPane> createState() => _ChatPaneState();
+}
+
+class _ChatPaneState extends State<ChatPane> {
+  /// The user message being edited.
+  String? editing;
+
+  /// The composer, which attaches files dropped on the chat.
+  final GlobalKey<ComposerState> composer = GlobalKey();
+
+  /// The block list, which goes to its end as the user sends.
+  final GlobalKey<BlockListViewState> list = GlobalKey();
+
+  void onEdit(String? key) => this.setState(() => this.editing = key);
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.widget.store;
+    return ValueListenableBuilder(
+      valueListenable: store.chat,
+      builder: (context, chat, _) => FileDrop(
+        onDrop: (dropped) => unawaited(
+          this.composer.currentState?.take(
+            dropped.files,
+            folders: dropped.folders,
+          ),
+        ),
+        builder: (context, dragging, child) => Stack(
+          fit: StackFit.expand,
+          children: [
+            child,
+            if (dragging && this.composer.currentState != null)
+              const _DropNote(),
+          ],
+        ),
+        child: Column(
+          children: [
+            ChatHeader(store: store, chat: chat, leading: this.widget.leading),
+            SyncRefusedBanner(
+              session: store.session,
+              onSignOut: () => confirmSignOut(context, store),
+            ),
+            Expanded(
+              child: chat == null
+                  ? NewChatWelcome(store: store)
+                  : BlockListView(
+                      key: this.list,
+                      blocks: store.blocks,
+                      editing: this.editing,
+                      jump: store.jump,
+                      head: _VerifiedHead(store: store, home: chat.home),
+                      actions: BlockActions(
+                        dispatch: store.dispatch,
+                        send: (text) {
+                          store.dispatch(
+                            rs.SendIntent(chat: chat.id, text: text),
+                          );
+                          this.list.currentState?.toBottom();
+                        },
+                        picture: store.picture,
+                        blocks: store.blocks,
+                        models: store.models,
+                        homes: store.homes,
+                        modelName: store.modelName,
+                        chat: chat.id,
+                        run: chat.run,
+                        onEdit: this.onEdit,
+                        onCredits: () => openCredits(context, store),
+                        onMemory: () => openSettings(
+                          context,
+                          store,
+                          onChat: (chat) =>
+                              store.dispatch(rs.OpenChatIntent(chat: chat)),
+                          memoryOf: chat.home,
+                        ),
+                        onFile: (path) => openFilesPage(
+                          context,
+                          store,
+                          home: chat.home,
+                          file: path,
+                        ),
+                        onBrowser: ({required control}) => openLiveView(
+                          context,
+                          store,
+                          chat: chat.id,
+                          home: chat.home,
+                          control: control,
+                        ),
+                      ),
+                    ),
+            ),
+            ListenableBuilder(
+              listenable: Listenable.merge([store.homes, store.credits]),
+              builder: (context, _) {
+                final credits = store.readCredit;
+                final home = chat == null
+                    ? store.selectedHome
+                    : store.home(chat.home);
+                final wait = chat == null
+                    ? null
+                    : creditWait(chat, home, credits);
+                final unreachable = chat == null
+                    ? null
+                    : unreachableWait(chat, home);
+                // The composer waits for the credit's read. A new chat can't
+                // be answered without a plan, so the plan then stands in its
+                // place, and nothing is taken.
+                final composes =
+                    credits != null &&
+                    (chat != null || planWanted(credits) == null);
+                if (wait == null && unreachable == null && !composes) {
+                  return const SizedBox.shrink();
+                }
+                return SafeArea(
+                  top: false,
+                  child: ReadableWidth(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        Space.s300,
+                        Space.s200,
+                        Space.s300,
+                        Space.s300,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (wait != null)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: Space.s200,
+                              ),
+                              child: CreditCallout(
+                                message: wait,
+                                onCredits: () => openCredits(context, store),
+                              ),
+                            ),
+                          if (unreachable != null)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: Space.s200,
+                              ),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: ErrorCallout(
+                                  child: UnreachableNotice(
+                                    name: home!.name,
+                                    words: unreachable,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (composes)
+                            // A halted home refuses every send, so its
+                            // notice stands in the composer's place.
+                            if (home case HomeView(
+                              :final id,
+                              state: HaltedHomeState(:final halt),
+                            ))
+                              SizedBox(
+                                width: double.infinity,
+                                child: ErrorCallout(
+                                  child: HaltNotice(
+                                    home: id,
+                                    halt: halt,
+                                    dispatch: store.dispatch,
+                                  ),
+                                ),
+                              )
+                            else
+                              Composer(
+                                key: this.composer,
+                                store: store,
+                                chat: chat?.id,
+                                running: chat != null && canStop(chat, home),
+                                onSend: () =>
+                                    this.list.currentState?.toBottom(),
+                                // Focus makes a new computer for a home whose
+                                // computer was deleted, so the composer there
+                                // waits for the user to focus it.
+                                autofocus:
+                                    isDesktop &&
+                                    home?.state is! NoComputerHomeState,
+                              ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The verified line, at the head of a chat on the cloud home.
+class _VerifiedHead extends StatelessWidget {
+  const _VerifiedHead({required this.store, required this.home});
+
+  final ClientStore store;
+
+  /// The chat's home's id.
+  final String home;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([this.store.settings, this.store.homes]),
+    builder: (context, _) {
+      final store = this.store;
+      final check = verifiedCheck(store.settings.value, store.home(this.home));
+      if (check == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: Space.s300),
+        child: Center(
+          child: VerifiedLine(
+            check: check,
+            onTap: () => openVerification(context, store),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Over the chat while files are dragged over it.
+class _DropNote extends StatelessWidget {
+  const _DropNote();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Padding(
+          padding: const EdgeInsets.all(Space.s300),
+          child: CustomPaint(
+            foregroundPainter: DashedOutline(
+              color: p.fgTertiary,
+              radius: LxRadius.r300,
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: p.background.withValues(alpha: 0.88),
+                borderRadius: BorderRadius.circular(LxRadius.r300),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(LxIcons.attach, size: 28, color: p.foreground),
+                  const SizedBox(height: Space.s200),
+                  Text(
+                    "Drop files to attach them",
+                    style: Fonts.fontUI.copyWith(
+                      color: p.foreground,
+                      fontVariations: [Fonts.weightMedium],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Whether a turn runs that Stop can stop: not one that waits for the user
+/// while its home isn't online, where a stop would reach no home, and Deny
+/// ends the call.
+bool canStop(ChatView chat, HomeView? home) => switch (chat.run) {
+  RunView.idle => false,
+  RunView.waitingApproval => home?.state is OnlineHomeState,
+  _ => true,
+};
+
+/// Why `chat` waits on its home for want of credit, in the core's words,
+/// so that only paying starts it: the home's wake was refused for it, or
+/// the home sleeps and the account can't wake it.
+String? creditWait(ChatView chat, HomeView? home, CreditsView? credits) {
+  if (!chat.pending && chat.run == RunView.idle) return null;
+  return switch ((home?.state, credits)) {
+    (
+      FailedHomeState(
+        error: ErrorView(kind: ErrorKind.noCredit, :final message),
+      ),
+      _,
+    ) =>
+      message,
+    (AsleepHomeState(), _) => credits?.whyOutMessage,
+    _ => null,
+  };
+}
+
+/// While a request of `chat` waits for its home to take it and the client
+/// can't reach the home: why, as [unreachableWords] says it.
+String? unreachableWait(ChatView chat, HomeView? home) => switch (chat.run) {
+  RunView.queued => unreachableWords(home),
+  RunView.idle when chat.pending => unreachableWords(home),
+  _ => null,
+};
+
+/// While `chat` waits and this device can't sync: what the header says in
+/// place of [runStatus], in the web's words, and whether nothing comes of
+/// the wait, which has no spinner.
+({String label, bool stuck})? syncWait(ChatView chat, SyncState? sync) {
+  if (!chat.pending && chat.run == RunView.idle) return null;
+  return switch (sync) {
+    OfflineSyncState() => (label: "Offline, retrying", stuck: false),
+    RefusedSyncState() => (label: "Not sent", stuck: true),
+    _ => null,
+  };
+}
+
+/// What the agent is doing, for the header, in the web's words for it.
+String? runStatus(ChatView chat, HomeView? home) {
+  if (!chat.pending && chat.run == RunView.idle) return null;
+  final name = home?.name ?? "its home";
+  return switch ((chat.run, home?.state)) {
+    (RunView.halted, _) => haltOf(home)?.title,
+    (_, WakingHomeState()) || (RunView.waking, _) => "Waking $name",
+    (_, FailedHomeState()) when home!.kind == HomeKind.cloud =>
+      "Couldn't wake $name",
+    (_, UnreachableHomeState()) => "Can't reach $name",
+    (RunView.idle || RunView.queued, _) =>
+      "Waiting for ${home == null ? name : waitedFor(home)}",
+    (RunView.thinking, _) =>
+      chat.modelQuiet ? "Still waiting for the model" : "Thinking",
+    (RunView.tool, _) => "Working",
+    (RunView.waitingApproval, _) => "Waiting for you",
+  };
+}
+
+/// When the wait that [runStatus] tells of began, while the header shows
+/// how long it has run: not while it waits for the user, or for a home
+/// that can't take it.
+int? waitSince(ChatView chat, HomeView? home) =>
+    switch ((chat.run, home?.state)) {
+      (RunView.waitingApproval || RunView.halted, _) => null,
+      (
+        RunView.queued || RunView.idle,
+        OfflineHomeState() || UnpairedHomeState() || FailedHomeState(),
+      ) =>
+        null,
+      _ => chat.waitingSince,
+    };
+
+/// The open chat's title, what its agent is doing, its browser, and its
+/// menu.
+class ChatHeader extends StatelessWidget {
+  const ChatHeader({
+    super.key,
+    required this.store,
+    required this.chat,
+    this.leading,
+  });
+
+  final ClientStore store;
+  final ChatView? chat;
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.store;
+    final p = LxPalette.of(context);
+    final chat = this.chat;
+    return ListenableBuilder(
+      listenable: Listenable.merge([store.session, store.homes, store.credits]),
+      builder: (context, _) {
+        final home = chat == null ? null : store.home(chat.home);
+        final sync = syncOf(store.session.value)?.state;
+        final unsynced = chat == null ? null : syncWait(chat, sync);
+        // A chat that waits for credit, or on a home the client can't reach,
+        // says so above the composer instead.
+        final status =
+            unsynced?.label ??
+            (chat == null ||
+                    creditWait(chat, home, store.readCredit) != null ||
+                    unreachableWait(chat, home) != null
+                ? null
+                : runStatus(chat, home));
+        final since = chat == null || unsynced != null
+            ? null
+            : waitSince(chat, home);
+        // A run that waits for the user, at a gated call or for its halted
+        // home to start over, has no spinner, nor has a request this device
+        // can't send.
+        final waits =
+            unsynced?.stuck ??
+            switch (chat?.run) {
+              RunView.waitingApproval || RunView.halted => true,
+              _ => false,
+            };
+        return Container(
+          height: 56,
+          padding: EdgeInsets.only(
+            left: this.leading == null ? Space.s500 : Space.s100,
+            right: Space.s200,
+          ),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: p.border)),
+          ),
+          child: Row(
+            children: [
+              ?this.leading,
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      chat?.title ?? "New chat",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Fonts.fontUI.copyWith(
+                        color: p.foreground,
+                        fontSize: Fonts.size300,
+                        fontVariations: [Fonts.weightSemiBold],
+                      ),
+                    ),
+                    if (status != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          children: [
+                            if (!waits)
+                              const Padding(
+                                padding: EdgeInsets.only(right: 6),
+                                child: Spinner(size: 10),
+                              ),
+                            Flexible(
+                              child: Waited(
+                                label: status,
+                                since: since,
+                                builder: (text) => Text(
+                                  text,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Fonts.fontUI.copyWith(
+                                    color: waits ? p.warning : p.fgSecondary,
+                                    fontSize: Fonts.size100,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (chat != null && chat.browser)
+                _BrowserButton(
+                  onPressed: () => openLiveView(
+                    context,
+                    store,
+                    chat: chat.id,
+                    home: chat.home,
+                    control: false,
+                  ),
+                ),
+              if (chat != null)
+                _ChatMenu(
+                  chat: chat,
+                  dispatch: store.dispatch,
+                  exportChat: store.exportChat,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// "Browser", which opens the live view of the chat's tab, watching.
+class _BrowserButton extends StatelessWidget {
+  const _BrowserButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    button: true,
+    label: "See the agent's browser",
+    onTap: this.onPressed,
+    excludeSemantics: true,
+    child: TextButton.icon(
+      onPressed: this.onPressed,
+      icon: const Icon(LxIcons.visibility, size: 18),
+      label: const Text("Browser"),
+    ),
+  );
+}
+
+class _ChatMenu extends StatelessWidget {
+  const _ChatMenu({
+    required this.chat,
+    required this.dispatch,
+    required this.exportChat,
+  });
+
+  final ChatView chat;
+  final ValueChanged<rs.Intent> dispatch;
+
+  /// Saves a chat as a Markdown file.
+  final Future<void> Function(String chat) exportChat;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<String>(
+    tooltip: "Chat",
+    icon: const Icon(LxIcons.more),
+    position: PopupMenuPosition.under,
+    onSelected: (choice) {
+      final ChatView(:id, :title) = this.chat;
+      switch (choice) {
+        case "rename":
+          renameChat(context, this.dispatch, id, title);
+        case "new":
+          this.dispatch(rs.ForkIntent(chat: id));
+        case "export":
+          this.exportChat(id);
+        case "delete":
+          deleteChat(context, this.dispatch, id, title);
+      }
+    },
+    itemBuilder: (context) => [
+      const PopupMenuItem(value: "rename", child: Text("Rename")),
+      // A fork of none of the chat's history.
+      const PopupMenuItem(value: "new", child: Text("New chat on this home")),
+      // Export reads the log, which holds a new chat once its home writes it.
+      if (this.chat.held)
+        const PopupMenuItem(value: "export", child: Text("Export")),
+      const PopupMenuItem(value: "delete", child: Text("Delete")),
+    ],
+  );
+}
+
+/// A new chat: what it is for, what to ask, and which home it runs on. For
+/// an account that can't run for want of a plan, the plan in its place,
+/// until it is paid. Until the credit is read, neither.
+class NewChatWelcome extends StatefulWidget {
+  const NewChatWelcome({super.key, required this.store});
+
+  final ClientStore store;
+
+  @override
+  State<NewChatWelcome> createState() => _NewChatWelcomeState();
+}
+
+class _NewChatWelcomeState extends State<NewChatWelcome> {
+  static const heading = "What should we do?";
+
+  /// What to ask, each sent as it reads when pressed, as on the web.
+  static const suggestions = [
+    "Find this week's top science news",
+    "Plan a weekend in Lisbon and save it as a file",
+    "Remind me every Monday at 9 to water the plants",
+  ];
+
+  /// The plan shows in the welcome's place.
+  late bool plan;
+
+  /// The plan was paid here, so a screen reader reads out the welcome that
+  /// took its place.
+  bool paid = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final store = this.widget.store;
+    this.plan = planWanted(store.readCredit) != null;
+    store.credits.addListener(this.onCredits);
+  }
+
+  @override
+  void dispose() {
+    this.widget.store.credits.removeListener(this.onCredits);
+    super.dispose();
+  }
+
+  void onCredits() {
+    final plan = planWanted(this.widget.store.readCredit) != null;
+    if (this.plan && !plan) {
+      this.setState(() => this.paid = true);
+      announce(this.context, heading);
+    }
+    this.plan = plan;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.widget.store;
+    final p = LxPalette.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        store.session,
+        store.homes,
+        store.chats,
+        store.credits,
+        store.settings,
+      ]),
+      builder: (context, _) {
+        final homes = store.homes.value;
+        final credits = store.readCredit;
+        final home = store.selectedHome;
+        if (credits == null) {
+          return _Unread(
+            offline: switch (syncOf(store.session.value)?.state) {
+              OfflineSyncState(:final error) => error.message,
+              _ => null,
+            },
+          );
+        }
+        final Widget body;
+        if (planWanted(credits) != null) {
+          body = ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: PlanPrompt(store: store, centered: true),
+          );
+        } else {
+          final out = credits.whyOutMessage;
+          final about =
+              (home == null ? null : computerDeleted(home)) ??
+              [
+                newChatLead(home),
+                if (out == null && home?.state is AsleepHomeState)
+                  "It's asleep now, and wakes as you start to write.",
+              ].join(" ");
+          final secondary = Fonts.fontUI.copyWith(
+            color: p.fgSecondary,
+            height: 1.4,
+          );
+          // A first sync lists only the chats made here until it ends.
+          final free = inFirstSync(store.session.value)
+              ? null
+              : freeTimeLine(credits.plan, store.chats.value.length);
+          body = Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                header: true,
+                // Where the platform takes no announcements, the heading
+                // that comes once the plan is paid reads itself out.
+                liveRegion:
+                    this.paid && !MediaQuery.supportsAnnounceOf(context),
+                child: Text(
+                  heading,
+                  textAlign: TextAlign.center,
+                  style: Fonts.fontHeadline.copyWith(
+                    color: p.foreground,
+                    fontSize: Fonts.size600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: Space.s200),
+              Text(about, textAlign: TextAlign.center, style: secondary),
+              if (free != null) ...[
+                const SizedBox(height: Space.s200),
+                Text(
+                  free,
+                  textAlign: TextAlign.center,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.foreground,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+              if (out != null) ...[
+                const SizedBox(height: Space.s200),
+                Text(out, textAlign: TextAlign.center, style: secondary),
+                const SizedBox(height: Space.s300),
+                OutlinedButton(
+                  onPressed: () => openCredits(context, store),
+                  child: const Text("See your credit"),
+                ),
+              ],
+              // A halted home refuses every send.
+              if (home?.state is! HaltedHomeState) ...[
+                const SizedBox(height: Space.s500),
+                for (final (i, text) in suggestions.indexed) ...[
+                  if (i > 0) const SizedBox(height: Space.s200),
+                  OutlinedButton(
+                    onPressed: () => store.dispatch(
+                      rs.SendIntent(
+                        text: text,
+                        model: store.newChatModel.value,
+                      ),
+                    ),
+                    child: Text(text, textAlign: TextAlign.center),
+                  ),
+                ],
+              ],
+              if (home != null) ...[
+                const SizedBox(height: Space.s500),
+                _HomeChooser(
+                  home: home,
+                  homes: homes,
+                  credits: credits,
+                  onSelect: (home) =>
+                      store.dispatch(rs.SelectHomeIntent(home: home)),
+                ),
+                if (verifiedCheck(store.settings.value, home)
+                    case final check?) ...[
+                  const SizedBox(height: Space.s200),
+                  VerifiedLine(
+                    check: check,
+                    onTap: () => openVerification(context, store),
+                  ),
+                ],
+              ],
+            ],
+          );
+        }
+        return Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s600),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const LxLogo(size: Fonts.size800),
+                const SizedBox(height: Space.s400),
+                body,
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// What a new chat shows until the credit is read: nothing, or the core's
+/// words for why the sync is `offline` while it is.
+class _Unread extends StatelessWidget {
+  const _Unread({required this.offline});
+
+  final String? offline;
+
+  @override
+  Widget build(BuildContext context) {
+    final offline = this.offline;
+    if (offline == null) {
+      return Semantics(label: "Loading", child: const SizedBox.expand());
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s600),
+        child: Text(
+          offline,
+          textAlign: TextAlign.center,
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgSecondary,
+            height: 1.4,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// "Runs on Cloud ▾": which home a new chat goes to.
+class _HomeChooser extends StatelessWidget {
+  const _HomeChooser({
+    required this.home,
+    required this.homes,
+    required this.credits,
+    required this.onSelect,
+  });
+
+  final HomeView home;
+  final List<HomeView> homes;
+  final CreditsView credits;
+
+  /// Sends new chats to the home with this id.
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return PopupMenuButton<String>(
+      tooltip: "Where new chats run",
+      position: PopupMenuPosition.under,
+      onSelected: this.onSelect,
+      itemBuilder: (context) => [
+        for (final home in this.homes)
+          CheckedPopupMenuItem(
+            value: home.id,
+            checked: home.selected,
+            child: Text("${home.name} · ${homeStatus(home, this.credits)}"),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s400,
+          vertical: Space.s200,
+        ),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(LxRadius.r400),
+          border: Border.all(color: p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              this.home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop,
+              size: 18,
+              color: p.fgSecondary,
+            ),
+            const SizedBox(width: Space.s200),
+            Text(
+              "Runs on ${this.home.name}",
+              style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+            ),
+            const SizedBox(width: Space.s200),
+            HomeDot(state: this.home.state),
+            const SizedBox(width: Space.s100),
+            Icon(LxIcons.chevronDown, size: 18, color: p.fgSecondary),
+          ],
+        ),
+      ),
+    );
+  }
+}

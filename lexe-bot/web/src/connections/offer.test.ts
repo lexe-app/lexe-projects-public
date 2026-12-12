@@ -1,0 +1,288 @@
+// @vitest-environment happy-dom
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  BlockContent,
+  Client,
+  ConnectState,
+  Grant,
+  HomeView,
+  OfferState,
+} from "../../wasm/lexe_bot_wasm.js";
+import { connect, views } from "../lib/views.svelte";
+import { render } from "../test/mount.svelte";
+import OfferCard from "./OfferCard.svelte";
+
+const sent: Record<string, unknown>[] = [];
+connect({
+  subscribe() {},
+  dispatch: (intent: Record<string, unknown>) => sent.push(intent),
+} as unknown as Client);
+// `signIn`'s tests cover the link, so here the browser blocks each tab.
+beforeEach(() => {
+  vi.spyOn(window, "open").mockReturnValue(null);
+});
+afterEach(() => {
+  sent.length = 0;
+  views.homes = [];
+  vi.restoreAllMocks();
+});
+
+type Connect = HomeView["connect"];
+const READY: Connect["can"] = {
+  kind: "ready",
+  providers: [
+    { provider: "google", grants: ["mail", "calendar", "files"] },
+    { provider: "microsoft", grants: ["mail", "calendar", "files"] },
+    { provider: "dropbox", grants: ["files"] },
+  ],
+};
+
+/** The cloud home, which can connect as `can` says, its flow at `state`. */
+function cloud(can: Connect["can"], state?: ConnectState): HomeView {
+  const flow = state && {
+    provider: "google" as const,
+    grants: ["mail" as const],
+    state,
+  };
+  return {
+    id: "cloud",
+    name: "Cloud",
+    connections: [],
+    connect: { can, flow: flow ?? null },
+  } as unknown as HomeView;
+}
+
+const offer = (
+  state: OfferState = { kind: "waiting" },
+  grant: Grant = "mail",
+): Extract<BlockContent, { kind: "offer" }> => ({
+  kind: "offer",
+  call: "call-1",
+  home: "cloud",
+  grant,
+  provider: null,
+  state,
+});
+
+/** The card for `content`, with its home as `home` has it, if known. */
+function card(home: HomeView | null, content = offer()) {
+  views.homes = home ? [home] : [];
+  const page = render(OfferCard, { chat: "chat-1", content });
+  const buttons = () =>
+    [...page.target.querySelectorAll("button")].map((b) =>
+      b.textContent?.trim(),
+    );
+  return { ...page, buttons };
+}
+
+describe("an offer to connect, waiting", () => {
+  it("says what it offers, with a button per provider", () => {
+    const { lines, buttons, click } = card(cloud(READY));
+    expect(lines()).toEqual([
+      "The agent can read your mail and write drafts, and always asks " +
+        "before it sends one.",
+    ]);
+    expect(buttons()).toEqual([
+      "Not now",
+      "Continue with Google",
+      "Continue with Microsoft",
+    ]);
+    click("Continue with Microsoft");
+    click("Agree and continue");
+    expect(sent).toEqual([
+      {
+        kind: "connect",
+        home: "cloud",
+        provider: "microsoft",
+        grants: ["mail"],
+      },
+    ]);
+  });
+
+  it("shows the provider it names alone", () => {
+    const named = { ...offer(), provider: "microsoft" as const };
+    const { buttons, click } = card(cloud(READY), named);
+    expect(buttons()).toEqual(["Not now", "Continue with Microsoft"]);
+    click("Continue with Microsoft");
+    click("Agree and continue");
+    expect(sent).toMatchObject([{ provider: "microsoft", grants: ["mail"] }]);
+  });
+
+  it("asks for its own grant alone, calendar as mail", () => {
+    const { text, click } = card(cloud(READY), offer(undefined, "calendar"));
+    expect(text()).toContain("Connect your calendar");
+    expect(text()).toContain("read your calendar and change its events");
+    click("Continue with Google");
+    click("Agree and continue");
+    expect(sent).toMatchObject([{ grants: ["calendar"] }]);
+  });
+
+  it("offers files only where a connection can grant them", () => {
+    const { text, buttons, click } = card(
+      cloud(READY),
+      offer(undefined, "files"),
+    );
+    expect(text()).toContain("Connect your files");
+    expect(text()).toContain("It never changes or deletes one.");
+    expect(buttons()).toEqual([
+      "Not now",
+      "Continue with Google",
+      "Continue with Microsoft",
+      "Continue with Dropbox",
+    ]);
+    click("Continue with Dropbox");
+    click("Agree and continue");
+    expect(sent).toMatchObject([{ provider: "dropbox", grants: ["files"] }]);
+  });
+
+  it("offers nothing while the core doesn't know", () => {
+    const laptop = { ...cloud(null), kind: "machine" } as HomeView;
+    for (const home of [cloud(null), laptop, null]) {
+      expect(card(home).buttons()).toEqual(["Not now"]);
+      document.body.replaceChildren();
+    }
+  });
+
+  it("says why the home can't connect, in the buttons' place", () => {
+    const why = "This home's connections can't be read right now.";
+    const { lines, buttons } = card(cloud({ kind: "unavailable", why }));
+    expect(lines()).toContain(why);
+    expect(buttons()).toEqual(["Not now"]);
+  });
+
+  it("answers Not now as a denial of its call", () => {
+    const { click } = card(cloud(READY));
+    click("Not now");
+    expect(sent).toEqual([
+      { kind: "approve", chat: "chat-1", call: "call-1", allow: false },
+    ]);
+  });
+});
+
+describe("the step before an offer's sign-in", () => {
+  it("shows in the buttons' place, and sends nothing", () => {
+    const { lines, buttons, click, control } = card(cloud(READY));
+    click("Continue with Google");
+    expect(lines()).toEqual([
+      "Before you continue to Google",
+      "The agent can read your mail and write drafts, and always asks " +
+        "before it sends one.",
+      "The access goes to your cloud home, inside a confidential VM. " +
+        "Lexe's servers keep it only sealed and can't use it.",
+      "To answer you, the agent passes what it reads to the AI model, " +
+        "which runs in a hardware enclave at Tinfoil. Neither Tinfoil nor " +
+        "Lexe can read it.",
+      "Nothing you connect is used for ads or to train a model. You can " +
+        "disconnect in Settings at any time.",
+    ]);
+    expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
+    const policy = control("Privacy policy");
+    expect(policy.getAttribute("href")).toBe("https://lexe.bot/privacy");
+    expect(policy.getAttribute("target")).toBe("_blank");
+    expect(sent).toEqual([]);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+
+  it("starts the flow on Agree and continue, whose click opens the tab", () => {
+    const { buttons, click } = card(cloud(READY));
+    click("Continue with Microsoft");
+    click("Agree and continue");
+    expect(window.open).toHaveBeenCalledExactlyOnceWith(
+      "about:blank",
+      "_blank",
+    );
+    expect(sent).toEqual([
+      {
+        kind: "connect",
+        home: "cloud",
+        provider: "microsoft",
+        grants: ["mail"],
+      },
+    ]);
+    // Until the flow starts, the buttons as they were.
+    expect(buttons()).toContain("Continue with Microsoft");
+  });
+
+  it("goes back on Cancel, to the button that asked", () => {
+    const { lines, buttons, click, control } = card(cloud(READY));
+    click("Continue with Microsoft");
+    expect(document.activeElement?.classList).toContain("disclosure");
+    click("Cancel");
+    expect(lines()).toEqual([
+      "The agent can read your mail and write drafts, and always asks " +
+        "before it sends one.",
+    ]);
+    expect(buttons()).toEqual([
+      "Not now",
+      "Continue with Google",
+      "Continue with Microsoft",
+    ]);
+    expect(document.activeElement).toBe(control("Continue with Microsoft"));
+    expect(sent).toEqual([]);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+});
+
+describe("an offer, as its home's flow goes", () => {
+  it("is busy while the sign-in opens", () => {
+    const { lines, buttons } = card(cloud(READY, { kind: "starting" }));
+    expect(lines()).toContain("Opening the sign-in…");
+    expect(buttons()).toEqual([]);
+  });
+
+  it("waits for the sign-in at the provider, which Cancel stops", () => {
+    const open = { kind: "open", link: "secret", expires_at: 0 } as const;
+    const { lines, buttons, click } = card(cloud(READY, open));
+    expect(lines()).toContain("Finish signing in at Google.");
+    expect(buttons()).toEqual(["Open the sign-in", "Cancel"]);
+    click("Cancel");
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
+  });
+
+  const message = "You said no at Google, so nothing was connected";
+  const error = { kind: "other", message };
+  it.each([
+    [{ kind: "expired" }, "The sign-in expired."],
+    [{ kind: "failed", error }, `${message}.`],
+  ] as [ConnectState, string][])(
+    "says it ended, %o, with the buttons again",
+    (state, line) => {
+      const { lines, buttons } = card(cloud(READY, state));
+      expect(lines()).toContain(line);
+      expect(buttons()).toContain("Continue with Google");
+    },
+  );
+
+  it("shows the home's one flow on each of its cards", () => {
+    views.homes = [cloud(READY)];
+    const first = render(OfferCard, { chat: "chat-1", content: offer() });
+    const second = render(OfferCard, {
+      chat: "chat-2",
+      content: { ...offer(), call: "call-2" },
+    });
+    views.homes = [cloud(READY, { kind: "starting" })];
+    flushSync();
+    for (const { lines } of [first, second]) {
+      expect(lines()).toContain("Opening the sign-in…");
+    }
+  });
+});
+
+describe("an offer that ended", () => {
+  it.each([
+    [
+      { kind: "connected", address: "user@example.com" },
+      "Connected user@example.com",
+    ],
+    [{ kind: "declined" }, "Not now"],
+    [{ kind: "moved_on" }, "Skipped"],
+  ] as [OfferState, string][])(
+    "says it ended, %o, in one quiet line",
+    (state, line) => {
+      const { lines, buttons } = card(cloud(READY), offer(state));
+      expect(lines()).toEqual([line]);
+      expect(buttons()).toEqual([]);
+    },
+  );
+});

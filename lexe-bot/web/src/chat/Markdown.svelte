@@ -1,0 +1,338 @@
+<script lang="ts">
+import { onDestroy } from "svelte";
+import type { MdBlock } from "../../wasm/lexe_bot_wasm.js";
+import { renderMarkdown } from "./markdown";
+import { Pacer } from "./pace";
+
+/**
+ * The core's parsed markdown, as DOM: see `./markdown`. Its last block's
+ * code is coloured once it is no longer `streaming`. A chat sets `breaks`,
+ * to draw a line break in a paragraph's source as one, which a file shows
+ * as a space.
+ */
+let {
+  blocks,
+  streaming = false,
+  breaks = false,
+}: {
+  blocks: readonly MdBlock[];
+  streaming?: boolean;
+  breaks?: boolean;
+} = $props();
+
+/** Draws the markdown, paced while it streams: see `./pace`. */
+const pacer = new Pacer<Parameters<typeof renderMarkdown>>((args) =>
+  renderMarkdown(...args),
+);
+onDestroy(() => pacer.stop());
+</script>
+
+<div
+  class="md"
+  {@attach (element) => {
+    pacer.update([element, blocks, streaming, breaks], streaming);
+  }}
+></div>
+
+<style>
+  /* Clips what a formula's spacing moves past the message. */
+  .md {
+    color: var(--text-strong);
+    line-height: var(--lh-body);
+    overflow-wrap: anywhere;
+    contain: paint;
+  }
+
+  .md > :global(*) {
+    margin: 0;
+  }
+
+  .md > :global(* + *) {
+    margin-top: var(--space-4);
+  }
+
+  .md :global(:is(.h1, .h2, .h3, .h4, .h5, .h6)) {
+    margin-top: var(--space-6);
+    color: var(--text-strong);
+    font-weight: var(--fw-strong);
+    line-height: 1.3;
+  }
+
+  .md > :global(:is(.h1, .h2, .h3, .h4, .h5, .h6):first-child) {
+    margin-top: 0;
+  }
+
+  .md :global(.h1) {
+    font-size: var(--fs-xl);
+  }
+
+  .md :global(.h2) {
+    font-size: var(--fs-lg);
+  }
+
+  .md :global(:is(.h3, .h4, .h5, .h6)) {
+    font-size: var(--fs-base);
+  }
+
+  /* Its own markers, not those of the virtual list's `ul` around it. */
+  .md :global(:is(ul, ol)) {
+    padding-left: var(--space-6);
+    list-style-type: disc;
+  }
+
+  /* A marker hangs in its list's padding, and `.md` clips what passes its
+   * edge. So the padding grows by a digit for each of the largest number's
+   * `--digits`, set by `markdown.ts`, past the first. A marker's digits are
+   * tabular, a little over 1ch each. */
+  .md :global(ol) {
+    padding-left: calc(var(--space-6) + (var(--digits, 1) - 1) * 1.05ch);
+    list-style-type: decimal;
+  }
+
+  .md :global(:is(ul, ol) ul) {
+    list-style-type: circle;
+  }
+
+  .md :global(li + li),
+  .md :global(li > * + *) {
+    margin-top: var(--space-1);
+  }
+
+  .md :global(li > p) {
+    margin: 0;
+  }
+
+  .md :global(li.task) {
+    display: flex;
+    gap: var(--space-2);
+    align-items: baseline;
+    margin-left: calc(-1 * var(--space-5));
+    list-style: none;
+  }
+
+  .md :global(li.task > input) {
+    flex: none;
+    transform: translateY(0.15em);
+  }
+
+  .md :global(blockquote) {
+    padding-left: var(--space-4);
+    border-left: 3px solid var(--border-strong);
+    color: var(--text-2);
+  }
+
+  .md :global(blockquote > * + *) {
+    margin-top: var(--space-3);
+  }
+
+  .md :global(hr) {
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .md :global(a) {
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+  }
+
+  /* A footnote's number, raised and small, a little apart from the text. */
+  .md :global(.footnote-ref) {
+    margin-left: 0.05em;
+    font-size: 0.7em;
+    line-height: 0;
+  }
+
+  .md :global(.footnote-ref a) {
+    padding: 0 0.1em;
+    text-decoration: none;
+  }
+
+  .md :global(.footnote-ref a:hover) {
+    text-decoration: underline;
+  }
+
+  /* The notes, set off quietly from the answer. */
+  .md :global(ol.footnotes) {
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border);
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+  }
+
+  /* Where a reference's jump lands. */
+  .md :global(ol.footnotes > li:focus) {
+    border-radius: var(--radius-sm);
+    outline: none;
+    background: var(--surface-2);
+  }
+
+  .md :global(:not(pre) > code),
+  .md :global(.math:not(.drawn)) {
+    padding: 0.1em 0.35em;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+  }
+
+  /* Centred, scrolling sideways if wider than the message. Scrollbars may
+   * show only while scrolling, so a shadow marks each side that has more.
+   * Covers in the colour behind the message, `--md-bg`, scroll with the
+   * formula and hide the shadow at either end. WebKit's content area, which
+   * the covers fill, can be a fraction of a pixel shorter than the box, so
+   * the shadows stop a pixel short of its bottom. */
+  .md :global(.math.display) {
+    --cover: var(--md-bg, var(--bg));
+    --edge: rgb(13 16 17 / 0.16);
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin: var(--space-2) auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background:
+      linear-gradient(to right, var(--cover) 50%, transparent) left top /
+        2rem 100% no-repeat local,
+      linear-gradient(to left, var(--cover) 50%, transparent) right top /
+        2rem 100% no-repeat local,
+      linear-gradient(to right, var(--edge), transparent) left top / 1rem
+        calc(100% - 1px) no-repeat scroll,
+      linear-gradient(to left, var(--edge), transparent) right top / 1rem
+        calc(100% - 1px) no-repeat scroll,
+      var(--cover);
+  }
+
+  :global(:root[data-theme="dark"]) .md :global(.math.display) {
+    --edge: rgb(0 0 0 / 0.8);
+  }
+
+  /* As written, on one line. */
+  .md :global(.math.display:not(.drawn)) {
+    --cover: var(--surface-2);
+    white-space: nowrap;
+  }
+
+  /* KaTeX centres it. */
+  .md :global(.math.display.drawn) {
+    width: auto;
+    margin: var(--space-2) 0;
+    padding: 0.2em 0;
+  }
+
+  .md :global(.math.display:focus-visible) {
+    outline-offset: -2px;
+  }
+
+  .md :global(.math .katex-display) {
+    margin: 0;
+  }
+
+  .md :global(.code-block) {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .md :global(.code-bar) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 2.25rem;
+    padding: 0 var(--space-1) 0 var(--space-4);
+    border-bottom: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-label);
+  }
+
+  .md :global(.code-bar .copy) {
+    height: 1.75rem;
+    color: var(--text-muted);
+  }
+
+  .md :global(.code-bar .copy:hover) {
+    color: var(--text-strong);
+  }
+
+  .md :global(pre) {
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    overflow-x: auto;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    tab-size: 4;
+  }
+
+  .md :global(pre:focus-visible) {
+    outline-offset: -2px;
+  }
+
+  /* Code's tokens, as `./highlight` classes them. */
+  .md :global(.tok-keyword) {
+    color: var(--code-keyword);
+  }
+
+  .md :global(.tok-string) {
+    color: var(--ok-text);
+  }
+
+  .md :global(.tok-number) {
+    color: var(--warn-text);
+  }
+
+  .md :global(.tok-title) {
+    color: var(--accent);
+  }
+
+  .md :global(.tok-name) {
+    color: var(--bad);
+  }
+
+  .md :global(.tok-comment) {
+    color: var(--text-muted);
+    font-style: italic;
+  }
+
+  .md :global(.tok-meta) {
+    color: var(--text-2);
+  }
+
+  .md :global(.table-scroll) {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .md :global(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-sm);
+  }
+
+  .md :global(:is(th, td)) {
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .md :global(th) {
+    background: var(--surface-2);
+    font-weight: var(--fw-strong);
+  }
+
+  .md :global(tbody tr:last-child > *) {
+    border-bottom: 0;
+  }
+
+  .md :global(.align-center) {
+    text-align: center;
+  }
+
+  .md :global(.align-right) {
+    text-align: right;
+  }
+</style>

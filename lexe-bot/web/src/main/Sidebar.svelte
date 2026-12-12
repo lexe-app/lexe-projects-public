@@ -1,0 +1,750 @@
+<script lang="ts">
+import { tick } from "svelte";
+import type { AccountView, HomeView } from "../../wasm/lexe_bot_wasm.js";
+import { exportChat } from "../chat/export";
+import RenameField from "../chat/RenameField.svelte";
+import { chatMarker } from "../chat/run";
+import { creditLine } from "../credits/out";
+import { freeTimeEnding } from "../credits/plan";
+import { deleteChat, signOut } from "../lib/actions";
+import { chatPath, followLink, navigate } from "../lib/router.svelte";
+import { dispatch, views } from "../lib/views.svelte";
+import VerifiedLine from "../settings/VerifiedLine.svelte";
+import { verifiedCheck } from "../settings/verification";
+import AccountNumber from "../ui/AccountNumber.svelte";
+import ClientBadge from "../ui/ClientBadge.svelte";
+import Icon from "../ui/Icon.svelte";
+import Menu from "../ui/Menu.svelte";
+import Spinner from "../ui/Spinner.svelte";
+import ChatSearch from "./ChatSearch.svelte";
+import HaltNotice from "./HaltNotice.svelte";
+import { diskRow, homeStatus, pairShown } from "./homes";
+import PairForm from "./PairForm.svelte";
+import UpdateNotice from "./UpdateNotice.svelte";
+
+/**
+ * New chat, the search of the chats and the chats (each running or waiting
+ * marked), the homes and their state, the credit, and the account's menu.
+ */
+let {
+  account,
+  current,
+  page,
+  onnavigate,
+  onclose,
+}: {
+  account: AccountView;
+  /** The open chat. */
+  current: string | null;
+  /** The page showing, to mark its link. */
+  page: "chat" | "settings" | "routines" | "files" | "credits" | "other";
+  /** Called once a link is followed, to close the drawer. */
+  onnavigate: () => void;
+  /** Shows a close button, in the drawer. */
+  onclose?: () => void;
+} = $props();
+
+let root: HTMLElement;
+/** How this device's copy of the log stands; a refusal shows elsewhere. */
+const sync = $derived(account.sync.state);
+/** The chat being renamed. */
+let renaming = $state<string>();
+/** The home whose pairing form shows. */
+let pairing = $state<string>();
+
+function go(path: string) {
+  navigate(path);
+  onnavigate();
+}
+
+function follow(e: MouseEvent, path: string) {
+  if (followLink(e, path)) onnavigate();
+}
+
+/** Ends renaming a chat, and focuses its row again. */
+async function renamed(chat: string) {
+  renaming = undefined;
+  await tick();
+  root.querySelector<HTMLElement>(`[data-chat="${chat}"]`)?.focus();
+}
+
+/** Follows the link to Settings, and focuses `home`'s disk row there. */
+async function showDisk(e: MouseEvent, home: HomeView) {
+  if (!followLink(e, "/settings")) return;
+  onnavigate();
+  await tick();
+  document.getElementById(diskRow(home))?.focus();
+}
+
+/** Wakes `home`, whose button goes as it wakes: focus goes to its row. */
+function wake(home: HomeView, button: HTMLElement) {
+  dispatch({ kind: "wake", home: home.id });
+  button.closest("li")?.querySelector<HTMLElement>(".home-row")?.focus();
+}
+</script>
+
+<nav class="sidebar" aria-label="Chats and homes" bind:this={root}>
+  <div class="head">
+    <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>lexe.bot</a>
+    {#if onclose}
+      <button
+        type="button"
+        class="ghost icon"
+        aria-label="Close"
+        onclick={onclose}
+      >
+        <Icon name="x" size={20} />
+      </button>
+    {/if}
+  </div>
+
+  <button type="button" class="secondary new" onclick={() => go("/")}>
+    <Icon name="plus" size={16} /> New chat
+  </button>
+  <a
+    class="nav"
+    href="/routines"
+    aria-current={page === "routines" ? "page" : undefined}
+    onclick={(e) => follow(e, "/routines")}
+  >
+    <Icon name="clock" size={16} /> Routines
+  </a>
+  <a
+    class="nav"
+    href="/files"
+    aria-current={page === "files" ? "page" : undefined}
+    onclick={(e) => follow(e, "/files")}
+  >
+    <Icon name="folder" size={16} /> Files
+  </a>
+
+  <h2 class="label" id="chats-label">Chats</h2>
+  <ChatSearch current={page === "chat" ? current : null} {onnavigate} />
+  <!-- While the search has words, the chats it found show in its place. -->
+  {#if views.search.kind === "off"}
+    {#if views.chats.length}
+      <ul class="chats" aria-labelledby="chats-label">
+        {#each views.chats as chat (chat.id)}
+          {@const open = chat.id === current && page === "chat"}
+          {@const marker = chatMarker(chat)}
+          <li class={["chat", open && "current"]}>
+            {#if renaming === chat.id}
+              <RenameField {chat} ondone={() => renamed(chat.id)} />
+            {:else}
+              <a
+                href={chatPath(chat.id)}
+                data-chat={chat.id}
+                aria-current={open ? "page" : undefined}
+                onclick={(e) => follow(e, chatPath(chat.id))}
+              >
+                <span class="title">{chat.title}</span>
+                {#if marker === "pending"}
+                  <span class="marker" title="Waiting for its home">
+                    <Icon name="clock" size={14} />
+                    <span class="sr-only">(waiting for its home)</span>
+                  </span>
+                {:else if marker === "you"}
+                  <span class="marker you" title="Waiting for you">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span class="sr-only">(waiting for you)</span>
+                  </span>
+                {:else if marker === "working"}
+                  <span class="marker running" title="Working">
+                    <Spinner size={12} />
+                    <span class="sr-only">(working)</span>
+                  </span>
+                {/if}
+              </a>
+              <Menu label="More for {chat.title}">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onclick={() => (renaming = chat.id)}
+                >
+                  <Icon name="pencil" size={16} /> Rename
+                </button>
+                {#if chat.held}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => exportChat(chat.id)}
+                  >
+                    <Icon name="download" size={16} /> Export
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="danger"
+                  onclick={() => deleteChat(chat)}
+                >
+                  <Icon name="trash" size={16} /> Delete
+                </button>
+              </Menu>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <!-- A first sync lists only the chats made here until it ends. -->
+    {#if account.sync.first_sync}
+      <p class="none">Loading chats…</p>
+    {:else if !views.chats.length}
+      <p class="none">Your chats will show here.</p>
+    {/if}
+  {/if}
+
+  <h2 class="label" id="homes-label">Homes</h2>
+  <ul class="homes" aria-labelledby="homes-label">
+    {#each views.homes as home (home.id)}
+      {@const status = homeStatus(home, views.credits)}
+      {@const check = verifiedCheck(views.settings, home)}
+      <li class="home">
+        <button
+          type="button"
+          class={["home-row", home.selected && "selected"]}
+          aria-pressed={home.selected}
+          title={home.selected ? "New chats go here" : "Send new chats here"}
+          onclick={() => dispatch({ kind: "select_home", home: home.id })}
+        >
+          <Icon name={home.kind === "cloud" ? "cloud" : "laptop"} size={18} />
+          <span class="home-text">
+            <span class="home-name">{home.name}</span>
+            {#if status.detail}
+              <span class="home-detail">{status.detail}</span>
+            {/if}
+          </span>
+          <span class={["pill", status.tone]}>{status.label}</span>
+        </button>
+        {#if status.progress !== undefined}
+          {@const progress = status.progress}
+          <div
+            class={["wake", progress === null && "unknown"]}
+            role="progressbar"
+            aria-label="Waking {home.name}"
+            aria-valuemin={0}
+            aria-valuemax={1}
+            aria-valuenow={progress ?? undefined}
+          >
+            {#if progress !== null}
+              <span style:width="{progress * 100}%"></span>
+            {/if}
+          </div>
+        {/if}
+        <!-- While the home wakes, its row says the wake's step instead. -->
+        {#if check && home.state.kind !== "waking"}
+          <div class="under"><VerifiedLine {check} short {onnavigate} /></div>
+        {/if}
+        {#if status.action?.kind === "wake"}
+          <button
+            type="button"
+            class="ghost sm under"
+            onclick={(e) => wake(home, e.currentTarget)}
+          >
+            {status.action.label}
+          </button>
+        {:else if status.action?.kind === "credits"}
+          <a
+            class="under"
+            href="/credits"
+            onclick={(e) => follow(e, "/credits")}
+          >
+            See your credit
+          </a>
+        {:else if pairShown(home, pairing === home.id)}
+          <div class="under pair"><PairForm {home} /></div>
+        {:else if home.state.kind === "unpaired"}
+          <button
+            type="button"
+            class="ghost sm under"
+            onclick={() => (pairing = home.id)}
+          >
+            Pair this device
+          </button>
+        {/if}
+        {#if home.state.kind === "halted"}
+          <div class="under notice">
+            <HaltNotice home={home.id} halt={home.state.halt} compact />
+          </div>
+        {:else if home.disk?.warning}
+          <div class="under notice">
+            <a
+              class="callout warn disk"
+              href="/settings"
+              onclick={(e) => showDisk(e, home)}
+            >
+              {home.disk.warning.title}
+            </a>
+          </div>
+        {/if}
+        {#if home.update}
+          <div class="under notice">
+            <UpdateNotice home={home.id} update={home.update} compact />
+          </div>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+
+  <div class="foot">
+    <ClientBadge />
+    {#if sync.kind === "connecting"}
+      <p class="sync"><span class="dot connecting"></span> Connecting</p>
+    {:else if sync.kind === "offline"}
+      <div title={sync.error.message}>
+        <p class="sync"><span class="dot offline"></span> Offline, retrying</p>
+        <p class="sync-words">{sync.error.message}</p>
+      </div>
+    {/if}
+    {#if views.credits}
+      {@const credits = views.credits}
+      {@const ending = freeTimeEnding(credits.plan)}
+      {#if ending}
+        <a
+          class="ending"
+          href="/credits"
+          onclick={(e) => follow(e, "/credits")}
+        >
+          {ending}
+        </a>
+      {/if}
+      <a
+        class={["nav", "credits", credits.out_of_credit && "negative"]}
+        href="/credits"
+        aria-current={page === "credits" ? "page" : undefined}
+        onclick={(e) => follow(e, "/credits")}
+      >
+        <Icon name="coins" size={16} />
+        {creditLine(credits)}
+      </a>
+    {/if}
+    <Menu
+      label="Account"
+      triggerClass="ghost account{page === 'settings' ? ' current' : ''}"
+    >
+      {#snippet trigger()}
+        <span class="avatar"><Icon name="key" size={14} /></span>
+        <span class="account-text">
+          <span class="account-label">Account</span>
+          <span class="mono"><AccountNumber number={account.number} /></span>
+        </span>
+        <Icon name="more" size={18} />
+      {/snippet}
+      <button type="button" role="menuitem" onclick={() => go("/settings")}>
+        <Icon name="settings" size={16} /> Settings
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => dispatch({ kind: "lock" })}
+      >
+        <Icon name="lock" size={16} /> Lock
+      </button>
+      <hr />
+      <button type="button" role="menuitem" onclick={() => signOut(account.email)}>
+        <Icon name="log-out" size={16} /> Sign out
+      </button>
+    </Menu>
+  </div>
+</nav>
+
+<style>
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    padding: var(--space-3) var(--space-3) var(--space-2);
+    overflow-y: auto;
+    background: var(--bg-sidebar);
+    overscroll-behavior: contain;
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 2.5rem;
+    padding: 0 var(--space-2);
+  }
+
+  .new {
+    justify-content: flex-start;
+    margin-top: var(--space-3);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .nav {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    height: 2.25rem;
+    margin-top: var(--space-1);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    color: var(--text);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-label);
+    text-decoration: none;
+  }
+
+  .nav:hover,
+  .nav[aria-current="page"] {
+    background: var(--surface-2);
+    color: var(--text-strong);
+  }
+
+  .label {
+    margin: var(--space-5) 0 var(--space-1);
+    padding: 0 var(--space-2);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-strong);
+    letter-spacing: 0;
+  }
+
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .chats {
+    flex: 1 1 auto;
+    min-height: 6rem;
+    overflow-y: auto;
+  }
+
+  .chat {
+    position: relative;
+    border-radius: var(--radius);
+  }
+
+  .chat:hover,
+  .chat.current {
+    background: var(--surface-2);
+  }
+
+  .chat.current {
+    background: var(--surface-3);
+  }
+
+  .chat a {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    height: 2.25rem;
+    padding: 0 var(--space-2);
+    border-radius: inherit;
+    color: var(--text);
+    font-size: var(--fs-sm);
+    text-decoration: none;
+  }
+
+  .chat a:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .chat.current a {
+    color: var(--text-strong);
+    font-weight: var(--fw-label);
+  }
+
+  .title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .marker {
+    display: inline-flex;
+    flex: none;
+    color: var(--text-muted);
+  }
+
+  .marker.running {
+    color: var(--accent);
+  }
+
+  /* Waiting for the user: the dot, in the spinner's place. */
+  .marker.you {
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+  }
+
+  /* The ⋯, over the title's end: on hover or focus, and always on the open
+   * chat and on touch. */
+  .chat :global(.menu-root) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    opacity: 0;
+  }
+
+  .chat :global(.menu-root .trigger) {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+
+  .chat:is(:hover, :focus-within, .current) :global(.menu-root) {
+    opacity: 1;
+  }
+
+  .chat:is(:hover, :focus-within, .current) a {
+    padding-right: 2.5rem;
+  }
+
+  .none {
+    padding: var(--space-1) var(--space-2);
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .homes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .home-row {
+    gap: var(--space-3);
+    justify-content: flex-start;
+    width: 100%;
+    height: auto;
+    min-height: 2.75rem;
+    padding: var(--space-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: none;
+    color: var(--text-2);
+    font-weight: var(--fw-label);
+    text-align: left;
+    white-space: normal;
+  }
+
+  .home-row:hover {
+    background: var(--surface-2);
+  }
+
+  .home-row.selected {
+    border-color: var(--border);
+    background: var(--surface);
+    color: var(--text-strong);
+  }
+
+  .home-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .home-name {
+    font-size: var(--fs-sm);
+  }
+
+  .home-detail {
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: 400;
+    line-height: 1.35;
+  }
+
+  .wake {
+    height: 3px;
+    margin: 0 var(--space-2) var(--space-1);
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--border);
+  }
+
+  .wake span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width var(--dur) var(--ease);
+  }
+
+  /* How far the wake is isn't known, so light moves along the bar, as along
+     text under way. */
+  .wake.unknown {
+    background:
+      linear-gradient(90deg, var(--border), var(--accent), var(--border))
+      0 0 / 200% 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+
+  .under {
+    margin: 0 0 var(--space-1) calc(var(--space-2) + 18px + var(--space-3));
+  }
+
+  .pair,
+  .notice {
+    margin-right: var(--space-2);
+  }
+
+  /* As a halted home's notice, in a warning's tone. */
+  .disk {
+    padding: var(--space-2);
+    color: var(--text-strong);
+    font-size: var(--fs-xs);
+    line-height: 1.35;
+    text-decoration: none;
+  }
+
+  .disk:hover {
+    text-decoration: underline;
+  }
+
+  button.under,
+  a.under {
+    height: 1.75rem;
+    padding: 0 var(--space-2);
+    color: var(--accent);
+  }
+
+  /* As the ghost button beside it. */
+  a.under {
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-strong);
+    text-decoration: none;
+  }
+
+  .foot {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: auto;
+    padding-top: var(--space-4);
+  }
+
+  .sync {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    padding: 0 var(--space-2);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+
+  /* Under the state, indented past its dot: one line cut to fit, whole in
+   * the tooltip. Without hover there is no tooltip, so it wraps instead. */
+  .sync-words {
+    padding: 0 var(--space-2) 0 calc(var(--space-2) * 2 + 7px);
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (hover: none) {
+    .sync-words {
+      white-space: normal;
+    }
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn-text);
+  }
+
+  .dot.connecting {
+    background: var(--text-muted);
+    animation: fade-in 1s ease-in-out infinite alternate;
+  }
+
+  .ending {
+    padding: 0 var(--space-3);
+    font-size: var(--fs-xs);
+  }
+
+  .credits {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .credits.negative,
+  .credits.negative:hover {
+    color: var(--bad);
+  }
+
+  .foot :global(.account) {
+    gap: var(--space-3);
+    justify-content: flex-start;
+    width: 100%;
+    height: 3rem;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius);
+    text-align: left;
+  }
+
+  .foot :global(.account.current) {
+    background: var(--surface-3);
+  }
+
+  .foot :global(.items) {
+    top: auto;
+    bottom: calc(100% + var(--space-1));
+    left: 0;
+    right: auto;
+  }
+
+  .avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .account-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: var(--fs-xs);
+  }
+
+  .account-label {
+    color: var(--text-strong);
+    font-size: var(--fs-sm);
+  }
+
+  .account-text .mono {
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+
+  @media (hover: none) {
+    .chat :global(.menu-root) {
+      opacity: 1;
+    }
+
+    .chat a {
+      padding-right: 2.5rem;
+    }
+  }
+
+  @media (max-width: 879px) {
+    .chat a,
+    .chat :global(.menu-root .trigger) {
+      height: 2.75rem;
+    }
+  }
+</style>

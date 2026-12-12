@@ -1,0 +1,302 @@
+# lexe.bot's Flutter app: `just app <recipe>` from `..`, or `just <recipe>`
+# here. Recipes run in this directory.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+# Windows finds a program in System32 before the PATH, and System32's `bash`
+# is WSL's. Git's `env` finds Git's, as for a `#!/usr/bin/env bash` recipe.
+set windows-shell := ["env", "bash", "-euo", "pipefail", "-c"]
+set positional-arguments := true
+
+# Lint, format check, codegen check, AOT check and tests: the app's local CI.
+ci:
+    just lint
+    just fmt-check
+    just rs-codegen-check
+    just aot-check
+    just test
+
+pub-get:
+    flutter pub get
+    cd ../app_rs_dart && flutter pub get
+
+# --- Rust bindings --- #
+
+# `../app-rs-codegen` writes the bindings into `../app_rs_dart/lib/ffi/`.
+[doc("Generates the Dart bindings of `../app-rs`")]
+rs-codegen:
+    cd ../app-rs && cargo run --package=lexe-bot-app-rs-codegen
+
+# Fails if the generated bindings are out of date, leaving them regenerated.
+rs-codegen-check:
+    cd ../app-rs && cargo run --package=lexe-bot-app-rs-codegen -- --check
+
+# Format check, clippy and docs of the app's Rust workspace, `../app-rs`.
+rs-check:
+    just rs-fmt --check
+    just rs-clippy
+    just rs-doc
+
+# Formats the app's Rust workspace, or with `--check` fails unless it is.
+rs-fmt *args:
+    cd ../app-rs && rustup run nightly-2025-10-16 cargo fmt \
+        -p lexe-bot-app-rs -p lexe-bot-app-rs-codegen -- "$@"
+
+rs-clippy *args:
+    cd ../app-rs && cargo clippy --workspace --all-targets --no-deps "$@" \
+        -- --deny=warnings
+
+rs-doc *args:
+    cd ../app-rs && RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" \
+        cargo doc --workspace --no-deps --document-private-items "$@"
+
+rs-test *args:
+    cd ../app-rs && RUST_LOG="${RUST_LOG:-off}" cargo test --workspace "$@"
+
+# --- Lint, format, test --- #
+
+lint *args:
+    flutter analyze "$@"
+    dart run custom_lint
+    cd ../app_rs_dart && flutter analyze "$@"
+
+fmt:
+    dart format --line-length=80 .
+    cd ../app_rs_dart && dart format --line-length=80 .
+
+fmt-check:
+    dart format --set-exit-if-changed --line-length=80 .
+    cd ../app_rs_dart && dart format --set-exit-if-changed --line-length=80 .
+
+# Widget tests, on this machine, over the fake. Flutter's build hook builds
+# `../app-rs` for them.
+test *args:
+    flutter test "$@"
+
+# Dart's AOT compiler can crash on code that the tests run, so this compiles
+# the app for Android as a release build does, without building `../app-rs`.
+[doc("Compiles the app ahead of time")]
+aot-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root=$(flutter --version --machine | jq -r .flutterRoot)
+    bin=$root/bin/cache/dart-sdk/bin
+    engine=$root/bin/cache/artifacts/engine
+    host=$(uname -s | tr '[:upper:]' '[:lower:]')
+    gen_snapshot=$engine/android-arm64-release/$host-x64/gen_snapshot
+    [ -x "$gen_snapshot" ] || flutter precache --android
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    "$bin/dartaotruntime" "$bin/snapshots/frontend_server_aot.dart.snapshot" \
+        --sdk-root "$engine/common/flutter_patched_sdk_product/" \
+        --target=flutter --aot --tfa --target-os=android \
+        -Ddart.vm.profile=false -Ddart.vm.product=true \
+        -DFLUTTER_APP_FLAVOR=staging \
+        --packages .dart_tool/package_config.json \
+        --output-dill "$out/app.dill" \
+        package:lexe_bot/main.dart > "$out/kernel.log" \
+        || { cat "$out/kernel.log"; exit 1; }
+    "$gen_snapshot" --deterministic --snapshot_kind=app-aot-elf \
+        --elf="$out/app.so" "$out/app.dill"
+
+# --- Run, build --- #
+
+flutter *args:
+    flutter "$@"
+
+# Runs the app on the device that `-d` names, in the flavor that `--flavor`
+# names: `design`, `dev`, `staging` or `prod`, as `lib/cfg.dart` says. A prod
+# build needs prod's keys, which only CI has.
+run *args:
+    flutter run "$@"
+
+# Runs the app on the fake, starting in `scenario`, one of those the client's
+# README lists such as `sync_offline`, on the device that `-d` names.
+run-design scenario *args:
+    flutter run --flavor design --dart-define=LEXE_BOT_FAKE="$1" "${@:2}"
+
+# Runs the app on a dev stack of lexe.bot's servers on this machine at
+# `offset`, on the device that `-d` names: this Mac, an iOS simulator, or the
+# Android device that adb sees.
+run-dev offset *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if adb get-state > /dev/null 2>&1; then
+        {{ just_executable() }} _adb-reverse "$1"
+    fi
+    flutter run --flavor dev --dart-define=LEXE_BOT_DEV_OFFSET="$1" "${@:2}"
+
+# Runs the app on staging's servers, on the device that `-d` names.
+run-staging *args:
+    flutter run --flavor staging "$@"
+
+# Lets the Android device that adb sees reach the dev stack at `offset` on its
+# own 127.0.0.1, where the app's dev client and the cloud home both expect it.
+_adb-reverse offset:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for port in $((3100 + {{ offset }})) $((3300 + {{ offset }})); do
+        adb reverse "tcp:$port" "tcp:$port" > /dev/null
+    done
+
+# `kind` is `macos`, `ios`, `apk`, `linux` or `windows`, as for `flutter
+# build`, e.g. `just build ios --simulator --debug --flavor design`.
+[doc("Builds the app for `kind`")]
+build kind *args:
+    flutter build "$@"
+
+# `deployment` is `staging` or `prod`. It prints lines for `$GITHUB_ENV`, as
+# CI builds the Mac app with them; a prod build fails without them.
+[doc("Prints Sparkle's feed and key for `deployment`'s Mac app")]
+macos-updater deployment:
+    ./macos-updater.sh "$1"
+
+# Flutter has no flavors on Windows, so `flavor`, `design`, `dev`,
+# `staging` or `prod`, goes to the app as a Dart define, and to the runner's
+# CMake, which names the app by it, in the environment.
+[doc("Builds the app for Windows in `flavor`")]
+build-windows flavor *args:
+    case "$1" in design | dev | staging | prod) ;; \
+        *) echo >&2 "Unknown flavor: $1"; exit 1 ;; esac
+    LEXE_BOT_FLAVOR="$1" flutter build windows \
+        --dart-define=LEXE_BOT_FLAVOR="$1" "${@:2}"
+
+# --- Google Play --- #
+
+# Where `build appbundle --flavor staging --release` writes the bundle.
+staging_bundle := "build/app/outputs/bundle/stagingRelease/app-staging-release.aab"
+
+# The Google Play recipes take a `flavor`, `staging` or `prod`, whose app
+# `android/fastlane/Appfile` names by `LEXE_BOT_FLAVOR`, and the service
+# account's JSON key from `SUPPLY_JSON_KEY_DATA`.
+[doc("Runs fastlane in `android/`")]
+fastlane-android *args:
+    cd android && fastlane "$@"
+
+# The track is `SUPPLY_TRACK`, `internal` by default.
+[doc("Prints \"true\" if `flavor`'s Google Play track has `version_code`")]
+android-google-play-has-version-code flavor version_code:
+    NO_COLOR=1 \
+    LEXE_BOT_FLAVOR="$1" \
+    SUPPLY_TRACK="${SUPPLY_TRACK:-internal}" \
+    just fastlane-android run google_play_track_version_codes \
+      | sed -n 's/.*Result: \[/\[/p' \
+      | jq --argjson code "$2" 'any(. == $code)'
+
+# `path` is relative to this directory, and by default where `build
+# appbundle --flavor <flavor> --release` writes the bundle.
+[doc("Uploads `flavor`'s bundle to Google Play's internal track")]
+android-upload-google-play flavor version_code path="":
+    ./android-upload-google-play.sh "$@"
+
+# Checks that a bundle's 64-bit libraries suit 16 KB pages, as Play requires.
+android-lint-16kb-page-sizes path=staging_bundle:
+    ./android-lint-16kb-page-sizes.sh "$1"
+
+# --- On a device --- #
+
+# Where `flow` and `flow-dev` leave their screenshots: `LEXE_BOT_SCREENSHOTS`,
+# else `build/app-screenshots` here.
+screenshots := env("LEXE_BOT_SCREENSHOTS", "build/app-screenshots")
+
+# `platform` is `macos`, `windows`, `ios` (the booted simulator, else an
+# iPhone 18 Pro's) or `android` (the device `ANDROID_SERIAL` names, else a
+# fresh headless emulator of its own, which `android-emulator.sh` deletes
+# after). Screenshots go to `<screenshots>/<platform>/<theme>/`. `args` go to
+# each target:
+# `--dart-define=LEXE_BOT_THEME=dark` runs one theme, and
+# `--dart-define=LEXE_BOT_SCENARIOS=<name>,...` some scenarios; and
+# `_drive <platform> design <platform> <target>` runs one target alone.
+[doc("Runs the whole flow and each scenario on the fake, and screenshots it")]
+flow platform *args:
+    "{{ just_executable() }}" _drive "$1" design "{{ platform }}" \
+        "flow screens scenarios" "${@:2}"
+
+# Runs `integration_test/dev_test.dart`: the real client on the dev stack at
+# `offset`, on `platform` as for `flow`. Its screenshots go to
+# `<screenshots>/<platform>-dev/`.
+flow-dev offset platform *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ {{ platform }} == android ]]; then
+        # The emulator must be up for `adb reverse`.
+        if [[ -z ${ANDROID_SERIAL:-} ]]; then
+            exec ./android-emulator.sh {{ just_executable() }} flow-dev "$@"
+        fi
+        {{ just_executable() }} _adb-reverse "$1"
+    fi
+    {{ just_executable() }} _drive "$2" dev "{{ platform }}-dev" dev \
+        --dart-define=LEXE_BOT_DEV_OFFSET="$1" "${@:3}"
+
+# Runs each of `targets`, `integration_test/<target>_test.dart`, on `platform`
+# in `flavor`, and copies its screenshots to `<screenshots>/<out>/`.
+_drive platform flavor out targets *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="{{ screenshots }}/{{ out }}"
+    rm -rf "$out" build/screenshots
+    case "{{ platform }}" in
+    macos)
+        # The desktop app writes its screenshots inside its sandbox.
+        container="$HOME/Library/Containers/bot.lexe.app.{{ flavor }}/Data"
+        shots="$container/tmp/lexe-bot-screenshots"
+        # The test can't bring its window to the front, and macOS naps an
+        # app in the background, slowing its timers and sockets to a crawl.
+        prefs="$container/Library/Preferences/bot.lexe.app.{{ flavor }}"
+        defaults write "$prefs" NSAppSleepDisabled -bool YES
+        trap 'defaults delete "$prefs" NSAppSleepDisabled' EXIT
+        rm -rf "$shots"
+        for target in {{ targets }}; do
+            flutter test "integration_test/${target}_test.dart" -d macos \
+                --flavor {{ flavor }} "${@:5}"
+        done
+        mkdir -p "$out" && cp -R "$shots/macos/." "$out/"
+        ;;
+    windows)
+        # The app writes its screenshots to its temporary directory, %TMP%,
+        # here one of the build's. Flutter has no flavors here: see
+        # `build-windows`.
+        mkdir -p build/tmp
+        TMP=$(cygpath -w "$PWD/build/tmp")
+        export TMP TEMP=$TMP
+        shots=build/tmp/lexe-bot-screenshots
+        rm -rf "$shots"
+        for target in {{ targets }}; do
+            LEXE_BOT_FLAVOR={{ flavor }} flutter test \
+                "integration_test/${target}_test.dart" -d windows \
+                --dart-define=LEXE_BOT_FLAVOR={{ flavor }} "${@:5}"
+        done
+        mkdir -p "$out" && cp -R "$shots/windows/." "$out/"
+        ;;
+    ios | android)
+        if [[ {{ platform }} == ios ]]; then
+            device="$(xcrun simctl list devices booted | sed -n 's/.*(\([0-9A-F-]\{36\}\)) (Booted).*/\1/p' | head -n 1)"
+            if [[ -z $device ]]; then
+                device="$(xcrun simctl list devices available | sed -n 's/^ *iPhone 18 Pro (\([0-9A-F-]\{36\}\)).*/\1/p' | head -n 1)"
+                xcrun simctl bootstatus "$device" -b > /dev/null
+            fi
+        elif [[ -n ${ANDROID_SERIAL:-} ]]; then
+            device="$ANDROID_SERIAL"
+        else
+            exec ./android-emulator.sh {{ just_executable() }} _drive "$@"
+        fi
+        # The driver saves a phone's screenshots to `build/screenshots`.
+        for target in {{ targets }}; do
+            flutter drive -d "$device" --flavor {{ flavor }} \
+                --driver=test_driver/integration_driver.dart \
+                --target="integration_test/${target}_test.dart" "${@:5}"
+        done
+        mkdir -p "$out" && cp -R "build/screenshots/{{ platform }}/." "$out/"
+        ;;
+    *)
+        echo >&2 "Unknown platform: {{ platform }}"
+        exit 1
+        ;;
+    esac
+    echo "Screenshots: $(realpath "$out")"
+
+# Frame times of a chat of 4000 blocks, scrolled and streamed into, in a
+# profile build on macOS. Writes them to `build/perf.json`.
+perf-macos:
+    flutter drive --profile -d macos --flavor design \
+        --driver=test_driver/perf_driver.dart \
+        --target=integration_test/perf_test.dart

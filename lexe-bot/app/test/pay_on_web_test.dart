@@ -1,0 +1,388 @@
+// Where the app takes no payment, as on iOS: what stands in each control
+// that pays, by the App Store's storefront, and every other platform's
+// screens as they were.
+
+import 'dart:async' show Completer;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AllowanceView,
+        CanView,
+        CreditsUpdate,
+        CreditsView,
+        OfferView,
+        PayMethod,
+        PaymentPurpose,
+        PlanAction,
+        PlanCheckoutIntent,
+        PlanRenewal,
+        PlanState,
+        PlanView,
+        ReadyWalletStanding,
+        RenewsBy,
+        SetRenewalIntent,
+        TopUpIntent,
+        WalletKind,
+        WalletView,
+        WhyOut;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
+import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/credits.dart' show onWebLine;
+import 'package:lexe_bot/route/credits.dart' show CreditsPage, PlanPrompt;
+import 'package:lexe_bot/store.dart' show FakeServer, RemoteServer, Server;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/components.dart' show takesPayment;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
+    show UrlLauncherPlatform;
+
+import 'fixtures.dart' show RecordingLauncher, TestStore;
+import 'plan_screen_test.dart' show out, pumpApp, pumpPane;
+import 'storefront_test.dart' show inStore, storeKit;
+
+final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
+
+/// The platforms whose apps take payment, as they always have.
+final others = TargetPlatformVariant({
+  TargetPlatform.android,
+  TargetPlatform.macOS,
+  TargetPlatform.windows,
+});
+
+const offer = OfferView(
+  planPrice: r"$25.00",
+  allowance: "5,000 credits",
+  topUpMinCents: 1000,
+  topUpMin: r"$10",
+  topUpDefaultCents: 2500,
+  topUpDefault: r"$25",
+  topUpMaxCents: 100000,
+  topUpMax: r"$1,000",
+  lexeReadOnly: false,
+  planFreeMonths: 0,
+);
+
+const planOnWeb = r"The plan is $25.00 a month on the web.";
+const planElsewhere = "The plan can't be bought in this app.";
+const creditsOnWeb = "Buy credits on the web.";
+const creditsElsewhere = "Credits can't be bought in this app.";
+
+/// An active plan that renews by card unless `renewal` says, which a wallet
+/// may take over, with credits to add by card and a wallet connected.
+CreditsView active({PlanRenewal renewal = PlanRenewal.renews}) => CreditsView(
+  balanceMicro: 12340000,
+  balance: "12,340 credits",
+  spendable: "15,340 credits",
+  outOfCredit: false,
+  plan: PlanView(
+    name: "lexe.bot",
+    state: PlanState.active,
+    paidUntil: 1795046400,
+    renewsBy: RenewsBy.card,
+    renewal: renewal,
+    method: PayMethod.card,
+    allowance: const AllowanceView(
+      size: "5,000 credits",
+      left: "3,000",
+      percentUsed: 40,
+      usedUp: false,
+      resetsAt: 1794700800,
+    ),
+  ),
+  wallet: const WalletView(
+    kind: WalletKind.lexe,
+    name: "My Lexe wallet",
+    connectedAt: 1794700800,
+    standing: ReadyWalletStanding(),
+  ),
+  can: const CanView(
+    plan: PlanAction.manage,
+    planBy: [PayMethod.wallet],
+    topUpBy: [PayMethod.card],
+    connectWallet: true,
+  ),
+  offer: offer,
+);
+
+/// No plan, to start by card or wallet, with wallets on.
+const noPlan = CreditsView(
+  balanceMicro: 0,
+  balance: "0 credits",
+  spendable: "0 credits",
+  outOfCredit: true,
+  whyOut: WhyOut.noPlan,
+  whyOutMessage: "lexe.bot needs its plan to run. Start it to go on.",
+  can: CanView(
+    plan: PlanAction.start,
+    planBy: [PayMethod.card, PayMethod.wallet],
+    topUpBy: [],
+    connectWallet: true,
+  ),
+  offer: offer,
+);
+
+/// The credit page over `credits`, tall enough to build all of it, with
+/// the storefront's answer drawn.
+Future<TestStore> openPage(
+  WidgetTester tester,
+  CreditsView credits, {
+  Server server = const FakeServer(),
+}) async {
+  tester.view.physicalSize =
+      const Size(800, 3000) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+  final t = TestStore(server: server)
+    ..signIn()
+    ..apply(CreditsUpdate(credits: credits));
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: CreditsPage(store: t.store),
+    ),
+  );
+  await tester.pump();
+  t.dispatched.clear();
+  return t;
+}
+
+/// The label of each button shown, in order, or of those `within`.
+List<String> buttons(WidgetTester tester, {Finder? within}) {
+  final shown = find.bySubtype<ButtonStyleButton>();
+  return [
+    for (final text in tester.widgetList<Text>(
+      find.descendant(
+        of: within == null
+            ? shown
+            : find.descendant(of: within, matching: shown),
+        matching: find.byType(Text),
+      ),
+    ))
+      text.data!,
+  ];
+}
+
+void main() {
+  late RecordingLauncher launcher;
+  setUp(() {
+    launcher = RecordingLauncher();
+    UrlLauncherPlatform.instance = launcher;
+  });
+
+  test("only iOS takes no payment", () {
+    for (final platform in TargetPlatform.values) {
+      debugDefaultTargetPlatformOverride = platform;
+      expect(takesPayment, platform != TargetPlatform.iOS, reason: "$platform");
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  test("says what the web sells, or that this app doesn't", () {
+    String line(PaymentPurpose purpose, {required bool linked}) =>
+        onWebLine(purpose, offer, linked: linked);
+    expect(line(PaymentPurpose.plan, linked: true), planOnWeb);
+    expect(line(PaymentPurpose.topUp, linked: true), creditsOnWeb);
+    expect(line(PaymentPurpose.plan, linked: false), planElsewhere);
+    expect(line(PaymentPurpose.topUp, linked: false), creditsElsewhere);
+  });
+
+  group("on iOS, the credit page", () {
+    testWidgets("offers no plan, but in the US store, the web's price and a "
+        "link to its credit page", (tester) async {
+      inStore(tester, "USA");
+      final t = await openPage(tester, noPlan);
+      expect(find.text(planOnWeb), findsOneWidget);
+      expect(buttons(tester), ["Open app.lexe.bot"]);
+      expect(find.text("BITCOIN WALLET"), findsNothing);
+
+      await tester.tap(find.text("Open app.lexe.bot"));
+      expect(launcher.opened, ["https://app.lexe.bot/credits"]);
+      expect(t.dispatched, isEmpty);
+    }, variant: ios);
+
+    testWidgets("links to its own flavor's web", (tester) async {
+      inStore(tester, "USA");
+      const staging = RemoteServer("https://staging.lexe.bot", staging: true);
+      await openPage(tester, noPlan, server: staging);
+      await tester.tap(find.text("Open staging.lexe.bot"));
+      expect(launcher.opened, ["https://staging.lexe.bot/credits"]);
+    }, variant: ios);
+
+    testWidgets("says elsewhere that the plan can't be bought here, with no "
+        "link", (tester) async {
+      inStore(tester, "FRA");
+      await openPage(tester, noPlan);
+      expect(find.text(planElsewhere), findsOneWidget);
+      expect(find.text(planOnWeb), findsNothing);
+      expect(buttons(tester), isEmpty);
+    }, variant: ios);
+
+    testWidgets("says so too when the storefront doesn't answer, once it "
+        "has waited a second", (tester) async {
+      storeKit(tester, () => Completer<String?>().future);
+      await openPage(tester, noPlan);
+      expect(find.text(planElsewhere), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text(planElsewhere), findsOneWidget);
+      expect(buttons(tester), isEmpty);
+    }, variant: ios);
+
+    testWidgets("asks to come back to a lapsed plan on the web alone", (
+      tester,
+    ) async {
+      inStore(tester, "USA");
+      await openPage(tester, out(WhyOut.lapsed));
+      expect(find.textContaining(r"Pay $50 to come back"), findsOneWidget);
+      expect(find.text(r"The plan is $25 a month on the web."), findsOneWidget);
+      expect(buttons(tester), ["Open app.lexe.bot"]);
+    }, variant: ios);
+
+    testWidgets("keeps an active plan's facts and stopping its renewal, and "
+        "sells credits on the web", (tester) async {
+      inStore(tester, "USA");
+      final t = await openPage(tester, active());
+      expect(
+        find.text(r"$25.00 a month, with 5,000 credits each week."),
+        findsOne,
+      );
+      expect(find.text("This week's allowance"), findsOneWidget);
+      expect(find.text("12,340 credits"), findsOneWidget);
+      expect(find.text("My Lexe wallet"), findsOneWidget);
+      expect(find.text(creditsOnWeb), findsOneWidget);
+      expect(buttons(tester), [
+        "Stop renewal",
+        "Open app.lexe.bot",
+        "Disconnect",
+      ]);
+
+      await tester.tap(find.text("Stop renewal"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, "Stop renewal"));
+      await tester.pumpAndSettle();
+      expect(t.dispatched, [const SetRenewalIntent(renews: false)]);
+    }, variant: ios);
+
+    testWidgets("says elsewhere that credits can't be bought here", (
+      tester,
+    ) async {
+      inStore(tester, "GBR");
+      await openPage(tester, active());
+      expect(find.text(creditsElsewhere), findsOneWidget);
+      expect(buttons(tester), ["Stop renewal", "Disconnect"]);
+    }, variant: ios);
+
+    testWidgets("offers no renewal resumed", (tester) async {
+      inStore(tester, "USA");
+      await openPage(tester, active(renewal: PlanRenewal.ends));
+      expect(find.textContaining("Ends on"), findsOneWidget);
+      expect(buttons(tester), ["Open app.lexe.bot", "Disconnect"]);
+    }, variant: ios);
+
+    testWidgets("asks the storefront each time it opens", (tester) async {
+      final asked = inStore(tester, "USA");
+      await openPage(tester, noPlan);
+      await tester.pumpWidget(const SizedBox());
+      await openPage(tester, noPlan);
+      expect(asked(), 2);
+    }, variant: ios);
+  });
+
+  group("on iOS, the plan where an account can't run without one", () {
+    testWidgets("says what is wrong, and sells the plan on the web", (
+      tester,
+    ) async {
+      inStore(tester, "USA");
+      final t = await pumpPane(tester, noPlan);
+      await tester.pump();
+      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text(planOnWeb), findsOneWidget);
+      expect(buttons(tester, within: find.byType(PlanPrompt)), [
+        "Open app.lexe.bot",
+      ]);
+      await tester.tap(find.text("Open app.lexe.bot"));
+      expect(launcher.opened, ["https://app.lexe.bot/credits"]);
+      expect(t.dispatched.whereType<PlanCheckoutIntent>(), isEmpty);
+    }, variant: ios);
+
+    testWidgets("shows a phone the line alone elsewhere, in the chats' place", (
+      tester,
+    ) async {
+      inStore(tester, "DEU");
+      await pumpApp(tester, credits: noPlan);
+      await tester.pump();
+      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text(planElsewhere), findsOneWidget);
+      expect(find.text("Start the plan"), findsNothing);
+      expect(find.text("Pay with Bitcoin"), findsNothing);
+    }, variant: ios);
+
+    testWidgets("leads to the credit page once out of credit, which says "
+        "where credits are bought", (tester) async {
+      inStore(tester, "FRA");
+      await pumpPane(tester, out(WhyOut.usedUp));
+      await tester.tap(find.text("See your credit"));
+      await tester.pumpAndSettle();
+      expect(find.byType(CreditsPage), findsOneWidget);
+      expect(find.text(creditsElsewhere), findsOneWidget);
+      expect(find.text("Add credits"), findsNothing);
+    }, variant: ios);
+  });
+
+  group("elsewhere, as ever", () {
+    testWidgets("the credit page offers the plan by each method, and each "
+        "wallet, and asks no storefront", (tester) async {
+      final asked = inStore(tester, "USA");
+      final t = await openPage(tester, noPlan);
+      expect(buttons(tester), [
+        "Start the plan",
+        "Start the plan from wallet",
+        "Lexe",
+        "Alby Go",
+        "Zeus",
+        "Primal",
+        "Other wallet",
+      ]);
+      await tester.tap(find.text("Start the plan"));
+      expect(t.dispatched, [const PlanCheckoutIntent(method: PayMethod.card)]);
+      expect(find.textContaining("can't be bought"), findsNothing);
+      expect(find.textContaining("on the web"), findsNothing);
+      expect(asked(), 0);
+    }, variant: others);
+
+    testWidgets("an active plan's page manages it on Stripe and adds "
+        "credits", (tester) async {
+      final asked = inStore(tester, "USA");
+      final t = await openPage(tester, active());
+      expect(buttons(tester), [
+        "Stop renewal",
+        "Manage on Stripe",
+        "Renew from wallet instead",
+        "Add credits",
+        "Disconnect",
+      ]);
+      await tester.tap(find.text("Add credits"));
+      await tester.pump();
+      await tester.tap(find.text(r"Pay $25"));
+      expect(t.dispatched, [
+        const TopUpIntent(cents: 2500, method: PayMethod.card),
+      ]);
+      expect(asked(), 0);
+    }, variant: others);
+
+    testWidgets("a plan that ends resumes its renewal", (tester) async {
+      await openPage(tester, active(renewal: PlanRenewal.ends));
+      expect(buttons(tester).first, "Resume renewal");
+    }, variant: others);
+
+    testWidgets("the plan offers Bitcoin beside its buttons", (tester) async {
+      final asked = inStore(tester, "USA");
+      await pumpPane(tester, noPlan);
+      expect(buttons(tester, within: find.byType(PlanPrompt)), [
+        "Start the plan",
+        "Start the plan from wallet",
+        "Pay with Bitcoin",
+      ]);
+      expect(asked(), 0);
+    }, variant: others);
+  });
+}

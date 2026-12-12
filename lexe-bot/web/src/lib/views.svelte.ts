@@ -1,0 +1,219 @@
+/**
+ * The views the core last gave, which every screen renders, and the one way
+ * to send it intents. The core holds all state; this holds only its latest
+ * updates, and keeps the address bar on the open chat.
+ */
+
+import type {
+  AttachmentView,
+  ChatSummary,
+  ChatView,
+  Client,
+  CreditHistoryView,
+  CreditsView,
+  ErrorView,
+  HomeView,
+  Intent,
+  ModelView,
+  RoutineView,
+  SearchView,
+  SessionView,
+  SettingsView,
+  Update,
+} from "../../wasm/lexe_bot_wasm.js";
+import { toast } from "../ui/toast.svelte";
+import { announceChanges } from "./announce.svelte";
+import { applyBlocks, type BlockList, NO_BLOCKS, openChat } from "./blocks";
+import { chatPath, navigate, parseRoute, router } from "./router.svelte";
+
+class Views {
+  /** Null until the core's first update. */
+  session = $state.raw<SessionView | null>(null);
+  chats = $state.raw<ChatSummary[]>([]);
+  chat = $state.raw<ChatView | null>(null);
+  blocks = $state.raw<BlockList>(NO_BLOCKS);
+  homes = $state.raw<HomeView[]>([]);
+  credits = $state.raw<CreditsView | null>(null);
+  /** Null until `open_credits`. */
+  creditHistory = $state.raw<CreditHistoryView | null>(null);
+  models = $state.raw<ModelView[]>([]);
+  /** Null until unlocked. */
+  settings = $state.raw<SettingsView | null>(null);
+  routines = $state.raw<RoutineView[]>([]);
+  search = $state.raw<SearchView>({ kind: "off" });
+  /**
+   * A message for a composer to take once, its chat's or a new chat's (`chat`
+   * null): a rewound message's, or a refused send's (`unsent`), which it
+   * takes only while empty.
+   */
+  composer = $state.raw<{
+    chat: string | null;
+    text: string;
+    attachments: AttachmentView[];
+    unsent: boolean;
+  } | null>(null);
+  /** How the last `change_password` ended, for Settings to take once. */
+  passwordChanged = $state.raw<{ error: ErrorView | null } | null>(null);
+  /**
+   * That resuming the plan's renewal found nothing to renew it, for the
+   * plan card to take once.
+   */
+  resumeRefused = $state(false);
+}
+
+export const views = new Views();
+
+let client: Client | undefined;
+/** The first client connected, for those that wait for one. */
+const first = Promise.withResolvers<Client>();
+
+/** Starts rendering `connected`'s updates. */
+export function connect(connected: Client): void {
+  client = connected;
+  first.resolve(connected);
+  client.subscribe(apply);
+}
+
+/**
+ * The client, once connected, for its calls that answer with a promise
+ * rather than in the views: those of a mailed link, those that attach and
+ * download a message's files, and those that move and change a home's files.
+ */
+export function connected(): Promise<Client> {
+  return client ? Promise.resolve(client) : first.promise;
+}
+
+/** Sends the core what the user did. */
+export function dispatch(intent: Intent): void {
+  try {
+    client?.dispatch(intent);
+  } catch (e) {
+    // Only a malformed intent throws: a bug here, not the user's doing. Some
+    // intents carry a password, so only the kind is logged, and for a search
+    // not even the error, which could quote its query.
+    if (intent.kind === "search") console.error("Intent refused", intent.kind);
+    else console.error("Intent refused", intent.kind, e);
+    toast({ message: "Something went wrong. Try again.", tone: "error" });
+  }
+}
+
+/** The chat last asked for, until the core opens it. */
+let opening: string | null | undefined;
+/**
+ * Whether a chat's page has asked for its chat. Before then, the core's open
+ * chat, which its first updates give as none, says nothing of where to go.
+ */
+let routeAsked = false;
+
+function openChatIntent(chat: string | null): void {
+  opening = chat;
+  dispatch({ kind: "open_chat", chat });
+}
+
+function apply(update: Update): void {
+  switch (update.kind) {
+    case "session":
+      views.session = update.session;
+      break;
+    case "chats":
+      views.chats = update.chats;
+      break;
+    case "chat": {
+      views.chat = update.chat;
+      const chat = update.chat?.id ?? null;
+      views.blocks = openChat(views.blocks, chat);
+      // An update from before the chat asked for opened says nothing of where
+      // to go.
+      if (!routeAsked || (opening !== undefined && opening !== chat)) break;
+      opening = undefined;
+      followOpenChat();
+      break;
+    }
+    case "blocks": {
+      const before = views.blocks;
+      views.blocks = applyBlocks(before, update);
+      announceChanges(before, update);
+      break;
+    }
+    case "homes":
+      views.homes = update.homes;
+      break;
+    case "credits":
+      views.credits = update.credits;
+      break;
+    case "credit_history":
+      views.creditHistory = update.history;
+      break;
+    case "models":
+      views.models = update.models;
+      break;
+    case "settings":
+      views.settings = update.settings;
+      break;
+    case "routines":
+      views.routines = update.routines;
+      break;
+    case "search":
+      views.search = update.search;
+      break;
+    case "composer":
+    case "unsent":
+      views.composer = {
+        chat: update.chat,
+        text: update.text,
+        attachments: update.attachments,
+        unsent: update.kind === "unsent",
+      };
+      break;
+    case "password_changed":
+      views.passwordChanged = { error: update.error };
+      break;
+    case "error":
+      // The chat asked for may not exist; stay where the core is.
+      if (opening !== undefined) {
+        opening = undefined;
+        followOpenChat();
+      }
+      if (update.error.kind === "nothing_to_resume") views.resumeRefused = true;
+      else toast({ message: update.error.message, tone: "error" });
+      break;
+  }
+}
+
+/**
+ * Puts the open chat in the address bar, while a chat's page shows: in place
+ * of a new chat's page or of a chat that went, else as a new entry.
+ */
+function followOpenChat(): void {
+  const route = parseRoute(router.path);
+  if (route.page !== "chat") return;
+  const chat = views.chat?.id ?? null;
+  if (route.chat === chat) return;
+  navigate(chatPath(chat), { replace: route.chat === null || chat === null });
+}
+
+/**
+ * Opens the chat a chat's page names, unless the core has it open or is
+ * opening it: after a link, or a move through history.
+ */
+export function openRoutedChat(chat: string | null): void {
+  routeAsked = true;
+  const target = opening !== undefined ? opening : (views.chat?.id ?? null);
+  if (chat === target) return;
+  if (chat !== null && awaitsSync(chat)) return;
+  openChatIntent(chat);
+}
+
+/**
+ * Whether a chat's page waits for the sync before it asks for `chat`. One
+ * that this device hasn't read yet, as on a new device, may come as the log
+ * catches up, so it is asked for once it shows or the sync is done. A first
+ * sync lists only the chats made here, so it is done only once it has read
+ * the whole log, offline or refused meanwhile.
+ */
+export function awaitsSync(chat: string): boolean {
+  const sync =
+    views.session?.kind === "ready" ? views.session.account.sync : null;
+  const reading = sync?.state.kind === "connecting" || sync?.first_sync;
+  return !!reading && !views.chats.some((summary) => summary.id === chat);
+}

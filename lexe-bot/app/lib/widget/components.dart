@@ -1,0 +1,1127 @@
+// Small widgets that the screens share.
+
+import 'dart:async' show Timer, unawaited;
+import 'dart:math' show max;
+
+import 'package:app_rs_dart/ffi/app_rs.dart' as rs;
+import 'package:flutter/cupertino.dart' show CupertinoScrollBehavior;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsService;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:lexe_bot/date_format.dart' show formatWaited;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxBreakpoints, LxColors, LxIcons, LxPalette, LxRadius, Space;
+
+/// Desktop platforms: pointer, hover, keyboard shortcuts and a menu bar.
+bool get isDesktop => switch (defaultTargetPlatform) {
+  TargetPlatform.macOS ||
+  TargetPlatform.windows ||
+  TargetPlatform.linux => true,
+  _ => false,
+};
+
+/// Apple's platforms, whose shortcuts use Command where others use Control.
+bool get isApple => switch (defaultTargetPlatform) {
+  TargetPlatform.macOS || TargetPlatform.iOS => true,
+  _ => false,
+};
+
+/// Whether the app may take a payment here. Not on iOS: the App Store lets
+/// an app sell what it unlocks by In-App Purchase alone, which this app
+/// doesn't offer, so people pay on the web there.
+bool get takesPayment => defaultTargetPlatform != TargetPlatform.iOS;
+
+/// Copies `text`, and says so.
+Future<void> copyText(BuildContext context, String text, {String? what}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  await Clipboard.setData(ClipboardData(text: text));
+  messenger
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text("${what ?? "Text"} copied"),
+        duration: const Duration(seconds: 2),
+        width: isDesktop ? 280 : null,
+      ),
+    );
+}
+
+/// Reads `message` to a screen reader, where the platform takes
+/// announcements. Elsewhere, as on Android, a live region that shows it is
+/// read instead, as a field's error is.
+void announce(BuildContext context, String message) {
+  if (!MediaQuery.supportsAnnounceOf(context)) return;
+  unawaited(
+    SemanticsService.sendAnnouncement(
+      View.of(context),
+      message,
+      TextDirection.ltr,
+    ),
+  );
+}
+
+/// An account number without the spaces that group it, `1234567894`, as it
+/// leaves the app.
+String bareAccountNumber(String number) => number.replaceAll(RegExp(r"\s"), "");
+
+/// An account number, shown in the core's groups, `1234 567 894`. The text
+/// holds the digits alone, and the gaps are drawn as letter spacing, so
+/// that a selection copies the number bare.
+class AccountNumber extends StatelessWidget {
+  const AccountNumber(this.number, {super.key, this.style});
+
+  /// As the core gives it, its groups set apart by spaces.
+  final String number;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style.merge(this.style);
+    return SelectableText.rich(
+      spacedGroups(context, this.number.trim().split(RegExp(r"\s+")), style),
+      semanticsLabel: this.number,
+    );
+  }
+}
+
+/// `groups` of digits, in tabular figures and a space apart, though the text
+/// holds no spaces. Each group but the last ends in letter spacing.
+TextSpan spacedGroups(
+  BuildContext context,
+  List<String> groups,
+  TextStyle style,
+) {
+  style = style.copyWith(fontFeatures: [Fonts.featTabularNumbers]);
+
+  // Letter spacing isn't scaled with the text, so the gap is a space's width
+  // as the text scaler draws it.
+  final space = TextPainter(
+    text: TextSpan(text: " ", style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final gap = space.width;
+  space.dispose();
+
+  return TextSpan(
+    style: style,
+    children: [
+      for (final group in groups.take(groups.length - 1)) ...[
+        TextSpan(text: group.substring(0, group.length - 1)),
+        TextSpan(
+          text: group.substring(group.length - 1),
+          style: TextStyle(letterSpacing: gap),
+        ),
+      ],
+      TextSpan(text: groups.last),
+    ],
+  );
+}
+
+/// The wordmark: "lexe.bot".
+class LxLogo extends StatelessWidget {
+  const LxLogo({super.key, this.size = Fonts.size500});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    "lexe.bot",
+    style: Fonts.fontLogo.copyWith(
+      fontSize: this.size,
+      color: LxPalette.of(context).foreground,
+    ),
+  );
+}
+
+/// Asks to be sure of an act that can't be undone: `body`, under `title` if
+/// it has one, with "Cancel", focused, so Enter takes it, and `action`, in
+/// the error color. True once confirmed.
+Future<bool> confirmForGood(
+  BuildContext context, {
+  String? title,
+  required String body,
+  required String action,
+}) async {
+  final p = LxPalette.of(context);
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: title == null ? null : Text(title),
+      content: SizedBox(
+        width: 380,
+        child: Text(
+          body,
+          style: Fonts.fontUI.copyWith(
+            // Untitled, it is the question.
+            color: title == null ? p.foreground : p.fgSecondary,
+            height: 1.4,
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text("Cancel"),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: FilledButton.styleFrom(
+            backgroundColor: p.error,
+            foregroundColor: LxColors.grey1000,
+            minimumSize: const Size(96, 44),
+          ),
+          child: Text(action),
+        ),
+      ],
+    ),
+  );
+  return confirmed ?? false;
+}
+
+/// Opens the page `page` builds: pushed on a phone, and in a dialog on a
+/// wide screen, which `page` is told, as a dialog closes where a page goes
+/// back.
+Future<void> openPage(
+  BuildContext context,
+  Widget Function(bool inDialog) page,
+) {
+  final wide = MediaQuery.sizeOf(context).width >= LxBreakpoints.wide;
+  if (!wide) {
+    return Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => page(false)));
+  }
+  return showDialog<void>(
+    context: context,
+    builder: (context) => Dialog(
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 620,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+        ),
+        // A dialog sits clear of the window's insets.
+        child: MediaQuery.removePadding(
+          context: context,
+          removeTop: true,
+          child: page(true),
+        ),
+      ),
+    ),
+  );
+}
+
+/// The body of a single page: a scrollable column of `body`, at most
+/// [LxBreakpoints.mobile] wide and centered, and an optional `bottom`, such as
+/// the page's buttons, which fills what is left of the viewport and sits at
+/// its bottom, clear of the system's insets. From the Lexe app.
+class ScrollableSinglePageBody extends StatelessWidget {
+  const ScrollableSinglePageBody({
+    super.key,
+    required this.body,
+    this.useFullWidth = false,
+    this.padding = const EdgeInsets.symmetric(horizontal: Space.s600),
+    this.bottom,
+    this.bottomPadding = const EdgeInsets.only(bottom: Space.s600),
+    this.lazy = true,
+  });
+
+  final List<Widget> body;
+
+  /// Always the full width, as in a dialog, whose width the screen's doesn't
+  /// tell.
+  final bool useFullWidth;
+
+  final EdgeInsets padding;
+  final Widget? bottom;
+  final EdgeInsets bottomPadding;
+
+  /// Builds each of `body` only as it nears the view. Otherwise all of it is
+  /// built at once, so that any of it can scroll itself into view.
+  final bool lazy;
+
+  @override
+  Widget build(BuildContext context) {
+    const maxWidth = LxBreakpoints.mobile;
+
+    // Centers the page at most `maxWidth` wide.
+    final width = MediaQuery.sizeOf(context).width;
+    final innerPadding = this.useFullWidth || width <= maxWidth
+        ? EdgeInsets.zero
+        : EdgeInsets.symmetric(horizontal: 0.5 * (width - maxWidth));
+
+    // Keeps the bottom widgets clear of system insets, like Android's
+    // navigation bar, which edge-to-edge pages draw underneath.
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final bottomPadding = this.bottomPadding.copyWith(
+      bottom: max(this.bottomPadding.bottom, bottomInset + Space.s200),
+    );
+
+    final bottom = this.bottom;
+    final slivers = <Widget>[
+      if (this.lazy)
+        SliverList.list(children: this.body)
+      else
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: this.body,
+          ),
+        ),
+      if (bottom != null)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(padding: bottomPadding, child: bottom),
+          ),
+        ),
+    ];
+
+    return Padding(
+      padding: this.padding,
+      child: CustomScrollView(
+        primary: true,
+        scrollBehavior: const CupertinoScrollBehavior(),
+        slivers: this.useFullWidth
+            ? slivers
+            : [
+                for (final sliver in slivers)
+                  SliverPadding(
+                    padding: innerPadding,
+                    sliver: SliverConstrainedCrossAxis(
+                      maxExtent: maxWidth,
+                      sliver: sliver,
+                    ),
+                  ),
+              ],
+      ),
+    );
+  }
+}
+
+/// A page's title, beneath the app bar. From the Lexe app.
+class HeadingText extends StatelessWidget {
+  const HeadingText({
+    super.key,
+    required this.text,
+    this.padding = const EdgeInsets.only(top: Space.s400, bottom: Space.s200),
+  });
+
+  final String text;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: this.padding,
+    child: Text(
+      this.text,
+      style: Fonts.fontUI.copyWith(
+        color: LxPalette.of(context).foreground,
+        fontSize: Fonts.size600,
+        fontVariations: [Fonts.weightMedium],
+        letterSpacing: -0.5,
+        height: 1.0,
+      ),
+    ),
+  );
+}
+
+/// What a page is for, beneath its [HeadingText]. From the Lexe app.
+class SubheadingText extends StatelessWidget {
+  const SubheadingText({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    this.text,
+    style: Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size300,
+      height: 1.2,
+    ),
+  );
+}
+
+/// Centers `child`, at most `maxWidth` wide.
+class ReadableWidth extends StatelessWidget {
+  const ReadableWidth({
+    super.key,
+    this.maxWidth = Space.readableWidth,
+    required this.child,
+  });
+
+  final double maxWidth;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: this.maxWidth),
+      child: this.child,
+    ),
+  );
+}
+
+/// A small heading over a section of a list.
+class SectionLabel extends StatelessWidget {
+  const SectionLabel(this.label, {super.key, this.trailing});
+
+  final String label;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Space.s400,
+        Space.s400,
+        Space.s300,
+        Space.s200,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              this.label,
+              style: Fonts.fontUI.copyWith(
+                color: p.fgSecondary,
+                fontSize: Fonts.size100,
+                letterSpacing: 0.4,
+                fontVariations: [Fonts.weightSemiBold],
+              ),
+            ),
+          ),
+          ?this.trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// A card's button, smaller than a page's: the answers to an approval, and
+/// the ways to connect mail or calendar.
+final ButtonStyle smallButton = ButtonStyle(
+  minimumSize: const WidgetStatePropertyAll(Size(84, 38)),
+  padding: const WidgetStatePropertyAll(
+    EdgeInsets.symmetric(horizontal: Space.s400),
+  ),
+  textStyle: WidgetStatePropertyAll(
+    Fonts.fontButton.copyWith(fontSize: Fonts.size200),
+  ),
+  shape: WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: BorderRadius.circular(LxRadius.r300)),
+  ),
+);
+
+/// A small, steady spinner.
+class Spinner extends StatelessWidget {
+  const Spinner({super.key, this.size = 14.0, this.color, this.label});
+
+  final double size;
+  final Color? color;
+
+  /// What a screen reader says of it, where no text beside it does.
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: this.size,
+    child: CircularProgressIndicator(
+      strokeWidth: this.size / 7.0,
+      color: this.color ?? LxPalette.of(context).fgSecondary,
+      semanticsLabel: this.label,
+    ),
+  );
+}
+
+/// `label`, and after 5 s how long it has waited since `since` (unix ms by
+/// this device's clock), kept current each second: "Thinking · 12 s", or
+/// with no label "12 s" and nothing before then.
+class Waited extends StatelessWidget {
+  const Waited({
+    super.key,
+    required this.label,
+    required this.since,
+    required this.builder,
+  });
+
+  final String? label;
+
+  /// None for a label with no clock.
+  final int? since;
+
+  /// The widget that shows the label's text.
+  final Widget Function(String text) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final since = this.since;
+    if (since == null) return this._show(this.label);
+    return ListenableBuilder(
+      listenable: seconds,
+      builder: (context, _) => this._show(waitedLabel(this.label, since)),
+    );
+  }
+
+  Widget _show(String? text) =>
+      text == null ? const SizedBox.shrink() : this.builder(text);
+}
+
+/// `label`, and how long it has waited at `now` since `since`, once that
+/// shows.
+String? waitedLabel(String? label, int since, {DateTime? now}) {
+  final waited = formatWaited(since, now: now);
+  if (waited == null) return label;
+  return label == null ? waited : "$label · $waited";
+}
+
+/// Ticks each second while anything listens: one timer, however many clocks
+/// show, such as [Waited]'s.
+final Listenable seconds = _Seconds();
+
+class _Seconds extends ChangeNotifier {
+  Timer? timer;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    this.timer ??= Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => this.notifyListeners(),
+    );
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (this.hasListeners) return;
+    this.timer?.cancel();
+    this.timer = null;
+  }
+}
+
+/// A thin bar filled to the share used, `value` from 0 to 1, in the warning
+/// color while `warn`.
+class UsageBar extends StatelessWidget {
+  const UsageBar({
+    super.key,
+    required this.value,
+    required this.label,
+    this.warn = false,
+  });
+
+  final double value;
+
+  /// What it measures, for a screen reader.
+  final String label;
+  final bool warn;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return LinearProgressIndicator(
+      value: this.value,
+      minHeight: 8,
+      borderRadius: BorderRadius.circular(4),
+      color: this.warn ? p.warning : p.foreground,
+      backgroundColor: p.sunken,
+      semanticsLabel: this.label,
+    );
+  }
+}
+
+/// A small outlined button's style, for an action beside a line of text.
+ButtonStyle smallOutlined() => OutlinedButton.styleFrom(
+  minimumSize: const Size(56, 32),
+  padding: const EdgeInsets.symmetric(horizontal: Space.s300),
+  visualDensity: VisualDensity.compact,
+  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
+);
+
+/// A warning's box: `child` beside the warning's icon, bordered in its color.
+class WarningCallout extends StatelessWidget {
+  const WarningCallout({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(Space.s300),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.warning),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(LxIcons.warning, size: 18, color: p.warning, fill: 1),
+          ),
+          const SizedBox(width: Space.s200),
+          Expanded(child: this.child),
+        ],
+      ),
+    );
+  }
+}
+
+/// A line of text in the error color, with an icon.
+class ErrorLine extends StatelessWidget {
+  const ErrorLine(this.message, {super.key});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
+        const SizedBox(width: Space.s200),
+        Expanded(
+          child: Text(
+            this.message,
+            style: Fonts.fontUI.copyWith(
+              color: p.error,
+              fontSize: Fonts.size200,
+              height: 1.35,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// That something went through, in the success color. Where the platform
+/// takes no announcements, it is read out as it shows.
+class DoneNote extends StatelessWidget {
+  const DoneNote(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Semantics(
+      liveRegion: !MediaQuery.supportsAnnounceOf(context),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(LxIcons.done, size: 18, color: p.success, fill: 1),
+          const SizedBox(width: Space.s200),
+          Flexible(
+            child: Text(
+              this.text,
+              style: Fonts.fontUI.copyWith(
+                color: p.success,
+                fontSize: Fonts.size200,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// An error's title and message, which [ErrorMessageSection] shows. From
+/// the Lexe app.
+final class ErrorMessage {
+  const ErrorMessage({this.title, this.message})
+    : assert(title != null || message != null);
+
+  final String? title;
+  final String? message;
+
+  /// The title and the message, a line apart.
+  @override
+  String toString() => [?this.title, ?this.message].join("\n");
+
+  @override
+  int get hashCode => Object.hash(this.title, this.message);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ErrorMessage &&
+      other.title == this.title &&
+      other.message == this.message;
+}
+
+/// A card that fades in an error when there is one. A message too long for
+/// it is cut short, and a tap shows it whole; a long press copies the error.
+/// From the Lexe app.
+class ErrorMessageSection extends StatefulWidget {
+  const ErrorMessageSection(this.errorMessage, {super.key});
+
+  /// None while there is no error.
+  final ErrorMessage? errorMessage;
+
+  @override
+  State<ErrorMessageSection> createState() => _ErrorMessageSectionState();
+}
+
+class _ErrorMessageSectionState extends State<ErrorMessageSection> {
+  bool isExpanded = false;
+
+  static const int titleMaxLines = 2;
+  static const int messageMaxLines = 1;
+  static const double padding = Space.s300;
+
+  @override
+  void didUpdateWidget(ErrorMessageSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Another error starts collapsed.
+    if (this.widget.errorMessage != oldWidget.errorMessage) {
+      this.isExpanded = false;
+    }
+  }
+
+  /// Whether `text` takes more than `maxLines` at `maxWidth`.
+  bool overflows(String text, TextStyle style, int maxLines, double maxWidth) {
+    if ("\n".allMatches(text).length + 1 > maxLines) return true;
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: DefaultTextStyle.of(this.context).style.merge(style),
+      ),
+      maxLines: maxLines,
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(this.context),
+    )..layout(maxWidth: maxWidth);
+    final overflows = painter.didExceedMaxLines;
+    painter.dispose();
+    return overflows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final error = this.widget.errorMessage;
+    final title = error?.title;
+    final message = error?.message;
+    final titleStyle = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      fontVariations: [Fonts.weightMedium],
+      height: 1.2,
+      letterSpacing: -0.2,
+    );
+    final messageStyle = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size100,
+      height: 1.3,
+      letterSpacing: -0.1,
+    );
+
+    final card = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      child: error == null
+          ? const SizedBox.shrink()
+          : Card.filled(
+              color: p.surface,
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.hardEdge,
+              child: LayoutBuilder(
+                builder: (context, size) {
+                  final maxWidth = (size.maxWidth - 2 * padding).clamp(
+                    0.0,
+                    double.infinity,
+                  );
+                  final expandable =
+                      maxWidth.isFinite &&
+                      ((message != null &&
+                              this.overflows(
+                                message,
+                                messageStyle,
+                                messageMaxLines,
+                                maxWidth,
+                              )) ||
+                          (title != null &&
+                              this.overflows(
+                                title,
+                                titleStyle,
+                                titleMaxLines,
+                                maxWidth,
+                              )));
+                  final expanded = expandable && this.isExpanded;
+                  return InkWell(
+                    onTap: expandable
+                        ? () => this.setState(
+                            () => this.isExpanded = !this.isExpanded,
+                          )
+                        : null,
+                    onLongPress: () =>
+                        copyText(context, error.toString(), what: "Error"),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        padding,
+                        padding,
+                        padding,
+                        expandable ? Space.s100 : padding,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (title != null)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                bottom: message != null ? Space.s200 : 0,
+                              ),
+                              child: Text(
+                                title,
+                                maxLines: expanded ? 4 : titleMaxLines,
+                                overflow: TextOverflow.ellipsis,
+                                style: titleStyle,
+                              ),
+                            ),
+                          if (message != null)
+                            Text(
+                              message,
+                              maxLines: expanded ? 100 : messageMaxLines,
+                              overflow: TextOverflow.ellipsis,
+                              style: messageStyle,
+                            ),
+                          if (expandable)
+                            Icon(
+                              expanded
+                                  ? LxIcons.chevronUp
+                                  : LxIcons.chevronDown,
+                              color: p.foreground,
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+    );
+    // Where the platform takes no announcements, a live region reads each
+    // error out as it shows.
+    return Semantics(
+      container: true,
+      liveRegion: !MediaQuery.supportsAnnounceOf(context),
+      child: card,
+    );
+  }
+}
+
+/// A password field, whose text the user can reveal.
+class PasswordField extends StatefulWidget {
+  const PasswordField({
+    super.key,
+    required this.controller,
+    required this.label,
+    this.focusNode,
+    this.autofocus = false,
+    this.enabled = true,
+    this.newPassword = false,
+    this.errorText,
+    this.onSubmitted,
+    this.scrollPadding = const EdgeInsets.all(20),
+  });
+
+  final TextEditingController controller;
+  final String label;
+  final FocusNode? focusNode;
+  final bool autofocus;
+  final bool enabled;
+
+  /// A password being set, for password managers to offer one.
+  final bool newPassword;
+  final String? errorText;
+  final VoidCallback? onSubmitted;
+
+  /// The room kept in view around the caret, as `TextField`'s.
+  final EdgeInsets scrollPadding;
+
+  @override
+  State<PasswordField> createState() => _PasswordFieldState();
+}
+
+class _PasswordFieldState extends State<PasswordField> {
+  bool obscured = true;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: this.widget.controller,
+    focusNode: this.widget.focusNode,
+    autofocus: this.widget.autofocus,
+    enabled: this.widget.enabled,
+    obscureText: this.obscured,
+    scrollPadding: this.widget.scrollPadding,
+    autocorrect: false,
+    enableSuggestions: false,
+    autofillHints: [
+      this.widget.newPassword
+          ? AutofillHints.newPassword
+          : AutofillHints.password,
+    ],
+    textInputAction: TextInputAction.done,
+    onSubmitted: (_) => this.widget.onSubmitted?.call(),
+    decoration: InputDecoration(
+      labelText: this.widget.label,
+      errorText: this.widget.errorText,
+      errorMaxLines: 3,
+      suffixIcon: Padding(
+        padding: const EdgeInsets.only(right: Space.s100),
+        child: IconButton(
+          tooltip: this.obscured ? "Show password" : "Hide password",
+          icon: Icon(
+            this.obscured ? LxIcons.visibility : LxIcons.visibilityOff,
+            size: 20,
+          ),
+          onPressed: () => this.setState(() => this.obscured = !this.obscured),
+        ),
+      ),
+    ),
+  );
+}
+
+/// The core's verdict on a new password, as the user types: why it breaks
+/// the rules, or that it is strong enough. Calls `onVerdict` with whether it
+/// passes.
+class PasswordVerdict extends StatefulWidget {
+  const PasswordVerdict({
+    super.key,
+    required this.password,
+    this.email,
+    required this.onVerdict,
+  });
+
+  /// The scroll padding of the field above a verdict. Its bottom leaves room
+  /// under the caret for the field's lower half, the gap and three lines of
+  /// verdict, so that the verdict stays above a phone's keyboard as the
+  /// password is typed.
+  static const fieldScrollPadding = EdgeInsets.fromLTRB(20, 20, 20, 100);
+
+  final TextEditingController password;
+
+  /// Counts against the password's strength, as it does when signing up.
+  final TextEditingController? email;
+  final ValueChanged<bool> onVerdict;
+
+  @override
+  State<PasswordVerdict> createState() => _PasswordVerdictState();
+}
+
+class _PasswordVerdictState extends State<PasswordVerdict> {
+  Timer? debounce;
+
+  /// What the core said of the password as it was when asked.
+  String? problem;
+  bool checked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    this.widget.password.addListener(this.onChanged);
+    this.widget.email?.addListener(this.onChanged);
+    // A form shown again, as after a sign-up the server refused, keeps its
+    // password: say what the core makes of it at once.
+    if (this.widget.password.text.isNotEmpty) unawaited(this.check());
+  }
+
+  @override
+  void dispose() {
+    this.debounce?.cancel();
+    this.widget.password.removeListener(this.onChanged);
+    this.widget.email?.removeListener(this.onChanged);
+    super.dispose();
+  }
+
+  void onChanged() {
+    this.debounce?.cancel();
+    if (this.checked) {
+      this.setState(() => this.checked = false);
+      this.widget.onVerdict(false);
+    }
+    this.debounce = Timer(const Duration(milliseconds: 250), () {
+      unawaited(this.check());
+    });
+  }
+
+  Future<void> check() async {
+    final password = this.widget.password.text;
+    final email = this.widget.email?.text.trim();
+    if (password.isEmpty) return;
+    final verdict = await rs.checkPassword(
+      password: password,
+      email: (email?.isEmpty ?? true) ? null : email,
+    );
+    final problem = verdict?.message;
+    // The text changed while the core checked it.
+    if (!this.mounted || password != this.widget.password.text) return;
+    this.setState(() {
+      this.problem = problem;
+      this.checked = true;
+    });
+    this.widget.onVerdict(problem == null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final (icon, color, text) = switch ((this.checked, this.problem)) {
+      (false, _) => (
+        LxIcons.shield,
+        p.fgTertiary,
+        "At least 10 characters, and hard to guess. It is the only lock on "
+            "your data.",
+      ),
+      (true, null) => (LxIcons.done, p.success, "Strong password"),
+      (true, final String problem) => (LxIcons.warning, p.error, problem),
+    };
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 150),
+      child: Row(
+        key: ValueKey(text),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: color, fill: 1),
+          const SizedBox(width: Space.s200),
+          Expanded(
+            child: Text(
+              text,
+              style: Fonts.fontUI.copyWith(
+                fontSize: Fonts.size200,
+                height: 1.35,
+                color: this.checked ? color : p.fgSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A filled button: its label centered, and its icon, if any, at its right.
+/// From the Lexe app.
+class LxFilledButton extends StatelessWidget {
+  const LxFilledButton({
+    super.key,
+    required this.onTap,
+    this.label,
+    this.icon,
+    this.style,
+  });
+
+  final Widget? label;
+  final Widget? icon;
+  final VoidCallback? onTap;
+  final ButtonStyle? style;
+
+  @override
+  Widget build(BuildContext context) => FilledButton(
+    onPressed: this.onTap,
+    style: this.style,
+    child: ButtonChild(label: this.label, icon: this.icon),
+  );
+}
+
+/// A button's label, centered, and its icon, if any, at its right. From the
+/// Lexe app.
+class ButtonChild extends StatelessWidget {
+  const ButtonChild({super.key, this.label, this.icon})
+    : assert(label != null || icon != null);
+
+  final Widget? label;
+  final Widget? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = this.label;
+    final icon = this.icon;
+    if (label == null) return icon!;
+    if (icon == null) return label;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        label,
+        Align(alignment: Alignment.centerRight, child: icon),
+      ],
+    );
+  }
+}
+
+/// Content that scrolls sideways when it is wider than the space there is,
+/// with its cut edges faded to show that there is more.
+class SidewaysScroll extends StatefulWidget {
+  const SidewaysScroll({super.key, this.padding, required this.child});
+
+  final EdgeInsets? padding;
+  final Widget child;
+
+  @override
+  State<SidewaysScroll> createState() => _SidewaysScrollState();
+}
+
+class _SidewaysScrollState extends State<SidewaysScroll> {
+  /// Whether content is cut off at each edge.
+  bool cutLeft = false;
+  bool cutRight = false;
+
+  /// The width of a cut edge's fade.
+  static const double fade = 32.0;
+
+  bool onMetrics(ScrollMetrics metrics) {
+    final cutLeft = metrics.extentBefore > 0.5;
+    final cutRight = metrics.extentAfter > 0.5;
+    if (cutLeft != this.cutLeft || cutRight != this.cutRight) {
+      this.setState(() {
+        this.cutLeft = cutLeft;
+        this.cutRight = cutRight;
+      });
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const opaque = Color(0xff000000);
+    const clear = Color(0x00000000);
+    final scroll = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: this.widget.padding,
+      child: this.widget.child,
+    );
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) => this.onMetrics(notification.metrics),
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (notification) => this.onMetrics(notification.metrics),
+        child: !this.cutLeft && !this.cutRight
+            ? scroll
+            : ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) {
+                  final stop = (fade / bounds.width).clamp(0.0, 0.5);
+                  return LinearGradient(
+                    colors: [
+                      this.cutLeft ? clear : opaque,
+                      opaque,
+                      opaque,
+                      this.cutRight ? clear : opaque,
+                    ],
+                    stops: [0.0, stop, 1.0 - stop, 1.0],
+                  ).createShader(bounds);
+                },
+                child: scroll,
+              ),
+      ),
+    );
+  }
+}

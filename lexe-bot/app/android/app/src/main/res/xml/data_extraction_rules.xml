@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backups and device transfers, from Android 12: as backup_rules.xml. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="secrets/device" />
+        <exclude domain="file" path="secrets/device.new" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="secrets/device" />
+        <exclude domain="file" path="secrets/device.new" />
+    </device-transfer>
+</data-extraction-rules>

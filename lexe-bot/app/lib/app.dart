@@ -1,0 +1,373 @@
+// The app: its themes, its menus and shortcuts, the screen the session calls
+// for, and over it, an update that is ready.
+
+import 'dart:async' show StreamSubscription, Timer;
+
+import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AwaitingCodeSessionView,
+        ErrorView,
+        FailedSessionView,
+        LockedSessionView,
+        OpenElsewhereSessionView,
+        ReadySessionView,
+        RecoveryCodeSessionView,
+        RunView,
+        SessionTask,
+        SignedOutSessionView,
+        StartingSessionView,
+        UpdateRequiredSessionView,
+        WorkingSessionView;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show GestureBinding;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
+import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/route/home.dart' show HomeShell;
+import 'package:lexe_bot/route/signed_out.dart'
+    show
+        FailedPage,
+        OpenElsewherePage,
+        RecoveryCodePage,
+        SignedOutFlow,
+        UnlockPage,
+        UpdateReadyPage,
+        UpdateRequiredPage;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
+import 'package:lexe_bot/updater.dart' show UpdateReady, Updater;
+import 'package:lexe_bot/widget/components.dart' show LxLogo, isDesktop;
+
+class LexeBotApp extends StatelessWidget {
+  LexeBotApp({
+    super.key,
+    required this.store,
+    Appearance? appearance,
+    this.onRestart,
+    this.updater,
+  }) : this.appearance = appearance ?? Appearance(ThemeMode.system);
+
+  final ClientStore store;
+
+  /// The theme, as chosen on this device.
+  final Appearance appearance;
+
+  /// Starts the client again, as after it `failed`.
+  final VoidCallback? onRestart;
+
+  /// The Mac app's, in a build that has one.
+  final Updater? updater;
+
+  @override
+  Widget build(BuildContext context) => AppearanceScope(
+    appearance: this.appearance,
+    child: ValueListenableBuilder(
+      valueListenable: this.appearance,
+      builder: (context, themeMode, _) => MaterialApp(
+        title: "lexe.bot",
+        debugShowCheckedModeBanner: false,
+        theme: LxTheme.light(),
+        darkTheme: LxTheme.dark(),
+        themeMode: themeMode,
+        builder: (context, child) => _TitleBarInset(
+          child: switch (this.updater) {
+            null => child!,
+            final updater => UpdateGate(
+              store: this.store,
+              updater: updater,
+              child: child!,
+            ),
+          },
+        ),
+        home: SessionGate(
+          store: this.store,
+          onRestart: this.onRestart,
+          updater: this.updater,
+        ),
+      ),
+    ),
+  );
+}
+
+/// On macOS the window's content runs under its transparent title bar, so
+/// the bar's height is padding at the top, which app bars and safe areas
+/// keep clear.
+class _TitleBarInset extends StatelessWidget {
+  const _TitleBarInset({required this.child});
+
+  /// The title bar's height, with the traffic lights.
+  static const double height = 28.0;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (defaultTargetPlatform != TargetPlatform.macOS) return this.child;
+    final media = MediaQuery.of(context);
+    EdgeInsets inset(EdgeInsets padding) =>
+        padding.copyWith(top: padding.top + height);
+    return MediaQuery(
+      data: media.copyWith(
+        padding: inset(media.padding),
+        viewPadding: inset(media.viewPadding),
+      ),
+      child: this.child,
+    );
+  }
+}
+
+/// The screen for the session: the signed-out flow, the recovery code,
+/// unlocking, or the chats. Leaving `ready` closes every page opened over
+/// the chats. Errors no view shows appear for a moment at the bottom.
+class SessionGate extends StatefulWidget {
+  const SessionGate({
+    super.key,
+    required this.store,
+    this.onRestart,
+    this.updater,
+  });
+
+  final ClientStore store;
+
+  final VoidCallback? onRestart;
+
+  final Updater? updater;
+
+  @override
+  State<SessionGate> createState() => _SessionGateState();
+}
+
+class _SessionGateState extends State<SessionGate> {
+  ClientStore get store => this.widget.store;
+  late final StreamSubscription<ErrorView> errors;
+  bool wasReady = false;
+
+  /// The account number of the last lock, for the unlock that follows it.
+  String lockedAccount = "";
+
+  late final AppLifecycleListener lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    this.store.session.addListener(this.onSession);
+    this.errors = this.store.errors.listen(this.showError);
+    this.tellZone();
+    this.lifecycle = AppLifecycleListener(onResume: this.tellZone);
+  }
+
+  @override
+  void dispose() {
+    this.lifecycle.dispose();
+    this.store.session.removeListener(this.onSession);
+    this.errors.cancel().ignore();
+    super.dispose();
+  }
+
+  /// Tells the client this device's time zone, which each message carries:
+  /// at start, and on each return to the app, as a trip may have changed it.
+  void tellZone() =>
+      this.store.dispatch(rs.SetTimeZoneIntent(tz: app_rs.localTimeZone()));
+
+  void onSession() {
+    final ready = this.store.session.value is ReadySessionView;
+    if (this.wasReady && !ready) {
+      Navigator.of(this.context).popUntil((route) => route.isFirst);
+    }
+    this.wasReady = ready;
+  }
+
+  void showError(ErrorView error) {
+    ScaffoldMessenger.of(this.context).showSnackBar(
+      SnackBar(content: Text(error.message), width: isDesktop ? 420 : null),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: this.store.session,
+    builder: (context, session, _) {
+      if (session case LockedSessionView(:final account)) {
+        this.lockedAccount = account;
+      }
+      return switch (session) {
+        null || StartingSessionView() => const _Splash(),
+        final WorkingSessionView working
+            when working.task == SessionTask.unlock =>
+          UnlockPage(
+            store: this.store,
+            account: this.lockedAccount,
+            working: working,
+          ),
+        SignedOutSessionView() ||
+        AwaitingCodeSessionView() ||
+        WorkingSessionView() => SignedOutFlow(
+          store: this.store,
+          session: session,
+        ),
+        RecoveryCodeSessionView(:final account, :final code, :final email) =>
+          RecoveryCodePage(
+            store: this.store,
+            account: account,
+            code: code,
+            email: email,
+          ),
+        LockedSessionView(:final account, :final error) => UnlockPage(
+          store: this.store,
+          account: account,
+          error: error,
+        ),
+        ReadySessionView() => HomeShell(store: this.store),
+        OpenElsewhereSessionView(:final error) => OpenElsewherePage(
+          onUseHere: () => this.store.dispatch(const rs.UseHereIntent()),
+          error: error,
+        ),
+        FailedSessionView(:final error) => FailedPage(
+          error: error,
+          onRestart: this.widget.onRestart,
+        ),
+        UpdateRequiredSessionView(:final message) => UpdateRequiredPage(
+          message: message,
+          updater: this.widget.updater,
+          drafts: this.store.drafts,
+        ),
+      };
+    },
+  );
+}
+
+/// Over the app, the page of an update that is ready, once the app has seen
+/// no key or pointer input for [quietTime] and no chat's turn runs, so that
+/// it interrupts neither the user's typing nor a turn they follow. Once
+/// shown, the page stays until "Later" hides it for a day. The must-update
+/// page has its own restart.
+class UpdateGate extends StatefulWidget {
+  const UpdateGate({
+    super.key,
+    required this.store,
+    required this.updater,
+    required this.child,
+  });
+
+  final ClientStore store;
+  final Updater updater;
+
+  /// The app's navigator, kept as it is under the page.
+  final Widget child;
+
+  static const Duration quietTime = Duration(minutes: 1);
+
+  @override
+  State<UpdateGate> createState() => _UpdateGateState();
+}
+
+class _UpdateGateState extends State<UpdateGate> {
+  late final Listenable changes = Listenable.merge([
+    this.widget.updater.state,
+    this.widget.store.session,
+    this.widget.store.chats,
+  ]);
+  bool showing = false;
+
+  /// Active until the app has seen no input for [UpdateGate.quietTime].
+  late Timer quiet;
+
+  /// Ends the day that "Later" hides the page for.
+  Timer? later;
+
+  /// A turn's runs that the page waits out.
+  static const Set<RunView> running = {
+    RunView.queued,
+    RunView.thinking,
+    RunView.tool,
+    RunView.waking,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    this.quiet = Timer(UpdateGate.quietTime, this.onChange);
+    this.changes.addListener(this.onChange);
+    // Every key and pointer event the app gets, wherever it goes.
+    HardwareKeyboard.instance.addHandler(this.onKey);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(this.onPointer);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(this.onKey);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(this.onPointer);
+    this.changes.removeListener(this.onChange);
+    this.quiet.cancel();
+    this.later?.cancel();
+    super.dispose();
+  }
+
+  bool shows() =>
+      this.widget.updater.state.value is UpdateReady &&
+      this.later == null &&
+      this.widget.store.session.value is! UpdateRequiredSessionView &&
+      (this.showing ||
+          (!this.quiet.isActive &&
+              !this.widget.store.chats.value.any(
+                (chat) => running.contains(chat.run),
+              )));
+
+  void onChange() {
+    final shows = this.shows();
+    if (shows != this.showing) this.setState(() => this.showing = shows);
+  }
+
+  bool onKey(KeyEvent _) {
+    this.restartQuiet();
+    // A key handled here would type nothing.
+    return false;
+  }
+
+  void onPointer(PointerEvent _) => this.restartQuiet();
+
+  void restartQuiet() {
+    this.quiet.cancel();
+    this.quiet = Timer(UpdateGate.quietTime, this.onChange);
+  }
+
+  void hideForADay() {
+    this.later = Timer(const Duration(days: 1), () {
+      this.later = null;
+      this.onChange();
+    });
+    this.onChange();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      Visibility(
+        visible: !this.showing,
+        maintainState: true,
+        child: this.widget.child,
+      ),
+      if (this.widget.updater.state.value case UpdateReady(
+        :final version,
+      ) when this.showing)
+        UpdateReadyPage(
+          version: version,
+          onRestart: () =>
+              this.widget.updater.install(this.widget.store.drafts),
+          onLater: this.hideForADay,
+        ),
+    ],
+  );
+}
+
+class _Splash extends StatelessWidget {
+  const _Splash();
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(
+    body: Center(child: LxLogo(size: Fonts.size700)),
+  );
+}

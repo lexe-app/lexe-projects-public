@@ -1,0 +1,398 @@
+// @vitest-environment happy-dom
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type {
+  DesktopClosed,
+  DesktopStep,
+  DesktopViewEvent,
+  HomeView,
+  SessionView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { views } from "../lib/views.svelte";
+import { render } from "../test/mount.svelte";
+import { CLOSE_CODES, type Desktop, type DesktopChannel } from "./channel";
+import DesktopView from "./DesktopView.svelte";
+import type { Screen } from "./screen";
+
+/** The client's view of a desktop, which tells what the test has it tell. */
+class FakeDesktop implements Desktop {
+  sent: number[][] = [];
+  inputs = 0;
+  hidden: boolean[] = [];
+  controls: boolean[] = [];
+  closed = false;
+  freed = false;
+  #events: DesktopViewEvent[] = [];
+  #waiting: ((event: DesktopViewEvent) => void) | null = null;
+
+  tell(event: DesktopViewEvent) {
+    const waiting = this.#waiting;
+    this.#waiting = null;
+    if (waiting) waiting(event);
+    else this.#events.push(event);
+  }
+
+  next(): Promise<DesktopViewEvent> {
+    const event = this.#events.shift();
+    if (event) return Promise.resolve(event);
+    return new Promise((resolve) => {
+      this.#waiting = resolve;
+    });
+  }
+
+  send(data: Uint8Array) {
+    this.sent.push([...data]);
+  }
+
+  input() {
+    this.inputs += 1;
+  }
+
+  setHidden(hidden: boolean) {
+    this.hidden.push(hidden);
+  }
+
+  setControl(take: boolean) {
+    this.controls.push(take);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  free() {
+    this.freed = true;
+  }
+}
+
+/** noVNC's screen over a stream's channel: what it heard, and how it ended. */
+class FakeScreen extends EventTarget implements Screen {
+  viewOnly = true;
+  focused = 0;
+  disconnected = false;
+  received: number[][] = [];
+  closedWith: number | null = null;
+
+  constructor(readonly channel: DesktopChannel) {
+    super();
+    channel.onmessage = (e) => this.received.push([...new Uint8Array(e.data)]);
+    channel.onclose = (e) => {
+      this.closedWith = e.code;
+    };
+  }
+
+  focus() {
+    this.focused += 1;
+  }
+
+  disconnect() {
+    this.disconnected = true;
+  }
+}
+
+const cloud: HomeView = {
+  id: "cloud",
+  name: "Cloud",
+  kind: "cloud",
+  state: { kind: "online", computer: "ready" },
+  selected: true,
+  disk: null,
+  deletion: null,
+  sandbox: null,
+  update: null,
+  files_gone_before: null,
+  connections: [],
+  connect: { can: null, flow: null },
+  files: { folder: null, file: null, changes_files: false },
+  memory: { text: "", max_len: 8000, changed: null },
+  secrets: { kept: [], change: null },
+};
+
+const ready = { kind: "ready", account: {} } as unknown as SessionView;
+
+beforeEach(() => {
+  views.session = ready;
+  views.homes = [cloud];
+});
+
+afterEach(() => {
+  views.session = null;
+  views.homes = [];
+});
+
+/** Lets the dialog take what the view told. */
+async function settle() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  flushSync();
+}
+
+/** The dialog over a fake view of the cloud home's desktop. */
+function open(opener?: HTMLElement) {
+  const desktops: FakeDesktop[] = [];
+  const screens: FakeScreen[] = [];
+  let closes = 0;
+  const shown = render(DesktopView, {
+    home: "cloud",
+    opener,
+    open: async () => {
+      const desktop = new FakeDesktop();
+      desktops.push(desktop);
+      return desktop;
+    },
+    show: (_target: HTMLElement, channel: DesktopChannel) => {
+      const screen = new FakeScreen(channel);
+      screens.push(screen);
+      return screen;
+    },
+    onclose: () => {
+      closes += 1;
+    },
+  });
+  const dialog = shown.target.querySelector("dialog")!;
+  const desktop = () => desktops.at(-1)!;
+  /** Has the view tell `event`, and the dialog take it. */
+  const tell = async (event: DesktopViewEvent) => {
+    desktop().tell(event);
+    await settle();
+  };
+  const step = (step: DesktopStep) => tell({ kind: "step", step });
+  const closed = (cause: DesktopClosed, why: string) =>
+    tell({ kind: "closed", cause, why });
+  const status = () => dialog.querySelector('[role="status"]')?.textContent;
+  return {
+    ...shown,
+    dialog,
+    desktops,
+    desktop,
+    screens,
+    tell,
+    step,
+    closed,
+    status: () => status()?.trim(),
+    closes: () => closes,
+  };
+}
+
+/** The page's Desktop button, unfocused, as Safari leaves a pressed one. */
+function desktopButton() {
+  return document.body.appendChild(document.createElement("button"));
+}
+
+/** Presses Escape: whether the dialog let it close. */
+function pressEscape(dialog: HTMLDialogElement) {
+  const event = new Event("cancel", { cancelable: true });
+  dialog.dispatchEvent(event);
+  return !event.defaultPrevented;
+}
+
+describe("DesktopView", () => {
+  it("says each step on the way, then shows the screen view only", async () => {
+    const shown = open();
+    await settle();
+    expect(shown.lines()).toContain("Desktop");
+    expect(shown.lines()).toContain("Cloud");
+    expect(shown.text()).toContain("Waking the desktop…");
+    expect(shown.status()).toBe("View only");
+    expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
+
+    await shown.step("checking");
+    expect(shown.text()).toContain("Checking the desktop's host…");
+    await shown.step("connecting");
+    expect(shown.text()).toContain("Connecting to the desktop…");
+    expect(shown.screens).toEqual([]);
+
+    await shown.step("open");
+    expect(shown.text()).not.toContain("Connecting");
+    const [screen] = shown.screens;
+    expect(screen.viewOnly).toBe(true);
+    expect(shown.control("Take control").hasAttribute("disabled")).toBe(false);
+
+    // The stream goes both ways through the view.
+    await shown.tell({ kind: "data", data: new Uint8Array([1, 2, 3]) });
+    expect(screen.received).toEqual([[1, 2, 3]]);
+    screen.channel.send(new Uint8Array([4, 5]));
+    expect(shown.desktop().sent).toEqual([[4, 5]]);
+    expect(shown.desktop().hidden).toEqual([false]);
+  });
+
+  it("takes the control, in which Escape goes to the desktop", async () => {
+    const waits = "Your agent's browser waits while you have control.";
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    const [screen] = shown.screens;
+    expect(pressEscape(shown.dialog)).toBe(true);
+    expect(shown.lines()).not.toContain(waits);
+
+    shown.click("Take control");
+    expect(screen.viewOnly).toBe(false);
+    expect(screen.focused).toBe(1);
+    expect(shown.status()).toBe("You have control");
+    expect(shown.lines()).toContain(waits);
+    expect(shown.lines()).toContain("Your keys go to the desktop, Escape too.");
+    expect(pressEscape(shown.dialog)).toBe(false);
+    expect(shown.desktop().controls).toEqual([true]);
+
+    shown.click("Stop controlling");
+    expect(screen.viewOnly).toBe(true);
+    expect(shown.status()).toBe("View only");
+    expect(shown.lines()).not.toContain(waits);
+    expect(pressEscape(shown.dialog)).toBe(true);
+    expect(shown.desktop().controls).toEqual([true, false]);
+  });
+
+  it("shows no pointer view only, also once control ends", async () => {
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    const screen = shown.dialog.querySelector(".screen")!;
+    expect(screen.classList).toContain("view-only");
+    shown.click("Take control");
+    expect(screen.classList).not.toContain("view-only");
+    shown.click("Stop controlling");
+    expect(screen.classList).toContain("view-only");
+  });
+
+  it("reports input anywhere in the dialog, also view only", async () => {
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    const header = shown.dialog.querySelector("header")!;
+    header.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+    shown.dialog.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", bubbles: true }),
+    );
+    expect(shown.desktop().inputs).toBe(2);
+  });
+
+  it("lets a dropped stream go and shows the next, as it was", async () => {
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    shown.click("Take control");
+    const [first] = shown.screens;
+
+    await shown.step("reconnecting");
+    expect(first.disconnected).toBe(true);
+    expect(first.closedWith).toBe(CLOSE_CODES.dropped);
+    expect(shown.text()).toContain("Reconnecting to the desktop…");
+
+    await shown.step("open");
+    const [, second] = shown.screens;
+    expect(second.viewOnly).toBe(false);
+    expect(second.focused).toBe(1);
+    await shown.tell({ kind: "data", data: new Uint8Array([7]) });
+    expect(second.received).toEqual([[7]]);
+    expect(first.received).toEqual([]);
+  });
+
+  it("offers to wake a desktop that went to sleep", async () => {
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    await shown.closed("slept", "The desktop went to sleep.");
+    expect(shown.screens[0].closedWith).toBe(CLOSE_CODES.dropped);
+    expect(shown.lines()).toContain("The desktop went to sleep.");
+    expect(shown.status()).toBe("Closed");
+    expect(document.activeElement?.textContent?.trim()).toBe("Wake it");
+
+    shown.click("Wake it");
+    await settle();
+    expect(shown.desktops[0].freed).toBe(true);
+    expect(shown.desktops).toHaveLength(2);
+    expect(shown.text()).toContain("Waking the desktop…");
+    expect(shown.text()).not.toContain("went to sleep");
+  });
+
+  it("ends a tampered stream for good", async () => {
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    const why = "A message from the host failed to verify.";
+    await shown.closed("tampered", why);
+    expect(shown.screens[0].closedWith).toBe(CLOSE_CODES.tampered);
+    expect(shown.lines()).toContain(why);
+    expect(shown.text()).not.toContain("Wake it");
+    expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
+  });
+
+  it("closes the view when noVNC can't show the stream", async () => {
+    const shown = open();
+    await settle();
+    await shown.step("open");
+    shown.screens[0].dispatchEvent(new Event("disconnect"));
+    flushSync();
+    expect(shown.desktop().closed).toBe(true);
+    await shown.closed("person", "Closed.");
+    expect(shown.lines()).toContain("The desktop's screen couldn't be shown.");
+    expect(shown.screens[0].disconnected).toBe(false);
+  });
+
+  it("holds the view while the tab is hidden", async () => {
+    const shown = open();
+    await settle();
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: false,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(shown.desktop().hidden).toEqual([false, true, false]);
+  });
+
+  it("closes the view on Close and on Back", async () => {
+    for (const leave of ["close", "back"]) {
+      const shown = open();
+      await settle();
+      await shown.step("open");
+      if (leave === "close") {
+        shown.dialog
+          .querySelector<HTMLElement>('[aria-label="Close"]')!
+          .click();
+      } else {
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+      await settle();
+      expect(shown.desktop().closed).toBe(true);
+      expect(shown.desktop().freed).toBe(true);
+      expect(shown.screens[0].closedWith).toBe(CLOSE_CODES.closed);
+      expect(shown.closes()).toBe(1);
+    }
+  });
+
+  it("gives the focus back to the control that opened it", async () => {
+    const opener = desktopButton();
+    const shown = open(opener);
+    await settle();
+    expect(pressEscape(shown.dialog)).toBe(true);
+    shown.dialog.close();
+    await settle();
+    expect(shown.closes()).toBe(1);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closes by itself as the account locks or signs out", async () => {
+    const left: SessionView[] = [
+      { kind: "locked", account: "1234 567 894", error: null } as SessionView,
+      { kind: "signed_out", error: null } as SessionView,
+    ];
+    for (const session of left) {
+      views.session = ready;
+      const shown = open();
+      await settle();
+      await shown.step("open");
+
+      views.session = session;
+      flushSync();
+      await settle();
+      expect(shown.dialog.open).toBe(false);
+      expect(shown.closes()).toBe(1);
+      expect(shown.desktop().closed).toBe(true);
+      expect(shown.desktop().freed).toBe(true);
+    }
+  });
+});

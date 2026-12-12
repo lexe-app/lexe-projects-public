@@ -1,0 +1,266 @@
+import { describe, expect, it } from "vitest";
+import type { Block } from "../../wasm/lexe_bot_wasm.js";
+import {
+  applyBlocks,
+  type BlockList,
+  effectsAfter,
+  endsTurn,
+  foldApprovals,
+  NO_BLOCKS,
+  openChat,
+  tryAgainFrom,
+} from "./blocks";
+
+function user(key: string, text = key): Block {
+  return {
+    key,
+    at: 1,
+    content: {
+      kind: "user",
+      node: key,
+      text,
+      attachments: [],
+      mine: true,
+      routine: null,
+      branches: null,
+    },
+  };
+}
+
+const keysOf = (list: BlockList) => list.items.map((b) => b.key);
+const textOf = (list: BlockList, key: string) => {
+  const content = list.items.find((b) => b.key === key)?.content;
+  return content?.kind === "user" ? content.text : undefined;
+};
+
+const chat = "aa";
+const full = (keys: string[]) =>
+  applyBlocks(openChat(NO_BLOCKS, chat), {
+    kind: "blocks",
+    chat,
+    keys,
+    blocks: keys.map((k) => user(k)),
+  });
+
+describe("applyBlocks", () => {
+  it("takes a chat's first blocks in order", () => {
+    expect(keysOf(full(["a", "b", "c"]))).toEqual(["a", "b", "c"]);
+  });
+
+  it("merges changed blocks in place, keeping the others", () => {
+    const list = full(["a", "b", "c"]);
+    const next = applyBlocks(list, {
+      kind: "blocks",
+      chat,
+      keys: null,
+      blocks: [user("b", "edited")],
+    });
+    expect(keysOf(next)).toEqual(["a", "b", "c"]);
+    expect(textOf(next, "b")).toBe("edited");
+    // Unchanged blocks are the same objects, so they don't rerender.
+    expect(next.items[0]).toBe(list.items[0]);
+    expect(next.items[2]).toBe(list.items[2]);
+  });
+
+  it("adds a new block where the keys put it", () => {
+    const list = full(["a", "c"]);
+    const next = applyBlocks(list, {
+      kind: "blocks",
+      chat,
+      keys: ["a", "b", "c"],
+      blocks: [user("b")],
+    });
+    expect(keysOf(next)).toEqual(["a", "b", "c"]);
+  });
+
+  it("reorders by the keys", () => {
+    const list = full(["a", "b", "c"]);
+    const next = applyBlocks(list, {
+      kind: "blocks",
+      chat,
+      keys: ["c", "a", "b"],
+      blocks: [],
+    });
+    expect(keysOf(next)).toEqual(["c", "a", "b"]);
+    expect(next.items[0]).toBe(list.items[2]);
+  });
+
+  it("drops a block whose key is missing", () => {
+    const list = full(["a", "pending", "b"]);
+    const next = applyBlocks(list, {
+      kind: "blocks",
+      chat,
+      keys: ["a", "b", "c"],
+      blocks: [user("c")],
+    });
+    expect(keysOf(next)).toEqual(["a", "b", "c"]);
+  });
+
+  it("appends a new block that comes without the keys", () => {
+    const next = applyBlocks(full(["a"]), {
+      kind: "blocks",
+      chat,
+      keys: null,
+      blocks: [user("b")],
+    });
+    expect(keysOf(next)).toEqual(["a", "b"]);
+  });
+
+  it("starts over for another chat's blocks", () => {
+    const next = applyBlocks(full(["a", "b"]), {
+      kind: "blocks",
+      chat: "bb",
+      keys: ["x"],
+      blocks: [user("x")],
+    });
+    expect(next.chat).toBe("bb");
+    expect(keysOf(next)).toEqual(["x"]);
+  });
+});
+
+describe("openChat", () => {
+  it("empties the list when another chat opens", () => {
+    const list = full(["a", "b"]);
+    expect(openChat(list, "bb")).toEqual({ chat: "bb", items: [] });
+    expect(openChat(list, null)).toEqual({ chat: null, items: [] });
+  });
+
+  it("keeps the list when the same chat updates", () => {
+    const list = full(["a", "b"]);
+    expect(openChat(list, chat)).toBe(list);
+  });
+
+  it("then takes all of the new chat's blocks", () => {
+    const switched = openChat(full(["a", "b"]), "bb");
+    const next = applyBlocks(switched, {
+      kind: "blocks",
+      chat: "bb",
+      keys: ["x", "y"],
+      blocks: [user("x"), user("y")],
+    });
+    expect(keysOf(next)).toEqual(["x", "y"]);
+  });
+});
+
+describe("a turn's blocks", () => {
+  const reply = (key: string): Block => ({
+    key,
+    at: 1,
+    content: {
+      kind: "assistant",
+      node: key,
+      markdown: [],
+      streaming: false,
+      model: "m",
+      branches: null,
+    },
+  });
+  const effect = (key: string, what: string): Block => ({
+    key,
+    at: 1,
+    content: { kind: "effect", node: key, what, detail: "{}" },
+  });
+  const items = [
+    user("u1"),
+    reply("r1"),
+    effect("e1", "Sent an email"),
+    reply("r2"),
+    user("u2"),
+    reply("r3"),
+  ];
+
+  it("ends at its last reply", () => {
+    expect(endsTurn(items, 1)).toBe(false);
+    expect(endsTurn(items, 3)).toBe(true);
+    expect(endsTurn(items, 5)).toBe(true);
+  });
+
+  it("names what the agent did after a block", () => {
+    expect(effectsAfter(items, 0)).toEqual(["Sent an email"]);
+    expect(effectsAfter(items, 3)).toEqual([]);
+  });
+
+  it("tries a turn again only while its end ends the chat", () => {
+    const end: Block = {
+      key: "end",
+      at: null,
+      content: {
+        kind: "turn_end",
+        outcome: { kind: "no_answer" },
+        branches: null,
+      },
+    };
+    expect(tryAgainFrom([user("u1"), end], 1)).toBe("u1");
+    expect(tryAgainFrom([user("u1"), end, user("u2")], 1)).toBeNull();
+  });
+});
+
+describe("foldApprovals", () => {
+  const call = (node: string): Block => ({
+    key: node,
+    at: 1,
+    content: {
+      kind: "tool_call",
+      node,
+      name: "write_file",
+      title: { action: "Wrote", detail: null },
+      input: "{}",
+      status: "done",
+      exit_code: null,
+      working_since: null,
+      output: [],
+      watch: false,
+      branches: null,
+    },
+  });
+  const approval = (
+    call: string,
+    state: Extract<Block["content"], { kind: "approval" }>["state"],
+  ): Block => ({
+    key: `${call}-approval`,
+    at: 7,
+    content: {
+      kind: "approval",
+      call,
+      name: "write_file",
+      title: { action: "Writing", detail: null },
+      input: "{}",
+      state,
+      why: null,
+    },
+  });
+
+  it("folds an answered approval into its call", () => {
+    const items = [
+      call("c1"),
+      approval("c1", { kind: "answered", allow: true, by: "Laptop" }),
+      call("c2"),
+      approval("c2", { kind: "answered", allow: false, by: null }),
+    ];
+    const { items: shown, answers } = foldApprovals(items);
+    expect(shown.map((b) => b.key)).toEqual(["c1", "c2"]);
+    expect(answers.get("c1")).toEqual({ allow: true, at: 7, by: "Laptop" });
+    expect(answers.get("c2")).toEqual({ allow: false, at: 7, by: null });
+  });
+
+  it("keeps the card of an approval still asked or being answered", () => {
+    const items = [
+      call("c1"),
+      approval("c1", { kind: "asked", signed: false }),
+      call("c2"),
+      approval("c2", { kind: "answering", allow: true }),
+    ];
+    const folded = foldApprovals(items);
+    expect(folded.items).toBe(items);
+    expect(folded.answers.size).toBe(0);
+  });
+
+  it("keeps an answered approval whose call isn't shown", () => {
+    const items = [
+      approval("gone", { kind: "answered", allow: true, by: null }),
+    ];
+    const folded = foldApprovals(items);
+    expect(folded.items).toBe(items);
+    expect(folded.answers.size).toBe(0);
+  });
+});

@@ -1,0 +1,867 @@
+import 'dart:async' show Completer;
+import 'dart:convert' show utf8;
+
+import 'package:app_rs_dart/ffi/app_rs.dart'
+    show FailedCallException, maxAttachmentBytes;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AttachmentView,
+        ComposerUpdate,
+        ComputerView,
+        ErrorKind,
+        ErrorView,
+        FocusIntent,
+        HomesUpdate,
+        ModelView,
+        ModelsUpdate,
+        OnlineHomeState,
+        SendIntent,
+        SetModelIntent,
+        StopIntent,
+        TapIntent,
+        TypingIntent,
+        UnsentUpdate;
+import 'package:file_selector/file_selector.dart' show XFile;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
+import 'package:lexe_bot/widget/chats.dart' show ChatTile;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
+import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker;
+
+import 'drops.dart' show dragFiles, dropFiles, dropFolder;
+import 'fake.dart' show drawUntil, untilShown;
+import 'fixtures.dart';
+
+Future<TestStore> pumpComposer(
+  WidgetTester tester, {
+  bool running = false,
+  String? chat = "a",
+  List<XFile> picked = const [],
+}) async {
+  final t = TestStore();
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(
+        body: Composer(
+          store: t.store,
+          chat: chat,
+          running: running,
+          pickFiles: () async => picked,
+        ),
+      ),
+    ),
+  );
+  return t;
+}
+
+/// A picked file `name` of five bytes.
+XFile pickedFile(String name) => XFile.fromData(Uint8List(5), path: name);
+
+/// Picks the files `pumpComposer` was given.
+Future<void> attach(WidgetTester tester) async {
+  await tester.tap(find.byTooltip("Attach files"));
+  await tester.pump();
+}
+
+/// Whether the composer's Send is on.
+bool canSend(WidgetTester tester) =>
+    tester
+        .widget<IconButton>(
+          find.ancestor(
+            of: find.byTooltip("Send"),
+            matching: find.byType(IconButton),
+          ),
+        )
+        .onPressed !=
+    null;
+
+const notes = AttachmentView(
+  hash: "hash-notes.txt",
+  name: "notes.txt",
+  mediaType: "text/plain",
+  size: 5,
+);
+
+const imageLine =
+    "This model can't see images. It gets the file, not the picture.";
+
+/// The default, which sees images, and one that doesn't.
+const models = [
+  ModelView(
+    id: "deepseek-v4.1-flash",
+    name: "DeepSeek V4.1 Flash",
+    default_: true,
+    relativeCost: 1,
+    seesImages: true,
+  ),
+  ModelView(
+    id: "glm-5.3",
+    name: "GLM 5.3",
+    default_: false,
+    relativeCost: 3.5,
+    seesImages: false,
+  ),
+];
+
+/// A model's name of 60 characters.
+const sixty = "A model whose name runs on, as a provider may write it: v2.1";
+
+/// Draws a tap's effects: a menu opened or closed, or a pick, which its
+/// item passes on after a frame.
+Future<void> settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+/// Picks `name` in the composer's model picker.
+Future<void> pickModel(
+  WidgetTester tester,
+  String name, {
+  PointerDeviceKind kind = PointerDeviceKind.touch,
+}) async {
+  await tester.tap(find.byType(ModelPicker), kind: kind);
+  await settle(tester);
+  await tester.tap(
+    find.descendant(of: find.byType(MenuItemButton), matching: find.text(name)),
+    kind: kind,
+  );
+  await settle(tester);
+}
+
+final desktop = TargetPlatformVariant.only(TargetPlatform.macOS);
+
+void main() {
+  testWidgets("on a desktop, Enter sends", (tester) async {
+    final t = await pumpComposer(tester);
+    await tester.enterText(find.byType(TextField), "Hello");
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    expect(t.dispatched, [
+      const FocusIntent(chat: "a"),
+      const TypingIntent(chat: "a"),
+      const SendIntent(chat: "a", text: "Hello"),
+    ]);
+    expect(find.text("Hello"), findsNothing);
+  }, variant: desktop);
+
+  testWidgets("on a desktop, Shift+Enter doesn't send", (tester) async {
+    final t = await pumpComposer(tester);
+    await tester.enterText(find.byType(TextField), "Hello");
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+
+    expect(t.dispatched.whereType<SendIntent>(), isEmpty);
+    expect(find.text("Hello"), findsOneWidget);
+  }, variant: desktop);
+
+  testWidgets("Enter that ends an input method's composing doesn't send", (
+    tester,
+  ) async {
+    final t = await pumpComposer(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: "にほん",
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 0, end: 3),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    expect(t.dispatched.whereType<SendIntent>(), isEmpty);
+  }, variant: desktop);
+
+  testWidgets("on a desktop, Escape stops a running turn", (tester) async {
+    final t = await pumpComposer(tester, running: true);
+    await tester.showKeyboard(find.byType(TextField));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    expect(t.dispatched.last, const StopIntent(chat: "a"));
+  }, variant: desktop);
+
+  testWidgets(
+    "on a phone, Enter doesn't send",
+    (tester) async {
+      final t = await pumpComposer(tester);
+      await tester.enterText(find.byType(TextField), "Hello");
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(t.dispatched.whereType<SendIntent>(), isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    "sends `typing` at each change the user makes to the text, and no other",
+    (tester) async {
+      final t = await pumpComposer(tester);
+      await tester.enterText(find.byType(TextField), "H");
+      await tester.enterText(find.byType(TextField), "He");
+      await tester.tap(find.byTooltip("Send"));
+      await tester.enterText(find.byType(TextField), "A");
+      expect(t.dispatched.whereType<TypingIntent>().length, 3);
+
+      // A rewind's text is no keystroke.
+      t.apply(const ComposerUpdate(chat: "a", text: "Draft", attachments: []));
+      await tester.pump();
+      expect(find.text("Draft"), findsOneWidget);
+      expect(t.dispatched.whereType<TypingIntent>().length, 3);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    "its button stops a running turn while it is empty",
+    (tester) async {
+      final t = await pumpComposer(tester, running: true);
+      await tester.tap(find.byTooltip("Stop"));
+      expect(t.dispatched.last, const StopIntent(chat: "a"));
+
+      // With text, it sends instead, which steers the turn.
+      await tester.enterText(find.byType(TextField), "Faster");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      expect(t.dispatched.last, const SendIntent(chat: "a", text: "Faster"));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    "a new chat starts on the model chosen for it",
+    (tester) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.newChatModel.value = "kimi-k3";
+      await tester.enterText(find.byType(TextField), "Hello");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      expect(
+        t.dispatched.last,
+        const SendIntent(text: "Hello", model: "kimi-k3"),
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets("sends `tap` at each tap in it, focused or not", (tester) async {
+    final t = await pumpComposer(tester);
+    final box = find.byType(TextField);
+    await tester.tap(box);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(box);
+    await tester.pump(const Duration(seconds: 1));
+    expect(t.dispatched.whereType<TapIntent>().length, 2);
+    expect(t.dispatched.whereType<FocusIntent>().length, 1);
+  });
+
+  testWidgets("takes a rewind's text", (tester) async {
+    final t = await pumpComposer(tester);
+    t.apply(const ComposerUpdate(chat: "a", text: "Draft", attachments: []));
+    await tester.pump();
+    expect(find.text("Draft"), findsOneWidget);
+  });
+
+  testWidgets("takes back only its own refused send, and only while empty", (
+    tester,
+  ) async {
+    final t = await pumpComposer(tester, chat: null);
+    final box = find.byType(TextField);
+    await tester.enterText(box, "Refused");
+    await tester.pump();
+    await tester.tap(find.byTooltip("Send"));
+    await tester.pump();
+    expect(find.text("Refused"), findsNothing);
+    t.apply(const UnsentUpdate(chat: null, text: "Refused", attachments: []));
+    await tester.pump();
+    expect(find.text("Refused"), findsOneWidget);
+
+    // Another chat's goes to that chat's draft, while it is empty.
+    await tester.enterText(box, "");
+    t.apply(const UnsentUpdate(chat: "b", text: "Elsewhere", attachments: []));
+    t.apply(const UnsentUpdate(chat: "b", text: "Again", attachments: []));
+    await tester.pump();
+    expect(find.text("Elsewhere"), findsNothing);
+    expect(t.store.drafts["b"], "Elsewhere");
+
+    // Never over what the user has typed since.
+    await tester.enterText(box, "Typed since");
+    t.apply(
+      const UnsentUpdate(chat: null, text: "Refused again", attachments: []),
+    );
+    await tester.pump();
+    expect(find.text("Typed since"), findsOneWidget);
+  });
+
+  testWidgets("shows each picked file as a chip while it uploads", (
+    tester,
+  ) async {
+    final t = await pumpComposer(
+      tester,
+      picked: [pickedFile("notes.txt"), pickedFile("plan.md")],
+    );
+    final uploaded = Completer<AttachmentView>();
+    t.answerAttach = (name, mediaType, data) => uploaded.future;
+    await attach(tester);
+
+    expect(find.text("notes.txt"), findsOne);
+    expect(find.text("plan.md"), findsOne);
+    expect(find.byType(Spinner), findsExactly(2));
+    expect(canSend(tester), isFalse);
+    // The client uploads one at a time, so the second waits for the first.
+    expect(t.attached, ["notes.txt"]);
+
+    // Text doesn't send while a file uploads.
+    await tester.enterText(find.byType(TextField), "Here");
+    await tester.pump();
+    expect(canSend(tester), isFalse);
+
+    uploaded.complete(notes);
+    await tester.pump();
+    expect(find.byType(Spinner), findsNothing);
+    expect(t.attached, ["notes.txt", "plan.md"]);
+    expect(canSend(tester), isTrue);
+
+    await tester.tap(find.byTooltip("Remove plan.md"));
+    await tester.pump();
+    expect(find.text("plan.md"), findsNothing);
+    expect(find.text("notes.txt"), findsOne);
+  });
+
+  testWidgets("sends its files, with no text", (tester) async {
+    final t = await pumpComposer(tester, picked: [pickedFile("notes.txt")]);
+    await attach(tester);
+    expect(canSend(tester), isTrue);
+
+    await tester.tap(find.byTooltip("Send"));
+    await tester.pump();
+    expect(
+      t.dispatched.last,
+      const SendIntent(chat: "a", text: "", attachments: [notes]),
+    );
+    expect(find.text("notes.txt"), findsNothing);
+  });
+
+  testWidgets("a failed upload says why, and holds Send until removed", (
+    tester,
+  ) async {
+    final t = await pumpComposer(tester, picked: [pickedFile("notes.txt")]);
+    const full = ErrorView(
+      kind: ErrorKind.storageFull,
+      message: "This account's storage for files is full.",
+    );
+    t.answerAttach = (name, mediaType, data) =>
+        throw const FailedCallException(error: full);
+    await attach(tester);
+
+    expect(find.text(full.message), findsOne);
+    expect(canSend(tester), isFalse);
+
+    // Nor does text, so that no file is silently left out.
+    await tester.enterText(find.byType(TextField), "Hello");
+    await tester.pump();
+    expect(canSend(tester), isFalse);
+
+    await tester.tap(find.byTooltip("Remove notes.txt"));
+    await tester.pump();
+    expect(find.text("notes.txt"), findsNothing);
+    await tester.tap(find.byTooltip("Send"));
+    expect(t.dispatched.last, const SendIntent(chat: "a", text: "Hello"));
+  });
+
+  testWidgets("tries a failed upload again, in its place", (tester) async {
+    final t = await pumpComposer(
+      tester,
+      picked: [pickedFile("notes.txt"), pickedFile("plan.md")],
+    );
+    const lost = ErrorView(kind: ErrorKind.other, message: "Connection lost");
+    var fails = true;
+    t.answerAttach = (name, mediaType, data) async {
+      if (name == "notes.txt" && fails) {
+        throw const FailedCallException(error: lost);
+      }
+      return AttachmentView(
+        hash: "hash-$name",
+        name: name,
+        mediaType: mediaType,
+        size: data.length,
+      );
+    };
+    await attach(tester);
+    await tester.pump();
+    expect(find.text(lost.message), findsOne);
+    expect(find.byTooltip("Try plan.md again"), findsNothing);
+
+    fails = false;
+    await tester.tap(find.byTooltip("Try notes.txt again"));
+    await tester.pump();
+    expect(find.text(lost.message), findsNothing);
+    expect(find.byTooltip("Try notes.txt again"), findsNothing);
+    expect(t.attached, ["notes.txt", "plan.md", "notes.txt"]);
+    expect(canSend(tester), isTrue);
+
+    // In its place, before the file picked after it.
+    await tester.tap(find.byTooltip("Send"));
+    final send = t.dispatched.last as SendIntent;
+    expect(
+      [for (final file in send.attachments) file.name],
+      ["notes.txt", "plan.md"],
+    );
+  });
+
+  testWidgets("refuses a file over the limit, and an eleventh, by name", (
+    tester,
+  ) async {
+    final tooLarge = XFile.fromData(
+      Uint8List(0),
+      path: "report.zip",
+      length: maxAttachmentBytes() + 1,
+    );
+    final t = await pumpComposer(
+      tester,
+      picked: [
+        tooLarge,
+        for (var i = 1; i <= 11; i++) pickedFile("file$i.txt"),
+      ],
+    );
+    await attach(tester);
+
+    expect(find.text("report.zip is over 33 MB."), findsOne);
+    expect(
+      find.text(
+        "file11.txt isn't attached: a message can carry 10 files at most.",
+      ),
+      findsOne,
+    );
+    expect(t.attached, [for (var i = 1; i <= 10; i++) "file$i.txt"]);
+  });
+
+  testWidgets("on a desktop, attaches files dropped on its chat", (
+    tester,
+  ) async {
+    final dir = await dropFolder(tester, files: ["notes.txt"], folders: ["b"]);
+    final t = TestStore()..signIn();
+    t.openChat(const []);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(body: ChatPane(store: t.store)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await dragFiles(tester, find.byType(ChatPane));
+    expect(find.text("Drop files to attach them"), findsOne);
+
+    await dropFiles(tester, ["${dir.path}/notes.txt", "${dir.path}/b"]);
+    await untilShown(tester, find.byTooltip("Remove notes.txt"));
+    expect(find.text("Drop files to attach them"), findsNothing);
+    await drawUntil(tester, () => t.attached.isNotEmpty, what: "the upload");
+    expect(
+      find.text("b isn't attached: only files attach, not folders."),
+      findsOne,
+    );
+    expect(t.attached, ["notes.txt"]);
+  }, variant: desktop);
+
+  testWidgets("says when the chosen model can't see an image", (tester) async {
+    final t = await pumpComposer(
+      tester,
+      chat: null,
+      picked: [pickedFile("notes.txt"), pickedFile("photo.png")],
+    );
+    t.store.models.value = models;
+    await attach(tester);
+    // The default sees images.
+    expect(find.text(imageLine), findsNothing);
+
+    t.store.newChatModel.value = "glm-5.3";
+    await tester.pump();
+    expect(find.text(imageLine), findsOne);
+    t.store.newChatModel.value = "deepseek-v4.1-flash";
+    await tester.pump();
+    expect(find.text(imageLine), findsNothing);
+
+    // The line goes with the image.
+    t.store.newChatModel.value = "glm-5.3";
+    await tester.pump();
+    await tester.tap(find.byTooltip("Remove photo.png"));
+    await tester.pump();
+    expect(find.text(imageLine), findsNothing);
+  });
+
+  testWidgets("says so of a model it doesn't know", (tester) async {
+    await pumpComposer(tester, picked: [pickedFile("photo.png")]);
+    await attach(tester);
+    expect(find.text(imageLine), findsOne);
+  });
+
+  testWidgets("takes a rewind's files", (tester) async {
+    final t = await pumpComposer(tester);
+    t.apply(const ComposerUpdate(chat: "a", text: "", attachments: [notes]));
+    await tester.pump();
+    expect(find.text("notes.txt"), findsOne);
+
+    await tester.tap(find.byTooltip("Send"));
+    expect(
+      t.dispatched.last,
+      const SendIntent(chat: "a", text: "", attachments: [notes]),
+    );
+  });
+
+  group("a paste past the core's cap", () {
+    /// A paste of `text` by the keyboard, as a desktop's shortcut.
+    Future<void> paste(WidgetTester tester, String text) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => switch (call.method) {
+          "Clipboard.getData" => {"text": text},
+          "Clipboard.hasStrings" => {"value": true},
+          _ => null,
+        },
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+    }
+
+    String field(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+    testWidgets("attaches it as a file, and keeps the text", (tester) async {
+      final t = await pumpComposer(tester);
+      final pasted = <String>[];
+      t.answerAttach = (name, mediaType, data) async {
+        pasted.add(utf8.decode(data));
+        return AttachmentView(
+          hash: "hash-$name",
+          name: name,
+          mediaType: mediaType,
+          size: data.length,
+        );
+      };
+      await tester.enterText(find.byType(TextField), "Here:");
+      final long = "a" * 100000;
+
+      await paste(tester, long);
+      expect(field(tester), "Here:");
+      expect(find.text("Pasted text.txt"), findsOne);
+      expect(pasted, [long]);
+
+      await paste(tester, long);
+      expect(field(tester), "Here:");
+      expect(find.text("Pasted text 2.txt"), findsOne);
+
+      // Under it, a paste is text.
+      await paste(tester, "a" * 99000);
+      expect(field(tester), "Here:${"a" * 99000}");
+      expect(t.attached, ["Pasted text.txt", "Pasted text 2.txt"]);
+    }, variant: desktop);
+
+    testWidgets("attaches one by a phone's keyboard too", (tester) async {
+      final t = await pumpComposer(tester);
+      await tester.enterText(find.byType(TextField), "Here:");
+      tester.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: "Here:${"a" * 100000}",
+          selection: const TextSelection.collapsed(offset: 100005),
+        ),
+      );
+      await tester.pump();
+      expect(field(tester), "Here:");
+      expect(t.attached, ["Pasted text.txt"]);
+    });
+
+    testWidgets("keeps out one it can't attach, saying why", (tester) async {
+      final t = await pumpComposer(
+        tester,
+        picked: [for (var i = 1; i <= 10; i++) pickedFile("file$i.txt")],
+      );
+      await tester.enterText(find.byType(TextField), "Here:");
+
+      // Larger than a file can be.
+      await paste(tester, "a" * (maxAttachmentBytes() + 1));
+      await tester.pump();
+      expect(field(tester), "Here:");
+      expect(find.text("Pasted text.txt is over 33 MB."), findsOne);
+      expect(t.attached, isEmpty);
+
+      // With the most files a message carries.
+      await attach(tester);
+      await tester.showKeyboard(find.byType(TextField));
+      await paste(tester, "a" * 100000);
+      await tester.pump();
+      expect(field(tester), "Here:");
+      expect(
+        find.text(
+          "Pasted text.txt isn't attached: a message can carry 10 files at "
+          "most.",
+        ),
+        findsOne,
+      );
+      expect(t.attached, [for (var i = 1; i <= 10; i++) "file$i.txt"]);
+    }, variant: desktop);
+
+    testWidgets("lets a character typed past it in, for Send to refuse", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester);
+      final full = "a" * 100000;
+      await tester.enterText(find.byType(TextField), full);
+      await tester.enterText(find.byType(TextField), "${full}b");
+      expect(field(tester), "${full}b");
+      expect(t.attached, isEmpty);
+    });
+  });
+
+  group("its model picker", () {
+    testWidgets("is in its bar, under the field, not in the chat's header", (
+      tester,
+    ) async {
+      final t = TestStore()..signIn();
+      t.apply(const ModelsUpdate(models: models));
+      t.openChat(const []);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: ChatPane(store: t.store)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(ChatHeader),
+          matching: find.byType(ModelPicker),
+        ),
+        findsNothing,
+      );
+      final picker = find.descendant(
+        of: find.byType(Composer),
+        matching: find.byType(ModelPicker),
+      );
+      expect(picker, findsOne);
+      expect(find.byTooltip("Model: DeepSeek V4.1 Flash"), findsOne);
+      // After Attach, before Send, in the row under the field.
+      final at = tester.getRect(picker);
+      expect(
+        at.top,
+        greaterThanOrEqualTo(tester.getRect(find.byType(TextField)).bottom),
+      );
+      expect(
+        at.left,
+        greaterThanOrEqualTo(
+          tester.getRect(find.byTooltip("Attach files")).right,
+        ),
+      );
+      expect(
+        at.right,
+        lessThanOrEqualTo(tester.getRect(find.byTooltip("Send")).left),
+      );
+    });
+
+    testWidgets("sets the model a new chat's first send carries", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.models.value = models;
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      expect(find.byTooltip("Model: GLM 5.3"), findsOne);
+
+      await tester.enterText(find.byType(TextField), "Hello");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      await tester.pump();
+      expect(t.dispatched.whereType<SendIntent>(), [
+        const SendIntent(text: "Hello", model: "glm-5.3"),
+      ]);
+    });
+
+    testWidgets("sets an open chat's model", (tester) async {
+      final t = await pumpComposer(tester);
+      t.store.models.value = models;
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      expect(t.dispatched, [const SetModelIntent(chat: "a", model: "glm-5.3")]);
+    });
+
+    testWidgets("is off while the client offers no models", (tester) async {
+      await pumpComposer(tester);
+      final button = find.descendant(
+        of: find.byType(ModelPicker),
+        matching: find.byType(TextButton),
+      );
+      expect(tester.widget<TextButton>(button).onPressed, isNull);
+      expect(find.byTooltip("Model: Default model"), findsOne);
+    });
+
+    testWidgets("says its model to a screen reader", (tester) async {
+      final semantics = tester.ensureSemantics();
+      final t = await pumpComposer(tester);
+      t.store.models.value = models;
+      await tester.pump();
+      expect(find.bySemanticsLabel("Model: DeepSeek V4.1 Flash"), findsOne);
+      semantics.dispose();
+    });
+
+    testWidgets("is followed by the line under an image", (tester) async {
+      final t = await pumpComposer(
+        tester,
+        chat: null,
+        picked: [pickedFile("photo.png")],
+      );
+      t.store.models.value = models;
+      await attach(tester);
+      expect(find.text(imageLine), findsNothing);
+
+      await pickModel(tester, "GLM 5.3");
+      expect(find.text(imageLine), findsOne);
+      await pickModel(tester, "DeepSeek V4.1 Flash");
+      expect(find.text(imageLine), findsNothing);
+    });
+
+    testWidgets("on a desktop, leaves the field focused after a pick", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester);
+      t.store.models.value = models;
+      await tester.tap(find.byType(TextField), kind: PointerDeviceKind.mouse);
+      await tester.pump();
+      final field = tester
+          .state<ComposerState>(find.byType(Composer))
+          .focusNode;
+      expect(field.hasFocus, isTrue);
+
+      await pickModel(tester, "GLM 5.3", kind: PointerDeviceKind.mouse);
+      expect(t.dispatched.whereType<SetModelIntent>(), [
+        const SetModelIntent(chat: "a", model: "glm-5.3"),
+      ]);
+      expect(field.hasFocus, isTrue);
+    }, variant: desktop);
+
+    testWidgets("closes an open context menu as its menu opens", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester);
+      t.store.models.value = models;
+      await tester.pump();
+      // As a message's selection shows its menu, which a click outside it
+      // leaves open.
+      final contextMenu = ContextMenuController()
+        ..show(
+          context: tester.element(find.byType(Composer)),
+          contextMenuBuilder: (_) => const Align(
+            alignment: Alignment.topLeft,
+            child: Text("A message's context menu"),
+          ),
+        );
+      await tester.pump();
+      expect(find.text("A message's context menu"), findsOne);
+
+      await tester.tap(find.byType(ModelPicker));
+      await settle(tester);
+      expect(contextMenu.isShown, isFalse);
+      expect(find.text("A message's context menu"), findsNothing);
+      expect(find.byType(MenuItemButton), findsNWidgets(2));
+    });
+
+    // A phone of 360 by 640 with its keyboard up, as the composer's field
+    // brings it.
+    for (final (what, name) in [
+      ("the fixtures' longest name", "DeepSeek V4.1 Flash (1017)"),
+      ("a name of 60 characters", sixty),
+    ]) {
+      testWidgets("fits a small phone over its keyboard, with $what", (
+        tester,
+      ) async {
+        tester.view.physicalSize =
+            const Size(360, 640) * tester.view.devicePixelRatio;
+        addTearDown(tester.view.reset);
+        final t = TestStore()..signIn();
+        t.apply(
+          HomesUpdate(
+            homes: cloudIn(const OnlineHomeState(computer: ComputerView.ready)),
+          ),
+        );
+        t.apply(
+          ModelsUpdate(
+            models: [
+              ModelView(
+                id: "long",
+                name: name,
+                default_: true,
+                relativeCost: 1,
+                seesImages: false,
+              ),
+              ...models.skip(1),
+            ],
+          ),
+        );
+        await tester.pumpWidget(LexeBotApp(store: t.store));
+        await tester.pump();
+        await tester.tap(find.widgetWithText(ChatTile, "Look at my notes"));
+        t.openChat([userBlock("1", "Look at my notes")]);
+        await settle(tester);
+        tester.view.viewInsets = FakeViewPadding(
+          bottom: 280 * tester.view.devicePixelRatio,
+        );
+        await settle(tester);
+
+        // The name is cut short: Send stays whole, and the chat still shows.
+        expect(tester.takeException(), isNull);
+        expect(find.byTooltip("Model: $name"), findsOne);
+        expect(tester.getRect(find.byTooltip("Send")).right, lessThan(360));
+        expect(
+          tester.getSize(find.byType(BlockListView)).height,
+          greaterThan(100),
+        );
+
+        // The menu opens upward from the picker, clear of the screen's edges.
+        await tester.tap(find.byType(ModelPicker));
+        await settle(tester);
+        expect(tester.takeException(), isNull);
+        final picker = tester.getRect(find.byType(ModelPicker));
+        final items = find.byType(MenuItemButton);
+        expect(items, findsNWidgets(2));
+        final menu = tester
+            .getRect(items.first)
+            .expandToInclude(tester.getRect(items.last));
+        expect(menu.top, greaterThan(0));
+        expect(menu.bottom, lessThanOrEqualTo(picker.top));
+        expect(menu.left, greaterThanOrEqualTo(picker.left));
+        expect(menu.right, lessThanOrEqualTo(360 - Space.s200));
+      });
+    }
+  });
+
+  testWidgets("grows to ten lines, then scrolls", (tester) async {
+    await pumpComposer(tester);
+    double height() => tester.getSize(find.byType(TextField)).height;
+    final lines = [for (var i = 1; i <= 100; i++) "line $i"];
+    await tester.enterText(find.byType(TextField), lines.take(5).join("\n"));
+    await tester.pump();
+    final five = height();
+    await tester.enterText(find.byType(TextField), lines.take(10).join("\n"));
+    await tester.pump();
+    final ten = height();
+    expect(ten, greaterThan(five));
+    await tester.enterText(find.byType(TextField), lines.join("\n"));
+    await tester.pump();
+    expect(height(), ten);
+  });
+}

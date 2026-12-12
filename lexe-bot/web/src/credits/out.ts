@@ -1,0 +1,65 @@
+/** Why the account can spend nothing, where the user looks for it. */
+
+import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
+
+/**
+ * Whether the account can run:
+ * - `unread`: unknown, so neither the plan nor its want shows as fact;
+ * - `start` or `come_back`: not without its plan, to start, or to pay what
+ *   it owes on;
+ * - `out`: not, for another reason, mostly its allowance used up or its
+ *   credit below zero;
+ * - `ready`: it can.
+ */
+export type Standing = "unread" | "start" | "come_back" | "out" | "ready";
+
+export function standing(credits: CreditsView | null): Standing {
+  // The core shows no credit until its first read.
+  if (!credits) return "unread";
+  if (!credits.out_of_credit) return "ready";
+  switch (credits.why_out) {
+    case "no_plan":
+    case "broken":
+      return "start";
+    case "lapsed":
+      return "come_back";
+    default:
+      return "out";
+  }
+}
+
+/** Whether the account can't run without its plan. */
+export function needsPlan(at: Standing): at is "start" | "come_back" {
+  return at === "start" || at === "come_back";
+}
+
+/** Why the account is out of credit, in a few words, while it is. */
+export function outWords({ out_of_credit, why_out }: CreditsView) {
+  if (!out_of_credit) return null;
+  switch (why_out) {
+    case "no_plan":
+    case "broken":
+      return "No plan";
+    case "lapsed":
+      return "Plan lapsed";
+    case "used_up":
+      return "Allowance used up";
+    case "below_zero":
+      return "Credit below zero";
+    default:
+      return null;
+  }
+}
+
+/** `outWords`, or plain "Out of credit" while why isn't known. */
+export function outLabel(credits: CreditsView | null): string {
+  return (credits && outWords(credits)) ?? "Out of credit";
+}
+
+/**
+ * The credit line always on screen: why while out, else what the account
+ * may spend, the week's allowance left and the balance.
+ */
+export function creditLine(credits: CreditsView) {
+  return outWords(credits) ?? credits.spendable;
+}

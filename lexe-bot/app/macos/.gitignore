@@ -1,0 +1,9 @@
+# Flutter-related
+**/Flutter/ephemeral/
+**/Pods/
+
+# Xcode-related
+**/dgph
+**/xcuserdata/
+# A build copies the Swift package pins here; Runner.xcworkspace keeps them.
+Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/

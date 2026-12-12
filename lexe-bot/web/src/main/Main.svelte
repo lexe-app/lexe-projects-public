@@ -1,0 +1,245 @@
+<script lang="ts">
+import { tick } from "svelte";
+import { MediaQuery } from "svelte/reactivity";
+import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
+import ChatPage from "../chat/ChatPage.svelte";
+import { followSignIn } from "../connections/signIn";
+import CreditsPage from "../credits/CreditsPage.svelte";
+import { checksOnReturn } from "../credits/stripe";
+import FilesPage from "../files/FilesPage.svelte";
+import { navigate, type Route } from "../lib/router.svelte";
+import { dispatch, views } from "../lib/views.svelte";
+import RoutinesPage from "../routines/RoutinesPage.svelte";
+import DeleteAccount from "../settings/DeleteAccount.svelte";
+import SettingsPage from "../settings/SettingsPage.svelte";
+import Icon from "../ui/Icon.svelte";
+import AddComputer from "./AddComputer.svelte";
+import Sidebar from "./Sidebar.svelte";
+import SyncBanner from "./SyncBanner.svelte";
+
+/**
+ * The signed-in app: the sidebar beside the page the route names. On a
+ * phone-sized screen the sidebar is a drawer, opened from the page's header.
+ */
+let { route, account }: { route: Route; account: AccountView } = $props();
+
+const narrow = new MediaQuery("max-width: 879px");
+let drawerOpen = $state(false);
+/**
+ * Whether the account's deletion screen shows. It lives here rather than in
+ * Settings, so a change of page can't close it while it works.
+ */
+let deleting = $state(false);
+let toggle = $state<HTMLButtonElement>();
+let drawer = $state<HTMLElement>();
+
+const page = $derived(
+  route.page === "chat" ||
+    route.page === "settings" ||
+    route.page === "routines" ||
+    route.page === "files" ||
+    route.page === "credits"
+    ? route.page
+    : "other",
+);
+
+async function openDrawer() {
+  drawerOpen = true;
+  await tick();
+  drawer?.querySelector<HTMLElement>("button, a")?.focus();
+}
+
+/** Closes the drawer, and focuses its button once the page isn't inert. */
+async function closeDrawer({ refocus = true } = {}) {
+  drawerOpen = false;
+  await tick();
+  if (refocus) toggle?.focus();
+}
+
+// A wide screen has no drawer.
+$effect(() => {
+  if (!narrow.current) drawerOpen = false;
+});
+
+// A connect click's tab gets its sign-in here, whichever page shows by then.
+$effect(() => followSignIn(views.homes));
+
+/**
+ * Coming back, as from Stripe's page or a wallet, checks what may have
+ * changed meanwhile.
+ */
+function back() {
+  if (views.credits && checksOnReturn(views.credits)) {
+    dispatch({ kind: "check_payment" });
+  }
+}
+</script>
+
+<svelte:window
+  onfocus={back}
+  onkeydown={(e) => {
+    if (e.key === "Escape" && drawerOpen) closeDrawer();
+  }}
+/>
+
+{#snippet menuButton()}
+  {#if narrow.current}
+    <button
+      type="button"
+      class="ghost icon"
+      aria-label="Chats and homes"
+      aria-expanded={drawerOpen}
+      bind:this={toggle}
+      onclick={openDrawer}
+    >
+      <Icon name="menu" size={20} />
+    </button>
+  {/if}
+{/snippet}
+
+<a class="skip-link" href="#main">Skip to content</a>
+<div class={["main", narrow.current && "narrow"]}>
+  {#snippet sidebar(onclose?: () => void)}
+    <Sidebar
+      {account}
+      current={views.chat?.id ?? null}
+      {page}
+      onnavigate={() => drawerOpen && closeDrawer({ refocus: false })}
+      {onclose}
+    />
+  {/snippet}
+  {#if !narrow.current}
+    <div class="side">{@render sidebar()}</div>
+  {:else if drawerOpen}
+    <div
+      class="side drawer"
+      bind:this={drawer}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Chats and homes"
+    >
+      {@render sidebar(() => closeDrawer())}
+    </div>
+    <button
+      type="button"
+      class="scrim"
+      aria-label="Close"
+      tabindex="-1"
+      onclick={() => closeDrawer()}
+    ></button>
+  {/if}
+  <main class="content" id="main" inert={drawerOpen}>
+    {#if account.sync.state.kind === "refused"}
+      <SyncBanner state={account.sync.state} email={account.email} />
+    {/if}
+    <div class="page">
+      {#if route.page === "settings"}
+        <SettingsPage
+          {account}
+          {menuButton}
+          ondelete={() => (deleting = true)}
+        />
+      {:else if route.page === "routines"}
+        <RoutinesPage {menuButton} />
+      {:else if route.page === "files"}
+        <FilesPage {route} {menuButton} />
+      {:else if route.page === "credits"}
+        <CreditsPage {menuButton} />
+      {:else if route.page === "chat"}
+        <ChatPage routed={route.chat} {menuButton} />
+      {:else if route.page === "add"}
+        <AddComputer {account} {menuButton} />
+      {:else}
+        <div class="not-found">
+          <h1>Nothing here</h1>
+          <p class="muted">This page doesn't exist.</p>
+          <button type="button" onclick={() => navigate("/")}>
+            Start a new chat
+          </button>
+        </div>
+      {/if}
+    </div>
+  </main>
+</div>
+
+{#if deleting}
+  <DeleteAccount {account} onclose={() => (deleting = false)} />
+{/if}
+
+<style>
+  .main {
+    display: grid;
+    grid-template-columns: var(--w-sidebar) 1fr;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .main.narrow {
+    grid-template-columns: 1fr;
+  }
+
+  .side {
+    min-height: 0;
+    border-right: 1px solid var(--border);
+  }
+
+  .drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 30;
+    width: min(20rem, 86vw);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--bg-sidebar);
+    box-shadow: var(--shadow-lg);
+    animation: slide-in var(--dur) var(--ease);
+  }
+
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--scrim);
+    animation: fade-in var(--dur) var(--ease);
+  }
+
+  .scrim:hover {
+    background: var(--scrim);
+  }
+
+  @keyframes slide-in {
+    from {
+      transform: translateX(-100%);
+    }
+  }
+
+  .content {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .page {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .not-found {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    align-items: flex-start;
+    max-width: 30rem;
+    margin: 0 auto;
+    padding: var(--space-12) var(--gutter);
+  }
+</style>

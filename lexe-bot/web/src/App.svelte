@@ -1,0 +1,353 @@
+<script lang="ts">
+import { onDestroy, onMount } from "svelte";
+import type { ErrorView } from "../wasm/lexe_bot_wasm.js";
+import { handBack } from "./credits/walletTab";
+import { live } from "./lib/announce.svelte";
+import { makeClient, UnknownScenario } from "./lib/client";
+import { LOCAL_TZ } from "./lib/format";
+import { TurnNotices } from "./lib/notices.svelte";
+import { navigate, parseRoute, router } from "./lib/router.svelte";
+import {
+  connect,
+  dispatch,
+  openRoutedChat,
+  views,
+} from "./lib/views.svelte";
+import {
+  addLink,
+  followAdding,
+  openAddLink,
+  takeAddLink,
+} from "./main/addLink.svelte";
+import Main from "./main/Main.svelte";
+import AskReset from "./reset/AskReset.svelte";
+import LinkPage from "./reset/LinkPage.svelte";
+import CheckoutDone from "./session/CheckoutDone.svelte";
+import CodePage from "./session/CodePage.svelte";
+import { CodeStep } from "./session/codeStep";
+import { GoneNotice } from "./session/gone.svelte";
+import Locked from "./session/Locked.svelte";
+import Notice from "./session/Notice.svelte";
+import Scenarios from "./session/Scenarios.svelte";
+import SignedOut from "./session/SignedOut.svelte";
+import Spinner from "./ui/Spinner.svelte";
+import Toaster from "./ui/Toaster.svelte";
+import JoinWaitlist from "./waitlist/JoinWaitlist.svelte";
+import WaitlistLink from "./waitlist/WaitlistLink.svelte";
+
+const ELSEWHERE =
+  "One tab at a time can have your account. Use it here, and the other " +
+  "tab gives it up.";
+const FAILED =
+  "This browser's copy of your account couldn't be read. Reloading tries " +
+  "again; nothing is lost on the server.";
+
+const route = $derived(parseRoute(router.path, router.search));
+const session = $derived(views.session);
+/** Why the client didn't load: `?fake=<name>` named no scenario, or else. */
+let loadError = $state<UnknownScenario | "failed" | null>(null);
+/**
+ * Back from a wallet's page: the query, which goes to the account once one
+ * is ready, unless the tab whose flow opened the page takes it.
+ */
+let walletReturn = $state(
+  parseRoute(location.pathname).page === "wallet_return"
+    ? location.search
+    : null,
+);
+/** Back from a wallet's page, the tab whose flow opened it took the query. */
+let handedBack = $state(false);
+/**
+ * Bumped by each new fragment. A link pasted over a mailed link's page
+ * changes only the fragment, so nothing reloads, and the page must restart
+ * to take the new token.
+ */
+let fragments = $state(0);
+
+onMount(() => {
+  // Back from Stripe, or at a code mail's link, a tab starts no client: the
+  // tab that asked has the account.
+  if (route.page === "checkout_done" || route.page === "code") return;
+  // Back from a wallet's page, the tab whose flow opened it takes the query,
+  // if it's open; else this page sends it itself.
+  if (walletReturn === null) return load();
+  handBack(walletReturn).then((taken) => {
+    if (!taken) return load();
+    handedBack = true;
+    // Where the browser won't let it close itself, the page asks the user to.
+    window.close();
+  });
+});
+
+function load() {
+  makeClient().then(
+    (client) => {
+      connect(client);
+      // Each message carries the device's zone, which a page load finds anew.
+      dispatch({ kind: "set_time_zone", tz: LOCAL_TZ || null });
+    },
+    (e) => {
+      console.error("The client didn't load", e);
+      loadError = e instanceof UnknownScenario ? e : "failed";
+    },
+  );
+}
+
+// Once signed in, a wallet's return goes to the account, then to Credits,
+// and the sign-in pages give way to a new chat.
+$effect(() => {
+  if (session?.kind !== "ready") return;
+  if (walletReturn !== null) {
+    dispatch({ kind: "wallet_returned", query: walletReturn });
+    walletReturn = null;
+    navigate("/credits", { replace: true });
+  } else if (["sign_up", "sign_in", "recover"].includes(route.page)) {
+    navigate("/", { replace: true });
+  }
+});
+
+// A computer's link leaves the address at once, and opens once signed in.
+$effect(() => {
+  if (route.page === "add" && router.hash) takeAddLink();
+});
+$effect(() => {
+  if (session?.kind === "ready" && addLink.secret) openAddLink(addLink.secret);
+});
+$effect(() => {
+  if (session?.kind === "ready") followAdding(session.account.attach);
+});
+
+// A chat's page opens its chat.
+$effect(() => {
+  if (session?.kind === "ready" && route.page === "chat") {
+    openRoutedChat(route.chat);
+  }
+});
+
+/** That the account was deleted or reset, here or in another tab. */
+const gone = new GoneNotice();
+onDestroy(() => gone.close());
+$effect(() => gone.follow(session));
+
+/** A turn's end or ask, while the page goes unseen. */
+const notices = new TurnNotices();
+onDestroy(() => notices.close());
+$effect(() => {
+  const live =
+    session?.kind === "ready" && session.account.sync.state.kind === "live";
+  notices.follow(views.chats, views.blocks, live);
+});
+
+/** A sign-up's or sign-in's code step, kept across a reload of this tab. */
+const codeStep = new CodeStep();
+$effect(() => codeStep.follow(session));
+
+/** Signing up, in or with the recovery code: the forms show its steps. */
+const signingIn = $derived(
+  session?.kind === "working" && session.task !== "unlock",
+);
+/** Another tab has the device's account, or this one is taking it. */
+const elsewhere = $derived(
+  session?.kind === "open_elsewhere" || session?.kind === "starting",
+);
+/**
+ * Whether the start screen shows: signed out, signing in, awaiting a mailed
+ * code or showing a new account's recovery code, or, after a deletion,
+ * while another tab has the device's account.
+ */
+const startScreen = $derived(
+  session?.kind === "signed_out" ||
+    session?.kind === "awaiting_code" ||
+    session?.kind === "recovery_code" ||
+    signingIn ||
+    (gone.notice !== null && elsewhere),
+);
+/** This tab had the account open since the start screen last showed. */
+let hadAccount = false;
+
+/** The notice of a reset that this tab last moved to the sign-in page for. */
+let landed: ErrorView | null = null;
+
+// Once the account is gone, signed out, deleted or reset here or in another
+// tab, the start screen shows at its own address, not at a page of the
+// account: once reset, the sign-in page, for its new password. A tab opened
+// signed out at such a page keeps it, for the account to show once signed
+// in.
+$effect(() => {
+  if (session?.kind === "ready") hadAccount = true;
+  if (!startScreen || !(hadAccount || gone.notice !== null)) return;
+  hadAccount = false;
+  if (gone.notice?.kind === "account_reset") {
+    if (gone.notice !== landed) navigate("/sign-in", { replace: true });
+    landed = gone.notice;
+    return;
+  }
+  const accountPage =
+    route.page === "chat"
+      ? route.chat !== null
+      : ["settings", "routines", "files", "credits", "add"].includes(
+          route.page,
+        );
+  if (accountPage) navigate("/", { replace: true });
+});
+
+const signedOutPage = $derived(
+  route.page === "sign_in" || route.page === "recover"
+    ? route.page
+    : route.page === "wallet_return" || route.page === "add"
+      ? "sign_in"
+      : "sign_up",
+);
+
+$effect(() => {
+  const chat = views.chat?.title;
+  const title =
+    session?.kind !== "ready"
+      ? null
+      : route.page === "settings"
+        ? "Settings"
+        : route.page === "credits"
+          ? "Credits"
+          : route.page === "add"
+          ? "Add a computer"
+          : route.page === "chat" && chat
+          ? chat
+          : null;
+  const unseen = notices.unseen.size;
+  const count = unseen ? `(${unseen}) ` : "";
+  document.title = count + (title ? `${title} · lexe.bot` : "lexe.bot");
+});
+</script>
+
+<svelte:window
+  onhashchange={() => {
+    if (location.hash) fragments++;
+  }}
+/>
+
+{#if route.page === "checkout_done"}
+  <CheckoutDone />
+{:else if route.page === "code"}
+  {#key fragments}
+    <CodePage />
+  {/key}
+{:else if handedBack}
+  <main class="splash" id="main">
+    <span class="wordmark">lexe.bot</span>
+    <p>Back in lexe.bot, your wallet is connecting. You can close this tab.</p>
+  </main>
+{:else if route.page === "harness" && import.meta.env.DEV}
+  {#await import("./harness/Harness.svelte") then { default: Harness }}
+    <Harness />
+  {/await}
+{:else if loadError instanceof UnknownScenario}
+  <Scenarios name={loadError.scenario} />
+{:else if loadError}
+  <main class="splash" id="main">
+    <span class="wordmark">lexe.bot</span>
+    <p role="alert">lexe.bot couldn't start in this browser.</p>
+    <button type="button" onclick={() => location.reload()}>Try again</button>
+  </main>
+{:else if route.page === "ask_reset"}
+  <!-- Whatever the session, as a dead link's page leads here. -->
+  <AskReset />
+{:else if route.page === "reset" || route.page === "renewal"}
+  {#key fragments}
+    <LinkPage />
+  {/key}
+{:else if route.page === "waitlist"}
+  <JoinWaitlist />
+{:else if route.page === "waitlist_confirm" || route.page === "waitlist_leave"}
+  {#key fragments}
+    <WaitlistLink
+      purpose={route.page === "waitlist_confirm" ? "confirm" : "leave"}
+    />
+  {/key}
+{:else if startScreen}
+  <SignedOut
+    page={signedOutPage}
+    notice={walletReturn !== null
+      ? "Sign in to finish connecting your wallet."
+      : addLink.secret
+        ? "Sign in to add the computer."
+        : null}
+    gone={gone.notice?.message ?? null}
+    error={session?.kind === "signed_out" || session?.kind === "open_elsewhere"
+      ? session.error
+      : null}
+    unfinished={session?.kind === "signed_out" && session.sign_up_unfinished}
+    working={session?.kind === "working" ? session : null}
+    awaiting={session?.kind === "awaiting_code" ? session : null}
+    recovery={session?.kind === "recovery_code" ? session : null}
+    {elsewhere}
+    keepUnlocked={session?.kind === "signed_out" ? session.keep_unlocked : null}
+  />
+{:else if !session || session.kind === "starting"}
+  <!-- On the return page, through the hand-back and the load alike. -->
+  <main class="splash" id="main" aria-busy="true">
+    <span class="wordmark">lexe.bot</span>
+    <p class="muted">
+      <Spinner size={14} />
+      {walletReturn === null ? "Loading" : "Connecting your wallet"}
+    </p>
+  </main>
+{:else if session.kind === "open_elsewhere"}
+  <Notice
+    title="lexe.bot is open in another tab"
+    body={ELSEWHERE}
+    error={session.error}
+    action="Use here"
+    onaction={() => dispatch({ kind: "use_here" })}
+  />
+{:else if session.kind === "failed"}
+  <Notice
+    title="lexe.bot couldn't open"
+    body={FAILED}
+    error={session.error}
+    action="Reload"
+    onaction={() => location.reload()}
+  />
+{:else if session.kind === "update_required"}
+  <Notice
+    title="Update lexe.bot"
+    body={session.message}
+    error={null}
+    action="Reload"
+    onaction={() => location.reload()}
+  />
+{:else if session.kind === "working" || session.kind === "locked"}
+  <Locked
+    account={session.kind === "locked" ? session.account : null}
+    error={session.kind === "locked" ? session.error : null}
+    working={session.kind === "working" ? session : null}
+    keepUnlocked={session.kind === "locked" ? session.keep_unlocked : null}
+  />
+{:else if session.kind === "ready"}
+  <Main {route} account={session.account} />
+{/if}
+
+<div class="sr-only" role="status" aria-live="polite">{live.message}</div>
+<Toaster />
+
+<style>
+  .splash {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--space-4);
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-4);
+    text-align: center;
+  }
+
+  .splash .wordmark {
+    font-size: 2rem;
+  }
+
+  .splash p {
+    display: inline-flex;
+    gap: var(--space-2);
+    align-items: center;
+  }
+</style>

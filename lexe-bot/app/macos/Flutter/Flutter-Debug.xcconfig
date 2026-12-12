@@ -1,0 +1,5 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+#include "ephemeral/Flutter-Generated.xcconfig"
+
+// Apple silicon only: the Rust library is built for arm64 alone.
+EXCLUDED_ARCHS = x86_64

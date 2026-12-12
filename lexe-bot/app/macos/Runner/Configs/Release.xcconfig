@@ -1,0 +1,6 @@
+#include "../../Flutter/Flutter-Release.xcconfig"
+#include "Warnings.xcconfig"
+
+// Apple silicon only. The app ships for no Intel Mac, and each architecture
+// is another build of the Rust library.
+ARCHS = arm64

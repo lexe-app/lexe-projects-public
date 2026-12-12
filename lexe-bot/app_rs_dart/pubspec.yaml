@@ -1,0 +1,21 @@
+name: app_rs_dart
+description: "lexe.bot's app: the Dart side of `../app-rs`, its UniFFI bindings, and the build hook that builds it."
+version: 0.0.0
+publish_to: "none"
+
+# Keep in sync with `../app/pubspec.yaml`.
+environment:
+  sdk: 3.11.5
+
+dependencies:
+  # The code asset that the build hook outputs.
+  code_assets: ^1.2.1
+
+  # The bindings' C types.
+  ffi: ^2.1.0
+
+  # The build hook's API: `hook/build.dart`.
+  hooks: ^2.0.2
+
+dev_dependencies:
+  flutter_lints: ^6.0.0

@@ -1,0 +1,425 @@
+// The signed-in app: the chats beside the open chat on a wide screen, or the
+// chats with the open chat pushed over them on a phone.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/credits.dart' show checksOnReturn;
+import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/credits.dart' show PlanPrompt, openCredits;
+import 'package:lexe_bot/route/files.dart' show openFilesPage;
+import 'package:lexe_bot/route/menus.dart' show AppMenus, HomeCommands;
+import 'package:lexe_bot/route/routines.dart' show openRoutines;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
+import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
+import 'package:lexe_bot/route/verification.dart' show openVerification;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart'
+    show LxBreakpoints, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/chats.dart'
+    show ChatsList, CreditsLabel, FreeTimeEnding;
+import 'package:lexe_bot/widget/components.dart'
+    show LxLogo, Spinner, isApple, isDesktop;
+import 'package:lexe_bot/widget/sync.dart'
+    show SyncNote, SyncOfflineLine, SyncRefusedBanner;
+
+class HomeShell extends StatefulWidget {
+  const HomeShell({super.key, required this.store});
+
+  final ClientStore store;
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> {
+  ClientStore get store => this.widget.store;
+
+  late final AppLifecycleListener lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    this.lifecycle = AppLifecycleListener(onResume: this.back);
+  }
+
+  @override
+  void dispose() {
+    this.lifecycle.dispose();
+    super.dispose();
+  }
+
+  /// Coming back, as from Stripe's page or a wallet, checks what may have
+  /// changed meanwhile.
+  void back() {
+    if (this.store.credits.value case final credits?
+        when checksOnReturn(credits)) {
+      this.store.dispatch(const rs.CheckPaymentIntent());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        constraints.maxWidth >= LxBreakpoints.wide
+        ? _WideHome(store: this.store)
+        : _NarrowHome(store: this.store),
+  );
+}
+
+class _WideHome extends StatelessWidget {
+  const _WideHome({required this.store});
+
+  final ClientStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.store;
+    final p = LxPalette.of(context);
+    void openChat(String chat, {String? at}) => store.openChat(chat, at: at);
+    final commands = HomeCommands(
+      newChat: () => store.dispatch(const rs.OpenChatIntent()),
+      settings: () => openSettings(context, store, onChat: openChat),
+      routines: () => openRoutines(context, store, onChat: openChat),
+      files: () => openFilesPage(context, store),
+      credits: () => openCredits(context, store),
+    );
+    return AppMenus(
+      store: store,
+      commands: commands,
+      child: Scaffold(
+        body: Row(
+          children: [
+            SizedBox(
+              width: 300,
+              child: ColoredBox(
+                color: p.sidebar,
+                child: Column(
+                  children: [
+                    SafeArea(
+                      bottom: false,
+                      child: _SidebarHeader(
+                        onNewChat: commands.newChat,
+                        onFiles: commands.files,
+                      ),
+                    ),
+                    Expanded(
+                      child: ValueListenableBuilder(
+                        valueListenable: store.chat,
+                        builder: (context, chat, _) => ChatsList(
+                          store: store,
+                          selected: chat?.id,
+                          padding: const EdgeInsets.only(bottom: Space.s400),
+                          onOpen: openChat,
+                          onCredits: commands.credits,
+                          onDisk: (home) => openSettings(
+                            context,
+                            store,
+                            onChat: openChat,
+                            diskOf: home,
+                          ),
+                          onVerification: () =>
+                              openVerification(context, store),
+                        ),
+                      ),
+                    ),
+                    _SidebarFooter(store: store, commands: commands),
+                  ],
+                ),
+              ),
+            ),
+            VerticalDivider(width: 1, color: p.border),
+            Expanded(
+              child: SafeArea(
+                bottom: false,
+                left: false,
+                child: ChatPane(store: store),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarHeader extends StatelessWidget {
+  const _SidebarHeader({required this.onNewChat, required this.onFiles});
+
+  final VoidCallback onNewChat;
+  final VoidCallback onFiles;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 56,
+    child: Padding(
+      padding: const EdgeInsets.only(left: Space.s400, right: Space.s200),
+      child: Row(
+        children: [
+          const LxLogo(),
+          const Spacer(),
+          IconButton(
+            tooltip: "Files",
+            onPressed: this.onFiles,
+            icon: const Icon(LxIcons.files, size: 20),
+          ),
+          IconButton(
+            tooltip: isDesktop
+                ? "New chat (${isApple ? "⌘" : "Ctrl+"}N)"
+                : "New chat",
+            onPressed: this.onNewChat,
+            icon: const Icon(LxIcons.newChat, size: 20),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _SidebarFooter extends StatelessWidget {
+  const _SidebarFooter({required this.store, required this.commands});
+
+  final ClientStore store;
+  final HomeCommands commands;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: p.border)),
+      ),
+      padding: const EdgeInsets.fromLTRB(
+        Space.s400,
+        Space.s100,
+        Space.s200,
+        Space.s100,
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SyncOfflineLine(session: this.store.session),
+            FreeTimeEnding(
+              credits: this.store.credits,
+              onTap: this.commands.credits,
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: CreditsLabel(
+                    credits: this.store.credits,
+                    onTap: this.commands.credits,
+                  ),
+                ),
+                SyncNote(session: this.store.session),
+                IconButton(
+                  tooltip: "Routines",
+                  onPressed: this.commands.routines,
+                  icon: const Icon(LxIcons.routines, size: 20),
+                ),
+                IconButton(
+                  tooltip: isDesktop
+                      ? "Settings (${isApple ? "⌘" : "Ctrl+"},)"
+                      : "Settings",
+                  onPressed: this.commands.settings,
+                  icon: const Icon(LxIcons.settings, size: 20),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A phone: the chats, from which a chat is pushed.
+class _NarrowHome extends StatelessWidget {
+  const _NarrowHome({required this.store});
+
+  final ClientStore store;
+
+  void open(BuildContext context, String? chat, {String? at}) {
+    this.store.openChat(chat, at: at);
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _ChatPage(store: this.store, requested: chat),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.store;
+    final p = LxPalette.of(context);
+    void openChat(String chat, {String? at}) =>
+        this.open(context, chat, at: at);
+    final commands = HomeCommands(
+      newChat: () => this.open(context, null),
+      settings: () => openSettings(context, store, onChat: openChat),
+      routines: () => openRoutines(context, store, onChat: openChat),
+      files: () => openFilesPage(context, store),
+      credits: () => openCredits(context, store),
+    );
+    return AppMenus(
+      store: store,
+      commands: commands,
+      child: Scaffold(
+        backgroundColor: p.sidebar,
+        appBar: AppBar(
+          backgroundColor: p.sidebar,
+          title: const LxLogo(),
+          actions: [
+            IconButton(
+              tooltip: "Routines",
+              onPressed: commands.routines,
+              icon: const Icon(LxIcons.routines),
+            ),
+            IconButton(
+              tooltip: "Files",
+              onPressed: commands.files,
+              icon: const Icon(LxIcons.files),
+            ),
+            IconButton(
+              tooltip: "Settings",
+              onPressed: commands.settings,
+              icon: const Icon(LxIcons.settings),
+            ),
+            const SizedBox(width: Space.s100),
+          ],
+        ),
+        body: Column(
+          children: [
+            SyncRefusedBanner(
+              session: store.session,
+              onSignOut: () => confirmSignOut(context, store),
+            ),
+            Expanded(
+              child: ChatsList(
+                store: store,
+                padding: const EdgeInsets.only(bottom: 96),
+                onOpen: openChat,
+                onCredits: commands.credits,
+                onDisk: (home) => openSettings(
+                  context,
+                  store,
+                  onChat: openChat,
+                  diskOf: home,
+                ),
+                onVerification: () => openVerification(context, store),
+                plan: PlanPrompt(store: store),
+              ),
+            ),
+          ],
+        ),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              Space.s400,
+              Space.s200,
+              Space.s400,
+              Space.s200,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SyncOfflineLine(session: store.session),
+                FreeTimeEnding(credits: store.credits, onTap: commands.credits),
+                Row(
+                  children: [
+                    Expanded(
+                      child: CreditsLabel(
+                        credits: store.credits,
+                        onTap: commands.credits,
+                      ),
+                    ),
+                    SyncNote(session: store.session),
+                    const SizedBox(width: Space.s300),
+                    FilledButton.icon(
+                      onPressed: commands.newChat,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                        shape: const StadiumBorder(),
+                      ),
+                      icon: const Icon(LxIcons.newChat, size: 20),
+                      label: const Text("New chat"),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A phone's chat page. Until the chat it was opened for arrives, it shows
+/// that chat loading rather than the one open before; going back closes it.
+class _ChatPage extends StatefulWidget {
+  const _ChatPage({required this.store, required this.requested});
+
+  final ClientStore store;
+
+  /// None for a new chat.
+  final String? requested;
+
+  @override
+  State<_ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<_ChatPage> {
+  late String? waitingFor = this.widget.requested;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.widget.store;
+    final p = LxPalette.of(context);
+    final back = IconButton(
+      tooltip: "Chats",
+      onPressed: () => Navigator.of(context).maybePop(),
+      icon: Icon(LxIcons.back),
+    );
+    // A wide window shows the chat beside the chats instead.
+    if (MediaQuery.sizeOf(context).width >= LxBreakpoints.wide) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (this.mounted) Navigator.of(context).maybePop();
+      });
+    }
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) store.dispatch(const rs.OpenChatIntent());
+      },
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: ValueListenableBuilder(
+            valueListenable: store.chat,
+            builder: (context, chat, _) {
+              if (this.waitingFor != null && chat?.id != this.waitingFor) {
+                return Column(
+                  children: [
+                    Container(
+                      height: 56,
+                      alignment: Alignment.centerLeft,
+                      padding: const EdgeInsets.only(left: Space.s100),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: p.border)),
+                      ),
+                      child: back,
+                    ),
+                    const Expanded(child: Center(child: Spinner(size: 22))),
+                  ],
+                );
+              }
+              this.waitingFor = null;
+              return ChatPane(store: store, leading: back);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}

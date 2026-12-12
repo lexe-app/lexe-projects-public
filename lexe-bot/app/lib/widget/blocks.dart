@@ -1,0 +1,2826 @@
+// The open chat's blocks: one widget per kind of block.
+
+import 'dart:async' show unawaited;
+import 'dart:convert' show JsonEncoder, jsonDecode;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AnsweredApprovalState,
+        AnsweredQuestionState,
+        AnsweringApprovalState,
+        AnsweringFolderRequestState,
+        ApprovalBlockContent,
+        AskedApprovalState,
+        AskedFolderRequestState,
+        AssistantBlockContent,
+        AttachmentView,
+        Block,
+        BlockContent,
+        Branches,
+        ConnectableProvider,
+        ConnectedOfferState,
+        ConnectionProvider,
+        DeclinedOfferState,
+        EffectBlockContent,
+        FailedTurnOutcome,
+        FileOutputPart,
+        FolderRequestBlockContent,
+        Grant,
+        HandOverBlockContent,
+        HomeView,
+        ModelView,
+        MovedOnOfferState,
+        NoAnswerTurnOutcome,
+        NoCreditTurnOutcome,
+        NotNowFolderRequestState,
+        NotSharedFolderRequestState,
+        OfferBlockContent,
+        OrderBlockContent,
+        PendingSendBlockContent,
+        PicturesBlockContent,
+        ProductsBlockContent,
+        QuestionBlockContent,
+        QuestionState,
+        ReasoningBlockContent,
+        RoutineRef,
+        SharedFolderRequestState,
+        StepsTurnOutcome,
+        StoppedTurnOutcome,
+        SummaryBlockContent,
+        TextOutputPart,
+        ToolCallBlockContent,
+        ToolStatus,
+        ToolTitle,
+        TurnEndBlockContent,
+        TurnOutcome,
+        UserBlockContent,
+        WaitingOfferState,
+        WaitingQuestionState;
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart' show NumberFormat;
+import 'package:lexe_bot/connections.dart'
+    show continueWith, offerLine, offerTitle, providersOf, startsAgain;
+import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/files.dart'
+    show isHighSurrogate, textPieces, writtenFile;
+import 'package:lexe_bot/memory.dart' show memoryTools;
+import 'package:lexe_bot/store.dart' show BlockList;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/tool_calls.dart'
+    show FoundPages, ReadPage, WebResult, failureText, webResult, whyFailed;
+import 'package:lexe_bot/widget/cards.dart' show OrderCard, ProductsCard;
+import 'package:lexe_bot/widget/components.dart'
+    show
+        ErrorLine,
+        ReadableWidth,
+        SidewaysScroll,
+        Spinner,
+        Waited,
+        copyText,
+        isDesktop,
+        smallButton,
+        smallOutlined;
+import 'package:lexe_bot/widget/connections.dart'
+    show ConnectDisclosure, ConnectFlowStatus;
+import 'package:lexe_bot/widget/markdown.dart'
+    show Markdown, PacedMarkdown, markdownText, openLink;
+import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
+import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
+
+/// What a block's actions need from the chat around it.
+class BlockActions {
+  const BlockActions({
+    required this.dispatch,
+    required this.send,
+    required this.picture,
+    required this.blocks,
+    required this.models,
+    required this.homes,
+    required this.modelName,
+    required this.chat,
+    required this.run,
+    required this.onEdit,
+    required this.onCredits,
+    required this.onMemory,
+    required this.onFile,
+    required this.onBrowser,
+  });
+
+  /// Sends the client an intent.
+  final ValueChanged<rs.Intent> dispatch;
+
+  /// Sends a message in the open chat, as its composer does.
+  final ValueChanged<String> send;
+
+  /// A picture's bytes, downloaded once while kept.
+  final LoadPicture picture;
+
+  /// The open chat's blocks, which tell a block's turn, approval and the
+  /// effects after it.
+  final BlockList blocks;
+
+  /// The provider's models, which name the models that replies came from.
+  final ValueListenable<List<ModelView>> models;
+
+  /// The homes, whose `connect` an offer's card shows.
+  final ValueListenable<List<HomeView>> homes;
+
+  /// A model's name for the user, or the default's for none.
+  final String Function(String? model) modelName;
+
+  /// The open chat's id.
+  final String chat;
+
+  /// The open chat's run.
+  final rs.RunView run;
+
+  /// Whether the open chat's turn runs, until whose end no message offers
+  /// an edit, a rewind or a regeneration.
+  bool get running => this.run != rs.RunView.idle;
+
+  /// Starts editing the user message whose block has the key, or stops on
+  /// null.
+  final ValueChanged<String?> onEdit;
+
+  /// Opens the credit page.
+  final VoidCallback onCredits;
+
+  /// Opens Settings at what the open chat's home remembers.
+  final VoidCallback onMemory;
+
+  /// Opens Files at the file at a path on the open chat's home.
+  final ValueChanged<String> onFile;
+
+  /// Opens the live view of the open chat's tab, taking its control if
+  /// asked to.
+  final void Function({required bool control}) onBrowser;
+
+  /// Does `act`, which leaves the effects after block `key` behind: a rewind,
+  /// an edit, a regeneration or a fork. They stay done, so the user confirms
+  /// first if there are any.
+  Future<void> pastEffects(
+    BuildContext context,
+    String key, {
+    required String verb,
+    required VoidCallback act,
+  }) async {
+    final effects = this.blocks.effectsAfter(key);
+    if (effects.isEmpty) return act();
+    final p = LxPalette.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text("$verb anyway?"),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "It won't undo what lexe.bot did after this:",
+                style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
+              ),
+              const SizedBox(height: Space.s300),
+              for (final what in effects)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.s200),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(LxIcons.effect, size: 18, color: p.warning, fill: 1),
+                      const SizedBox(width: Space.s200),
+                      Expanded(child: Text(what, style: Fonts.fontUI)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+            child: Text(verb),
+          ),
+        ],
+      ),
+    );
+    if (confirmed ?? false) act();
+  }
+}
+
+/// A block of the open chat, redrawn when its own notifier changes.
+class BlockView extends StatelessWidget {
+  const BlockView({
+    super.key,
+    required this.block,
+    required this.actions,
+    required this.last,
+    this.editing = false,
+  });
+
+  final ValueListenable<Block> block;
+  final BlockActions actions;
+
+  /// The chat's last block, whose actions stay in view.
+  final bool last;
+
+  /// The user message is being edited.
+  final bool editing;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: this.block,
+    builder: (context, block, _) => switch (block.content) {
+      // An answered approval folds into its tool call, which shows the
+      // answer.
+      ApprovalBlockContent(state: AnsweredApprovalState()) =>
+        const SizedBox.shrink(),
+      _ => Padding(
+        padding: _padding(block.content),
+        child: ReadableWidth(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+            child: this.content(block),
+          ),
+        ),
+      ),
+    },
+  );
+
+  Widget content(Block block) => switch (block.content) {
+    final UserBlockContent user => UserMessage(
+      blockKey: block.key,
+      user: user,
+      actions: this.actions,
+      editing: this.editing,
+    ),
+    PendingSendBlockContent(:final text, :final attachments) => _PendingSend(
+      text: text,
+      files: attachments,
+      held: this.actions.run == rs.RunView.halted,
+    ),
+    final AssistantBlockContent reply => AssistantMessage(
+      blockKey: block.key,
+      reply: reply,
+      actions: this.actions,
+      last: this.last,
+    ),
+    final ReasoningBlockContent reasoning => _Reasoning(
+      reasoning: reasoning,
+      actions: this.actions,
+    ),
+    final ToolCallBlockContent call => ToolCallCard(
+      call: call,
+      actions: this.actions,
+    ),
+    final ApprovalBlockContent approval => ApprovalCard(
+      approval: approval,
+      actions: this.actions,
+    ),
+    final SummaryBlockContent summary => _Summary(summary: summary),
+    final EffectBlockContent effect => _Effect(effect: effect),
+    final OfferBlockContent offer => ValueListenableBuilder(
+      valueListenable: this.actions.homes,
+      builder: (context, homes, _) => OfferCard(
+        offer: offer,
+        home: homes.where((home) => home.id == offer.home).firstOrNull,
+        actions: this.actions,
+      ),
+    ),
+    final FolderRequestBlockContent request => FolderRequestCard(
+      request: request,
+      actions: this.actions,
+    ),
+    final QuestionBlockContent question => QuestionCard(
+      question: question,
+      actions: this.actions,
+    ),
+    final HandOverBlockContent handOver => HandOverCard(
+      handOver: handOver,
+      actions: this.actions,
+    ),
+    final PicturesBlockContent pictures => PicturesCard(
+      pictures: pictures,
+      load: this.actions.picture,
+    ),
+    final ProductsBlockContent products => ProductsCard(
+      products: products,
+      load: this.actions.picture,
+    ),
+    final OrderBlockContent order => OrderCard(order: order),
+    TurnEndBlockContent(:final outcome, :final branches) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _TurnEnd(
+          outcome: outcome,
+          onCredits: this.actions.onCredits,
+          onContinue: this.last ? () => this.actions.send("Continue") : null,
+          onTryAgain: this.last ? this.tryAgain(block.key) : null,
+          running: this.actions.running,
+        ),
+        // A turn that shows no reply or call has its versions here.
+        if (branches != null)
+          BranchSwitcher(branches: branches, actions: this.actions),
+      ],
+    ),
+  };
+
+  /// Runs the turn that ended at block `key` again from its message, as a
+  /// new branch; null if its message isn't shown.
+  ValueChanged<BuildContext>? tryAgain(String key) {
+    final blocks = this.actions.blocks;
+    final turn = blocks.turnOf(key);
+    if (turn == null) return null;
+    if (blocks[turn].value.content case UserBlockContent(:final node)) {
+      return (context) => this.actions.pastEffects(
+        context,
+        turn,
+        verb: "Regenerate",
+        act: () => this.actions.dispatch(
+          rs.RegenerateIntent(chat: this.actions.chat, node: node),
+        ),
+      );
+    }
+    return null;
+  }
+}
+
+/// The space around a block: more before a user's message, which starts a
+/// turn.
+EdgeInsets _padding(BlockContent content) => switch (content) {
+  UserBlockContent() || PendingSendBlockContent() => const EdgeInsets.only(
+    top: Space.s500,
+    bottom: Space.s200,
+  ),
+  _ => const EdgeInsets.symmetric(vertical: Space.s200),
+};
+
+// --- Messages --- //
+
+/// The user's message, on the right, with copy, edit and rewind.
+class UserMessage extends StatelessWidget {
+  const UserMessage({
+    super.key,
+    required this.blockKey,
+    required this.user,
+    required this.actions,
+    required this.editing,
+  });
+
+  final String blockKey;
+  final UserBlockContent user;
+  final BlockActions actions;
+  final bool editing;
+
+  List<MessageAction> messageActions(BuildContext context) => [
+    if (this.user.text.isNotEmpty)
+      MessageAction(
+        label: "Copy message",
+        icon: LxIcons.copy,
+        onPressed: () => copyText(context, this.user.text, what: "Message"),
+      ),
+    // A routine's run sent it, not the person.
+    if (!this.actions.running && this.user.routine == null) ...[
+      MessageAction(
+        label: "Edit message",
+        icon: LxIcons.edit,
+        onPressed: () => this.actions.onEdit(this.blockKey),
+      ),
+      MessageAction(
+        label: "Rewind to before this message",
+        icon: LxIcons.rewind,
+        onPressed: () => this.actions.pastEffects(
+          context,
+          this.blockKey,
+          verb: "Rewind",
+          act: () => this.actions.dispatch(
+            rs.RewindIntent(chat: this.actions.chat, node: this.user.node),
+          ),
+        ),
+      ),
+    ],
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    if (this.editing) {
+      return EditMessage(
+        initial: this.user.text,
+        running: this.actions.running,
+        onCancel: () => this.actions.onEdit(null),
+        onSend: (text) => this.actions.pastEffects(
+          context,
+          this.blockKey,
+          verb: "Edit",
+          act: () {
+            this.actions.onEdit(null);
+            this.actions.dispatch(
+              rs.EditIntent(
+                chat: this.actions.chat,
+                node: this.user.node,
+                text: text,
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    final messageActions = this.messageActions(context);
+    final branches = this.user.branches;
+    final hasBranches = branches != null && branches.count > 1;
+    Widget message({List<MessageAction>? selection}) => _SentMessage(
+      routine: this.user.routine,
+      files: this.user.attachments,
+      bubble: this.user.text.isEmpty
+          ? null
+          : _FoldedBubble(text: this.user.text, selection: selection),
+    );
+
+    // A phone: a long press offers the actions, as messaging apps do.
+    if (!isDesktop) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          GestureDetector(
+            onLongPress: () {
+              HapticFeedback.mediumImpact();
+              showMessageActions(context, messageActions);
+            },
+            child: message(),
+          ),
+          if (hasBranches)
+            BranchSwitcher(branches: branches, actions: this.actions),
+        ],
+      );
+    }
+
+    return HoverActions(
+      alignment: CrossAxisAlignment.end,
+      actions: messageActions,
+      alwaysVisible: hasBranches,
+      leading: [
+        if (hasBranches)
+          BranchSwitcher(branches: branches, actions: this.actions),
+      ],
+      child: message(selection: messageActions),
+    );
+  }
+}
+
+/// A user's message: the routine whose run sent it, if one did, over the
+/// files it carries, each a chip, over its text's bubble.
+class _SentMessage extends StatelessWidget {
+  const _SentMessage({this.routine, required this.files, required this.bubble});
+
+  final RoutineRef? routine;
+  final List<AttachmentView> files;
+
+  /// None for a message of files alone.
+  final Widget? bubble;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.end,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (this.routine case final routine?) ...[
+        Text(
+          switch (routine.name) {
+            final name? => "Routine: $name",
+            null => "Routine",
+          },
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgSecondary,
+            fontSize: Fonts.size100,
+          ),
+        ),
+        const SizedBox(height: Space.s100),
+      ],
+      if (this.files.isNotEmpty) _MessageFiles(files: this.files),
+      if (this.files.isNotEmpty && this.bubble != null)
+        const SizedBox(height: Space.s200),
+      ?this.bubble,
+    ],
+  );
+}
+
+/// The files a user's message carries, on the right.
+class _MessageFiles extends StatelessWidget {
+  const _MessageFiles({required this.files});
+
+  final List<AttachmentView> files;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.85),
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: Space.s200,
+          runSpacing: Space.s200,
+          children: [
+            for (final file in this.files)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: LxPalette.of(context).userBubble,
+                  borderRadius: BorderRadius.circular(LxRadius.r300),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Space.s300,
+                    vertical: Space.s200,
+                  ),
+                  child: FileChip(file: file),
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// A message's actions, in a sheet from the bottom.
+Future<void> showMessageActions(
+  BuildContext context,
+  List<MessageAction> actions,
+) => showModalBottomSheet<void>(
+  context: context,
+  builder: (context) => SafeArea(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final action in actions)
+          ListTile(
+            leading: Icon(action.icon),
+            title: Text(action.label),
+            onTap: () {
+              Navigator.of(context).pop();
+              action.onPressed();
+            },
+          ),
+      ],
+    ),
+  ),
+);
+
+TextStyle _bubbleStyle(BuildContext context) =>
+    Fonts.fontBody.copyWith(color: LxPalette.of(context).foreground);
+
+/// The user's message, on the right, at most 85% of the column wide.
+class _Bubble extends StatelessWidget {
+  const _Bubble({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.85),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: LxPalette.of(context).userBubble,
+            borderRadius: BorderRadius.circular(LxRadius.r300),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s400,
+              vertical: Space.s300 - 2,
+            ),
+            child: this.child,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// A long message as it shows cut: its start, and its lines in all.
+typedef _Fold = ({String shown, int lines});
+
+/// Past this many characters, a person's message shows cut.
+const _foldChars = 4000;
+
+/// Past this many lines, a person's message shows cut.
+const _foldLines = 40;
+
+/// `text` cut to its first [_foldLines] lines within [_foldChars]
+/// characters, if it is longer. Reads only as far as it shows, but for one
+/// count of the lines.
+_Fold? _fold(String text) {
+  var end = _foldChars;
+  var at = -1;
+  for (var line = 0; line < _foldLines; line++) {
+    at = text.indexOf("\n", at + 1);
+    if (at == -1 || at >= end) break;
+  }
+  if (at != -1 && at < end) end = at;
+  if (text.length <= end) return null;
+
+  // Not between a character's two halves.
+  if (isHighSurrogate(text.codeUnitAt(end - 1))) end--;
+  var lines = 1;
+  for (var i = text.indexOf("\n"); i != -1; i = text.indexOf("\n", i + 1)) {
+    lines++;
+  }
+  return (shown: text.substring(0, end), lines: lines);
+}
+
+/// A person's message in its bubble, cut if it is long, with "Show all"
+/// under it. Open, its text lays out in [textPieces], so that a long line
+/// is many short paragraphs. A selection stops at the cut, and between two
+/// pieces leaves out the line break that parted them; Copy gives all of it.
+class _FoldedBubble extends StatefulWidget {
+  const _FoldedBubble({required this.text, this.selection});
+
+  final String text;
+
+  /// On a desktop, the actions a selection's menu offers.
+  final List<MessageAction>? selection;
+
+  @override
+  State<_FoldedBubble> createState() => _FoldedBubbleState();
+}
+
+class _FoldedBubbleState extends State<_FoldedBubble> with _KeptOpen {
+  late _Fold? fold = _fold(this.widget.text);
+
+  /// The text in pieces, once open.
+  List<String>? pieces;
+
+  @override
+  void didUpdateWidget(_FoldedBubble old) {
+    super.didUpdateWidget(old);
+    if (old.text == this.widget.text) return;
+    this.fold = _fold(this.widget.text);
+    this.pieces = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = _bubbleStyle(context);
+    final fold = this.fold;
+    final Widget text = switch (fold) {
+      null => Text(this.widget.text, style: style),
+      _ when !this.open => Text(fold.shown, style: style),
+      _ => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final piece in this.pieces ??= textPieces(this.widget.text))
+            Text(piece, style: style),
+        ],
+      ),
+    };
+    final selection = this.widget.selection;
+    final bubble = _Bubble(
+      child: selection == null
+          ? text
+          : MessageSelection(actions: selection, child: text),
+    );
+    if (fold == null) return bubble;
+
+    final count = NumberFormat.decimalPattern("en").format(fold.lines);
+    final lines = fold.lines == 1 ? "1 line" : "$count lines";
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        bubble,
+        TextButton(
+          onPressed: this.toggle,
+          style: TextButton.styleFrom(
+            foregroundColor: LxPalette.of(context).link,
+            minimumSize: const Size(0, 36),
+            visualDensity: VisualDensity.compact,
+          ),
+          child: Text(this.open ? "Show less" : "Show all ($lines)"),
+        ),
+      ],
+    );
+  }
+}
+
+/// A message on its way, until its home takes it.
+class _PendingSend extends StatelessWidget {
+  const _PendingSend({
+    required this.text,
+    required this.files,
+    required this.held,
+  });
+
+  final String text;
+  final List<AttachmentView> files;
+
+  /// Held by a halted home, which the header and the notice say, so it
+  /// isn't labelled as sending.
+  final bool held;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Opacity(
+          opacity: 0.6,
+          child: _SentMessage(
+            files: this.files,
+            bubble: this.text.isEmpty ? null : _FoldedBubble(text: this.text),
+          ),
+        ),
+        if (!this.held) ...[
+          const SizedBox(height: Space.s100),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LxIcons.pending, size: 14, color: p.fgTertiary),
+              const SizedBox(width: Space.s100),
+              Text(
+                "Sending",
+                style: Fonts.fontUI.copyWith(
+                  color: p.fgTertiary,
+                  fontSize: Fonts.size100,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// The user's message being edited, in place: sending it makes a new
+/// branch.
+class EditMessage extends StatefulWidget {
+  const EditMessage({
+    super.key,
+    required this.initial,
+    required this.running,
+    required this.onCancel,
+    required this.onSend,
+  });
+
+  final String initial;
+
+  /// A turn runs, until whose end this can't send.
+  final bool running;
+  final VoidCallback onCancel;
+  final ValueChanged<String> onSend;
+
+  @override
+  State<EditMessage> createState() => _EditMessageState();
+}
+
+class _EditMessageState extends State<EditMessage> {
+  late final TextEditingController controller = TextEditingController(
+    text: this.widget.initial,
+  );
+
+  /// A paste refused for taking the text past [maxMessage], until the text
+  /// next changes.
+  bool pasteRefused = false;
+
+  /// Past [maxMessage], which the core would refuse.
+  bool get tooLong => this.controller.text.length > maxMessage;
+
+  bool get canSend =>
+      this.controller.text.trim().isNotEmpty &&
+      !this.tooLong &&
+      !this.widget.running;
+
+  @override
+  void dispose() {
+    this.controller.dispose();
+    super.dispose();
+  }
+
+  void send() {
+    if (!this.canSend) return;
+    this.widget.onSend(this.controller.text.trim());
+  }
+
+  void onChanged(String _) => this.setState(() => this.pasteRefused = false);
+
+  void onPaste(String _) => this.setState(() => this.pasteRefused = true);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): this.widget.onCancel,
+        if (isDesktop)
+          const SingleActivator(LogicalKeyboardKey.enter): this.send,
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(LxRadius.r300),
+          border: Border.all(color: p.fgTertiary),
+        ),
+        padding: const EdgeInsets.fromLTRB(
+          Space.s400,
+          Space.s200,
+          Space.s200,
+          Space.s200,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            TextField(
+              controller: this.controller,
+              autofocus: true,
+              onChanged: this.onChanged,
+              inputFormatters: [OverCapPaste(this.onPaste)],
+              minLines: 1,
+              maxLines: 12,
+              style: _bubbleStyle(context),
+              decoration: const InputDecoration(
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(vertical: Space.s200),
+              ),
+            ),
+            if (this.tooLong || this.pasteRefused)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.s200),
+                child: ErrorLine(
+                  "Too long: a message can carry "
+                  "${NumberFormat.decimalPattern("en").format(maxMessage)} "
+                  "characters at most.",
+                ),
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: this.widget.onCancel,
+                  child: const Text("Cancel"),
+                ),
+                const SizedBox(width: Space.s200),
+                FilledButton(
+                  onPressed: this.canSend ? this.send : null,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(64, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+                    textStyle: Fonts.fontButton.copyWith(
+                      fontSize: Fonts.size200,
+                    ),
+                  ),
+                  child: const Text("Send"),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The agent's reply, with copy, regenerate and fork.
+class AssistantMessage extends StatelessWidget {
+  const AssistantMessage({
+    super.key,
+    required this.blockKey,
+    required this.reply,
+    required this.actions,
+    required this.last,
+  });
+
+  final String blockKey;
+  final AssistantBlockContent reply;
+  final BlockActions actions;
+  final bool last;
+
+  List<MessageAction> messageActions(BuildContext context) => [
+    MessageAction(
+      label: "Copy reply",
+      icon: LxIcons.copy,
+      onPressed: () =>
+          copyText(context, markdownText(this.reply.markdown), what: "Reply"),
+    ),
+    if (!this.actions.running)
+      MessageAction(
+        label: "Regenerate reply",
+        icon: LxIcons.regenerate,
+        // It runs the whole turn again.
+        onPressed: () => this.actions.pastEffects(
+          context,
+          this.actions.blocks.turnOf(this.blockKey) ?? this.blockKey,
+          verb: "Regenerate",
+          act: () => this.actions.dispatch(
+            rs.RegenerateIntent(chat: this.actions.chat, node: this.reply.node),
+          ),
+        ),
+      ),
+    MessageAction(
+      label: "Fork chat from here",
+      icon: LxIcons.fork,
+      onPressed: () => this.actions.pastEffects(
+        context,
+        this.blockKey,
+        verb: "Fork",
+        act: () => this.actions.dispatch(
+          rs.ForkIntent(chat: this.actions.chat, node: this.reply.node),
+        ),
+      ),
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final streaming = this.reply.streaming;
+    final messageActions = streaming
+        ? const <MessageAction>[]
+        : this.messageActions(context);
+    final branches = this.reply.branches;
+    // One shape, streaming or not, so that a stream's end updates the
+    // reply's widgets rather than building them all again.
+    return HoverActions(
+      alignment: CrossAxisAlignment.start,
+      actions: messageActions,
+      alwaysVisible: streaming || this.last || !isDesktop || branches != null,
+      leading: [
+        if (streaming)
+          const Padding(
+            padding: EdgeInsets.only(top: Space.s100),
+            child: StreamingDot(),
+          ),
+        if (branches != null && branches.count > 1)
+          BranchSwitcher(branches: branches, actions: this.actions),
+      ],
+      trailing: [
+        if (this.reply.model.isNotEmpty)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(left: Space.s200),
+              // The list can come after the reply.
+              child: ValueListenableBuilder(
+                valueListenable: this.actions.models,
+                builder: (context, _, _) => Text(
+                  this.actions.modelName(this.reply.model),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgTertiary,
+                    fontSize: Fonts.size100,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+      child: MessageSelection(
+        actions: messageActions,
+        child: PacedMarkdown(
+          blocks: this.reply.markdown,
+          streaming: streaming,
+          breaks: true,
+        ),
+      ),
+    );
+  }
+}
+
+/// A pulsing dot after a reply that is still being written.
+class StreamingDot extends StatefulWidget {
+  const StreamingDot({super.key});
+
+  @override
+  State<StreamingDot> createState() => _StreamingDotState();
+}
+
+class _StreamingDotState extends State<StreamingDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    this.controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: Tween(begin: 0.25, end: 1.0).animate(this.controller),
+    child: Container(
+      width: 10,
+      height: 10,
+      decoration: BoxDecoration(
+        color: LxPalette.of(context).foreground,
+        shape: BoxShape.circle,
+      ),
+    ),
+  );
+}
+
+/// An action on a message, in its row of buttons and its context menu.
+class MessageAction {
+  const MessageAction({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onPressed;
+}
+
+/// A message's own selection, so that each message is selected and copied on
+/// its own, with its actions in the selection's context menu.
+class MessageSelection extends StatelessWidget {
+  const MessageSelection({
+    super.key,
+    required this.actions,
+    required this.child,
+  });
+
+  final List<MessageAction> actions;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(
+    contextMenuBuilder: (context, region) =>
+        AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: region.contextMenuAnchors,
+          buttonItems: [
+            ...region.contextMenuButtonItems,
+            for (final action in this.actions)
+              ContextMenuButtonItem(
+                label: action.label,
+                onPressed: () {
+                  ContextMenuController.removeAny();
+                  action.onPressed();
+                },
+              ),
+          ],
+        ),
+    child: this.child,
+  );
+}
+
+/// A message with a row of action buttons under it, which a pointer reveals
+/// on hover unless `alwaysVisible`.
+class HoverActions extends StatefulWidget {
+  const HoverActions({
+    super.key,
+    required this.alignment,
+    required this.actions,
+    required this.alwaysVisible,
+    this.leading = const [],
+    this.trailing = const [],
+    required this.child,
+  });
+
+  final CrossAxisAlignment alignment;
+  final List<MessageAction> actions;
+  final bool alwaysVisible;
+  final List<Widget> leading;
+  final List<Widget> trailing;
+  final Widget child;
+
+  @override
+  State<HoverActions> createState() => _HoverActionsState();
+}
+
+class _HoverActionsState extends State<HoverActions> {
+  bool hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final visible = this.widget.alwaysVisible || this.hovered;
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ...this.widget.leading,
+        for (final action in this.widget.actions)
+          IconButton(
+            tooltip: action.label,
+            onPressed: action.onPressed,
+            visualDensity: VisualDensity.compact,
+            iconSize: 17,
+            color: p.fgSecondary,
+            icon: Icon(action.icon),
+          ),
+        ...this.widget.trailing,
+      ],
+    );
+    return MouseRegion(
+      onEnter: (_) => this.setState(() => this.hovered = true),
+      onExit: (_) => this.setState(() => this.hovered = false),
+      child: Column(
+        crossAxisAlignment: this.widget.alignment,
+        children: [
+          this.widget.child,
+          const SizedBox(height: Space.s100),
+          // Hidden actions keep their space, so hovering moves nothing.
+          Visibility.maintain(
+            visible: visible,
+            child: IgnorePointer(ignoring: !visible, child: row),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// `‹ 2 / 3 ›`: which of a message's branches shows, and the others.
+class BranchSwitcher extends StatelessWidget {
+  const BranchSwitcher({
+    super.key,
+    required this.branches,
+    required this.actions,
+  });
+
+  final Branches branches;
+  final BlockActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    Widget arrow(IconData icon, String tooltip, String? node) => IconButton(
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      iconSize: 18,
+      color: p.fgSecondary,
+      onPressed: node == null
+          ? null
+          : () => this.actions.dispatch(
+              rs.ShowBranchIntent(chat: this.actions.chat, node: node),
+            ),
+      icon: Icon(icon),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        arrow(LxIcons.chevronLeft, "Previous version", this.branches.previous),
+        Text(
+          "${this.branches.index + 1} / ${this.branches.count}",
+          style: Fonts.fontUI.copyWith(
+            color: p.fgSecondary,
+            fontSize: Fonts.size100,
+            fontFeatures: [Fonts.featTabularNumbers],
+          ),
+        ),
+        arrow(LxIcons.chevronRight, "Next version", this.branches.next),
+      ],
+    );
+  }
+}
+
+// --- The agent's work --- //
+
+/// Whether a part of a block is open: closed until the user opens it. In a
+/// [BlockView], whether the user opened or closed it is kept in the list's
+/// [PageStorage] by the block's key and the widget's type, so that it
+/// outlives its widgets, as when the block scrolls out of the list and back.
+/// Two of a type in one block would share it.
+mixin _KeptOpen<T extends StatefulWidget> on State<T> {
+  late final String? _blockKey = this.context
+      .findAncestorWidgetOfExactType<BlockView>()
+      ?.block
+      .value
+      .key;
+
+  late bool open =
+      this._storage?.readState(this.context, identifier: this._storageId)
+          as bool? ??
+      false;
+
+  /// The list's storage, unless it is outside a block.
+  PageStorageBucket? get _storage =>
+      this._blockKey == null ? null : PageStorage.maybeOf(this.context);
+
+  /// Its identifier there. A [PageStorageKey] on the block would serve too,
+  /// but scrollables under it would then share its slot.
+  Object get _storageId => (T, this._blockKey);
+
+  void toggle() {
+    this.setState(() => this.open = !this.open);
+    this._storage?.writeState(
+      this.context,
+      this.open,
+      identifier: this._storageId,
+    );
+  }
+}
+
+/// A header that opens and closes what is under it, kept as [_KeptOpen]
+/// says.
+class _Disclosure extends StatefulWidget {
+  const _Disclosure({required this.header, required this.child});
+
+  final Widget header;
+  final Widget child;
+
+  @override
+  State<_Disclosure> createState() => _DisclosureState();
+}
+
+class _DisclosureState extends State<_Disclosure> with _KeptOpen {
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(LxRadius.r200),
+          onTap: this.toggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: Space.s100),
+            child: Row(
+              children: [
+                Expanded(child: this.widget.header),
+                AnimatedRotation(
+                  turns: this.open ? 0.5 : 0.0,
+                  duration: const Duration(milliseconds: 150),
+                  child: Icon(
+                    LxIcons.chevronDown,
+                    size: 18,
+                    color: p.fgTertiary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 150),
+          alignment: Alignment.topCenter,
+          child: this.open ? this.widget.child : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+}
+
+/// A small icon and a line of secondary text.
+class _IconLabel extends StatelessWidget {
+  const _IconLabel({
+    required this.icon,
+    required this.label,
+    this.color,
+    this.busy = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color? color;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final color = this.color ?? p.fgSecondary;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox.square(
+          dimension: 18,
+          child: Center(
+            child: this.busy
+                ? Spinner(size: 13, color: color)
+                : Icon(this.icon, size: 18, color: color),
+          ),
+        ),
+        const SizedBox(width: Space.s200),
+        Flexible(
+          child: Text(
+            this.label,
+            overflow: TextOverflow.ellipsis,
+            style: Fonts.fontUI.copyWith(
+              color: color,
+              fontSize: Fonts.size200,
+              fontVariations: [Fonts.weightMedium],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The agent's reasoning: closed unless the user opens it.
+class _Reasoning extends StatelessWidget {
+  const _Reasoning({required this.reasoning, required this.actions});
+
+  final ReasoningBlockContent reasoning;
+  final BlockActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final thought = _Disclosure(
+      header: _IconLabel(
+        icon: LxIcons.reasoning,
+        label: this.reasoning.streaming ? "Thinking" : "Reasoning",
+        busy: this.reasoning.streaming,
+      ),
+      child: Container(
+        margin: const EdgeInsets.only(top: Space.s200, left: Space.s200),
+        padding: const EdgeInsets.only(left: Space.s400),
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: p.border, width: 2)),
+        ),
+        child: MessageSelection(
+          actions: const [],
+          child: PacedMarkdown(
+            blocks: this.reasoning.markdown,
+            streaming: this.reasoning.streaming,
+            color: p.fgSecondary,
+            breaks: true,
+          ),
+        ),
+      ),
+    );
+    // A turn that shows only a thought has its versions under it.
+    final branches = this.reasoning.branches;
+    if (branches == null) return thought;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        thought,
+        BranchSwitcher(branches: branches, actions: this.actions),
+      ],
+    );
+  }
+}
+
+/// The arguments of a call, as indented JSON if they are JSON.
+String _prettyJson(String json) {
+  try {
+    return const JsonEncoder.withIndent("  ").convert(jsonDecode(json));
+  } on FormatException {
+    return json;
+  }
+}
+
+/// A tool call, closed until the user opens it: what it does, its status,
+/// why it failed and the files it gave back; opened, its arguments and
+/// output, which for a finished web call is what it found.
+class ToolCallCard extends StatelessWidget {
+  const ToolCallCard({super.key, required this.call, required this.actions});
+
+  final ToolCallBlockContent call;
+  final BlockActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final call = this.call;
+    // A working call's title says what it does, so its spinner shows alone,
+    // and from 5 s with its clock. A command that ran and exited non-zero
+    // names its exit status instead of "Failed".
+    final code = call.exitCode;
+    final (icon, color, status) = switch (call.status) {
+      ToolStatus.writing => (LxIcons.tool, p.fgSecondary, null),
+      ToolStatus.waiting => (LxIcons.pending, p.warning, "Waiting for you"),
+      ToolStatus.denied => (LxIcons.deny, p.fgTertiary, "Denied"),
+      ToolStatus.running => (LxIcons.terminal, p.fgSecondary, null),
+      ToolStatus.done => (LxIcons.done, p.success, null),
+      ToolStatus.failed when code != null => (
+        LxIcons.terminal,
+        p.fgSecondary,
+        "Exit $code",
+      ),
+      ToolStatus.failed => (LxIcons.error, p.error, "Failed"),
+    };
+    final busy =
+        call.status == ToolStatus.running || call.status == ToolStatus.writing;
+
+    final text = call.output
+        .whereType<TextOutputPart>()
+        .map((part) => part.text)
+        .join();
+    final files = call.output.whereType<FileOutputPart>().map(
+      (part) => part.file,
+    );
+    final web = webResult(call.name, call.status, text);
+    final failure = call.status == ToolStatus.failed
+        ? whyFailed(call.name, code, failureText(call.name, call.status, text))
+        : null;
+
+    final branches = call.branches;
+    final approval = this.actions.blocks.approvalOf(call.node);
+    final card = DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s300,
+          vertical: Space.s200,
+        ),
+        child: _Disclosure(
+          header: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SizedBox.square(
+                    dimension: 18,
+                    child: Center(
+                      child: busy
+                          ? Spinner(size: 13, color: color, label: "Working")
+                          : Icon(icon, size: 18, color: color, fill: 1),
+                    ),
+                  ),
+                  const SizedBox(width: Space.s200),
+                  Expanded(child: _ToolTitleLine(title: call.title)),
+                  Waited(
+                    label: status,
+                    since: call.workingSince,
+                    builder: (text) => Padding(
+                      padding: const EdgeInsets.only(left: Space.s200),
+                      child: Text(
+                        text,
+                        style: Fonts.fontUI.copyWith(
+                          color: color,
+                          fontSize: Fonts.size100,
+                        ),
+                      ),
+                    ),
+                  ),
+                  _ApprovalMark(
+                    approval: approval,
+                    denied: call.status == ToolStatus.denied,
+                  ),
+                ],
+              ),
+              if (failure != null)
+                Padding(
+                  padding: const EdgeInsets.only(
+                    left: 18 + Space.s200,
+                    top: Space.s100,
+                  ),
+                  child: Text(
+                    failure,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Fonts.fontUI.copyWith(
+                      color: p.error,
+                      fontSize: Fonts.size100,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _MonoPanel(label: "Input", text: _prettyJson(call.input)),
+                if (web != null) ...[
+                  const SizedBox(height: Space.s200),
+                  _WebResult(result: web),
+                ] else if (text.isNotEmpty) ...[
+                  const SizedBox(height: Space.s200),
+                  _MonoPanel(
+                    label: "Output",
+                    text: failureText(call.name, call.status, text),
+                  ),
+                ],
+                if (approval != null) _ApprovalNote(approval: approval),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final versions = branches != null && branches.count > 1 ? branches : null;
+    final memory =
+        memoryTools.contains(call.name) &&
+        (call.status == ToolStatus.done || call.status == ToolStatus.failed);
+    final written = writtenFile(call.name, call.status, call.input);
+    if (versions == null &&
+        !memory &&
+        written == null &&
+        !call.watch &&
+        files.isEmpty) {
+      return card;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        card,
+        for (final file in files)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: FileChip(file: file),
+          ),
+        if (written != null)
+          _CardLink(
+            icon: LxIcons.files,
+            label: "Open in Files",
+            onPressed: () => this.actions.onFile(written),
+          ),
+        if (memory)
+          _CardLink(
+            icon: LxIcons.memory,
+            label: "What it remembers",
+            onPressed: this.actions.onMemory,
+          ),
+        if (call.watch)
+          _CardLink(
+            icon: LxIcons.visibility,
+            label: "Watch",
+            onPressed: () => this.actions.onBrowser(control: false),
+          ),
+        // A turn with no reply has its versions on its last call.
+        if (versions != null)
+          BranchSwitcher(branches: versions, actions: this.actions),
+      ],
+    );
+  }
+}
+
+/// A link under a call's card, to what the call changed.
+class _CardLink extends StatelessWidget {
+  const _CardLink({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: this.onPressed,
+    icon: Icon(this.icon, size: 16),
+    label: Text(this.label),
+    style: TextButton.styleFrom(
+      foregroundColor: LxPalette.of(context).link,
+      minimumSize: const Size(0, 36),
+      visualDensity: VisualDensity.compact,
+    ),
+  );
+}
+
+/// What a call does, on one line: its action, then what it acts on.
+class _ToolTitleLine extends StatelessWidget {
+  const _ToolTitleLine({required this.title});
+
+  final ToolTitle title;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final detail = this.title.detail;
+    return Text.rich(
+      TextSpan(
+        text: this.title.action,
+        style: Fonts.fontUI.copyWith(
+          fontSize: Fonts.size200,
+          fontVariations: [Fonts.weightSemiBold],
+        ),
+        children: [
+          if (detail != null)
+            TextSpan(
+              text: "  $detail",
+              style: Fonts.fontUI.copyWith(
+                color: p.fgSecondary,
+                fontSize: Fonts.size100,
+              ),
+            ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+/// A call's answered approval, which folds into the call: "Allowed", or
+/// "Denied" unless the call's status says so.
+class _ApprovalMark extends StatelessWidget {
+  const _ApprovalMark({required this.approval, required this.denied});
+
+  final ValueListenable<Block>? approval;
+
+  /// The call's status already says it was denied.
+  final bool denied;
+
+  @override
+  Widget build(BuildContext context) {
+    final approval = this.approval;
+    if (approval == null) return const SizedBox.shrink();
+    final p = LxPalette.of(context);
+    return ValueListenableBuilder(
+      valueListenable: approval,
+      builder: (context, block, _) {
+        final answer = approvalAnswer(block);
+        if (answer == null || (!answer.allow && this.denied)) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(left: Space.s200),
+          child: Tooltip(
+            message: answer.describe(),
+            child: _IconLabel(
+              icon: answer.allow ? LxIcons.approve : LxIcons.deny,
+              label: answer.allow ? "Allowed" : "Denied",
+              color: answer.allow ? p.success : p.fgTertiary,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// How an approval was answered: by which device, if this one, and when.
+class ApprovalAnswer {
+  const ApprovalAnswer({required this.allow, this.by, this.at});
+
+  final bool allow;
+
+  /// This device's name, if it answered.
+  final String? by;
+
+  /// Unix milliseconds.
+  final int? at;
+
+  /// e.g. "Allowed on Sam's MacBook at 12:34".
+  String describe() {
+    final by = this.by;
+    final at = this.at;
+    return [
+      this.allow ? "Allowed" : "Denied",
+      if (by != null) "on $by",
+      if (at != null) "at ${date_format.formatWhen(at)}",
+    ].join(" ");
+  }
+}
+
+/// The answer of an approval block, if it was answered.
+ApprovalAnswer? approvalAnswer(Block block) => switch (block.content) {
+  ApprovalBlockContent(state: AnsweredApprovalState(:final allow, :final by)) =>
+    ApprovalAnswer(allow: allow, by: by, at: block.at),
+  _ => null,
+};
+
+/// An answered approval, under the call it folded into: who answered, and
+/// when.
+class _ApprovalNote extends StatelessWidget {
+  const _ApprovalNote({required this.approval});
+
+  final ValueListenable<Block> approval;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: this.approval,
+    builder: (context, block, _) {
+      final answer = approvalAnswer(block);
+      if (answer == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(top: Space.s200),
+        child: Text(
+          answer.describe(),
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgTertiary,
+            fontSize: Fonts.size100,
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// What a finished web call found, in place of its output: a search's pages,
+/// or the page it read. What came from outside is text, and links as a
+/// reply's links do.
+class _WebResult extends StatelessWidget {
+  const _WebResult({required this.result});
+
+  final WebResult result;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size100);
+    final strong = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      fontVariations: [Fonts.weightSemiBold],
+    );
+    final muted = small.copyWith(color: p.fgTertiary);
+    // What copy copies, and what shows.
+    final (text, children) = switch (this.result) {
+      FoundPages(:final pages) => (
+        [
+          for (final page in pages)
+            [page.title, page.address.url, ?page.text].join("\n"),
+        ].join("\n\n"),
+        [
+          for (final (i, page) in pages.indexed) ...[
+            if (i > 0) const SizedBox(height: Space.s300),
+            _link(p, page.title, page.address.link, strong),
+            Text(
+              page.address.site,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: muted,
+            ),
+            if (page.text case final text?)
+              Text(
+                text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: small.copyWith(color: p.fgSecondary),
+              ),
+          ],
+          if (pages.isEmpty) Text("No results", style: muted),
+        ],
+      ),
+      ReadPage(:final title, :final address, :final text, :final lines) => (
+        [
+          [?title, address.url].join("\n"),
+          if (text.isNotEmpty) text,
+        ].join("\n\n"),
+        [
+          if (title != null) Text(title, style: strong),
+          _link(p, address.url, address.link, small),
+          if (lines != null) Text("Lines $lines", style: muted),
+          const SizedBox(height: Space.s200),
+          Text(
+            text,
+            style: Fonts.fontMono.copyWith(
+              color: p.foreground,
+              fontSize: Fonts.size100,
+            ),
+          ),
+        ],
+      ),
+    };
+    return _MonoPanel(
+      label: "Output",
+      text: text,
+      child: Padding(
+        padding: const EdgeInsets.only(right: Space.s300),
+        child: MessageSelection(
+          actions: const [],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// `text`, styled as a reply's links are, opening `link` if it has one.
+  static Widget _link(LxPalette p, String text, String? link, TextStyle style) {
+    if (link == null) return Text(text, style: style);
+    return InkWell(
+      onTap: () => unawaited(openLink(link)),
+      child: Text(
+        text,
+        style: style.copyWith(
+          color: p.link,
+          decoration: TextDecoration.underline,
+          decorationColor: p.link.withValues(alpha: 0.5),
+        ),
+      ),
+    );
+  }
+}
+
+/// Monospace text under a small label, selectable, with copy; or `child` in
+/// the text's place, which copies as `text`.
+class _MonoPanel extends StatelessWidget {
+  const _MonoPanel({required this.label, required this.text, this.child});
+
+  final String label;
+  final String text;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: p.sunken,
+        borderRadius: BorderRadius.circular(LxRadius.r200),
+      ),
+      padding: const EdgeInsets.fromLTRB(Space.s300, Space.s100, 0, Space.s200),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  this.label,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgTertiary,
+                    fontSize: Fonts.size100,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: "Copy",
+                visualDensity: VisualDensity.compact,
+                iconSize: 14,
+                color: p.fgTertiary,
+                onPressed: () => copyText(context, this.text, what: this.label),
+                icon: const Icon(LxIcons.copy),
+              ),
+            ],
+          ),
+          // Lines keep their length, as output's columns line up, and a
+          // long one scrolls sideways.
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: SingleChildScrollView(
+              child:
+                  this.child ??
+                  SidewaysScroll(
+                    padding: const EdgeInsets.only(right: Space.s300),
+                    child: MessageSelection(
+                      actions: const [],
+                      child: Text(
+                        this.text,
+                        style: Fonts.fontMono.copyWith(
+                          color: p.foreground,
+                          fontSize: Fonts.size100,
+                        ),
+                      ),
+                    ),
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A file that a message carries or a tool gave back: its name and size.
+class FileChip extends StatelessWidget {
+  const FileChip({super.key, required this.file});
+
+  final AttachmentView file;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(LxIcons.file, size: 18, color: p.fgSecondary),
+        const SizedBox(width: Space.s200),
+        Flexible(
+          child: Text(
+            this.file.name ?? this.file.mediaType,
+            overflow: TextOverflow.ellipsis,
+            style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+          ),
+        ),
+        const SizedBox(width: Space.s200),
+        Text(
+          formatBytes(this.file.size),
+          style: Fonts.fontUI.copyWith(
+            color: p.fgTertiary,
+            fontSize: Fonts.size100,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// `1.2 MB`.
+String formatBytes(int bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  var size = bytes.toDouble();
+  var unit = 0;
+  while (size >= 1000 && unit < units.length - 1) {
+    size /= 1000;
+    unit++;
+  }
+  final digits = unit == 0 || size >= 10 ? 0 : 1;
+  return "${size.toStringAsFixed(digits)} ${units[unit]}";
+}
+
+/// The agent asks to run a call, and why where the client says: Allow or
+/// Deny, then what was answered.
+class ApprovalCard extends StatelessWidget {
+  const ApprovalCard({
+    super.key,
+    required this.approval,
+    required this.actions,
+  });
+
+  final ApprovalBlockContent approval;
+  final BlockActions actions;
+
+  void answer(bool allow) => this.actions.dispatch(
+    rs.ApproveIntent(
+      chat: this.actions.chat,
+      call: this.approval.call,
+      allow: allow,
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final state = this.approval.state;
+    final asked = state is AskedApprovalState;
+    final detail = this.approval.title.detail;
+
+    final footer = switch (state) {
+      AskedApprovalState(:final signed) => Row(
+        children: [
+          Expanded(
+            child: signed
+                ? _IconLabel(
+                    icon: LxIcons.key,
+                    label: "Your answer is signed with your account key",
+                    color: p.fgTertiary,
+                  )
+                : const SizedBox.shrink(),
+          ),
+          OutlinedButton(
+            onPressed: () => this.answer(false),
+            style: smallButton,
+            child: const Text("Deny"),
+          ),
+          const SizedBox(width: Space.s200),
+          FilledButton(
+            onPressed: () => this.answer(true),
+            style: smallButton,
+            child: const Text("Allow"),
+          ),
+        ],
+      ),
+      AnsweringApprovalState(:final allow) => _IconLabel(
+        icon: LxIcons.pending,
+        label: allow ? "Allowing" : "Denying",
+        busy: true,
+      ),
+      // Folded into the tool call by [BlockView].
+      AnsweredApprovalState() => const SizedBox.shrink(),
+    };
+
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(
+          color: asked ? p.warning : p.border,
+          width: asked ? 1.5 : 1,
+        ),
+      ),
+      padding: const EdgeInsets.all(Space.s300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                LxIcons.warning,
+                size: 18,
+                color: asked ? p.warning : p.fgTertiary,
+                fill: 1,
+              ),
+              const SizedBox(width: Space.s200),
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    text: "Allow: ${this.approval.title.action}",
+                    children: [
+                      if (detail != null)
+                        TextSpan(
+                          text: "  $detail",
+                          style: Fonts.fontUI.copyWith(
+                            color: p.fgSecondary,
+                            fontSize: Fonts.size200,
+                            fontVariations: [Fonts.weightNormal],
+                          ),
+                        ),
+                    ],
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Fonts.fontUI.copyWith(
+                    fontSize: Fonts.size250,
+                    fontVariations: [Fonts.weightSemiBold],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (this.approval.why case final why?)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s100, left: 26),
+              child: Text(
+                why,
+                style: Fonts.fontUI.copyWith(
+                  color: p.fgSecondary,
+                  fontSize: Fonts.size200,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          const SizedBox(height: Space.s200),
+          _Disclosure(
+            header: Padding(
+              padding: const EdgeInsets.only(left: 26),
+              child: Text(
+                "Details",
+                style: Fonts.fontUI.copyWith(
+                  color: p.fgTertiary,
+                  fontSize: Fonts.size100,
+                ),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(top: Space.s100),
+              child: _MonoPanel(
+                label: "Input",
+                text: _prettyJson(this.approval.input),
+              ),
+            ),
+          ),
+          const SizedBox(height: Space.s200),
+          footer,
+        ],
+      ),
+    );
+  }
+}
+
+/// The agent's offer to connect the user's mail or calendar, in place of its
+/// call: a button per provider the home connects at, whose step before the
+/// sign-in starts the home's flow, or that flow, and "Not now". An offer that
+/// names a provider shows that one's button alone. Once the offer is
+/// answered, a quiet line.
+class OfferCard extends StatefulWidget {
+  const OfferCard({
+    super.key,
+    required this.offer,
+    required this.home,
+    required this.actions,
+  });
+
+  final OfferBlockContent offer;
+
+  /// The home whose `connect` it shows, if the client knows it.
+  final HomeView? home;
+  final BlockActions actions;
+
+  @override
+  State<OfferCard> createState() => _OfferCardState();
+}
+
+class _OfferCardState extends State<OfferCard> {
+  /// The provider whose step before the sign-in shows, in the buttons' place.
+  ConnectionProvider? asking;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final offer = this.widget.offer;
+    final icon = switch (offer.grant) {
+      Grant.mail => LxIcons.mail,
+      Grant.calendar => LxIcons.calendar,
+      Grant.files => LxIcons.folder,
+    };
+    Widget quiet(String label) =>
+        _IconLabel(icon: icon, label: label, color: p.fgTertiary);
+    return switch (offer.state) {
+      WaitingOfferState() => this.waiting(context, icon),
+      ConnectedOfferState(:final address) => quiet("Connected $address"),
+      DeclinedOfferState() => quiet("Not now"),
+      MovedOnOfferState() => quiet("Skipped"),
+    };
+  }
+
+  Widget waiting(BuildContext context, IconData icon) {
+    final p = LxPalette.of(context);
+    final offer = this.widget.offer;
+    final dispatch = this.widget.actions.dispatch;
+    final home = offer.home;
+    final flow = this.widget.home?.connect.flow;
+    final (providers, why) = providersOf(this.widget.home);
+    final secondary = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
+    final buttons = [
+      OutlinedButton(
+        onPressed: () => dispatch(
+          rs.ApproveIntent(
+            chat: this.widget.actions.chat,
+            call: offer.call,
+            allow: false,
+          ),
+        ),
+        style: smallButton,
+        child: const Text("Not now"),
+      ),
+      for (final ConnectableProvider(:provider, :grants)
+          in providers ?? const [])
+        if (grants.contains(offer.grant) &&
+            (offer.provider == null || offer.provider == provider))
+          FilledButton(
+            onPressed: () => this.setState(() => this.asking = provider),
+            style: smallButton,
+            child: Text(continueWith(provider)),
+          ),
+    ];
+    final asking = this.asking;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      padding: const EdgeInsets.all(Space.s300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: p.fgSecondary),
+              const SizedBox(width: Space.s200),
+              Expanded(
+                child: Text(
+                  offerTitle(offer.grant),
+                  style: Fonts.fontUI.copyWith(
+                    fontSize: Fonts.size250,
+                    fontVariations: [Fonts.weightSemiBold],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // The step repeats it.
+          if (asking == null)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s100, left: 26),
+              child: Text(offerLine(offer.grant), style: secondary),
+            ),
+          if (flow != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s300, left: 26),
+              child: ConnectFlowStatus(
+                home: home,
+                flow: flow,
+                dispatch: dispatch,
+              ),
+            ),
+          if (startsAgain(flow)) ...[
+            if (why != null)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s300, left: 26),
+                child: Text(why, style: secondary),
+              ),
+            if (asking != null)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s300, left: 26),
+                child: ConnectDisclosure(
+                  home: home,
+                  provider: asking,
+                  grants: [offer.grant],
+                  dispatch: dispatch,
+                  close: () => this.setState(() => this.asking = null),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s300),
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: Space.s200,
+                  runSpacing: Space.s200,
+                  children: buttons,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The agent asks the user to share a folder of the computer, in place of
+/// its call: the folder, the agent's reason, and the command that shares it
+/// there, with Copy; then "I've shared it" and "Not now", which share
+/// nothing. Once the request is answered, a quiet line.
+class FolderRequestCard extends StatelessWidget {
+  const FolderRequestCard({
+    super.key,
+    required this.request,
+    required this.actions,
+  });
+
+  final FolderRequestBlockContent request;
+  final BlockActions actions;
+
+  void answer(bool allow) => this.actions.dispatch(
+    rs.ApproveIntent(
+      chat: this.actions.chat,
+      call: this.request.call,
+      allow: allow,
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    Widget quiet(String label) =>
+        _IconLabel(icon: LxIcons.folder, label: label, color: p.fgTertiary);
+    return switch (this.request.state) {
+      AskedFolderRequestState() ||
+      AnsweringFolderRequestState() => this.asked(context),
+      SharedFolderRequestState() => quiet("Shared ${this.request.path}"),
+      NotSharedFolderRequestState() => quiet("Not shared yet"),
+      NotNowFolderRequestState() => quiet("Not now"),
+    };
+  }
+
+  Widget asked(BuildContext context) {
+    final p = LxPalette.of(context);
+    final request = this.request;
+    final access = request.change ? "read and change" : "read";
+    final secondary = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
+    final footer = switch (request.state) {
+      AnsweringFolderRequestState(:final allow) => _IconLabel(
+        icon: LxIcons.pending,
+        label: allow ? "Checking" : "Sending",
+        busy: true,
+      ),
+      _ => Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          OutlinedButton(
+            onPressed: () => this.answer(false),
+            style: smallButton,
+            child: const Text("Not now"),
+          ),
+          const SizedBox(width: Space.s200),
+          FilledButton(
+            onPressed: () => this.answer(true),
+            style: smallButton,
+            child: const Text("I've shared it"),
+          ),
+        ],
+      ),
+    };
+
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      padding: const EdgeInsets.all(Space.s300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(LxIcons.folder, size: 18, color: p.fgSecondary),
+              const SizedBox(width: Space.s200),
+              Expanded(
+                child: Text(
+                  "Share ${request.path}, to $access?",
+                  style: Fonts.fontUI.copyWith(
+                    fontSize: Fonts.size250,
+                    fontVariations: [Fonts.weightSemiBold],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (request.why case final why?)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s100, left: 26),
+              child: Text("The agent says: “$why”", style: secondary),
+            ),
+          if (request.warning case final warning?)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s200, left: 26),
+              child: _IconLabel(
+                icon: LxIcons.key,
+                label: warning,
+                color: p.warning,
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200, left: 26),
+            child: Text("On ${request.computer}, run:", style: secondary),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s100, left: 26),
+            child: Container(
+              decoration: BoxDecoration(
+                color: p.sunken,
+                borderRadius: BorderRadius.circular(LxRadius.r200),
+              ),
+              padding: const EdgeInsets.only(left: Space.s300),
+              child: Row(
+                children: [
+                  Expanded(
+                    // A selectable text would check the clipboard, which
+                    // the card never reads.
+                    child: Text(
+                      request.command,
+                      style: Fonts.fontMono.copyWith(
+                        color: p.foreground,
+                        fontSize: Fonts.size100,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: "Copy",
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 14,
+                    color: p.fgTertiary,
+                    onPressed: () =>
+                        copyText(context, request.command, what: "Command"),
+                    icon: const Icon(LxIcons.copy),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: Space.s300),
+          footer,
+        ],
+      ),
+    );
+  }
+}
+
+/// The agent asks the user to choose: the question, and a button per option,
+/// which sends the option's text as the user's message. Once a message
+/// follows, its option, if it is one, stays marked.
+class QuestionCard extends StatelessWidget {
+  const QuestionCard({
+    super.key,
+    required this.question,
+    required this.actions,
+  });
+
+  final QuestionBlockContent question;
+  final BlockActions actions;
+
+  @override
+  Widget build(BuildContext context) => _AskCard(
+    ask: this.question.question,
+    options: this.question.options,
+    state: this.question.state,
+    actions: this.actions,
+  );
+}
+
+/// The agent hands the user its browser for a task: a question's card of the
+/// task and its answers, with "Open the browser", which opens the live view
+/// in control, until it is answered.
+class HandOverCard extends StatelessWidget {
+  const HandOverCard({
+    super.key,
+    required this.handOver,
+    required this.actions,
+  });
+
+  final HandOverBlockContent handOver;
+  final BlockActions actions;
+
+  @override
+  Widget build(BuildContext context) => _AskCard(
+    ask: this.handOver.task,
+    options: this.handOver.answers,
+    state: this.handOver.state,
+    actions: this.actions,
+    action: switch (this.handOver.state) {
+      AnsweredQuestionState() => null,
+      WaitingQuestionState() => FilledButton.icon(
+        onPressed: () => this.actions.onBrowser(control: true),
+        style: smallButton,
+        icon: const Icon(LxIcons.pointer, size: 16),
+        label: const Text("Open the browser"),
+      ),
+    },
+  );
+}
+
+/// The card of `ask`: `action`, if any, and a button per option, which sends
+/// the option's text as the user's message. Once a message follows, its
+/// option, if it is one, stays marked.
+class _AskCard extends StatefulWidget {
+  const _AskCard({
+    required this.ask,
+    required this.options,
+    required this.state,
+    required this.actions,
+    this.action,
+  });
+
+  final String ask;
+  final List<String> options;
+  final QuestionState state;
+  final BlockActions actions;
+  final Widget? action;
+
+  @override
+  State<_AskCard> createState() => _AskCardState();
+}
+
+class _AskCardState extends State<_AskCard> {
+  /// Set by a tap, so that the buttons die before the send shows.
+  bool sent = false;
+
+  void pick(String option) {
+    if (this.sent) return;
+    this.setState(() => this.sent = true);
+    this.widget.actions.send(option);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final ask = this.widget;
+    final picked = switch (ask.state) {
+      AnsweredQuestionState(:final picked) => picked,
+      WaitingQuestionState() => null,
+    };
+    final answered = ask.state is AnsweredQuestionState;
+    final live = !answered && !ask.actions.running && !this.sent;
+    // An option of up to 80 characters wraps rather than overflows.
+    final style = smallButton.copyWith(
+      alignment: AlignmentDirectional.centerStart,
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: Space.s400, vertical: Space.s200),
+      ),
+    );
+    final marked = style.copyWith(
+      foregroundColor: WidgetStatePropertyAll(p.foreground),
+      side: WidgetStatePropertyAll(BorderSide(color: p.foreground, width: 1.5)),
+    );
+    Widget option(int index, String text) => MergeSemantics(
+      child: Semantics(
+        selected: answered ? index == picked : null,
+        child: OutlinedButton(
+          onPressed: live ? () => this.pick(text) : null,
+          style: index == picked ? marked : style,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (index == picked) ...[
+                const Icon(LxIcons.approve, size: 16),
+                const SizedBox(width: Space.s200),
+              ],
+              Flexible(child: Text(text)),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      padding: const EdgeInsets.all(Space.s300),
+      // The options' group, labelled by the question.
+      child: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        label: ask.ask,
+        child: Column(
+          crossAxisAlignment: isDesktop
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.stretch,
+          children: [
+            ExcludeSemantics(
+              child: Text(
+                ask.ask,
+                style: Fonts.fontUI.copyWith(
+                  fontSize: Fonts.size250,
+                  fontVariations: [Fonts.weightMedium],
+                  height: 1.4,
+                ),
+              ),
+            ),
+            if (ask.action case final action?)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s300),
+                child: action,
+              ),
+            for (final (index, text) in ask.options.indexed)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s200),
+                child: option(index, text),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Something the agent did that a rewind doesn't take back.
+class _Effect extends StatelessWidget {
+  const _Effect({required this.effect});
+
+  final EffectBlockContent effect;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s300,
+        vertical: Space.s200,
+      ),
+      child: _Disclosure(
+        header: Row(
+          children: [
+            Icon(LxIcons.effect, size: 18, color: p.warning, fill: 1),
+            const SizedBox(width: Space.s200),
+            Flexible(
+              child: Text(
+                this.effect.what,
+                overflow: TextOverflow.ellipsis,
+                style: Fonts.fontUI.copyWith(
+                  fontSize: Fonts.size200,
+                  fontVariations: [Fonts.weightSemiBold],
+                ),
+              ),
+            ),
+            const SizedBox(width: Space.s200),
+            Text(
+              "Rewinding won't undo this",
+              style: Fonts.fontUI.copyWith(
+                color: p.fgTertiary,
+                fontSize: Fonts.size100,
+              ),
+            ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.only(top: Space.s200),
+          child: _MonoPanel(
+            label: "Details",
+            text: _prettyJson(this.effect.detail),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compaction: what stands for the messages before it.
+class _Summary extends StatelessWidget {
+  const _Summary({required this.summary});
+
+  final SummaryBlockContent summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return _Disclosure(
+      header: Row(
+        children: [
+          Expanded(child: Divider(color: p.border)),
+          const SizedBox(width: Space.s300),
+          _IconLabel(
+            icon: LxIcons.summary,
+            label: "Earlier messages, summarized",
+            color: p.fgTertiary,
+          ),
+          const SizedBox(width: Space.s300),
+          Expanded(child: Divider(color: p.border)),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(top: Space.s300),
+        child: MessageSelection(
+          actions: const [],
+          child: Markdown(
+            blocks: this.summary.markdown,
+            color: p.fgSecondary,
+            breaks: true,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A turn's end's notice, when the turn ended but showed nothing.
+const String noAnswer = "No answer came back.";
+
+/// A turn that ended early: stopped; failed, or done with nothing to show,
+/// with the way to run it again; out of credit, with the way to the credit
+/// page; or stopped at its bound, with the way on.
+class _TurnEnd extends StatelessWidget {
+  const _TurnEnd({
+    required this.outcome,
+    required this.onCredits,
+    this.onContinue,
+    this.onTryAgain,
+    required this.running,
+  });
+
+  final TurnOutcome outcome;
+  final VoidCallback onCredits;
+
+  /// Goes on from a turn stopped at its bound, while the turn ends the chat.
+  final VoidCallback? onContinue;
+
+  /// Runs a failed turn, or one with no answer, again from its message,
+  /// while the turn ends the chat.
+  final ValueChanged<BuildContext>? onTryAgain;
+
+  /// A turn runs in the chat, which "Try again" waits for.
+  final bool running;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return switch (this.outcome) {
+      StoppedTurnOutcome() => Center(
+        child: _IconLabel(
+          icon: LxIcons.stop,
+          label: "Stopped",
+          color: p.fgTertiary,
+        ),
+      ),
+      StepsTurnOutcome(:final steps) => Center(
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Space.s300,
+          runSpacing: Space.s200,
+          children: [
+            _IconLabel(
+              icon: LxIcons.stop,
+              label: "Stopped after $steps steps.",
+              color: p.fgTertiary,
+            ),
+            if (this.onContinue case final onContinue?)
+              _ContinueButton(onPressed: onContinue),
+          ],
+        ),
+      ),
+      FailedTurnOutcome(:final message) => this.failure(context, message),
+      NoAnswerTurnOutcome() => this.failure(context, noAnswer),
+      NoCreditTurnOutcome(:final message) => CreditCallout(
+        message: message,
+        onCredits: this.onCredits,
+      ),
+    };
+  }
+
+  /// A failure's notice, saying `message`, with "Try again".
+  Widget failure(BuildContext context, String message) => ErrorCallout(
+    child: Row(
+      children: [
+        Expanded(
+          child: MessageSelection(actions: const [], child: ErrorLine(message)),
+        ),
+        if (this.onTryAgain case final onTryAgain?) ...[
+          const SizedBox(width: Space.s200),
+          OutlinedButton(
+            onPressed: this.running ? null : () => onTryAgain(context),
+            style: _calloutButton(),
+            child: const Text("Try again"),
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+/// The Continue of a turn stopped at its bound, which goes dead once pressed,
+/// so that a second press, before the send takes the note off the chat's end,
+/// sends nothing.
+class _ContinueButton extends StatefulWidget {
+  const _ContinueButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  State<_ContinueButton> createState() => _ContinueButtonState();
+}
+
+class _ContinueButtonState extends State<_ContinueButton> {
+  bool pressed = false;
+
+  void press() {
+    if (this.pressed) return;
+    this.setState(() => this.pressed = true);
+    this.widget.onPressed();
+  }
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton(
+    onPressed: this.pressed ? null : this.press,
+    style: smallOutlined(),
+    child: const Text("Continue"),
+  );
+}
+
+/// Why nothing runs for want of credit, in the core's words, with the way
+/// to the credit page.
+class CreditCallout extends StatelessWidget {
+  const CreditCallout({
+    super.key,
+    required this.message,
+    required this.onCredits,
+  });
+
+  final String message;
+  final VoidCallback onCredits;
+
+  @override
+  Widget build(BuildContext context) => ErrorCallout(
+    child: Row(
+      children: [
+        Expanded(child: ErrorLine(this.message)),
+        const SizedBox(width: Space.s200),
+        OutlinedButton(
+          onPressed: this.onCredits,
+          style: _calloutButton(),
+          child: const Text("See your credit"),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A button's style in an error's box: compact, beside its line.
+ButtonStyle _calloutButton() => OutlinedButton.styleFrom(
+  minimumSize: const Size(0, 32),
+  visualDensity: VisualDensity.compact,
+);
+
+/// An error's box, tinted in the error color.
+class ErrorCallout extends StatelessWidget {
+  const ErrorCallout({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: p.error.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.error.withValues(alpha: 0.4)),
+      ),
+      padding: const EdgeInsets.all(Space.s300),
+      child: this.child,
+    );
+  }
+}

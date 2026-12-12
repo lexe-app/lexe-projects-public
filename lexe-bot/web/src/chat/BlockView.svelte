@@ -1,0 +1,285 @@
+<script lang="ts">
+import type { Block } from "../../wasm/lexe_bot_wasm.js";
+import OfferCard from "../connections/OfferCard.svelte";
+import type { Answer } from "../lib/blocks";
+import { followLink } from "../lib/router.svelte";
+import { dispatch } from "../lib/views.svelte";
+import Icon from "../ui/Icon.svelte";
+import Spinner from "../ui/Spinner.svelte";
+import Approval from "./Approval.svelte";
+import Branches from "./Branches.svelte";
+import Bubble from "./Bubble.svelte";
+import Disclosure from "./Disclosure.svelte";
+import FolderRequestCard from "./FolderRequestCard.svelte";
+import HandOverCard from "./HandOverCard.svelte";
+import Markdown from "./Markdown.svelte";
+import MessageFiles from "./MessageFiles.svelte";
+import OrderCard from "./OrderCard.svelte";
+import PicturesCard from "./PicturesCard.svelte";
+import ProductsCard from "./ProductsCard.svelte";
+import { confirmPastEffects } from "./past";
+import QuestionCard from "./QuestionCard.svelte";
+import Reply from "./Reply.svelte";
+import { NO_ANSWER } from "./run";
+import ToolCall from "./ToolCall.svelte";
+import ToolInput from "./ToolInput.svelte";
+import UserMessage from "./UserMessage.svelte";
+
+/** One block of a chat, by its kind. */
+let {
+  block,
+  chat,
+  running,
+  halted = false,
+  endsTurn,
+  effectsAfter,
+  answer,
+  turnMessage = null,
+  oncontinue = null,
+}: {
+  block: Block;
+  chat: string;
+  /** A turn runs in the chat. */
+  running: boolean;
+  /** The chat waits on its halted home, so no send is under way. */
+  halted?: boolean;
+  /** It is the last of its turn, which a reply's actions go under. */
+  endsTurn: boolean;
+  /** What the agent did after this block, which a rewind can't undo. */
+  effectsAfter: () => string[];
+  /** For a tool call: the user's answer to its approval, once given. */
+  answer?: Answer;
+  /** For a turn's end that ends the chat: the message to run it again from. */
+  turnMessage?: string | null;
+  /** For a turn stopped at its bound that ends the chat: goes on from it. */
+  oncontinue?: (() => void) | null;
+} = $props();
+
+const content = $derived(block.content);
+
+/** Runs a failed turn again from its message, as a new branch. */
+async function tryAgain() {
+  const node = turnMessage;
+  if (!node || !(await confirmPastEffects("Regenerate", effectsAfter()))) {
+    return;
+  }
+  dispatch({ kind: "regenerate", chat, node });
+}
+
+/**
+ * Set once Continue is pressed, so that a second press, before the send
+ * takes the note off the chat's end, sends nothing.
+ */
+let continued = $state(false);
+
+function goOn() {
+  if (continued) return;
+  continued = true;
+  oncontinue?.();
+}
+</script>
+
+<div class="block {content.kind}">
+  {#if content.kind === "user"}
+    <UserMessage key={block.key} {chat} {content} {running} {effectsAfter} />
+  {:else if content.kind === "pending_send"}
+    <div class="pending">
+      {#if content.text}<Bubble key={block.key} text={content.text} />{/if}
+      {#if content.attachments.length}
+        <MessageFiles files={content.attachments} />
+      {/if}
+      {#if !halted}
+        <span class="status"><Spinner size={10} /> Sending</span>
+      {/if}
+    </div>
+  {:else if content.kind === "assistant"}
+    <Reply {chat} {content} {running} {endsTurn} {effectsAfter} />
+  {:else if content.kind === "reasoning"}
+    <Disclosure key={block.key}>
+      {#snippet summary()}
+        {#if content.streaming}
+          <span class="shimmer">Thinking…</span>
+        {:else}
+          Thought
+        {/if}
+      {/snippet}
+      <div class="aside">
+        <Markdown
+          blocks={content.markdown}
+          streaming={content.streaming}
+          breaks
+        />
+      </div>
+    </Disclosure>
+    <!-- A turn that shows only a thought has its versions under it. -->
+    {#if content.branches}<Branches {chat} branches={content.branches} />{/if}
+  {:else if content.kind === "tool_call"}
+    <ToolCall key={block.key} {chat} {content} {answer} />
+  {:else if content.kind === "approval"}
+    <Approval {chat} {content} />
+  {:else if content.kind === "offer"}
+    <OfferCard {chat} {content} />
+  {:else if content.kind === "folder_request"}
+    <FolderRequestCard {chat} {content} />
+  {:else if content.kind === "question"}
+    <QuestionCard
+      {chat}
+      question={content.question}
+      options={content.options}
+      status={content.state}
+      {running}
+    />
+  {:else if content.kind === "hand_over"}
+    <HandOverCard {chat} {content} {running} />
+  {:else if content.kind === "pictures"}
+    <PicturesCard {content} />
+  {:else if content.kind === "products"}
+    <ProductsCard {content} />
+  {:else if content.kind === "order"}
+    <OrderCard {content} />
+  {:else if content.kind === "summary"}
+    <Disclosure key={block.key}>
+      {#snippet summary()}
+        Earlier messages, summarized
+      {/snippet}
+      <div class="aside"><Markdown blocks={content.markdown} breaks /></div>
+    </Disclosure>
+  {:else if content.kind === "effect"}
+    <Disclosure key={block.key}>
+      {#snippet summary()}
+        <Icon name="zap" size={15} />
+        <span class="effect-what">{content.what}</span>
+      {/snippet}
+      <div class="detail"><ToolInput input={content.detail} /></div>
+    </Disclosure>
+  {:else if content.kind === "turn_end"}
+    {#if content.outcome.kind === "stopped"}
+      <p class="stopped">Stopped</p>
+    {:else if content.outcome.kind === "steps"}
+      <div class="steps">
+        <p class="stopped">Stopped after {content.outcome.steps} steps.</p>
+        {#if oncontinue}
+          <button
+            type="button"
+            class="secondary sm"
+            disabled={continued}
+            onclick={goOn}
+          >
+            Continue
+          </button>
+        {/if}
+      </div>
+    {:else if content.outcome.kind === "no_credit"}
+      <div class="callout bad" role="note">
+        <Icon name="alert" size={16} />
+        <p>
+          {content.outcome.message}
+          <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
+            See your credit
+          </a>
+        </p>
+      </div>
+    {:else}
+      <div class="callout bad" role="note">
+        <Icon name="alert" size={16} />
+        <p>
+          {content.outcome.kind === "no_answer"
+            ? NO_ANSWER
+            : content.outcome.message}
+        </p>
+        {#if turnMessage}
+          <button
+            type="button"
+            class="secondary sm"
+            disabled={running}
+            onclick={tryAgain}
+          >
+            Try again
+          </button>
+        {/if}
+      </div>
+    {/if}
+    <!-- A turn that shows no reply or call has its versions here. -->
+    {#if content.branches}<Branches {chat} branches={content.branches} />{/if}
+  {/if}
+</div>
+
+<style>
+  .block {
+    width: 100%;
+    max-width: var(--w-chat);
+    margin: 0 auto;
+    padding: 0 var(--gutter) var(--space-5);
+  }
+
+  /* A reply sits close under its reasoning and calls; a message's actions
+   * row makes its own space. */
+  .block:is(.reasoning, .tool_call, .effect, .summary) {
+    padding-bottom: var(--space-2);
+  }
+
+  .block.user {
+    padding-bottom: var(--space-3);
+  }
+
+  .pending {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-1);
+  }
+
+  .pending :global(.bubble) {
+    opacity: 0.7;
+  }
+
+  .status {
+    display: inline-flex;
+    gap: var(--space-1);
+    align-items: center;
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+
+  .aside {
+    padding-left: var(--space-4);
+    border-left: 2px solid var(--border);
+  }
+
+  .aside :global(.md) {
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+  }
+
+  .effect-what {
+    color: var(--text-strong);
+  }
+
+  .detail {
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .stopped {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    align-items: center;
+  }
+
+  .callout button {
+    flex: none;
+    margin: calc(-1 * var(--space-1)) 0 calc(-1 * var(--space-1)) auto;
+  }
+
+  .stopped::before {
+    content: "■ ";
+    font-size: 0.7em;
+    vertical-align: 0.15em;
+  }
+</style>

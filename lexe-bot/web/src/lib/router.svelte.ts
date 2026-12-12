@@ -1,0 +1,168 @@
+/**
+ * A minimal History API router: the current path, query and fragment, routes
+ * and `navigate`.
+ */
+
+export type Route =
+  /** A chat, or a new one. */
+  | { page: "chat"; chat: string | null }
+  | { page: "settings" }
+  | { page: "routines" }
+  /**
+   * A home's files, where new chats go if `home` is null: the folder at
+   * `path`, and the file at `file`, if one is open.
+   */
+  | { page: "files"; home: string | null; path: string; file: string | null }
+  | { page: "credits" }
+  | { page: "sign_up" }
+  | { page: "sign_in" }
+  | { page: "recover" }
+  /** Asks for the mail whose link resets an account. */
+  | { page: "ask_reset" }
+  /**
+   * A mailed link's page, the token in the fragment, which either link's
+   * address opens: the link's purpose decides what it shows.
+   */
+  | { page: "reset" }
+  | { page: "renewal" }
+  /** Asks to join the waiting list for an invite. */
+  | { page: "waitlist" }
+  /** A waiting list mail's link, the token in the fragment. */
+  | { page: "waitlist_confirm" }
+  | { page: "waitlist_leave" }
+  /** A code mail's link, the code in the fragment, for the tab that waits. */
+  | { page: "code" }
+  /** Where Stripe sends the user back to, with no account open. */
+  | { page: "checkout_done" }
+  /** Where an NWC wallet's page sends the user back to, approved or not. */
+  | { page: "wallet_return" }
+  /**
+   * Adds a computer by the link that `lexebot login` shows, whose secret is
+   * in the fragment.
+   */
+  | { page: "add" }
+  /** A long chat of generated blocks, for measuring the list. */
+  | { page: "harness" }
+  | { page: "not_found" };
+
+const PAGES: Record<string, Route> = {
+  "/": { page: "chat", chat: null },
+  "/settings": { page: "settings" },
+  "/routines": { page: "routines" },
+  "/credits": { page: "credits" },
+  "/sign-up": { page: "sign_up" },
+  "/sign-in": { page: "sign_in" },
+  "/recover": { page: "recover" },
+  "/recover/email": { page: "ask_reset" },
+  "/reset": { page: "reset" },
+  "/renewal": { page: "renewal" },
+  "/waitlist": { page: "waitlist" },
+  "/waitlist/confirm": { page: "waitlist_confirm" },
+  "/waitlist/leave": { page: "waitlist_leave" },
+  "/code": { page: "code" },
+  "/checkout/done": { page: "checkout_done" },
+  "/connect/nwc/return": { page: "wallet_return" },
+  "/add": { page: "add" },
+  "/harness": { page: "harness" },
+};
+
+/**
+ * The route `path` names, with its query, `search`; a trailing slash doesn't
+ * matter.
+ */
+export function parseRoute(path: string, search = ""): Route {
+  const trimmed = path.replace(/\/+$/, "") || "/";
+  const chat = /^\/chat\/([0-9a-f]+)$/.exec(trimmed);
+  if (chat) return { page: "chat", chat: chat[1] };
+  const files = /^\/files(?:\/([0-9a-f]+))?$/.exec(trimmed);
+  if (files) {
+    const query = new URLSearchParams(search);
+    const [path, file] = [query.get("path") ?? "", query.get("file")];
+    return { page: "files", home: files[1] ?? null, path, file };
+  }
+  return PAGES[trimmed] ?? { page: "not_found" };
+}
+
+/**
+ * The path of chat `chat`, or of a new chat; with `block`, the key of a block
+ * to open it at, in the fragment, which stays off the server.
+ */
+export function chatPath(chat: string | null, block?: string | null): string {
+  const path = chat ? `/chat/${chat}` : "/";
+  return block ? `${path}#${encodeURIComponent(block)}` : path;
+}
+
+/**
+ * The path of `home`'s files, or else of where new chats go: the folder at
+ * `path`, with the file at `file` open.
+ */
+export function filesPath(
+  home: string | null,
+  path = "",
+  file: string | null = null,
+): string {
+  const query = new URLSearchParams();
+  if (path) query.set("path", path);
+  if (file) query.set("file", file);
+  // A query may hold a `/` or `~` as it is, which reads better.
+  const search = query.toString().replace(/%2F|%7E/g, decodeURIComponent);
+  return `/files${home ? `/${home}` : ""}${search ? `?${search}` : ""}`;
+}
+
+export const router = $state({
+  path: location.pathname,
+  search: location.search,
+  hash: location.hash,
+});
+
+function follow() {
+  router.path = location.pathname;
+  router.search = location.search;
+  router.hash = location.hash;
+}
+
+window.addEventListener("popstate", follow);
+
+/**
+ * Goes to `path`, with any query and fragment, without a page load: a new
+ * history entry, or in place of the current one if `replace`, or if `path`
+ * is already current but for its fragment.
+ */
+export function navigate(path: string, { replace = false } = {}): void {
+  const [where] = path.split("#");
+  if (replace || where === location.pathname + location.search) {
+    history.replaceState(null, "", path);
+  } else {
+    history.pushState(null, "", path);
+  }
+  follow();
+}
+
+/**
+ * The fragment, decoded, which this takes from the address so that a reload
+ * or a move through history doesn't act on it again; "" for none.
+ */
+export function takeFragment(): string {
+  const fragment = router.hash.slice(1);
+  if (!fragment) return "";
+  history.replaceState(history.state, "", location.pathname + location.search);
+  router.hash = "";
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return fragment;
+  }
+}
+
+/**
+ * Follows an in-app link without a page load, unless a modifier key asks for
+ * a new tab. Returns whether it did.
+ */
+export function followLink(e: MouseEvent, path: string): boolean {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+    return false;
+  }
+  e.preventDefault();
+  navigate(path);
+  return true;
+}

@@ -1,0 +1,99 @@
+name: lexe_bot
+description: "lexe.bot: an AI agent with its own computer, where only you can see the data."
+publish_to: "none"
+version: 0.1.0+1
+
+# Flutter and Dart as the Lexe app pins them. Keep in sync with
+# `../app_rs_dart/pubspec.yaml`.
+environment:
+  sdk: 3.11.5
+  flutter: 3.41.9
+
+dependencies:
+  # The clients' core: `../app-rs` and its generated bindings.
+  app_rs_dart:
+    path: ../app_rs_dart
+
+  collection: ^1.19.1
+
+  # Takes files dropped on a desktop's window, as Flutter has nothing for it:
+  # Mixin's plugin, which hands them over as paths. 0.9 needs Flutter 3.47.
+  desktop_drop: ^0.8.4
+
+  # The system's file picker, for the files a message carries and those
+  # uploaded to a home, and a desktop's save dialog: the Flutter team's
+  # plugin, as the Lexe app uses none.
+  file_selector: ^1.1.0
+
+  flutter:
+    sdk: flutter
+
+  # Draws an SVG file on the Files page: the Flutter team's package, which
+  # runs none of an SVG's scripts and fetches nothing it names.
+  flutter_math_fork: ^0.7.4
+  flutter_svg: ^2.3.4
+
+  # Times and dates in the user's locale, as the Lexe app formats them.
+  intl: ^0.19.0
+
+  # Material 3's icons, as the Lexe app uses them. Pinned to the version the
+  # Lexe app ships: 4.2960.0's font, once tree shaken, draws some icons blank
+  # at our weight of 500.
+  material_symbols_icons: 4.2815.1
+
+  # A picked file's media type, from its name, where the picker gives none.
+  mime: ^2.1.0
+
+  # Where the real client keeps what the device holds.
+  path_provider: ^2.1.5
+  # 2.3 reaches Android through jni, whose plugin needs SDK platform 35,
+  # which the nix Android SDK doesn't have.
+  path_provider_android: ">=2.2.10 <2.3.0"
+
+  # Colours code: highlight.js's grammars, ported to Dart by Reqable, as the
+  # web colours it with highlight.js itself.
+  re_highlight: ^0.0.3
+
+  # The system's share sheet, where a phone puts a file downloaded from a
+  # home: the Flutter Community's plugin, as the Lexe app uses it.
+  share_plus: ^13.3.1
+
+  # Opens links in the browser, and a desktop's downloaded file in its app.
+  url_launcher: ^6.3.2
+
+dev_dependencies:
+  # The Lexe app's custom lint rules, from the monorepo's public subrepo.
+  app_lints:
+    git:
+      url: https://github.com/lexe-app/lexe-public.git
+      path: app_lints
+      ref: 5a76742fa704d04aa6c925ca2075b11ee29d7d0a
+
+  # Runs `app_lints`' rules: `just lint`.
+  custom_lint: ^0.8.1
+
+  flutter_lints: ^6.0.0
+
+  flutter_test:
+    sdk: flutter
+
+  # Screenshots and frame timings on a device: `integration_test/`.
+  integration_test:
+    sdk: flutter
+
+  # Stands in for `url_launcher`'s platform in tests, which record the pages
+  # the app would open and open none.
+  url_launcher_platform_interface: ^2.3.2
+
+flutter:
+  uses-material-design: true
+
+  fonts:
+    - family: "Inter V"
+      fonts:
+        - asset: fonts/InterVariable.ttf
+        - asset: fonts/InterVariable-Italic.ttf
+          style: italic
+    - family: "Hubot Sans"
+      fonts:
+        - asset: fonts/Hubot-Sans.ttf

@@ -1,0 +1,87 @@
+import 'dart:async' show unawaited;
+
+import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as lexe_bot_client;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/material.dart';
+import 'package:intl/intl_standalone.dart' as intl_standalone;
+import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/appearance.dart' show Appearance;
+import 'package:lexe_bot/cfg.dart' as cfg;
+import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/logger.dart' as logger;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/transfers.dart' show PlatformSaver;
+import 'package:lexe_bot/updater.dart' show SparkleUpdater, Updater;
+import 'package:path_provider/path_provider.dart'
+    show getApplicationCacheDirectory, getApplicationSupportDirectory;
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Fails at once if the bindings and the library they load disagree.
+  app_rs.ensureInitialized();
+  lexe_bot_client.ensureInitialized();
+  logger.init();
+  // The PDFs that earlier runs opened in the system's viewer.
+  unawaited(PlatformSaver.clearPreviews());
+  // Dates and times in the device's locale.
+  await intl_standalone.findSystemLocale();
+  await date_format.initializeDateLocaleData();
+  // Each flavor installs apart, with a directory of its own. On Windows, a
+  // domain's roaming profiles carry the support directory, in %APPDATA%, to
+  // the user's other PCs, with the device's own secret. So there the app
+  // keeps its data in the local profile instead, which path_provider gives
+  // as the cache directory: `%LOCALAPPDATA%\<company>\<product>`.
+  final dir = defaultTargetPlatform == TargetPlatform.windows
+      ? await getApplicationCacheDirectory()
+      : await getApplicationSupportDirectory();
+  final dataDir = dir.path;
+  runApp(
+    _Main(
+      dataDir: dataDir,
+      appearance: Appearance.open(dataDir),
+      updater: await cfg.openUpdater(dataDir),
+      drafts: SparkleUpdater.takeDrafts(dataDir),
+    ),
+  );
+}
+
+/// The app over its client, which it opens again on a restart, as after the
+/// client failed.
+class _Main extends StatefulWidget {
+  const _Main({
+    required this.dataDir,
+    required this.appearance,
+    required this.updater,
+    required this.drafts,
+  });
+
+  final String dataDir;
+  final Appearance appearance;
+  final Updater? updater;
+
+  /// The composers' text that a restart into an update kept.
+  final Map<String, String> drafts;
+
+  @override
+  State<_Main> createState() => _MainState();
+}
+
+class _MainState extends State<_Main> {
+  late ClientStore store = cfg.openStore(this.widget.dataDir)
+    ..drafts.addAll(this.widget.drafts);
+
+  void restart() {
+    this.store.close();
+    this.setState(() => this.store = cfg.openStore(this.widget.dataDir));
+  }
+
+  @override
+  Widget build(BuildContext context) => LexeBotApp(
+    key: ObjectKey(this.store),
+    store: this.store,
+    appearance: this.widget.appearance,
+    onRestart: this.restart,
+    updater: this.widget.updater,
+  );
+}

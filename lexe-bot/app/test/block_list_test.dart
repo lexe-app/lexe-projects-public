@@ -1,0 +1,808 @@
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AttachmentView,
+        Block,
+        BlocksUpdate,
+        ChatUpdate,
+        ChatView,
+        PendingSendBlockContent,
+        RunView,
+        ShowBranchIntent,
+        TextOutputPart,
+        ToolCallBlockContent,
+        ToolStatus,
+        ToolTitle,
+        UserBlockContent;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/widget/block_list.dart'
+    show BlockListView, BlockListViewState;
+import 'package:lexe_bot/widget/blocks.dart'
+    show AssistantMessage, BlockActions, FileChip, ToolCallCard;
+
+import 'fixtures.dart';
+
+/// A reply of `lines` lines.
+Block reply(String key, int lines, {bool streaming = true}) => replyBlock(
+  key,
+  List.filled(lines, "A line of a reply that streams.").join("\n\n"),
+  streaming: streaming,
+);
+
+/// A chat of 30 messages and a reply, or of `blocks`, with animations off if
+/// `still`.
+Future<TestStore> pumpList(
+  WidgetTester tester, {
+  List<Block>? blocks,
+  bool still = false,
+}) async {
+  final t = TestStore()..signIn();
+  t.openChat(
+    blocks ??
+        [
+          for (var i = 0; i < 30; i++) userBlock("u$i", "Message $i"),
+          reply("last", 1),
+        ],
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: still),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: BlockListView(
+          blocks: t.store.blocks,
+          jump: t.store.jump,
+          actions: BlockActions(
+            dispatch: t.store.dispatch,
+            send: (_) {},
+            picture: t.store.picture,
+            blocks: t.store.blocks,
+            models: t.store.models,
+            homes: t.store.homes,
+            modelName: t.store.modelName,
+            chat: "a",
+            run: RunView.idle,
+            onEdit: (_) {},
+            onCredits: () {},
+            onMemory: () {},
+            onFile: (_) {},
+            onBrowser: ({required control}) {},
+          ),
+        ),
+      ),
+    ),
+  );
+  return t;
+}
+
+/// Chat `a` of 60 messages and a reply, in its page, with `run` running.
+Future<TestStore> pumpChat(WidgetTester tester, RunView run) async {
+  final t = TestStore()..signIn();
+  t.openChat([
+    for (var i = 0; i < 60; i++) userBlock("u$i", "Message $i"),
+    reply("last", 4),
+  ]);
+  t.apply(
+    ChatUpdate(
+      chat: ChatView(
+        id: "a",
+        home: "cloud",
+        title: "Look at my notes",
+        run: run,
+        modelQuiet: false,
+        pending: false,
+        held: true,
+        browser: false,
+      ),
+    ),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(body: ChatPane(store: t.store)),
+    ),
+  );
+  return t;
+}
+
+Future<void> scrollUp(WidgetTester tester, double pixels) async {
+  await tester.drag(find.byType(BlockListView), Offset(0, pixels));
+  await tester.pump(const Duration(seconds: 1));
+}
+
+/// Pumps a frame that lays out a change, and one for any scroll it starts.
+Future<void> settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+}
+
+ScrollPosition position(WidgetTester tester) => tester
+    .state<ScrollableState>(
+      find
+          .descendant(
+            of: find.byType(BlockListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    )
+    .position;
+
+void grow(TestStore t, int lines) =>
+    t.apply(BlocksUpdate(chat: "a", blocks: [reply("last", lines)]));
+
+AttachmentView file(String name) =>
+    AttachmentView(hash: "hash-$name", name: name, mediaType: "", size: 2048);
+
+/// 500 blocks of mixed heights, `b0` the oldest: the user's of a line, and
+/// replies of 1 to 16 lines.
+List<Block> fiveHundred() => [
+  for (var i = 0; i < 500; i++)
+    i.isEven
+        ? userBlock("b$i", "Message $i")
+        : reply("b$i", 1 + (i * 7) % 16, streaming: false),
+];
+
+/// Chat `b` opening; its blocks come after.
+const openB = ChatUpdate(
+  chat: ChatView(
+    id: "b",
+    home: "cloud",
+    title: "Five hundred",
+    run: RunView.idle,
+    modelQuiet: false,
+    pending: false,
+    held: true,
+    browser: false,
+  ),
+);
+
+/// Chat `b`'s blocks, [fiveHundred].
+BlocksUpdate blocksOfB() {
+  final blocks = fiveHundred();
+  return BlocksUpdate(
+    chat: "b",
+    keys: [for (final block in blocks) block.key],
+    blocks: blocks,
+  );
+}
+
+/// Where block `key`'s top is on screen, and the list's top.
+(double, double) tops(WidgetTester tester, String key) => (
+  tester.getTopLeft(find.byKey(ValueKey(key))).dy,
+  tester.getTopLeft(find.byType(BlockListView)).dy,
+);
+
+/// The strength of block `key`'s mark, from 0 to 1.
+double markOf(WidgetTester tester, String key) {
+  final box = tester.widget<ColoredBox>(
+    find
+        .descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(ColoredBox),
+        )
+        .first,
+  );
+  return box.color.a / 0.18;
+}
+
+/// The list's opacity: 0 while it hides a jump.
+double opacityOf(WidgetTester tester) => tester
+    .widget<Opacity>(
+      find
+          .descendant(
+            of: find.byType(BlockListView),
+            matching: find.byType(Opacity),
+          )
+          .first,
+    )
+    .opacity;
+
+/// Whether block `key` shows with its top at the top of the list.
+bool atTop(WidgetTester tester, String key) {
+  if (find.byKey(ValueKey(key)).evaluate().isEmpty) return false;
+  final (top, listTop) = tops(tester, key);
+  return (top - (listTop + Space.s400)).abs() < 1.0;
+}
+
+/// Pumps frame by frame until the list shows block `key` at its top, and
+/// returns how many frames it painted nothing first. Before then, a frame may
+/// show the list only as it was, with block `was` where it was.
+Future<int> landAt(WidgetTester tester, String key, {String? was}) async {
+  final wasTop = was == null ? null : tops(tester, was).$1;
+  // The frame that takes the jump, one a move, one that finds the block
+  // there, and one that shows it.
+  final most = 1 + BlockListViewState.maxJumpMoves + 2;
+  var hidden = 0;
+  for (var frame = 1; frame <= most; frame++) {
+    await tester.pump();
+    if (opacityOf(tester) == 0.0) {
+      hidden++;
+    } else if (atTop(tester, key)) {
+      return hidden;
+    } else {
+      expect(wasTop, isNotNull, reason: "frame $frame showed the list moved");
+      expect(tops(tester, was!).$1, wasTop, reason: "frame $frame moved");
+    }
+  }
+  fail("$key isn't at the top after $most frames");
+}
+
+void main() {
+  testWidgets("shows the files a message carries, and a pending send's", (
+    tester,
+  ) async {
+    await pumpList(
+      tester,
+      blocks: [
+        Block(
+          key: "1",
+          at: 1,
+          content: UserBlockContent(
+            node: "node-1",
+            text: "",
+            attachments: [file("notes.txt"), file("plan.md")],
+            mine: true,
+          ),
+        ),
+        Block(
+          key: "2",
+          content: PendingSendBlockContent(
+            text: "And this",
+            attachments: [file("photo.png")],
+          ),
+        ),
+      ],
+    );
+
+    for (final name in ["notes.txt", "plan.md", "photo.png"]) {
+      expect(find.widgetWithText(FileChip, name), findsOne);
+    }
+    expect(find.text("2.0 KB"), findsExactly(3));
+    expect(find.text("And this"), findsOne);
+  });
+
+  testWidgets("follows the last block as it grows", (tester) async {
+    final t = await pumpList(tester);
+    for (final lines in [3, 8, 20]) {
+      grow(t, lines);
+      await tester.pump();
+      expect(position(tester).pixels, 0.0);
+      // The last block's bottom stays at the list's bottom.
+      final bottom = tester.getBottomLeft(find.byType(AssistantMessage)).dy;
+      expect(
+        bottom,
+        closeTo(tester.getBottomLeft(find.byType(Scaffold)).dy, 40),
+      );
+    }
+  });
+
+  testWidgets("redraws only the block an update changes, in a chat of 400", (
+    tester,
+  ) async {
+    final t = await pumpList(
+      tester,
+      blocks: [
+        for (var i = 0; i < 399; i++) userBlock("u$i", "Message $i"),
+        reply("last", 1),
+      ],
+    );
+    final redrawn = <String>[];
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget case ValueListenableBuilder<Block>(
+        :final valueListenable,
+      )) {
+        redrawn.add(valueListenable.value.key);
+      }
+    };
+    try {
+      for (final lines in [2, 3, 4]) {
+        grow(t, lines);
+        await tester.pump();
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = null;
+    }
+    expect(redrawn, ["last", "last", "last"]);
+  });
+
+  testWidgets("holds still while scrolled up", (tester) async {
+    final t = await pumpList(tester);
+    grow(t, 4);
+    await tester.pump();
+    await tester.drag(find.byType(BlockListView), const Offset(0, 300));
+    await tester.pump(const Duration(seconds: 1));
+    final message = find.text("Message 25");
+    final before = tester.getTopLeft(message).dy;
+
+    // The last block grows below the reader, then a new one arrives.
+    grow(t, 12);
+    await tester.pump();
+    expect(tester.getTopLeft(message).dy, closeTo(before, 0.5));
+    t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [...t.store.blocks.keys, "next"],
+        blocks: [userBlock("next", "Another")],
+      ),
+    );
+    await tester.pump();
+    expect(tester.getTopLeft(message).dy, closeTo(before, 0.5));
+  });
+
+  for (final (sent, run) in [
+    ("A message", RunView.idle),
+    ("A steer while a turn runs", RunView.thinking),
+  ]) {
+    testWidgets("$sent sent from far up takes the list to its end", (
+      tester,
+    ) async {
+      final t = await pumpChat(tester, run);
+      await scrollUp(tester, 1500);
+      expect(position(tester).pixels, greaterThan(1000.0));
+
+      await tester.enterText(find.byType(TextField), "Over here");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      await tester.pump();
+      // The client shows the message as it takes it.
+      t.apply(
+        BlocksUpdate(
+          chat: "a",
+          keys: [...t.store.blocks.keys, "sent"],
+          blocks: [
+            const Block(
+              key: "sent",
+              content: PendingSendBlockContent(
+                text: "Over here",
+                attachments: [],
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+      expect(position(tester).pixels, 0.0);
+      expect(find.text("Over here"), findsOne);
+    });
+  }
+
+  testWidgets("holds still in its page as the user types and a reply "
+      "streams in", (tester) async {
+    final t = await pumpChat(tester, RunView.thinking);
+    await scrollUp(tester, 600);
+    final message = find.text("Message 50");
+    final before = tester.getTopLeft(message).dy;
+
+    await tester.enterText(find.byType(TextField), "Over");
+    await settle(tester);
+    expect(tester.getTopLeft(message).dy, closeTo(before, 0.5));
+
+    // The reply grows, then the next block arrives.
+    grow(t, 12);
+    await settle(tester);
+    expect(tester.getTopLeft(message).dy, closeTo(before, 0.5));
+    t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [...t.store.blocks.keys, "next"],
+        blocks: [reply("next", 2)],
+      ),
+    );
+    await settle(tester);
+    expect(tester.getTopLeft(message).dy, closeTo(before, 0.5));
+  });
+
+  testWidgets("keeps a card the user opened open as it scrolls away and "
+      "back", (tester) async {
+    const listing = "ideas.md\ntodo.md";
+    final t = await pumpList(
+      tester,
+      blocks: [
+        userBlock("u0", "What's in my notes?"),
+        const Block(
+          key: "call",
+          content: ToolCallBlockContent(
+            node: "n-call",
+            name: "shell",
+            title: ToolTitle(action: "Ran", detail: "ls ~/notes"),
+            input: '{"command": "ls ~/notes"}',
+            status: ToolStatus.done,
+            output: [TextOutputPart(text: listing)],
+            watch: false,
+          ),
+        ),
+      ],
+    );
+    await tester.tap(find.byType(ToolCallCard));
+    await tester.pumpAndSettle();
+    expect(find.text(listing), findsOne);
+
+    // The next turns take its card out of the list's built rows.
+    final next = [for (var i = 1; i < 30; i++) userBlock("u$i", "Message $i")];
+    t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [...t.store.blocks.keys, for (final block in next) block.key],
+        blocks: next,
+      ),
+    );
+    await settle(tester);
+    expect(find.byType(ToolCallCard, skipOffstage: false), findsNothing);
+
+    await tester.dragUntilVisible(
+      find.byType(ToolCallCard),
+      find.byType(BlockListView),
+      const Offset(0, 300),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(listing, skipOffstage: false), findsOne);
+  });
+
+  group("a search hit's message", () {
+    for (final (where, key) in [
+      ("near the start", "b3"),
+      ("in the middle", "b251"),
+      ("near the end", "b490"),
+    ]) {
+      testWidgets("goes to a block $where of 500, its top at the top, "
+          "showing none of the way", (tester) async {
+        final t = await pumpList(tester, blocks: fiveHundred());
+        t.store.openChat("a", at: key);
+        await landAt(tester, key, was: "b499");
+        expect(t.store.jump.value, isNull);
+        // There it holds still, marked, fading within 2 s.
+        final pixels = position(tester).pixels;
+        await tester.pump();
+        expect(position(tester).pixels, pixels);
+        expect(markOf(tester, key), 1.0);
+        await tester.pump(const Duration(seconds: 1));
+        expect(markOf(tester, key), inExclusiveRange(0.0, 1.0));
+        await tester.pump(const Duration(seconds: 1));
+        expect(markOf(tester, key), 0.0);
+      });
+    }
+
+    testWidgets("goes to a block in view in one move, hiding nothing", (
+      tester,
+    ) async {
+      final t = await pumpList(tester);
+      // The highest message in view, its top above the list's.
+      final key = [
+        for (var i = 0; i < 30; i++) "u$i",
+      ].firstWhere((key) => find.byKey(ValueKey(key)).evaluate().isNotEmpty);
+      t.store.openChat("a", at: key);
+      expect(await landAt(tester, key, was: "last"), 0);
+      await tester.pump();
+      expect(markOf(tester, key), 1.0);
+    });
+
+    testWidgets("goes to a short message between long replies", (tester) async {
+      final t = await pumpList(
+        tester,
+        blocks: [
+          for (var i = 0; i < 14; i++)
+            i.isEven
+                ? userBlock("b$i", "Message $i")
+                : reply(
+                    "b$i",
+                    {1, 5, 9}.contains(i) ? 200 : 2,
+                    streaming: false,
+                  ),
+        ],
+      );
+      var was = "b13";
+      for (final key in ["b2", "b6"]) {
+        t.store.openChat("a", at: key);
+        await landAt(tester, key, was: was);
+        await settle(tester);
+        was = key;
+      }
+    });
+
+    testWidgets("takes no input while it hides the list", (tester) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.openChat("a", at: "b3");
+      // The frame that takes the jump, then the first it hides.
+      await tester.pump();
+      await tester.pump();
+      expect(opacityOf(tester), 0.0);
+
+      // A drag, a tap and a wheel's turn on the list reach nothing.
+      final pixels = position(tester).pixels;
+      final list = find.byType(ListView);
+      await tester.drag(list, const Offset(0, 300), warnIfMissed: false);
+      await tester.tap(list, warnIfMissed: false);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(list),
+          scrollDelta: const Offset(0, -400),
+        ),
+      );
+      expect(position(tester).pixels, pixels);
+      await landAt(tester, "b3");
+    });
+
+    testWidgets("marks the block without a fade with animations off", (
+      tester,
+    ) async {
+      final t = await pumpList(tester, blocks: fiveHundred(), still: true);
+      t.store.openChat("a", at: "b251");
+      await landAt(tester, "b251", was: "b499");
+      await tester.pump(const Duration(milliseconds: 1900));
+      expect(markOf(tester, "b251"), 1.0);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(markOf(tester, "b251"), 0.0);
+    });
+
+    testWidgets("stays at the end for a block the chat hasn't", (tester) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.openChat("a", at: "gone");
+      await settle(tester);
+      expect(position(tester).pixels, 0.0);
+      expect(t.store.jump.value, isNull);
+    });
+
+    testWidgets("holds still after the jump as blocks come, and goes back "
+        "to the latest", (tester) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.openChat("a", at: "b251");
+      await landAt(tester, "b251", was: "b499");
+      await settle(tester);
+      final (before, _) = tops(tester, "b251");
+
+      // A reply streams in, then grows: no jump back, nor to the end.
+      t.apply(
+        BlocksUpdate(
+          chat: "a",
+          keys: [...t.store.blocks.keys, "last"],
+          blocks: [reply("last", 2)],
+        ),
+      );
+      await settle(tester);
+      grow(t, 20);
+      await settle(tester);
+      expect(tops(tester, "b251").$1, closeTo(before, 0.5));
+
+      // Frame by frame, as the blocks below lay out on the way down.
+      await tester.tap(find.byTooltip("Scroll to the bottom"));
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(position(tester).pixels, 0.0);
+    });
+
+    testWidgets("opens another chat at the block, painting none of its end", (
+      tester,
+    ) async {
+      final t = await pumpChat(tester, RunView.idle);
+      t.store.openChat("b", at: "b251");
+      // The open chat stays as it was until the other opens.
+      await settle(tester);
+      expect(position(tester).pixels, 0.0);
+      expect(t.store.jump.value, (chat: "b", key: "b251", mark: true));
+
+      t.apply(openB);
+      // Its blocks come a frame later, and the jump waits for them.
+      await tester.pump();
+      await tester.pump();
+      expect(opacityOf(tester), 0.0);
+      expect(t.store.jump.value, isNotNull);
+      t.apply(blocksOfB());
+      // Every frame until the block shows paints nothing.
+      await landAt(tester, "b251");
+    });
+
+    testWidgets("shows a chat at its end once the jump that waits for its "
+        "blocks is dropped", (tester) async {
+      final t = await pumpChat(tester, RunView.idle);
+      t.store.openChat("b", at: "b251");
+      t.apply(openB);
+      await tester.pump();
+      await tester.pump();
+      expect(opacityOf(tester), 0.0);
+
+      // The chat opened again, as by its title's hit, drops the jump.
+      t.store.openChat("b");
+      t.apply(blocksOfB());
+      await settle(tester);
+      expect(opacityOf(tester), 1.0);
+      expect(position(tester).pixels, 0.0);
+      await scrollUp(tester, 300);
+      expect(position(tester).pixels, greaterThan(0.0));
+    });
+
+    testWidgets("lands, showing none of the way, though a later jump is "
+        "dropped meanwhile", (tester) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.openChat("a", at: "b3");
+      // The frame that takes the jump and makes its first move.
+      await tester.pump();
+
+      // Another hit in the chat, then its title's, while the first looks.
+      t.store
+        ..openChat("a", at: "b251")
+        ..openChat("a");
+      await landAt(tester, "b3");
+      // The first frame to show the list shows the jump's end.
+      expect(markOf(tester, "b3"), 1.0);
+    });
+  });
+
+  group("a switch of versions", () {
+    /// Switches to the version `version` shows, after the first `kept` blocks
+    /// of [fiveHundred].
+    void show(TestStore t, int kept, List<Block> version) {
+      final node = "node-${version.first.key}";
+      t.store.dispatch(ShowBranchIntent(chat: "a", node: node));
+      final keys = [
+        ...t.store.blocks.keys.take(kept),
+        ...version.map((b) => b.key),
+      ];
+      t.apply(BlocksUpdate(chat: "a", keys: keys, blocks: version));
+    }
+
+    /// Pumps frame by frame until the list shows block `key` at its top,
+    /// unmarked.
+    Future<void> reach(WidgetTester tester, String key) async {
+      // The frame that shows the switch, one a move, one that finds the
+      // block there, and one that shows it.
+      for (
+        var frame = 0;
+        frame < BlockListViewState.maxJumpMoves + 3;
+        frame++
+      ) {
+        await tester.pump();
+        if (opacityOf(tester) == 1.0 && atTop(tester, key)) {
+          expect(markOf(tester, key), 0.0);
+          return;
+        }
+      }
+      fail("$key isn't at the top");
+    }
+
+    testWidgets("shows an answer's message at the top, unmarked", (
+      tester,
+    ) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      show(t, 499, [reply("v2", 40, streaming: false)]);
+      await reach(tester, "b498");
+      expect(t.store.jump.value, isNull);
+    });
+
+    testWidgets("shows a message's edit at the top", (tester) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.openChat("a", at: "b250");
+      await landAt(tester, "b250", was: "b499");
+      await settle(tester);
+
+      show(t, 250, [
+        userBlock("v2", "Message 250, edited"),
+        reply("v2r", 40, streaming: false),
+      ]);
+      await reach(tester, "v2");
+    });
+
+    testWidgets("forgets a switch the client drops as the turn opens", (
+      tester,
+    ) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.dispatch(const ShowBranchIntent(chat: "a", node: "node-v2"));
+      // The turn opened before the switch reached the client, which sent
+      // nothing.
+      t.apply(
+        const ChatUpdate(
+          chat: ChatView(
+            id: "a",
+            home: "cloud",
+            title: "Look at my notes",
+            run: RunView.thinking,
+            modelQuiet: false,
+            pending: false,
+            held: true,
+            browser: false,
+          ),
+        ),
+      );
+      t.apply(const ChatUpdate(chat: chatView));
+
+      // The version shows later, as by another device's switch: the list
+      // stays at its end.
+      final version = [reply("v2", 40, streaming: false)];
+      final keys = [
+        ...t.store.blocks.keys.take(499),
+        ...version.map((b) => b.key),
+      ];
+      t.apply(BlocksUpdate(chat: "a", keys: keys, blocks: version));
+      await settle(tester);
+      expect(t.store.jump.value, isNull);
+      expect(position(tester).pixels, 0.0);
+    });
+
+    testWidgets("waits for the version, as blocks come before it", (
+      tester,
+    ) async {
+      final t = await pumpList(tester, blocks: fiveHundred());
+      t.store.dispatch(const ShowBranchIntent(chat: "a", node: "node-v2"));
+      t.apply(BlocksUpdate(chat: "a", blocks: [reply("b499", 2)]));
+      await settle(tester);
+      expect(t.store.jump.value, isNull);
+      expect(position(tester).pixels, 0.0);
+
+      show(t, 499, [reply("v2", 40, streaming: false)]);
+      await reach(tester, "b498");
+    });
+  });
+
+  group("a person's long message", () {
+    String lines(int n) => [for (var i = 1; i <= n; i++) "line $i"].join("\n");
+    Iterable<String> texts(WidgetTester tester, String start) => tester
+        .widgetList<Text>(find.byType(Text))
+        .map((text) => text.data ?? "")
+        .where((data) => data.startsWith(start));
+
+    testWidgets("shows whole while short", (tester) async {
+      await pumpList(tester, blocks: [userBlock("1", lines(40))]);
+      expect(find.text(lines(40)), findsOne);
+      expect(find.textContaining("Show all"), findsNothing);
+    });
+
+    testWidgets("shows cut while long, all of it once open, and copies all "
+        "of it", (tester) async {
+      final text = lines(1000);
+      await pumpList(tester, blocks: [userBlock("1", text)]);
+      expect(texts(tester, "line "), [lines(40)]);
+
+      await tester.tap(find.text("Show all (1,000 lines)"));
+      await tester.pump();
+      // In pieces, each a run of whole lines.
+      expect(texts(tester, "line ").length, greaterThan(1));
+      expect(texts(tester, "line ").join("\n"), text);
+      await tester.tap(find.text("Show less"));
+      await tester.pump();
+      expect(texts(tester, "line "), [lines(40)]);
+
+      final copied = copies(tester);
+      await tester.longPress(find.text(lines(40)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Copy message"));
+      await tester.pumpAndSettle();
+      expect(copied, [text]);
+    });
+
+    testWidgets("lays a long line out in pieces once open", (tester) async {
+      final text = "a" * 1000000;
+      await pumpList(tester, blocks: [userBlock("1", text)]);
+      expect(find.text("a" * 4000), findsOne);
+
+      await tester.tap(find.text("Show all (1 line)"));
+      await tester.pump();
+      final pieces = texts(tester, "a").toList();
+      expect(pieces, hasLength(245));
+      expect(pieces.every((piece) => piece.length <= 4096), isTrue);
+      expect(pieces.join(), text);
+    });
+
+    testWidgets("shows cut as it sends", (tester) async {
+      await pumpList(
+        tester,
+        blocks: [
+          Block(
+            key: "1",
+            content: PendingSendBlockContent(
+              text: lines(100),
+              attachments: const [],
+            ),
+          ),
+        ],
+      );
+      expect(texts(tester, "line "), [lines(40)]);
+      expect(find.text("Show all (100 lines)"), findsOne);
+    });
+  });
+}

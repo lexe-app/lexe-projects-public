@@ -1,0 +1,29 @@
+[package]
+name = "lexe-bot-app-rs-codegen"
+version = "0.0.0"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "lexe.bot: generates the Dart side of the app's Rust side, `app-rs`, with UniFFI"
+authors = { workspace = true }
+edition = { workspace = true }
+publish = false
+workspace = "../app-rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+
+# --- WORKSPACE --- #
+
+anyhow = { workspace = true }
+
+# --- OTHER --- #
+
+camino = "1"
+# Finds the target directory that `app-rs` is built in.
+cargo_metadata = "0.18"
+# The Dart generator, as Lexe's fork has it, for UniFFI 0.31.2: a type is
+# named `…Exception` only if it is thrown, an enum with data has a sealed
+# base, a variant with named fields takes named parameters, and records and
+# enum variants compare by value.
+uniffi-dart = { git = "https://github.com/lexe-app/uniffi-dart", rev = "64c1ca8a97e67bd463cb2f0a7a4793ea6d19be36" }

@@ -1,0 +1,426 @@
+// Views to feed a store in tests, with no client.
+
+import 'dart:convert' show utf8;
+import 'dart:typed_data' show Uint8List;
+
+import 'package:app_rs_dart/ffi/app_rs.dart' show ChatExport;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AccountView,
+        AllowanceView,
+        AsleepHomeState,
+        AssistantBlockContent,
+        AttachmentView,
+        Block,
+        BlocksUpdate,
+        CanView,
+        ChatSummary,
+        ChatUpdate,
+        ChatView,
+        ChatsUpdate,
+        ConfirmView,
+        CreditsUpdate,
+        CreditsView,
+        DeletionView,
+        DiskView,
+        ErrorView,
+        HaltView,
+        HomeConnectView,
+        HomeFilesView,
+        HomeKind,
+        HomeSecretsView,
+        HomeState,
+        HomeView,
+        HomesUpdate,
+        HostCheckView,
+        Intent,
+        LiveSyncState,
+        MemoryView,
+        NeedsCodePairingState,
+        OfferView,
+        ParagraphMdBlock,
+        PayMethod,
+        PlanAction,
+        PlanRenewal,
+        PlanState,
+        PlanView,
+        ReadySessionView,
+        RenewsBy,
+        RunView,
+        SendMode,
+        SendView,
+        SessionUpdate,
+        SignupPolicy,
+        SyncState,
+        SyncView,
+        TextInline,
+        UnpairedHomeState,
+        Update,
+        UserBlockContent,
+        VerificationView;
+import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter_test/flutter_test.dart' show WidgetTester;
+import 'package:lexe_bot/live_view.dart' show OpenLiveView;
+import 'package:lexe_bot/store.dart'
+    show Attach, ClientStore, FakeServer, Server;
+import 'package:lexe_bot/transfers.dart' show FileCalls, PlatformSaver, Saver;
+import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
+    show LaunchOptions, UrlLauncherPlatform;
+
+/// A store over updates the test sends, which records what it dispatches.
+class TestStore {
+  TestStore({
+    Server server = const FakeServer(),
+    Saver saver = const PlatformSaver(),
+    OpenLiveView? liveView,
+  }) {
+    this.store = ClientStore(
+      dispatch: (intent) {
+        this.dispatched.add(intent);
+        this.onDispatch?.call(intent);
+      },
+      askReset: (email) {
+        this.askedReset.add(email);
+        return this.answerReset(email);
+      },
+      signupPolicy: () => this.answerPolicy(),
+      joinWaitlist: (email) {
+        this.joined.add(email);
+        return this.answerJoin(email);
+      },
+      attach: (name, mediaType, data) {
+        this.attached.add(name);
+        return this.answerAttach(name, mediaType, data);
+      },
+      exportChat: (chat) {
+        this.exported.add(chat);
+        return this.answerExport(chat);
+      },
+      loadPicture: (file) {
+        this.downloaded.add(file.hash);
+        return this.answerDownload(file.hash);
+      },
+      fileCalls: const _NoFileCalls(),
+      liveView: liveView,
+      saver: saver,
+      server: server,
+    );
+  }
+
+  final List<Intent> dispatched = [];
+
+  /// The name of each file uploaded, in order.
+  final List<String> attached = [];
+
+  /// What an upload answers: by default, the file attached at once, with
+  /// `hash-<name>` for its hash.
+  Attach answerAttach = (name, mediaType, data) async => AttachmentView(
+    hash: "hash-$name",
+    name: name,
+    mediaType: mediaType,
+    size: data.length,
+  );
+
+  /// Each chat exported, in order.
+  final List<String> exported = [];
+
+  /// What an export answers: by default, `<chat>.md`, of the chat's id as
+  /// its heading.
+  Future<ChatExport> Function(String chat) answerExport = (chat) async =>
+      ChatExport(name: "$chat.md", data: utf8.encode("# $chat\n"));
+
+  /// Each picture downloaded through the core's check, by hash, in order.
+  final List<String> downloaded = [];
+
+  /// What such a download answers: by default, that it failed.
+  Future<Uint8List> Function(String hash) answerDownload = (_) async =>
+      throw const FormatException("No download here");
+
+  /// Each address a reset link was asked for, in order.
+  final List<String> askedReset = [];
+
+  /// What asking for a reset link answers: by default, that it was mailed.
+  Future<ErrorView?> Function(String email) answerReset = (_) async => null;
+
+  /// What asking whether signing up needs an invite answers: by default,
+  /// that lexe.bot couldn't say.
+  Future<SignupPolicy?> Function() answerPolicy = () async => null;
+
+  /// Each address that joined the waiting list, in order.
+  final List<String> joined = [];
+
+  /// What joining the waiting list answers: by default, that it was mailed.
+  Future<ErrorView?> Function(String email) answerJoin = (_) async => null;
+  late final ClientStore store;
+
+  /// Called as each intent is sent, after it is recorded.
+  void Function(Intent intent)? onDispatch;
+
+  void apply(Update update) => this.store.apply(update);
+
+  /// Signed in, with two chats, a cloud home and a machine home.
+  void signIn() {
+    this.apply(
+      const SessionUpdate(session: ReadySessionView(account: readyAccount)),
+    );
+    this.apply(ChatsUpdate(chats: [chatSummary("a", "Look at my notes")]));
+    this.apply(const HomesUpdate(homes: homes));
+    this.apply(
+      const CreditsUpdate(
+        credits: CreditsView(
+          balanceMicro: 12340000,
+          balance: "12,340 credits",
+          spendable: "15,340 credits",
+          outOfCredit: false,
+          plan: PlanView(
+            name: "lexe.bot",
+            state: PlanState.active,
+            paidUntil: 1795046400,
+            renewsBy: RenewsBy.card,
+            renewal: PlanRenewal.renews,
+            method: PayMethod.card,
+            allowance: AllowanceView(
+              size: "5,000 credits",
+              left: "3,000",
+              percentUsed: 40,
+              usedUp: false,
+              resetsAt: 1794700800,
+            ),
+          ),
+          can: CanView(
+            plan: PlanAction.manage,
+            planBy: [],
+            topUpBy: [PayMethod.card],
+            connectWallet: true,
+          ),
+          offer: OfferView(
+            planPrice: "\$25",
+            allowance: "5,000 credits",
+            topUpMinCents: 1000,
+            topUpMin: "\$10",
+            topUpDefaultCents: 2500,
+            topUpDefault: "\$25",
+            topUpMaxCents: 100000,
+            topUpMax: "\$1,000",
+            lexeReadOnly: false,
+            planFreeMonths: 0,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Opens chat `a`, with `blocks`.
+  void openChat(List<Block> blocks) {
+    this.apply(const ChatUpdate(chat: chatView));
+    this.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [for (final block in blocks) block.key],
+        blocks: blocks,
+      ),
+    );
+  }
+}
+
+/// An unlocked account, its log live.
+const AccountView readyAccount = AccountView(
+  number: "1234 567 894",
+  emailRefused: false,
+  changingPassword: false,
+  noRecoveryCode: false,
+  sync_: SyncView(
+    state: LiveSyncState(),
+    withheld: 0,
+    forged: 0,
+    firstSync: false,
+  ),
+);
+
+/// The ready account, with the sync `state`, in its first sync or not.
+SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
+    SessionUpdate(
+      session: ReadySessionView(
+        account: AccountView(
+          number: readyAccount.number,
+          emailRefused: false,
+          changingPassword: false,
+          noRecoveryCode: false,
+          sync_: SyncView(
+            state: state,
+            withheld: 0,
+            forged: 0,
+            firstSync: firstSync,
+          ),
+        ),
+      ),
+    );
+
+/// A device's checks of the hosts, before it made any, and before its cloud
+/// home reported its checkers.
+const VerificationView unverified = VerificationView(
+  cloudHome: HostCheckView(),
+  keyHost: HostCheckView(),
+  enclavesSince: "0.0.53",
+  computer: false,
+  verifyUrl: "https://lexe.cloud.test/verify",
+  logUrl: "https://lexe.cloud.test/transparency",
+);
+
+/// The send setting, off, without its words.
+const SendView sendAsk = SendView(
+  mode: SendMode.ask,
+  label: "",
+  detail: "",
+  confirm: ConfirmView(title: "", body: "", action: ""),
+);
+
+ChatSummary chatSummary(
+  String id,
+  String title, {
+  bool pending = false,
+  bool held = true,
+}) => ChatSummary(
+  id: id,
+  home: "cloud",
+  title: title,
+  updatedAt: DateTime(2026, 11, 13, 9).millisecondsSinceEpoch,
+  run: RunView.idle,
+  pending: pending,
+  held: held,
+);
+
+const ChatView chatView = ChatView(
+  id: "a",
+  home: "cloud",
+  title: "Look at my notes",
+  run: RunView.idle,
+  modelQuiet: false,
+  pending: false,
+  held: true,
+  browser: false,
+);
+
+const List<HomeView> homes = [
+  HomeView(
+    id: "cloud",
+    kind: HomeKind.cloud,
+    name: "Cloud",
+    selected: true,
+    connections: [],
+    connect: HomeConnectView(),
+    files: HomeFilesView(changesFiles: false),
+    memory: MemoryView(text: "", maxLen: 8000),
+    secrets: HomeSecretsView(kept: []),
+    state: AsleepHomeState(),
+  ),
+  HomeView(
+    id: "laptop",
+    kind: HomeKind.machine,
+    name: "Work laptop",
+    selected: false,
+    connections: [],
+    connect: HomeConnectView(),
+    files: HomeFilesView(changesFiles: false),
+    memory: MemoryView(text: "", maxLen: 8000),
+    secrets: HomeSecretsView(kept: []),
+    state: UnpairedHomeState(pairing: NeedsCodePairingState()),
+  ),
+];
+
+/// [homes], with the cloud home in `state` with `disk` and `deletion`, and
+/// new chats going to the home `selected`.
+List<HomeView> cloudIn(
+  HomeState state, {
+  String selected = "cloud",
+  DiskView? disk,
+  DeletionView? deletion,
+}) => [
+  for (final home in homes)
+    HomeView(
+      id: home.id,
+      kind: home.kind,
+      name: home.name,
+      selected: home.id == selected,
+      connections: home.connections,
+      connect: home.connect,
+      files: home.files,
+      memory: home.memory,
+      secrets: home.secrets,
+      state: home.kind == HomeKind.cloud ? state : home.state,
+      disk: home.kind == HomeKind.cloud ? disk : null,
+      deletion: home.kind == HomeKind.cloud ? deletion : null,
+    ),
+];
+
+/// A halt, in words that stand for the core's.
+const HaltView halt = HaltView(
+  title: "The core's title",
+  body: "The core's body.",
+  action: "The core's action",
+  confirm: "The core's question?",
+);
+
+Block userBlock(String key, String text) => Block(
+  key: key,
+  at: 1,
+  content: UserBlockContent(
+    node: "node-$key",
+    text: text,
+    attachments: const [],
+    mine: true,
+  ),
+);
+
+Block replyBlock(String key, String text, {bool streaming = false}) => Block(
+  key: key,
+  at: streaming ? null : 2,
+  content: AssistantBlockContent(
+    node: "node-$key",
+    markdown: [
+      ParagraphMdBlock(inlines: [TextInline(text: text)]),
+    ],
+    streaming: streaming,
+    model: streaming ? "" : "deepseek-v4.1-flash",
+  ),
+);
+
+/// Stands in for `url_launcher`'s platform: records each link the app would
+/// open, and opens none.
+class RecordingLauncher extends UrlLauncherPlatform {
+  final List<String> opened = [];
+
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    this.opened.add(url);
+    return true;
+  }
+}
+
+/// Calls on files, which no test of a store with no client makes.
+class _NoFileCalls implements FileCalls {
+  const _NoFileCalls();
+
+  @override
+  Never noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError("No calls on files here");
+}
+
+/// The text of each copy to the clipboard, in order.
+List<String> copies(WidgetTester tester) {
+  final copied = <String>[];
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == "Clipboard.setData") {
+        copied.add((call.arguments as Map)["text"] as String);
+      }
+      return null;
+    },
+  );
+  return copied;
+}

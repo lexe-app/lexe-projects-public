@@ -1,0 +1,34 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
+import { startFake } from "../test/fake";
+import { creditLine } from "./out";
+
+describe("out of credit on the fake", () => {
+  beforeEach(() => vi.resetModules());
+
+  const cases: [FakeScenario, RegExp | null, string][] = [
+    ["signed_in", null, "15,345 credits"],
+    ["plan_none", /^lexe\.bot needs its plan to run/, "No plan"],
+    ["plan_lapsed", /^The plan has lapsed/, "Plan lapsed"],
+    ["plan_used_up", /^This week's allowance is used up/, "Allowance used up"],
+    [
+      "no_credit",
+      /^Your credit is 420 credits below zero\. Add credits to go on\.$/,
+      "Credit below zero",
+    ],
+  ];
+
+  for (const [scenario, notice, line] of cases) {
+    it(scenario, { timeout: 30_000 }, async () => {
+      const { views } = await startFake(scenario);
+      await vi.waitFor(() => expect(views.credits).not.toBeNull(), {
+        timeout: 10_000,
+      });
+      const credits = views.credits!;
+      if (notice) expect(credits.why_out_message).toMatch(notice);
+      else expect(credits.why_out_message).toBeNull();
+      expect(creditLine(credits)).toBe(line);
+    });
+  }
+});

@@ -1,0 +1,229 @@
+/**
+ * Makes the client the app runs on: the one place that chooses it, from the
+ * build's environment (`.env` files or the shell, as Vite reads them):
+ *
+ * - `VITE_LEXE_BOT_CLIENT`: `fake`, an in-memory account with a scripted
+ *   agent; `dev`, a dev stack's; or `staging` or `prod`, that deployment's
+ *   servers. A build must name one (`vite.config.ts`); under Vite's dev
+ *   server it is `fake` unless named, and starts in the scenario that
+ *   `?fake=<name>` names.
+ * - For `dev`: `VITE_LEXE_BOT_CLOUD_URL`, lexe.cloud's backend.
+ *
+ * For `dev`, lexe.bot's backend is this page's origin: it serves the built
+ * page, and Vite's dev server proxies `/v1` to it. For a deployment, it is
+ * the client's own constant, which the app takes too.
+ */
+
+import type {
+  Client,
+  ErrorView,
+  FakeScenario,
+  QrCode,
+} from "../../wasm/lexe_bot_wasm.js";
+
+/** Which servers the client talks to: none for the fake, or a stack's. */
+export type ClientKind = "fake" | "dev" | "staging" | "prod";
+
+const env = import.meta.env;
+
+const named = env.VITE_LEXE_BOT_CLIENT;
+export const clientKind: ClientKind =
+  named === "dev" || named === "staging" || named === "prod" ? named : "fake";
+
+/** What the page shows a person it runs, or null for prod's client. */
+export const CLIENT_LABELS: Record<ClientKind, string | null> = {
+  fake: "Demo: a pretend account",
+  dev: "Dev: a stack on this machine",
+  staging: "Staging",
+  prod: null,
+};
+
+/** What each of the fake's scenarios (`lexe_bot_client::fake`) starts as. */
+export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
+  signed_out: "Signed out",
+  signed_in: "Signed in, with a few chats",
+  invite_required: "Signed out, where signing up needs an invite",
+  sign_up_unfinished: "Signed out, with a sign-up begun on this device",
+  code_sign_up: "Awaiting the code that a sign-up mailed",
+  code_sign_in: "Awaiting the code that a sign-in mailed",
+  code_wrong: "Awaiting a sign-in's code, with a wrong one entered",
+  code_spent: "Awaiting a sign-in's code, which has expired",
+  email_taken: "Awaiting a sign-up's code, for an address taken since",
+  sync_offline: "Signed in, with the server out of reach",
+  sync_refused: "Signed in, with the server refusing this device's copy",
+  cloud_start_failed: "Signed in, with the cloud home failing to start",
+  cloud_no_host: "Signed in, with no host free for the cloud home",
+  delete_fails: "Signed in, where deleting a machine home fails",
+  delete_payment_pending:
+    "Signed in, where deleting the account is refused for a payment",
+  deleted_elsewhere: "Signed in, until the account is deleted elsewhere",
+  reset_elsewhere: "Signed in, until the account is reset elsewhere",
+  email_none: "Signed in, with no email",
+  email_adding: "Signed in, adding an email, its code awaited",
+  email_changing: "Signed in, changing the email, its code awaited",
+  email_refused: "Signed in, where each change to the email is refused",
+  email_undeliverable: "Signed in, where the mail provider refuses the email",
+  no_credit: "Signed in, out of credit, below zero, taking cards alone",
+  credits_fail: "Signed in, where each credit page fails once",
+  deposit_kept:
+    "Signed in, with the cloud home's key kept for unattended wakes",
+  deposit_earlier: "Signed in, with the key kept and an earlier copy",
+  deposit_failed: "Signed in, where keeping the cloud home's key fails",
+  sandbox_in_force: "Signed in, with Work laptop's sandbox in force",
+  sandbox_off: "Signed in, with Work laptop's sandbox off",
+  sandbox_off_waiting:
+    "Signed in, with a command on Work laptop asking first, its sandbox off",
+  update_ready: "Signed in, with Work laptop's update ready",
+  update_refused: "Signed in, where Work laptop refuses its update",
+  plan_none: "Signed in, with no plan",
+  plan_used_up: "Signed in, owing 1,234 credits past the week's allowance",
+  plan_lapsed: "Signed in, with the plan lapsed, two months owed",
+  plan_cancelled: "Signed in, with the plan cancelled",
+  plan_comped: "Signed in, with the plan given by Lexe",
+  resume_refused: "Signed in, where resuming the plan's renewal is refused",
+  checkout_paid: "Signed in, with no plan, where each payment is paid",
+  checkout_fails: "Signed in, with no plan, where each payment fails",
+  checkout_expires: "Signed in, with no plan, where each payment's page closes",
+  routine_waits: "Signed in, with a routine's run waiting for your approval",
+  routine_missed: "Signed in, with routines that missed their one time",
+  computer_deleted: "Signed in, with the plan broken and no cloud computer",
+  computer_deleted_active: "Signed in, with no cloud computer, made when used",
+  computer_new: "Signed in, with the cloud home on a new computer",
+  wallet_connected: "Signed in, with a wallet that renews the plan",
+  wallet_retrying: "Signed in, with the wallet's renewal failed, tried again",
+  wallet_revoked: "Signed in, with the wallet's connection revoked",
+  wallet_expired: "Signed in, with the wallet's connection expired",
+  connect_rejected: "Signed in, where each wallet refuses its connection",
+  connect_expires: "Signed in, where nobody approves a wallet's connection",
+  wallet_charge_slow:
+    "Signed in, with no plan, where the wallet pays a while after each charge",
+  wallet_charge_fails:
+    "Signed in, with no plan, where the wallet refuses each charge",
+  invoice_paid: "Signed in, where each invoice is paid",
+  invoice_expires: "Signed in, where each invoice expires unpaid",
+  connections_none: "Signed in, with nothing connected to the cloud home",
+  mail_connected: "Signed in, with your mail at Google connected",
+  send_auto: "Signed in, with mail sent without asking",
+  files_connected:
+    "Signed in, with files at Dropbox and Google connected, and a chat " +
+    "that moved one between them",
+  connection_broken: "Signed in, with your Microsoft connection broken",
+  connection_flow_open: "Signed in, with a flow open that connects your mail",
+  connections_unavailable: "Signed in, where the cloud home connects nothing",
+  offer_waiting: "Signed in, with a chat waiting at an offer to connect mail",
+  connection_fails: "Signed in, where each flow that connects mail fails",
+  connection_expires: "Signed in, where each flow that connects mail expires",
+  home_halted: "Signed in, with the cloud home halted",
+  home_unreachable: "Signed in, with the cloud home unreachable",
+  disk_third_used: "Signed in, with the cloud home's disk a third used",
+  disk_almost_full: "Signed in, with the cloud home's disk almost full",
+  model_quiet: "Signed in, where the model says nothing for 25 s each turn",
+  secrets_kept:
+    "Signed in, with the cloud home asleep, keeping three secrets, one of " +
+    "which a chat typed into a page",
+  secrets_full: "Signed in, with the cloud home asleep, keeping all it may",
+  browser_hand_over:
+    "Signed in, with a chat waiting at the agent's hand-over of its browser",
+  browser_elsewhere:
+    "Signed in, at a hand-over, with another device holding the browser",
+};
+
+/** `?fake=<name>` named a scenario the fake doesn't have. */
+export class UnknownScenario extends Error {
+  constructor(readonly scenario: string) {
+    super(`The fake has no scenario ${scenario}`);
+  }
+}
+
+/**
+ * The verdict that signing up would give on a new password: an error, or
+ * null if it passes. Quick enough for each keystroke; set once the client
+ * has loaded.
+ */
+export let checkPassword: (
+  password: string,
+  email: string | null,
+) => ErrorView | null = () => null;
+
+/** An amount of USD micro-dollars in words, as the core says every amount. */
+export let creditWords: (micro: number) => string = () => "";
+
+/** An amount of USD cents in words: `$25`. */
+export let dollarWords: (cents: number) => string = () => "";
+
+/** The credit a top-up of `cents` buys, in words: `25,000 credits`. */
+export let topUpCreditWords: (cents: number) => string = () => "";
+
+/** `data`'s QR code, without its quiet zone; null past what one holds. */
+export let qrCode: (data: string) => QrCode | null = () => null;
+
+export async function makeClient(): Promise<Client> {
+  const wasm = await import("../../wasm/lexe_bot_wasm.js");
+  await wasm.default();
+  checkPassword = wasm.checkPassword;
+  creditWords = wasm.creditWords;
+  dollarWords = wasm.dollarWords;
+  topUpCreditWords = wasm.topUpCreditWords;
+  qrCode = wasm.qrCode;
+  console.info(`lexe.bot runs the ${clientKind} client`);
+  const device = deviceName(navigator.userAgent);
+  switch (clientKind) {
+    case "dev":
+      return wasm.Client.dev(
+        location.origin,
+        required("VITE_LEXE_BOT_CLOUD_URL"),
+        device,
+      );
+    case "staging":
+      return wasm.Client.staging(device);
+    case "prod":
+      return wasm.Client.prod(device);
+    case "fake":
+      return wasm.Client.fake(fakeScenario());
+  }
+}
+
+/**
+ * The scenario the fake starts in: under Vite's dev server, the one that
+ * `?fake=<name>` names, or `signed_in` for `?signed-in`; else signed out.
+ */
+function fakeScenario(): FakeScenario {
+  if (!env.DEV) return "signed_out";
+  const params = new URLSearchParams(location.search);
+  const name =
+    params.get("fake") ??
+    (params.has("signed-in") ? "signed_in" : "signed_out");
+  if (!Object.hasOwn(FAKE_SCENARIOS, name)) throw new UnknownScenario(name);
+  return name as FakeScenario;
+}
+
+function required(name: keyof ImportMetaEnv): string {
+  const value = env[name];
+  if (typeof value !== "string" || !value) {
+    throw new Error(`${name} is unset, which a dev client needs`);
+  }
+  return value;
+}
+
+/** What tells this device apart from the user's others: `Firefox on Linux`. */
+export function deviceName(userAgent: string): string {
+  const browsers: [RegExp, string][] = [
+    [/Edg\//, "Edge"],
+    [/Firefox\//, "Firefox"],
+    [/Chrome\//, "Chrome"],
+    [/Safari\//, "Safari"],
+  ];
+  const systems: [RegExp, string][] = [
+    [/iPhone/, "iPhone"],
+    [/iPad/, "iPad"],
+    [/Android/, "Android"],
+    [/Mac OS X|Macintosh/, "macOS"],
+    [/Windows/, "Windows"],
+    [/CrOS/, "ChromeOS"],
+    [/Linux/, "Linux"],
+  ];
+  const browser = browsers.find(([re]) => re.test(userAgent))?.[1];
+  const system = systems.find(([re]) => re.test(userAgent))?.[1];
+  if (browser && system) return `${browser} on ${system}`;
+  return browser ?? system ?? "A browser";
+}

@@ -1,0 +1,8 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+#include "Generated.xcconfig"
+#include "../Runner/AppInfo.xcconfig"
+
+// Apple silicon only. Without this, `flutter build ios --simulator` builds
+// for x86_64 too, and fails in Flutter's own debug_unpack_ios step; nor does
+// the Rust toolchain have the x86_64 simulator's target.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64

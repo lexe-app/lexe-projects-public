@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- How Lexe's release job signs the prod app's unsigned archive for
+     App Store Connect with `xcodebuild -exportArchive`, whose `-help` lists
+     these keys. It signs by hand, with Lexe's Apple Distribution certificate
+     and the prod app's App Store profile, which the job installs. -->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<!-- An .ipa, which the job uploads itself. -->
+	<key>destination</key>
+	<string>export</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<!-- An unsigned archive names no team. -->
+	<key>teamID</key>
+	<string>M2MS8SZ4DR</string>
+	<key>signingCertificate</key>
+	<string>Apple Distribution: Lexe Corporation (M2MS8SZ4DR)</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>bot.lexe.app</key>
+		<string>lexe.bot App Store</string>
+	</dict>
+	<!-- The build number stays the run's, never one that App Store Connect
+	     picks. -->
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+</dict>
+</plist>

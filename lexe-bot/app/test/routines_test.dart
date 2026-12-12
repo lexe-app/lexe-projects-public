@@ -1,0 +1,1269 @@
+import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        ApprovalMode,
+        AsleepHomeState,
+        AtScheduleView,
+        ChatSummary,
+        ChatsUpdate,
+        CheckingDepositView,
+        ConnectingHomeState,
+        ConnectingSyncState,
+        CronScheduleView,
+        DeleteRoutineIntent,
+        ErrorKind,
+        ErrorView,
+        FailedHomeState,
+        HomeKind,
+        HomeView,
+        LiveSyncState,
+        MissedView,
+        NextComputer,
+        NoComputerHomeState,
+        OfflineHomeState,
+        RoutineView,
+        RoutinesUpdate,
+        RunRoutineIntent,
+        RunView,
+        SaveRoutineIntent,
+        ScheduleView,
+        SettingsUpdate,
+        SettingsView,
+        UnknownScheduleView,
+        WaitingView,
+        WakeStep,
+        WakingHomeState,
+        WontRunMissedView;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart' show DateFormat;
+import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/route/routines.dart'
+    show
+        Repeat,
+        RoutineState,
+        RoutinesPage,
+        ScheduleText,
+        asksFirst,
+        chatChoices,
+        cronWords,
+        describeSchedule,
+        switchLabel;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
+import 'package:lexe_bot/widget/blocks.dart' show ApprovalAnswer;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
+
+import 'fake.dart';
+import 'fixtures.dart';
+
+/// The routine form's button that saves: "Add routine" or "Save".
+final saveButton = find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.byType(FilledButton),
+);
+
+RoutineView routine({
+  String? name,
+  String? chat,
+  bool enabled = true,
+  bool done = false,
+  bool auto = false,
+  bool pending = false,
+  bool running = false,
+  int? lastRun,
+  WaitingView? waiting,
+  MissedView? missed,
+  bool waitsForDevice = false,
+  ScheduleView schedule = const CronScheduleView(expr: "0 9 * * *", tz: "UTC"),
+}) => RoutineView(
+  id: "r",
+  home: "cloud",
+  schedule: schedule,
+  prompt: "Water the plants",
+  name: name,
+  chat: chat,
+  enabled: enabled,
+  done: done,
+  auto: auto,
+  pending: pending,
+  running: running,
+  lastRun: lastRun,
+  waiting: waiting,
+  missed: missed,
+  waitsForDevice: waitsForDevice,
+);
+
+SettingsView settings({ApprovalMode mode = ApprovalMode.ask}) => SettingsView(
+  mode: mode,
+  send: sendAsk,
+  memory: true,
+  deposit: const CheckingDepositView(),
+  earlierDeposits: const [],
+  verification: unverified,
+);
+
+/// Cron expressions and their words in `en_GB`, or null for a custom one.
+/// The web's schedule.test.ts has the same rows.
+const cronWordsTable = [
+  ("30 18 * * *", "Every day at 18:30"),
+  ("5 9 * * *", "Every day at 09:05"),
+  ("0 10 * * 0-6", "Every day at 10:00"),
+  ("0 18 * * 1-5", "Weekdays at 18:00"),
+  ("0 18 * * 1,2,3,4,5", "Weekdays at 18:00"),
+  ("0 10 * * 1", "Every Monday at 10:00"),
+  ("0 10 * * 7", "Every Sunday at 10:00"),
+  ("0 10 * * 1,4", "Every Monday and Thursday at 10:00"),
+  ("0 10 * * 0,3,5", "Every Wednesday, Friday and Sunday at 10:00"),
+  ("0 10 * * 0,6", "Weekends at 10:00"),
+  ("0 10 * * 6,0", "Weekends at 10:00"),
+  ("0 10 * * 6-7", "Weekends at 10:00"),
+  ("0 10 1 * *", "Monthly on the 1st at 10:00"),
+  ("0 10 22 * *", "Monthly on the 22nd at 10:00"),
+  ("0 10 13 * *", "Monthly on the 13th at 10:00"),
+  ("0 * * * *", "Every hour"),
+  ("15 * * * *", "Every hour at :15"),
+  ("0 */2 * * *", "Every 2 hours"),
+  ("30 */6 * * *", "Every 6 hours at :30"),
+  ("*/15 * * * *", "Every 15 minutes"),
+  ("0,20,40 * * * *", "Every 20 minutes"),
+  ("*/7 * * * *", null),
+  ("0 */5 * * *", null),
+  ("* * * * *", null),
+  ("0 10,18 * * *", null),
+  ("0 10 1 * 1", null),
+  ("0 10 * 1 *", null),
+  ("0 10 1-2 * *", null),
+  ("0 25 * * *", null),
+  ("0 10 * * MON", null),
+  ("0 10 * *", null),
+];
+
+/// Cron expressions, and the choice of the form that shows each, with its
+/// time and days. The web's schedule.test.ts has the same rows.
+const formChoicesTable = [
+  ("30 18 * * *", "daily", "18:30", <int>[]),
+  ("5 9 * * 0-6", "daily", "09:05", <int>[]),
+  ("5 9 * * 0-7", "daily", "09:05", <int>[]),
+  ("0 18 * * 1-5", "weekdays", "18:00", <int>[]),
+  ("0 18 * * 5,4,3,2,1", "weekdays", "18:00", <int>[]),
+  ("0 10 * * 1", "weekly", "10:00", [1]),
+  ("0 10 * * 7", "weekly", "10:00", [0]),
+  ("0 10 * * 4,1", "weekly", "10:00", [1, 4]),
+  ("0 10 * * 6-7", "weekly", "10:00", [0, 6]),
+  ("0 10 * * 1-3", "weekly", "10:00", [1, 2, 3]),
+  ("0 10 * * */2", "weekly", "10:00", [0, 2, 4, 6]),
+  ("0 10 1 * *", "cron", null, <int>[]),
+  ("0 10 1 * 1", "cron", null, <int>[]),
+  ("0 10 * 1 1", "cron", null, <int>[]),
+  ("0 10,18 * * 1", "cron", null, <int>[]),
+  ("15 * * * *", "cron", null, <int>[]),
+  ("*/15 * * * *", "cron", null, <int>[]),
+  ("0 10 * * MON", "cron", null, <int>[]),
+];
+
+void main() {
+  setUpAll(date_format.initializeDateLocaleData);
+
+  group("a routine's schedule", () {
+    test("puts each cron in words, or none", () {
+      for (final (expr, words) in cronWordsTable) {
+        expect(cronWords(expr, locale: "en_GB"), words, reason: expr);
+      }
+    });
+
+    test("writes the time as the device's locale does", () {
+      String? words(String locale) => cronWords("5 9 * * 1,2", locale: locale);
+      expect(words("en_GB"), "Every Monday and Tuesday at 09:05");
+      expect(words("de_DE"), "Every Monday and Tuesday at 09:05");
+      expect(words("en_US"), "Every Monday and Tuesday at 9:05\u202fAM");
+    });
+
+    test(
+      "reads with its time, a zone not the device's, a custom one apart",
+      () {
+        ScheduleText read(String expr, String tz) => describeSchedule(
+          CronScheduleView(expr: expr, tz: tz),
+          localZone: "Europe/Lisbon",
+        );
+        expect(read("30 7 * * *", "Europe/Berlin"), (
+          words: "Every day at 7:30\u202fAM",
+          code: null,
+          zone: " (Europe/Berlin)",
+        ));
+        expect(read("30 7 * * *", "Europe/Lisbon").zone, "");
+        expect(read("*/7 * * * *", "UTC"), (
+          words: "Custom schedule",
+          code: "*/7 * * * *",
+          zone: " (UTC)",
+        ));
+      },
+    );
+
+    test("reads a one-off with its day, even today", () {
+      final today = DateTime.now().copyWith(hour: 13, minute: 32);
+      final day = DateFormat.MMMd().format(today);
+      expect(
+        describeSchedule(AtScheduleView(at: today.millisecondsSinceEpoch)),
+        (words: "Once, $day, 1:32\u202fPM", code: null, zone: ""),
+      );
+    });
+
+    testWidgets("shows in a row titled by the prompt, a custom one as code", (
+      tester,
+    ) async {
+      const custom = CronScheduleView(expr: "*/7 * * * *", tz: "Etc/GMT+12");
+      final t = TestStore()..signIn();
+      t.apply(RoutinesUpdate(routines: [routine(schedule: custom)]));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: t.store, onChat: (_) {}),
+        ),
+      );
+      final tile = tester.widget<ListTile>(find.byType(ListTile));
+      expect((tile.title! as Text).data, "Water the plants");
+
+      final line = tester.widget<Text>(
+        find.textContaining("Custom schedule */7 * * * * (Etc/GMT+12) · on "),
+      );
+      expect(line.textSpan!.toPlainText(), isNot(matches("[`'\"“”]")));
+      final spans = (line.textSpan! as TextSpan).children!.cast<TextSpan>();
+      final code = spans.singleWhere((span) => span.text == custom.expr);
+      expect(code.style?.fontFamily, Fonts.fontMono.fontFamily);
+    });
+  });
+
+  group("a routine's row", () {
+    Future<TestStore> show(WidgetTester tester, RoutineView routine) async {
+      final t = TestStore()..signIn();
+      t.apply(RoutinesUpdate(routines: [routine]));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: t.store, onChat: (_) {}),
+        ),
+      );
+      return t;
+    }
+
+    testWidgets("reads a chat not listed as deleted, or loading in a first "
+        "sync", (tester) async {
+      final t = TestStore()..signIn();
+      t.apply(RoutinesUpdate(routines: [routine(chat: "notes")]));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: t.store, onChat: (_) {}),
+        ),
+      );
+      expect(find.textContaining(", in a deleted chat"), findsOne);
+
+      t.apply(syncing(const ConnectingSyncState(), firstSync: true));
+      await tester.pump();
+      expect(find.textContaining(", in a chat still loading"), findsOne);
+
+      t.apply(ChatsUpdate(chats: [chatSummary("notes", "Notes")]));
+      await tester.pump();
+      expect(find.textContaining(", in Notes"), findsOne);
+    });
+
+    testWidgets("reads a schedule it can't show, and asks before a delete, "
+        "as the web does", (tester) async {
+      final unknown = routine(schedule: const UnknownScheduleView());
+      final t = await show(tester, unknown);
+      expect(
+        find.textContaining("On a schedule this app can't show"),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip("Delete"));
+      await tester.pumpAndSettle();
+      expect(find.text("Delete this routine?"), findsOneWidget);
+      expect(
+        find.text("It stops running. Chats it posted to stay."),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(FilledButton, "Delete"));
+      await tester.pumpAndSettle();
+      expect(t.dispatched, [DeleteRoutineIntent(id: unknown.id)]);
+    });
+
+    testWidgets("runs it now, and can't again until its home runs it", (
+      tester,
+    ) async {
+      final t = await show(tester, routine());
+      IconButton run() => tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, LxIcons.run),
+      );
+      expect(run().tooltip, "Run now");
+      await tester.tap(find.byTooltip("Run now"));
+      expect(t.dispatched, [const RunRoutineIntent(id: "r")]);
+
+      t.apply(RoutinesUpdate(routines: [routine(running: true)]));
+      await tester.pump();
+      expect(run().onPressed, isNull);
+      expect(find.text("Running…"), findsOneWidget);
+      expect(find.byType(Spinner), findsOneWidget);
+
+      t.apply(RoutinesUpdate(routines: [routine(lastRun: 1)]));
+      await tester.pump();
+      expect(run().onPressed, isNotNull);
+      expect(find.text("Running…"), findsNothing);
+    });
+
+    testWidgets("can't run one that is off, and says why", (tester) async {
+      await show(tester, routine(enabled: false));
+      final run = tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, LxIcons.run),
+      );
+      expect(run.onPressed, isNull);
+      expect(run.tooltip, "This routine is off. Turn it on to run it now.");
+    });
+
+    testWidgets("is titled by its name, with its prompt under it", (
+      tester,
+    ) async {
+      await show(tester, routine(name: "Plants"));
+      final tile = tester.widget<ListTile>(find.byType(ListTile));
+      expect((tile.title! as Text).data, "Plants");
+      expect(find.text("Water the plants"), findsOneWidget);
+    });
+
+    testWidgets("says when one that ran once ran, with no switch", (
+      tester,
+    ) async {
+      final at = DateTime.now().copyWith(hour: 1, minute: 32);
+      final ran = "${DateFormat.MMMd().format(at)}, 1:32\u202fAM";
+      final ms = at.millisecondsSinceEpoch;
+      final once = AtScheduleView(at: ms);
+      await show(tester, routine(schedule: once, lastRun: ms, done: true));
+      expect(find.textContaining("Once, $ran · on "), findsOneWidget);
+      expect(find.text("Ran $ran"), findsOneWidget);
+      expect(find.byType(Switch), findsNothing);
+      expect(find.byTooltip("Delete"), findsOneWidget);
+    });
+  });
+
+  group("a routine's form", () {
+    Future<TestStore> open(
+      WidgetTester tester,
+      List<RoutineView> routines,
+    ) async {
+      final t = TestStore()..signIn();
+      t.apply(RoutinesUpdate(routines: routines));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: t.store, onChat: (_) {}),
+        ),
+      );
+      return t;
+    }
+
+    final name = find.widgetWithText(TextField, "Name (optional)");
+    final zone = find.widgetWithText(TextField, "Time zone");
+
+    Future<void> save(WidgetTester tester) async {
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets("is titled, and saves, as the web's", (tester) async {
+      final edited = routine();
+      await open(tester, [edited]);
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      expect(find.text("New routine"), findsWidgets);
+      expect(find.widgetWithText(FilledButton, "Add routine"), findsOneWidget);
+      await tester.tap(find.text("Cancel"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(edited.prompt));
+      await tester.pumpAndSettle();
+      expect(find.text("Edit routine"), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, "Save"), findsOneWidget);
+    });
+
+    testWidgets("says what it lacks once a save finds it, until it is given", (
+      tester,
+    ) async {
+      final t = await open(tester, []);
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      expect(find.text("Say what the agent should do."), findsNothing);
+      await save(tester);
+      expect(find.text("Say what the agent should do."), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, "Prompt"),
+        "Water the plants",
+      );
+      await tester.pump();
+      expect(find.text("Say what the agent should do."), findsNothing);
+      await tester.enterText(zone, "");
+      await save(tester);
+      expect(find.text("Say when."), findsOneWidget);
+      expect(t.dispatched.whereType<SaveRoutineIntent>(), isEmpty);
+
+      await tester.enterText(zone, "Europe/Lisbon");
+      await tester.pump();
+      expect(find.text("Say when."), findsNothing);
+      await save(tester);
+      expect(t.dispatched.whereType<SaveRoutineIntent>(), hasLength(1));
+    });
+
+    testWidgets("saves a new routine's name, if given", (tester) async {
+      final t = await open(tester, []);
+      for (final typed in ["  Plants ", ""]) {
+        await tester.tap(find.byTooltip("New routine"));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, "Prompt"),
+          "Water the plants",
+        );
+        await tester.enterText(name, typed);
+        await save(tester);
+      }
+      final saved = t.dispatched.whereType<SaveRoutineIntent>();
+      expect(saved.map((intent) => intent.name), ["Plants", null]);
+    });
+
+    testWidgets("loads an edited one's name, and saves it cleared as none", (
+      tester,
+    ) async {
+      final named = routine(name: "Plants");
+      final t = await open(tester, [named]);
+      await tester.tap(find.text("Plants"));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(name).controller!.text, "Plants");
+      expect(tester.widget<TextField>(name).maxLength, 60);
+      await tester.enterText(name, "");
+      await save(tester);
+      final saved = t.dispatched.single as SaveRoutineIntent;
+      expect((saved.id, saved.name), (named.id, null));
+    });
+
+    testWidgets("offers weekly, which needs a day at least", (tester) async {
+      final t = await open(tester, []);
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, "Prompt"),
+        "Water the plants",
+      );
+      await tester.tap(find.byType(DropdownButton<Repeat>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Weekly").last);
+      await tester.pumpAndSettle();
+      expect(find.byType(FilterChip), findsNWidgets(7));
+      expect(find.text("Pick at least one day."), findsOneWidget);
+      await save(tester);
+      expect(t.dispatched.whereType<SaveRoutineIntent>(), isEmpty);
+
+      for (final day in ["Fri", "Mon"]) {
+        final chip = find.widgetWithText(FilterChip, day);
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pump();
+      }
+      expect(find.text("Pick at least one day."), findsNothing);
+      await save(tester);
+      final saved = t.dispatched.whereType<SaveRoutineIntent>().single;
+      expect((saved.schedule as CronScheduleView).expr, "0 9 * * 1,5");
+    });
+
+    testWidgets("loads a weekly one's days and time, and saves them", (
+      tester,
+    ) async {
+      const schedule = CronScheduleView(expr: "30 7 * * 4,1", tz: "UTC");
+      final t = await open(tester, [routine(schedule: schedule)]);
+      await tester.tap(find.text("Water the plants"));
+      await tester.pumpAndSettle();
+      final repeat = find.byType(DropdownButton<Repeat>);
+      expect(
+        tester.widget<DropdownButton<Repeat>>(repeat).value,
+        Repeat.weekly,
+      );
+      expect(find.text("7:30 AM"), findsOneWidget);
+      FilterChip chip(String day) =>
+          tester.widget(find.widgetWithText(FilterChip, day));
+      const week = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      expect(week.where((day) => chip(day).selected), ["Mon", "Thu"]);
+
+      await tester.tap(find.widgetWithText(FilterChip, "Thu"));
+      await tester.tap(find.widgetWithText(FilterChip, "Sun"));
+      await tester.pump();
+      await save(tester);
+      final saved = t.dispatched.whereType<SaveRoutineIntent>().single;
+      expect((saved.schedule as CronScheduleView).expr, "30 7 * * 0,1");
+    });
+
+    testWidgets("opens afresh after a save", (tester) async {
+      final t = await open(tester, []);
+      final repeat = find.byType(DropdownButton<Repeat>);
+      final prompt = find.widgetWithText(TextField, "Prompt");
+      final cron = find.widgetWithText(TextField, "Cron expression");
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      await tester.enterText(prompt, "Water the plants");
+      await tester.tap(repeat);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Custom").last);
+      await tester.pumpAndSettle();
+      await tester.enterText(cron, "0 9 * * 1");
+      await save(tester);
+      expect(t.dispatched.whereType<SaveRoutineIntent>(), hasLength(1));
+
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(prompt).controller!.text, "");
+      expect(tester.widget<DropdownButton<Repeat>>(repeat).value, Repeat.daily);
+      expect(cron, findsNothing);
+    });
+
+    testWidgets("says which zone its times are in", (tester) async {
+      await open(tester, []);
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      final typed = tester.widget<TextField>(zone).controller!.text;
+      expect(find.text("Times are in $typed."), findsOneWidget);
+      await tester.enterText(zone, "Asia/Tokyo");
+      await tester.pump();
+      expect(find.text("Times are in Asia/Tokyo."), findsOneWidget);
+
+      // The zone's field, typed in, scrolled the form past "Once".
+      final once = find.text("Once");
+      await tester.ensureVisible(once);
+      await tester.tap(once);
+      await tester.pumpAndSettle();
+      final local = app_rs.localTimeZone() ?? "this device's time zone";
+      expect(find.text("Times are in $local."), findsOneWidget);
+    });
+
+    /// Sets the form's time to `minute` past its hour, typed in the picker.
+    Future<void> setMinute(WidgetTester tester, int minute) async {
+      final time = find.textContaining(RegExp(r"^\d{1,2}:\d\d"));
+      await tester.ensureVisible(time);
+      await tester.tap(time);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip("Switch to text input mode"));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(TimePickerDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(fields.last, "$minute");
+      await tester.tap(find.text("OK"));
+      await tester.pumpAndSettle();
+    }
+
+    // The shared rows whose cron the form would write another way, such as
+    // `0 10 * * 4,1`, each with the one it writes for 45 past its hour; then
+    // a one-off whose seconds the form's time doesn't show.
+    final kept = <(String, ScheduleView, ScheduleView)>[
+      for (final (expr, _, _, _) in formChoicesTable)
+        if (Repeat.parse(expr) case (
+          :final repeat,
+          time: final time?,
+          :final days,
+        ) when repeat.cron(time, days.toSet(), "") != expr)
+          (
+            expr,
+            CronScheduleView(expr: expr, tz: "UTC"),
+            CronScheduleView(
+              expr: repeat.cron(time.replacing(minute: 45), days.toSet(), ""),
+              tz: "UTC",
+            ),
+          ),
+      (
+        "a one-off at 8:00:30.123",
+        AtScheduleView(
+          at: DateTime(2026, 11, 14, 8, 0, 30, 123).millisecondsSinceEpoch,
+        ),
+        AtScheduleView(
+          at: DateTime(2026, 11, 14, 8, 45).millisecondsSinceEpoch,
+        ),
+      ),
+    ];
+
+    /// `schedule` as saved, to compare and show.
+    String asText(ScheduleView schedule) => switch (schedule) {
+      AtScheduleView(:final at) => "at $at",
+      CronScheduleView(:final expr, :final tz) => "$expr in $tz",
+      _ => "$schedule",
+    };
+
+    for (final (label, schedule, moved) in kept) {
+      testWidgets("keeps $label as written, until its time changes", (
+        tester,
+      ) async {
+        final t = await open(tester, [routine(schedule: schedule)]);
+        final row = find.text("Water the plants");
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        await tester.enterText(name, "Plants");
+        await save(tester);
+
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        await setMinute(tester, 45);
+        await save(tester);
+        final saved = t.dispatched.whereType<SaveRoutineIntent>();
+        expect(saved.map((intent) => asText(intent.schedule)), [
+          asText(schedule),
+          asText(moved),
+        ]);
+      });
+    }
+  });
+
+  test("turns a repeat into cron and back", () {
+    const time = TimeOfDay(hour: 18, minute: 5);
+    for (final (repeat, days, expr) in [
+      (Repeat.daily, <int>{}, "5 18 * * *"),
+      (Repeat.weekdays, <int>{}, "5 18 * * 1-5"),
+      (Repeat.weekly, {4, 1}, "5 18 * * 1,4"),
+      (Repeat.hourly, <int>{}, "0 * * * *"),
+    ]) {
+      expect(repeat.cron(time, days, ""), expr);
+      final parsed = Repeat.parse(expr);
+      expect(parsed.repeat, repeat);
+      expect(parsed.days.toSet(), days);
+    }
+    expect(Repeat.weekly.cron(time, {}, ""), "");
+  });
+
+  test("picks the repeat that writes a cron, or else custom", () {
+    const repeats = {
+      "daily": Repeat.daily,
+      "weekdays": Repeat.weekdays,
+      "weekly": Repeat.weekly,
+      "cron": Repeat.custom,
+    };
+    String pad(int n) => n.toString().padLeft(2, "0");
+    for (final (expr, choice, time, days) in formChoicesTable) {
+      final parsed = Repeat.parse(expr);
+      final at = parsed.time;
+      expect(parsed.repeat, repeats[choice], reason: expr);
+      expect(at == null ? null : "${pad(at.hour)}:${pad(at.minute)}", time);
+      expect(parsed.days, days, reason: expr);
+    }
+  });
+
+  test("says who answered an approval, and when", () {
+    final at = DateTime.now().copyWith(hour: 12, minute: 34);
+    expect(
+      ApprovalAnswer(
+        allow: true,
+        by: "MacBook",
+        at: at.millisecondsSinceEpoch,
+      ).describe(),
+      "Allowed on MacBook at 12:34\u202fPM",
+    );
+    expect(const ApprovalAnswer(allow: false).describe(), "Denied");
+  });
+
+  test("switchLabel: whether it is on", () {
+    expect(switchLabel(routine()), "On");
+    expect(switchLabel(routine(enabled: false)), "Off");
+  });
+
+  group("RoutineState", () {
+    test("waits for a device before a change waits for its home", () {
+      final waits = routine(waitsForDevice: true, pending: true);
+      expect(RoutineState.of(waits), RoutineState.waits);
+    });
+
+    test("says what a change waits for, by its home's state", () {
+      final pending = routine(pending: true);
+      const error = ErrorView(kind: ErrorKind.network, message: "Can't");
+      final cases = [
+        (homes[0], const AsleepHomeState(), RoutineState.untilWake),
+        (homes[0], const FailedHomeState(error: error), RoutineState.untilWake),
+        (homes[1], const OfflineHomeState(), RoutineState.untilOnline),
+        (
+          homes[1],
+          const FailedHomeState(error: error),
+          RoutineState.untilOnline,
+        ),
+        (
+          homes[0],
+          const NoComputerHomeState(
+            deletedAt: 1_700_000_000,
+            next: NextComputer.withPlan,
+          ),
+          RoutineState.untilWake,
+        ),
+        (
+          homes[0],
+          const WakingHomeState(step: WakeStep.starting),
+          RoutineState.pending,
+        ),
+        (homes[1], const ConnectingHomeState(), RoutineState.pending),
+      ];
+      for (final (home, state, expected) in cases) {
+        final view = HomeView(
+          id: home.id,
+          kind: home.kind,
+          name: home.name,
+          selected: home.selected,
+          connections: home.connections,
+          connect: home.connect,
+          files: home.files,
+          memory: home.memory,
+          secrets: home.secrets,
+          state: state,
+        );
+        expect(RoutineState.of(pending, home: view), expected);
+      }
+      expect(RoutineState.of(pending), RoutineState.pending);
+    });
+
+    test("says when it last ran, or that it hasn't", () {
+      final ran = routine(lastRun: 1_700_000_000_000);
+      expect(RoutineState.of(ran), RoutineState.ran);
+      expect(RoutineState.of(routine()), RoutineState.never);
+      final done = routine(lastRun: 1_700_000_000_000, done: true);
+      expect(RoutineState.of(done), RoutineState.done);
+    });
+
+    test("puts pending, then waiting, then missed, then the last run", () {
+      const waiting = WaitingView(chat: "c", since: 1_700_000_000_000);
+      const missed = WontRunMissedView(at: 1_700_000_000_000);
+      const of = RoutineState.of;
+      expect(
+        of(routine(pending: true, waiting: waiting, missed: missed)),
+        RoutineState.pending,
+      );
+      expect(
+        of(routine(waiting: waiting, missed: missed, lastRun: 1)),
+        RoutineState.waiting,
+      );
+      expect(of(routine(missed: missed, lastRun: 1)), RoutineState.missed);
+    });
+
+    test("says each state in its line", () {
+      final now = DateTime(2026, 11, 13, 18);
+      final earlier = DateTime(2026, 11, 6, 9, 5).millisecondsSinceEpoch;
+      String line(RoutineState state, [RoutineView? of]) =>
+          state.line(of ?? routine(), "Cloud", now: now);
+      expect(
+        line(RoutineState.waits),
+        "Waits for one of your devices: the cloud home can't start on its "
+        "own yet.",
+      );
+      expect(line(RoutineState.pending), "Waiting for Cloud");
+      expect(
+        line(RoutineState.untilWake),
+        "Saved. Cloud picks this up when it next wakes.",
+      );
+      expect(
+        RoutineState.untilOnline.line(routine(), "Work laptop"),
+        "Saved. Work laptop picks this up when it is next online.",
+      );
+      expect(
+        line(RoutineState.ran, routine(lastRun: earlier)),
+        "Last ran Nov 6, 9:05 AM",
+      );
+      expect(
+        line(RoutineState.done, routine(lastRun: earlier, done: true)),
+        "Ran Nov 6, 9:05\u202fAM",
+      );
+      expect(line(RoutineState.never), "Hasn't run yet");
+      expect(
+        line(
+          RoutineState.waiting,
+          routine(
+            waiting: WaitingView(chat: "c", since: earlier),
+          ),
+        ),
+        "Waiting for you since Nov 6, 9:05\u202fAM",
+      );
+      expect(
+        line(
+          RoutineState.missed,
+          routine(missed: WontRunMissedView(at: earlier)),
+        ),
+        "Missed Nov 6, 9:05\u202fAM. It won't run.",
+      );
+    });
+  });
+
+  test("says that approvals stop a routine while they ask first", () {
+    expect(asksFirst(settings(), [routine()]), isTrue);
+    expect(asksFirst(settings(), []), isFalse);
+
+    // Not for a routine that goes ahead without asking, or is disabled.
+    final auto = routine(auto: true);
+    expect(asksFirst(settings(), [auto]), isFalse);
+    expect(asksFirst(settings(), [auto, routine(enabled: false)]), isFalse);
+
+    final autoMode = settings(mode: ApprovalMode.auto);
+    expect(asksFirst(autoMode, [routine()]), isFalse);
+    expect(asksFirst(null, [routine()]), isFalse);
+  });
+
+  test("says nothing of a routine that ran once, unless one is to run", () {
+    final done = routine(done: true, lastRun: 1);
+    expect(asksFirst(settings(), [done]), isFalse);
+    expect(asksFirst(settings(), [done, routine()]), isTrue);
+  });
+
+  group("going ahead without asking", () {
+    /// The routines page, signed in, with `routines` and approvals asking.
+    Future<TestStore> open(
+      WidgetTester tester,
+      List<RoutineView> routines,
+    ) async {
+      final t = TestStore()..signIn();
+      t.apply(SettingsUpdate(settings: settings()));
+      t.apply(RoutinesUpdate(routines: routines));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: t.store, onChat: (_) {}),
+        ),
+      );
+      return t;
+    }
+
+    const allowed = "May go ahead without asking";
+
+    bool switchedOn(WidgetTester tester) =>
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value;
+
+    Future<void> toggleAndSave(WidgetTester tester) async {
+      await tester.ensureVisible(find.text(allowed));
+      await tester.tap(find.text(allowed));
+      await tester.pumpAndSettle();
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets("a new routine asks, unless switched to go ahead", (
+      tester,
+    ) async {
+      final t = await open(tester, []);
+      await tester.tap(find.byTooltip("New routine"));
+      await tester.pumpAndSettle();
+      expect(switchedOn(tester), isFalse);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, "Prompt"),
+        "Water the plants",
+      );
+      await toggleAndSave(tester);
+      final saved = t.dispatched.single as SaveRoutineIntent;
+      expect(saved.prompt, "Water the plants");
+      expect(saved.auto, isTrue);
+    });
+
+    testWidgets("an edit shows it, and saves it switched off", (tester) async {
+      final auto = routine(auto: true);
+      final t = await open(tester, [auto]);
+      await tester.tap(find.text(auto.prompt));
+      await tester.pumpAndSettle();
+      expect(switchedOn(tester), isTrue);
+
+      await toggleAndSave(tester);
+      expect(t.dispatched, [
+        SaveRoutineIntent(
+          id: auto.id,
+          home: auto.home,
+          schedule: auto.schedule,
+          prompt: auto.prompt,
+          enabled: true,
+          auto: false,
+        ),
+      ]);
+    });
+
+    testWidgets("the page says which routines go ahead, and which ask", (
+      tester,
+    ) async {
+      const label = "Goes ahead without asking";
+      const warning =
+          "Approvals are on \"Ask me first\": a routine stops at its first "
+          "action and waits for you, unless you let it go ahead without "
+          "asking.";
+      await open(tester, [routine()]);
+      expect(find.text(label), findsNothing);
+      expect(find.text(warning), findsOneWidget);
+
+      await open(tester, [routine(auto: true)]);
+      expect(find.text(label), findsOneWidget);
+      expect(find.text(warning), findsNothing);
+    });
+  });
+
+  group("where a routine posts", () {
+    /// A chat on `home` titled `title`, last active at `at`.
+    ChatSummary chat(String id, String title, DateTime at, {String? home}) =>
+        ChatSummary(
+          id: id,
+          home: home ?? "cloud",
+          title: title,
+          updatedAt: at.millisecondsSinceEpoch,
+          run: RunView.idle,
+          pending: false,
+          held: true,
+        );
+
+    /// The routines page over `routines`, with `chats`.
+    Future<TestStore> show(
+      WidgetTester tester,
+      List<RoutineView> routines,
+      List<ChatSummary> chats,
+    ) async {
+      final t = TestStore()..signIn();
+      t.apply(ChatsUpdate(chats: chats));
+      t.apply(RoutinesUpdate(routines: routines));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: t.store, onChat: (_) {}),
+        ),
+      );
+      return t;
+    }
+
+    /// [show], with the form open on routine `edit`, or on a new routine
+    /// whose prompt is typed.
+    Future<TestStore> open(
+      WidgetTester tester,
+      List<RoutineView> routines,
+      List<ChatSummary> chats, {
+      RoutineView? edit,
+    }) async {
+      final t = await show(tester, routines, chats);
+      final opens = edit == null
+          ? find.byTooltip("New routine")
+          : find.text(edit.prompt);
+      await tester.tap(opens);
+      await tester.pumpAndSettle();
+      if (edit == null) {
+        await tester.enterText(
+          find.widgetWithText(TextField, "Prompt"),
+          "Water the plants",
+        );
+      }
+      return t;
+    }
+
+    final posting = find.byType(DropdownButton<String?>);
+
+    /// Picks `label` in the menu `menu`.
+    Future<void> pick(WidgetTester tester, Finder menu, String label) async {
+      await tester.ensureVisible(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    /// Saves the form, and returns what it sent.
+    Future<SaveRoutineIntent> save(TestStore t, WidgetTester tester) async {
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+      return t.dispatched.whereType<SaveRoutineIntent>().single;
+    }
+
+    test("tells chats of one title apart by day, then by time", () {
+      final now = DateTime(2026, 12, 3, 12);
+      final choices = chatChoices(
+        [
+          chat("a", "Daily summary", DateTime(2026, 11, 14, 9)),
+          chat("b", "Daily summary", DateTime(2026, 11, 15, 9)),
+          chat("c", "Notes", DateTime(2026, 12, 3, 9, 14)),
+          chat("d", "Notes", DateTime(2026, 12, 3, 10, 2)),
+          chat("e", "Notes", DateTime(2026, 11, 2, 8)),
+          chat("f", "Trip to Lisbon", DateTime(2025, 6, 1, 8)),
+        ],
+        now: now,
+        locale: "en_US",
+      );
+      expect(choices.map((choice) => choice.label), [
+        "Daily summary · Nov 14",
+        "Daily summary · Nov 15",
+        "Notes · Dec 3, 9:14 AM",
+        "Notes · Dec 3, 10:02 AM",
+        "Notes · Nov 2",
+        "Trip to Lisbon",
+      ]);
+      expect(choices.map((choice) => choice.id), [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+      ]);
+    });
+
+    testWidgets("a new routine posts to a new chat each time, or one picked "
+        "of its home's", (tester) async {
+      final now = DateTime.now();
+      final chats = [
+        chat("a", "Look at my notes", now),
+        chat("b", "Trip to Lisbon", now),
+        chat("w", "Work notes", now, home: "laptop"),
+      ];
+      final t = await open(tester, [], chats);
+      expect(find.text("POSTING TO"), findsOneWidget);
+      expect(find.text("A new chat each time"), findsOneWidget);
+      await tester.ensureVisible(posting);
+      await tester.tap(posting);
+      await tester.pumpAndSettle();
+      expect(find.text("Trip to Lisbon"), findsWidgets);
+      expect(find.text("Work notes"), findsNothing);
+      await tester.tap(find.text("Trip to Lisbon").last);
+      await tester.pumpAndSettle();
+      expect((await save(t, tester)).chat, "b");
+    });
+
+    testWidgets("another home's chats are offered on that home alone", (
+      tester,
+    ) async {
+      final now = DateTime.now();
+      final chats = [
+        chat("a", "Look at my notes", now),
+        chat("w", "Work notes", now, home: "laptop"),
+      ];
+      final t = await open(tester, [], chats);
+      await pick(tester, posting, "Look at my notes");
+      // A chat of the home it was on can't be the new home's.
+      await pick(tester, find.byType(DropdownButton<String>), "Work laptop");
+      expect(find.text("A new chat each time"), findsOneWidget);
+      await pick(tester, posting, "Work notes");
+      final saved = await save(t, tester);
+      expect((saved.home, saved.chat), ("laptop", "w"));
+    });
+
+    testWidgets("an edit shows its chat, keeps it, and stays on its home", (
+      tester,
+    ) async {
+      final chats = [
+        chat("a", "Look at my notes", DateTime.now()),
+        chat("b", "Trip to Lisbon", DateTime.now()),
+      ];
+      final posts = routine(chat: "b");
+      final t = await open(tester, [posts], chats, edit: posts);
+      expect(tester.widget<DropdownButton<String?>>(posting).value, "b");
+      expect(
+        find.descendant(of: posting, matching: find.text("Trip to Lisbon")),
+        findsOneWidget,
+      );
+      // A routine stays on its home.
+      final home = find.byType(DropdownButton<String>);
+      expect(tester.widget<DropdownButton<String>>(home).onChanged, isNull);
+      expect((await save(t, tester)).chat, "b");
+    });
+
+    testWidgets("an edit moves it to a new chat each time", (tester) async {
+      final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
+      final posts = routine(chat: "b");
+      final t = await open(tester, [posts], chats, edit: posts);
+      await pick(tester, posting, "A new chat each time");
+      expect((await save(t, tester)).chat, isNull);
+    });
+
+    const deletedLine =
+        "Its chat was deleted. It will post to a new chat each time.";
+
+    testWidgets("a deleted chat reads as one, as on its row", (tester) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final posts = routine(chat: "gone");
+      await show(tester, [posts], chats);
+      expect(find.textContaining(", in a deleted chat"), findsOneWidget);
+
+      final t = await open(tester, [posts], chats, edit: posts);
+      expect(
+        find.descendant(of: posting, matching: find.text("A deleted chat")),
+        findsOneWidget,
+      );
+      expect(find.text(deletedLine), findsOneWidget);
+      await pick(tester, posting, "Look at my notes");
+      expect(find.text(deletedLine), findsNothing);
+      expect((await save(t, tester)).chat, "a");
+    });
+
+    testWidgets("a save that leaves a deleted chat posts to a new chat each "
+        "time", (tester) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final posts = routine(chat: "gone");
+      final t = await open(tester, [posts], chats, edit: posts);
+      expect(find.text(deletedLine), findsOneWidget);
+      final saved = await save(t, tester);
+      expect(saved.id, posts.id);
+      expect(saved.chat, isNull);
+    });
+
+    /// [open] on `edit` in a first sync, which hasn't listed its chat.
+    Future<TestStore> openSyncing(
+      WidgetTester tester,
+      RoutineView edit,
+      List<ChatSummary> chats,
+    ) async {
+      final t = await show(tester, [edit], chats);
+      t.apply(syncing(const ConnectingSyncState(), firstSync: true));
+      await tester.tap(find.text(edit.prompt));
+      await tester.pumpAndSettle();
+      return t;
+    }
+
+    testWidgets("a chat a first sync hasn't listed reads as loading, and a "
+        "save keeps it", (tester) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final posts = routine(chat: "unread");
+      final t = await openSyncing(tester, posts, chats);
+      expect(
+        find.descendant(
+          of: posting,
+          matching: find.text("A chat still loading"),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text("A deleted chat"), findsNothing);
+      expect(find.text(deletedLine), findsNothing);
+      final saved = await save(t, tester);
+      expect(saved.id, posts.id);
+      expect(saved.chat, "unread");
+    });
+
+    testWidgets("once the first sync ends, the chat it listed reads by its "
+        "title", (tester) async {
+      final posts = routine(chat: "unread");
+      final t = await openSyncing(tester, posts, const []);
+      t.apply(syncing(const LiveSyncState()));
+      t.apply(
+        ChatsUpdate(chats: [chat("unread", "Trip to Lisbon", DateTime.now())]),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(of: posting, matching: find.text("Trip to Lisbon")),
+        findsOneWidget,
+      );
+      expect(find.text("A chat still loading"), findsNothing);
+      expect((await save(t, tester)).chat, "unread");
+    });
+
+    testWidgets("once the first sync ends, a chat the list lacks reads as "
+        "deleted", (tester) async {
+      final posts = routine(chat: "unread");
+      final t = await openSyncing(tester, posts, const []);
+      t.apply(syncing(const LiveSyncState()));
+      await tester.pump();
+      expect(
+        find.descendant(of: posting, matching: find.text("A deleted chat")),
+        findsOneWidget,
+      );
+      expect(find.text(deletedLine), findsOneWidget);
+      expect((await save(t, tester)).chat, isNull);
+    });
+  });
+
+  group("what a routine really did, on the fake", () {
+    /// Each routine's line, by its prompt, once the fake has its routines.
+    Future<(ClientStore, Map<String, String>)> lines(String scenario) async {
+      final store = startFake(scenario);
+      await until(
+        () => store.settings.value != null && store.routines.value.isNotEmpty,
+      );
+      final read = {
+        for (final r in store.routines.value)
+          r.prompt: RoutineState.of(r).line(r, "Cloud"),
+      };
+      return (store, read);
+    }
+
+    test("says a routine waits for you, in its run's chat", () async {
+      final (store, read) = await lines("routine_waits");
+      expect(
+        read["What's the date today?"],
+        startsWith("Waiting for you since "),
+      );
+      // It posts to a new chat each run: the line names the run's.
+      final routine = store.routines.value.single;
+      expect(routine.chat, isNull);
+      await until(
+        () => store.chats.value.any((c) => c.run == RunView.waitingApproval),
+      );
+      final waiting = store.chats.value.firstWhere(
+        (c) => c.run == RunView.waitingApproval,
+      );
+      expect(routine.waiting!.chat, waiting.id);
+      // It ran once, so the page says nothing of approvals: its line says
+      // its run waits.
+      expect(asksFirst(store.settings.value, store.routines.value), isFalse);
+    });
+
+    test("says what becomes of missed routines", () async {
+      final (_, read) = await lines("routine_missed");
+      // The one that's on runs once the cloud home wakes.
+      expect(read["Water the plants"], isNot(startsWith("Missed")));
+      expect(read["Call Mom"], matches(r"^Missed .+\. It won't run\.$"));
+    });
+  });
+
+  group("a routine of the cloud home, on the fake", () {
+    /// The fake in `scenario`, with an enabled routine on Cloud.
+    Future<ClientStore> start(String scenario) async {
+      final store = startFake(scenario);
+      await until(
+        () =>
+            store.settings.value != null &&
+            store.homes.value.any((home) => home.kind == HomeKind.cloud),
+      );
+      final cloud = store.homes.value.firstWhere(
+        (home) => home.kind == HomeKind.cloud,
+      );
+      store.dispatch(
+        SaveRoutineIntent(
+          home: cloud.id,
+          schedule: const CronScheduleView(expr: "0 9 * * *", tz: "UTC"),
+          prompt: "Water the plants",
+          enabled: true,
+          auto: false,
+        ),
+      );
+      await until(() => store.routines.value.length == 1);
+      return store;
+    }
+
+    test("runs by hand, but not once it is off", () async {
+      final store = await start("signed_in");
+      RoutineView routine() => store.routines.value.single;
+      expect(switchLabel(routine()), "On");
+      final id = routine().id;
+      store.dispatch(RunRoutineIntent(id: id));
+      await until(() => routine().lastRun != null);
+      expect(RoutineState.of(routine()), RoutineState.ran);
+
+      final errors = <String>[];
+      final listening = store.errors.listen((e) => errors.add(e.message));
+      addTearDown(listening.cancel);
+      store.dispatch(
+        SaveRoutineIntent(
+          id: id,
+          home: routine().home,
+          schedule: routine().schedule,
+          prompt: routine().prompt,
+          chat: routine().chat,
+          enabled: false,
+          auto: routine().auto,
+        ),
+      );
+      await until(() => !routine().enabled);
+      expect(switchLabel(routine()), "Off");
+      store.dispatch(RunRoutineIntent(id: id));
+      await until(() => errors.isNotEmpty);
+      expect(errors, ["This routine is off. Turn it on to run it now."]);
+    });
+
+    test("waits for a device while the key isn't left", () async {
+      final store = await start("deposit_failed");
+      RoutineView routine() => store.routines.value.single;
+      await until(() => routine().waitsForDevice);
+      expect(RoutineState.of(routine()), RoutineState.waits);
+    });
+  });
+}

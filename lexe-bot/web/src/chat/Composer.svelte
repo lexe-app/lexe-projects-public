@@ -1,0 +1,326 @@
+<script lang="ts">
+import { untrack } from "svelte";
+import type { ChatView } from "../../wasm/lexe_bot_wasm.js";
+import { dispatch, views } from "../lib/views.svelte";
+import Icon from "../ui/Icon.svelte";
+import { composerKey, pastedName, pastesPastCap } from "./composer";
+import { draftOf, isImage } from "./drafts.svelte";
+import FileChip from "./FileChip.svelte";
+import ModelPicker from "./ModelPicker.svelte";
+import { canStop } from "./run";
+
+/**
+ * The message box under a chat. It grows with its text; Enter sends and
+ * Shift+Enter breaks the line; while a turn runs and the box is empty, Stop
+ * takes Send's place. It tells the core of focus, each keystroke and each
+ * click in the box, for the core to wake the chat's home and warm its model.
+ *
+ * Files come in by its button, by a paste of files or of text that would take
+ * the message past the core's cap, and by a drop on the chat (`attach`). Each
+ * is a chip above the box while it uploads and once it has, and Send waits for
+ * them all. The chat's text and files are kept until sent.
+ */
+let {
+  chat,
+  onsend,
+}: {
+  chat: ChatView | null;
+  /** Runs after each message it sends. */
+  onsend?: () => void;
+} = $props();
+
+let textarea: HTMLTextAreaElement;
+let picker: HTMLInputElement;
+/** Why each file of the last attach was refused. */
+let refused = $state<string[]>([]);
+
+const id = $derived(chat?.id ?? null);
+const draft = $derived(draftOf(id));
+/** A turn runs that Stop can stop. */
+const stoppable = $derived(
+  !!chat && canStop(chat, views.homes.find((h) => h.id === chat.home)),
+);
+const touch = window.matchMedia("(pointer: coarse)");
+
+/** The model a chat uses unless it names its own. */
+const defaultModel = $derived(
+  views.settings?.model ?? views.models.find((m) => m.default)?.id ?? null,
+);
+/** A new chat's model, once picked; else the default. */
+let picked = $state<string | null>(null);
+const model = $derived((chat ? chat.model : picked) ?? defaultModel);
+/** Whether `model` sees images. One that isn't listed doesn't. */
+const seesImages = $derived(
+  views.models.find((m) => m.id === model)?.sees_images ?? false,
+);
+
+// A picked model is the next new chat's alone, and refusals are the last
+// chat's.
+$effect(() => {
+  void id;
+  picked = null;
+  refused = [];
+});
+
+function pick(next: string) {
+  if (chat) dispatch({ kind: "set_model", chat: chat.id, model: next });
+  else picked = next;
+}
+
+/** Attaches `files`, saying why for each one refused. */
+export async function attach(files: File[]) {
+  refused = await draft.attach(files);
+}
+
+function send() {
+  if (!draft.sendable) return;
+  const text = draft.text.trim();
+  const attachments = draft.attachments;
+  dispatch({ kind: "send", chat: id, text, model: picked, attachments });
+  draft.clear();
+  refused = [];
+  onsend?.();
+  // Send's button, if it was clicked, is disabled or gone: back to the box,
+  // but for a touch screen, whose keyboard that would open.
+  if (!touch.matches) textarea.focus();
+}
+
+function onkeydown(e: KeyboardEvent) {
+  if (composerKey(e, { touch: touch.matches }) === "send") {
+    e.preventDefault();
+    send();
+  }
+}
+
+function oninput() {
+  dispatch({ kind: "typing", chat: id });
+}
+
+function onfocus() {
+  dispatch({ kind: "focus", chat: id });
+}
+
+function onpointerdown() {
+  dispatch({ kind: "tap", chat: id });
+}
+
+function onpaste(e: ClipboardEvent) {
+  const data = e.clipboardData;
+  if (!data) return;
+  // Text pastes as text, even beside a picture of it, as Office copies it.
+  const files = data.types.includes("text/plain")
+    ? pastedText(data.getData("text/plain"))
+    : [...data.files];
+  if (!files.length) return;
+  e.preventDefault();
+  attach(files);
+}
+
+/** A paste of `text` as a file, if it would take the text past the cap. */
+function pastedText(text: string): File[] {
+  if (!pastesPastCap(textarea, text)) return [];
+  const name = pastedName(draft.files.map((file) => file.name));
+  return [new File([text], name, { type: "text/plain" })];
+}
+
+function onpick() {
+  attach([...(picker.files ?? [])]);
+  // So that picking the same file again still counts.
+  picker.value = "";
+}
+
+// A rewind puts its message back here, once, and a refused send its
+// message, never over what the user has written or attached since.
+$effect(() => {
+  const fill = views.composer;
+  if (!fill || fill.chat !== id) return;
+  views.composer = null;
+  if (fill.unsent && !untrack(() => draft.empty)) return;
+  draft.fill(fill.text, fill.attachments);
+  textarea.focus();
+});
+
+/** The draft whose text took the box to its CSS max-height, at what length. */
+let tallest: { draft: typeof draft; length: number } | null = null;
+
+// Grow with the text, up to the CSS max-height. There, a longer text only
+// scrolls, so it isn't measured, which would lay all of it out again.
+$effect(() => {
+  const length = draft.text.length;
+  if (tallest?.draft === draft && length >= tallest.length) return;
+  textarea.style.height = "auto";
+  const height = textarea.scrollHeight;
+  textarea.style.height = `${height}px`;
+  tallest = height > textarea.clientHeight ? { draft, length } : null;
+});
+</script>
+
+<form
+  class="composer"
+  onsubmit={(e) => {
+    e.preventDefault();
+    send();
+  }}
+>
+  {#if draft.files.length}
+    <ul class="files" aria-label="Attached files">
+      {#each draft.files as file (file.id)}
+        <li>
+          <FileChip
+            name={file.name}
+            size={file.size}
+            busy={file.state.kind === "uploading" ? "Uploading" : null}
+            why={file.state.kind === "failed" ? file.state.why : null}
+            onretry={file.state.kind === "failed" && file.file
+              ? () => draft.retry(file.id)
+              : undefined}
+            onremove={() => draft.remove(file.id)}
+          />
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if !seesImages && draft.files.some(isImage)}
+    <p class="note">
+      This model can't see images. It gets the file, not the picture.
+    </p>
+  {/if}
+  {#each refused as why}
+    <p class="error-text" role="alert">{why}</p>
+  {/each}
+  <label for="composer-text" class="sr-only">Message</label>
+  <textarea
+    id="composer-text"
+    bind:this={textarea}
+    bind:value={draft.text}
+    rows="1"
+    placeholder={chat ? "Reply to lexe.bot" : "What should we do?"}
+    {onkeydown}
+    {oninput}
+    {onfocus}
+    {onpointerdown}
+    {onpaste}
+  ></textarea>
+  <div class="bar">
+    <div class="tools">
+      <button
+        type="button"
+        class="ghost icon attach"
+        aria-label="Attach files"
+        title="Attach files"
+        onclick={() => picker.click()}
+      >
+        <Icon name="paperclip" size={18} />
+      </button>
+      <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
+      <ModelPicker
+        models={views.models}
+        value={model}
+        label="Model"
+        onpick={pick}
+      />
+    </div>
+    {#if stoppable && draft.empty && chat}
+      <button
+        type="button"
+        class="icon stop"
+        aria-label="Stop"
+        title="Stop"
+        onclick={() => dispatch({ kind: "stop", chat: chat.id })}
+      >
+        <Icon name="stop" size={14} />
+      </button>
+    {:else}
+      <button
+        type="submit"
+        class="icon send"
+        aria-label="Send"
+        title="Send"
+        disabled={!draft.sendable}
+      >
+        <Icon name="send" size={18} stroke={2.25} />
+      </button>
+    {/if}
+  </div>
+</form>
+
+<style>
+  .composer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-xl);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+  }
+
+  .composer:focus-within {
+    border-color: color-mix(in srgb, var(--focus) 60%, transparent);
+  }
+
+  textarea {
+    display: block;
+    min-height: 1.6rem;
+    max-height: 14rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-strong);
+    line-height: var(--lh-body);
+    resize: none;
+  }
+
+  textarea:focus-visible {
+    outline: none;
+  }
+
+  textarea::placeholder {
+    color: var(--text-muted);
+  }
+
+  .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-1);
+    padding: 0;
+    list-style: none;
+  }
+
+  .note {
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .tools {
+    display: flex;
+    gap: var(--space-1);
+    align-items: center;
+    margin-left: calc(-1 * var(--space-2));
+  }
+
+  .attach {
+    color: var(--text-muted);
+  }
+
+  .send,
+  .stop {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 50%;
+  }
+
+  @media (max-width: 639px) {
+    textarea {
+      max-height: calc(6lh);
+    }
+  }
+</style>

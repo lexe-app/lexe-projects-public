@@ -1,0 +1,114 @@
+// "Add a computer": the steps, then each state of the flow as the core
+// shows it, and the intents its controls send.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AccountView,
+        ApproveAttachIntent,
+        AskingAttachState,
+        AttachState,
+        ExpiredAttachState,
+        LiveSyncState,
+        OpenAttachIntent,
+        ReadySessionView,
+        SessionUpdate,
+        SyncView,
+        WaitingAttachState;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/route/add_computer.dart' show AddComputerPage;
+import 'package:lexe_bot/store.dart' show RemoteServer;
+import 'package:lexe_bot/style.dart' show LxTheme;
+
+import 'fixtures.dart' show TestStore, readyAccount;
+
+void main() {
+  testWidgets("shows the steps, then what the computer asks", (tester) async {
+    final test = TestStore()..signIn();
+    void show(AttachState attach) => test.apply(
+      SessionUpdate(
+        session: ReadySessionView(
+          account: AccountView(
+            number: readyAccount.number,
+            emailRefused: false,
+            changingPassword: false,
+            noRecoveryCode: false,
+            sync_: const SyncView(
+              state: LiveSyncState(),
+              withheld: 0,
+              forged: 0,
+              firstSync: false,
+            ),
+            attach: attach,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: AddComputerPage(store: test.store),
+      ),
+    );
+
+    // The fake's installer stands in as staging's.
+    expect(find.text("1. On the computer, run:"), findsOneWidget);
+    expect(
+      find.text("curl -fsSL https://staging.lexe.bot/releases/install.sh | sh"),
+      findsOneWidget,
+    );
+    const login = "lexebot login --backend https://staging.lexe.bot";
+    expect(find.text(login), findsOneWidget);
+
+    const link = "https://staging.lexe.bot/add#AAAAAAAAAAAAAAAAAAAAAA";
+    await tester.enterText(find.byType(TextField), link);
+    await tester.pump();
+    await tester.tap(find.text("Continue"));
+    await tester.pump();
+    expect(test.dispatched.last, const OpenAttachIntent(link: link));
+
+    show(const AskingAttachState(name: "Studio desktop"));
+    await tester.pump();
+    expect(find.text("Add this computer to your account?"), findsOneWidget);
+    expect(find.text("Studio desktop"), findsOneWidget);
+    await tester.tap(find.text("Add this computer"));
+    expect(test.dispatched.last, const ApproveAttachIntent());
+
+    show(const WaitingAttachState(name: "Studio desktop"));
+    await tester.pump();
+    expect(
+      find.text(
+        "Now look at the computer. It shows your account number, "
+        "1234 567 894. If it matches, type yes there.",
+      ),
+      findsOneWidget,
+    );
+
+    show(const ExpiredAttachState());
+    await tester.pump();
+    expect(
+      find.text(
+        "This link isn't valid or has run out. Run $login again on the "
+        "computer.",
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets("names production's backend, as its installer does", (
+    tester,
+  ) async {
+    const origin = "https://app.lexe.bot";
+    final test = TestStore(server: const RemoteServer(origin))..signIn();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: AddComputerPage(store: test.store),
+      ),
+    );
+
+    const install = "curl -fsSL $origin/releases/install.sh | sh";
+    expect(find.text(install), findsOneWidget);
+    expect(find.text("lexebot login --backend $origin"), findsOneWidget);
+  });
+}

@@ -1,0 +1,163 @@
+/** How a home's files read: their paths, their sizes, and why none show. */
+
+import type {
+  CreditsView,
+  HomeView,
+  ToolStatus,
+} from "../../wasm/lexe_bot_wasm.js";
+import { parseArgs } from "../chat/tool";
+import { tryingAgain, wakeRefused } from "../main/homes";
+
+/** A part of a folder's path, which goes to that folder. */
+export interface Crumb {
+  label: string;
+  path: string;
+}
+
+/**
+ * The parts of the folder at `path` on `home`: the agent's working
+ * directory, by the home's name, then for an absolute path the root, then
+ * each folder down to it. On a computer, the home's name stands for the
+ * list of the folders it shares, and `share`, the one that holds `path`, is
+ * a part whole.
+ */
+export function crumbs(
+  home: string,
+  path: string,
+  share: string | null = null,
+): Crumb[] {
+  const all: Crumb[] = [{ label: home, path: "" }];
+  let at = "";
+  if (share !== null && (path === share || path.startsWith(`${share}/`))) {
+    all.push({ label: share, path: share });
+    at = share;
+  } else if (path.startsWith("/")) {
+    all.push({ label: "/", path: "/" });
+    at = "/";
+  }
+  for (const part of path.slice(at.length).split("/").filter(Boolean)) {
+    at = childPath(at, part);
+    all.push({ label: part, path: at });
+  }
+  return all;
+}
+
+/** The path of `name`, in the folder at `folder`. */
+export function childPath(folder: string, name: string): string {
+  if (!folder) return name;
+  return folder.endsWith("/") ? `${folder}${name}` : `${folder}/${name}`;
+}
+
+/** The path of the folder that holds `path`. */
+export function parentPath(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  const at = trimmed.lastIndexOf("/");
+  if (at < 0) return "";
+  return at === 0 ? "/" : trimmed.slice(0, at);
+}
+
+/** The last part of `path`. */
+export function baseName(path: string): string {
+  return path.replace(/\/+$/, "").split("/").pop() || path;
+}
+
+const UNITS = ["KB", "MB", "GB"];
+
+/**
+ * `bytes` as `512 bytes`, `1.5 KB` or `33 MB`, in 1,000s, rounded as the app
+ * rounds: to a tenth under 10, else whole.
+ */
+export function formatSize(bytes: number): string {
+  if (bytes < 1000) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+  let size = bytes / 1000;
+  let unit = 0;
+  while (size >= 1000 && unit < UNITS.length - 1) {
+    size /= 1000;
+    unit += 1;
+  }
+  return `${size.toFixed(size < 10 ? 1 : 0)} ${UNITS[unit]}`;
+}
+
+/**
+ * Why `home`'s files can't show now, with the account's `credits`, or null
+ * while its session is open, and its files are asked of it.
+ */
+export function unreachable(
+  home: HomeView,
+  credits: CreditsView | null,
+): string | null {
+  const name = home.name;
+  const state = home.state;
+  switch (state.kind) {
+    case "online":
+    case "halted":
+      return null;
+    case "asleep": {
+      const why = wakeRefused(home, credits) && credits?.why_out_message;
+      return `${name} is asleep. ${why || "Wake it to see its files."}`;
+    }
+    case "waking":
+      return `${name} is waking. Its files show once it's up.`;
+    case "connecting":
+      return `Connecting to ${name}…`;
+    case "unreachable":
+      return tryingAgain(state.error);
+    case "offline":
+      return `${name} is offline. Its files show once it's back.`;
+    case "unpaired":
+      return `Pair this device with ${name} to see its files.`;
+    case "no_computer":
+      return `${name} has no computer, so it has no files.`;
+    case "failed":
+      return `${name} didn't start: ${state.error.message}`;
+  }
+}
+
+/** The pictures shown in place, by their names' endings, with their types. */
+const PICTURES: Record<string, string> = {
+  gif: "image/gif",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  png: "image/png",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+};
+
+/**
+ * How a file named `name` shows here, by its name's ending, and its type:
+ * a picture in place, a PDF in the browser's own viewer, or neither.
+ */
+export function shownAs(
+  name: string,
+): { kind: "picture" | "pdf"; type: string } | null {
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return null;
+  const ending = name.slice(dot + 1).toLowerCase();
+  if (ending === "pdf") return { kind: "pdf", type: "application/pdf" };
+  const picture = PICTURES[ending];
+  return picture ? { kind: "picture", type: picture } : null;
+}
+
+/**
+ * Why `name` can't be a file's or folder's name in a folder, or null if it
+ * can be.
+ */
+export function badName(name: string): string | null {
+  if (name.includes("/")) return "A name can't hold a /.";
+  if (name === "." || name === "..") return "That name is taken by the system.";
+  return null;
+}
+
+/** The tools that write the file their `path` names: the agent's, and the fake's. */
+const WRITERS = new Set(["write", "edit", "write_file"]);
+
+/** The file that a finished call wrote, as its `path` says, if it wrote one. */
+export function writtenFile(
+  name: string | null,
+  status: ToolStatus,
+  input: string,
+): string | null {
+  if (status !== "done" || !WRITERS.has(name ?? "")) return null;
+  const path = parseArgs(input)?.path;
+  return typeof path === "string" && path ? path : null;
+}

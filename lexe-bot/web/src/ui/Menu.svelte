@@ -1,0 +1,210 @@
+<script lang="ts">
+import { type Snippet, tick } from "svelte";
+import { dismissOnOutsidePointer } from "./dismiss";
+import Icon from "./Icon.svelte";
+
+/**
+ * A button that opens a menu of actions: a "⋯" icon, or the `trigger` snippet
+ * styled by `triggerClass`. Render each action as a `<button type="button"
+ * role="menuitem">` (or a link with that role); add `class="danger"` for
+ * destructive ones. A choice of one among several takes
+ * `role="menuitemradio"` and `aria-checked` instead, and the menu opens on
+ * the checked one. Choosing an item closes the menu. It opens downward, or
+ * upward where only that fits.
+ */
+let {
+  label,
+  trigger,
+  triggerClass = "ghost trigger",
+  triggerLabel = label,
+  align = "end",
+  disabled = false,
+  children,
+}: {
+  label: string;
+  trigger?: Snippet;
+  /** The trigger button's classes, in place of the "⋯" style. */
+  triggerClass?: string;
+  /** The trigger's label, if not `label`, as when it names a pick. */
+  triggerLabel?: string;
+  /** The trigger's edge the menu lines up with. */
+  align?: "start" | "end";
+  disabled?: boolean;
+  children: Snippet;
+} = $props();
+
+let open = $state(false);
+let root: HTMLElement;
+let button: HTMLButtonElement;
+let menu = $state<HTMLElement>();
+let up = $state(false);
+
+function items(): HTMLElement[] {
+  return [...(menu?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
+}
+
+async function show() {
+  open = true;
+  await place();
+  const checked = menu?.querySelector<HTMLElement>('[aria-checked="true"]');
+  (checked ?? items()[0])?.focus();
+}
+
+/**
+ * Opens the menu downward if it fits there, else upward if it fits there.
+ * Where it fits neither way, as under the last row of a short list, it opens
+ * downward if its scrolling ancestors can scroll it into view, else upward.
+ */
+async function place() {
+  up = false;
+  await tick();
+  if (!menu || fits(menu)) return;
+  up = true;
+  await tick();
+  if (fits(menu)) return;
+  up = false;
+  await tick();
+  // Its drop starts it higher, which would cut the scroll short, so it
+  // appears in place instead.
+  for (const animation of menu.getAnimations()) animation.finish();
+  menu.scrollIntoView({ block: "nearest" });
+  up = !fits(menu);
+}
+
+/** Whether `el` lies inside the viewport and every scrolling ancestor. */
+function fits(el: HTMLElement): boolean {
+  let [top, bottom] = [0, innerHeight];
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    if (getComputedStyle(a).overflowY !== "visible") {
+      const shown = a.getBoundingClientRect();
+      top = Math.max(top, shown.top);
+      bottom = Math.min(bottom, shown.bottom);
+    }
+  }
+  const box = el.getBoundingClientRect();
+  return box.top >= top && box.bottom <= bottom;
+}
+
+function hide({ refocus = true } = {}) {
+  open = false;
+  if (refocus) button.focus();
+}
+
+/** Arrow keys move between items; Escape closes; Tab leaves. */
+function navigate(e: KeyboardEvent) {
+  const all = items();
+  const at = all.indexOf(document.activeElement as HTMLElement);
+  const next: Record<string, number> = {
+    ArrowDown: (at + 1) % all.length,
+    ArrowUp: (at - 1 + all.length) % all.length,
+    Home: 0,
+    End: all.length - 1,
+  };
+  if (e.key in next) {
+    e.preventDefault();
+    all[next[e.key]]?.focus();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    hide();
+  } else if (e.key === "Tab") {
+    hide({ refocus: false });
+  }
+}
+
+// Close on a click elsewhere.
+$effect(() => {
+  if (!open) return;
+  return dismissOnOutsidePointer(root, () => hide({ refocus: false }));
+});
+</script>
+
+<div class="menu-root" bind:this={root}>
+  <button
+    bind:this={button}
+    type="button"
+    class={triggerClass}
+    aria-label={triggerLabel}
+    aria-haspopup="menu"
+    aria-expanded={open}
+    {disabled}
+    onclick={() => (open ? hide() : show())}
+  >
+    {#if trigger}{@render trigger()}{:else}<Icon name="more" size={20} />{/if}
+  </button>
+  {#if open}
+    <!-- Item clicks bubble up and close the menu. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div
+      bind:this={menu}
+      class={["menu items", align, up && "up"]}
+      role="menu"
+      tabindex="-1"
+      aria-label={label}
+      onkeydown={navigate}
+      onclick={(e) => {
+        if ((e.target as Element).closest('[role^="menuitem"]')) hide();
+      }}
+    >
+      {@render children()}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .menu-root {
+    position: relative;
+  }
+
+  .trigger {
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    color: var(--text-muted);
+  }
+
+  .trigger:hover,
+  .trigger[aria-expanded="true"] {
+    color: var(--text-strong);
+  }
+
+  /* `.menu` (app.css) draws the popover; this places it under the trigger. */
+  .items {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    z-index: 20;
+    animation: drop var(--dur-fast) var(--ease);
+  }
+
+  .items.start {
+    left: 0;
+  }
+
+  .items.end {
+    right: 0;
+  }
+
+  .items.up {
+    top: auto;
+    bottom: calc(100% + var(--space-1));
+  }
+
+  .items :global([role^="menuitem"]:focus-visible) {
+    outline: none;
+    background: var(--surface-2);
+  }
+
+  .items :global([role="menuitem"].danger:is(:hover, :focus-visible)) {
+    background: var(--bad-soft);
+  }
+
+  @media (max-width: 639px) {
+    .trigger,
+    .items :global([role^="menuitem"]) {
+      height: 2.75rem;
+    }
+
+    .trigger {
+      width: 2.75rem;
+    }
+  }
+</style>

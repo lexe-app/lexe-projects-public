@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app's package for the Microsoft Store, which `../../windows-msix.ps1`
+  fills in with the flavor's identity, from `<flavor>.json` here, and a
+  version, and packs with the app's release build and `Assets`. The logos
+  are the iOS app's icon, scaled: `sips -z <size> <size>`.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 rescap">
+  <Identity Name="" Publisher="" Version="" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName></DisplayName>
+    <PublisherDisplayName></PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Dependencies>
+    <!--
+      MinVersion is Windows 10 2004, the first to know uap10's attributes
+      below, and MaxVersionTested the CI runner's Windows Server 2025.
+    -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+    <!--
+      A packaged desktop app mustn't carry the Visual C++ runtime, but takes
+      it from this framework package, which the Store installs.
+    -->
+    <PackageDependency Name="Microsoft.VCLibs.140.00.UWPDesktop"
+      MinVersion="14.0.24217.0"
+      Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+  <Applications>
+    <Application Id="App" Executable="lexe_bot.exe"
+      uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
+      <uap:VisualElements DisplayName=""
+        Description="An AI agent with its own computer"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+</Package>

@@ -1,0 +1,6 @@
+include: ../app/analysis_options.yaml
+
+analyzer:
+  exclude:
+    # Generated: `just rs-codegen` in `../app`.
+    - "lib/ffi/**"

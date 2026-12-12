@@ -1,0 +1,390 @@
+<script lang="ts">
+import { onMount } from "svelte";
+import type {
+  DesktopClosed,
+  DesktopStep,
+  DesktopViewEvent,
+  ErrorView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { connected, views } from "../lib/views.svelte";
+import Icon from "../ui/Icon.svelte";
+import Spinner from "../ui/Spinner.svelte";
+import { CLOSE_CODES, type Desktop, DesktopChannel } from "./channel";
+import { type Screen, showScreen } from "./screen";
+
+/**
+ * The view of home `home`'s desktop: a dialog over the page, the whole
+ * window when it is narrow, that opens on mount and calls `onclose` once
+ * closed. It opens view only. In control, the pointer and the keys go to
+ * the desktop, Escape too, so that only Close and Back close it, and the
+ * agent's browser waits.
+ */
+let {
+  home,
+  opener,
+  open = async (home) => (await connected()).desktopView(home),
+  show = showScreen,
+  onclose,
+}: {
+  home: string;
+  /** The control that opened the view, which the focus goes back to. */
+  opener?: HTMLElement;
+  /** Opens the client's view of the desktop. */
+  open?: (home: string) => Promise<Desktop>;
+  /** Shows a stream's screen in `target`. */
+  show?: (target: HTMLElement, channel: DesktopChannel) => Screen;
+  onclose: () => void;
+} = $props();
+
+/** The person's input, anywhere in the dialog, which keeps the desktop up. */
+const INPUTS = ["keydown", "pointerdown", "pointermove", "touchstart", "wheel"];
+
+/** What the dialog says on the way to the screen, by step. */
+const WAIT_WORDS: Record<Exclude<DesktopStep, "open">, string> = {
+  waking: "Waking the desktop…",
+  checking: "Checking the desktop's host…",
+  connecting: "Connecting to the desktop…",
+  reconnecting: "Reconnecting to the desktop…",
+};
+
+/** Why the view closed when noVNC stopped the stream itself. */
+const UNSHOWN = "The desktop's screen couldn't be shown.";
+
+let dialog: HTMLDialogElement;
+let target: HTMLDivElement;
+let wakeButton = $state<HTMLButtonElement>();
+
+let view: Desktop | null = null;
+let ended = false;
+let step = $state<DesktopStep>("waking");
+/** Why the view closed, once it has. */
+let closed = $state<{ cause: DesktopClosed; why: string } | null>(null);
+let controlling = $state(false);
+/** The open stream's channel, and noVNC's screen over it. */
+let stream: { channel: DesktopChannel; screen: Screen } | null = null;
+
+const homeView = $derived(views.homes.find((h) => h.id === home));
+const doing = $derived(
+  closed ? "Closed" : controlling ? "You have control" : "View only",
+);
+
+onMount(() => {
+  dialog.showModal();
+  // The capture sees input before noVNC, which stops what it handles.
+  const options = { capture: true, passive: true };
+  for (const type of INPUTS) {
+    dialog.addEventListener(type, () => view?.input(), options);
+  }
+  void run();
+  return end;
+});
+
+// A desktop that slept offers its wake, which takes the focus.
+$effect(() => wakeButton?.focus());
+
+// A lock or a sign-out puts its form in the page's place, so the view closes
+// with the page instead of standing over the form.
+$effect(() => {
+  if (views.session?.kind !== "ready") dialog.close();
+});
+
+/** Opens the view, then shows what it tells until it closes. */
+async function run() {
+  let opened: Desktop;
+  try {
+    opened = await open(home);
+  } catch (e) {
+    closed = { cause: "failed", why: (e as ErrorView).message };
+    return;
+  }
+  if (ended) {
+    opened.close();
+    opened.free();
+    return;
+  }
+  view = opened;
+  view.setHidden(document.hidden);
+  while (!ended) {
+    const event = await opened.next();
+    if (ended || !tell(event)) return;
+  }
+}
+
+/** Shows `event`; false once the view closed. */
+function tell(event: DesktopViewEvent): boolean {
+  switch (event.kind) {
+    case "step":
+      letGo(CLOSE_CODES.dropped);
+      step = event.step;
+      if (step === "open") connect();
+      return true;
+    case "data":
+      stream?.channel.receive(event.data);
+      return true;
+    case "closed":
+      letGo(closeCode(event.cause));
+      closed ??= { cause: event.cause, why: event.why };
+      controlling = false;
+      return false;
+  }
+}
+
+/** Shows the stream that opened, view only unless in control. */
+function connect() {
+  const channel = new DesktopChannel((data) => view?.send(data));
+  const screen = show(target, channel);
+  screen.viewOnly = !controlling;
+  if (controlling) screen.focus();
+  // noVNC ends a stream it can't read, which the view can't show again. By
+  // its "disconnect", it has let go of the stream itself.
+  screen.addEventListener("disconnect", () => {
+    if (stream?.screen !== screen) return;
+    stream = null;
+    closed = { cause: "failed", why: UNSHOWN };
+    view?.close();
+  });
+  stream = { channel, screen };
+}
+
+/** Lets go of the open stream, if one is: its channel ends with `code`. */
+function letGo(code: number) {
+  if (!stream) return;
+  const { channel, screen } = stream;
+  stream = null;
+  channel.end(code);
+  screen.disconnect();
+}
+
+function closeCode(cause: DesktopClosed): number {
+  switch (cause) {
+    case "person":
+      return CLOSE_CODES.closed;
+    case "tampered":
+      return CLOSE_CODES.tampered;
+    default:
+      return CLOSE_CODES.dropped;
+  }
+}
+
+/** Takes the control of the desktop if `take`, else gives it up. */
+function control(take: boolean) {
+  controlling = take;
+  view?.setControl(take);
+  if (!stream) return;
+  stream.screen.viewOnly = !take;
+  if (take) stream.screen.focus();
+}
+
+/** Opens the desktop that slept again, which wakes it. */
+function wake() {
+  view?.free();
+  view = null;
+  closed = null;
+  step = "waking";
+  void run();
+}
+
+/** Closes the view and its stream, once. */
+function end() {
+  if (ended) return;
+  ended = true;
+  letGo(CLOSE_CODES.closed);
+  view?.close();
+  view?.free();
+}
+</script>
+
+<svelte:window
+  onpopstate={() => dialog.close()}
+  onpagehide={() => dialog.close()}
+/>
+<svelte:document onvisibilitychange={() => view?.setHidden(document.hidden)} />
+
+<dialog
+  bind:this={dialog}
+  class="desktop"
+  aria-label="Desktop"
+  oncancel={(e) => controlling && e.preventDefault()}
+  onclose={() => {
+    end();
+    // Unless a lock or a sign-out took the page away with it.
+    if (opener?.isConnected) opener.focus();
+    onclose();
+  }}
+>
+  <header>
+    <div class="what">
+      <p class="title">Desktop</p>
+      {#if homeView}<p class="home">{homeView.name}</p>{/if}
+    </div>
+    <p class="doing" role="status">
+      <Icon name={controlling ? "pointer" : "eye"} size={14} />
+      {doing}
+    </p>
+    <div class="buttons">
+      <button
+        type="button"
+        class="sm"
+        disabled={!controlling && (step !== "open" || closed !== null)}
+        onclick={() => control(!controlling)}
+      >
+        {controlling ? "Stop controlling" : "Take control"}
+      </button>
+      <button
+        type="button"
+        class="ghost icon sm"
+        aria-label="Close"
+        onclick={() => dialog.close()}
+      >
+        <Icon name="x" size={16} />
+      </button>
+    </div>
+  </header>
+  {#if controlling}
+    <p class="line">Your agent's browser waits while you have control.</p>
+    <p class="line hint">Your keys go to the desktop, Escape too.</p>
+  {/if}
+
+  <div class="stage">
+    <div class="screen" class:view-only={!controlling} bind:this={target}></div>
+    {#if closed}
+      <div class="over">
+        <div class="callout" role="note">
+          <Icon name="alert" size={16} />
+          <p>{closed.why}</p>
+        </div>
+        {#if closed.cause === "slept"}
+          <button
+            bind:this={wakeButton}
+            type="button"
+            class="secondary"
+            onclick={wake}
+          >
+            <Icon name="play" size={14} /> Wake it
+          </button>
+        {/if}
+      </div>
+    {:else if step !== "open"}
+      <p class="over" aria-busy="true">
+        <Spinner size={16} />
+        {WAIT_WORDS[step]}
+      </p>
+    {/if}
+  </div>
+</dialog>
+
+<style>
+  .desktop {
+    width: calc(100vw - 2rem);
+    max-width: none;
+    height: calc(100dvh - 2rem);
+    max-height: none;
+    overflow: hidden;
+  }
+
+  .desktop[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    align-items: center;
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .what {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .what p {
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .title {
+    color: var(--text-strong);
+    font-weight: var(--fw-strong);
+  }
+
+  .home,
+  .doing {
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+
+  .doing {
+    display: inline-flex;
+    gap: var(--space-1);
+    align-items: center;
+    margin: 0;
+  }
+
+  .buttons {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+  }
+
+  .line {
+    margin: 0;
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .hint {
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+  }
+
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg-sidebar);
+  }
+
+  /* noVNC's screen, scaled to fit. */
+  .screen {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* View only shows no pointer, though noVNC keeps the desktop's own on its
+     canvas once control ends. */
+  .view-only :global(canvas) {
+    /* biome-ignore lint/complexity/noImportantStyles: over noVNC's own. */
+    cursor: none !important;
+  }
+
+  .over {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: var(--space-6);
+    color: var(--text-muted);
+    text-align: center;
+    background: var(--bg-sidebar);
+  }
+
+  @media (max-width: 639px) {
+    .desktop {
+      width: 100vw;
+      height: 100dvh;
+      border: 0;
+      border-radius: 0;
+    }
+  }
+</style>

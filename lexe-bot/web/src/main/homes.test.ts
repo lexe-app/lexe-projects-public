@@ -1,0 +1,263 @@
+import { describe, expect, it } from "vitest";
+import type {
+  DeletionState,
+  HomeView,
+  WhyOut,
+} from "../../wasm/lexe_bot_wasm.js";
+import { creditsView } from "../test/credits";
+import {
+  cantReach,
+  computerDeleted,
+  confirmsName,
+  headLine,
+  homeStatus,
+  newComputer,
+  removing,
+  tryingAgain,
+  waitedFor,
+} from "./homes";
+
+function home(kind: HomeView["kind"], state: HomeView["state"]): HomeView {
+  return {
+    id: "h",
+    name: "Home",
+    kind,
+    state,
+    selected: false,
+    disk: null,
+    deletion: null,
+    sandbox: null,
+    update: null,
+    files_gone_before: null,
+    connections: [],
+    connect: { can: null, flow: null },
+    files: { folder: null, file: null, changes_files: false },
+    memory: { text: "", max_len: 8000, changed: null },
+    secrets: { kept: [], change: null },
+  };
+}
+
+describe("homeStatus", () => {
+  it("wakes an asleep cloud home, and retries one that failed", () => {
+    const wake = (label: string) => ({ kind: "wake", label });
+    const asleep = home("cloud", { kind: "asleep" });
+    const read = creditsView(null);
+    expect(homeStatus(asleep, read).action).toEqual(wake("Wake now"));
+    const error = { kind: "other", message: "Took too long" } as const;
+    const failed = { kind: "failed", error } as const;
+    expect(homeStatus(home("cloud", failed), read).action).toEqual(
+      wake("Try again"),
+    );
+    expect(homeStatus(home("machine", failed), read).action).toBeUndefined();
+    const online = { kind: "online", computer: "ready" } as const;
+    expect(homeStatus(home("cloud", online), read).action).toBeUndefined();
+  });
+
+  it("sends a home refused for want of credit to the credit page", () => {
+    const message = "lexe.bot needs its plan to run. Start it to go on.";
+    const error = { kind: "no_credit", message } as const;
+    const failed = home("cloud", { kind: "failed", error });
+    const credits = { kind: "credits" };
+    // In the core's words, by the credit line's, once the credit is read.
+    expect(homeStatus(failed, null)).toEqual({
+      label: "Out of credit",
+      tone: "bad",
+      detail: message,
+      action: credits,
+    });
+    expect(homeStatus(failed, creditsView("no_plan"))).toEqual({
+      label: "No plan",
+      tone: "bad",
+      detail: message,
+      action: credits,
+    });
+  });
+
+  it("offers no wake the credit would refuse, and says why", () => {
+    const asleep = home("cloud", { kind: "asleep" });
+    const status = (why: WhyOut | null) => homeStatus(asleep, creditsView(why));
+    const out = (label: string) => ({
+      label,
+      tone: "bad",
+      action: { kind: "credits" },
+    });
+    // In the credit line's words, whatever the reason.
+    expect(status("no_plan")).toEqual(out("No plan"));
+    expect(status("broken")).toEqual(out("No plan"));
+    expect(status("lapsed")).toEqual(out("Plan lapsed"));
+    expect(status("used_up")).toEqual(out("Allowance used up"));
+    expect(status("below_zero")).toEqual(out("Credit below zero"));
+    expect(status("unknown")).toEqual(out("Out of credit"));
+    // Until the credit is read, it is asleep, and no wake is offered.
+    expect(homeStatus(asleep, null)).toEqual({
+      label: "Asleep",
+      tone: "",
+      detail: null,
+      action: undefined,
+    });
+    // Writing wakes it once the credit is read and allows it.
+    expect(status(null)).toMatchObject({
+      label: "Asleep",
+      detail: "Wakes when you write",
+      action: { kind: "wake", label: "Wake now" },
+    });
+    // A home that isn't asleep shows its own state.
+    const waking = home("cloud", { kind: "waking", step: "placing" });
+    expect(homeStatus(waking, creditsView("used_up")).label).toBe("Waking");
+    const machine = home("machine", { kind: "offline" });
+    expect(homeStatus(machine, creditsView("no_plan")).label).toBe("Offline");
+  });
+
+  it("leads a retry or a new computer the credit would refuse to it", () => {
+    const error = { kind: "other", message: "Took too long" } as const;
+    const failed = home("cloud", { kind: "failed", error });
+    const next = "when_used";
+    const deleted = home("cloud", { kind: "no_computer", deleted_at: 0, next });
+    const outs: WhyOut[] = ["used_up", "below_zero", "no_plan", "lapsed"];
+    for (const [state, label] of [
+      [failed, "Try again"],
+      [deleted, "Start now"],
+    ] as const) {
+      const action = (why: WhyOut | null) =>
+        homeStatus(state, creditsView(why)).action;
+      // None until the credit is read, as credit may refuse it.
+      expect(homeStatus(state, null).action).toBeUndefined();
+      // The credit in the wake's place while out of it, for any reason.
+      for (const why of outs) {
+        expect(action(why), `${label}, ${why}`).toEqual({ kind: "credits" });
+      }
+      expect(action(null)).toEqual({ kind: "wake", label });
+    }
+  });
+});
+
+describe("a halted home", () => {
+  const halt = {
+    title: "This home has stopped",
+    body: "The log is shorter. It runs nothing until it is started over.",
+    action: "Start over",
+    confirm: "Start this home over?",
+  };
+
+  it("says so in its halt's words, as a failed home's tone, with no wake", () => {
+    const halted = home("cloud", { kind: "halted", halt });
+    expect(homeStatus(halted, creditsView(null))).toEqual({
+      label: "This home has stopped",
+      tone: "bad",
+    });
+  });
+});
+
+describe("a home the client can't reach", () => {
+  const message = "At most 32 sockets open at a time";
+  const error = { kind: "rate_limited", message } as const;
+  const away = home("cloud", { kind: "unreachable", error });
+  const WORDS = "At most 32 sockets open at a time. Trying again.";
+
+  it("says so beside its name, with why, and offers no wake", () => {
+    expect(homeStatus(away, creditsView(null))).toEqual({
+      label: "Can't reach",
+      tone: "bad",
+      detail: WORDS,
+    });
+    expect(headLine(away, null)).toBe(`Cloud computer · ${WORDS}`);
+  });
+
+  it("says so by its name where a sentence has room", () => {
+    expect(cantReach(away)).toEqual({
+      label: "Can't reach Home",
+      detail: WORDS,
+    });
+    const failed = home("cloud", { kind: "failed", error });
+    expect(cantReach(failed)).toBeNull();
+  });
+
+  it("doesn't double the words' full stop", () => {
+    const broke = { kind: "network", message: "The session broke." } as const;
+    expect(tryingAgain(broke)).toBe("The session broke. Trying again.");
+  });
+});
+
+describe("removing a home", () => {
+  const laptop = (state: DeletionState | null): HomeView => ({
+    ...home("machine", { kind: "offline" }),
+    name: "Work laptop",
+    deletion: { warning: "Its chats go.", state },
+  });
+
+  it("says Removing while the core retires it, and while it goes", () => {
+    for (const kind of ["asked", "working"] as const) {
+      expect(removing(laptop({ kind }))).toBe(true);
+      expect(homeStatus(laptop({ kind }), null).label).toBe("Removing");
+    }
+    const error = { kind: "other", message: "Couldn't" } as const;
+    expect(removing(laptop({ kind: "failed", error }))).toBe(false);
+    expect(removing(laptop(null))).toBe(false);
+    expect(homeStatus(laptop(null), null).label).toBe("Offline");
+  });
+
+  it("takes the home's name, as the core does", () => {
+    expect(confirmsName("Work laptop", laptop(null))).toBe(true);
+    expect(confirmsName(" Work laptop ", laptop(null))).toBe(true);
+    expect(confirmsName("work laptop", laptop(null))).toBe(false);
+    expect(confirmsName("", laptop(null))).toBe(false);
+  });
+});
+
+describe("a cloud home whose computer was deleted", () => {
+  const now = Date.UTC(2026, 10, 14, 12);
+  const deleted_at = Date.UTC(2026, 10, 4, 12) / 1000;
+  const noComputer = (next: "with_plan" | "when_used") =>
+    home("cloud", { kind: "no_computer", deleted_at, next });
+
+  it("gets a new computer with the plan, by way of the credit page", () => {
+    expect(homeStatus(noComputer("with_plan"), null)).toEqual({
+      label: "No computer",
+      tone: "",
+      detail: "Gets a new computer with the plan",
+      action: { kind: "credits" },
+    });
+    expect(computerDeleted(noComputer("with_plan"), now)).toBe(
+      "This home's computer was deleted on Nov 4. A new one comes with the " +
+        "plan. Your chats are kept; its files are not.",
+    );
+  });
+
+  it("gets a new computer when used, which Start now does", () => {
+    expect(homeStatus(noComputer("when_used"), creditsView(null))).toEqual({
+      label: "No computer",
+      tone: "",
+      detail: "Gets a new computer when you write",
+      action: { kind: "wake", label: "Start now" },
+    });
+    expect(computerDeleted(noComputer("when_used"), now)).toBe(
+      "This home's computer was deleted on Nov 4. A new one starts when you " +
+        "next use it. Your chats are kept; its files are not.",
+    );
+  });
+
+  it("leaves its Settings head line to the sentence under it", () => {
+    expect(headLine(noComputer("when_used"), null)).toBe("Cloud computer");
+    const asleep = home("cloud", { kind: "asleep" });
+    expect(headLine(asleep, creditsView(null))).toBe(
+      "Cloud computer · Wakes when you write",
+    );
+    const online = { kind: "online", computer: "ready" } as const;
+    expect(headLine(home("machine", online), null)).toBe("Your machine");
+  });
+
+  it("is waited for as its new computer", () => {
+    const cloud = { ...noComputer("with_plan"), name: "Cloud" };
+    expect(waitedFor(cloud)).toBe("Cloud's new computer");
+    expect(waitedFor({ ...cloud, state: { kind: "asleep" } })).toBe("Cloud");
+  });
+
+  it("says a new computer's files from before are gone", () => {
+    const asleep = home("cloud", { kind: "asleep" });
+    expect(newComputer({ ...asleep, files_gone_before: deleted_at }, now)).toBe(
+      "This is a new computer. Files from before Nov 4 are gone.",
+    );
+    expect(newComputer(asleep, now)).toBeNull();
+    expect(computerDeleted(asleep, now)).toBeNull();
+  });
+});

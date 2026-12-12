@@ -1,0 +1,46 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { startApp, until } from "../test/app";
+
+const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock("../lib/client", async (actual) => ({
+  ...(await actual<object>()),
+  makeClient,
+}));
+
+beforeEach(() => {
+  vi.resetModules();
+});
+
+describe("keeping this browser unlocked", () => {
+  it("is switched in Settings, beside Lock, and the unlock form follows the core", async () => {
+    const { target, text, shows, click, fill, submit, flushSync } =
+      await startApp("signed_in", "/settings");
+    await shows("Keep this browser unlocked");
+    expect(text()).toContain(
+      "Without it, lexe.bot asks for your password each time this page loads.",
+    );
+    const box = () =>
+      [...target.querySelectorAll("label.check")]
+        .find((label) => label.textContent?.includes("Keep this browser"))
+        ?.querySelector("input");
+    expect(box()?.checked).toBe(true);
+
+    // Switched off, the core's choice shows on the unlock form.
+    box()?.click();
+    flushSync();
+    click("Lock");
+    await shows("Unlock lexe.bot");
+    expect(box()?.checked).toBe(false);
+
+    // Ticked again with the unlock, the core keeps it on.
+    box()?.click();
+    fill("input[autocomplete=current-password]", "a password");
+    submit();
+    await shows("Without it, lexe.bot asks");
+    await until(() => {
+      flushSync();
+      expect(box()?.checked).toBe(true);
+    });
+  });
+});

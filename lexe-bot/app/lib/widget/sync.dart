@@ -1,0 +1,213 @@
+// How this device's copy of the account's log stands.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        ConnectingSyncState,
+        OfflineSyncState,
+        ReadySessionView,
+        RefusedSyncState,
+        SessionView,
+        SyncView;
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
+
+/// The account's sync, while it is ready; none otherwise.
+SyncView? syncOf(SessionView? session) => switch (session) {
+  ReadySessionView(:final account) => account.sync_,
+  _ => null,
+};
+
+/// Whether the device is in its first sync, which lists only the chats made
+/// here until it ends.
+bool inFirstSync(SessionView? session) => syncOf(session)?.firstSync ?? false;
+
+/// A quiet word while the device connects; nothing otherwise. While it is
+/// offline, [SyncOfflineLine] says why.
+class SyncNote extends StatelessWidget {
+  const SyncNote({super.key, required this.session});
+
+  final ValueListenable<SessionView?> session;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: this.session,
+    builder: (context, session, _) {
+      if (syncOf(session)?.state is! ConnectingSyncState) {
+        return const SizedBox.shrink();
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Spinner(size: 11),
+          const SizedBox(width: Space.s100),
+          Text(
+            "Connecting",
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(context).fgTertiary,
+              fontSize: Fonts.size100,
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// While the device is offline, "Offline, retrying", and under it why, in
+/// the core's words: cut to fit, and whole in its tooltip and once tapped,
+/// as a phone has no pointer to hover with. A refused log has its own
+/// banner, [SyncRefusedBanner].
+class SyncOfflineLine extends StatefulWidget {
+  const SyncOfflineLine({super.key, required this.session});
+
+  final ValueListenable<SessionView?> session;
+
+  @override
+  State<SyncOfflineLine> createState() => _SyncOfflineLineState();
+}
+
+class _SyncOfflineLineState extends State<SyncOfflineLine> {
+  /// Tapped, so the words show whole.
+  bool whole = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return ValueListenableBuilder(
+      valueListenable: this.widget.session,
+      builder: (context, session, _) {
+        final state = syncOf(session)?.state;
+        if (state is! OfflineSyncState) return const SizedBox.shrink();
+        final words = state.error.message;
+        final style = Fonts.fontUI.copyWith(
+          color: p.fgSecondary,
+          fontSize: Fonts.size100,
+        );
+        return Tooltip(
+          message: words,
+          // The line reads the words out whole, even when cut.
+          excludeFromSemantics: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => this.setState(() => this.whole = !this.whole),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: Space.s100),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(LxIcons.offline, size: 14, color: p.fgTertiary),
+                  ),
+                  const SizedBox(width: Space.s100),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text("Offline, retrying", style: style),
+                        Text(
+                          words,
+                          maxLines: this.whole ? null : 1,
+                          overflow: this.whole ? null : TextOverflow.ellipsis,
+                          style: style,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The server's log no longer matches this device's copy, so the device
+/// stopped syncing: the user must see that, in the core's words, and how to
+/// start over, with "Sign out". The web client says the same words.
+class SyncRefusedBanner extends StatelessWidget {
+  const SyncRefusedBanner({
+    super.key,
+    required this.session,
+    required this.onSignOut,
+  });
+
+  final ValueListenable<SessionView?> session;
+
+  /// Asks to sign out, which starts over from the server's copy.
+  final VoidCallback onSignOut;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return ValueListenableBuilder(
+      valueListenable: this.session,
+      builder: (context, session, _) {
+        final state = syncOf(session)?.state;
+        if (state is! RefusedSyncState) return const SizedBox.shrink();
+        final text = Fonts.fontUI.copyWith(
+          color: p.foreground,
+          fontSize: Fonts.size200,
+          height: 1.4,
+        );
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s400,
+            vertical: Space.s300,
+          ),
+          decoration: BoxDecoration(
+            color: p.error.withValues(alpha: 0.08),
+            border: Border(bottom: BorderSide(color: p.error)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
+              const SizedBox(width: Space.s200),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "This device stopped syncing",
+                      style: text.copyWith(
+                        fontVariations: [Fonts.weightSemiBold],
+                      ),
+                    ),
+                    const SizedBox(height: Space.s100),
+                    Text(state.error.message, style: text),
+                    const SizedBox(height: Space.s100),
+                    Text(
+                      "It keeps its copy of your chats, and sends and "
+                      "discards nothing. To use the server's copy instead, "
+                      "sign out and sign in again; what only this device has "
+                      "will be lost.",
+                      style: text.copyWith(
+                        color: p.fgSecondary,
+                        fontSize: Fonts.size100,
+                      ),
+                    ),
+                    const SizedBox(height: Space.s200),
+                    OutlinedButton(
+                      onPressed: this.onSignOut,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text("Sign out"),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

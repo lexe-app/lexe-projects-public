@@ -1,0 +1,423 @@
+// What each home's agent remembers, in Settings over the fake's `signed_in`:
+// the cloud home's seeded memory and the machine home's empty one, an edit
+// saved or cancelled, the count and the refusal past the limit, Clear after
+// its question, the user's edits kept under the agent's change, the switch
+// off and on, and Settings opened at a home's block.
+
+import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        Intent,
+        MemoryAuthor,
+        MemoryChange,
+        MemoryView,
+        SendIntent,
+        SetMemoryIntent,
+        SetSettingsIntent;
+import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/memory.dart' show changedLine, memoryCount;
+import 'package:lexe_bot/route/settings.dart' show SettingsPage;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
+
+import 'fake.dart';
+
+/// The fake's seeded memory of "Cloud", which its agent wrote.
+const String cloudText =
+    "Likes food and walking.\nVisits Lisbon for three days in March.";
+
+const String placeholder =
+    "Nothing yet. Your agent adds to it as it learns what matters, and you "
+    "can write here yourself.";
+
+const String bottomLine =
+    "A chat keeps the memory it started with: changes show in new chats.";
+
+/// Settings over the fake, `size` big (tall enough by default to build all
+/// of it), opened at the memory of the home named `openAt` if given, once
+/// each home's memory is read. Each intent sent is recorded in `sent`.
+Future<({ClientStore store, List<Intent> sent})> pumpSettings(
+  WidgetTester tester, {
+  String? openAt,
+  Size size = const Size(800, 3600),
+}) async {
+  tester.view.physicalSize = size * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+  final sent = <Intent>[];
+  final store = await tester.runAsync(() async {
+    final client = AppClient.fake(scenario: "signed_in");
+    final store = ClientStore(
+      dispatch: (intent) {
+        sent.add(intent);
+        client.dispatch(intent: intent);
+      },
+      nextUpdates: client.nextUpdates,
+      onClose: () {
+        client.close();
+        client.dispose();
+      },
+    );
+    addTearDown(store.close);
+    await until(
+      () =>
+          store.settings.value != null &&
+          store.homes.value.length == 2 &&
+          kept(store, "Cloud").text == cloudText,
+    );
+    return store;
+  });
+  final memoryOf = openAt == null
+      ? null
+      : store!.homes.value.firstWhere((home) => home.name == openAt).id;
+  await tester.pumpWidget(
+    AppearanceScope(
+      appearance: Appearance(ThemeMode.system),
+      child: MaterialApp(
+        theme: LxTheme.light(),
+        home: SettingsPage(store: store!, onChat: (_) {}, memoryOf: memoryOf),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (store: store, sent: sent);
+}
+
+/// What the home named `name` remembers, as the store has it.
+MemoryView kept(ClientStore store, String name) =>
+    store.homes.value.firstWhere((home) => home.name == name).memory;
+
+/// The block of the home named `name`.
+Finder block(String name) => find.byWidgetPredicate(
+  (widget) => widget is HomeMemory && widget.home.name == name,
+);
+
+Finder inBlock(String name, Finder finder) =>
+    find.descendant(of: block(name), matching: finder);
+
+/// The text in the field of the home named `name`.
+String fieldText(WidgetTester tester, String name) => tester
+    .widget<TextField>(inBlock(name, find.byType(TextField)))
+    .controller!
+    .text;
+
+/// Types `text` in the field of the home named `name`, in place of what it
+/// held.
+Future<void> type(WidgetTester tester, String name, String text) async {
+  await tester.enterText(inBlock(name, find.byType(TextField)), text);
+  await tester.pump();
+}
+
+/// The labels of the buttons in the block of the home named `name`.
+List<String> buttons(WidgetTester tester, String name) => [
+  for (final button in tester.widgetList<ButtonStyleButton>(
+    inBlock(name, find.bySubtype<ButtonStyleButton>()),
+  ))
+    (button.child! as Text).data!,
+];
+
+/// The button labelled `label`, of whatever kind.
+Finder buttonNamed(String label) => find.ancestor(
+  of: find.text(label),
+  matching: find.bySubtype<ButtonStyleButton>(),
+);
+
+ButtonStyleButton button(WidgetTester tester, String name, String label) =>
+    tester.widget<ButtonStyleButton>(inBlock(name, buttonNamed(label)));
+
+Future<void> press(WidgetTester tester, String name, String label) async {
+  await tester.tap(inBlock(name, buttonNamed(label)));
+  await tester.pumpAndSettle();
+}
+
+/// Answers the open dialog with its button `label`.
+Future<void> answer(WidgetTester tester, String label) async {
+  await tester.tap(
+    find.descendant(of: find.byType(AlertDialog), matching: buttonNamed(label)),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets("each home's block: the cloud home's seeded memory with who "
+      "wrote it and Clear, the machine home's empty, with the placeholder", (
+    tester,
+  ) async {
+    await pumpSettings(tester);
+
+    expect(inBlock("Cloud", find.text("What it remembers")), findsOne);
+    expect(fieldText(tester, "Cloud"), cloudText);
+    expect(
+      inBlock(
+        "Cloud",
+        find.text(
+          "Your agent keeps this from one chat to the next. Every new chat on "
+          "this computer starts with it.",
+          findRichText: true,
+        ),
+      ),
+      findsOne,
+    );
+    expect(
+      inBlock(
+        "Cloud",
+        find.textContaining(RegExp(r"^Changed by your agent at .*[AP]M$")),
+      ),
+      findsOne,
+    );
+    expect(inBlock("Cloud", find.text(bottomLine)), findsOne);
+    // Nothing to save until the text changes.
+    expect(buttons(tester, "Cloud"), ["Clear"]);
+
+    // The machine's, never written: the placeholder, no changed line, and no
+    // Clear.
+    expect(inBlock("Work laptop", find.text("What it remembers")), findsOne);
+    expect(fieldText(tester, "Work laptop"), "");
+    expect(
+      tester
+          .widget<TextField>(inBlock("Work laptop", find.byType(TextField)))
+          .decoration!
+          .hintText,
+      placeholder,
+    );
+    expect(
+      inBlock(
+        "Work laptop",
+        find.text(
+          "Your agent keeps this from one chat to the next. Every new chat on "
+          "this machine starts with it.",
+          findRichText: true,
+        ),
+      ),
+      findsOne,
+    );
+    expect(
+      inBlock("Work laptop", find.textContaining("Changed by")),
+      findsNothing,
+    );
+    expect(buttons(tester, "Work laptop"), isEmpty);
+  });
+
+  testWidgets("an edit shows Save and Cancel; Cancel puts the kept text "
+      "back, and Save keeps it as the user's", (tester) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    final cloud = store.homes.value.firstWhere((h) => h.name == "Cloud").id;
+    final mine = "$cloudText\nDrinks tea.";
+
+    await type(tester, "Cloud", mine);
+    expect(buttons(tester, "Cloud"), ["Save", "Cancel", "Clear"]);
+    await press(tester, "Cloud", "Cancel");
+    expect(fieldText(tester, "Cloud"), cloudText);
+    expect(buttons(tester, "Cloud"), ["Clear"]);
+    expect(sent.whereType<SetMemoryIntent>(), isEmpty);
+
+    // Typing back to what is kept is no edit.
+    await type(tester, "Cloud", "$cloudText!");
+    await type(tester, "Cloud", cloudText);
+    expect(buttons(tester, "Cloud"), ["Clear"]);
+
+    await type(tester, "Cloud", mine);
+    await press(tester, "Cloud", "Save");
+    final saved = sent.whereType<SetMemoryIntent>().single;
+    expect((saved.home, saved.text), (cloud, mine));
+    await waitFor(tester, () => kept(store, "Cloud").text == mine);
+    expect(buttons(tester, "Cloud"), ["Clear"]);
+    expect(fieldText(tester, "Cloud"), mine);
+    expect(
+      inBlock("Cloud", find.textContaining(RegExp(r"^Changed by you at "))),
+      findsOne,
+    );
+  });
+
+  testWidgets("the count shows from 80% of the limit, in bytes, and past it "
+      "Save is off and what was typed stays whole", (tester) async {
+    final (store: _, :sent) = await pumpSettings(tester);
+    Finder count(String line) => inBlock("Work laptop", find.text(line));
+
+    await type(tester, "Work laptop", "a" * 6399);
+    expect(
+      inBlock("Work laptop", find.textContaining(" of 8,000")),
+      findsNothing,
+    );
+    // "é" is two bytes.
+    await type(tester, "Work laptop", "${"a" * 7410}é");
+    expect(count("7,412 of 8,000"), findsOne);
+    expect(button(tester, "Work laptop", "Save").onPressed, isNotNull);
+
+    final long = "a" * 8123;
+    await type(tester, "Work laptop", long);
+    expect(count("8,123 of 8,000, 123 over"), findsOne);
+    expect(button(tester, "Work laptop", "Save").onPressed, isNull);
+    await tester.tap(
+      inBlock("Work laptop", buttonNamed("Save")),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(sent.whereType<SetMemoryIntent>(), isEmpty);
+    expect(fieldText(tester, "Work laptop"), long);
+    expect(buttons(tester, "Work laptop"), ["Save", "Cancel"]);
+  });
+
+  testWidgets("Clear asks first, with the home's name, and then empties it", (
+    tester,
+  ) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    final cloud = store.homes.value.firstWhere((h) => h.name == "Cloud").id;
+
+    await press(tester, "Cloud", "Clear");
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text("Clear what your agent remembers on Cloud?"),
+      ),
+      findsOne,
+    );
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text("New chats there start without it."),
+      ),
+      findsOne,
+    );
+    await answer(tester, "Cancel");
+    expect(sent.whereType<SetMemoryIntent>(), isEmpty);
+    expect(fieldText(tester, "Cloud"), cloudText);
+
+    await press(tester, "Cloud", "Clear");
+    await answer(tester, "Clear");
+    final cleared = sent.whereType<SetMemoryIntent>().single;
+    expect((cleared.home, cleared.text), (cloud, ""));
+    await waitFor(tester, () => kept(store, "Cloud").text.isEmpty);
+    expect(fieldText(tester, "Cloud"), "");
+    expect(buttons(tester, "Cloud"), isEmpty);
+  });
+
+  testWidgets("the user's edits stay as the agent changes the memory, with a "
+      "line that offers the new text after asking; saved, the user's text "
+      "wins", (tester) async {
+    final (:store, sent: _) = await pumpSettings(tester);
+    const notice = "Your agent changed this while you were editing.";
+    final mine = "$cloudText\nDrinks tea.";
+    await type(tester, "Cloud", mine);
+
+    // The fake's agent keeps a message with "remember" in it.
+    store.dispatch(const SendIntent(text: "Remember I swim"));
+    await waitFor(tester, () => kept(store, "Cloud").text.contains("I swim"));
+    expect(inBlock("Cloud", find.text(notice)), findsOne);
+    expect(fieldText(tester, "Cloud"), mine);
+
+    // Showing the agent's text asks first; kept edits stay.
+    await press(tester, "Cloud", "Show the new text");
+    expect(find.text("Drop your edits?"), findsOne);
+    await answer(tester, "Cancel");
+    expect(fieldText(tester, "Cloud"), mine);
+    await press(tester, "Cloud", "Show the new text");
+    await answer(tester, "Drop edits");
+    expect(fieldText(tester, "Cloud"), kept(store, "Cloud").text);
+    expect(inBlock("Cloud", find.text(notice)), findsNothing);
+
+    // Saved over the agent's, the user's text wins.
+    await type(tester, "Cloud", mine);
+    store.dispatch(const SendIntent(text: "Remember I run"));
+    await waitFor(tester, () => kept(store, "Cloud").text.contains("I run"));
+    expect(inBlock("Cloud", find.text(notice)), findsOne);
+    await press(tester, "Cloud", "Save");
+    await waitFor(tester, () => kept(store, "Cloud").text == mine);
+    expect(inBlock("Cloud", find.text(notice)), findsNothing);
+    expect(fieldText(tester, "Cloud"), mine);
+  });
+
+  testWidgets("the switch, on by default, turns memory off and on; off, each "
+      "block says so and stays editable", (tester) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    const off = "Memory is off.";
+    final row = find.ancestor(
+      of: find.text("Remember across chats"),
+      matching: find.byType(SwitchListTile),
+    );
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.text(
+          "When this is off, new chats start without the memory and your "
+          "agent adds nothing to it. What is kept stays until you clear it.",
+        ),
+      ),
+      findsOne,
+    );
+    expect(tester.widget<SwitchListTile>(row).value, isTrue);
+    expect(find.textContaining(off, findRichText: true), findsNothing);
+
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pump();
+    expect(sent.whereType<SetSettingsIntent>().last.memory, isFalse);
+    await waitFor(tester, () => store.settings.value?.memory == false);
+    expect(tester.widget<SwitchListTile>(row).value, isFalse);
+    for (final name in ["Cloud", "Work laptop"]) {
+      expect(
+        inBlock(name, find.textContaining(off, findRichText: true)),
+        findsOne,
+      );
+    }
+    await type(tester, "Cloud", "Edited while off");
+    expect(buttons(tester, "Cloud"), ["Save", "Cancel", "Clear"]);
+
+    await tester.tap(row);
+    await tester.pump();
+    expect(sent.whereType<SetSettingsIntent>().last.memory, isTrue);
+    await waitFor(tester, () => store.settings.value?.memory == true);
+    expect(find.textContaining(off, findRichText: true), findsNothing);
+  });
+
+  testWidgets("opened at a home's memory, Settings shows its block", (
+    tester,
+  ) async {
+    await pumpSettings(
+      tester,
+      openAt: "Work laptop",
+      size: const Size(390, 844),
+    );
+    final rect = tester.getRect(block("Work laptop"));
+    expect(rect.top, lessThan(844));
+    expect(rect.bottom, greaterThan(0));
+    expect(
+      inBlock("Work laptop", find.byType(TextField)).hitTestable(),
+      findsOne,
+    );
+  });
+
+  test("the words: the count from 80%, in bytes, and who changed it", () {
+    expect(memoryCount("a" * 79, 100), isNull);
+    expect(memoryCount("a" * 80, 100), (line: "80 of 100", over: false));
+    expect(memoryCount("🫖" * 2000, 8000), (
+      line: "8,000 of 8,000",
+      over: false,
+    ));
+    expect(memoryCount("a" * 9234, 8000), (
+      line: "9,234 of 8,000, 1,234 over",
+      over: true,
+    ));
+    final now = DateTime(2026, 11, 26, 15);
+    final morning = DateTime(2026, 11, 26, 9, 14).millisecondsSinceEpoch;
+    final before = DateTime(2026, 11, 12, 9, 14).millisecondsSinceEpoch;
+    expect(
+      changedLine(
+        MemoryChange(by: MemoryAuthor.agent, at: morning),
+        now: now,
+      ),
+      matches(RegExp(r"^Changed by your agent at 9:14\sAM$")),
+    );
+    expect(
+      changedLine(
+        MemoryChange(by: MemoryAuthor.user, at: before),
+        now: now,
+      ),
+      matches(RegExp(r"^Changed by you at Nov 12, 9:14\sAM$")),
+    );
+    expect(changedLine(null), isNull);
+  });
+}

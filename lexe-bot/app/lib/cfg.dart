@@ -1,0 +1,124 @@
+// The app's build config: its flavor, which picks the client it runs, and
+// what that client needs.
+
+import 'package:app_rs_dart/ffi/app_rs.dart'
+    show AppClient, FailedOpenException;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show appFlavor;
+import 'package:lexe_bot/logger.dart' as logger;
+import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
+import 'package:lexe_bot/updater.dart'
+    show FakeUpdater, SparkleUpdater, UpdateReady, Updater;
+
+/// The app's flavor, as `--flavor <flavor>` builds it, which picks the client
+/// it runs. Each flavor installs apart, under an id and a name of its own.
+/// - `design`, the default: the core's fake, with no server.
+/// - `dev`: a dev stack of lexe.bot's servers on this machine, at the offset
+///   that `--dart-define=LEXE_BOT_DEV_OFFSET=<offset>` names, on
+///   `127.0.0.1`. The client writes its address into the cloud home's
+///   config, so the device must reach it where the home does, as an Android
+///   device does through `adb reverse`.
+/// - `staging`: staging's servers.
+/// - `prod`: prod's servers, as the store's app, `bot.lexe.app`.
+///
+/// Flutter has no flavors on Linux and Windows, where
+/// `--dart-define=LEXE_BOT_FLAVOR=<flavor>` names one.
+const String flavor =
+    appFlavor ??
+    String.fromEnvironment("LEXE_BOT_FLAVOR", defaultValue: "design");
+
+/// The offset of the dev stack that `dev` runs on.
+const int devOffset = int.fromEnvironment("LEXE_BOT_DEV_OFFSET");
+
+/// The backend of the dev stack that `dev` runs.
+const String devBackend = "http://127.0.0.1:${3300 + devOffset}";
+
+/// The scenario the fake starts in, by its name in the client's
+/// `fake::Scenario`, as `--dart-define=LEXE_BOT_FAKE=<scenario>` says:
+/// `signed_out` unless told.
+const String fakeScenario = String.fromEnvironment(
+  "LEXE_BOT_FAKE",
+  defaultValue: "signed_out",
+);
+
+/// Whether the staging Mac app keeps the account's secrets in the login
+/// keychain, as `--dart-define=LEXE_BOT_MAC_KEYCHAIN=true` says, else in the
+/// database. The keychain takes each build signed ad hoc for a new program,
+/// which it would ask the user's password to let in, so only CI's staging
+/// build, signed for release, sets it. Prod's always keeps them there.
+const bool macKeychain = bool.fromEnvironment("LEXE_BOT_MAC_KEYCHAIN");
+
+/// Whether the `design` flavor has a fake updater with an update ready, as
+/// `--dart-define=LEXE_BOT_FAKE_UPDATE=true` says. Otherwise it has no
+/// updater, as no build but CI's has.
+const bool fakeUpdate = bool.fromEnvironment("LEXE_BOT_FAKE_UPDATE");
+
+/// The App Store storefront that the `design` flavor's iOS app reads in place
+/// of StoreKit's, by its country's three letters, as
+/// `--dart-define=LEXE_BOT_FAKE_STOREFRONT=USA` says. Empty unless told, when
+/// it reads StoreKit's as every other flavor does.
+const String fakeStorefront = String.fromEnvironment(
+  "LEXE_BOT_FAKE_STOREFRONT",
+);
+
+/// The app's updater: in `design`, the fake that [fakeUpdate] asks for, if
+/// any; else Sparkle's, in a Mac build that has one, which keeps the drafts
+/// of a restart in `dataDir`.
+Future<Updater?> openUpdater(String dataDir) async {
+  if (flavor == "design") {
+    return fakeUpdate
+        ? FakeUpdater(const UpdateReady(FakeUpdater.version))
+        : null;
+  }
+  return SparkleUpdater.open(dataDir);
+}
+
+/// Opens the client of the app's [flavor], which keeps what the device holds
+/// in `dataDir`.
+ClientStore openStore(String dataDir) {
+  try {
+    return switch (flavor) {
+      "design" => ClientStore.client(AppClient.fake(scenario: fakeScenario)),
+      "dev" => ClientStore.client(
+        AppClient.dev(
+          backendUrl: devBackend,
+          cloudUrl: "http://127.0.0.1:${3100 + devOffset}",
+          deviceName: deviceName,
+          dataDir: dataDir,
+        ),
+        server: const RemoteServer(devBackend),
+      ),
+      "staging" => _deployed(
+        AppClient.staging(
+          deviceName: deviceName,
+          dataDir: dataDir,
+          macKeychain: macKeychain,
+        ),
+        staging: true,
+      ),
+      "prod" => _deployed(
+        AppClient.prod(deviceName: deviceName, dataDir: dataDir),
+      ),
+      _ => throw ArgumentError.value(flavor, "flavor"),
+    };
+  } on FailedOpenException catch (e) {
+    logger.error("Couldn't open the $flavor client: ${e.error.message}");
+    return ClientStore.failed(e.error);
+  }
+}
+
+/// The store of a deployment's `client`, whose backend its config names.
+ClientStore _deployed(AppClient client, {bool staging = false}) =>
+    ClientStore.client(
+      client,
+      server: RemoteServer(client.backendUrl()!, staging: staging),
+    );
+
+/// This device's name, for the user to tell their devices apart.
+String get deviceName => switch (defaultTargetPlatform) {
+  TargetPlatform.android => "Android",
+  TargetPlatform.iOS => "iPhone",
+  TargetPlatform.macOS => "Mac",
+  TargetPlatform.windows => "Windows PC",
+  _ => "Computer",
+};

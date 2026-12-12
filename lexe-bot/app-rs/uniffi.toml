@@ -1,0 +1,6 @@
+# The Dart bindings' configuration. This crate's bindings and the client's
+# share one package, whose build hook bundles this crate's library, so
+# `../app-rs-codegen` generates both with this configuration.
+[bindings.dart]
+package_name = "app_rs_dart"
+cdylib_name = "lexe_bot_app_rs"

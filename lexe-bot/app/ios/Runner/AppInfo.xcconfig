@@ -1,0 +1,12 @@
+// The app's name and bundle id. A flavor's build configurations set the
+// suffixes, so that each flavor installs apart.
+
+// A build with no flavor runs the fake, so it takes the design flavor's
+// suffixes. Only a configuration that sets them empty gets the store's id,
+// `bot.lexe.app`. xcconfig trims a value's leading space, so `$()` keeps it.
+FLAVOR_ID_SUFFIX = .design
+FLAVOR_NAME_SUFFIX = $() Design
+
+APP_DISPLAY_NAME = lexe.bot$(FLAVOR_NAME_SUFFIX)
+
+PRODUCT_BUNDLE_IDENTIFIER = bot.lexe.app$(FLAVOR_ID_SUFFIX)
