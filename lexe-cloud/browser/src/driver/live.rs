@@ -19,12 +19,17 @@
 //!   the hand passes or lets go.
 //! - While a hand is on a session's tab, the session's calls wait
 //!   (`Live::until_free`), and after its input the tab's references are stale.
+//! - A person may also have the computer's screen in hand
+//!   ([`Driver::hold_screen`]); their input reaches the browser without the
+//!   driver. While they do, every session's calls wait, and the first to begin
+//!   after makes every tab's references stale (`Live::begin`).
 
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
     fmt,
     io::Cursor,
+    mem,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -90,8 +95,8 @@ pub struct ViewState {
     pub host: Option<String>,
     /// The page's title, as the browser has it; empty for none.
     pub title: String,
-    /// Whether a call of the session's waits for a hand on its tab to let
-    /// go.
+    /// Whether a call of the session's waits for a hand on its tab, or on
+    /// the screen, to let go.
     pub waiting: bool,
 }
 
@@ -171,7 +176,8 @@ pub enum KeyAct {
 #[derive(Default)]
 pub(super) struct Live {
     state: Mutex<LiveState>,
-    /// Wakes those that wait for a publish, or for control of a tab to end.
+    /// Wakes those that wait for a publish, or for control of a tab or the
+    /// screen to end.
     changed: Notify,
 }
 
@@ -196,8 +202,8 @@ struct LiveState {
     /// go of what it held. Only the last may be held.
     hands: HashMap<Option<Session>, Vec<Grip>>,
     allowances: HashMap<ViewerId, Allowance>,
-    /// How many calls of each session wait for the hands on its tab to let
-    /// go.
+    /// How many calls of each session wait for the hands on its tab, or on
+    /// the screen, to let go.
     waiting: HashMap<Option<Session>, usize>,
     /// How many calls of each session are under way, running or waiting their
     /// turn.
@@ -205,6 +211,9 @@ struct LiveState {
     /// The sessions whose tab a person's input reached since a call last
     /// used it.
     touched: HashSet<Option<Session>>,
+    /// Until when a person has the screen in hand. It stays past then,
+    /// until a call that begins has made every tab's references stale.
+    screen: Option<Instant>,
     /// The last number given to a picture, as its `seq`, or to a view, an
     /// ask or a hand, which tells it from those before.
     last: u64,
@@ -268,8 +277,8 @@ struct Allowance {
     at: Instant,
 }
 
-/// A call that waits for the hands on its session's tab to let go, counted
-/// in while it lasts.
+/// A call that waits for the hands on a tab, or on the screen, to let go,
+/// counted in while it lasts.
 struct Waiting<'a> {
     live: &'a Live,
     session: Option<Session>,
@@ -409,6 +418,25 @@ impl Driver {
         viewer: ViewerId,
     ) -> Result<Hold, &'static str> {
         self.live.hold(Some(session), viewer)
+    }
+
+    /// Says that a person has the computer's screen in hand until `until`,
+    /// or, for `None`, that they let it go. Their input reaches the browser
+    /// without the driver, which sees none of it. Each call replaces what
+    /// the last said, so a later time extends the hold and an earlier one
+    /// shortens it.
+    ///
+    /// While the screen is held, no call begins: each waits, as for a hand
+    /// on its session's tab, and goes on once `until` has passed or the
+    /// person let go. A call under way as the screen is taken runs to its
+    /// end, as an act cut in two could leave a button held down. After the
+    /// hold, every tab's references are stale until its page is read again,
+    /// as the person's input may have changed any page.
+    ///
+    /// It never waits. Its caller bounds `until`, as a [`Hold`]'s caller
+    /// bounds how long it keeps it.
+    pub fn hold_screen(&self, until: Option<Instant>) {
+        self.live.hold_screen(until);
     }
 
     /// Forgets `viewer`, which has gone: its asks, and its allowance of
@@ -702,9 +730,11 @@ impl Live {
         self.changed.notify_waiters();
     }
 
-    /// When a device last used the view, which keeps the browser open.
+    /// When a device last used the view, or until when a person holds the
+    /// screen, if later, which keeps the browser open.
     pub(super) fn used(&self) -> Option<Instant> {
-        self.lock().used
+        let state = self.lock();
+        state.used.max(state.screen)
     }
 
     /// The tabs a person's click opened in `cdp`'s browser since the last
@@ -726,30 +756,36 @@ impl Live {
         self.lock().touched.remove(&session)
     }
 
-    /// Waits while a hand is on `session`'s tab, telling `say` so with
-    /// `words`.
+    /// Waits while a hand is on `session`'s tab or the screen, telling `say`
+    /// so with `words` unless the call `said` them.
     pub(super) async fn until_free(
         &self,
         session: Option<Session>,
         words: &str,
+        said: &mut bool,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
         let held = |state: &LiveState| {
-            state.hands.contains_key(&session).then_some(session)
+            if state.hands.contains_key(&session) {
+                return Some((session, None));
+            }
+            let lapses = state.screen_held()?;
+            Some((session, Some(lapses)))
         };
-        self.wait_while(held, words, say).await;
+        self.wait_while(held, words, said, say).await;
     }
 
     /// Waits while a hand is on `target`'s tab, as any session's, telling
-    /// `say` so with `words`.
+    /// `say` so with `words` unless the call `said` them.
     pub(super) async fn until_tab_free(
         &self,
         target: &TargetId,
         words: &str,
+        said: &mut bool,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
-        self.wait_while(|state| state.holder(target), words, say)
-            .await;
+        let held = |state: &LiveState| Some((state.holder(target)?, None));
+        self.wait_while(held, words, said, say).await;
     }
 
     /// Takes `target`'s tab from every session but `session`, whose call is to
@@ -779,9 +815,17 @@ impl Live {
         self.lock().holder(target).is_some()
     }
 
-    /// Whether no hand is on `session`'s tab.
-    pub(super) fn is_free(&self, session: Option<Session>) -> bool {
-        !self.lock().hands.contains_key(&session)
+    /// Whether a call of `session`'s may begin, as no hand is on its tab or
+    /// the screen. One that may takes the mark a hold of the screen left,
+    /// and answers whether there was one: then every tab's references are
+    /// stale. One lock covers the look and the take, so that no new hold
+    /// comes between to replace the mark.
+    pub(super) fn begin(&self, session: Option<Session>) -> Option<bool> {
+        let mut state = self.lock();
+        if state.hands.contains_key(&session) || state.screen_held().is_some() {
+            return None;
+        }
+        Some(state.screen.take().is_some())
     }
 
     pub(super) fn is_poisoned(&self) -> bool {
@@ -792,28 +836,39 @@ impl Live {
         self.state.lock().unwrap()
     }
 
-    /// Waits while `held` names the session as whose tab a hand is on the
-    /// tab a call is for, telling `say` so once with `words`, and
-    /// counting the call in as waiting for that session's hand.
+    /// Waits while `held` answers for a hand on what the call is for, its
+    /// tab or the screen: the session to count the call in as waiting for,
+    /// and when the hand lapses by itself, if it does. Tells `say` so with
+    /// `words` unless the call `said` them.
     async fn wait_while(
         &self,
-        held: impl Fn(&LiveState) -> Option<Option<Session>>,
+        held: impl Fn(&LiveState) -> Option<(Option<Session>, Option<Instant>)>,
         words: &str,
+        said: &mut bool,
         say: &mut (dyn FnMut(&str) + Send),
     ) {
         let mut waiting = None;
         loop {
             let mut ended = pin!(self.changed.notified());
             ended.as_mut().enable();
-            let holder = held(&self.lock());
-            let Some(holder) = holder else {
+            let held = held(&self.lock());
+            let Some((holder, lapses)) = held else {
                 return;
             };
-            if waiting.is_none() {
+            if !mem::replace(said, true) {
                 say(&format!("{words}\n"));
+            }
+            if waiting.is_none() {
                 waiting = Some(Waiting::new(self, holder));
             }
-            ended.await;
+            // A hold of the screen lapses at its time, with no notify.
+            match lapses {
+                Some(lapses) => tokio::select! {
+                    () = ended => (),
+                    () = time::sleep_until(lapses) => (),
+                },
+                None => ended.await,
+            }
         }
     }
 
@@ -1050,6 +1105,20 @@ impl Live {
         self.changed.notify_waiters();
     }
 
+    /// Has the screen held until `until`, or, for `None`, let go: a hold
+    /// that stands then ends now. The time of a hold that ended stays, as
+    /// the mark that every tab's references are to go stale.
+    fn hold_screen(&self, until: Option<Instant>) {
+        let mut state = self.lock();
+        let now = Instant::now();
+        state.screen = match until {
+            Some(until) => Some(until),
+            None => state.screen.map(|held| held.min(now)),
+        };
+        drop(state);
+        self.changed.notify_waiters();
+    }
+
     /// Waits for hand `id`'s turn on `session`'s tab, once those put on
     /// before it let go; `false` if its hold ended first.
     async fn turn(&self, session: Option<Session>, id: u64) -> bool {
@@ -1103,6 +1172,11 @@ impl LiveState {
     fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
+    }
+
+    /// Until when the screen is held, while it is.
+    fn screen_held(&self) -> Option<Instant> {
+        self.screen.filter(|until| *until > Instant::now())
     }
 
     /// The session as whose tab a hand is on `target`'s.

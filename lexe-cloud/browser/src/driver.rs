@@ -106,7 +106,8 @@ pub struct Config {
     /// read takes, across the page's frames. No message may be longer.
     pub max_read: usize,
     /// What a call says, once, as it begins to wait for a person's hand on
-    /// its session's tab to let go ([`Driver::hold`]).
+    /// its session's tab, or on the screen, to let go ([`Driver::hold`],
+    /// [`Driver::hold_screen`]).
     pub waiting: String,
 }
 
@@ -510,7 +511,7 @@ impl Driver {
 
     /// Whether `session` has a tab, which it brings to the front, starting the
     /// browser as a call does. Unlike the calls, it doesn't wait for a
-    /// person who holds the tab's control.
+    /// person who holds the tab's control or the screen.
     pub async fn has_tab(
         &self,
         computer: &dyn Machine,
@@ -770,7 +771,7 @@ impl Driver {
     }
 
     /// The browser, attached or started, for one call of `session`'s, once no
-    /// person holds control of its tab.
+    /// person holds control of its tab or the screen.
     async fn using_for(
         &self,
         computer: &dyn Machine,
@@ -778,14 +779,16 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
         let calling = Calling::new(&self.live, session);
-        let mut using = self.using_free(computer, session, say).await?;
+        let mut said = false;
+        let mut using =
+            self.using_free(computer, session, &mut said, say).await?;
         using.calling = Some(calling);
         Ok(using)
     }
 
     /// The browser for one call of `session`'s that switches to or closes tab
-    /// `number`, once no person holds control of the tab as any session's, and
-    /// the tab, which no other session has from then on.
+    /// `number`, once no person holds control of the screen, or of the tab as
+    /// any session's, and the tab, which no other session has from then on.
     async fn using_numbered(
         &self,
         computer: &dyn Machine,
@@ -794,8 +797,10 @@ impl Driver {
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(Using, TargetId), DriverError> {
         let calling = Calling::new(&self.live, session);
+        let mut said = false;
         loop {
-            let mut using = self.using_free(computer, session, say).await?;
+            let mut using =
+                self.using_free(computer, session, &mut said, say).await?;
             let open = using.open();
             open.session_tab(session).await?;
             let target = open.numbered(number)?;
@@ -805,26 +810,36 @@ impl Driver {
             }
             drop(using);
             let waiting = &self.config.waiting;
-            self.live.until_tab_free(&target, waiting, say).await;
+            self.live
+                .until_tab_free(&target, waiting, &mut said, say)
+                .await;
         }
     }
 
     /// The browser, attached or started, once no person holds control of
-    /// `session`'s tab.
+    /// `session`'s tab or the screen; `said` is whether the call said it
+    /// waits.
     async fn using_free(
         &self,
         computer: &dyn Machine,
         session: Option<Session>,
+        said: &mut bool,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
         loop {
             let waiting = &self.config.waiting;
-            self.live.until_free(session, waiting, say).await;
-            let using = self.using(computer, say).await?;
+            self.live.until_free(session, waiting, said, say).await;
+            let mut using = self.using(computer, say).await?;
             // A person may have taken control while the call waited.
-            if self.live.is_free(session) {
-                return Ok(using);
+            let Some(stale) = self.live.begin(session) else {
+                continue;
+            };
+            // A person's input on the screen may have changed any tab's page.
+            if stale {
+                let tabs = using.open().tabs.values_mut();
+                tabs.for_each(|tab| tab.refs.stale());
             }
+            return Ok(using);
         }
     }
 
@@ -956,8 +971,9 @@ impl Driver {
         }
     }
 
-    /// Closes the browser once `idle` has passed since the last call and
-    /// the live view's last use, unless a call takes it first.
+    /// Closes the browser once `idle` has passed since the last call, the
+    /// live view's last use and the end of a hold of the screen, unless a
+    /// call takes it first.
     async fn close_when_idle(
         state: Arc<AsyncMutex<State>>,
         live: Arc<Live>,

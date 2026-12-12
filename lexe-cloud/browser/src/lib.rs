@@ -32,6 +32,29 @@
 //!   (`driver::test::no_log_line_carries_a_pages_or_a_persons_words`), never
 //!   given to a model and held no longer than it takes to send. No test holds
 //!   those two.
+//! - While a person has the computer's screen in hand
+//!   ([`driver::Driver::hold_screen`]), no call begins, even one that waited
+//!   its turn for the driver's lock as the screen was taken: each waits, says
+//!   so once and shows as waiting in the live view
+//!   (`driver::live::test::a_call_waits_while_the_screen_is_held_until_its_time`,
+//!   `driver::live::test::a_call_queued_as_the_screen_is_taken_waits_for_the_hold`,
+//!   `driver::live::test::a_call_that_waits_for_the_screen_then_a_hand_says_so_once`).
+//!   `has_tab`, the live view and a hand on a tab don't wait
+//!   (`driver::live::test::has_tab_the_view_and_a_hand_dont_wait_for_the_screen`).
+//!   A call under way as the screen is taken runs to its end
+//!   (`driver::live::test::a_call_under_way_as_the_screen_is_taken_ends`). The
+//!   hold ends by itself at its time, with no further word of its caller's, or
+//!   as its caller lets go
+//!   (`driver::live::test::a_call_waits_while_the_screen_is_held_until_its_time`,
+//!   `driver::live::test::a_release_of_the_screen_lets_a_waiting_call_go_at_once`).
+//!   After it, every tab's references are stale until its page is read again,
+//!   whichever session's tab it is and whether or not a call waited
+//!   (`driver::live::test::references_go_stale_after_a_hold_of_the_screen`),
+//!   and so are those of a read that ended during the hold
+//!   (`driver::live::test::a_read_that_ends_while_the_screen_is_held_goes_stale`).
+//!   The browser isn't closed for idleness while the screen is held; its idle
+//!   time counts from the hold's end
+//!   (`driver::live::test::a_held_screen_keeps_the_browser_open`).
 //! - The picture a click takes to wait for a frame (`Page.captureScreenshot` in
 //!   [`driver::act`]) is received whole, in the browser's answer, and dropped
 //!   as the click goes on, without being decoded or looked at. It is never

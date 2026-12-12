@@ -24,7 +24,7 @@ use crate::{
         act::{Act, Guarded, Typed},
         test::{Anywhere, config},
     },
-    fake::{FakeBrowser, MemoryMachine, Reaction, Site, node},
+    fake::{Arrival, FakeBrowser, MemoryMachine, Reaction, Site, node},
     machine::{
         Connection, Exec, ExecOutput, ExitStatus, FileRead, MachineError,
     },
@@ -107,6 +107,53 @@ impl Rig {
     async fn input(&self, client: u64, events: Vec<Input>) {
         self.holder.input(client, events);
         settle().await;
+    }
+
+    /// A read of session `n`'s page, under way, which tells `said` what it
+    /// says; it answers the page's title.
+    fn reading(
+        &self,
+        n: u8,
+        said: Arc<Mutex<String>>,
+    ) -> LxTask<Result<String, ()>> {
+        let (driver, computer) = (self.driver.clone(), self.computer.clone());
+        LxTask::spawn_unlogged("read", async move {
+            let mut say = |text: &str| said.lock().unwrap().push_str(text);
+            let read = driver.read(&*computer, session(n), &mut say).await;
+            read.map(|(loaded, _)| loaded.title).map_err(drop)
+        })
+    }
+
+    /// A settle of session 1's page, under way, which waits for it to load
+    /// for `until` at most; it answers the page's lines.
+    fn settling(&self, until: Duration) -> LxTask<Vec<String>> {
+        let (driver, computer) = (self.driver.clone(), self.computer.clone());
+        LxTask::spawn_unlogged("settle", async move {
+            let say = &mut |_: &str| ();
+            let settled = driver.settle(&*computer, session(1), until, say);
+            settled.await.unwrap().0.text.view(View::Full)
+        })
+    }
+
+    /// Reads session `n`'s page, and answers its button's reference.
+    async fn button(&self, n: u8) -> String {
+        let say = &mut |_: &str| ();
+        let read = self.driver.read(&*self.computer, session(n), say).await;
+        reference(&read.unwrap().0.text.view(View::Full), "Buy")
+    }
+
+    /// Clicks `reference` in session `n`'s tab; answers why not, if it
+    /// didn't.
+    async fn click(&self, n: u8, reference: &str) -> Result<(), String> {
+        let click = Act::Click {
+            reference: reference.to_owned(),
+        };
+        let say = &mut |_: &str| ();
+        let clicked = self
+            .driver
+            .act(&*self.computer, session(n), click, say)
+            .await;
+        clicked.map(drop).map_err(|e| e.to_string())
     }
 
     /// Session 1's tab, by its target.
@@ -704,6 +751,217 @@ async fn references_go_stale_after_input() {
         .act(computer, session(1), click(), &mut |_| ())
         .await;
     act.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_waits_while_the_screen_is_held_until_its_time() {
+    let rig = Rig::new().await;
+    let lapses = Instant::now() + Duration::from_secs(30);
+    rig.driver.hold_screen(Some(lapses));
+
+    let said = Arc::<Mutex<String>>::default();
+    let read = rig.reading(1, said.clone());
+    settle().await;
+    assert!(!read.is_finished());
+    assert!(rig.view().await.waiting);
+
+    // It goes on at the hold's time, with no further word of its caller's.
+    assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
+    assert!(Instant::now() >= lapses);
+    assert!(lapses.elapsed() < Duration::from_secs(1));
+    let waiting = config().waiting;
+    assert_eq!(*said.lock().unwrap(), format!("{waiting}\n"));
+    assert!(!rig.view().await.waiting);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_release_of_the_screen_lets_a_waiting_call_go_at_once() {
+    let rig = Rig::new().await;
+    let lapses = Instant::now() + Duration::from_secs(60);
+    rig.driver.hold_screen(Some(lapses));
+    let read = rig.reading(1, Arc::default());
+    settle().await;
+    assert!(!read.is_finished());
+
+    let released = Instant::now();
+    rig.driver.hold_screen(None);
+    assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
+    assert!(released.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_time_extends_the_screens_hold_and_an_earlier_shortens_it() {
+    let rig = Rig::new().await;
+    let start = Instant::now();
+    let at = |secs: u64| start + Duration::from_secs(secs);
+    rig.driver.hold_screen(Some(at(10)));
+    let read = rig.reading(1, Arc::default());
+    settle().await;
+
+    rig.driver.hold_screen(Some(at(30)));
+    time::sleep_until(at(20)).await;
+    assert!(!read.is_finished());
+
+    rig.driver.hold_screen(Some(at(25)));
+    assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
+    let went = start.elapsed();
+    let lapsed = Duration::from_secs(25)..Duration::from_secs(26);
+    assert!(lapsed.contains(&went), "{went:?}");
+}
+
+/// A call that waits its turn for the driver's lock as the screen is taken
+/// waits for the hold once it has the lock.
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_as_the_screen_is_taken_waits_for_the_hold() {
+    let rig = Rig::new().await;
+    rig.browser.set_arrival(Arrival::Loading);
+    let settling = rig.settling(Duration::from_secs(5));
+    settle().await;
+    // The read waits its turn for the lock, which the settle holds.
+    let said = Arc::<Mutex<String>>::default();
+    let read = rig.reading(1, said.clone());
+    settle().await;
+    assert!(said.lock().unwrap().is_empty());
+
+    let lapses = Instant::now() + Duration::from_secs(30);
+    rig.driver.hold_screen(Some(lapses));
+    settling.await.unwrap();
+    rig.browser.finish_loading();
+    settle().await;
+    assert!(!read.is_finished());
+    assert!(rig.view().await.waiting);
+    let waiting = config().waiting;
+    assert_eq!(*said.lock().unwrap(), format!("{waiting}\n"));
+
+    assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
+    assert!(Instant::now() >= lapses);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_under_way_as_the_screen_is_taken_ends() {
+    let rig = Rig::new().await;
+    rig.browser.set_arrival(Arrival::Loading);
+    let settling = rig.settling(Duration::from_secs(5));
+    settle().await;
+
+    let lapses = Instant::now() + Duration::from_secs(30);
+    rig.driver.hold_screen(Some(lapses));
+    settling.await.unwrap();
+    assert!(Instant::now() < lapses);
+}
+
+/// After a hold of the screen, no call having waited for it, every tab's
+/// references are stale, as the person's input may have changed any page.
+#[tokio::test(start_paused = true)]
+async fn references_go_stale_after_a_hold_of_the_screen() {
+    let rig = Rig::new().await;
+    let url = Url::parse(HELP).unwrap();
+    let say = &mut |_: &str| ();
+    let opened = rig.driver.open(&*rig.computer, session(2), &url, say).await;
+    opened.unwrap();
+    let (one, two) = (rig.button(1).await, rig.button(2).await);
+
+    rig.driver
+        .hold_screen(Some(Instant::now() + Duration::from_secs(10)));
+    time::sleep(Duration::from_secs(20)).await;
+    let why = rig.click(1, &one).await.unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+    // The other session's tab too, though the call before took the mark.
+    let why = rig.click(2, &two).await.unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+
+    // A read makes them good again, and a release with no hold leaves no
+    // mark.
+    let (one, two) = (rig.button(1).await, rig.button(2).await);
+    rig.driver.hold_screen(None);
+    rig.click(1, &one).await.unwrap();
+    rig.click(2, &two).await.unwrap();
+}
+
+/// A read under way as the screen is taken ends during the hold, and the
+/// person's input may come after it: its references are stale after the
+/// hold.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_ends_while_the_screen_is_held_goes_stale() {
+    let rig = Rig::new().await;
+    rig.browser.set_arrival(Arrival::Loading);
+    let settling = rig.settling(Duration::from_secs(10));
+    settle().await;
+
+    let lapses = Instant::now() + Duration::from_secs(30);
+    rig.driver.hold_screen(Some(lapses));
+    rig.browser.finish_loading();
+    let lines = settling.await.unwrap();
+    assert!(Instant::now() < lapses);
+
+    let button = reference(&lines, "Buy");
+    time::sleep_until(lapses).await;
+    let why = rig.click(1, &button).await.unwrap_err();
+    assert!(why.contains("changed"), "{why}");
+}
+
+/// A call says it waits once, though it waits for the screen, then for the
+/// driver's lock, then for a hand put on its tab meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_for_the_screen_then_a_hand_says_so_once() {
+    let rig = Rig::new().await;
+    // As a call that waits on a slow page holds it.
+    let held = rig.driver.state.clone().lock_owned().await;
+    let lapses = Instant::now() + Duration::from_secs(10);
+    rig.driver.hold_screen(Some(lapses));
+    let said = Arc::<Mutex<String>>::default();
+    let read = rig.reading(1, said.clone());
+
+    time::sleep_until(lapses + Duration::from_secs(1)).await;
+    rig.control(1, true);
+    drop(held);
+    settle().await;
+    assert!(!read.is_finished());
+    assert!(rig.view().await.waiting);
+
+    rig.control(1, false);
+    assert_eq!(read.await.unwrap(), Ok("Example".to_owned()));
+    let waiting = config().waiting;
+    assert_eq!(*said.lock().unwrap(), format!("{waiting}\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn has_tab_the_view_and_a_hand_dont_wait_for_the_screen() {
+    let rig = Rig::new().await;
+    let lapses = Instant::now() + Duration::from_secs(60);
+    rig.driver.hold_screen(Some(lapses));
+    let computer = &*rig.computer;
+    let has_tab = async || {
+        let say = &mut |_: &str| ();
+        rig.driver.has_tab(computer, session(1), say).await.unwrap()
+    };
+    assert!(has_tab().await);
+    rig.picture(1, None).await;
+    assert_eq!(rig.control(1, true), None);
+    rig.input(1, vec![key(KeyAct::Down, "a", "KeyA")]).await;
+    assert_eq!(rig.sent("Input.dispatchKeyEvent").len(), 1);
+    assert!(Instant::now() < lapses);
+
+    // Nor do `has_tab` and the view take the mark the hold leaves.
+    rig.control(1, false);
+    time::sleep_until(lapses).await;
+    assert!(has_tab().await);
+    rig.picture(1, None).await;
+    assert!(rig.driver.live.lock().screen.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_screen_keeps_the_browser_open() {
+    let rig = Rig::new().await;
+    let idle = config().idle;
+    // Past the idle close the opening call armed.
+    let lapses = Instant::now() + idle + Duration::from_secs(60);
+    rig.driver.hold_screen(Some(lapses));
+    time::sleep_until(lapses + idle - Duration::from_secs(1)).await;
+    assert_eq!(rig.browser.closes(), 0);
+
+    time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(rig.browser.closes(), 1);
 }
 
 #[tokio::test(start_paused = true)]
