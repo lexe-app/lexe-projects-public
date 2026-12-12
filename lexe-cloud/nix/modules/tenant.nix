@@ -264,12 +264,16 @@ in
     "x-scheme-handler/https"
   ] (_: "brave-browser.desktop");
 
+  # Recommended policies, which the user can override in Brave's settings.
   # Brave continues where it left off at its next start: the desktop sleeps
   # when idle, and its tabs must be there when it wakes. That is Brave's own
   # default, though not Chromium's (the New Tab page); this keeps it should
-  # Brave's default change, as a recommended policy the user can override.
+  # Brave's default change. The address bar asks the search engine for no
+  # suggestions: by default it sends the engine what is typed there, as it
+  # is typed, and a desktop is private.
   environment.etc."brave/policies/recommended/lexe-cloud.json".text = builtins.toJSON {
     RestoreOnStartup = 1;
+    SearchSuggestEnabled = false;
   };
 
   # Xfce takes two clicks as a double-click only within 400 ms, where macOS
