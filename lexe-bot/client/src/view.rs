@@ -2626,6 +2626,9 @@ pub struct OfferView {
     /// Whether a Lexe wallet connects here to be read alone, so that it
     /// pays nothing.
     pub lexe_read_only: bool,
+    /// The months free after those the account's first payment for the plan
+    /// pays for. 0 once it has paid, or where none are offered.
+    pub plan_free_months: u32,
 }
 
 /// A payment this device started: on Stripe's page, or by the connected

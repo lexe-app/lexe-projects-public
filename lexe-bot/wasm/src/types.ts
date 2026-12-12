@@ -1467,7 +1467,12 @@ top_up_max_cents: number, top_up_max: string,
  * Whether a Lexe wallet connects here to be read alone, so that it
  * pays nothing.
  */
-lexe_read_only: boolean, };
+lexe_read_only: boolean, 
+/**
+ * The months free after those the account's first payment for the plan
+ * pays for. 0 once it has paid, or where none are offered.
+ */
+plan_free_months: number, };
 
 /**
  * Where an order stands. A UI shows the first four as steps of a row,

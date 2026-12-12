@@ -3743,6 +3743,7 @@ mod helpers {
             top_up_max_cents: offer.topup_max_cents,
             top_up_max: credit::dollars(offer.topup_max_cents),
             lexe_read_only: offer.lexe_read_only,
+            plan_free_months: offer.plan_free_months,
         }
     }
 
