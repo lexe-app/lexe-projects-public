@@ -73,6 +73,7 @@ mod attach;
 mod blobs;
 mod cloud;
 mod credits;
+mod desktop;
 mod http;
 mod outbox;
 mod payments;
@@ -435,6 +436,18 @@ impl Backend for Remote {
                 Box::pin(async move {
                     let opened = ctx.download(hash).await;
                     let _ = answer.send(opened.map_err(|e| e.blob_view()));
+                })
+            }
+            Effect::DesktopHost { answer } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let _ = answer.send(ctx.desktop_host().await);
+                })
+            }
+            Effect::DesktopStream { host, answer } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let _ = answer.send(ctx.desktop_stream(host).await);
                 })
             }
             Effect::Wake(home) => {

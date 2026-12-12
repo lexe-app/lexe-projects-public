@@ -33,6 +33,7 @@ uniffi::setup_scaffolding!("lexe_bot_client");
 pub mod client;
 pub mod config;
 pub mod credit;
+pub mod desktop_view;
 pub mod files;
 pub mod intent;
 pub mod live_view;

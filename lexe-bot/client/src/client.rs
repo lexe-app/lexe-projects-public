@@ -40,6 +40,7 @@ use serde_json::Map;
 
 use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
+    desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
     files::{Call, FileRangeView, FileWrittenView},
     intent::{Intent, Secret},
     keys::Keys,
@@ -236,6 +237,18 @@ pub(crate) enum Effect {
     Download {
         hash: BlobHash,
         answer: Answer<Vec<u8>>,
+    },
+    // A desktop view's steps to the screen, as `DesktopView` asks: each
+    // answers.
+    /// Attests the desktop's host for a fresh nonce, once it is placed.
+    DesktopHost {
+        answer: DesktopAnswer<DesktopHost>,
+    },
+    /// Agrees a session with the desktop's `host`, and opens the screen
+    /// under it.
+    DesktopStream {
+        host: DesktopHost,
+        answer: DesktopAnswer<DesktopStream>,
     },
 }
 
@@ -663,6 +676,15 @@ impl Client {
             }
         })?;
         Ok(LiveView::open(self.inner.clone(), home, chat, max_width))
+    }
+
+    // --- Desktop view --- //
+
+    /// Opens the view of home `home`'s desktop, and wakes the desktop if it
+    /// sleeps. Only a cloud home has a desktop: else the view closes at
+    /// once, saying so.
+    pub fn desktop_view(&self, home: &str) -> DesktopView {
+        DesktopView::open(self.inner.clone(), home)
     }
 
     // --- Attachments --- //

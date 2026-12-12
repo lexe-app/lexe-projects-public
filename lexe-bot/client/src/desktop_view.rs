@@ -1,0 +1,806 @@
+//! The view of a cloud home's whole desktop, which
+//! [`Client::desktop_view`](crate::client::Client::desktop_view) opens: the
+//! RFB stream of its screen, for a UI to draw with a VNC client, and what
+//! that client sends back.
+//!
+//! Opening a view wakes the desktop, as a request of the person's does, and
+//! waits for its home to come up. Each stream then goes as lexe.cloud's own
+//! viewer's does: the relay passes on the host's attestation for a fresh
+//! nonce, which the client verifies as provisioning does; the view agrees a
+//! session bound to the screen with that host (`lexe_cloud_core::session`),
+//! and opens the screen under it. Every binary message is sealed with the
+//! session's key, so the relay in between sees, and can change, nothing but
+//! ciphertext: a message from the host that fails to open, or any text from
+//! it, closes the view as tampered.
+//!
+//! A stream that drops is opened again, each time under a new session, after
+//! each of [`RECONNECT_WAITS`] in turn, until it opens or the desktop is found
+//! asleep. A host that fails its check, or a tampered stream, closes the view
+//! for good. A message over `MAX_MESSAGE` closes the socket as the relay's
+//! own close would, so the view takes it as a drop rather than tampering; a
+//! relay can drop a stream anyway, and the reconnects are bounded.
+//!
+//! The relay can't see input in the sealed stream, so only the view's reports
+//! of the person's input, at most one every [`REPORT_EVERY`], keep the desktop
+//! awake while it is watched. A hidden view holds what arrives, which the
+//! host stops sending once its VNC client answers nothing, and hands it on in
+//! order once shown.
+//!
+//! The view ends with the unlock it opened under. Once the account locks,
+//! signs out or lets the lease go to another client, it hands nothing more
+//! on and lets the stream, and its keys, go.
+//!
+//! No key or byte of the stream is kept beyond its use, logged, or shown in a
+//! `Debug` output.
+
+use std::{
+    collections::VecDeque,
+    fmt, mem,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use futures_channel::{
+    mpsc::{Receiver, UnboundedSender},
+    oneshot,
+};
+use futures_util::{
+    StreamExt,
+    future::{self, AbortHandle, Abortable, Either},
+};
+use lexe_bot_core::ids::HomeId;
+use lexe_cloud_core::{
+    attest::Nonce,
+    ids::{ContainerId, InstanceId},
+    session::{Direction, Opener, Sealer, SessionKey},
+};
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
+use ts_rs::TS;
+
+use crate::{
+    client::{Effect, Inner},
+    platform::{Socket, SocketMessage},
+    view::{ErrorView, HomeState},
+};
+
+/// The least time between two reports of the person's input: lexe.cloud's
+/// relay's keepalive, which marks the desktop active as each report comes.
+pub const REPORT_EVERY: Duration = match cfg!(test) {
+    true => Duration::from_millis(300),
+    false => Duration::from_secs(30),
+};
+
+/// The waits before each attempt to open a dropped stream again: about half
+/// a minute in all, as lexe.cloud's own viewer waits.
+pub const RECONNECT_WAITS: [Duration; 5] = match cfg!(test) {
+    true => [Duration::from_millis(20); 5],
+    false => [
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+        Duration::from_secs(15),
+    ],
+};
+
+/// How long a stream must stay open for a drop of it to start the waits
+/// over.
+pub(crate) const STAYED_OPEN: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(30),
+};
+
+/// How often a view looks at its home while the desktop wakes, and at the
+/// account while the screen is open.
+const LOOK_EVERY: Duration = match cfg!(test) {
+    true => Duration::from_millis(20),
+    false => Duration::from_secs(1),
+};
+
+/// How long a view waits for its wake to show before it takes the home's
+/// state as the wake's outcome.
+const WAKE_SHOWS: Duration = match cfg!(test) {
+    true => Duration::from_millis(500),
+    false => Duration::from_secs(10),
+};
+
+/// The longest a view waits for its home to come up.
+const WAKE_BOUND: Duration = match cfg!(test) {
+    true => Duration::from_secs(5),
+    false => Duration::from_secs(10 * 60),
+};
+
+/// The most the host may send in a message, sealed: hostd sends far less.
+pub(crate) const MAX_MESSAGE: usize = 1024 * 1024;
+
+/// The most the view sends in a message, before sealing: what hostd reads
+/// of the desktop at a time.
+const MAX_SEND: usize = 64 * 1024;
+
+/// The most the view holds for its UI, as while hidden, before it lets the
+/// stream go as dropped.
+const MAX_HELD: usize = 32 * 1024 * 1024;
+
+/// What tells the relay that the person gave input: a text message outside
+/// the seal, which lexe.cloud's relay takes (its `relay::INPUT_REPORT`).
+/// Nothing else on the stream is text.
+const INPUT_REPORT: &str = "input";
+
+// --- Views --- //
+
+/// What a desktop view shows next, tagged by its `kind`.
+#[derive(Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(tag = "kind", rename_all = "snake_case"))]
+pub enum DesktopViewEvent {
+    /// The view moved on to `step`. Each `open` is a new stream, whose RFB
+    /// starts again from the server's greeting.
+    Step { step: DesktopStep },
+    /// More of the open stream's RFB, in order. On the web, a `Uint8Array`.
+    Data {
+        #[cfg_attr(feature = "ts", ts(type = "Uint8Array<ArrayBuffer>"))]
+        data: Vec<u8>,
+    },
+    /// The view closed for `cause`, as `why` says for the person: it shows
+    /// nothing more.
+    Closed { cause: DesktopClosed, why: String },
+}
+
+/// Where a desktop view is on its way to the screen.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopStep {
+    /// Waking the desktop, or waiting for its home to come up.
+    Waking,
+    /// Checking the desktop's host.
+    Checking,
+    /// Agreeing a session with the host, and opening the screen.
+    Connecting,
+    /// The screen is open.
+    Open,
+    /// Opening the screen again, after its stream dropped.
+    Reconnecting,
+}
+
+/// Why a desktop view closed.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopClosed {
+    /// The person closed it.
+    Person,
+    /// The desktop went to sleep: a wake opens it again.
+    Slept,
+    /// The stream dropped, and didn't open again.
+    Dropped,
+    /// A message from the host failed to open.
+    Tampered,
+    /// The host failed its check.
+    Untrusted,
+    /// The home is no cloud home, which alone has a desktop.
+    NotCloud,
+    /// Anything else, which `why` says.
+    Failed,
+}
+
+/// An open view of a cloud home's desktop. A UI calls
+/// [`next`](Self::next) for what to show, hands
+/// [`send`](Self::send) what its VNC client sends, and closes the view with
+/// [`close`](Self::close), or once the last clone is dropped.
+#[derive(Clone)]
+pub struct DesktopView(Arc<Handle>);
+
+/// Closes the view once the UI has let go of it, which the task that drives
+/// the view doesn't hold.
+struct Handle(Arc<View>);
+
+struct View {
+    client: Arc<Inner>,
+    /// The unlock the view opened under, as `Account::epoch` names it:
+    /// `None` for a view closed as it opened.
+    epoch: Option<u64>,
+    shared: Mutex<Shared>,
+}
+
+/// What a view's calls share.
+struct Shared {
+    step: DesktopStep,
+    /// How many streams opened: names the open one.
+    opens: u64,
+    /// The step last told, and the stream it named.
+    told: Option<(DesktopStep, u64)>,
+    /// The open stream's sending half.
+    open: Option<Open>,
+    /// What the open stream sent, opened, not handed on yet.
+    received: Held,
+    hidden: bool,
+    /// Why the view closed, once it has.
+    closed: Option<Closing>,
+    /// Ends the task that drives the view.
+    driver: Option<AbortHandle>,
+    /// Wakes the `next` that waits.
+    kick: Option<oneshot::Sender<()>>,
+}
+
+/// An open stream's sending half.
+struct Open {
+    /// The stream, as [`Shared::opens`] names it.
+    n: u64,
+    tx: UnboundedSender<SocketMessage>,
+    sealer: Sealer,
+    /// When the relay last heard of the person, by the platform's clock: as
+    /// the stream opened, or as the last report went.
+    reported_at_ms: u64,
+    /// The person gave input since, which a task reports once it is due.
+    unreported: bool,
+}
+
+/// What the open stream sent, opened, not handed on yet.
+#[derive(Default)]
+struct Held {
+    payloads: VecDeque<Vec<u8>>,
+    /// Their bytes.
+    len: usize,
+}
+
+/// Why a view closes, and its words for the person.
+type Closing = (DesktopClosed, String);
+
+/// How an attempt to open the screen ended.
+enum Attempt {
+    /// It opened, and dropped after it stayed open for `lasted`.
+    Dropped { lasted: Duration },
+    /// It failed in a way a later attempt may not, as `why` says.
+    Failed { why: String },
+    /// The view closes.
+    Closed(Closing),
+}
+
+// --- The client's half --- //
+
+/// A cloud home's desktop's host, attested for a fresh nonce: what a session
+/// with it needs.
+pub(crate) struct DesktopHost {
+    pub instance: InstanceId,
+    pub container: ContainerId,
+    /// The nonce it was attested for, which the session request names.
+    pub nonce: Nonce,
+    /// Its attested certificate's key, an uncompressed P-256 point, which
+    /// must sign the session.
+    pub cert_key: Vec<u8>,
+}
+
+/// The desktop's screen, open under a session agreed with its host.
+pub(crate) struct DesktopStream {
+    pub socket: Socket,
+    pub key: SessionKey,
+}
+
+/// Why the desktop's host or screen can't be had now.
+pub(crate) enum DesktopFailure {
+    /// The desktop sleeps, or the home has no computer.
+    Asleep,
+    /// The host failed its check, as `why` says: it is not trusted.
+    Untrusted { why: String },
+    /// Anything else, as `why` says.
+    Failed { why: String },
+}
+
+/// Where the backend answers a view's ask.
+pub(crate) type DesktopAnswer<T> = oneshot::Sender<Result<T, DesktopFailure>>;
+
+impl DesktopView {
+    /// Opens a view of `home`'s desktop, if it is a cloud home, and wakes
+    /// the desktop if it sleeps: else a view closed as why not.
+    pub(crate) fn open(client: Arc<Inner>, home: &str) -> Self {
+        let known = client.read(|state| {
+            let account =
+                state.session.account().ok_or_else(ErrorView::locked)?;
+            let home = account.state.known_home(home)?;
+            let cloud = account.state.is_cloud(&home);
+            Ok::<_, ErrorView>((home, cloud, account.epoch))
+        });
+        let (home, epoch, closed) = match known {
+            Ok((home, true, epoch)) => (Some(home), Some(epoch), None),
+            Ok((_, false, _)) => (
+                None,
+                None,
+                Some((DesktopClosed::NotCloud, words::NOT_CLOUD.into())),
+            ),
+            Err(e) => (None, None, Some((DesktopClosed::Failed, e.message))),
+        };
+        let shared = Shared {
+            step: DesktopStep::Waking,
+            opens: 0,
+            told: None,
+            open: None,
+            received: Held::default(),
+            hidden: false,
+            closed,
+            driver: None,
+            kick: None,
+        };
+        let view = Arc::new(View {
+            client,
+            epoch,
+            shared: Mutex::new(shared),
+        });
+        if let Some(home) = home {
+            let (driver, registration) = AbortHandle::new_pair();
+            view.lock().driver = Some(driver);
+            let run = Abortable::new(view.clone().run(home), registration);
+            view.client.platform.spawn(Box::pin(async move {
+                let _ = run.await;
+            }));
+        }
+        Self(Arc::new(Handle(view)))
+    }
+
+    /// What the view shows next: a step on its way, more of the stream, or
+    /// that it closed. Waits until there is one. A UI calls it again as each
+    /// comes, one call at a time.
+    pub async fn next(&self) -> DesktopViewEvent {
+        let view = &self.0.0;
+        loop {
+            if !view.unlocked() {
+                view.close_with(locked());
+            }
+            let kick = {
+                let mut shared = view.lock();
+                if let Some((cause, why)) = &shared.closed {
+                    let (cause, why) = (*cause, why.clone());
+                    return DesktopViewEvent::Closed { cause, why };
+                }
+                let step = (shared.step, shared.opens);
+                if shared.told != Some(step) {
+                    shared.told = Some(step);
+                    let step = shared.step;
+                    return DesktopViewEvent::Step { step };
+                }
+                if !shared.hidden
+                    && let Some(data) = shared.received.take()
+                {
+                    return DesktopViewEvent::Data { data };
+                }
+                shared.kick()
+            };
+            let _ = kick.await;
+        }
+    }
+
+    /// Sends the host `data`, what the UI's VNC client sends, if the screen
+    /// is open; drops it otherwise, as it belongs to a stream that ended.
+    pub fn send(&self, data: &[u8]) {
+        let view = &self.0.0;
+        if !view.unlocked() {
+            return view.close_with(locked());
+        }
+        let mut shared = view.lock();
+        let Some(open) = &mut shared.open else {
+            return;
+        };
+        for piece in data.chunks(MAX_SEND) {
+            let sealed = open.sealer.seal(piece);
+            let _ = open.tx.unbounded_send(SocketMessage::Binary(sealed));
+        }
+    }
+
+    /// The person gave input, such as a move of the pointer or a key, in
+    /// control or not: the relay hears of it, at most once every
+    /// [`REPORT_EVERY`], so the desktop stays awake.
+    pub fn input(&self) {
+        let view = &self.0.0;
+        let now = view.now();
+        let (n, due_in) = {
+            let mut shared = view.lock();
+            let Some(open) = &mut shared.open else {
+                return;
+            };
+            let due_at = open.reported_at_ms + REPORT_EVERY.as_millis() as u64;
+            if now >= due_at {
+                open.report(now);
+                return;
+            }
+            // A task waits to report already.
+            if mem::replace(&mut open.unreported, true) {
+                return;
+            }
+            (open.n, Duration::from_millis(due_at - now))
+        };
+        let view = view.clone();
+        let platform = view.client.platform.clone();
+        platform.spawn(Box::pin(async move {
+            view.client.platform.sleep(due_in).await;
+            let now = view.now();
+            let mut shared = view.lock();
+            if let Some(open) = &mut shared.open
+                && open.n == n
+                && open.unreported
+            {
+                open.report(now);
+            }
+        }));
+    }
+
+    /// The UI is hidden, as a tab in the background, or shown again. A
+    /// hidden view holds what arrives until it is shown.
+    pub fn set_hidden(&self, hidden: bool) {
+        let view = &self.0.0;
+        view.lock().hidden = hidden;
+        view.kick();
+    }
+
+    /// Closes the view, and its stream. A `next` that waits says closed.
+    pub fn close(&self) {
+        self.0
+            .0
+            .close_with((DesktopClosed::Person, words::CLOSED.into()));
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.0
+            .close_with((DesktopClosed::Person, words::CLOSED.into()));
+    }
+}
+
+impl View {
+    fn now(&self) -> u64 {
+        self.client.platform.now_ms()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        // A panic while locked leaves no half-made change worth refusing.
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the unlock the view opened under is still the account's: a
+    /// lock, a sign-out, or the lease going to another client ends it.
+    fn unlocked(&self) -> bool {
+        self.client.read(|state| {
+            let account = state.session.account();
+            account.is_some_and(|account| Some(account.epoch) == self.epoch)
+        })
+    }
+
+    /// Drives the view of `home`'s desktop until it closes.
+    async fn run(self: Arc<Self>, home: HomeId) {
+        let closing = self.drive(home).await;
+        self.close_with(closing);
+    }
+
+    /// Wakes `home`'s desktop, then opens its screen, and opens it again
+    /// after each drop while that may help: why the view closes.
+    async fn drive(&self, home: HomeId) -> Closing {
+        if let Err(closing) = self.wait_awake(home).await {
+            return closing;
+        }
+        let mut waits = RECONNECT_WAITS.iter();
+        let mut opened = false;
+        loop {
+            match self.attempt(opened).await {
+                Attempt::Closed(closing) => return closing,
+                // Only a stream that opened is opened again.
+                Attempt::Failed { why } if !opened =>
+                    return (DesktopClosed::Failed, why),
+                Attempt::Failed { .. } => (),
+                Attempt::Dropped { lasted } => {
+                    opened = true;
+                    if lasted >= STAYED_OPEN {
+                        waits = RECONNECT_WAITS.iter();
+                    }
+                }
+            }
+            let Some(wait) = waits.next() else {
+                return (DesktopClosed::Dropped, words::DROPPED.into());
+            };
+            self.set_step(DesktopStep::Reconnecting);
+            self.client.platform.sleep(*wait).await;
+        }
+    }
+
+    /// Wakes `home`'s desktop as a request of the person's does, and waits
+    /// until the home is up: or why the view closes.
+    async fn wait_awake(&self, home: HomeId) -> Result<(), Closing> {
+        self.client.run(vec![Effect::Ready { home, make: false }]);
+        let began = self.now();
+        let shows_at = began + WAKE_SHOWS.as_millis() as u64;
+        let bound_at = began + WAKE_BOUND.as_millis() as u64;
+        let mut woke = false;
+        loop {
+            let state = self.client.read(|state| {
+                let account = state.session.account()?;
+                let unlocked = Some(account.epoch) == self.epoch;
+                unlocked.then(|| account.state.home_states.get(&home).cloned())
+            });
+            let Some(state) = state else {
+                return Err(locked());
+            };
+            let now = self.now();
+            // Until its wake shows, the home's state may be the last wake's.
+            let shown = woke || now >= shows_at;
+            match state {
+                Some(HomeState::Online { .. } | HomeState::Halted { .. }) =>
+                    return Ok(()),
+                Some(HomeState::Waking { .. }) => woke = true,
+                Some(HomeState::Failed { error }) if shown =>
+                    return Err((DesktopClosed::Failed, error.message)),
+                Some(HomeState::Asleep | HomeState::NoComputer { .. })
+                    if shown =>
+                    return Err(match woke {
+                        true => (DesktopClosed::Slept, words::SLEPT.into()),
+                        false => (DesktopClosed::Failed, words::UNWOKEN.into()),
+                    }),
+                _ => (),
+            }
+            if now >= bound_at {
+                return Err((DesktopClosed::Failed, words::UNWOKEN.into()));
+            }
+            self.client.platform.sleep(LOOK_EVERY).await;
+        }
+    }
+
+    /// Checks the desktop's host, agrees a session with it, and opens the
+    /// screen under it until the stream ends. While `reconnecting`, the view
+    /// shows that alone until the screen opens.
+    async fn attempt(&self, reconnecting: bool) -> Attempt {
+        let step = |step| {
+            if !reconnecting {
+                self.set_step(step);
+            }
+        };
+        step(DesktopStep::Checking);
+        let host = match self.ask(|answer| Effect::DesktopHost { answer }).await
+        {
+            Ok(host) => host,
+            Err(ended) => return ended,
+        };
+        step(DesktopStep::Connecting);
+        let effect = |answer| Effect::DesktopStream { host, answer };
+        let DesktopStream { socket, key } = match self.ask(effect).await {
+            Ok(stream) => stream,
+            Err(ended) => return ended,
+        };
+
+        let opened_at = self.now();
+        let sealer = Sealer::new(&key, Direction::ClientToHost);
+        let opener = Opener::new(&key, Direction::HostToClient);
+        drop(key);
+        let Socket { tx, rx } = socket;
+        self.opened(tx, sealer);
+        let closing = self.read(rx, opener).await;
+        {
+            let mut shared = self.lock();
+            shared.open = None;
+            shared.received = Held::default();
+        }
+        match closing {
+            Some(closing) => Attempt::Closed(closing),
+            None => {
+                let lasted = self.now().saturating_sub(opened_at);
+                let lasted = Duration::from_millis(lasted);
+                Attempt::Dropped { lasted }
+            }
+        }
+    }
+
+    /// Asks the backend what `effect` asks, while the view's unlock lasts:
+    /// or how the attempt ends.
+    async fn ask<T>(
+        &self,
+        effect: impl FnOnce(DesktopAnswer<T>) -> Effect,
+    ) -> Result<T, Attempt> {
+        if !self.unlocked() {
+            return Err(Attempt::Closed(locked()));
+        }
+        let (answer, answered) = oneshot::channel();
+        self.client.run(vec![effect(answer)]);
+        match answered.await {
+            Ok(answer) => answer.map_err(Attempt::from),
+            // The account locked, or the client stopped.
+            Err(_) => Err(Attempt::Closed(locked())),
+        }
+    }
+
+    /// Hands on what the stream sends, opened, until it ends: why the view
+    /// closes, or `None` if the stream dropped.
+    async fn read(
+        &self,
+        mut rx: Receiver<SocketMessage>,
+        mut opener: Opener,
+    ) -> Option<Closing> {
+        let platform = &self.client.platform;
+        let mut look = platform.sleep(LOOK_EVERY);
+        loop {
+            let arrived = match future::select(rx.next(), look).await {
+                Either::Left((message, pending)) => {
+                    look = pending;
+                    Some(message)
+                }
+                Either::Right(((), _)) => {
+                    look = platform.sleep(LOOK_EVERY);
+                    None
+                }
+            };
+            // Each turn, a message's or the look's, checks the unlock, so
+            // that neither a busy screen nor a still one outlasts it.
+            if !self.unlocked() {
+                return Some(locked());
+            }
+            let Some(message) = arrived else {
+                continue;
+            };
+            let sealed = match message {
+                Some(SocketMessage::Binary(sealed)) => sealed,
+                // The host sends nothing but sealed messages.
+                Some(SocketMessage::Text(_)) =>
+                    return Some((
+                        DesktopClosed::Tampered,
+                        words::TAMPERED.into(),
+                    )),
+                Some(SocketMessage::Close { .. }) | None => return None,
+            };
+            let Ok(payload) = opener.open(sealed) else {
+                return Some((DesktopClosed::Tampered, words::TAMPERED.into()));
+            };
+            if !self.receive(payload) {
+                return None;
+            }
+        }
+    }
+
+    /// The screen opened, with `tx` to send on, sealed by `sealer`.
+    fn opened(&self, tx: UnboundedSender<SocketMessage>, sealer: Sealer) {
+        let now = self.now();
+        {
+            let mut shared = self.lock();
+            shared.opens += 1;
+            shared.step = DesktopStep::Open;
+            shared.open = Some(Open {
+                n: shared.opens,
+                tx,
+                sealer,
+                // The relay marks the desktop active as it opens the stream.
+                reported_at_ms: now,
+                unreported: false,
+            });
+        }
+        self.kick();
+    }
+
+    /// Holds `payload` for the UI: whether it fits.
+    fn receive(&self, payload: Vec<u8>) -> bool {
+        if !self.lock().received.push(payload) {
+            return false;
+        }
+        self.kick();
+        true
+    }
+
+    fn set_step(&self, step: DesktopStep) {
+        self.lock().step = step;
+        self.kick();
+    }
+
+    fn kick(&self) {
+        let kick = self.lock().kick.take();
+        if let Some(kick) = kick {
+            let _ = kick.send(());
+        }
+    }
+
+    /// Closes the view for `closing`, unless it closed already: ends its
+    /// task, and its stream.
+    fn close_with(&self, closing: Closing) {
+        let driver = {
+            let mut shared = self.lock();
+            if shared.closed.is_some() {
+                return;
+            }
+            shared.closed = Some(closing);
+            shared.open = None;
+            shared.received = Held::default();
+            shared.driver.take()
+        };
+        if let Some(driver) = driver {
+            driver.abort();
+        }
+        self.kick();
+    }
+}
+
+impl Held {
+    /// Holds `payload`: whether it fits under [`MAX_HELD`].
+    fn push(&mut self, payload: Vec<u8>) -> bool {
+        if self.len + payload.len() > MAX_HELD {
+            return false;
+        }
+        self.len += payload.len();
+        self.payloads.push_back(payload);
+        true
+    }
+
+    /// The oldest payloads, joined up to [`MAX_MESSAGE`] bytes, for one
+    /// event: small enough that noVNC, which queues at most 40 MiB, takes
+    /// each whole.
+    fn take(&mut self) -> Option<Vec<u8>> {
+        let mut data = self.payloads.pop_front()?;
+        while let Some(next) = self.payloads.front()
+            && data.len() + next.len() <= MAX_MESSAGE
+        {
+            data.extend_from_slice(next);
+            self.payloads.pop_front();
+        }
+        self.len -= data.len();
+        Some(data)
+    }
+}
+
+impl Shared {
+    /// A new kick, which wakes the `next` that waits on it.
+    fn kick(&mut self) -> oneshot::Receiver<()> {
+        let (kick, kicked) = oneshot::channel();
+        self.kick = Some(kick);
+        kicked
+    }
+}
+
+impl Open {
+    /// Tells the relay the person gave input, as of `now`.
+    fn report(&mut self, now: u64) {
+        let report = SocketMessage::Text(INPUT_REPORT.to_owned());
+        let _ = self.tx.unbounded_send(report);
+        self.reported_at_ms = now;
+        self.unreported = false;
+    }
+}
+
+impl From<DesktopFailure> for Attempt {
+    fn from(failure: DesktopFailure) -> Self {
+        match failure {
+            DesktopFailure::Asleep =>
+                Self::Closed((DesktopClosed::Slept, words::SLEPT.into())),
+            DesktopFailure::Untrusted { why } =>
+                Self::Closed((DesktopClosed::Untrusted, why)),
+            DesktopFailure::Failed { why } => Self::Failed { why },
+        }
+    }
+}
+
+/// The stream's bytes stay out of a `Debug` output.
+impl fmt::Debug for DesktopViewEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Step { step } =>
+                f.debug_struct("Step").field("step", step).finish(),
+            Self::Data { data } => f
+                .debug_struct("Data")
+                .field("len", &data.len())
+                .finish_non_exhaustive(),
+            Self::Closed { cause, why } => f
+                .debug_struct("Closed")
+                .field("cause", cause)
+                .field("why", why)
+                .finish(),
+        }
+    }
+}
+
+/// Why a view closes once the account locked or signed out.
+fn locked() -> Closing {
+    (DesktopClosed::Failed, ErrorView::locked().message)
+}
+
+mod words {
+    /// What a view says once the UI closed it.
+    pub(super) const CLOSED: &str = "Closed.";
+    pub(super) const SLEPT: &str = "The desktop went to sleep.";
+    pub(super) const DROPPED: &str = "The connection to the desktop closed.";
+    pub(super) const TAMPERED: &str =
+        "A message from the host failed to verify, so the desktop closed.";
+    pub(super) const NOT_CLOUD: &str = "Only a cloud home has a desktop.";
+    pub(super) const UNWOKEN: &str = "The desktop didn't wake. Try again.";
+}

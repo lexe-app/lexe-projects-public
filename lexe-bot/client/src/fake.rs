@@ -146,6 +146,7 @@ use crate::{
         helpers::{OFFER_CONNECTION, offered},
     },
     credit,
+    desktop_view::{DesktopAnswer, DesktopFailure},
     email::check_email,
     intent::{Intent, Secret},
     keys::Keys,
@@ -1016,6 +1017,10 @@ impl Backend for FakeBackend {
             Effect::Download { hash, answer } => Box::pin(async move {
                 let _ = answer.send(ctx.download(&hash));
             }),
+            Effect::DesktopHost { answer } =>
+                return helpers::no_desktop(answer),
+            Effect::DesktopStream { answer, .. } =>
+                return helpers::no_desktop(answer),
         };
         inner.platform.spawn(task);
     }
@@ -7112,6 +7117,12 @@ mod helpers {
             rest = after;
         }
         pieces
+    }
+
+    /// Answers a desktop view's ask: the fake has no desktop to show.
+    pub(super) fn no_desktop<T>(answer: DesktopAnswer<T>) {
+        let why = "The fake has no desktop.".to_owned();
+        let _ = answer.send(Err(DesktopFailure::Failed { why }));
     }
 }
 

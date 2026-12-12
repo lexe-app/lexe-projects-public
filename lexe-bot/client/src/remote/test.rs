@@ -144,6 +144,7 @@ use crate::{
 
 mod attach;
 mod blobs;
+mod desktop_view;
 mod disk;
 mod enclaves;
 mod files;
@@ -277,6 +278,8 @@ struct Servers {
     hold_attestations: bool,
     /// Attests the desktop's host for another nonce, which fails its check.
     misattest: bool,
+    /// The desktop's screen, as its host serves it.
+    screen: desktop_view::FakeScreen,
     /// Signs the host's provision key with a key other than its attested
     /// one.
     other_key_signs: bool,
@@ -697,6 +700,10 @@ impl Servers {
             (Method::Get, "/api/v1/keys/handoffs") => Ok(json!(Handoffs {
                 links: self.handoffs.clone(),
             })),
+            (Method::Post, path)
+                if path.starts_with("/api/v1/relay/")
+                    && path.ends_with("/session") =>
+                self.agree_session(&body),
             (Method::Get | Method::Post, path) if path.ends_with("/attest") =>
                 attest_nonce(request, &body).and_then(|n| self.attest(&n)),
             (Method::Post, path) if path.ends_with("/provision/key") =>
@@ -3356,7 +3363,8 @@ impl Platform for TestPlatform {
         })
     }
 
-    /// The live log, or the relay's client end to a fake `lexebot`.
+    /// The live log, the relay's client end to a fake `lexebot`, or a
+    /// desktop's screen.
     fn connect(
         &self,
         url: String,
@@ -3364,6 +3372,9 @@ impl Platform for TestPlatform {
         _read_idle: Duration,
     ) -> BoxFuture<'static, Result<Socket, PlatformError>> {
         let servers = self.servers.clone();
+        if url.contains("/desktop?session=") {
+            return desktop_view::connect(servers, &self.native, &url);
+        }
         if servers.lock().unwrap().bot_down.is_some() {
             let refused = PlatformError::Network("Connection refused".into());
             return Box::pin(async { Err(refused) });

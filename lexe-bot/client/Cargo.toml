@@ -40,6 +40,7 @@ fast_qr = { workspace = true }
 futures-channel = { workspace = true }
 futures-core = { workspace = true }
 pulldown-cmark = { workspace = true }
+ring = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -111,7 +112,6 @@ lexe-bot-core = { path = "../core", features = ["test-utils"] }
 futures-util = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }
-ring = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",
