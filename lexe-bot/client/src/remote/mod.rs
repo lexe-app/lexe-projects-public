@@ -219,6 +219,12 @@ struct StoredAccount {
     email: Option<String>,
     kdf: KdfParams,
     sealed_seed: SealedSeed,
+    /// The account's sign-in generation when the device signed in, or last
+    /// changed the password: a token's answer with a later one means the
+    /// password changed since. Absent, as a device
+    /// signed in before there was one keeps it, it is 0.
+    #[serde(default)]
+    sign_in_generation: u64,
 }
 
 /// An error as the device keeps it, apart from [`ErrorView`], which changes
@@ -1359,6 +1365,10 @@ impl Ctx {
     /// other devices share. So one request mints it while the rest wait.
     /// Once lexe.bot says that no account has the key, it fails at once
     /// until [`UnknownKey`]'s wait ends, then asks again.
+    ///
+    /// A mint whose answer says that the password changed since this device
+    /// signed in, or last changed it, keeps no token: lexe.bot hears nothing
+    /// more from the session, which signs out as if its account were reset.
     async fn token(&self) -> Result<String, TaskError> {
         let unknown = || TaskError::Other(ErrorView::account_unknown());
         let (now, _minting) = loop {
@@ -1375,13 +1385,10 @@ impl Ctx {
                 {
                     return Err(unknown());
                 }
-                let Some(waiting) = shared.minting.as_mut() else {
-                    shared.minting = Some(Vec::new());
-                    break (now, Minting(self));
-                };
-                let (done, minted) = oneshot::channel();
-                waiting.push(done);
-                minted
+                match self.start_mint(&mut shared) {
+                    Ok(minting) => break (now, minting),
+                    Err(minted) => minted,
+                }
             };
             // Whether or not that mint got a token, look again.
             let _ = minted.await;
@@ -1402,11 +1409,46 @@ impl Ctx {
         };
         let mut shared = self.lock();
         shared.unknown_key = None;
+        let account = shared.account.as_ref();
+        let signed_in = account.map_or(0, |a| a.sign_in_generation);
+        if response.sign_in_generation > signed_in {
+            drop(shared);
+            if let Some(gone) = self.bot.gone() {
+                gone.tell(ErrorView::password_changed());
+            }
+            return Err(TaskError::Stopped);
+        }
         shared.token = Some(Token {
             token: response.token.clone(),
             expires_at: response.expires_at,
         });
         Ok(response.token)
+    }
+
+    /// Holds off every mint of lexe.bot's token until dropped, once none is
+    /// in flight, so that the next mint follows what this task does.
+    async fn hold_mints(&self) -> Minting<'_> {
+        loop {
+            let minted = match self.start_mint(&mut self.lock()) {
+                Ok(minting) => return minting,
+                Err(minted) => minted,
+            };
+            let _ = minted.await;
+        }
+    }
+
+    /// Marks a mint in flight, unless one is: then what tells when it ends.
+    fn start_mint(
+        &self,
+        shared: &mut Shared,
+    ) -> Result<Minting<'_>, oneshot::Receiver<()>> {
+        let Some(waiting) = shared.minting.as_mut() else {
+            shared.minting = Some(Vec::new());
+            return Ok(Minting(self));
+        };
+        let (done, minted) = oneshot::channel();
+        waiting.push(done);
+        Err(minted)
     }
 }
 

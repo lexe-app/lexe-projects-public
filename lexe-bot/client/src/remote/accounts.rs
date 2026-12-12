@@ -10,12 +10,12 @@ use lexe_bot_core::{
         CloudSponsorResponse, DeleteAccountRequest, EmailRequest, Empty,
         FlowResponse, HomeStatus, LinkRequest, LinkResponse, LoginCodeRequest,
         LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, MailedCode, PutHomeRequest, RecoverStartRequest,
-        RecoverStartResponse, RecoveryPair, RemoveEmailRequest, Renewal,
-        ResetRequest, ResetResponse, ResetStartRequest, SetEmailRequest,
-        SetPasswordRequest, SetRecoveryRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupCodeResponse, SignupRequest, SignupResponse,
-        WaitlistJoinRequest,
+        LoginStartResponse, MailedCode, PasswordProof, PasswordResponse,
+        PutHomeRequest, RecoverStartRequest, RecoverStartResponse,
+        RecoveryPair, RemoveEmailRequest, Renewal, ResetRequest, ResetResponse,
+        ResetStartRequest, SetEmailRequest, SetPasswordRequest,
+        SetRecoveryRequest, SignedPayload, SignedRequest, SignupCodeRequest,
+        SignupCodeResponse, SignupRequest, SignupResponse, WaitlistJoinRequest,
     },
     ids::{AccountNumber, HomeId},
     keys::{
@@ -489,11 +489,13 @@ impl Ctx {
             home,
         };
         self.keep_json(Self::MADE_HOME, Some(&made)).await?;
+        // A new password, as a sign-up's or a reset's, starts the count.
         let account = StoredAccount {
             number,
             email,
             kdf: unfinished.kdf,
             sealed_seed: unfinished.sealed_seed,
+            sign_in_generation: 0,
         };
         self.keep(epoch, &account, &keys).await?;
         self.keep_sign_up(None).await?;
@@ -761,6 +763,7 @@ impl Ctx {
                 email: None,
                 kdf: start.kdf,
                 sealed_seed: sealed.sealed_seed,
+                sign_in_generation: sealed.sign_in_generation,
             };
             self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
@@ -991,6 +994,7 @@ impl Ctx {
             email: found.email,
             kdf: kdf.clone(),
             sealed_seed: sealed.sealed_seed,
+            sign_in_generation: sealed.sign_in_generation,
         };
         self.keep(epoch, &account, &keys).await?;
         Ok((account, keys))
@@ -1211,15 +1215,20 @@ impl Ctx {
                 kdf: kdf.clone(),
                 auth_secret: stretched.auth(),
                 sealed_seed: sealed_seed.clone(),
+                proof: PasswordProof::RecoveryId(code.derive_recovery_id()),
             };
-            self.bot
-                .put::<_, Empty>("/account/password", &request, Some(&token))
-                .await?;
+            let changed = self.bot.put::<_, PasswordResponse>(
+                "/account/password",
+                &request,
+                Some(&token),
+            );
+            let changed = changed.await?;
             let account = StoredAccount {
                 number,
                 email: found.email,
                 kdf,
                 sealed_seed,
+                sign_in_generation: changed.sign_in_generation,
             };
             self.keep(epoch, &account, &keys).await?;
             Ok::<_, TaskError>((account, keys))
@@ -1712,24 +1721,89 @@ impl Ctx {
                 kdf: kdf.clone(),
                 auth_secret: new.auth(),
                 sealed_seed: sealed_seed.clone(),
+                proof: PasswordProof::AuthSecret(old.auth()),
             };
             let token = ctx.token().await?;
-            ctx.bot
-                .put::<_, Empty>("/account/password", &request, Some(&token))
-                .await?;
+            // The change ends the account key's other tokens, and closes
+            // this device's sockets too. So no token is minted until the
+            // device has the generation the change counted, which the
+            // mint's answer then says.
+            let minting = ctx.hold_mints().await;
+            let changed = ctx.bot.put::<_, PasswordResponse>(
+                "/account/password",
+                &request,
+                Some(&token),
+            );
+            let sign_in_generation = match changed.await {
+                Ok(changed) => changed.sign_in_generation,
+                // An answer lost may hide a change that went through, which
+                // the device then keeps as if the answer had come.
+                Err(e) if e.unanswered() =>
+                    ctx.confirmed_change(&account, &kdf).await.ok_or(e)?,
+                Err(e) => return Err(e.into()),
+            };
             // The account as the server now has it, and the seed unless the
             // device locked meanwhile.
             let account = StoredAccount {
                 kdf,
                 sealed_seed,
+                sign_in_generation,
                 ..account
             };
+            // The next mint compares with the new generation, unless the
+            // device locked or signed out meanwhile.
+            {
+                let mut shared = self.lock();
+                if shared.epoch == epoch {
+                    shared.account = Some(account.clone());
+                }
+            }
+            drop(minting);
             self.keep_account(&account).await?;
             self.keep_seed(epoch, &Keys::new(seed)).await?;
             Ok::<_, TaskError>(())
         };
         let error = changed.await.err().map(|e| e.view());
         self.update(|state| state.password_changed(error));
+    }
+
+    /// The sign-in generation that this device's change of `account`'s
+    /// password counted, if one whose answer was lost went through: a mint
+    /// says a generation above the one `account` keeps, and lexe.bot's
+    /// parameters for the password, which each change draws anew, are then
+    /// still `kdf`, those the change sent, so no other change came since.
+    /// `None` if either read fails or says otherwise. The generation must be
+    /// above, as a change still in flight may land after the mint, which
+    /// then says the one from before it; and the mint comes first, as a
+    /// change by another device between the two reads would otherwise go
+    /// unseen.
+    async fn confirmed_change(
+        &self,
+        account: &StoredAccount,
+        kdf: &KdfParams,
+    ) -> Option<u64> {
+        let now = self.now_secs();
+        let signed = self
+            .with_keys(|keys| auth_request(&keys.account, now))
+            .ok()?;
+        let minted = self.bot.post::<_, AuthResponse>("/auth", &signed, None);
+        let minted = minted.await.ok()?;
+        if minted.sign_in_generation <= account.sign_in_generation {
+            return None;
+        }
+        let request = LoginStartRequest::Account(account.number);
+        let start = self.bot.post::<_, LoginStartResponse>(
+            "/login/start",
+            &request,
+            None,
+        );
+        let confirmed = start.await.ok()?.kdf == *kdf;
+        if confirmed {
+            tracing::info!(
+                "A password change whose answer was lost went through"
+            );
+        }
+        confirmed.then_some(minted.sign_in_generation)
     }
 
     // --- The recovery code --- //
@@ -2212,9 +2286,9 @@ impl Ctx {
     // --- Helpers --- //
 
     /// Clears what a failed clear left on the device: the account it
-    /// forgot as deleted or reset, with its replica and outbox. Signing up,
-    /// in or recovering runs this before keeping anything, so that no
-    /// account is kept over another's.
+    /// forgot as deleted, reset or given a new password, with its replica
+    /// and outbox. Signing up, in or recovering runs this before keeping
+    /// anything, so that no account is kept over another's.
     async fn clear_leftover(&self) -> Result<(), TaskError> {
         // A failed clear keeps every value, so an account record kept while
         // the client is signed out says one failed.

@@ -713,6 +713,14 @@ impl ErrorView {
         Self::new(ErrorKind::AccountReset, message)
     }
 
+    /// Why the session ended: the password was changed since this device
+    /// signed in.
+    pub(crate) fn password_changed() -> Self {
+        let message = "Your password was changed. Sign in with the new \
+                       password.";
+        Self::new(ErrorKind::PasswordChanged, message)
+    }
+
     /// lexe.bot has no account with this device's account key, as when its
     /// data was wiped, or restored from before the account was made. The
     /// device stays signed in, with all it keeps, until the user signs out.
@@ -919,6 +927,10 @@ pub enum ErrorKind {
     /// device signed in. As why a session signed out, it is a notice, not a
     /// failure.
     AccountReset,
+    /// The account's password was changed since this device signed in, or
+    /// last changed it. As why a session signed out, it is a notice, not a
+    /// failure.
+    PasswordChanged,
     /// A mailed link that is unknown, expired or used: the sign-in page can
     /// mail another.
     LinkGone,

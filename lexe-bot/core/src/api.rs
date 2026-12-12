@@ -31,7 +31,8 @@
 //! - `POST /v1/waitlist/join`: [`WaitlistJoinRequest`] → [`Empty`].
 //! - `POST /v1/waitlist/confirm`: [`LinkRequest`] → [`Empty`].
 //! - `POST /v1/waitlist/leave`: [`LinkRequest`] → [`Empty`].
-//! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] → [`Empty`].
+//! - `PUT /v1/account/password`, account: [`SetPasswordRequest`] →
+//!   [`PasswordResponse`].
 //! - `PUT /v1/account/recovery`, account: [`SetRecoveryRequest`] → [`Empty`].
 //! - `POST /v1/account/delete`, account: [`DeleteAccountRequest`] → [`Empty`].
 //! - `GET /v1/account`, account: → [`Account`].
@@ -409,6 +410,10 @@ pub enum LoginFinishRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LoginFinishResponse {
     pub sealed_seed: SealedSeed,
+    /// As [`AuthResponse::sign_in_generation`], which the device signs in
+    /// at. 0 when absent, as from an older server.
+    #[serde(default)]
+    pub sign_in_generation: u64,
 }
 
 /// `POST /v1/auth`'s response.
@@ -419,16 +424,46 @@ pub struct AuthResponse {
     pub token: String,
     /// Unix seconds.
     pub expires_at: u64,
+    /// How many times the account's password has changed since its secret
+    /// was made, at sign-up or its last reset, as the token was minted. A
+    /// device that signed in at a lower one was signed out by a change on
+    /// another device. 0 when absent, as from an older server.
+    #[serde(default)]
+    pub sign_in_generation: u64,
 }
 
 /// `PUT /v1/account/password`: a new password, or the old one after
 /// unlocking with the recovery code. Everything sealed under the old
-/// password is replaced at once.
+/// password is replaced at once. A token alone is any device left unlocked,
+/// so `proof` proves the user again. The change signs out the account's
+/// other devices, by ending their tokens, and raises the account's
+/// [`AuthResponse::sign_in_generation`]; its homes go on.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SetPasswordRequest {
     pub kdf: KdfParams,
     pub auth_secret: AuthSecret,
     pub sealed_seed: SealedSeed,
+    pub proof: PasswordProof,
+}
+
+/// What proves the user to `PUT /v1/account/password`, tagged by its name.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordProof {
+    /// The current password's auth secret, as at `login/finish`.
+    AuthSecret(AuthSecret),
+    /// In the recovery code's flow, the code's id, as at `recover/start`.
+    RecoveryId(RecoveryId),
+}
+
+/// `PUT /v1/account/password`'s response.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PasswordResponse {
+    /// The account's [`AuthResponse::sign_in_generation`] from the change
+    /// on, which the device that made it signs in at. 0 when absent, as
+    /// from an older server.
+    #[serde(default)]
+    pub sign_in_generation: u64,
 }
 
 /// `PUT /v1/account/recovery`: replaces the account's recovery code, or
@@ -3782,22 +3817,77 @@ mod test {
         };
         let json = json!({ "auth_secret": "01".repeat(32) });
         assert_eq!(serde_json::to_value(&delete).unwrap(), json);
+        let finish = LoginFinishResponse {
+            sealed_seed: SealedSeed(vec![1]),
+            sign_in_generation: 2,
+        };
         assert_round_trips(
-            &LoginFinishResponse {
-                sealed_seed: SealedSeed(vec![1]),
-            },
-            json!({ "sealed_seed": "01" }),
+            &finish,
+            json!({ "sealed_seed": "01", "sign_in_generation": 2 }),
         );
 
         let auth = AuthResponse {
             token: "secret".to_owned(),
             expires_at: NOW,
+            sign_in_generation: 2,
         };
         assert_round_trips(
             &auth,
-            json!({ "token": "secret", "expires_at": NOW }),
+            json!({
+                "token": "secret",
+                "expires_at": NOW,
+                "sign_in_generation": 2,
+            }),
         );
         assert!(!format!("{auth:?}").contains("secret"));
+
+        // An older server's answers carry no generation, which reads as 0.
+        let old = json!({ "sealed_seed": "01" });
+        let old = serde_json::from_value::<LoginFinishResponse>(old).unwrap();
+        assert_eq!(old.sign_in_generation, 0);
+        let old = json!({ "token": "secret", "expires_at": NOW });
+        let old = serde_json::from_value::<AuthResponse>(old).unwrap();
+        assert_eq!(old.sign_in_generation, 0);
+        let old = serde_json::from_value::<PasswordResponse>(json!({}));
+        assert_eq!(old.unwrap().sign_in_generation, 0);
+        assert_round_trips(
+            &PasswordResponse {
+                sign_in_generation: 3,
+            },
+            json!({ "sign_in_generation": 3 }),
+        );
+
+        // The proof sits beside the new password, tagged by its name, and
+        // none is no request.
+        let set_password = |proof| SetPasswordRequest {
+            kdf: signup().kdf,
+            auth_secret: AuthSecret::new(Secret::new([4; 32])),
+            sealed_seed: SealedSeed(vec![5; 3]),
+            proof,
+        };
+        let by_password =
+            set_password(PasswordProof::AuthSecret(auth_secret()));
+        let mut json = json!({
+            "kdf": serde_json::to_value(signup().kdf).unwrap(),
+            "auth_secret": "04".repeat(32),
+            "sealed_seed": "050505",
+            "proof": { "auth_secret": "01".repeat(32) },
+        });
+        assert_eq!(serde_json::to_value(&by_password).unwrap(), json);
+        let by_code = set_password(PasswordProof::RecoveryId(RecoveryId::new(
+            Secret::new([6; 32]),
+        )));
+        let by_code_json = json!({ "recovery_id": "06".repeat(32) });
+        let value = serde_json::to_value(&by_code).unwrap();
+        assert_eq!(value["proof"], by_code_json);
+        for request in [by_password, by_code] {
+            let debug = format!("{request:?}");
+            for secret in ["01", "04", "06"] {
+                assert!(!debug.contains(&secret.repeat(3)), "{debug}");
+            }
+        }
+        json.as_object_mut().unwrap().remove("proof");
+        assert!(serde_json::from_value::<SetPasswordRequest>(json).is_err());
 
         let home = HomeStatus {
             home: HomeId::from_array([1; 16]),

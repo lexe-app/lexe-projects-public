@@ -382,6 +382,11 @@ impl Ctx {
                 Ok(Ended::Closed { useful: true }) =>
                     backoff = Duration::from_secs(1),
                 Ok(Ended::Closed { useful: false }) => (),
+                // The token ended, as a password change ends those of the
+                // account's devices, so the next is minted, whose answer
+                // tells whether this device must sign out.
+                Err(e) if e.bot_kind() == Some(BotErrorKind::Unauthorized) =>
+                    self.lock().token = None,
                 Err(e) => {
                     let error = e.retrying_view();
                     self.set_sync(SyncState::Offline { error });

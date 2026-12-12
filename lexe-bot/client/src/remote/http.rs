@@ -115,6 +115,11 @@ impl Http {
         }
     }
 
+    /// Whom this API tells that the unlocked account is gone, if anyone.
+    pub fn gone(&self) -> Option<&Gone> {
+        self.gone.as_ref()
+    }
+
     /// lexe.bot's refusal, if `message` closes one of its sockets with one:
     /// a 1008, with its `{ code, msg, data }` as the reason. Tells whom the
     /// refusal concerns, as a refused request does.

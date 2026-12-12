@@ -1197,7 +1197,12 @@ async fn auth(
     }
     let token = fake.mint_token();
     let expires_at = time::now_secs() + u64::from(request.lifetime_secs);
-    Json(AuthResponse { token, expires_at }).into_response()
+    let response = AuthResponse {
+        token,
+        expires_at,
+        sign_in_generation: 0,
+    };
+    Json(response).into_response()
 }
 
 async fn append(
@@ -1462,6 +1467,7 @@ async fn login_finish(
     }
     let response = LoginFinishResponse {
         sealed_seed: password.sealed_seed,
+        sign_in_generation: 0,
     };
     Json(response).into_response()
 }

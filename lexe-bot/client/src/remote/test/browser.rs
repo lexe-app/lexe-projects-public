@@ -255,3 +255,36 @@ async fn a_tab_letting_go_keeps_the_seed() {
     watch.until("let go", elsewhere).await;
     assert!(seed_kept(&platform).await);
 }
+
+/// A browser kept unlocked through a password change on another device is
+/// signed out at its first token once it starts again, and forgets the
+/// seed it kept, so the next start is signed out too.
+#[tokio::test]
+async fn a_change_elsewhere_forgets_the_kept_seed() {
+    let (client, platform, mut watch) = browser_client();
+    sign_up(&client, &mut watch).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    drop(watch);
+    drop(client);
+
+    let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
+    let new = "another long and unusual passphrase";
+    change_password(&other, &mut other_watch, PASSWORD, new).await;
+    assert!(seed_kept(&platform).await);
+
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch
+        .until("signed out", forgotten(ErrorView::password_changed()))
+        .await;
+    assert!(!seed_kept(&platform).await);
+    let (_client, mut watch) = reload(client, watch, &platform);
+    watch
+        .until("signed out", |w| {
+            matches!(
+                w.session,
+                Some(SessionView::SignedOut { error: None, .. })
+            )
+        })
+        .await;
+}

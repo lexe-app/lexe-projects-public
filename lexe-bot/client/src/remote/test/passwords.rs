@@ -1,0 +1,260 @@
+//! A password change, which signs out the account's other devices: each
+//! learns of it at its next token, and forgets the account as after a
+//! reset. The device that changed it stays in.
+
+use super::*;
+
+const NEW_PASSWORD: &str = "another long and unusual passphrase";
+
+fn live(w: &Watch) -> bool {
+    w.sync() == Some(&SyncState::Live)
+}
+
+/// The sign-in generation that `platform` keeps of its account, if any.
+async fn kept_generation(platform: &TestPlatform) -> Option<u64> {
+    let kept = platform.native.load("account".to_owned()).await.unwrap()?;
+    let kept = serde_json::from_slice::<Value>(&kept).unwrap();
+    kept["sign_in_generation"].as_u64()
+}
+
+/// The other device is signed out at its next token, saying why, and
+/// forgets the account. The device that changed the password goes on,
+/// without a new sign-in: its sockets, which the change closed, open again
+/// with a token minted at the new generation.
+#[tokio::test]
+async fn a_change_signs_out_the_other_devices() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (_other, mut other_watch, other) =
+        sign_in_elsewhere_with(&platform, number, config()).await;
+    other_watch.until("live", live).await;
+    watch.until("live", live).await;
+    let sockets = platform.servers().live.len();
+
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    other_watch
+        .until("signed out", forgotten(ErrorView::password_changed()))
+        .await;
+    assert_eq!(other.native.load("account".to_owned()).await.unwrap(), None);
+
+    assert_eq!(kept_generation(&platform).await, Some(1));
+    poll_until("the live log again", async || {
+        platform.servers().live.len() > sockets
+    })
+    .await;
+    watch.until("live", live).await;
+    assert!(Watch::ready(&watch));
+    let before = platform.servers().urls.len();
+    client.dispatch(Intent::OpenCredits);
+    poll_until("a request", async || {
+        let servers = platform.servers();
+        servers.urls[before..]
+            .iter()
+            .any(|url| url.contains("/v1/credits"))
+    })
+    .await;
+    assert!(Watch::ready(&watch));
+}
+
+/// A change whose answer was lost after it went through is confirmed by
+/// the device, which then goes on as if the answer had come: it keeps the
+/// new password and generation, and stays in.
+#[tokio::test]
+async fn a_change_whose_answer_was_lost_is_confirmed() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("live", live).await;
+    platform.servers().lose_password_answer = true;
+
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(platform.servers().accounts[&number].sign_in_generation, 1);
+    assert_eq!(kept_generation(&platform).await, Some(1));
+    watch.until("live", live).await;
+    relock(&client, &mut watch, NEW_PASSWORD).await;
+    watch.until("live", live).await;
+}
+
+/// A change whose answer was lost, confirmed by a mint that says the
+/// generation the device keeps while `login/start` says the parameters the
+/// change sent, as when one still in flight lands between the two reads, is
+/// not kept: the device says it failed, and the old password still opens
+/// what it keeps.
+#[tokio::test]
+async fn a_change_confirmed_at_the_kept_generation_is_not_kept() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("live", live).await;
+    platform.servers().unlanded_password = true;
+
+    client.dispatch(Intent::ChangePassword {
+        current: Secret::new(PASSWORD),
+        password: Secret::new(NEW_PASSWORD),
+    });
+    watch
+        .until("failed", |w| matches!(w.password_changed, Some(Some(_))))
+        .await;
+    // Unread, if the mint alone failed the confirmation.
+    platform.servers().unlanded_kdf = None;
+    assert_eq!(platform.servers().accounts[&number].sign_in_generation, 0);
+    assert_eq!(kept_generation(&platform).await, Some(0));
+    relock(&client, &mut watch, PASSWORD).await;
+    watch.until("live", live).await;
+}
+
+/// A change that never landed, its outcome unknown to the device, changes
+/// nothing: the device says it failed, and the old password still opens
+/// the account.
+#[tokio::test]
+async fn a_change_that_never_landed_changes_nothing() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let failure = ("/v1/account/password", 503, unknown_refusal());
+    platform.servers().refuse_on = Some(failure);
+
+    client.dispatch(Intent::ChangePassword {
+        current: Secret::new(PASSWORD),
+        password: Secret::new(NEW_PASSWORD),
+    });
+    watch
+        .until("failed", |w| matches!(w.password_changed, Some(Some(_))))
+        .await;
+    platform.servers().refuse_on = None;
+    assert_eq!(platform.servers().accounts[&number].sign_in_generation, 0);
+    assert_eq!(kept_generation(&platform).await, Some(0));
+    relock(&client, &mut watch, PASSWORD).await;
+    watch.until("live", live).await;
+}
+
+/// Locks `client`, then unlocks it with `password`.
+async fn relock(client: &Client, watch: &mut Watch, password: &str) {
+    client.dispatch(Intent::Lock);
+    watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { .. }))
+        })
+        .await;
+    client.dispatch(Intent::Unlock {
+        password: Secret::new(password),
+    });
+    watch.until("ready", Watch::ready).await;
+}
+
+/// Of two changes close together, the first to reach lexe.bot ends the
+/// other device's token, so that one is signed out, and the first's device
+/// stays in with its password.
+#[tokio::test]
+async fn two_changes_close_together() {
+    let (first, platform, mut first_watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (second, mut second_watch) = sign_in_elsewhere(&platform, number).await;
+
+    let third = "a third long and unusual passphrase";
+    for (client, password) in [(&first, NEW_PASSWORD), (&second, third)] {
+        client.dispatch(Intent::ChangePassword {
+            current: Secret::new(PASSWORD),
+            password: Secret::new(password),
+        });
+    }
+    let signed_out = forgotten(ErrorView::password_changed());
+    let settled = |w: &Watch| w.password_changed == Some(None) || signed_out(w);
+    first_watch.until("the first settled", settled).await;
+    second_watch.until("the second settled", settled).await;
+    let out = [&first_watch, &second_watch].map(signed_out);
+    assert!(out == [false, true] || out == [true, false], "{out:?}");
+    let generation = platform.servers().accounts[&number].sign_in_generation;
+    assert_eq!(generation, 1);
+}
+
+/// A device locked through the change, then unlocked with the old
+/// password, which still opens what it keeps, is signed out at its first
+/// token: what it wrote while lexe.bot refused it never reaches the log.
+#[tokio::test]
+async fn a_device_unlocked_with_the_old_password_sends_nothing() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
+    other_watch.until("live", live).await;
+    let logged = platform.servers().logs[&number].len();
+    let appends = || {
+        let servers = platform.servers();
+        let urls = servers.urls.iter();
+        urls.filter(|url| url.ends_with("/v1/log/append")).count()
+    };
+    let appended = appends();
+
+    platform.servers().refuse_appends = true;
+    other.dispatch(Intent::Send {
+        chat: None,
+        text: "Written offline".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    poll_until("a refused append", async || appends() > appended).await;
+    other.dispatch(Intent::Lock);
+    other_watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { .. }))
+        })
+        .await;
+    platform.servers().refuse_appends = false;
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+
+    other.dispatch(Intent::Unlock {
+        password: Secret::new(PASSWORD),
+    });
+    other_watch
+        .until("signed out", forgotten(ErrorView::password_changed()))
+        .await;
+    assert_eq!(platform.servers().logs[&number].len(), logged);
+}
+
+/// A reset starts the count again, so a change on the device that reset
+/// the account, after a change before the reset, leaves it in.
+#[tokio::test]
+async fn a_reset_between_two_changes() {
+    let (owner, platform) = client();
+    let mut owner_watch = Watch::new(&owner);
+    let (_, number) =
+        signed_up_with_email(&owner, &platform, &mut owner_watch).await;
+    change_password(&owner, &mut owner_watch, PASSWORD, NEW_PASSWORD).await;
+
+    let device = another_device(&platform);
+    let client = Client::new(config(), device);
+    let mut watch = Watch::new(&client);
+    watch.until("start", Watch::started).await;
+    client.ask_reset(EMAIL.to_owned()).await.unwrap();
+    let token = Secret::new(&platform.servers().links[0].token);
+    client.reset(token, Secret::new(PASSWORD)).await.unwrap();
+    owner_watch
+        .until("told", |w| w.signed_out_with(ErrorKind::AccountReset))
+        .await;
+    watch
+        .until("the code", |w| {
+            matches!(w.session, Some(SessionView::RecoveryCode { .. }))
+        })
+        .await;
+    client.dispatch(Intent::RecoveryCodeSaved);
+    watch.until("ready", Watch::ready).await;
+
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    watch.until("live", live).await;
+    assert!(Watch::ready(&watch));
+    let generation = platform.servers().accounts[&number].sign_in_generation;
+    assert_eq!(generation, 1);
+}
+
+/// A server from before the count says none, which reads as 0: a change
+/// goes through, and signs no device out.
+#[tokio::test]
+async fn an_older_server_counts_nothing() {
+    let (client, platform, mut watch) = signed_up().await;
+    platform.servers().old_server = true;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
+
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(kept_generation(&platform).await, Some(0));
+    relock(&other, &mut other_watch, PASSWORD).await;
+    other_watch.until("live", live).await;
+    assert!(Watch::ready(&watch));
+}

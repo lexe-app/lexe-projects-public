@@ -28,17 +28,17 @@ use lexe_bot_core::{
         LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
         LoginStartRequest, LoginStartResponse, MailedCode, NwcCompleteRequest,
         NwcPasteRequest, NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
-        PayMethod as WirePayMethod, Payment, PaymentPurpose,
-        PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
-        PlanState, PlanStatus, PortalResponse, PutDesktopRequest,
-        PutHomeRequest, RELAY_WAITING, ReadResponse, RecoverStartRequest,
-        RecoverStartResponse, RecoveryPair, RemoveEmailRequest, Renewal,
-        RenewalRequest, ResetResponse, ResetStartRequest, SealedRecord,
-        SetEmailRequest, SetPasswordRequest, SetRecoveryRequest, SignedPayload,
-        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
-        TopUpRequest, WaitlistJoinRequest, WakeResponse, WakeTimings,
-        WalletKind as WireWalletKind, WalletStanding as WireStanding,
-        WalletStatus,
+        PasswordProof, PasswordResponse, PayMethod as WirePayMethod, Payment,
+        PaymentPurpose, PaymentState as WireState, Period, PlacedDesktop,
+        PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
+        PutDesktopRequest, PutHomeRequest, RELAY_WAITING, ReadResponse,
+        RecoverStartRequest, RecoverStartResponse, RecoveryPair,
+        RemoveEmailRequest, Renewal, RenewalRequest, ResetResponse,
+        ResetStartRequest, SealedRecord, SetEmailRequest, SetPasswordRequest,
+        SetRecoveryRequest, SignedPayload, SignedRequest, SignupCodeRequest,
+        SignupResponse, TokenMessage, TopUpRequest, WaitlistJoinRequest,
+        WakeResponse, WakeTimings, WalletKind as WireWalletKind,
+        WalletStanding as WireStanding, WalletStatus,
     },
     attach::{AttachMessage, MachineAttach},
     ids::{
@@ -154,6 +154,7 @@ mod first_sync;
 mod halted;
 mod live_view;
 mod opened;
+mod passwords;
 mod quiet;
 mod refused;
 mod secrets;
@@ -202,6 +203,17 @@ struct Servers {
     /// Holds changes of the password, and deletions of the account, until
     /// cleared.
     hold_password: bool,
+    /// Loses the answer to the next change of the password, which goes
+    /// through.
+    lose_password_answer: bool,
+    /// Loses the next change of the password before it lands, keeping its
+    /// parameters in `unlanded_kdf` for the next `login/start` to answer, as
+    /// if it landed between the device's confirming mint and that read.
+    unlanded_password: bool,
+    unlanded_kdf: Option<KdfParams>,
+    /// Answers as lexe.bot did before it counted password changes: no
+    /// answer says a sign-in generation.
+    old_server: bool,
     hold_delete: bool,
     /// Loses the answer to the next deletion of the account, which goes
     /// through.
@@ -516,6 +528,8 @@ struct FakeAccount {
     email: Option<String>,
     /// The mail provider refuses `email`, until it changes.
     email_refused: bool,
+    /// How many times its password changed since it was made or reset.
+    sign_in_generation: u64,
 }
 
 /// A mailed link, as lexe.bot keeps it: it works once.
@@ -576,7 +590,7 @@ impl Servers {
             let token = value.strip_prefix("Bearer ")?;
             (name == "authorization").then(|| token.to_owned())
         });
-        let bearer = token.and_then(|token| self.tokens.get(&token).cloned());
+        let bearer = token.as_ref().and_then(|t| self.tokens.get(t).cloned());
         let body = request.body.clone().unwrap_or_default();
         let path = request.url.split_once("://").unwrap().1;
         let path = &path[path.find('/').unwrap()..];
@@ -648,7 +662,7 @@ impl Servers {
                 self.read_flow(bearer, path),
             (Method::Delete, "/v1/wallet") => self.disconnect_wallet(bearer),
             (Method::Put, "/v1/account/password") =>
-                self.set_password(bearer, &body),
+                self.set_password(token.as_deref(), bearer, &body),
             (Method::Put, "/v1/account/recovery") =>
                 self.set_recovery(bearer, &body),
             (Method::Post, "/v1/account/delete") =>
@@ -800,6 +814,7 @@ impl Servers {
         let account = self.accounts.get_mut(&number).unwrap();
         let old = std::mem::replace(&mut account.pk, pk);
         account.recovery = None;
+        account.sign_in_generation = 0;
         self.reset_keys.push((old, at));
         for bearer in self.tokens.values_mut() {
             if matches!(bearer, Bearer::Bot(of) if *of == number) {
@@ -928,6 +943,7 @@ impl Servers {
                 recovery: Some(signup.recovery),
                 email,
                 email_refused: false,
+                sign_in_generation: 0,
             },
         );
         Ok(json!(SignupResponse { account: number }))
@@ -1078,6 +1094,9 @@ impl Servers {
     }
 
     fn login_start(&mut self, body: &[u8]) -> Answer {
+        if let Some(kdf) = self.unlanded_kdf.take() {
+            return Ok(json!(LoginStartResponse { kdf }));
+        }
         let account = match parse::<LoginStartRequest>(body)? {
             LoginStartRequest::Account(number) => self.live_account(number),
             LoginStartRequest::Email(email) => {
@@ -1111,9 +1130,18 @@ impl Servers {
         };
         let account = account
             .ok_or_else(|| refused(401, BotErrorKind::BadLogin, "Bad login"))?;
-        Ok(json!(LoginFinishResponse {
+        Ok(self.generation_said(json!(LoginFinishResponse {
             sealed_seed: account.sealed_seed.clone(),
-        }))
+            sign_in_generation: account.sign_in_generation,
+        })))
+    }
+
+    /// `answer`, without its sign-in generation where [`Self::old_server`].
+    fn generation_said(&self, mut answer: Value) -> Value {
+        if self.old_server {
+            answer.as_object_mut().unwrap().remove("sign_in_generation");
+        }
+        answer
     }
 
     /// Mails a sign-up code, once the invite passes.
@@ -1338,6 +1366,7 @@ impl Servers {
             recovery: None,
             email: Some(email.to_owned()),
             email_refused: false,
+            sign_in_generation: 0,
         };
         let number = AccountNumber::from_rng(&mut SysRng::new());
         self.accounts.insert(number, account);
@@ -1384,10 +1413,12 @@ impl Servers {
         }
         let token = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
         self.tokens.insert(token.clone(), Bearer::Bot(number));
-        Ok(json!(AuthResponse {
+        let sign_in_generation = self.accounts[&number].sign_in_generation;
+        Ok(self.generation_said(json!(AuthResponse {
             token,
-            expires_at: now + 600
-        }))
+            expires_at: now + 600,
+            sign_in_generation,
+        })))
     }
 
     fn account(&mut self, bearer: Option<Bearer>) -> Answer {
@@ -1427,14 +1458,58 @@ impl Servers {
         }))
     }
 
-    fn set_password(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+    /// Changes the password of the account of `token`, once the request
+    /// proves the current one or the recovery code, as lexe.bot does: the
+    /// change is counted, every other token of the account ends, and the
+    /// devices' sockets close.
+    fn set_password(
+        &mut self,
+        token: Option<&str>,
+        bearer: Option<Bearer>,
+        body: &[u8],
+    ) -> Answer {
         let number = bot_account(bearer)?;
         let request = parse::<SetPasswordRequest>(body)?;
+        if self.old_server {
+            // It took the new password alone, and ended nothing.
+            let account = self.accounts.get_mut(&number).unwrap();
+            account.kdf = request.kdf;
+            account.auth_hash = request.auth_secret.sha256();
+            account.sealed_seed = request.sealed_seed;
+            return Ok(json!({}));
+        }
+        match &request.proof {
+            PasswordProof::AuthSecret(auth_secret) =>
+                self.prove_password(number, auth_secret)?,
+            PasswordProof::RecoveryId(recovery_id) => {
+                let hash = recovery_id.sha256();
+                let recovery = self.accounts[&number].recovery.as_ref();
+                if recovery.is_none_or(|pair| pair.recovery_id.sha256() != hash)
+                {
+                    return Err(refused(401, BotErrorKind::BadLogin, "Bad"));
+                }
+            }
+        }
         let account = self.accounts.get_mut(&number).unwrap();
         account.kdf = request.kdf;
         account.auth_hash = request.auth_secret.sha256();
         account.sealed_seed = request.sealed_seed;
-        Ok(json!({}))
+        account.sign_in_generation += 1;
+        let sign_in_generation = account.sign_in_generation;
+        self.tokens.retain(|kept, bearer| {
+            Some(kept.as_str()) == token
+                || !matches!(bearer, Bearer::Bot(of) if *of == number)
+        });
+        for (of, socket) in self.live.iter_mut().chain(&mut self.relays) {
+            if *of == number {
+                let _ = socket.try_send(ended_close());
+            }
+        }
+        Ok(
+            self.generation_said(json!(PasswordResponse {
+                sign_in_generation
+            })),
+        )
     }
 
     /// Deletes the account, unless the password is another's, or while a
@@ -2560,6 +2635,12 @@ fn deleted_close() -> SocketMessage {
     close_refused(BotErrorKind::AccountDeleted, DELETED)
 }
 
+/// The close of a socket whose token ended, as a password change ends a
+/// device's.
+fn ended_close() -> SocketMessage {
+    close_refused(BotErrorKind::Unauthorized, "Unauthorized")
+}
+
 /// lexe.bot's answer to a key, or its token, from before its account's reset
 /// at `at`.
 fn account_reset(at: u64) -> (u16, ErrorResponse) {
@@ -2789,7 +2870,10 @@ async fn live_log(
             let _ = to_client.try_send(reset_close(at));
             return;
         }
-        _ => return,
+        _ => {
+            let _ = to_client.try_send(ended_close());
+            return;
+        }
     };
     if servers.deleted_accounts.contains(&account) {
         let _ = to_client.try_send(deleted_close());
@@ -3332,6 +3416,15 @@ impl Platform for TestPlatform {
                 .find(|(name, _)| name == version::HEADER)
                 .map(|(_, value)| value.parse::<Software>().unwrap());
             servers.clients.push((request.url.clone(), client));
+            if url.ends_with("/v1/account/password")
+                && servers.unlanded_password
+            {
+                servers.unlanded_password = false;
+                let body = request.body.as_deref().unwrap_or_default();
+                let change = parse::<SetPasswordRequest>(body).unwrap();
+                servers.unlanded_kdf = Some(change.kdf);
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
             let response = servers
                 .refusal(url)
                 .unwrap_or_else(|| servers.handle(&request, now));
@@ -3347,6 +3440,12 @@ impl Platform for TestPlatform {
             if url.ends_with("/v1/account/delete") && servers.lose_delete_answer
             {
                 servers.lose_delete_answer = false;
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
+            if url.ends_with("/v1/account/password")
+                && servers.lose_password_answer
+            {
+                servers.lose_password_answer = false;
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
             if url.ends_with("/v1/account/recovery")
@@ -3885,6 +3984,23 @@ fn signed_out_failing(w: &Watch) -> bool {
             e.message.contains("The disk failed"),
         _ => false,
     }
+}
+
+/// Changes the password on `client`'s device from `current` to `new`, and
+/// waits until it did.
+async fn change_password(
+    client: &Client,
+    watch: &mut Watch,
+    current: &str,
+    new: &str,
+) {
+    client.dispatch(Intent::ChangePassword {
+        current: Secret::new(current),
+        password: Secret::new(new),
+    });
+    watch
+        .until("password changed", |w| w.password_changed == Some(None))
+        .await;
 }
 
 /// Signed out, as the account was deleted or reset, with `notice`.
@@ -11756,6 +11872,7 @@ async fn reads_the_sample_logs() {
                 )),
                 email: None,
                 email_refused: false,
+                sign_in_generation: 0,
             };
             servers.accounts.insert(number, account);
             let entries = sample.entries.iter();
