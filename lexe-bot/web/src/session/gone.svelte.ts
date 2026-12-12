@@ -1,10 +1,10 @@
 /**
- * That the account was deleted, or reset, as the start screen's notice, in
- * every tab of this origin. The core tells only the tab that holds the
- * device's account. That tab tells the others, which hold nothing, on a
- * `BroadcastChannel`, so each shows the start screen with the same notice
- * rather than "open in another tab". A tab that opens an account again
- * tells them to forget it.
+ * That the account was deleted, or reset, or its password changed, as the
+ * start screen's notice, in every tab of this origin. The core tells only
+ * the tab that holds the device's account. That tab tells the others, which
+ * hold nothing, on a `BroadcastChannel`, so each shows the start screen with
+ * the same notice rather than "open in another tab". A tab that opens an
+ * account again tells them to forget it.
  */
 
 import type { ErrorView, SessionView } from "../../wasm/lexe_bot_wasm.js";
@@ -12,7 +12,11 @@ import type { ErrorView, SessionView } from "../../wasm/lexe_bot_wasm.js";
 /** Where a tab posts `{ notice }`: the notice, or null to forget it. */
 const CHANNEL = "lexe-bot:account-gone";
 /** The core's errors that say the account is gone. */
-const GONE: ErrorView["kind"][] = ["account_deleted", "account_reset"];
+const GONE: ErrorView["kind"][] = [
+  "account_deleted",
+  "account_reset",
+  "password_changed",
+];
 
 /** The notice as this tab knows it, from its own session or another tab. */
 export class GoneNotice {

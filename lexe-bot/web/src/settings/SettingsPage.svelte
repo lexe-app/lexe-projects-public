@@ -272,7 +272,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
       <h2 id="password-title">Password</h2>
       <p class="muted small">
         Your password encrypts your account. Your recovery code stays the same
-        when you change it.
+        when you change it. Changing your password signs out your other
+        devices. Your agent keeps running.
       </p>
       <form class="password" onsubmit={changePassword}>
         <!-- For password managers, which file a password by its account. -->
