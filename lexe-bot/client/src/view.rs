@@ -2853,6 +2853,7 @@ mod test {
                 output_micro,
                 cached_input_micro: Some(1),
             }),
+            price: None,
             sees_images: false,
         }
     }

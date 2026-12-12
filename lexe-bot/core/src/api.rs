@@ -810,6 +810,11 @@ pub struct Offer {
     /// from a server before this field.
     #[serde(default)]
     pub plan_free_months: u32,
+    /// What a web search is charged, in USD micro-dollars, rounded up to a
+    /// whole credit, if the server knows.
+    // compat: Servers before prices send none.
+    #[serde(default)]
+    pub search_micro: Option<u64>,
 }
 
 /// Where an account's plan stands.
@@ -1549,6 +1554,11 @@ pub struct ModelInfo {
     // compat: Servers before list prices send none.
     #[serde(default)]
     pub list_price: Option<ModelPrice>,
+    /// What a turn on it is charged, each part rounded up to a whole
+    /// credit, if the server knows.
+    // compat: Servers before prices send none.
+    #[serde(default)]
+    pub price: Option<ModelPrice>,
     /// Whether it sees the images a message attaches, as its provider lists
     /// it. One that doesn't is given each image's file alone.
     // compat: Servers before images send none.
@@ -1556,9 +1566,7 @@ pub struct ModelInfo {
     pub sees_images: bool,
 }
 
-/// A model's list price at its provider, in USD micro-dollars per million
-/// tokens: for comparing models, not what a turn is charged, which adds
-/// lexerouter's premium and lexe.bot's share.
+/// A model's price, in USD micro-dollars per million tokens.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ModelPrice {
     pub input_micro: u64,
@@ -3449,6 +3457,7 @@ mod test {
             ],
             lexe_read_only: false,
             plan_free_months: 1,
+            search_micro: Some(75_000),
         }
     }
 
@@ -3463,6 +3472,7 @@ mod test {
             "topup_methods": ["card", "wallet", "invoice"],
             "lexe_read_only": false,
             "plan_free_months": 1,
+            "search_micro": 75_000,
         })
     }
 
@@ -3934,6 +3944,7 @@ mod test {
                 output_micro: 5_750_000,
                 cached_input_micro: Some(450_000),
             }),
+            price: None,
             sees_images: false,
         };
         let priced = serde_json::to_value(&priced).unwrap();
@@ -3944,6 +3955,64 @@ mod test {
         let older = json!({ "id": "glm-5.3", "name": "GLM 5.3" });
         let older = serde_json::from_value::<ModelInfo>(older).unwrap();
         assert_eq!(older.list_price, None);
+    }
+
+    /// A client from before prices reads models and an offer that carry
+    /// them, and a client now reads a server's from before as having none.
+    #[test]
+    fn prices_meet_older_software() {
+        /// [`ModelInfo`] as clients before prices read it.
+        #[derive(Deserialize)]
+        struct ModelBefore {
+            id: ModelId,
+            list_price: Option<ModelPrice>,
+            sees_images: bool,
+        }
+        /// [`Offer`] as clients before prices read it, in part.
+        #[derive(Deserialize)]
+        struct OfferBefore {
+            topup_methods: Vec<PayMethod>,
+            lexe_read_only: bool,
+        }
+
+        let list_price = ModelPrice {
+            input_micro: 1_800_000,
+            output_micro: 5_750_000,
+            cached_input_micro: Some(450_000),
+        };
+        let priced = ModelInfo {
+            id: ModelId::from("glm-5.3"),
+            name: "GLM 5.3".to_owned(),
+            list_price: Some(list_price.clone()),
+            price: Some(ModelPrice {
+                input_micro: 2_700_000,
+                output_micro: 8_625_000,
+                cached_input_micro: Some(675_000),
+            }),
+            sees_images: false,
+        };
+        let json = serde_json::to_value(&priced).unwrap();
+        let before = serde_json::from_value::<ModelBefore>(json).unwrap();
+        assert_eq!(before.id, priced.id);
+        assert_eq!(before.list_price, Some(list_price));
+        assert!(!before.sees_images);
+        let json = serde_json::to_value(offer()).unwrap();
+        let before = serde_json::from_value::<OfferBefore>(json).unwrap();
+        assert_eq!(before.topup_methods, offer().topup_methods);
+        assert!(!before.lexe_read_only);
+
+        let older = json!({
+            "id": "glm-5.3",
+            "name": "GLM 5.3",
+            "list_price": null,
+            "sees_images": false,
+        });
+        let older = serde_json::from_value::<ModelInfo>(older).unwrap();
+        assert_eq!(older.price, None);
+        let mut older = offer_json();
+        older.as_object_mut().unwrap().remove("search_micro");
+        let older = serde_json::from_value::<Offer>(older).unwrap();
+        assert_eq!(older.search_micro, None);
     }
 
     /// Software from before images reads which models see them, and
@@ -3968,6 +4037,7 @@ mod test {
             id: ModelId::from("kimi-k3-1-pro"),
             name: "Kimi K3.1 Pro".to_owned(),
             list_price: None,
+            price: None,
             sees_images: true,
         };
         let json = serde_json::to_value(&model).unwrap();
@@ -4430,6 +4500,11 @@ mod test {
                         output_micro: 5_750_000,
                         cached_input_micro: None,
                     }),
+                    price: Some(ModelPrice {
+                        input_micro: 2_700_000,
+                        output_micro: 8_625_000,
+                        cached_input_micro: None,
+                    }),
                     sees_images: false,
                 }],
                 default: ModelId::from("glm-5.3"),
@@ -4441,6 +4516,11 @@ mod test {
                     "list_price": {
                         "input_micro": 1_800_000,
                         "output_micro": 5_750_000,
+                        "cached_input_micro": null,
+                    },
+                    "price": {
+                        "input_micro": 2_700_000,
+                        "output_micro": 8_625_000,
                         "cached_input_micro": null,
                     },
                     "sees_images": false,

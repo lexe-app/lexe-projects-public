@@ -177,6 +177,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     topup_methods: vec![PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice],
     lexe_read_only: false,
     plan_free_months: 0,
+    search_micro: None,
 });
 
 /// The password that the fake treats as wrong.
@@ -6973,6 +6974,7 @@ I'll email this to the team.";
                 id: ModelId::from(id),
                 name: name.to_owned(),
                 list_price,
+                price: None,
                 sees_images: id == MODEL,
             }
         };
