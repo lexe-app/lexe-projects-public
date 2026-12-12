@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BlockContent,
   ChatView,
@@ -8,6 +8,7 @@ import type {
   LiveInput,
   LiveViewEvent,
   LiveViewState,
+  SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
 import { creditsView } from "../test/credits";
@@ -47,7 +48,14 @@ const shop: ChatView = {
   browser: false,
 };
 
+const ready = { kind: "ready", account: {} } as unknown as SessionView;
+
+beforeEach(() => {
+  views.session = ready;
+});
+
 afterEach(() => {
+  views.session = null;
   views.chat = null;
   views.homes = [];
   vi.restoreAllMocks();
@@ -565,6 +573,24 @@ describe("the live view", () => {
     expect(calls.slice(-2)).toEqual(["close", "free"]);
     expect(revoked).toHaveBeenCalledWith(src);
     expect(onclose).toHaveBeenCalledOnce();
+  });
+
+  it("closes by itself as the account locks or signs out", async () => {
+    const left: SessionView[] = [
+      { kind: "locked", account: "1234 567 894", error: null } as SessionView,
+      { kind: "signed_out", error: null } as SessionView,
+    ];
+    for (const session of left) {
+      views.session = ready;
+      const { calls, onclose, tell, dialog } = await opened();
+      await tell(frame(state()));
+
+      views.session = session;
+      flushSync();
+      expect(dialog.open).toBe(false);
+      expect(calls.slice(-2)).toEqual(["close", "free"]);
+      expect(onclose).toHaveBeenCalledOnce();
+    }
   });
 });
 

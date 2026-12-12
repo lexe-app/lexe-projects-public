@@ -1,4 +1,5 @@
 <script lang="ts">
+import { tick } from "svelte";
 import type { ErrorView } from "../../wasm/lexe_bot_wasm.js";
 import Icon from "./Icon.svelte";
 
@@ -30,6 +31,14 @@ let {
 
 const id = $props.id();
 let shown = $state(false);
+
+/**
+ * Focuses `input` once the page has updated. A dialog over the page may
+ * close in the same update, as on a lock, and until then the page is inert.
+ */
+function focusSoon(input: HTMLInputElement) {
+  void tick().then(() => input.focus());
+}
 </script>
 
 <div class="field">
@@ -44,7 +53,7 @@ let shown = $state(false);
       aria-invalid={!!error}
       aria-describedby="{id}-note"
       {disabled}
-      {@attach focus && ((input) => input.focus())}
+      {@attach focus && focusSoon}
       bind:value
     />
     <button

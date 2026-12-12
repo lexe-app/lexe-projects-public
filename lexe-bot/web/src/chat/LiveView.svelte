@@ -130,6 +130,12 @@ onMount(() => {
   return end;
 });
 
+// A lock or a sign-out puts its form in the page's place, so the view closes
+// with the page instead of standing over the form.
+$effect(() => {
+  if (views.session?.kind !== "ready") dialog.close();
+});
+
 $effect(() => {
   if (!stage) return;
   const box = stage;
