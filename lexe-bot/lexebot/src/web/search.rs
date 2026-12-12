@@ -209,7 +209,7 @@ impl Tool for WebSearch {
     fn description(&self) -> &str {
         "Search the web. Each result has a page's title, address and \
          description, and may have its date. Each search costs the user \
-         about 50 credits, so search only when the answer needs the web, and \
+         about 75 credits, so search only when the answer needs the web, and \
          read a page whose address you know with read_page instead."
     }
 
