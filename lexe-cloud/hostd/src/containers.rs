@@ -42,7 +42,7 @@ use crate::{
 /// How long a claimed container waits for its data disk. Azure attaches a disk
 /// in seconds (8 s on staging, `lexe-cloud/doc/EXPERIMENTS.md`), but the
 /// control plane waits up to 10 minutes for an Azure operation.
-const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How often a container waiting for its data disk looks for it: every
 /// [`DATA_DISK_POLL_EARLY`] in the wait's first [`DATA_DISK_EARLY`], within
 /// which an attach ends, and every [`DATA_DISK_POLL`] after, or after a
@@ -473,6 +473,12 @@ impl Containers {
             _ if running => Err(runner::detached(&req.data_disk_id)),
             data_disk => Ok(data_disk),
         }
+    }
+
+    /// Takes the control plane's word that it attaches data disk `id` at
+    /// `lun`, by which a container waiting for the disk finds it sooner.
+    pub fn tell_data_disk_lun(&self, id: &DataDiskId, lun: u32) {
+        self.runner.tell_data_disk_lun(id, lun);
     }
 
     /// Stops a container's service and the container, and closes its volumes,

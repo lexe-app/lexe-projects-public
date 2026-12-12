@@ -29,10 +29,10 @@ use lexe_cloud_attest::{Expect, Verified, fetch};
 use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
-        ContainerStatus, ControlToken, Empty, ErrorResponse, HostdErrorKind,
-        LoadReport, ProvisionRequest,
+        ContainerStatus, ControlToken, DataDiskLun, Empty, ErrorResponse,
+        HostdErrorKind, LoadReport, ProvisionRequest,
     },
-    ids::ContainerId,
+    ids::{ContainerId, DataDiskId},
     kms::{
         CachedKeyResponse, Handoffs, RecordsRequest, RecordsResponse,
         SealedCachedKey, SealingKeyRequest, SealingKeyResponse,
@@ -307,6 +307,26 @@ impl HostClient {
         let token = control_token.expose_secret();
         let request = self.client.post(url).bearer_auth(token);
         send::<Empty>(request).await.map(|Empty {}| ())
+    }
+
+    /// Tells the host the LUN its VM attaches data disk `data_disk_id` at,
+    /// with the host's control-plane bearer token, by which hostd finds a new
+    /// disk before the cloud's metadata lists it. `false` from a host whose
+    /// release lacks the route (404).
+    pub async fn data_disk_lun(
+        &self,
+        data_disk_id: &DataDiskId,
+        lun: u32,
+        control_token: &ControlToken,
+    ) -> anyhow::Result<bool> {
+        let url = format!("{}/data-disks/{data_disk_id}/lun", self.url);
+        let token = control_token.expose_secret();
+        let request = self.client.post(url).bearer_auth(token);
+        let response = request.json(&DataDiskLun { lun }).send().await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        read::<Empty>(response).await.map(|Empty {}| true)
     }
 }
 

@@ -14,10 +14,10 @@ use axum::{
 use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
     hostd_api::{
-        ContainerStatus, Empty, ErrorResponse, HostdErrorKind, LoadReport,
-        ProvisionRequest, ProvisionWait,
+        ContainerStatus, DataDiskLun, Empty, ErrorResponse, HostdErrorKind,
+        LoadReport, ProvisionRequest, ProvisionWait,
     },
-    ids::ContainerId,
+    ids::{ContainerId, DataDiskId},
     measure::Sha256Digest,
     role::Role,
 };
@@ -37,6 +37,7 @@ use crate::{
     platform::Platform,
     provision::{self, ProvisionKeyError, ProvisionKeys},
     role::{HostRole, RoleError, WrongRole},
+    runner::MAX_LUNS,
     session::{self, Sessions},
 };
 
@@ -128,6 +129,7 @@ pub fn router(state: RouterState) -> Router {
         )
         .route("/tenants/{tenant_id}/sleep", post(sleep))
         .route("/load", get(load))
+        .route("/data-disks/{data_disk_id}/lun", post(data_disk_lun))
         .route("/session", post(session::session))
         .route("/tenants/{tenant_id}/desktop", get(desktop::desktop))
         .route("/tenants/{tenant_id}/audio", get(audio::audio))
@@ -290,6 +292,22 @@ async fn load(
     state.load.read().map(LxJson).map_err(HostdApiError::Load)
 }
 
+/// `POST /data-disks/{data_disk_id}/lun`, with the control plane's token:
+/// where it attaches the data disk, for a start waiting for the disk.
+async fn data_disk_lun(
+    _: ControlPlane,
+    State(state): State<RouterState>,
+    LxPath(data_disk_id): LxPath<DataDiskId>,
+    LxJson(DataDiskLun { lun }): LxJson<DataDiskLun>,
+) -> Result<LxJson<Empty>, HostdApiError> {
+    if lun >= MAX_LUNS {
+        return Err(HostdApiError::BadLun(lun));
+    }
+    tracing::debug!("Data disk {data_disk_id} attaches at LUN {lun}");
+    state.containers.tell_data_disk_lun(&data_disk_id, lun);
+    Ok(LxJson(Empty {}))
+}
+
 /// A request with the control plane's bearer token, checked before its body
 /// is read.
 pub(crate) struct ControlPlane;
@@ -339,6 +357,8 @@ pub(crate) enum HostdApiError {
     Load(anyhow::Error),
     /// Too many requests wait already.
     AtCapacity,
+    /// A LUN past a VM's last.
+    BadLun(u32),
     ProvisionKey(ProvisionKeyError),
     /// The host runs no KMS.
     NoKms,
@@ -412,6 +432,10 @@ impl IntoResponse for HostdApiError {
             }
             Self::AtCapacity =>
                 (HostdErrorKind::AtCapacity, "Busy; retry later".to_owned()),
+            Self::BadLun(lun) => (
+                HostdErrorKind::Rejection,
+                format!("LUN {lun} is not below {MAX_LUNS}"),
+            ),
             Self::ProvisionKey(err) => {
                 let kind = match &err {
                     ProvisionKeyError::TooMany => HostdErrorKind::AtCapacity,
@@ -617,6 +641,17 @@ mod test {
 
     fn load_request(token: Option<&str>) -> Request<Body> {
         control_request(Method::GET, "/load", token)
+    }
+
+    /// Tells the host that data disk `03…` attaches at `lun`.
+    fn data_disk_lun_request(lun: u32, token: Option<&str>) -> Request<Body> {
+        let uri = format!("/data-disks/{}/lun", "03".repeat(16));
+        let mut request = post_json(&uri, serde_json::json!({ "lun": lun }));
+        if let Some(token) = token {
+            let bearer = format!("Bearer {token}").parse().unwrap();
+            request.headers_mut().insert("authorization", bearer);
+        }
+        request
     }
 
     #[tokio::test]
@@ -1473,13 +1508,35 @@ mod test {
         }
     }
 
+    /// A data disk's LUN takes the control plane's token, and is refused
+    /// past a VM's last.
+    #[tokio::test]
+    async fn data_disk_luns_take_the_control_token() {
+        let router = fake_router(true);
+        let told = data_disk_lun_request(63, Some(CONTROL_TOKEN));
+        let (status, json) = send(&router, told).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json, serde_json::json!({}));
+
+        for token in [None, Some("wrong")] {
+            let (status, _) =
+                send(&router, data_disk_lun_request(0, token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let past = data_disk_lun_request(64, Some(CONTROL_TOKEN));
+        let (status, json) = send(&router, past).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::Rejection.code());
+    }
+
     #[tokio::test]
     async fn control_needs_a_control_token() {
         let router = fake_router(false);
         let sleep = sleep_request(&"01".repeat(16), Some(CONTROL_TOKEN));
         let containers = containers_request(Some(CONTROL_TOKEN));
         let load = load_request(Some(CONTROL_TOKEN));
-        for request in [sleep, containers, load] {
+        let lun = data_disk_lun_request(0, Some(CONTROL_TOKEN));
+        for request in [sleep, containers, load, lun] {
             let (status, json) = send(&router, request).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
             assert_eq!(json["code"], HostdErrorKind::ControlDisabled.code());

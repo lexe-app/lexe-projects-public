@@ -15,6 +15,8 @@
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
 //! - `GET /load`, with the control plane's bearer token: [`LoadReport`].
+//! - `POST /data-disks/{data_disk_id}/lun`, with the control plane's bearer
+//!   token: [`DataDiskLun`] → [`Empty`].
 //! - `POST /session`: [`SessionRequest`] → [`SessionResponse`], signed by the
 //!   container's owner.
 //! - `GET /tenants/{tenant_id}/desktop?session=<id>`: the container's desktop,
@@ -250,6 +252,15 @@ pub struct SlotLoad {
     /// drops counts too. `None` for a slot without a veth, as in dev, and
     /// from hosts on releases from before it was reported.
     pub sent_bytes: Option<u64>,
+}
+
+/// Where the control plane attaches a data disk to the host's VM, by which
+/// hostd finds a new disk before the cloud's metadata lists it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DataDiskLun {
+    /// Below 64. On Azure, the host has the disk at
+    /// `/dev/disk/azure/scsi1/lun<lun>`.
+    pub lun: u32,
 }
 
 /// The body of every error response, serialized as lexe-api's
@@ -691,6 +702,14 @@ mod test {
             .remove("sent_bytes");
         let parsed = serde_json::from_value::<LoadReport>(json).unwrap();
         assert_eq!(parsed.slots[0].sent_bytes, None);
+    }
+
+    #[test]
+    fn data_disk_lun_json_snapshot() {
+        let lun = DataDiskLun { lun: 3 };
+        let json = serde_json::json!({ "lun": 3 });
+        assert_eq!(serde_json::to_value(&lun).unwrap(), json);
+        assert_eq!(serde_json::from_value::<DataDiskLun>(json).unwrap(), lun);
     }
 
     #[test]

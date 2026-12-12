@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -18,17 +18,24 @@ use lexe_cloud_core::{
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 use tempfile::TempDir;
-use tokio::process::Command;
+use tokio::{process::Command, time::Instant};
 
 use crate::{
     azure::AzureCvm,
     command,
-    containers::ContainerError,
+    containers::{ContainerError, DATA_DISK_TIMEOUT},
     desktop::{self, Servers},
     services::{ChildServices, ServiceStart, SystemdServices},
-    storage::{self, DataDisk, NewVolume, OpenError},
+    storage::{self, AttachedDisk, DataDisk, NewVolume, OpenError},
 };
 
+/// How many LUNs a VM's data disks may take: 0 to 63 on Azure. hostd refuses
+/// the control plane's word of a disk at any other, so [`ToldLuns`] holds at
+/// most this many.
+pub const MAX_LUNS: u32 = 64;
+/// How long the control plane's word of where a data disk attaches holds: it
+/// is of use only to a start waiting for the disk, which waits as long.
+const TOLD_LUN_TTL: Duration = DATA_DISK_TIMEOUT;
 /// How long starting or stopping a container may take.
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -49,8 +56,17 @@ pub struct SystemdRunner {
     data_disks: PathBuf,
     /// Which disk Azure attached for which data disk id.
     azure: Arc<AzureCvm>,
+    /// Where the control plane said it attaches data disks, which Azure's
+    /// metadata lists only later.
+    told_luns: Mutex<ToldLuns>,
     services: SystemdServices,
 }
+
+/// The LUNs the control plane said it attaches data disks at, each with when
+/// it said so, until the disk's home opens. A disk is at one LUN and a LUN
+/// holds one disk, so a word replaces any earlier one for either.
+#[derive(Default)]
+struct ToldLuns(BTreeMap<u32, (DataDiskId, Instant)>);
 
 /// Each data disk is made on first use and each instance volume when made,
 /// and then opens only with the key it was made with, so wrong root secrets
@@ -262,6 +278,16 @@ impl Runner {
         }
     }
 
+    /// Takes the control plane's word that it attaches data disk `id` at
+    /// `lun`, below [`MAX_LUNS`], by which [`Self::find_data_disk`] finds the
+    /// disk while it is blank. Only a real host looks a disk up by its LUN.
+    pub fn tell_data_disk_lun(&self, id: &DataDiskId, lun: u32) {
+        if let Self::Systemd(systemd) = self {
+            let mut told_luns = systemd.told_luns.lock().unwrap();
+            told_luns.tell(*id, lun, Instant::now());
+        }
+    }
+
     /// Checks that `req`'s host secret opens its container's data disk, which
     /// is open already.
     pub async fn check_key(
@@ -325,6 +351,7 @@ impl SystemdRunner {
         Self {
             data_disks,
             azure,
+            told_luns: Mutex::new(ToldLuns::default()),
             services,
         }
     }
@@ -352,6 +379,8 @@ impl SystemdRunner {
         };
         let key = req.host_secret.derive_data_disk_key(id);
         storage::open_home(slot, &disk, id, &key).await?;
+        // The disk has its label now, so its word has done its work.
+        self.told_luns.lock().unwrap().forget(id);
         Ok(())
     }
 
@@ -371,27 +400,41 @@ impl SystemdRunner {
         Ok(())
     }
 
-    /// The attached disk labelled `id`, or else the one Azure attached
-    /// under `id`'s name, if it is blank. `None` while neither is attached.
+    /// The attached disk labelled `id`, or else the one attached for `id`, at
+    /// the LUN the control plane or Azure gives, if it is blank. `None` while
+    /// neither is attached.
     async fn find_data_disk(
         &self,
         id: &DataDiskId,
     ) -> Result<Option<DataDisk>, ContainerError> {
         let disks = storage::attached_disks(&self.data_disks).await?;
-        let labelled = storage::labelled_disk(&disks, id)
-            .map_err(ContainerError::Conflict)?;
-        if labelled.is_some() {
-            return Ok(labelled);
-        }
+        let told = self.told_luns.lock().unwrap().lun(id, Instant::now());
+        let name = id.azure_disk_name();
+        let listed = self.azure.data_disk_lun(&name);
+        find_among(&disks, &self.data_disks, id, told, listed).await
+    }
+}
 
-        // A new disk has no label: it is the one the control plane named for
-        // the id. Any other blank disk may be another container's.
-        let lun = self.azure.data_disk_lun(&id.azure_disk_name()).await;
-        let Some(lun) = lun.map_err(ContainerError::DiskLookup)? else {
-            return Ok(None);
-        };
-        let path = self.data_disks.join(format!("lun{lun}"));
-        storage::blank_disk(&disks, &path, id).map_err(ContainerError::Conflict)
+impl ToldLuns {
+    /// Notes the control plane's word, at `now`, that data disk `id` attaches
+    /// at `lun`.
+    fn tell(&mut self, id: DataDiskId, lun: u32, now: Instant) {
+        self.forget(&id);
+        self.0.insert(lun, (id, now));
+    }
+
+    /// Drops data disk `id`'s word, if it has one.
+    fn forget(&mut self, id: &DataDiskId) {
+        self.0.retain(|_, (told, _)| told != id);
+    }
+
+    /// Data disk `id`'s LUN by the control plane's word, unless the word is
+    /// [`TOLD_LUN_TTL`] old at `now`.
+    fn lun(&self, id: &DataDiskId, now: Instant) -> Option<u32> {
+        self.0.iter().find_map(|(lun, (told, at))| {
+            let fresh = now.saturating_duration_since(*at) < TOLD_LUN_TTL;
+            (told == id && fresh).then_some(*lun)
+        })
     }
 }
 
@@ -493,6 +536,40 @@ impl FakeRunner {
     }
 }
 
+/// Data disk `id` among `disks`, which are in `dir`: the disk labelled `id`,
+/// or else the blank one at the LUN the control plane `told`, or else the one
+/// at the LUN Azure's metadata gives, which `listed` asks only then, and which
+/// must be blank.
+async fn find_among(
+    disks: &[AttachedDisk],
+    dir: &Path,
+    id: &DataDiskId,
+    told: Option<u32>,
+    listed: impl Future<Output = anyhow::Result<Option<u32>>>,
+) -> Result<Option<DataDisk>, ContainerError> {
+    let labelled =
+        storage::labelled_disk(disks, id).map_err(ContainerError::Conflict)?;
+    if labelled.is_some() {
+        return Ok(labelled);
+    }
+
+    // A new disk has no label: it is the one the control plane attached for
+    // the id. Any other blank disk may be another container's. The metadata
+    // lists a new disk 18 to 59 s after its attach, so the control plane's
+    // word finds it sooner; a word that finds no blank disk says nothing.
+    let lun_path = |lun: u32| dir.join(format!("lun{lun}"));
+    if let Some(lun) = told
+        && let Ok(Some(disk)) = storage::blank_disk(disks, &lun_path(lun), id)
+    {
+        return Ok(Some(disk));
+    }
+    let Some(lun) = listed.await.map_err(ContainerError::DiskLookup)? else {
+        return Ok(None);
+    };
+    storage::blank_disk(disks, &lun_path(lun), id)
+        .map_err(ContainerError::Conflict)
+}
+
 impl From<OpenError> for ContainerError {
     fn from(e: OpenError) -> Self {
         match e {
@@ -549,4 +626,114 @@ pub async fn is_active(unit: &str) -> anyhow::Result<bool> {
 /// nixos-containers' unit for the container named after `slot`.
 pub fn container_unit(slot: &str) -> String {
     format!("container@{slot}.service")
+}
+
+#[cfg(test)]
+mod test {
+    use std::future;
+
+    use lexe_byte_array::ByteArray;
+
+    use super::*;
+    use crate::storage::Signature;
+
+    const DATA_DISKS: &str = "/dev/disk/azure/scsi1";
+
+    fn lun_path(lun: u32) -> PathBuf {
+        Path::new(DATA_DISKS).join(format!("lun{lun}"))
+    }
+
+    /// Data disk `id` among `disks`, by the control plane's word `told` and
+    /// the metadata's `listed`.
+    async fn find(
+        disks: &[AttachedDisk],
+        id: &DataDiskId,
+        told: Option<u32>,
+        listed: anyhow::Result<Option<u32>>,
+    ) -> Result<Option<DataDisk>, ContainerError> {
+        let dir = Path::new(DATA_DISKS);
+        find_among(disks, dir, id, told, future::ready(listed)).await
+    }
+
+    /// The control plane's word finds a new disk while the metadata lists
+    /// nothing, or fails. A word that finds none, or a disk that isn't blank,
+    /// leaves the metadata to decide, as without one.
+    #[tokio::test]
+    async fn a_told_lun_finds_a_blank_disk_before_the_metadata() {
+        let id = DataDiskId::from_array([0xab; 16]);
+        let disk = |lun, signature| AttachedDisk {
+            path: lun_path(lun),
+            signature,
+        };
+        let other = Signature::Luks {
+            label: Some("cd".repeat(16)),
+        };
+        let disks = [disk(0, other), disk(1, Signature::Blank)];
+        let blank = |lun| Some(DataDisk::Blank(lun_path(lun)));
+        let failed = || Err(anyhow!("No metadata"));
+
+        let found = find(&disks, &id, Some(1), Ok(None)).await;
+        assert_eq!(found.unwrap(), blank(1));
+        let found = find(&disks, &id, Some(1), failed()).await;
+        assert_eq!(found.unwrap(), blank(1));
+
+        // A word for another container's disk, or for a LUN with no disk yet,
+        // leaves the metadata to decide, as no word does.
+        for told in [Some(0), Some(2), None] {
+            let found = find(&disks, &id, told, Ok(Some(1))).await;
+            assert_eq!(found.unwrap(), blank(1));
+            let found = find(&disks, &id, told, Ok(None)).await;
+            assert_eq!(found.unwrap(), None);
+            let found = find(&disks, &id, told, failed()).await;
+            assert!(matches!(found, Err(ContainerError::DiskLookup(_))));
+        }
+        let found = find(&disks, &id, None, Ok(Some(0))).await;
+        assert!(matches!(found, Err(ContainerError::Conflict(_))));
+
+        // The disk labelled with its id comes first.
+        let mine = Signature::Luks {
+            label: Some(id.to_string()),
+        };
+        let disks = [disk(1, Signature::Blank), disk(2, mine)];
+        let found = find(&disks, &id, Some(1), Ok(Some(1))).await;
+        assert_eq!(found.unwrap(), Some(DataDisk::Labelled(lun_path(2))));
+    }
+
+    /// A word is for one disk, at one LUN, until another replaces it, it
+    /// expires or it is forgotten.
+    #[test]
+    fn told_luns_keep_the_latest_word_for_each_disk_and_lun() {
+        let a = DataDiskId::from_array([1; 16]);
+        let b = DataDiskId::from_array([2; 16]);
+        let now = Instant::now();
+        let mut told_luns = ToldLuns::default();
+        told_luns.tell(a, 1, now);
+        assert_eq!(told_luns.lun(&a, now), Some(1));
+        assert_eq!(told_luns.lun(&b, now), None);
+
+        // A word for the same LUN replaces the first.
+        told_luns.tell(b, 1, now);
+        assert_eq!(told_luns.lun(&a, now), None);
+        assert_eq!(told_luns.lun(&b, now), Some(1));
+
+        // A word for the same disk at another LUN removes the first.
+        told_luns.tell(b, 2, now);
+        assert_eq!(told_luns.lun(&b, now), Some(2));
+        assert_eq!(told_luns.0.len(), 1);
+
+        // It holds only while a start may wait for the disk.
+        let expired = now + TOLD_LUN_TTL;
+        let last = expired - Duration::from_millis(1);
+        assert_eq!(told_luns.lun(&b, last), Some(2));
+        assert_eq!(told_luns.lun(&b, expired), None);
+
+        // Forgetting a disk drops its word and no other; forgetting one
+        // without a word does nothing.
+        told_luns.tell(a, 1, now);
+        told_luns.forget(&a);
+        assert_eq!(told_luns.lun(&a, now), None);
+        assert_eq!(told_luns.lun(&b, now), Some(2));
+        told_luns.forget(&a);
+        assert_eq!(told_luns.0.len(), 1);
+    }
 }
