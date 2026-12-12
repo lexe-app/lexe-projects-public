@@ -10,6 +10,7 @@ mod connections;
 mod copies;
 mod credit;
 mod deleted;
+mod desktop;
 mod disk;
 mod early;
 mod files;

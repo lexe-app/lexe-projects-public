@@ -65,7 +65,7 @@ const _: () = {
 
 impl Controls {
     /// How long control lasts after its take or its last input.
-    const LAPSE: Duration = Duration::from_secs(2 * 60);
+    pub(super) const LAPSE: Duration = Duration::from_secs(2 * 60);
 
     /// Answers `client`'s ask for a picture of the tab of `root`'s session,
     /// newer than `after`, at most `max_width` wide, as

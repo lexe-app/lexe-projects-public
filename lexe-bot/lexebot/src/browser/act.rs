@@ -20,7 +20,7 @@ mod test;
 
 /// A browser tool that acts on the page.
 pub(super) struct BrowserAct {
-    driver: Arc<Driver>,
+    browser: Browser,
     kind: Kind,
     /// The user's secrets, which `browser_type` types by name, and where
     /// their sites are.
@@ -92,7 +92,7 @@ impl BrowserAct {
     /// Each act's tool, with the user's `secrets`, whose sites are where
     /// `reach` says.
     pub(super) fn all(
-        driver: &Arc<Driver>,
+        browser: &Browser,
         secrets: &Arc<dyn SecretSource>,
         reach: &Reach,
     ) -> Vec<Self> {
@@ -105,7 +105,7 @@ impl BrowserAct {
             Kind::Upload,
         ];
         let tool = |kind| Self {
-            driver: driver.clone(),
+            browser: browser.clone(),
             kind,
             secrets: secrets.clone(),
             reach: reach.clone(),
@@ -123,7 +123,9 @@ impl BrowserAct {
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
-        let outcome = self.driver.act(computer, chat, act, &mut say).await;
+        self.browser.desktop.until_free(&mut say).await;
+        let outcome =
+            self.browser.driver.act(computer, chat, act, &mut say).await;
         let outcome = outcome.map_err(helpers::tool_error)?;
         let mut answer = helpers::outcome(&outcome)?;
         if let Some(name) = secret {

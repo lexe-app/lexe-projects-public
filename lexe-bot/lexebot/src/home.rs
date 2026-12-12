@@ -364,6 +364,7 @@ impl Home {
                 | ToHome::BrowserFrame { .. }
                 | ToHome::BrowserControl { .. }
                 | ToHome::BrowserInput { .. }
+                | ToHome::DesktopControl { .. }
         );
         if acted {
             self.in_use.person_acted(Instant::now());
@@ -433,6 +434,8 @@ impl Home {
             } => browser::control(self, client, request, chat, take),
             ToHome::BrowserInput { chat, events } =>
                 browser::input(self, client, chat, events),
+            ToHome::DesktopControl { take } =>
+                browser::desktop_control(self, client, take),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::PutSecret {

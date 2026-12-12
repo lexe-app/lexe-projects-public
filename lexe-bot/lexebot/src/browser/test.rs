@@ -32,9 +32,10 @@ pub(super) const URL: &str = "https://example.com/quokkas";
 /// The most bytes of a page a read takes, in the tests of that bound.
 const MAX_READ: usize = 8 * 1024;
 
-/// The tools, which share a driver, and their computer's fake browser,
+/// The tools, which share a browser, and their computer's fake browser,
 /// whose element 4 is a password field on any page.
-fn tools() -> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
+pub(super) fn tools()
+-> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
     tools_reading(4 << 20)
 }
 
@@ -44,17 +45,17 @@ fn tools_reading(
 ) -> (BrowserOpen, BrowserRead, FakeBrowser, Arc<MemoryComputer>) {
     let (browser, computer) = fake_browser();
     browser.set_password(4);
-    let driver = Arc::new(Driver::new(Config {
+    let shared = Browser::new(Driver::new(Config {
         max_read,
         ..helpers::config("test-browser".to_owned(), ":7".to_owned())
     }));
-    let (open, read) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let (open, read) = (BrowserOpen(shared.clone()), BrowserRead(shared));
     (open, read, browser, computer)
 }
 
 /// A page titled "Quokkas": its heading, a paragraph for each of `lines`,
 /// and a password field, element 4.
-fn page(lines: &[&str]) -> Site {
+pub(super) fn page(lines: &[&str]) -> Site {
     let paragraphs = (0..lines.len()).map(|i| 10 + i).collect::<Vec<_>>();
     let mut children = vec![2];
     children.extend(&paragraphs);
@@ -517,8 +518,8 @@ async fn a_real_browser_opens_and_reads() {
     let local = LocalComputer::new(home.path().to_owned());
     tokio::spawn(server::serve(listener, Arc::new(local)));
     let computer = RemoteComputer::new(addr, ComputerState::Ready);
-    let Browser { driver, .. } = Browser::from_env();
-    let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let browser = Browser::from_env();
+    let (opener, reader) = (BrowserOpen(browser.clone()), BrowserRead(browser));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
         run(&opener, &computer, input)
@@ -591,8 +592,8 @@ async fn a_real_browser_opens_and_reads() {
 
     // `lexebot` died with it, and a new driver gives the chat its tab back.
     drop((opener, reader));
-    let Browser { driver, .. } = Browser::from_env();
-    let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let browser = Browser::from_env();
+    let (opener, reader) = (BrowserOpen(browser.clone()), BrowserRead(browser));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
         run(&opener, &computer, input)

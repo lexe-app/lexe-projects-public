@@ -236,6 +236,12 @@ pub enum ToHome {
         chat: ChatId,
         events: Vec<BrowserInput>,
     },
+    /// The person took control of the cloud home's desktop on this device,
+    /// or gave it back, as `take` says. While any device holds it, the
+    /// agent's browser calls wait. A take lapses unless repeated, so the
+    /// device repeats it while the person's input goes on. Unanswered. A
+    /// machine home, and one older than the message, ignore it.
+    DesktopControl { take: bool },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -1051,7 +1057,8 @@ impl ClientSession {
             | ToHome::Update
             | ToHome::BrowserFrame { .. }
             | ToHome::BrowserControl { .. }
-            | ToHome::BrowserInput { .. } =>
+            | ToHome::BrowserInput { .. }
+            | ToHome::DesktopControl { .. } =>
                 channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
@@ -3160,6 +3167,14 @@ mod test {
                     ],
                 }),
             ),
+            (
+                ToHome::DesktopControl { take: true },
+                json!({ "kind": "desktop_control", "take": true }),
+            ),
+            (
+                ToHome::DesktopControl { take: false },
+                json!({ "kind": "desktop_control", "take": false }),
+            ),
         ];
         for (message, json) in to_home {
             assert_eq!(serde_json::to_value(&message).unwrap(), json);
@@ -3925,6 +3940,34 @@ mod test {
             ],
         };
         assert_eq!(input, expected);
+    }
+
+    /// A take of the desktop goes through a session, and a home older than
+    /// the message reads it as a kind it doesn't know, which its session
+    /// skips (`messages_from_the_future_are_skipped`): to it, the take was
+    /// never sent.
+    #[test]
+    fn an_older_home_skips_a_desktop_control() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Watch {
+                chat: Option<ChatId>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        for take in [true, false] {
+            let control = ToHome::DesktopControl { take };
+            client.send(&control).unwrap();
+            let (_, events) = pump(&mut client, &mut home).unwrap();
+            assert_eq!(events, [HomeEvent::Message(control.clone())]);
+
+            let json = serde_json::to_value(&control).unwrap();
+            let older = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(older, Older::Unknown);
+        }
     }
 
     /// The largest frame, with the longest host and title, and the largest
