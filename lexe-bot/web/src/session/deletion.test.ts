@@ -58,6 +58,19 @@ const READY = {
   } as AccountView,
 } as SessionView;
 
+/** Signs out, as the core does once asked. */
+function signOut() {
+  views.session = {
+    kind: "working",
+    task: "sign_out",
+    step: "clearing",
+    steps: ["clearing"],
+  };
+  flushSync();
+  views.session = signedOut(null);
+  flushSync();
+}
+
 /** The app as `session` shows it. */
 function show(session: SessionView) {
   views.session = session;
@@ -258,19 +271,25 @@ describe("the address, once the account is gone", () => {
     expect(location.pathname).toBe("/");
   });
 
-  it("is the start screen's own, once signed out", () => {
+  it("is the sign-in page, once signed out", () => {
     navigate("/credits", { replace: true });
-    show(READY);
-    views.session = {
-      kind: "working",
-      task: "sign_out",
-      step: "clearing",
-      steps: ["clearing"],
-    };
-    flushSync();
-    views.session = signedOut(null);
-    flushSync();
-    expect(location.pathname).toBe("/");
+    const { text } = show(READY);
+    signOut();
+    expect(location.pathname).toBe("/sign-in");
+    expect(text()).toContain("Email or account number");
+  });
+
+  it("is the sign-in page, once signed out where it opened locked", () => {
+    const { text } = show({
+      kind: "locked",
+      account: "1234 567 894",
+      error: null,
+      keep_unlocked: true,
+    });
+    expect(text()).toContain("Unlock lexe.bot");
+    signOut();
+    expect(location.pathname).toBe("/sign-in");
+    expect(text()).toContain("Email or account number");
   });
 
   it("is the start screen's own, once deleted in another tab", async () => {

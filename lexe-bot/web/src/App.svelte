@@ -162,7 +162,10 @@ const startScreen = $derived(
     signingIn ||
     (gone.notice !== null && elsewhere),
 );
-/** This tab had the account open since the start screen last showed. */
+/**
+ * This tab had the account, open or locked, since the start screen last
+ * showed.
+ */
 let hadAccount = false;
 
 /** The notice of a reset that this tab last moved to the sign-in page for. */
@@ -170,14 +173,21 @@ let landed: ErrorView | null = null;
 
 // Once the account is gone, signed out, deleted or reset here or in another
 // tab, the start screen shows at its own address, not at a page of the
-// account: once reset, the sign-in page, for its new password. A tab opened
-// signed out at such a page keeps it, for the account to show once signed
-// in.
+// account. Signed out or reset, the person still has the account, so that is
+// the sign-in page, a reset's for its new password. A tab opened signed out
+// at such a page keeps it, for the account to show once signed in.
 $effect(() => {
-  if (session?.kind === "ready") hadAccount = true;
+  if (session?.kind === "ready" || session?.kind === "locked") {
+    hadAccount = true;
+  }
   if (!startScreen || !(hadAccount || gone.notice !== null)) return;
   hadAccount = false;
-  if (gone.notice?.kind === "account_reset") {
+  // Without a notice, the tab that had the account signed out.
+  if (gone.notice === null) {
+    navigate("/sign-in", { replace: true });
+    return;
+  }
+  if (gone.notice.kind === "account_reset") {
     if (gone.notice !== landed) navigate("/sign-in", { replace: true });
     landed = gone.notice;
     return;
