@@ -1,6 +1,6 @@
 [package]
 name = "lexe-bot-agent"
-version = "0.0.8"
+version = "0.1.0-nightly.20261212"
 license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.bot: the harness, its tools, the model provider and the computers"
 authors = { workspace = true }
