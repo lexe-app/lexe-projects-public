@@ -207,6 +207,22 @@ async fn forgets_a_stale_seed() {
     assert_eq!(account.unwrap(), None);
 }
 
+/// A sign-out whose clear fails leaves the kept seed and the account open,
+/// saying why, as a reload opens it: never signed out over a kept seed.
+#[tokio::test]
+async fn a_failed_sign_out_keeps_the_account_open() {
+    let (client, platform, mut watch) = browser_client();
+    sign_up(&client, &mut watch).await;
+    platform.clearing.fails.store(true, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch.until("the failure", disk_failed).await;
+    assert!(ready(true)(&watch), "{:?}", watch.session);
+    assert!(seed_kept(&platform).await);
+
+    let (_client, mut watch) = reload(client, watch, &platform);
+    watch.until("open again", ready(true)).await;
+}
+
 /// A tab that takes the account over opens it unlocked, by the kept seed,
 /// and the tab that lets it go keeps the seed: letting go is no lock.
 #[tokio::test]

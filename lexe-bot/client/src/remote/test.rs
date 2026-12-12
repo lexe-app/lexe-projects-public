@@ -3213,6 +3213,8 @@ struct Clearing {
     failed: AtomicUsize,
     /// How many deletes of a secret are still to fail.
     forgets_failing: AtomicUsize,
+    /// How many stores of a secret are still to fail.
+    keeps_failing: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -3512,8 +3514,11 @@ impl Platform for TestPlatform {
         key: String,
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        let failing = &self.clearing.forgets_failing;
-        if value.is_none() && failing.load(Ordering::SeqCst) > 0 {
+        let failing = match value {
+            Some(_) => &self.clearing.keeps_failing,
+            None => &self.clearing.forgets_failing,
+        };
+        if failing.load(Ordering::SeqCst) > 0 {
             failing.fetch_sub(1, Ordering::SeqCst);
             let failed = PlatformError::Storage("The disk failed".to_owned());
             return Box::pin(async { Err(failed) });
@@ -3864,6 +3869,15 @@ fn disk_failed(w: &Watch) -> bool {
         .any(|e| e.message.contains("The disk failed"))
 }
 
+/// Signed out, saying that the disk failed, as [`TestPlatform`] fails.
+fn signed_out_failing(w: &Watch) -> bool {
+    match &w.session {
+        Some(SessionView::SignedOut { error: Some(e), .. }) =>
+            e.message.contains("The disk failed"),
+        _ => false,
+    }
+}
+
 /// Signed out, as the account was deleted or reset, with `notice`.
 fn forgotten(notice: ErrorView) -> impl Fn(&Watch) -> bool {
     move |w| match &w.session {
@@ -4122,9 +4136,8 @@ async fn a_lock_that_cant_forget_the_seed_stays_open() {
 }
 
 /// Signing out shows signed out only once the device holds nothing of the
-/// account, and works on it meanwhile, taking no send. A clear that fails says
-/// so and leaves the account, which a restart opens, and signing out again
-/// clears it.
+/// account, and works on it meanwhile, taking no send. A clear that fails
+/// leaves the account open, as a restart opens it, saying why.
 #[tokio::test]
 async fn signs_out_once_the_device_is_clear() {
     let (client, platform) = client();
@@ -4174,22 +4187,75 @@ async fn signs_out_once_the_device_is_clear() {
     assert!(watch.chats.is_empty());
     assert_eq!(platform.servers().logs[&number].len(), 1);
 
-    // A clear that fails leaves it all.
+    // A clear that fails leaves it all, and the account open.
     sign_up(&client, &mut watch).await;
     platform.clearing.fails.store(true, Ordering::SeqCst);
     client.dispatch(Intent::SignOut);
-    watch.until("failed", signed_out(true)).await;
+    watch.until("the failure", disk_failed).await;
+    assert!(Watch::ready(&watch), "{:?}", watch.session);
     assert!(kept().await.unwrap().is_some());
     drop(watch);
     drop(client);
 
-    platform.clearing.fails.store(false, Ordering::SeqCst);
     let client = Client::new(config(), platform.clone());
     let mut watch = Watch::new(&client);
     watch.until("ready again", Watch::ready).await;
+}
+
+/// A sign-out whose clear fails leaves the account as it was, unlocked or
+/// locked, saying why, and the password still opens it; asked again, it
+/// clears and signs out.
+#[tokio::test]
+async fn a_sign_out_that_cant_clear_stays_as_it_was() {
+    let (client, platform, mut watch) = signed_up().await;
+    let kept = async || {
+        let kept = platform.native.load("account".to_owned()).await;
+        kept.unwrap().is_some()
+    };
+    platform.clearing.fails.store(true, Ordering::SeqCst);
+
+    // Unlocked, it opens again.
     client.dispatch(Intent::SignOut);
-    watch.until("signed out again", signed_out(false)).await;
-    assert_eq!(kept().await.unwrap(), None);
+    watch.until("the failure", disk_failed).await;
+    assert!(Watch::ready(&watch), "{:?}", watch.session);
+    assert!(kept().await);
+
+    // Locked, it stays locked, and unlocks.
+    client.dispatch(Intent::Lock);
+    let locked = |failed: bool| {
+        move |w: &Watch| match &w.session {
+            Some(SessionView::Locked { error, .. }) =>
+                error.is_some() == failed,
+            _ => false,
+        }
+    };
+    watch.until("locked", locked(false)).await;
+    client.dispatch(Intent::SignOut);
+    watch.until("still locked", locked(true)).await;
+    assert!(kept().await);
+    unlock(&client);
+    watch.until("unlocked", Watch::ready).await;
+
+    // Asked again, it signs out.
+    platform.clearing.fails.store(false, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch.until("signed out", signed_out(true)).await;
+    assert!(!kept().await);
+}
+
+/// A sign-out whose clear went through signs out, saying why, though the
+/// device's new identity then fails to be kept: the device keeps nothing of
+/// the account.
+#[tokio::test]
+async fn signs_out_once_cleared_though_renewing_fails() {
+    let (client, platform, mut watch) = signed_up().await;
+    platform.clearing.keeps_failing.store(1, Ordering::SeqCst);
+    client.dispatch(Intent::SignOut);
+    watch
+        .until("signed out, saying why", signed_out_failing)
+        .await;
+    let kept = platform.native.load("account".to_owned()).await;
+    assert_eq!(kept.unwrap(), None);
 }
 
 /// Deleting the account stretches the password, then asks lexe.bot, while
@@ -8379,8 +8445,8 @@ async fn keeps_the_credit_the_history_found_first() {
     assert!(shows_balance(4_321_000)(&watch));
 }
 
-/// A kept credit of another account, as a sign-out whose clear failed may
-/// leave, or one that doesn't parse, shows nothing before the first read.
+/// A kept credit of another account, as a failed clear may leave, or one
+/// that doesn't parse, shows nothing before the first read.
 #[tokio::test]
 async fn ignores_a_kept_credit_of_another_account() {
     let (client, platform, mut watch) = signed_up().await;
@@ -8971,9 +9037,10 @@ async fn dismisses_an_unconfirmed_charge_once_the_credit_is_read() {
     poll_until("dropped key", dropped).await;
 }
 
-/// A top-up kept for one account, which a sign-out whose clear failed
-/// leaves, is dropped once another account unlocks on the device: it shows
-/// no payment, so nothing is asked again under the other account.
+/// A top-up kept for one account, which a clear that failed as the account
+/// was deleted leaves, is dropped once another account unlocks on the
+/// device: it shows no payment, so nothing is asked again under the other
+/// account.
 #[tokio::test]
 async fn drops_a_top_up_kept_for_another_account() {
     let (client, platform) = client();
@@ -8991,9 +9058,16 @@ async fn drops_a_top_up_kept_for_another_account() {
     client.dispatch(Intent::SignOut);
     watch.until("signed out", signed_out(true)).await;
 
-    // This account's top-up, unanswered and kept, then a sign-out whose
+    // This account's top-up, unanswered and kept, then its deletion, whose
     // clear fails.
     sign_up(&client, &mut watch).await;
+    let this = platform
+        .servers()
+        .accounts
+        .keys()
+        .copied()
+        .find(|a| *a != other)
+        .unwrap();
     watch
         .until("the wallet", |w| {
             w.credits.as_ref().is_some_and(|c| c.wallet.is_some())
@@ -9007,10 +9081,9 @@ async fn drops_a_top_up_kept_for_another_account() {
         .await;
     assert!(kept_top_up(&platform).await.is_some());
     platform.clearing.fails.store(true, Ordering::SeqCst);
-    client.dispatch(Intent::SignOut);
-    watch
-        .until("signed out, uncleared", signed_out(false))
-        .await;
+    platform.servers().delete_account(this);
+    let deleted = forgotten(ErrorView::account_deleted());
+    watch.until("forgotten, uncleared", deleted).await;
     platform.clearing.fails.store(false, Ordering::SeqCst);
 
     client.dispatch(Intent::SignIn {
@@ -15663,9 +15736,9 @@ async fn disconnects_before_deleting_the_account() {
     watch.until("deleted", forgotten(notice)).await;
 }
 
-/// A sign-out whose clear failed leaves the account's replica and outbox
-/// on the device. The next account to sign in sees none of its chats or
-/// homes, and sends none of its records.
+/// A clear that failed as an account was deleted leaves its replica and
+/// outbox on the device. The next account to sign in sees none of its
+/// chats or homes, and sends none of its records.
 #[tokio::test]
 async fn shows_and_sends_nothing_a_failed_clear_left() {
     let (client, platform) = client();
@@ -15678,8 +15751,8 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
     client.dispatch(Intent::SignOut);
     watch.until("signed out", signed_out(true)).await;
 
-    // This account: a chat synced, then one the server doesn't take, then a
-    // sign-out whose clear fails.
+    // This account: a chat synced, then one the server doesn't take, then
+    // its deletion, whose clear fails.
     sign_up(&client, &mut watch).await;
     let (this, home) = platform
         .servers()
@@ -15704,10 +15777,9 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
         |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
     watch.until("offline", offline).await;
     platform.clearing.fails.store(true, Ordering::SeqCst);
-    client.dispatch(Intent::SignOut);
-    watch
-        .until("signed out, uncleared", signed_out(false))
-        .await;
+    platform.servers().delete_account(this);
+    let deleted = forgotten(ErrorView::account_deleted());
+    watch.until("forgotten, uncleared", deleted).await;
     platform.clearing.fails.store(false, Ordering::SeqCst);
     platform.servers().refuse_appends = false;
 
@@ -15727,8 +15799,9 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
     assert_eq!(servers.logs[&this].len(), 2);
 }
 
-/// After a sign-out whose clear failed, a sign-in clears the device again
-/// first. While that clear fails too, the sign-in fails, keeping nothing.
+/// After a clear that failed as an account was deleted, a sign-in clears
+/// the device again first. While that clear fails too, the sign-in fails,
+/// keeping nothing.
 /// Once it works, the account syncs and its chat shows, rather than being
 /// refused over the replica left.
 #[tokio::test]
@@ -15736,7 +15809,6 @@ async fn clears_again_before_a_sign_in() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     let (other, this) = fail_a_clear(&client, &platform, &mut watch).await;
-    let failed = watch.session.clone();
     let sign_in = || Intent::SignIn {
         name: other.to_string(),
         password: Secret::new(PASSWORD),
@@ -15744,14 +15816,8 @@ async fn clears_again_before_a_sign_in() {
 
     // The sign-in clears first, and fails as the clear does.
     client.dispatch(sign_in());
-    poll_until("second failed clear", async || {
-        platform.clearing.failed.load(Ordering::SeqCst) == 2
-    })
-    .await;
+    watch.until("the failed sign-in", signed_out_failing).await;
     assert_eq!(platform.clearing.failed.load(Ordering::SeqCst), 2);
-    let changed = watch.until("another session", |w| w.session != failed);
-    let changed = tokio::time::timeout(Duration::from_millis(100), changed);
-    assert!(changed.await.is_err());
     let kept = platform.load(Ctx::ACCOUNT.to_owned()).await.unwrap();
     let kept = serde_json::from_slice::<StoredAccount>(&kept.unwrap());
     assert_eq!(kept.unwrap().number, this);
@@ -15766,8 +15832,8 @@ async fn clears_again_before_a_sign_in() {
         .await;
 }
 
-/// After a sign-out whose clear failed, a sign-up clears the device again
-/// first, so the new account syncs.
+/// After a clear that failed as an account was deleted, a sign-up clears
+/// the device again first, so the new account syncs.
 #[tokio::test]
 async fn clears_again_before_a_sign_up() {
     let (client, platform) = client();
@@ -15782,9 +15848,9 @@ async fn clears_again_before_a_sign_up() {
 }
 
 /// Signs up the other account, which writes a chat, and out of it. Then
-/// signs up this one, and out of it once its replica holds a record, with
-/// a clear that fails; clears go on failing. Gives the other's number,
-/// then this one's.
+/// signs up this one, which is deleted once its replica holds a record,
+/// with a clear that fails; clears go on failing. Gives the other's
+/// number, then this one's.
 async fn fail_a_clear(
     client: &Client,
     platform: &TestPlatform,
@@ -15819,9 +15885,8 @@ async fn fail_a_clear(
     .await;
     assert!(platform.native.last_log().await.unwrap().is_some());
     platform.clearing.fails.store(true, Ordering::SeqCst);
-    client.dispatch(Intent::SignOut);
-    watch
-        .until("signed out, uncleared", signed_out(false))
-        .await;
+    platform.servers().delete_account(this);
+    let deleted = forgotten(ErrorView::account_deleted());
+    watch.until("forgotten, uncleared", deleted).await;
     (other, this)
 }

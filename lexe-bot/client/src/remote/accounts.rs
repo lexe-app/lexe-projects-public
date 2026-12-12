@@ -2,7 +2,7 @@
 //! password, and recovery. The password is stretched on the device, and the
 //! server sees neither it nor the seed.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use lexe_bot_core::{
     api::{
@@ -1519,20 +1519,36 @@ impl Ctx {
             });
             return;
         };
-        let error = match (self.forget_seed().await, keys) {
-            (Ok(()), _) => None,
-            (Err(e), Some(keys)) if !matches!(e, TaskError::Stopped) => {
+        match self.forget_seed().await {
+            Ok(()) => self.set_session(Session::Locked {
+                number: account.number,
+                error: None,
+            }),
+            Err(e) => self.stay(&account, keys, e).await,
+        }
+    }
+
+    /// Shows `account` as it was before a lock or a sign-out that failed
+    /// with `error`, saying why: open again with `keys`, as it was unlocked,
+    /// unless the session was overtaken; else locked.
+    async fn stay(
+        &self,
+        account: &StoredAccount,
+        keys: Option<Arc<Keys>>,
+        error: TaskError,
+    ) {
+        match keys {
+            Some(keys) if !matches!(error, TaskError::Stopped) => {
                 let keys = Keys::from_seed_bytes(*keys.seed_bytes());
                 let epoch = self.lock().epoch;
-                self.unlock_with(&account, keys, epoch).await;
-                return self.error(e);
+                self.unlock_with(account, keys, epoch).await;
+                self.error(error);
             }
-            (Err(e), _) => Some(e.view()),
-        };
-        self.set_session(Session::Locked {
-            number: account.number,
-            error,
-        });
+            _ => self.set_session(Session::Locked {
+                number: account.number,
+                error: Some(error.view()),
+            }),
+        }
     }
 
     /// Keeps this device's choice to keep the account unlocked across
@@ -1560,15 +1576,34 @@ impl Ctx {
 
     /// Signs out once the device forgets the account, and its own identity,
     /// which was the account's: meanwhile the session is working on it, so
-    /// nothing is sent. One that fails says why, and the next sign-up,
-    /// sign-in or recovery clears again first.
+    /// nothing is sent. A clear that fails keeps the account on the device,
+    /// so it stays as it was, saying why, and Sign out can be asked again.
     async fn sign_out(&self) {
+        let (account, keys) = {
+            let shared = self.lock();
+            let keys = shared.unlocked.as_ref().map(|me| me.keys.clone());
+            (shared.account.clone(), keys)
+        };
         self.set_session(Session::Working {
             task: SessionTask::SignOut,
             step: SessionStep::Clearing,
         });
-        let error = self.forget_account().await.err().map(|e| e.view());
-        self.set_session(Session::SignedOut { error });
+        let Err(e) = self.forget_account().await else {
+            return self.set_session(Session::SignedOut { error: None });
+        };
+        // A clear that went through, then failed to renew the device's
+        // identity, kept nothing of the account.
+        let kept = self.load_json::<StoredAccount>(Self::ACCOUNT).await;
+        match account.filter(|_| !matches!(kept, Ok(None))) {
+            Some(account) => {
+                self.lock().account = Some(account.clone());
+                self.stay(&account, keys, e).await;
+            }
+            None => {
+                let error = Some(e.view());
+                self.set_session(Session::SignedOut { error });
+            }
+        }
     }
 
     /// Forgets everything this device keeps, which it can't read, and
@@ -2161,10 +2196,10 @@ impl Ctx {
 
     // --- Helpers --- //
 
-    /// Clears what a sign-out whose clear failed left on the device: the
-    /// account it signed out of, with its replica and outbox. Signing up, in
-    /// or recovering runs this before keeping anything, so that no account
-    /// is kept over another's.
+    /// Clears what a failed clear left on the device: the account it
+    /// forgot as deleted or reset, with its replica and outbox. Signing up,
+    /// in or recovering runs this before keeping anything, so that no
+    /// account is kept over another's.
     async fn clear_leftover(&self) -> Result<(), TaskError> {
         // A failed clear keeps every value, so an account record kept while
         // the client is signed out says one failed.
