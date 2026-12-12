@@ -1338,7 +1338,8 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
         children: [
           Text(
             "Your password encrypts your account. Your recovery code stays "
-            "the same when you change it.",
+            "the same when you change it. Changing your password signs out "
+            "your other devices. Your agent keeps running.",
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,

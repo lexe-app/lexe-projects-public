@@ -584,6 +584,25 @@ void main() {
       expect(find.text(notice), findsNothing);
     });
 
+    testWidgets("says plainly, over the form, that the password changed", (
+      tester,
+    ) async {
+      const notice =
+          "Your password was changed. Sign in with the new password.";
+      await pumpSession(
+        tester,
+        const SignedOutSessionView(
+          error: ErrorView(kind: ErrorKind.passwordChanged, message: notice),
+          signUpUnfinished: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(field("Email or account number"), findsOneWidget);
+      expect(find.text(notice), findsOneWidget);
+      expect(find.byIcon(LxIcons.error), findsNothing);
+      expect(find.text("Couldn't sign in"), findsNothing);
+    });
+
     testWidgets("takes an email or an account number in one field", (
       tester,
     ) async {

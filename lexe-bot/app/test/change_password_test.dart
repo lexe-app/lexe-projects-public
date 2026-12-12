@@ -38,7 +38,8 @@ void main() {
     expect(
       find.text(
         "Your password encrypts your account. Your recovery code stays the "
-        "same when you change it.",
+        "same when you change it. Changing your password signs out your "
+        "other devices. Your agent keeps running.",
       ),
       findsOneWidget,
     );

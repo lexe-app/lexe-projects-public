@@ -200,7 +200,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
 
     final error = _sessionError(session);
     final isNew = error != null && error != _sessionError(old);
-    if (isNew && error.kind == ErrorKind.accountReset) {
+    if (isNew && _signInNotices.contains(error.kind)) {
       this.form = _Form.signIn;
     }
     if (old != null && isNew) {
@@ -475,7 +475,9 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
           onBack: back,
           body: [
             const HeadingText(text: "Sign in"),
-            if (errorOf(ErrorKind.accountReset) case final notice?) ...[
+            if (errorOf(ErrorKind.accountReset) ??
+                    errorOf(ErrorKind.passwordChanged)
+                case final notice?) ...[
               const SizedBox(height: Space.s300),
               _Notice(notice),
             ],
@@ -495,7 +497,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             ErrorMessageSection(switch (otherError({
               ErrorKind.accountNumber,
               ErrorKind.password,
-              ErrorKind.accountReset,
+              ..._signInNotices,
             })) {
               final other? => ErrorMessage(
                 title: "Couldn't sign in",
@@ -591,9 +593,13 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
   };
 }
 
+/// The notices that the account is still the person's, under a new password,
+/// which the sign-in form shows.
+const _signInNotices = {ErrorKind.accountReset, ErrorKind.passwordChanged};
+
 /// Why the last attempt failed, as `session` says. With kind
-/// `accountDeleted` or `accountReset`, it says instead that the account was
-/// deleted or reset.
+/// `accountDeleted`, `accountReset` or `passwordChanged`, it says instead
+/// that the account was deleted or reset, or its password changed.
 ErrorView? _sessionError(SessionView? session) => switch (session) {
   SignedOutSessionView(:final error) ||
   AwaitingCodeSessionView(:final error) => error,
