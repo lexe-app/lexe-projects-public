@@ -48,3 +48,37 @@ wasm-build out_dir:
     nix shell "$nixpkgs#wasm-bindgen-cli_0_2_126" -c wasm-bindgen \
         --target web --out-dir "{{ out_dir }}" \
         "${CARGO_TARGET_DIR:-../target}/wasm32-unknown-unknown/release/lexe_cloud_wasm.wasm"
+
+# --- The site (frontend/) --- #
+
+# Build and check the site from a clean install, as a fresh checkout needs.
+frontend-ci:
+    cd frontend && npm ci --no-fund --no-audit
+    just frontend-build frontend-check frontend-typecheck frontend-test
+
+# Install the site's dependencies from the lockfile.
+frontend-install:
+    cd frontend && npm install --no-fund --no-audit
+
+# Build the site to frontend/out/, with the landing page prerendered.
+frontend-build: frontend-install frontend-wasm
+    cd frontend && npm run build
+
+# Build the browser's verifier into frontend/wasm/, where the site loads it.
+frontend-wasm: (wasm-build "frontend/wasm")
+
+# Lint and format-check the site.
+frontend-check: frontend-install
+    cd frontend && npm run check
+
+# Type-check the site, including .svelte files.
+frontend-typecheck: frontend-install frontend-wasm
+    cd frontend && npm run typecheck
+
+# Run the site's unit tests.
+frontend-test: frontend-install
+    cd frontend && npm test
+
+# Fix the site's formatting.
+frontend-fmt: frontend-install
+    cd frontend && npm run fmt
