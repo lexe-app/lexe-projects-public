@@ -1,11 +1,13 @@
 //! A new chat's prompt: the skills and, on a cloud home, that its computer
 //! is its own and sleeps, which it adds to its harness's; the rule on what
-//! someone else wrote, which every home's holds; and where a service is
-//! reached, through a connection or, on a cloud home, in the browser.
+//! someone else wrote, which every home's holds; where a service is
+//! reached, through a connection or, on a cloud home, in the browser; and,
+//! on a machine home, to ask before installing.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 
 use super::{
+    folders::MachineHome,
     memory::{set_memory, system, with_memory},
     user_secrets::with_no_secrets,
     *,
@@ -86,6 +88,26 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
     let (machine, _) = first_system(HomeKind::Machine).await;
     assert_eq!(machine.matches(&reached).count(), 1, "{machine}");
     assert!(!machine.contains(browser::NO_CONNECTION), "{machine}");
+}
+
+/// A machine is the user's own computer, so a machine home's `<folders>`
+/// section says once to ask before installing anything on it. A cloud
+/// home's computer is the agent's own, so its prompt doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_home_asks_before_it_installs() {
+    let ask = "This is the user's own computer: ask before you install \
+               anything on it.";
+    let (cloud, _) = first_system(HomeKind::Cloud).await;
+    assert!(!cloud.contains(ask), "{cloud}");
+
+    let mut world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
+    let machine = MachineHome::start(&world, &endpoint).await;
+    let re = world.new_chat(chat_id(), "hi");
+    world.answered(re).await;
+    let sent = system(&endpoint.requests()[0]).to_owned();
+    assert_eq!(sent.matches(ask).count(), 1, "{sent}");
+    machine.running.stop().await;
 }
 
 /// The system prompt that a new chat on a home of `kind` sends the model,

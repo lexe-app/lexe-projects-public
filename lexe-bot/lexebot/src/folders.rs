@@ -247,8 +247,8 @@ impl Folders {
     }
 
     /// The `<folders>` section's text: the folders shared, as the list is
-    /// now, how the agent asks for another, and on macOS what the sandbox
-    /// refuses.
+    /// now, how the agent asks for another, that it asks before installing,
+    /// and on macOS what the sandbox refuses.
     pub fn section(&self) -> String {
         let shown = |path: &Path| helpers::shown(&self.home, path);
         let own = shown(&helpers::own(&self.home));
@@ -280,6 +280,7 @@ impl Folders {
         }
 
         lines.push(helpers::CLOSED.to_owned());
+        lines.push(helpers::INSTALL.to_owned());
         if self.bounds.borrow().workdir.is_some() {
             lines.push(format!("Commands start in {own}."));
         }
@@ -525,6 +526,10 @@ mod helpers {
         command finds them missing or forbidden. If the task needs a folder \
         that is not shared, call request_folder: the user decides, on the \
         computer itself. Look for no other way in.";
+
+    /// What the `<folders>` section says of installing.
+    pub(super) const INSTALL: &str = "This is the user's own computer: ask \
+        before you install anything on it.";
 
     /// What the `<folders>` section says while commands run in the
     /// sandbox.
@@ -941,7 +946,8 @@ mod test {
             share(&home.join("a\nb"), Access::Read),
         ];
         let folders = folders(&machine, shared);
-        let (start, rest) = (helpers::SHARED, helpers::CLOSED);
+        let start = helpers::SHARED;
+        let rest = [helpers::CLOSED, helpers::INSTALL].join("\n");
         let own = "- ~/lexebot: yours, to read and change. Keep your own \
             files here.";
         let shares = "- ~/dev/site: to read and change.\n\
