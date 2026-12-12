@@ -26,6 +26,13 @@
 //! host stops sending once its VNC client answers nothing, and hands it on in
 //! order once shown.
 //!
+//! While the person has control of the desktop, its home's agent's browser
+//! waits ([`ToHome::DesktopControl`]). A take the home doesn't hear again
+//! lapses there, so the view tells it of the take at once, and again with
+//! each report of input. It tells it of the give back, or of its close, as
+//! far as a message can still go; else the lapse, or the end of the
+//! session, ends the take.
+//!
 //! The view ends with the unlock it opened under. Once the account locks,
 //! signs out or lets the lease go to another client, it hands nothing more
 //! on and lets the stream, and its keys, go.
@@ -48,7 +55,7 @@ use futures_util::{
     StreamExt,
     future::{self, AbortHandle, Abortable, Either},
 };
-use lexe_bot_core::ids::HomeId;
+use lexe_bot_core::{ids::HomeId, session::ToHome};
 use lexe_cloud_core::{
     attest::Nonce,
     ids::{ContainerId, InstanceId},
@@ -198,9 +205,9 @@ struct Handle(Arc<View>);
 
 struct View {
     client: Arc<Inner>,
-    /// The unlock the view opened under, as `Account::epoch` names it:
-    /// `None` for a view closed as it opened.
-    epoch: Option<u64>,
+    /// The home, and the unlock the view opened under, as `Account::epoch`
+    /// names it: `None` for a view closed as it opened.
+    opened: Option<(HomeId, u64)>,
     shared: Mutex<Shared>,
 }
 
@@ -216,6 +223,8 @@ struct Shared {
     /// What the open stream sent, opened, not handed on yet.
     received: Held,
     hidden: bool,
+    /// The person has control of the desktop.
+    controlling: bool,
     /// Why the view closed, once it has.
     closed: Option<Closing>,
     /// Ends the task that drives the view.
@@ -233,7 +242,7 @@ struct Open {
     /// When the relay last heard of the person, by the platform's clock: as
     /// the stream opened, or as the last report went.
     reported_at_ms: u64,
-    /// The person gave input since, which a task reports once it is due.
+    /// The person gave input since, which goes in the next report.
     unreported: bool,
 }
 
@@ -302,14 +311,13 @@ impl DesktopView {
             let cloud = account.state.is_cloud(&home);
             Ok::<_, ErrorView>((home, cloud, account.epoch))
         });
-        let (home, epoch, closed) = match known {
-            Ok((home, true, epoch)) => (Some(home), Some(epoch), None),
+        let (opened, closed) = match known {
+            Ok((home, true, epoch)) => (Some((home, epoch)), None),
             Ok((_, false, _)) => (
-                None,
                 None,
                 Some((DesktopClosed::NotCloud, words::NOT_CLOUD.into())),
             ),
-            Err(e) => (None, None, Some((DesktopClosed::Failed, e.message))),
+            Err(e) => (None, Some((DesktopClosed::Failed, e.message))),
         };
         let shared = Shared {
             step: DesktopStep::Waking,
@@ -318,16 +326,17 @@ impl DesktopView {
             open: None,
             received: Held::default(),
             hidden: false,
+            controlling: false,
             closed,
             driver: None,
             kick: None,
         };
         let view = Arc::new(View {
             client,
-            epoch,
+            opened,
             shared: Mutex::new(shared),
         });
-        if let Some(home) = home {
+        if let Some((home, _)) = opened {
             let (driver, registration) = AbortHandle::new_pair();
             view.lock().driver = Some(driver);
             let run = Abortable::new(view.clone().run(home), registration);
@@ -389,7 +398,8 @@ impl DesktopView {
 
     /// The person gave input, such as a move of the pointer or a key, in
     /// control or not: the relay hears of it, at most once every
-    /// [`REPORT_EVERY`], so the desktop stays awake.
+    /// [`REPORT_EVERY`], so the desktop stays awake. In control, the home
+    /// hears of the take again with each report.
     pub fn input(&self) {
         let view = &self.0.0;
         let now = view.now();
@@ -398,30 +408,39 @@ impl DesktopView {
             let Some(open) = &mut shared.open else {
                 return;
             };
-            let due_at = open.reported_at_ms + REPORT_EVERY.as_millis() as u64;
-            if now >= due_at {
-                open.report(now);
-                return;
-            }
             // A task waits to report already.
             if mem::replace(&mut open.unreported, true) {
                 return;
             }
-            (open.n, Duration::from_millis(due_at - now))
+            let due_at = open.reported_at_ms + REPORT_EVERY.as_millis() as u64;
+            (open.n, Duration::from_millis(due_at.saturating_sub(now)))
         };
+        if due_in.is_zero() {
+            return view.report(n);
+        }
         let view = view.clone();
         let platform = view.client.platform.clone();
         platform.spawn(Box::pin(async move {
             view.client.platform.sleep(due_in).await;
-            let now = view.now();
-            let mut shared = view.lock();
-            if let Some(open) = &mut shared.open
-                && open.n == n
-                && open.unreported
-            {
-                open.report(now);
-            }
+            view.report(n);
         }));
+    }
+
+    /// The person took control of the desktop, or gave it back, as `take`
+    /// says: the home's agent's browser waits while they have it.
+    pub fn set_control(&self, take: bool) {
+        let view = &self.0.0;
+        if !view.unlocked() {
+            return view.close_with(locked());
+        }
+        {
+            let mut shared = view.lock();
+            if shared.closed.is_some() || shared.controlling == take {
+                return;
+            }
+            shared.controlling = take;
+        }
+        view.tell_home(take);
     }
 
     /// The UI is hidden, as a tab in the background, or shown again. A
@@ -462,8 +481,13 @@ impl View {
     fn unlocked(&self) -> bool {
         self.client.read(|state| {
             let account = state.session.account();
-            account.is_some_and(|account| Some(account.epoch) == self.epoch)
+            account.is_some_and(|account| self.opened_in(account.epoch))
         })
+    }
+
+    /// Whether the view opened under the unlock `epoch` names.
+    fn opened_in(&self, epoch: u64) -> bool {
+        self.opened.is_some_and(|(_, opened)| opened == epoch)
     }
 
     /// Drives the view of `home`'s desktop until it closes.
@@ -513,7 +537,7 @@ impl View {
         loop {
             let state = self.client.read(|state| {
                 let account = state.session.account()?;
-                let unlocked = Some(account.epoch) == self.epoch;
+                let unlocked = self.opened_in(account.epoch);
                 unlocked.then(|| account.state.home_states.get(&home).cloned())
             });
             let Some(state) = state else {
@@ -680,6 +704,36 @@ impl View {
         true
     }
 
+    /// Tells the relay of the person's input on stream `n`, if it is still
+    /// open and the input unreported, and the home of their take again, if
+    /// they have control.
+    fn report(&self, n: u64) {
+        let now = self.now();
+        let take_again = {
+            let mut shared = self.lock();
+            let Some(open) = &mut shared.open else {
+                return;
+            };
+            if open.n != n || !open.unreported {
+                return;
+            }
+            open.report(now);
+            shared.controlling
+        };
+        if take_again {
+            self.tell_home(true);
+        }
+    }
+
+    /// Tells the home that the person took control, or gave it back, as
+    /// `take` says. The message is lost while no session to it is up.
+    fn tell_home(&self, take: bool) {
+        if let Some((home, _)) = self.opened {
+            let message = ToHome::DesktopControl { take };
+            self.client.run(vec![Effect::Session { home, message }]);
+        }
+    }
+
     fn set_step(&self, step: DesktopStep) {
         self.lock().step = step;
         self.kick();
@@ -693,9 +747,9 @@ impl View {
     }
 
     /// Closes the view for `closing`, unless it closed already: ends its
-    /// task, and its stream.
+    /// task, its stream, and the person's control.
     fn close_with(&self, closing: Closing) {
-        let driver = {
+        let (driver, controlling) = {
             let mut shared = self.lock();
             if shared.closed.is_some() {
                 return;
@@ -703,10 +757,13 @@ impl View {
             shared.closed = Some(closing);
             shared.open = None;
             shared.received = Held::default();
-            shared.driver.take()
+            (shared.driver.take(), mem::take(&mut shared.controlling))
         };
         if let Some(driver) = driver {
             driver.abort();
+        }
+        if controlling {
+            self.tell_home(false);
         }
         self.kick();
     }

@@ -699,6 +699,12 @@ impl DesktopView {
         self.0.set_hidden(hidden);
     }
 
+    /// Says whether the person has control. See `DesktopView::set_control`.
+    #[wasm_bindgen(js_name = setControl)]
+    pub fn set_control(&self, take: bool) {
+        self.0.set_control(take);
+    }
+
     /// Closes the view. See `DesktopView::close`.
     pub fn close(&self) {
         self.0.close();

@@ -3,7 +3,8 @@
 //! bound to the screen, and opens the screen under it, sealed both ways. It
 //! closes for good on a tampered stream or a host that fails a check, opens
 //! a dropped stream again under a new session, holds what arrives while
-//! hidden, and reports the person's input at most once a keepalive.
+//! hidden, and reports the person's input at most once a keepalive. The home
+//! hears of the person's control of the desktop.
 
 use futures_util::SinkExt;
 use lexe_cloud_core::session::{
@@ -201,6 +202,8 @@ struct Opened {
     client: Client,
     platform: Arc<TestPlatform>,
     view: DesktopView,
+    /// What the home's sessions received.
+    received: Arc<Mutex<Vec<ToHome>>>,
 }
 
 impl Opened {
@@ -212,7 +215,7 @@ impl Opened {
     async fn with(set: impl FnOnce(&mut Servers)) -> Self {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        lexebot_up(&platform, &client, home);
+        let (received, _) = lexebot_heard(&platform, &client, home);
         watch.until("online", online(home)).await;
         set(&mut platform.servers());
         let view = client.desktop_view(&home.to_string());
@@ -220,6 +223,7 @@ impl Opened {
             client,
             platform,
             view,
+            received,
         }
     }
 
@@ -275,6 +279,12 @@ impl Opened {
                 return why;
             }
         }
+    }
+
+    /// The changes of control of the desktop that the home heard: each
+    /// one's `take`.
+    fn controls(&self) -> Vec<bool> {
+        controls(&self.received)
     }
 
     /// What `look` finds of, or does to, the fake host's screen.
@@ -441,6 +451,71 @@ async fn reports_input_at_most_once_a_keepalive() {
     assert_eq!(opened.screen(|s| s.reports.len()), 3);
 }
 
+/// The home hears of the person's take of control at once, and of a take
+/// again with each report of their input while in control, so at most once
+/// a keepalive. It hears of their give back at once, and nothing while they
+/// only watch.
+#[tokio::test]
+async fn tells_the_home_of_control_with_the_reports() {
+    let opened = Opened::new().await;
+    opened.open().await;
+    let reports = || opened.screen(|s| s.reports.len());
+    let controls = || opened.controls();
+
+    opened.view.input();
+    poll_until("a report", async || reports() == 1).await;
+    assert!(controls().is_empty());
+
+    opened.view.set_control(true);
+    opened.view.set_control(true);
+    poll_until("a take", async || controls() == [true]).await;
+    for _ in 0..3 {
+        opened.view.input();
+    }
+    poll_until("a take again", async || controls() == [true, true]).await;
+    tokio::time::sleep(REPORT_EVERY * 2).await;
+    assert_eq!((reports(), controls()), (2, vec![true, true]));
+
+    opened.view.set_control(false);
+    poll_until("a give back", async || controls() == [true, true, false]).await;
+    opened.view.input();
+    poll_until("a report", async || reports() == 3).await;
+    tokio::time::sleep(REPORT_EVERY).await;
+    assert_eq!(controls(), [true, true, false]);
+}
+
+/// A view in control that the person closes, or lets go of, gives control
+/// back. A view that locks can't tell the home, whose session ends with
+/// the unlock, which ends the take there.
+#[tokio::test]
+async fn a_view_gives_control_back_as_it_ends() {
+    for close in [true, false] {
+        let opened = Opened::new().await;
+        opened.open().await;
+        opened.view.set_control(true);
+        poll_until("a take", async || opened.controls() == [true]).await;
+        let Opened { view, received, .. } = opened;
+        match close {
+            true => view.close(),
+            false => drop(view),
+        }
+        let given = async || controls(&received) == [true, false];
+        poll_until("a give back", given).await;
+    }
+
+    let opened = Opened::new().await;
+    opened.open().await;
+    opened.view.set_control(true);
+    poll_until("a take", async || opened.controls() == [true]).await;
+    opened.client.dispatch(Intent::Lock);
+    opened.closed(DesktopClosed::Failed).await;
+    let session_ended = async || {
+        let servers = opened.platform.servers();
+        servers.relays.iter().all(|(_, socket)| socket.is_closed())
+    };
+    poll_until("the session ended", session_ended).await;
+}
+
 /// A hidden view holds what arrives, and hands it on in order once shown.
 #[tokio::test]
 async fn a_hidden_view_holds_the_stream() {
@@ -556,4 +631,15 @@ async fn a_view_closes_for_each_cause() {
         why: "No such home".to_owned(),
     };
     assert_eq!(view.next().await, event);
+}
+
+/// The changes of control of the desktop that `received` holds: each one's
+/// `take`.
+fn controls(received: &Mutex<Vec<ToHome>>) -> Vec<bool> {
+    let received = received.lock().unwrap();
+    let controls = received.iter().filter_map(|message| match message {
+        ToHome::DesktopControl { take } => Some(*take),
+        _ => None,
+    });
+    controls.collect()
 }
