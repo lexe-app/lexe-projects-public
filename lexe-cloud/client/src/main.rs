@@ -28,7 +28,7 @@ use lexe_cloud_client::{
     cache,
     cloud::CloudClient,
     desktop::{DesktopClient, Stream, Timings, Trust},
-    port_forward,
+    home_dir, port_forward,
     service::{self, Service},
 };
 use lexe_cloud_core::{
@@ -59,6 +59,11 @@ const NO_PIN: &str = "Without --cert-key, this client has no record of a \
     expires, up to 30 days after it was made, and can only be withdrawn \
     from where it was made.";
 
+/// The lexe-browser skill, as of this build.
+const SKILL: &str = include_str!("../../../skills/lexe-browser/SKILL.md");
+/// How a copy of the lexe-browser skill begins, of any version.
+const SKILL_HEAD: &str = "---\nname: lexe-browser\n";
+
 #[derive(Parser)]
 #[command(
     name = "lexe-cloud",
@@ -73,6 +78,10 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// The skill that shows an agent how to drive the browser in your
+    /// desktop, as of this CLI.
+    #[command(subcommand)]
+    Skill(SkillCommand),
     /// Write a fresh root secret to a new file, hex, and print its
     /// account's public key.
     Keygen {
@@ -102,6 +111,20 @@ enum Command {
     /// with its reference, as `[e3]`, which a step names as `e3` or `@e3`.
     #[command(subcommand)]
     Browser(BrowserCommand),
+}
+
+#[derive(Subcommand)]
+enum SkillCommand {
+    /// Write the skill to `<dir>/lexe-browser/SKILL.md`, in place of a copy
+    /// of another version.
+    Install {
+        /// The folder of your agent's skills: `~/.claude/skills` unless
+        /// given.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Print the skill, for an agent that keeps its skills elsewhere.
+    Print,
 }
 
 #[derive(Subcommand)]
@@ -630,6 +653,11 @@ struct SleepArgs {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let result = match Args::parse().command {
+        Command::Skill(SkillCommand::Install { dir }) => install_skill(dir),
+        Command::Skill(SkillCommand::Print) => {
+            print!("{SKILL}");
+            Ok(())
+        }
         Command::Keygen { output } => keygen(&output),
         Command::Pubkey { root_secret_file } => pubkey(&root_secret_file),
         Command::Provision(args) => provision(args).await,
@@ -679,6 +707,63 @@ fn pubkey(root_secret_file: &Path) -> anyhow::Result<()> {
 fn print_user_pk(root_secret: &RootSecret) {
     let user_pk = root_secret.derive_user_pk();
     println!("{user_pk}");
+}
+
+/// What `skill install` found where the skill goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Installed {
+    /// Nothing.
+    New,
+    /// A copy of another version, which it replaced.
+    Replaced,
+    /// This version's copy, which it left.
+    Current,
+}
+
+/// Writes the lexe-browser skill as of this build to
+/// `<dir>/lexe-browser/SKILL.md`, `dir` being `~/.claude/skills` unless
+/// given, and says what it did.
+fn install_skill(dir: Option<PathBuf>) -> anyhow::Result<()> {
+    let dir = match dir {
+        Some(dir) => dir,
+        None => home_dir(env::var_os)?.join(".claude/skills"),
+    };
+    let path = dir.join("lexe-browser/SKILL.md");
+    let shown = path.display();
+    match save_skill(&path)? {
+        Installed::New =>
+            println!("Installed the lexe-browser skill at {shown}"),
+        Installed::Replaced => println!(
+            "Replaced the lexe-browser skill at {shown} with this version's"
+        ),
+        Installed::Current =>
+            println!("{shown} holds this version's lexe-browser skill already"),
+    }
+    Ok(())
+}
+
+/// Writes [`SKILL`] to `path`, in place of a copy of another version, and of
+/// no other file.
+fn save_skill(path: &Path) -> anyhow::Result<Installed> {
+    let shown = path.display();
+    let installed = match fs::read(path) {
+        Ok(old) if old == SKILL.as_bytes() => return Ok(Installed::Current),
+        Ok(old) if old.starts_with(SKILL_HEAD.as_bytes()) =>
+            Installed::Replaced,
+        Ok(_) => bail!(
+            "{shown} is not the lexe-browser skill: move it, then install \
+             again"
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Installed::New,
+        Err(e) =>
+            return Err(e).with_context(|| format!("Failed to read {shown}")),
+    };
+    let dir = path.parent().context("The skill's path has no folder")?;
+    fs::create_dir_all(dir)
+        .with_context(|| format!("Failed to create {}", dir.display()))?;
+    fs::write(path, SKILL)
+        .with_context(|| format!("Failed to write {shown}"))?;
+    Ok(installed)
 }
 
 async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
@@ -1511,9 +1596,9 @@ mod test {
     use lexe_cloud_core::hostd_api::ProvisionWait;
 
     use super::{
-        Args, BrowserCommand, Command, KeysCommand, MAX_DOWNLOAD, NO_PIN,
-        Reference, TabCommand, TabNumber, parse_cert_key, parse_wait,
-        read_at_most, save_download,
+        Args, BrowserCommand, Command, Installed, KeysCommand, MAX_DOWNLOAD,
+        NO_PIN, Reference, SKILL, SKILL_HEAD, TabCommand, TabNumber,
+        parse_cert_key, parse_wait, read_at_most, save_download, save_skill,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -1607,6 +1692,34 @@ mod test {
         assert!(parse(&both).is_err());
         // A ping is of no session.
         assert!(parse(&["--allow-fake-host", "--session", "s"]).is_err());
+    }
+
+    /// `skill install` writes the skill where there is none, or a copy of
+    /// another version, and leaves this version's copy, another skill's file
+    /// and the files beside it.
+    #[test]
+    fn the_skill_replaces_its_own_copies_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("skills/lexe-browser");
+        let path = folder.join("SKILL.md");
+        let read = || fs::read_to_string(&path).unwrap();
+        assert_eq!(save_skill(&path).unwrap(), Installed::New);
+        assert_eq!(read(), SKILL);
+        assert_eq!(save_skill(&path).unwrap(), Installed::Current);
+
+        let beside = folder.join("notes.md");
+        fs::write(&beside, "mine").unwrap();
+        fs::write(&path, format!("{SKILL_HEAD}description: Older.\n---\n"))
+            .unwrap();
+        assert_eq!(save_skill(&path).unwrap(), Installed::Replaced);
+        assert_eq!(read(), SKILL);
+        assert_eq!(fs::read_to_string(&beside).unwrap(), "mine");
+
+        let stranger = "---\nname: another\n---\n";
+        fs::write(&path, stranger).unwrap();
+        assert!(save_skill(&path).is_err());
+        assert_eq!(read(), stranger);
+        assert!(SKILL.starts_with(SKILL_HEAD));
     }
 
     /// A step's session is a name of at most 64 bytes.

@@ -15,9 +15,10 @@
 //! lexe.cloud's API ([`cloud::CloudClient`]) and its relay.
 
 use std::{
+    ffi::OsString,
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -370,6 +371,14 @@ fn fetch_failed(e: anyhow::Error) -> ConnectError {
 struct HostdError {
     status: reqwest::StatusCode,
     error: ErrorResponse,
+}
+
+/// This computer's user's home directory, `$HOME`, which `var` reads.
+pub fn home_dir(
+    var: impl Fn(&'static str) -> Option<OsString>,
+) -> anyhow::Result<PathBuf> {
+    let home = var("HOME").filter(|home| !home.is_empty());
+    home.map(PathBuf::from).context("HOME is not set")
 }
 
 /// Writes `contents` to `path`, readable by its user alone, in directories

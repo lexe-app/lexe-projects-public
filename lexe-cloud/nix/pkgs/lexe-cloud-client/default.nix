@@ -6,7 +6,10 @@ rustPlatform.buildRustPackage {
   pname = "lexe-cloud-client";
   version = "0.0.0";
 
-  src = callPackage ../workspace-src.nix { };
+  # With what the CLI compiles in: its skill.
+  src = callPackage ../workspace-src.nix {
+    extraFiles = [ "skills/lexe-browser/SKILL.md" ];
+  };
   cargoLock.lockFile = ../../../../Cargo.lock;
   cargoBuildFlags = [
     "--package=lexe-cloud-client"

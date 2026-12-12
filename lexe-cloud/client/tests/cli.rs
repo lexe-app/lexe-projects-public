@@ -36,3 +36,18 @@ fn keygen_and_pubkey_print_the_account() {
         "df27f7b5667ca2ef3278a928c03807bb5e2827d3aa509d0a596e4378b65933a4\n",
     );
 }
+
+/// `skill print` prints the skill as this binary's source has it, and `skill
+/// install` writes it to `<dir>/lexe-browser/SKILL.md`.
+#[test]
+fn the_skill_is_the_sources() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let source = format!("{dir}/../../skills/lexe-browser/SKILL.md");
+    let skill = fs::read_to_string(source).unwrap();
+    assert_eq!(run(&["skill", "print"]), skill);
+
+    let tmp = tempfile::tempdir().unwrap();
+    run(&["skill", "install", "--dir", tmp.path().to_str().unwrap()]);
+    let installed = tmp.path().join("lexe-browser/SKILL.md");
+    assert_eq!(fs::read_to_string(installed).unwrap(), skill);
+}
