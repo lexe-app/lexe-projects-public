@@ -101,8 +101,8 @@ impl CloudError {
 }
 
 impl CloudClient {
-    /// lexe.cloud at `url`, e.g. `https://lexe.cloud`. It must be `https`,
-    /// unless it is a loopback address, as a dev stack's is.
+    /// lexe.cloud at `url`, e.g. `https://app.lexe.cloud`. It must be
+    /// `https`, unless it is a loopback address, as a dev stack's is.
     pub fn new(url: &str) -> anyhow::Result<Self> {
         let mut parsed = Url::parse(url)
             .with_context(|| format!("lexe.cloud's URL is malformed: {url}"))?;

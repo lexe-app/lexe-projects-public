@@ -51,6 +51,7 @@ use lexe_hex::hex;
 use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
+use url::Url;
 
 /// The largest file `download` copies, unless `--max-size` says otherwise.
 const MAX_DOWNLOAD: u64 = 1 << 30;
@@ -61,8 +62,22 @@ const NO_PIN: &str = "Without --cert-key, this client has no record of a \
     expires, up to 30 days after it was made, and can only be withdrawn \
     from where it was made.";
 
-/// lexe.cloud's API, the default.
-const DEFAULT_URL: &str = "https://lexe.cloud";
+/// lexe.cloud's API: prod's, the default.
+const DEFAULT_URL: &str = "https://app.lexe.cloud";
+/// Staging's API.
+const STAGING_URL: &str = "https://staging.lexe.cloud";
+/// The policy of each of lexe.cloud's own sites' release logs, as its images
+/// build it in.
+const BUILT_IN_POLICIES: [(&str, &str); 2] = [
+    (
+        DEFAULT_URL,
+        include_str!("../../nix/hosts/prod-log-policy.json"),
+    ),
+    (
+        STAGING_URL,
+        include_str!("../../nix/hosts/staging-log-policy.json"),
+    ),
+];
 
 /// The lexe-browser skill, as of this build.
 const SKILL: &str = include_str!("../../../skills/lexe-browser/SKILL.md");
@@ -140,7 +155,7 @@ struct LoginArgs {
 /// lexe.cloud, by its URL.
 #[derive(Clone, clap::Args)]
 struct SiteArgs {
-    /// lexe.cloud's URL.
+    /// lexe.cloud's URL: prod's unless given.
     #[arg(
         long,
         value_name = "API_URL",
@@ -536,13 +551,10 @@ struct DesktopArgs {
     #[arg(long, env = "LEXE_CLOUD_ROOT_SECRET_FILE")]
     root_secret_file: Option<PathBuf>,
     /// The release log's policy (`policy.json`) that your desktop's host
-    /// must prove its release by. The environment variable holds the
-    /// file's path, not the policy.
-    #[arg(
-        long,
-        env = "LEXE_CLOUD_LOG_POLICY",
-        required_unless_present = "allow_fake_host"
-    )]
+    /// must prove its release by: built in for prod's URL and staging's,
+    /// and needed for any other. The environment variable holds the file's
+    /// path, not the policy.
+    #[arg(long, env = "LEXE_CLOUD_LOG_POLICY")]
     log_policy: Option<PathBuf>,
     /// Trust a development host's fake evidence, which proves nothing. Only
     /// with a loopback `--url`.
@@ -1508,13 +1520,30 @@ fn desktop(args: &DesktopArgs) -> anyhow::Result<DesktopClient> {
             })?
         }
     };
-    // clap takes one of the two.
-    let trust = match &args.log_policy {
-        Some(path) => Trust::Log(read_json(path)?),
-        None => Trust::Fake,
+    // clap takes `--log-policy` or `--allow-fake-host`, if either.
+    let trust = match (&args.log_policy, args.allow_fake_host) {
+        (Some(path), _) => Trust::Log(read_json(path)?),
+        (None, true) => Trust::Fake,
+        (None, false) => Trust::Log(built_in_policy(url).with_context(|| {
+            format!(
+                "{url} has no built-in policy: give its release log's policy \
+                 with --log-policy"
+            )
+        })?),
     };
     let cloud = CloudClient::new(url)?;
     DesktopClient::new(cloud, root_secret, trust, cache::default_path()?)
+}
+
+/// The policy built in for the release log of lexe.cloud at `url`, if `url`
+/// has the scheme, host and port of one of lexe.cloud's own sites. A policy
+/// says whose releases a host may prove, so it holds at no other name.
+fn built_in_policy(url: &str) -> Option<LogPolicy> {
+    let origin = Url::parse(url).ok()?.origin();
+    let (_, policy) = BUILT_IN_POLICIES.iter().find(|(site, _)| {
+        Url::parse(site).expect("A site's URL").origin() == origin
+    })?;
+    Some(serde_json::from_str(policy).expect("A log policy"))
 }
 
 /// `lexe-cloud <name>`, with `--url <url>` unless `url` is the default.
@@ -1703,18 +1732,20 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 
 #[cfg(test)]
 mod test {
-    use std::{fs, io};
+    use std::{fs, io, path::Path};
 
     use anyhow::Context;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use clap::{CommandFactory, Parser};
     use lexe_cloud_client::browser::{Chunk, MAX_CHUNK};
-    use lexe_cloud_core::hostd_api::ProvisionWait;
+    use lexe_cloud_core::{hostd_api::ProvisionWait, log::LogPolicy};
+    use url::Url;
 
     use super::{
-        Args, BrowserCommand, Command, Installed, KeysCommand, MAX_DOWNLOAD,
-        NO_PIN, Reference, SKILL, SKILL_HEAD, TabCommand, TabNumber,
-        parse_cert_key, parse_wait, read_at_most, save_download, save_skill,
+        Args, BrowserCommand, Command, DEFAULT_URL, Installed, KeysCommand,
+        MAX_DOWNLOAD, NO_PIN, Reference, SKILL, SKILL_HEAD, STAGING_URL,
+        TabCommand, TabNumber, built_in_policy, parse_cert_key, parse_wait,
+        read_at_most, read_json, save_download, save_skill,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -1793,21 +1824,66 @@ mod test {
         }
     }
 
-    /// `browser ping` needs a release log's policy, or `--allow-fake-host`,
-    /// and not both.
+    /// `browser ping` takes a release log's policy or `--allow-fake-host`,
+    /// not both, or neither, for the policy built in for its URL.
     #[test]
-    fn ping_needs_one_trust() {
+    fn ping_takes_one_trust_at_most() {
         let parse = |args: &[&str]| {
             let base = ["lexe-cloud", "browser", "ping"];
             let rest = ["--root-secret-file", "r.hex"];
             Args::try_parse_from(base.iter().chain(&rest).chain(args))
         };
+        assert!(parse(&[]).is_ok());
         assert!(parse(&["--allow-fake-host"]).is_ok());
         assert!(parse(&["--log-policy", "p.json"]).is_ok());
         let both = ["--allow-fake-host", "--log-policy", "p.json"];
         assert!(parse(&both).is_err());
         // A ping is of no session.
         assert!(parse(&["--allow-fake-host", "--session", "s"]).is_err());
+    }
+
+    /// Prod's and staging's URLs get the policies of their release logs, as
+    /// their images build them in, and no other origin gets one, the apex's
+    /// among them.
+    #[test]
+    fn built_in_policies_are_our_sites_alone() {
+        let file = |env: &str| {
+            let dir = env!("CARGO_MANIFEST_DIR");
+            let path = format!("{dir}/../nix/hosts/{env}-log-policy.json");
+            read_json::<LogPolicy>(Path::new(&path)).unwrap()
+        };
+        let (prod, staging) = (file("prod"), file("staging"));
+        let urls = [
+            DEFAULT_URL,
+            "https://app.lexe.cloud/",
+            "https://APP.lexe.cloud:443",
+        ];
+        for url in urls {
+            assert_eq!(built_in_policy(url).as_ref(), Some(&prod), "{url}");
+        }
+        assert_eq!(built_in_policy(STAGING_URL).as_ref(), Some(&staging));
+        // Each is its own site's log's.
+        for (url, policy) in [(DEFAULT_URL, &prod), (STAGING_URL, &staging)] {
+            let url = Url::parse(url).unwrap();
+            let host = url.host_str().unwrap();
+            assert_eq!(policy.log_name, format!("{host}/releases"));
+            assert!(!policy.allow_debug);
+        }
+
+        let others = [
+            "https://lexe.cloud",
+            "http://app.lexe.cloud",
+            "https://app.lexe.cloud:8443",
+            "https://app.lexe.cloud.example.com",
+            "https://example.com/app.lexe.cloud",
+            "https://app.lexe.cloud@example.com",
+            "wss://app.lexe.cloud",
+            "http://localhost:3100",
+            "app.lexe.cloud",
+        ];
+        for url in others {
+            assert!(built_in_policy(url).is_none(), "{url}");
+        }
     }
 
     /// `skill install` writes the skill where there is none, or a copy of

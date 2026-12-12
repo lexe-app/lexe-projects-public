@@ -20,27 +20,43 @@ lexe.cloud web app (`/app/desktop`), where they see and use the same
 browser. Never ask for a password and never type one: ask them to sign
 in there, then carry on.
 
-## What the CLI needs
+## Setting the CLI up
 
-Each step takes these as flags, or from the environment:
+The person sets the CLI up once, on this computer, in three steps:
 
-- `LEXE_CLOUD_URL` (`--url`): lexe.cloud's address, `https://lexe.cloud`
-  unless given.
+1. Install it. On a Mac with Apple silicon and Nix:
+   `nix profile add 'github:lexe-app/lexe-projects-public?dir=lexe-cloud#lexe-cloud'`.
+2. `lexe-cloud login`, then paste the account's root secret, as the web
+   app's Copy button gives it. It doesn't show as it is pasted. The CLI
+   keeps it in a file only they can read, and it never leaves this
+   computer.
+3. `lexe-cloud skill install`, which installs this skill, as of the
+   CLI's version.
+
+`lexe-cloud browser ping` checks it all and prints the browser service's
+version. When a step says to run `lexe-cloud login`, ask the person to
+run it in a terminal. Never ask for the root secret, print it or send it
+anywhere.
+
+A step wakes the desktop if it sleeps. It verifies the desktop's host
+after a wake, and otherwise every 10 minutes. A step that wakes or
+verifies takes a few seconds, the others a second or less.
+
+Each step takes these, as flags or from the environment, in place of
+its defaults:
+
+- `LEXE_CLOUD_URL` (`--url`): lexe.cloud's address,
+  `https://app.lexe.cloud` unless given. `login` and `logout` take it
+  too: each address has its own root secret.
 - `LEXE_CLOUD_ROOT_SECRET_FILE` (`--root-secret-file`): a file holding
-  the account's root secret, 64 hex characters, as the web app's Copy
-  button gives it. Never print it and never send it anywhere: the CLI
-  reads the file itself, and the secret never leaves this computer.
-  `lexe-cloud keygen -o <file>` writes a new account's root secret;
-  `lexe-cloud pubkey <file>` prints the account's public key.
+  the account's root secret, 64 hex characters, in place of the one
+  `login` keeps. `lexe-cloud keygen -o <file>` writes a new account's
+  root secret; `lexe-cloud pubkey <file>` prints the account's public
+  key.
 - `LEXE_CLOUD_LOG_POLICY` (`--log-policy`): the release log's policy
   file, by which the CLI verifies the desktop's host before it sends
-  the host anything: `lexe-cloud/nix/hosts/prod-log-policy.json` in
-  lexe.cloud's public source.
-
-`lexe-cloud browser ping` checks all three and prints the browser
-service's version. A step wakes the desktop if it sleeps. It verifies
-the desktop's host after a wake, and otherwise every 10 minutes. A step
-that wakes or verifies takes a few seconds, the others a second or less.
+  the host anything. The CLI has those of `https://app.lexe.cloud` and
+  `https://staging.lexe.cloud` built in; another address needs one.
 
 ## Sessions
 

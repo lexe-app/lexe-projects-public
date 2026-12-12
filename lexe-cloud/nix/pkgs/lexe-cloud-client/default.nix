@@ -6,9 +6,14 @@ rustPlatform.buildRustPackage {
   pname = "lexe-cloud-client";
   version = "0.0.0";
 
-  # With what the CLI compiles in: its skill.
+  # With what the CLI compiles in: the policies of lexe.cloud's own sites'
+  # release logs, and its skill.
   src = callPackage ../workspace-src.nix {
-    extraFiles = [ "skills/lexe-browser/SKILL.md" ];
+    extraFiles = [
+      "lexe-cloud/nix/hosts/prod-log-policy.json"
+      "lexe-cloud/nix/hosts/staging-log-policy.json"
+      "skills/lexe-browser/SKILL.md"
+    ];
   };
   cargoLock.lockFile = ../../../../Cargo.lock;
   cargoBuildFlags = [

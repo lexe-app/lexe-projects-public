@@ -136,29 +136,37 @@ fn login_keeps_a_sites_root_secret_and_logout_removes_it() {
 }
 
 /// A step without a root secret names the file `login` keeps it in, and how
-/// to run `login` for its site, before it reaches the network.
+/// to run `login` for its site; one at a URL that isn't one of lexe.cloud's
+/// own needs a policy. Neither reaches the network.
 #[test]
 fn a_step_says_what_it_lacks() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path();
     let ping = |args: &[&str]| {
         let mut command = lexe_cloud(config);
-        command
-            .args(["browser", "ping", "--allow-fake-host"])
-            .args(args);
+        command.args(["browser", "ping"]).args(args);
         let (ok, _, stderr) = output(command, "");
         assert!(!ok, "{args:?}");
         stderr
     };
 
     let stderr = ping(&[]);
-    let path = config.join("lexe-cloud/lexe.cloud/root-secret");
+    let path = config.join("lexe-cloud/app.lexe.cloud/root-secret");
     let path = path.display().to_string();
     assert!(stderr.contains(&path), "{stderr}");
     assert!(stderr.contains("run `lexe-cloud login` "), "{stderr}");
     let stderr = ping(&["--url", "https://staging.lexe.cloud"]);
     let login = "run `lexe-cloud login --url https://staging.lexe.cloud` ";
     assert!(stderr.contains(login), "{stderr}");
+
+    // The apex is the landing page's, not lexe.cloud's API.
+    let file = config.join("r.hex");
+    fs::write(&file, "01".repeat(32)).unwrap();
+    let file = file.to_str().unwrap();
+    let stderr =
+        ping(&["--url", "https://lexe.cloud", "--root-secret-file", file]);
+    let none = "https://lexe.cloud has no built-in policy";
+    assert!(stderr.contains(none), "{stderr}");
 }
 
 /// `skill print` prints the skill as this binary's source has it, and `skill
