@@ -1,8 +1,16 @@
 //! The `lexe-cloud` binary's commands that need no host.
 
-use std::{fs, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 const BIN: &str = env!("CARGO_BIN_EXE_lexe-cloud");
+/// The account of the root secret `01` 32 times.
+const USER_PK_01: &str =
+    "df27f7b5667ca2ef3278a928c03807bb5e2827d3aa509d0a596e4378b65933a4\n";
 
 /// Runs the binary and returns its stdout.
 fn run(args: &[&str]) -> String {
@@ -31,10 +39,126 @@ fn keygen_and_pubkey_print_the_account() {
 
     // A known root secret, `01` 32 times, names this account.
     fs::write(file, "01".repeat(32)).unwrap();
-    assert_eq!(
-        run(&["pubkey", file]),
-        "df27f7b5667ca2ef3278a928c03807bb5e2827d3aa509d0a596e4378b65933a4\n",
+    assert_eq!(run(&["pubkey", file]), USER_PK_01);
+}
+
+/// The binary, with its config under `config`, and none of the variables
+/// that name a step's site, root secret or policy.
+fn lexe_cloud(config: &Path) -> Command {
+    let mut command = Command::new(BIN);
+    command.env("XDG_CONFIG_HOME", config);
+    for var in [
+        "LEXE_CLOUD_URL",
+        "LEXE_CLOUD_ROOT_SECRET_FILE",
+        "LEXE_CLOUD_LOG_POLICY",
+    ] {
+        command.env_remove(var);
+    }
+    command
+}
+
+/// Runs `command`, given `stdin`: whether it succeeded, its stdout and its
+/// stderr.
+fn output(mut command: Command, stdin: &str) -> (bool, String, String) {
+    let piped = Stdio::piped;
+    let mut child = command
+        .stdin(piped())
+        .stdout(piped())
+        .stderr(piped())
+        .spawn()
+        .unwrap();
+    // A command that fails early may not read it.
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        output.status.success(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// `login` keeps a root secret given on stdin for its site, says whether it
+/// had it already, refuses another unless told to replace it, and never
+/// prints one; `logout` removes it, and says whether there was one.
+#[test]
+fn login_keeps_a_sites_root_secret_and_logout_removes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path();
+    let path = config.join("lexe-cloud/staging.lexe.cloud/root-secret");
+    let kept = || fs::read_to_string(&path).unwrap();
+    let staging = ["--url", "https://staging.lexe.cloud"];
+    let (one, two) = ("01".repeat(32), "02".repeat(32));
+    let call = |name: &str, args: &[&str], stdin: &str| {
+        let mut command = lexe_cloud(config);
+        command.arg(name).args(staging).args(args);
+        let (ok, stdout, stderr) = output(command, stdin);
+        for secret in [&one, &two] {
+            let printed = stdout.contains(secret) || stderr.contains(secret);
+            assert!(!printed, "{name} {args:?} printed a root secret");
+        }
+        (ok, stdout, stderr)
+    };
+
+    let (ok, stdout, stderr) = call("login", &[], &format!("  {one}\n"));
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, USER_PK_01);
+    assert_eq!(kept(), format!("{one}\n"));
+    let ping = "`lexe-cloud browser ping --url https://staging.lexe.cloud`";
+    assert!(stderr.contains(ping), "{stderr}");
+
+    let (ok, stdout, stderr) = call("login", &[], &one);
+    assert!(ok && stderr.contains("holds this root secret already"));
+    assert_eq!(stdout, USER_PK_01);
+
+    let (ok, _, stderr) = call("login", &[], &two);
+    let replace =
+        "`lexe-cloud login --replace --url https://staging.lexe.cloud`";
+    assert!(!ok && stderr.contains(replace), "{stderr}");
+    assert_eq!(kept(), format!("{one}\n"));
+    let (ok, _, stderr) = call("login", &["--replace"], &two);
+    assert!(ok && stderr.contains("Replaced"), "{stderr}");
+    assert_eq!(kept(), format!("{two}\n"));
+
+    let (ok, _, stderr) = call("login", &[], &format!("{}xy", &one[..62]));
+    assert!(!ok && stderr.contains("other than 0-9 and a-f"), "{stderr}");
+    assert!(!stderr.contains("xy"), "{stderr}");
+    assert_eq!(kept(), format!("{two}\n"));
+
+    let (ok, stdout, _) = call("logout", &[], "");
+    assert!(ok && stdout.starts_with("Removed"), "{stdout}");
+    assert!(!path.exists());
+    let (ok, stdout, _) = call("logout", &[], "");
+    assert!(
+        ok && stdout.starts_with("There was no root secret"),
+        "{stdout}"
     );
+}
+
+/// A step without a root secret names the file `login` keeps it in, and how
+/// to run `login` for its site, before it reaches the network.
+#[test]
+fn a_step_says_what_it_lacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path();
+    let ping = |args: &[&str]| {
+        let mut command = lexe_cloud(config);
+        command
+            .args(["browser", "ping", "--allow-fake-host"])
+            .args(args);
+        let (ok, _, stderr) = output(command, "");
+        assert!(!ok, "{args:?}");
+        stderr
+    };
+
+    let stderr = ping(&[]);
+    let path = config.join("lexe-cloud/lexe.cloud/root-secret");
+    let path = path.display().to_string();
+    assert!(stderr.contains(&path), "{stderr}");
+    assert!(stderr.contains("run `lexe-cloud login` "), "{stderr}");
+    let stderr = ping(&["--url", "https://staging.lexe.cloud"]);
+    let login = "run `lexe-cloud login --url https://staging.lexe.cloud` ";
+    assert!(stderr.contains(login), "{stderr}");
 }
 
 /// `skill print` prints the skill as this binary's source has it, and `skill

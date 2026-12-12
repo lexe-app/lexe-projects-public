@@ -4,7 +4,7 @@
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     mem,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -28,7 +28,9 @@ use lexe_cloud_client::{
     cache,
     cloud::CloudClient,
     desktop::{DesktopClient, Stream, Timings, Trust},
-    home_dir, port_forward,
+    home_dir,
+    login::{self, Kept},
+    port_forward,
     service::{self, Service},
 };
 use lexe_cloud_core::{
@@ -59,10 +61,16 @@ const NO_PIN: &str = "Without --cert-key, this client has no record of a \
     expires, up to 30 days after it was made, and can only be withdrawn \
     from where it was made.";
 
+/// lexe.cloud's API, the default.
+const DEFAULT_URL: &str = "https://lexe.cloud";
+
 /// The lexe-browser skill, as of this build.
 const SKILL: &str = include_str!("../../../skills/lexe-browser/SKILL.md");
 /// How a copy of the lexe-browser skill begins, of any version.
 const SKILL_HEAD: &str = "---\nname: lexe-browser\n";
+
+/// The most of stdin's line `login` reads: far more than a root secret.
+const MAX_GIVEN_SECRET: u64 = 1024;
 
 #[derive(Parser)]
 #[command(
@@ -78,6 +86,13 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Keep your account's root secret on this computer, for `--url`.
+    ///
+    /// The `browser` commands find it there. Asks for it without showing it,
+    /// or reads a line of stdin, and prints the account's public key.
+    Login(LoginArgs),
+    /// Remove the root secret `login` kept for `--url`.
+    Logout(SiteArgs),
     /// The skill that shows an agent how to drive the browser in your
     /// desktop, as of this CLI.
     #[command(subcommand)]
@@ -111,6 +126,28 @@ enum Command {
     /// with its reference, as `[e3]`, which a step names as `e3` or `@e3`.
     #[command(subcommand)]
     Browser(BrowserCommand),
+}
+
+#[derive(clap::Args)]
+struct LoginArgs {
+    #[command(flatten)]
+    site: SiteArgs,
+    /// Replace another root secret kept for `--url`.
+    #[arg(long)]
+    replace: bool,
+}
+
+/// lexe.cloud, by its URL.
+#[derive(Clone, clap::Args)]
+struct SiteArgs {
+    /// lexe.cloud's URL.
+    #[arg(
+        long,
+        value_name = "API_URL",
+        env = "LEXE_CLOUD_URL",
+        default_value = DEFAULT_URL
+    )]
+    url: String,
 }
 
 #[derive(Subcommand)]
@@ -491,18 +528,13 @@ struct TabNumber(u32);
 /// Your desktop at lexe.cloud, and what its host must prove.
 #[derive(Clone, clap::Args)]
 struct DesktopArgs {
-    /// lexe.cloud's URL.
-    #[arg(
-        long,
-        value_name = "API_URL",
-        env = "LEXE_CLOUD_URL",
-        default_value = "https://lexe.cloud"
-    )]
-    url: String,
-    /// A file holding your root secret, hex, as `keygen` writes it. The
-    /// environment variable holds the file's path, not the secret.
+    #[command(flatten)]
+    site: SiteArgs,
+    /// A file holding your root secret, hex, as `keygen` writes it: the one
+    /// `login` kept for `--url` unless given. The environment variable holds
+    /// the file's path, not the secret.
     #[arg(long, env = "LEXE_CLOUD_ROOT_SECRET_FILE")]
-    root_secret_file: PathBuf,
+    root_secret_file: Option<PathBuf>,
     /// The release log's policy (`policy.json`) that your desktop's host
     /// must prove its release by. The environment variable holds the
     /// file's path, not the policy.
@@ -653,6 +685,8 @@ struct SleepArgs {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let result = match Args::parse().command {
+        Command::Login(args) => log_in(args),
+        Command::Logout(args) => log_out(&args),
         Command::Skill(SkillCommand::Install { dir }) => install_skill(dir),
         Command::Skill(SkillCommand::Print) => {
             print!("{SKILL}");
@@ -707,6 +741,69 @@ fn pubkey(root_secret_file: &Path) -> anyhow::Result<()> {
 fn print_user_pk(root_secret: &RootSecret) {
     let user_pk = root_secret.derive_user_pk();
     println!("{user_pk}");
+}
+
+/// Keeps the root secret a person gives where the `browser` commands find it
+/// for lexe.cloud at `--url`, and prints its account's public key. Makes no
+/// request: `browser ping` proves the account.
+fn log_in(args: LoginArgs) -> anyhow::Result<()> {
+    let LoginArgs {
+        site: SiteArgs { url },
+        replace,
+    } = args;
+    let path = login::default_path(&url, env::var_os)?;
+    let shown = path.display();
+    let root_secret = login::parse(&read_given_secret()?)?;
+    match login::kept(&path, &root_secret)? {
+        Kept::Nothing => {
+            login::write(&path, &root_secret)?;
+            eprintln!("Saved the root secret to {shown}");
+        }
+        Kept::Same => eprintln!("{shown} holds this root secret already"),
+        Kept::Other if replace => {
+            login::write(&path, &root_secret)?;
+            eprintln!("Replaced the root secret in {shown}");
+        }
+        Kept::Other => {
+            let again = command("login --replace", &url);
+            bail!(
+                "{shown} holds another root secret: `{again}` puts this one \
+                 in its place"
+            );
+        }
+    }
+    print_user_pk(&root_secret);
+    let ping = command("browser ping", &url);
+    eprintln!("Next, `{ping}` checks that your desktop answers.");
+    Ok(())
+}
+
+/// The root secret a person gives: typed at a prompt that doesn't show it,
+/// if stdin is a terminal, else stdin's first line.
+fn read_given_secret() -> anyhow::Result<String> {
+    let failed = "Failed to read the root secret";
+    if io::stdin().is_terminal() {
+        return rpassword::prompt_password("Root secret: ").context(failed);
+    }
+    let mut line = String::new();
+    io::stdin()
+        .lock()
+        .take(MAX_GIVEN_SECRET)
+        .read_line(&mut line)
+        .context(failed)?;
+    Ok(line)
+}
+
+/// Removes the root secret `login` kept for lexe.cloud at `--url`, and says
+/// whether there was one. Never a file given by flag or variable.
+fn log_out(args: &SiteArgs) -> anyhow::Result<()> {
+    let path = login::default_path(&args.url, env::var_os)?;
+    let shown = path.display();
+    match login::remove(&path)? {
+        true => println!("Removed the root secret in {shown}"),
+        false => println!("There was no root secret at {shown}"),
+    }
+    Ok(())
 }
 
 /// What `skill install` found where the skill goes.
@@ -1397,14 +1494,35 @@ async fn answer(
 
 /// Your desktop at lexe.cloud, as `args` name it.
 fn desktop(args: &DesktopArgs) -> anyhow::Result<DesktopClient> {
-    let root_secret = read_root_secret(&args.root_secret_file)?;
+    let url = &args.site.url;
+    let root_secret = match &args.root_secret_file {
+        Some(path) => read_root_secret(path)?,
+        None => {
+            let path = login::default_path(url, env::var_os)?;
+            login::read(&path)?.with_context(|| {
+                let (shown, run) = (path.display(), command("login", url));
+                format!(
+                    "There is no root secret at {shown}: run `{run}` to keep \
+                     yours there"
+                )
+            })?
+        }
+    };
     // clap takes one of the two.
     let trust = match &args.log_policy {
         Some(path) => Trust::Log(read_json(path)?),
         None => Trust::Fake,
     };
-    let cloud = CloudClient::new(&args.url)?;
+    let cloud = CloudClient::new(url)?;
     DesktopClient::new(cloud, root_secret, trust, cache::default_path()?)
+}
+
+/// `lexe-cloud <name>`, with `--url <url>` unless `url` is the default.
+fn command(name: &str, url: &str) -> String {
+    match url == DEFAULT_URL {
+        true => format!("lexe-cloud {name}"),
+        false => format!("lexe-cloud {name} --url {url}"),
+    }
 }
 
 /// Prints how long each part of a step took, by the wall clock, on stderr:
@@ -1544,11 +1662,9 @@ fn parse_wait(name: &str) -> anyhow::Result<ProvisionWait> {
 }
 
 fn read_root_secret(path: &Path) -> anyhow::Result<RootSecret> {
-    fs::read_to_string(path)
-        .with_context(|| format!("Failed to read {}", path.display()))?
-        .trim()
-        .parse::<RootSecret>()
-        .with_context(|| format!("Malformed root secret in {}", path.display()))
+    login::read(path)?.with_context(|| {
+        format!("Failed to read {}: there is no such file", path.display())
+    })
 }
 
 /// The container service `name`, if any, with the config in `config_path`, or

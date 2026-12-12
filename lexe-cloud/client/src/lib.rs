@@ -51,6 +51,7 @@ pub mod browser;
 pub mod cache;
 pub mod cloud;
 pub mod desktop;
+pub mod login;
 pub mod machine;
 pub mod port_forward;
 pub mod sealed;

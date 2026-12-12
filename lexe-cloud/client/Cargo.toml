@@ -49,6 +49,7 @@ reqwest = { workspace = true, features = [
     "rustls-tls-manual-roots-no-provider",
 ] }
 ring = { workspace = true }
+rpassword = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

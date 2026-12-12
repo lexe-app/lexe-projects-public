@@ -2254,6 +2254,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "rpassword",
  "rustls",
  "rustls-webpki",
  "secrecy",
