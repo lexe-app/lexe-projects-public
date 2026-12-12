@@ -71,7 +71,7 @@ const ChatView thinking = ChatView(
 
 void main() {
   testWidgets("a message's actions are the web's, in its order, and a fork "
-      "is a reply's alone", (tester) async {
+      "and a report are a reply's alone", (tester) async {
     final t = TestStore()..signIn();
     t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
     await tester.pumpWidget(
@@ -85,6 +85,7 @@ void main() {
         "Copy reply",
         "Regenerate reply",
         "Fork chat from here",
+        "Report reply",
       ])
         tester.getTopLeft(find.byTooltip(label)).dx,
     ];

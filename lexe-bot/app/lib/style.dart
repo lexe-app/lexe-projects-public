@@ -411,6 +411,7 @@ final class LxIcons {
   static const IconData pointer = Symbols.arrow_selector_tool_rounded;
   static const IconData reasoning = Symbols.lightbulb_rounded;
   static const IconData regenerate = Symbols.refresh_rounded;
+  static const IconData report = Symbols.flag_rounded;
   static const IconData rewind = Symbols.undo_rounded;
   static const IconData run = Symbols.play_arrow_rounded;
   static const IconData search = Symbols.search_rounded;

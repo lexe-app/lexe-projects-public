@@ -7,6 +7,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as md;
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:lexe_bot/pace.dart' show FrameClock, PaceClock, Pacer;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxCodeColors, LxIcons, LxPalette, LxRadius, Space;
@@ -523,6 +524,18 @@ Future<void> openLink(String url) async {
     uri,
     mode: url_launcher.LaunchMode.externalApplication,
   );
+}
+
+/// Opens `mail`, a `mailto` link, in the mail app. False if no app took it.
+Future<bool> openMail(String mail) async {
+  try {
+    return await url_launcher.launchUrl(
+      Uri.parse(mail),
+      mode: url_launcher.LaunchMode.externalApplication,
+    );
+  } on PlatformException {
+    return false;
+  }
 }
 
 /// `url`, if it is a web page's address that a link may go to: `http` or

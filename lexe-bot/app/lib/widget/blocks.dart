@@ -67,6 +67,8 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/files.dart'
     show isHighSurrogate, textPieces, writtenFile;
 import 'package:lexe_bot/memory.dart' show memoryTools;
+import 'package:lexe_bot/report.dart'
+    show noMailApp, report, reportLink, supportAddress;
 import 'package:lexe_bot/store.dart' show BlockList;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
@@ -87,7 +89,7 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/connections.dart'
     show ConnectDisclosure, ConnectFlowStatus;
 import 'package:lexe_bot/widget/markdown.dart'
-    show Markdown, PacedMarkdown, markdownText, openLink;
+    show Markdown, PacedMarkdown, markdownText, openLink, openMail;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
 
@@ -896,7 +898,7 @@ class _EditMessageState extends State<EditMessage> {
   }
 }
 
-/// The agent's reply, with copy, regenerate and fork.
+/// The agent's reply, with copy, regenerate, fork and report.
 class AssistantMessage extends StatelessWidget {
   const AssistantMessage({
     super.key,
@@ -941,6 +943,17 @@ class AssistantMessage extends StatelessWidget {
         verb: "Fork",
         act: () => this.actions.dispatch(
           rs.ForkIntent(chat: this.actions.chat, node: this.reply.node),
+        ),
+      ),
+    ),
+    MessageAction(
+      label: report.action,
+      icon: LxIcons.report,
+      onPressed: () => unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (_) =>
+              _ReportDialog(model: this.actions.modelName(this.reply.model)),
         ),
       ),
     ),
@@ -1000,6 +1013,72 @@ class AssistantMessage extends StatelessWidget {
       ),
     );
   }
+}
+
+/// How to report a reply of `model`, the model's name: in a mail that
+/// "Write an email" starts, or to the address that "Copy address" copies.
+class _ReportDialog extends StatefulWidget {
+  const _ReportDialog({required this.model});
+
+  final String model;
+
+  @override
+  State<_ReportDialog> createState() => _ReportDialogState();
+}
+
+class _ReportDialogState extends State<_ReportDialog> {
+  /// No app on the device took the mail.
+  bool untaken = false;
+
+  Future<void> writeEmail() async {
+    final opened = await openMail(reportLink(this.widget.model));
+    if (!this.mounted) return;
+    if (opened) {
+      Navigator.of(this.context).pop();
+    } else {
+      this.setState(() => this.untaken = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(report.title),
+    content: SizedBox(
+      width: 380,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            report.body,
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(context).fgSecondary,
+              height: 1.4,
+            ),
+          ),
+          if (this.untaken) ...[
+            const SizedBox(height: Space.s300),
+            const ErrorLine(noMailApp),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(report.close),
+      ),
+      TextButton(
+        onPressed: () => copyText(context, supportAddress, what: "Address"),
+        child: Text(report.copy),
+      ),
+      FilledButton(
+        onPressed: this.writeEmail,
+        style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+        child: Text(report.write),
+      ),
+    ],
+  );
 }
 
 /// A pulsing dot after a reply that is still being written.

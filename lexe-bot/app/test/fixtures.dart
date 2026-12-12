@@ -389,8 +389,11 @@ Block replyBlock(String key, String text, {bool streaming = false}) => Block(
 );
 
 /// Stands in for `url_launcher`'s platform: records each link the app would
-/// open, and opens none.
+/// open, and opens none. Unless it `opens`, it answers that no app took one.
 class RecordingLauncher extends UrlLauncherPlatform {
+  RecordingLauncher({this.opens = true});
+
+  final bool opens;
   final List<String> opened = [];
 
   @override
@@ -399,7 +402,7 @@ class RecordingLauncher extends UrlLauncherPlatform {
   @override
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     this.opened.add(url);
-    return true;
+    return this.opens;
   }
 }
 
