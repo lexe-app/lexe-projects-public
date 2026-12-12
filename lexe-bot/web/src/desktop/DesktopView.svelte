@@ -17,7 +17,7 @@ import { type Screen, showScreen } from "./screen";
  * window when it is narrow, that opens on mount and calls `onclose` once
  * closed. It opens view only. In control, the pointer and the keys go to
  * the desktop, Escape too, so that only Close and Back close it, and the
- * agent's browser waits.
+ * agent's browser waits. Control ends after 2 minutes without input.
  */
 let {
   home,
@@ -38,6 +38,15 @@ let {
 
 /** The person's input, anywhere in the dialog, which keeps the desktop up. */
 const INPUTS = ["keydown", "pointerdown", "pointermove", "touchstart", "wheel"];
+
+/**
+ * How long control lasts without input. The home ends control 2 minutes
+ * after the last take it hears, and the view repeats the take with its
+ * reports of input, which come at most once in 30 s but never ahead of the
+ * input. So the home holds for at least 2 minutes past the last input, and
+ * the view never shows control that the home has ended.
+ */
+const CONTROL_LAPSE_MS = 2 * 60_000;
 
 /** What the dialog says on the way to the screen, by step. */
 const WAIT_WORDS: Record<Exclude<DesktopStep, "open">, string> = {
@@ -60,6 +69,10 @@ let step = $state<DesktopStep>("waking");
 /** Why the view closed, once it has. */
 let closed = $state<{ cause: DesktopClosed; why: string } | null>(null);
 let controlling = $state(false);
+/** In control, the wait for input, which gives control back as it ends. */
+let lapse: ReturnType<typeof setTimeout> | undefined;
+/** Control lapsed, which the dialog says until the person takes it again. */
+let lapsed = $state(false);
 /** The open stream's channel, and noVNC's screen over it. */
 let stream: { channel: DesktopChannel; screen: Screen } | null = null;
 
@@ -72,9 +85,11 @@ onMount(() => {
   dialog.showModal();
   // The capture sees input before noVNC, which stops what it handles.
   const options = { capture: true, passive: true };
-  for (const type of INPUTS) {
-    dialog.addEventListener(type, () => view?.input(), options);
-  }
+  const input = () => {
+    view?.input();
+    if (controlling) awaitInput();
+  };
+  for (const type of INPUTS) dialog.addEventListener(type, input, options);
   void run();
   return end;
 });
@@ -125,6 +140,8 @@ function tell(event: DesktopViewEvent): boolean {
       letGo(closeCode(event.cause));
       closed ??= { cause: event.cause, why: event.why };
       controlling = false;
+      lapsed = false;
+      clearTimeout(lapse);
       return false;
   }
 }
@@ -169,10 +186,22 @@ function closeCode(cause: DesktopClosed): number {
 /** Takes the control of the desktop if `take`, else gives it up. */
 function control(take: boolean) {
   controlling = take;
+  lapsed = false;
   view?.setControl(take);
+  if (take) awaitInput();
+  else clearTimeout(lapse);
   if (!stream) return;
   stream.screen.viewOnly = !take;
   if (take) stream.screen.focus();
+}
+
+/** Gives control back once `CONTROL_LAPSE_MS` pass without input. */
+function awaitInput() {
+  clearTimeout(lapse);
+  lapse = setTimeout(() => {
+    control(false);
+    lapsed = true;
+  }, CONTROL_LAPSE_MS);
 }
 
 /** Opens the desktop that slept again, which wakes it. */
@@ -188,6 +217,7 @@ function wake() {
 function end() {
   if (ended) return;
   ended = true;
+  clearTimeout(lapse);
   letGo(CLOSE_CODES.closed);
   view?.close();
   view?.free();
@@ -243,6 +273,8 @@ function end() {
   {#if controlling}
     <p class="line">Your agent's browser waits while you have control.</p>
     <p class="line hint">Your keys go to the desktop, Escape too.</p>
+  {:else if lapsed}
+    <p class="line">Control ended after 2 minutes without input.</p>
   {/if}
 
   <div class="stage">

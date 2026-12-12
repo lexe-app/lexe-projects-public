@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopClosed,
   DesktopStep,
@@ -116,9 +116,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   views.session = null;
   views.homes = [];
 });
+
+const MIN = 60_000;
 
 /** Lets the dialog take what the view told. */
 async function settle() {
@@ -171,6 +174,22 @@ function open(opener?: HTMLElement) {
     status: () => status()?.trim(),
     closes: () => closes,
   };
+}
+
+/** The view in control of an open stream, its clock fake from then on. */
+async function inControl() {
+  vi.useRealTimers();
+  const shown = open();
+  await settle();
+  await shown.step("open");
+  vi.useFakeTimers();
+  shown.click("Take control");
+  /** Lets `ms` pass. */
+  const wait = (ms: number) => {
+    vi.advanceTimersByTime(ms);
+    flushSync();
+  };
+  return { ...shown, wait };
 }
 
 /** The page's Desktop button, unfocused, as Safari leaves a pressed one. */
@@ -251,6 +270,61 @@ describe("DesktopView", () => {
     expect(screen.classList).not.toContain("view-only");
     shown.click("Stop controlling");
     expect(screen.classList).toContain("view-only");
+  });
+
+  it("gives control back after 2 minutes without input", async () => {
+    const lapsed = "Control ended after 2 minutes without input.";
+    const shown = await inControl();
+    shown.wait(2 * MIN - 1);
+    expect(shown.status()).toBe("You have control");
+
+    shown.wait(1);
+    expect(shown.status()).toBe("View only");
+    expect(shown.desktop().controls).toEqual([true, false]);
+    expect(shown.screens[0].viewOnly).toBe(true);
+    expect(shown.lines()).toContain(lapsed);
+    expect(pressEscape(shown.dialog)).toBe(true);
+
+    shown.click("Take control");
+    expect(shown.status()).toBe("You have control");
+    expect(shown.lines()).not.toContain(lapsed);
+  });
+
+  it("keeps control 2 minutes past each input", async () => {
+    const shown = await inControl();
+    shown.wait(2 * MIN - 1000);
+    shown.dialog.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "a", bubbles: true }),
+    );
+    shown.wait(2 * MIN - 1);
+    expect(shown.status()).toBe("You have control");
+    expect(shown.desktop().controls).toEqual([true]);
+
+    shown.wait(1);
+    expect(shown.status()).toBe("View only");
+  });
+
+  it("leaves no wait for input once control ends otherwise", async () => {
+    for (const end of ["stop", "close", "closed"]) {
+      const shown = await inControl();
+      shown.wait(MIN);
+      if (end === "stop") {
+        shown.click("Stop controlling");
+      } else if (end === "close") {
+        shown.dialog.close();
+      } else {
+        shown.desktop().tell({ kind: "closed", cause: "slept", why: "Slept." });
+        // The dialog takes it a few ticks on, which the fake clock leaves be.
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        flushSync();
+        expect(shown.status()).toBe("Closed");
+      }
+      expect(vi.getTimerCount()).toBe(0);
+      const told = [...shown.desktop().controls];
+      shown.wait(2 * MIN);
+      expect(shown.desktop().controls).toEqual(told);
+      expect(shown.text()).not.toContain("Control ended");
+    }
   });
 
   it("reports input anywhere in the dialog, also view only", async () => {
