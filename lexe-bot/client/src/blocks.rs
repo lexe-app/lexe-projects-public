@@ -2252,6 +2252,26 @@ pub(crate) mod test {
         assert!(!watches(&mut log, id(3)));
     }
 
+    /// A cloud home's chat offers its browser once a browser call of it is
+    /// written, whatever branch shows, as the chat keeps one tab; a machine
+    /// home's chat never does.
+    #[test]
+    fn a_chat_with_a_browser_call_offers_its_browser() {
+        let browser = |log: &Log| log.state.chat_view().unwrap().browser;
+        let mut log = started();
+        log.call(3, "shell", "{}", None);
+        log.delta(id(5), DeltaField::ToolName, "browser_click");
+        assert!(!browser(&log));
+        log.call(5, "browser_click", "{}", None);
+        assert!(browser(&log));
+        show_head(&mut log, id(2));
+        assert!(browser(&log));
+
+        let mut log = started_on(Log::with_home(HomeKind::Machine));
+        log.call(3, "browser_open", "{}", None);
+        assert!(!browser(&log));
+    }
+
     /// A running browser call whose output ends with the line it says while
     /// it waits for the user to give back control is titled with it, until
     /// its output goes on. Another tool's call keeps its own title.

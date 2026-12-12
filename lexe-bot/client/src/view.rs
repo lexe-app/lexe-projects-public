@@ -1056,6 +1056,9 @@ pub struct ChatView {
     /// The log has it, so it can be exported. A chat asked for is held once
     /// its home has written it, which may be after its first answer.
     pub held: bool,
+    /// The chat runs on a cloud home and its agent has called the browser,
+    /// so the live view has its tab to show.
+    pub browser: bool,
 }
 
 /// The search of the chats, tagged by its `kind`. It runs on this device,

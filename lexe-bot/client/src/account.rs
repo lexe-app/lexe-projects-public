@@ -51,7 +51,7 @@ use crate::{
     intent::Secret,
     keys::Keys,
     live_output::LiveOutput,
-    live_view::LiveCalls,
+    live_view::{LiveCalls, LiveView},
     markdown::{MarkdownStream, MdBlock},
     search::Search,
     secrets::SecretChanges,
@@ -2191,6 +2191,7 @@ impl AccountState {
                 model_quiet,
                 pending: false,
                 held: true,
+                browser: self.is_cloud(&chat.home) && self.called_browser(chat),
             });
         }
         let (title, model) =
@@ -2219,7 +2220,18 @@ impl AccountState {
             model_quiet,
             pending: self.pending(&id),
             held: false,
+            browser: false,
         })
+    }
+
+    /// Whether `chat` has a browser call, on any of its branches, which
+    /// share its tab.
+    fn called_browser(&self, chat: &Chat) -> bool {
+        let browser = |id| match self.model.node(id).map(|e| &e.node.payload) {
+            Some(Payload::ToolCall { name, .. }) => LiveView::shows_tool(name),
+            _ => false,
+        };
+        chat.nodes.iter().any(browser)
     }
 
     /// The search, of `chats`, the list as it shows.
