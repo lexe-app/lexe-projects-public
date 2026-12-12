@@ -60,7 +60,6 @@ mod view;
 
 /// The browser of a cloud home's computer, which the agent's tools drive and
 /// a person of the account may watch and take.
-#[derive(Clone)]
 pub struct Browser {
     driver: Arc<Driver>,
     controls: Controls,
@@ -100,7 +99,7 @@ impl Browser {
         secrets: Arc<dyn SecretSource>,
         reach: Reach,
     ) -> Vec<Arc<dyn Tool>> {
-        helpers::tools(self, &secrets, &reach)
+        helpers::tools(&self.driver, &secrets, &reach)
     }
 
     /// Whether a panic poisoned the state its views share.
@@ -190,8 +189,11 @@ pub fn input(
 /// Has `client` take control of the desktop, or give it back, as `take`
 /// says.
 pub fn desktop_control(home: &Home, client: ClientId, take: bool) {
-    if let Some(Browser { desktop, .. }) = &home.browser {
-        desktop.take(client, take);
+    if let Some(Browser {
+        driver, desktop, ..
+    }) = &home.browser
+    {
+        desktop.take(driver, client, take);
     }
 }
 
@@ -200,7 +202,7 @@ pub fn desktop_control(home: &Home, client: ClientId, take: bool) {
 pub fn client_gone(home: &Home, client: ClientId) {
     if let Some(browser) = &home.browser {
         browser.controls.client_gone(&browser.driver, client);
-        browser.desktop.take(client, false);
+        browser.desktop.take(&browser.driver, client, false);
     }
 }
 
@@ -238,17 +240,17 @@ pub const NO_CONNECTION: &str = "A service with no connection here, such as \
     exactly that.";
 
 /// Goes to a page in the chat's tab, and answers its top.
-struct BrowserOpen(Browser);
+struct BrowserOpen(Arc<Driver>);
 
 /// Reads the page in the chat's tab, as it is now.
-struct BrowserRead(Browser);
+struct BrowserRead(Arc<Driver>);
 
 /// Lists the browser's tabs, or makes one the chat's, or closes one.
-struct BrowserTabs(Browser);
+struct BrowserTabs(Arc<Driver>);
 
 /// Hands the page in the chat's tab to the user, for a step only they can
 /// take, and ends the turn, as `ask_user` does.
-struct BrowserHandOver(Browser);
+struct BrowserHandOver(Arc<Driver>);
 
 #[derive(Deserialize)]
 struct OpenInput {
@@ -291,8 +293,7 @@ impl BrowserOpen {
         let computer = &AsMachine(cx.computer().await?);
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
-        self.0.desktop.until_free(&mut say).await;
-        let outcome = self.0.driver.open(computer, chat, &url, &mut say).await;
+        let outcome = self.0.open(computer, chat, &url, &mut say).await;
         let outcome = outcome.map_err(helpers::tool_error)?;
         Ok(helpers::outcome(&outcome)?.to_string())
     }
@@ -372,8 +373,7 @@ impl BrowserRead {
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
-        self.0.desktop.until_free(&mut say).await;
-        let read = self.0.driver.read(computer, chat, &mut say).await;
+        let read = self.0.read(computer, chat, &mut say).await;
         let (loaded, happened) = read.map_err(helpers::tool_error)?;
         let mut answer = helpers::answer(&loaded);
         helpers::add_happened(&mut answer, &happened);
@@ -470,23 +470,17 @@ impl BrowserTabs {
     ) -> Result<String, ToolError> {
         let input =
             helpers::input::<TabsInput>(input).map_err(ToolError::Failed)?;
-        // A tab's number is whole.
-        let number = |number: f64| number as u32;
-        let (switch, close) =
-            (input.switch.map(number), input.close.map(number));
-        if switch.is_some() && close.is_some() {
-            let why = "Give switch or close, not both";
-            return Err(ToolError::Failed(why.to_owned()));
-        }
-
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
-        self.0.desktop.until_free(&mut say).await;
-        let driver = &self.0.driver;
-        match (switch, close) {
-            (Some(switch), _) => {
-                let switched = driver.switch(computer, chat, switch, &mut say);
+        // A tab's number is whole.
+        let number = |number: f64| number as u32;
+        match (input.switch.map(number), input.close.map(number)) {
+            (Some(_), Some(_)) => Err(ToolError::Failed(
+                "Give switch or close, not both".to_owned(),
+            )),
+            (Some(switch), None) => {
+                let switched = self.0.switch(computer, chat, switch, &mut say);
                 let (loaded, happened) =
                     switched.await.map_err(helpers::tool_error)?;
                 let mut answer = helpers::top(&loaded)?;
@@ -496,14 +490,14 @@ impl BrowserTabs {
                 Ok(answer.to_string())
             }
             (None, Some(close)) => {
-                let tabs = driver.close(computer, chat, close, &mut say);
+                let tabs = self.0.close(computer, chat, close, &mut say);
                 let tabs = tabs.await.map_err(helpers::tool_error)?;
                 let mut answer = helpers::tabs(&tabs);
                 answer["closed"] = json!(format!("Closed tab {close}."));
                 Ok(answer.to_string())
             }
             (None, None) => {
-                let tabs = driver.tabs(computer, chat, &mut say).await;
+                let tabs = self.0.tabs(computer, chat, &mut say).await;
                 let tabs = tabs.map_err(helpers::tool_error)?;
                 Ok(helpers::tabs(&tabs).to_string())
             }
@@ -642,7 +636,7 @@ impl Tool for BrowserHandOver {
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
-        let has_tab = self.0.driver.has_tab(computer, chat, &mut say).await;
+        let has_tab = self.0.has_tab(computer, chat, &mut say).await;
         match has_tab.map_err(helpers::tool_error)? {
             true => Ok(Self::HANDED_OVER.to_owned()),
             false => Err(ToolError::Failed(Self::NO_PAGE.to_owned())),
@@ -694,20 +688,20 @@ mod helpers {
         session.transpose().map_err(tool_error)
     }
 
-    /// The browser tools, which share `browser`, and type the user's
+    /// The browser tools, which share `driver`, and type the user's
     /// `secrets` into pages of their sites, which are where `reach` says.
     pub(super) fn tools(
-        browser: &Browser,
+        driver: &Arc<Driver>,
         secrets: &Arc<dyn SecretSource>,
         reach: &Reach,
     ) -> Vec<Arc<dyn Tool>> {
         let mut tools = vec![
-            Arc::new(BrowserOpen(browser.clone())) as Arc<dyn Tool>,
-            Arc::new(BrowserRead(browser.clone())),
-            Arc::new(BrowserTabs(browser.clone())),
-            Arc::new(BrowserHandOver(browser.clone())),
+            Arc::new(BrowserOpen(driver.clone())) as Arc<dyn Tool>,
+            Arc::new(BrowserRead(driver.clone())),
+            Arc::new(BrowserTabs(driver.clone())),
+            Arc::new(BrowserHandOver(driver.clone())),
         ];
-        let acts = BrowserAct::all(browser, secrets, reach).into_iter();
+        let acts = BrowserAct::all(driver, secrets, reach).into_iter();
         tools.extend(acts.map(|act| Arc::new(act) as Arc<dyn Tool>));
         tools
     }
