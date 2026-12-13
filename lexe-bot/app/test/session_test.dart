@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpenElsewhereSessionView,
         ReadySessionView,
         RefusedSyncState,
+        ResetDeviceIntent,
         SessionStep,
         SessionTask,
         SessionUpdate,
@@ -21,7 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UseHereIntent,
         WorkingSessionView;
 import 'package:flutter/material.dart' hide Intent;
-import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/signed_out.dart' show OpenElsewherePage;
@@ -65,8 +66,61 @@ void main() {
       onRestart: () => restarts++,
     );
     expect(find.text("The database is locked"), findsOneWidget);
+    expect(find.text("Reset this device"), findsNothing);
     await tester.tap(find.text("Try again"));
     expect(restarts, 1);
+  });
+
+  testWidgets("failed as unreadable: resets the device once sure", (
+    tester,
+  ) async {
+    final t = await pumpSession(
+      tester,
+      const FailedSessionView(error: anError, unreadable: true),
+      onRestart: () {},
+    );
+    int resets() => t.dispatched.whereType<ResetDeviceIntent>().length;
+    final reset = find.widgetWithText(TextButton, "Reset this device");
+    final dialog = find.text("Reset this device?");
+    expect(find.textContaining("update lexe.bot first"), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text("Try again")).dy,
+      lessThan(tester.getTopLeft(reset).dy),
+    );
+
+    // Cancel, by button or by Enter, as it is focused, sends nothing.
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(dialog, findsOneWidget);
+    await tester.tap(find.text("Cancel"));
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(resets(), 0);
+
+    // Reset sends it once, and the button waits while it runs.
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Reset"));
+    await tester.pumpAndSettle();
+    expect(resets(), 1);
+    expect(tester.widget<TextButton>(reset).onPressed, isNull);
+
+    // A reset that failed can be tried again.
+    t.apply(
+      const SessionUpdate(
+        session: FailedSessionView(
+          error: ErrorView(kind: ErrorKind.other, message: "Disk full"),
+          unreadable: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.widget<TextButton>(reset).onPressed, isNotNull);
   });
 
   testWidgets("failed: copies its error, by button or long press", (

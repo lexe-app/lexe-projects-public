@@ -55,6 +55,7 @@ import 'package:lexe_bot/widget/components.dart'
         SubheadingText,
         announce,
         bareAccountNumber,
+        confirmForGood,
         copyText,
         spacedGroups;
 import 'package:lexe_bot/widget/mailed_code.dart'
@@ -1930,34 +1931,88 @@ class OpenElsewherePage extends StatelessWidget {
 
 /// What this device keeps couldn't be read, so the client does nothing
 /// until it starts again.
-class FailedPage extends StatelessWidget {
-  const FailedPage({super.key, required this.error, this.onRestart});
+class FailedPage extends StatefulWidget {
+  const FailedPage({
+    super.key,
+    required this.error,
+    this.onRestart,
+    this.onReset,
+  });
 
   final ErrorView error;
   final VoidCallback? onRestart;
 
+  /// Forgets everything this device keeps, and signs out. Null unless the
+  /// client can't read what it keeps.
+  final VoidCallback? onReset;
+
   @override
-  Widget build(BuildContext context) => _NoticePage(
-    icon: LxIcons.error,
-    title: "lexe.bot couldn't start",
-    body: this.onRestart == null
-        ? "It couldn't read what this device keeps. Quit it and open it "
-              "again."
-        : "It couldn't read what this device keeps.",
-    error: this.error,
-    errorTitle: "Error details",
-    buttons: [
-      LxFilledButton(
-        label: const Text("Copy error"),
-        icon: const Icon(LxIcons.copy),
-        onTap: () => copyText(context, this.error.message, what: "Error"),
-      ),
-      if (this.onRestart != null) ...[
-        const SizedBox(height: Space.s300),
-        TextButton(onPressed: this.onRestart, child: const Text("Try again")),
+  State<FailedPage> createState() => _FailedPageState();
+}
+
+class _FailedPageState extends State<FailedPage> {
+  /// A reset was sent, and hasn't failed since.
+  bool resetting = false;
+
+  @override
+  void didUpdateWidget(FailedPage old) {
+    super.didUpdateWidget(old);
+    // A reset that failed fails the session anew, with its own error.
+    if (this.widget.error != old.error) this.resetting = false;
+  }
+
+  Future<void> reset() async {
+    final confirmed = await confirmForGood(
+      this.context,
+      title: "Reset this device?",
+      body:
+          "It forgets your account here and signs you out. Nothing in your "
+          "account is deleted. To sign in again you need your account number "
+          "and your password. Messages that hadn't been sent from here are "
+          "lost.",
+      action: "Reset",
+    );
+    if (!confirmed || !this.mounted) return;
+    this.setState(() => this.resetting = true);
+    this.widget.onReset?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final error = this.widget.error;
+    final onRestart = this.widget.onRestart;
+    final onReset = this.widget.onReset;
+    return _NoticePage(
+      icon: LxIcons.error,
+      title: "lexe.bot couldn't start",
+      body: onReset != null
+          ? "lexe.bot couldn't read what this device keeps for it. A newer "
+                "version may have written it, so update lexe.bot first. If "
+                "that doesn't help, you can reset this device."
+          : onRestart == null
+          ? "It couldn't read what this device keeps. Quit it and open it "
+                "again."
+          : "It couldn't read what this device keeps.",
+      error: error,
+      errorTitle: "Error details",
+      buttons: [
+        LxFilledButton(
+          label: const Text("Copy error"),
+          icon: const Icon(LxIcons.copy),
+          onTap: () => copyText(context, error.message, what: "Error"),
+        ),
+        if (onRestart != null || onReset != null)
+          const SizedBox(height: Space.s300),
+        if (onRestart != null)
+          TextButton(onPressed: onRestart, child: const Text("Try again")),
+        if (onReset != null)
+          TextButton(
+            onPressed: this.resetting ? null : this.reset,
+            child: const Text("Reset this device"),
+          ),
       ],
-    ],
-  );
+    );
+  }
 }
 
 /// lexe.bot's servers no longer take this version of the app, so it does

@@ -228,9 +228,12 @@ class _SessionGateState extends State<SessionGate> {
           onUseHere: () => this.store.dispatch(const rs.UseHereIntent()),
           error: error,
         ),
-        FailedSessionView(:final error) => FailedPage(
+        FailedSessionView(:final error, :final unreadable) => FailedPage(
           error: error,
           onRestart: this.widget.onRestart,
+          onReset: unreadable
+              ? () => this.store.dispatch(const rs.ResetDeviceIntent())
+              : null,
         ),
         UpdateRequiredSessionView(:final message) => UpdateRequiredPage(
           message: message,
