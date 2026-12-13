@@ -17,6 +17,21 @@ async fn kept_generation(platform: &TestPlatform) -> Option<u64> {
     kept["sign_in_generation"].as_u64()
 }
 
+/// Waits until lexe.bot ended a token, the only one, which it didn't have
+/// in `minted`: the one a device minted to check its change.
+async fn probe_ended(
+    platform: &TestPlatform,
+    minted: &BTreeMap<String, Bearer>,
+) {
+    let ended = |s: &Servers| !s.ended_tokens.is_empty();
+    servers_hold(platform, "the probe's token ended", ended).await;
+    let servers = platform.servers();
+    let [ended] = servers.ended_tokens.as_slice() else {
+        panic!("{:?}", servers.ended_tokens.len());
+    };
+    assert!(!minted.contains_key(ended));
+}
+
 /// The other device is signed out at its next token, saying why, and
 /// forgets the account. The device that changed the password goes on,
 /// without a new sign-in: its sockets, which the change closed, open again
@@ -163,17 +178,20 @@ async fn a_lock_during_a_change_keeps_the_change() {
 
 /// A change whose answer was lost after it went through is confirmed by
 /// the device, which then goes on as if the answer had come: it keeps the
-/// new password and generation, and stays in.
+/// new password and generation, and stays in. The token it minted to
+/// confirm it is ended.
 #[tokio::test]
 async fn a_change_whose_answer_was_lost_is_confirmed() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("live", live).await;
     platform.servers().lose_password_answer = true;
+    let minted = platform.servers().tokens.clone();
 
     change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
     assert_eq!(platform.servers().accounts[&number].sign_in_generation, 1);
     assert_eq!(kept_generation(&platform).await, Some(1));
+    probe_ended(&platform, &minted).await;
     watch.until("live", live).await;
     relock(&client, &mut watch, NEW_PASSWORD).await;
     watch.until("live", live).await;
@@ -208,13 +226,14 @@ async fn a_change_confirmed_at_the_kept_generation_is_not_kept() {
 
 /// A change that never landed, its outcome unknown to the device, changes
 /// nothing: the device says it failed, and the old password still opens
-/// the account.
+/// the account. The token it minted to check is ended.
 #[tokio::test]
 async fn a_change_that_never_landed_changes_nothing() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     let failure = ("/v1/account/password", 503, unknown_refusal());
     platform.servers().refuse_on = Some(failure);
+    let minted = platform.servers().tokens.clone();
 
     client.dispatch(Intent::ChangePassword {
         current: Secret::new(PASSWORD),
@@ -226,6 +245,7 @@ async fn a_change_that_never_landed_changes_nothing() {
     platform.servers().refuse_on = None;
     assert_eq!(platform.servers().accounts[&number].sign_in_generation, 0);
     assert_eq!(kept_generation(&platform).await, Some(0));
+    probe_ended(&platform, &minted).await;
     relock(&client, &mut watch, PASSWORD).await;
     watch.until("live", live).await;
 }

@@ -1837,7 +1837,8 @@ impl Ctx {
     /// above, as a change still in flight may land after the mint, which
     /// then says the one from before it; and the mint comes first, as a
     /// change by another device between the two reads would otherwise go
-    /// unseen.
+    /// unseen. The mint's token is wanted for its generation alone, so it is
+    /// ended, apart.
     async fn confirmed_change(
         &self,
         account: &StoredAccount,
@@ -1849,6 +1850,7 @@ impl Ctx {
             .ok()?;
         let minted = self.bot.post::<_, AuthResponse>("/auth", &signed, None);
         let minted = minted.await.ok()?;
+        self.spawn_end_token(minted.token);
         if minted.sign_in_generation <= account.sign_in_generation {
             return None;
         }
