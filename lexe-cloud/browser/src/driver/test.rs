@@ -640,6 +640,104 @@ async fn a_frame_whose_process_crashes_is_left_unread() {
     assert_eq!(frame_reads(), 2);
 }
 
+/// A page whose renderer holds more DOM nodes than [`Open::MAX_NODES`] is
+/// not asked for its tree, which the browser would build whole, and its
+/// read fails as one too large to read does. One at the bound is read.
+#[tokio::test]
+async fn a_page_of_too_many_nodes_isnt_asked_for_its_tree() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, huge) = ("https://example.com/", "https://example.com/huge");
+    serve(&browser, url, "Example");
+    serve(&browser, huge, "Huge");
+    browser.count(huge, json!(Open::MAX_NODES + 1));
+    let (driver, on) = (test_driver(), &*computer);
+    open(&driver, on, url).await.unwrap();
+    let trees = || browser.sent("Accessibility.getFullAXTree").len();
+    let before = trees();
+
+    let Err(failed) = open(&driver, on, huge).await else {
+        panic!("Read a page of too many nodes");
+    };
+    let too_large = Words::LEXEBOT.too_large().to_string();
+    assert_eq!(failed.to_string(), too_large);
+    assert_eq!(trees(), before);
+
+    browser.count(huge, json!(Open::MAX_NODES));
+    let loaded = read(&driver, on, None).await.unwrap();
+    assert_eq!(loaded.title, "Huge");
+    assert_eq!(trees(), before + 1);
+}
+
+/// A frame of another process whose renderer holds more DOM nodes than
+/// [`Open::MAX_NODES`] isn't asked for its tree and shows as too large to
+/// read, and the page's other lines as they are. A session's nodes are
+/// counted once a read, not once a frame.
+#[tokio::test]
+async fn a_frame_of_too_many_nodes_shows_as_too_large() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, frame_url) = ("https://example.com/", "https://ads.example/");
+    let site = |title: &str, nodes| Site {
+        title: title.to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    let page = vec![
+        node(1, "RootWebArea", "Framed", &[2, 3, 5]),
+        node(2, "button", "Stay", &[]),
+        node(3, "Iframe", "Menu", &[]),
+        node(5, "Iframe", "Ad", &[]),
+    ];
+    browser.serve(url, site("Framed", page));
+    let menu = vec![
+        node(10, "RootWebArea", "Menu", &[11]),
+        node(11, "link", "Home", &[]),
+    ];
+    browser.serve_frame(url, 3, Value::Array(menu));
+    let frame = vec![
+        node(1, "RootWebArea", "Ad", &[2]),
+        node(2, "button", "Buy", &[]),
+    ];
+    browser.serve(frame_url, site("Ad", frame));
+    browser.serve_remote(url, 5, frame_url);
+    browser.count(frame_url, json!(Open::MAX_NODES + 1));
+    let (driver, on) = (test_driver(), &*computer);
+
+    let loaded = open(&driver, on, url).await.unwrap();
+    let lines = loaded.text.view(View::Full);
+    for shown in ["\"Stay\"", "\"Home\""] {
+        assert!(lines.iter().any(|line| line.contains(shown)), "{lines:?}");
+    }
+    let large = "This frame is too large to read.";
+    assert!(lines.iter().any(|line| line.trim() == large), "{lines:?}");
+    assert!(!lines.iter().any(|line| line.contains("\"Buy\"")));
+    let trees = browser.sent("Accessibility.getFullAXTree");
+    let on_frame = trees.iter().filter(|tree| {
+        tree["sessionId"]
+            .as_str()
+            .is_some_and(|on| on.starts_with("r-"))
+    });
+    assert_eq!(on_frame.count(), 0);
+    assert_eq!(browser.sent("Memory.getDOMCounters").len(), 2);
+}
+
+/// A browser that refuses to count a renderer's DOM nodes, or whose count
+/// is unreadable, has its pages read as before.
+#[tokio::test]
+async fn a_browser_that_wont_count_is_read_as_before() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, odd) = ("https://example.com/", "https://odd.example/");
+    serve(&browser, url, "Example");
+    serve(&browser, odd, "Odd");
+    browser.count(odd, json!("many"));
+    let (driver, on) = (test_driver(), &*computer);
+    let loaded = open(&driver, on, odd).await.unwrap();
+    assert_eq!(loaded.title, "Odd");
+
+    browser.refuse_counts();
+    let loaded = open(&driver, on, url).await.unwrap();
+    assert_eq!(loaded.title, "Example");
+    assert_eq!(browser.sent("Memory.getDOMCounters").len(), 2);
+}
+
 /// A closed tab the browser still lists past [`Driver::CLOSING`], as a page
 /// might keep it, is open again: listed, under a new number, and counted
 /// against the bound, which closes it first, as no call has used it.

@@ -121,6 +121,11 @@ struct Fake {
     /// read, and those whose pages crash their tab as they load.
     crashing_reads: Vec<String>,
     crashing_loads: Vec<String>,
+    /// What the renderer of the page at each address counts as its DOM
+    /// nodes, where not its tree's nodes, and whether the browser refuses
+    /// to count.
+    counts: HashMap<String, Value>,
+    refusing_counts: bool,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -614,6 +619,20 @@ impl FakeBrowser {
     #[cfg(test)]
     pub(crate) fn crash_as_loaded(&self, url: &str) {
         self.0.lock().unwrap().crashing_loads.push(url.to_owned());
+    }
+
+    /// Has the renderer of the page at `url` count `nodes` as its DOM
+    /// nodes, rather than its tree's.
+    #[cfg(test)]
+    pub(crate) fn count(&self, url: &str, nodes: Value) {
+        let mut fake = self.0.lock().unwrap();
+        fake.counts.insert(url.to_owned(), nodes);
+    }
+
+    /// Has it refuse to count a renderer's DOM nodes.
+    #[cfg(test)]
+    pub(crate) fn refuse_counts(&self) {
+        self.0.lock().unwrap().refusing_counts = true;
     }
 
     /// Has each tab that now shows the page at `url` hang, as a page whose
@@ -1390,6 +1409,16 @@ impl Fake {
             "Runtime.evaluate" => {
                 let undefined = json!({ "result": { "type": "undefined" } });
                 result(self.evaluated.clone().unwrap_or(undefined))
+            }
+            // Refused, it isn't found, as in a browser without it.
+            "Memory.getDOMCounters" if !self.refusing_counts => {
+                let url = self.url_in(session).unwrap_or_default();
+                let tree = self.nodes(session).map(|nodes| nodes.len());
+                let nodes = match self.counts.get(&url) {
+                    Some(nodes) => nodes.clone(),
+                    None => json!(tree.unwrap_or_default()),
+                };
+                result(json!({ "documents": 1, "nodes": nodes }))
             }
             // As Chromium does, a page that crashed before says so at once.
             "Inspector.enable" => {

@@ -54,9 +54,9 @@ use self::{
 };
 use super::{
     cdp::{
-        Cdp, CdpError, Events, SessionId,
+        Cdp, CdpError, Command, Events, SessionId,
         accessibility::{self, AxNode},
-        browser, dom, inspector, network, page,
+        browser, dom, inspector, memory, network, page,
         target::{self, TargetId, TargetInfo},
     },
     machine::{Exec, ExecOutput, ExitStatus, Machine, MachineError},
@@ -1177,6 +1177,17 @@ impl Open {
     const MAX_FRAMES: usize = 20;
     /// The most fields of a frame checked for a password's.
     const MAX_FIELDS: usize = 50;
+    /// The most DOM nodes a session's renderer may hold, of all its
+    /// documents, for its page to be asked for its tree. The browser
+    /// builds a tree whole before any bound of ours can refuse it, in
+    /// memory and time that grow with the nodes: for the HTML standard's
+    /// 763,488, over 2.6 GB and 20 s in Chromium 155, enough to crash its
+    /// tab. The bound is the round number nearest half that count; the
+    /// heaviest of six ordinary heavy pages measured held 35,100. A page
+    /// that hides its nodes from the count is asked as before, and if its
+    /// tree then crashes the tab, the read fails at once
+    /// ([`helpers::CRASHED`]).
+    const MAX_NODES: u64 = 400_000;
 
     /// Connects to the browser at `endpoint`, as `config` says.
     async fn connect(
@@ -1595,8 +1606,9 @@ impl Open {
     /// process, at any depth, and its frames of other processes, with
     /// theirs. Each frame's tree is made lines before the next is fetched,
     /// and the trees come to [`Config::max_read`] bytes at most: a frame
-    /// past it, or left unread as the connection ended or its process
-    /// crashed, shows as a line that says so, and a main frame past it
+    /// past it or whose process holds too many nodes ([`Self::MAX_NODES`]),
+    /// or left unread as the connection ended or its process crashed,
+    /// shows as a line that says so, and a main frame too large either way
     /// fails the read, as does the tab's crash.
     async fn read(
         &mut self,
@@ -1709,6 +1721,12 @@ impl Open {
         owner: Option<(SessionId, dom::BackendNodeId)>,
         max_bytes: usize,
     ) -> Result<(Frame, usize), CdpError> {
+        // Before a session's first tree in a read, its main frame's: one of
+        // too many nodes is too large to read.
+        if id.is_none() && Self::too_many_nodes(cdp, session).await? {
+            let tree = accessibility::GetFullAxTree::METHOD;
+            return Err(CdpError::TooLarge(tree));
+        }
         let tree = accessibility::GetFullAxTree { frame_id: id };
         let (tree, bytes) =
             cdp.call_within(Some(session), &tree, max_bytes).await?;
@@ -1720,6 +1738,21 @@ impl Open {
             passwords,
         };
         Ok((frame, bytes))
+    }
+
+    /// Whether `session`'s renderer holds over [`Self::MAX_NODES`] DOM
+    /// nodes. A count refused or unreadable is taken as under.
+    async fn too_many_nodes(
+        cdp: &Cdp,
+        session: &SessionId,
+    ) -> Result<bool, CdpError> {
+        let counters = cdp.call(Some(session), &memory::GetDomCounters {});
+        match counters.await {
+            Ok(counters) => Ok(counters.nodes > Self::MAX_NODES),
+            Err(CdpError::Refused { .. } | CdpError::Unreadable { .. }) =>
+                Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// The password fields of `nodes`, which the accessibility tree doesn't

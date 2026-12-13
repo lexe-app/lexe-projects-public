@@ -1526,6 +1526,27 @@ pub mod inspector {
     }
 }
 
+/// The `Memory` domain, for how large a page is before its tree is read.
+pub mod memory {
+    use super::*;
+
+    /// `Memory.getDOMCounters`: the DOM nodes a target's renderer process
+    /// holds, of every document in it. It needs no `enable` and runs no
+    /// script in a page.
+    #[derive(Serialize)]
+    pub struct GetDomCounters {}
+
+    #[derive(Debug, Deserialize)]
+    pub struct DomCounters {
+        pub nodes: u64,
+    }
+
+    impl Command for GetDomCounters {
+        const METHOD: &'static str = "Memory.getDOMCounters";
+        type Returns = DomCounters;
+    }
+}
+
 /// The `Accessibility` domain.
 pub mod accessibility {
     use serde_json::Value;
