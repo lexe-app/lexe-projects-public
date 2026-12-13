@@ -71,8 +71,6 @@ impl Device {
         }
     }
 
-    // TODO(ai): Remove once sessions sign with it.
-    #[allow(dead_code)]
     pub fn key_pair(&self) -> ed25519::KeyPair {
         ed25519::KeyPair::from_seed(&self.key)
     }
