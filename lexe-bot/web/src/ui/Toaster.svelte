@@ -6,6 +6,12 @@ import { dismissToast, type Toast, toasts } from "./toast.svelte";
 /**
  * Shows each `toast()` at the top of the screen, newest last. Mounted once,
  * in App.
+ *
+ * A modal dialog stands in the browser's top layer, above any `z-index`, so
+ * the toaster is a popover there too, raised over each dialog. A browser
+ * without popovers leaves it under a dialog's backdrop. Either way, all
+ * outside the dialog is inert, so there its toasts take no click or hover
+ * and go on their timeouts.
  */
 
 const ICONS: Record<NonNullable<Toast["tone"]>, IconName> = {
@@ -14,7 +20,29 @@ const ICONS: Record<NonNullable<Toast["tone"]>, IconName> = {
   error: "alert",
 };
 
+let toaster: HTMLElement;
 let hovered = $state(false);
+
+/**
+ * Shows the toaster again, last and so uppermost in the top layer, over any
+ * modal dialog open now.
+ */
+function raise() {
+  toaster.hidePopover?.();
+  toaster.showPopover?.();
+}
+
+// Raised as toasts come and go, and as a dialog opens or closes over them.
+$effect(() => {
+  if (toasts.length) raise();
+});
+$effect(() => {
+  const dialogs = new MutationObserver(() => {
+    if (toasts.length) raise();
+  });
+  dialogs.observe(document.body, { attributeFilter: ["open"], subtree: true });
+  return () => dialogs.disconnect();
+});
 
 /** Closes `toast` after its timeout, which pauses while toasts are hovered. */
 function autoDismiss(toast: Toast): Attachment {
@@ -32,7 +60,9 @@ function autoDismiss(toast: Toast): Attachment {
 </script>
 
 <section
+  bind:this={toaster}
   class="toaster"
+  popover="manual"
   aria-label="Notifications"
   aria-live="polite"
   onpointerenter={() => (hovered = true)}
@@ -57,9 +87,18 @@ function autoDismiss(toast: Toast): Attachment {
 
 <style>
   .toaster {
+    /* Clears the browser's style for a popover. */
+    inset: auto;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    overflow: visible;
+    background: none;
+    color: inherit;
     position: fixed;
     top: calc(var(--space-4) + env(safe-area-inset-top));
     left: 50%;
+    /* Above the page where the browser has no popovers. */
     z-index: 50;
     display: flex;
     flex-direction: column;
