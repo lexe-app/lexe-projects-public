@@ -1,6 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::io::DuplexStream;
+use tokio::{io::DuplexStream, time};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -126,6 +126,79 @@ async fn an_unanswered_command_times_out() {
         Err(CdpError::Timeout("Browser.getVersion"))
     ));
     assert_eq!(answered.unwrap().product, "Chrome/142");
+}
+
+/// A target's crash fails the command waiting on its session at once,
+/// though the event still goes to listeners, and no other session's: that
+/// one is answered later. The session stays crashed until its target goes
+/// elsewhere, or it is detached.
+#[tokio::test(start_paused = true)]
+async fn a_crashed_targets_commands_fail_at_once() {
+    let (cdp, mut browser) = connected().await;
+    let mut events = cdp.events();
+    let crashing = SessionId("s1".to_owned());
+    let other = SessionId("s2".to_owned());
+    fn event(method: &str, session: &str) -> Value {
+        json!({ "method": method, "sessionId": session, "params": {} })
+    }
+
+    let browser_side = async {
+        let first = browser.command().await;
+        let second = browser.command().await;
+        let answered = match first["sessionId"] == "s2" {
+            true => first,
+            false => second,
+        };
+        browser.send(event("Inspector.targetCrashed", "s1")).await;
+        time::sleep(Duration::from_secs(5)).await;
+        let result = json!({ "product": "Chrome/142" });
+        browser
+            .send(json!({ "id": answered["id"], "result": result }))
+            .await;
+    };
+    let began = time::Instant::now();
+    let crashed = async {
+        let crashed = cdp.call(Some(&crashing), &GetVersion {}).await;
+        (crashed, began.elapsed())
+    };
+    let ((crashed, waited), answered, ()) = tokio::join!(
+        crashed,
+        cdp.call(Some(&other), &GetVersion {}),
+        browser_side
+    );
+    assert!(matches!(
+        crashed,
+        Err(CdpError::Crashed("Browser.getVersion"))
+    ));
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    assert_eq!(answered.unwrap().product, "Chrome/142");
+    let heard = events.next().await.unwrap();
+    let crash = heard.parse::<inspector::TargetCrashed>(Some(&crashing));
+    assert!(crash.is_some());
+    assert!(cdp.is_crashed(&crashing));
+    assert!(!cdp.is_crashed(&other));
+
+    // Answered, a command shows the events before it were taken.
+    let browser_side = async {
+        let reloaded = "Inspector.targetReloadedAfterCrash";
+        browser.send(event(reloaded, "s1")).await;
+        browser.send(event("Inspector.targetCrashed", "s2")).await;
+        let detached = json!({
+            "method": "Target.detachedFromTarget",
+            "params": { "sessionId": "s2" },
+        });
+        browser.send(detached).await;
+        let command = browser.command().await;
+        let result = json!({ "product": "Chrome/142" });
+        browser
+            .send(json!({ "id": command["id"], "result": result }))
+            .await;
+    };
+    let (answered, ()) =
+        tokio::join!(cdp.call(None, &GetVersion {}), browser_side);
+    answered.unwrap();
+    assert!(!cdp.is_crashed(&crashing));
+    assert!(!cdp.is_crashed(&other));
 }
 
 #[tokio::test]

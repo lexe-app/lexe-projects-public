@@ -56,7 +56,7 @@ use super::{
     cdp::{
         Cdp, CdpError, Events, SessionId,
         accessibility::{self, AxNode},
-        browser, dom, network, page,
+        browser, dom, inspector, network, page,
         target::{self, TargetId, TargetInfo},
     },
     machine::{Exec, ExecOutput, ExitStatus, Machine, MachineError},
@@ -638,12 +638,13 @@ impl Driver {
                 return open.look(&target, false).await;
             }
             let give_up = Instant::now() + until.min(Self::MAX_SETTLE);
-            let on = Some(open.tab(&target)?.session.clone());
+            let session = open.tab(&target)?.session.clone();
+            Open::unless_crashed(&open.cdp, &session)?;
             // Enabled anew, the tab's lifecycle events come again from its
             // page's start.
             let mut events = open.cdp.events();
             let lifecycle = page::SetLifecycleEventsEnabled { enabled: true };
-            let enabled = open.cdp.call(on.as_ref(), &lifecycle).await;
+            let enabled = open.cdp.call(Some(&session), &lifecycle).await;
             enabled.map_err(helpers::failed)?;
             let loaded = open.settle_tab(&mut events, &target, give_up).await?;
             open.look(&target, !loaded).await
@@ -741,7 +742,9 @@ impl Driver {
     }
 
     /// `result`, its failure for a call the browser didn't answer in time
-    /// ended with the caller's way past a page that hangs ([`Words::hung`]).
+    /// ended with the caller's way past a page that hangs ([`Words::hung`]),
+    /// and for a tab that crashed with what may read its page
+    /// ([`Words::read_large`]).
     fn worded<T>(
         &self,
         result: Result<T, DriverError>,
@@ -750,6 +753,10 @@ impl Driver {
             DriverError::Failed(why) if why == helpers::TIMED_OUT => {
                 let hung = self.words.hung;
                 DriverError::Failed(format!("{why}. {hung}"))
+            }
+            DriverError::Failed(why) if why == helpers::CRASHED => {
+                let read_large = self.words.read_large;
+                DriverError::Failed(format!("{why} {read_large}"))
             }
             error => error,
         })
@@ -1461,6 +1468,20 @@ impl Open {
         self.tabs.get_mut(target).ok_or_else(|| self.words.no_tab())
     }
 
+    /// Fails at once, as [`helpers::CRASHED`], if `session`'s target
+    /// crashed: it answers no call to its page until it goes elsewhere, so
+    /// each such call would wait out [`Cdp::TIMEOUT`]. Asked before each
+    /// call that would.
+    fn unless_crashed(
+        cdp: &Cdp,
+        session: &SessionId,
+    ) -> Result<(), DriverError> {
+        match cdp.is_crashed(session) {
+            true => Err(DriverError::Failed(helpers::CRASHED.to_owned())),
+            false => Ok(()),
+        }
+    }
+
     /// Goes to `url` in `target`'s tab, and waits for the page to settle.
     /// A download's address leaves the page as it was, and its file in the
     /// Downloads folder.
@@ -1536,6 +1557,7 @@ impl Open {
             return Ok(false);
         }
 
+        Self::unless_crashed(&self.cdp, &session)?;
         let failed = helpers::failed;
         let on = Some(&session);
         let give_up = Instant::now() + Driver::LOAD;
@@ -1573,8 +1595,9 @@ impl Open {
     /// process, at any depth, and its frames of other processes, with
     /// theirs. Each frame's tree is made lines before the next is fetched,
     /// and the trees come to [`Config::max_read`] bytes at most: a frame
-    /// past it, or left unread as the connection ended, shows as a line
-    /// that says so, and a main frame past it fails the read.
+    /// past it, or left unread as the connection ended or its process
+    /// crashed, shows as a line that says so, and a main frame past it
+    /// fails the read, as does the tab's crash.
     async fn read(
         &mut self,
         target: &TargetId,
@@ -1586,6 +1609,7 @@ impl Open {
             .tabs
             .get_mut(target)
             .ok_or_else(|| self.words.no_tab())?;
+        Self::unless_crashed(cdp, &tab.session)?;
         let on = Some(&tab.session);
         let info = target::GetTargetInfo {
             target_id: tab.target.clone(),
@@ -1635,6 +1659,7 @@ impl Open {
         for (session, id, in_tab) in
             others.into_iter().take(Self::MAX_FRAMES - 1)
         {
+            Self::unless_crashed(cdp, &tab.session)?;
             // Frames that go as they are read are left out.
             let owner = dom::GetFrameOwner { frame_id: in_tab };
             let Ok(owner) = cdp.call(on, &owner).await else {
@@ -1644,6 +1669,10 @@ impl Open {
             owned.push((session, id, owner));
         }
         for (session, id, owner) in owned {
+            if Self::unless_crashed(cdp, &session).is_err() {
+                frames.push(FrameText::unread(owner));
+                continue;
+            }
             let frame =
                 Self::frame(cdp, &session, id, Some(owner.clone()), left);
             match frame.await {
@@ -1657,6 +1686,8 @@ impl Open {
                 Err(_) => frames.push(FrameText::unread(owner)),
             }
         }
+        // No partial page of a tab that crashed as it was read.
+        Self::unless_crashed(cdp, &tab.session)?;
 
         let text = Text::new(frames);
         tab.last = text.view(View::Full);
@@ -1705,6 +1736,10 @@ impl Open {
         let ids = fields.filter_map(|node| node.backend_dom_node_id);
         let mut passwords = HashSet::new();
         for id in ids.take(Self::MAX_FIELDS) {
+            // A crash fails the read ([`Self::read`]).
+            if Self::unless_crashed(cdp, session).is_err() {
+                break;
+            }
             let describe = dom::DescribeNode {
                 backend_node_id: id,
             };
@@ -1719,8 +1754,8 @@ impl Open {
     }
 
     /// Waits for `loader`'s document to load, until `give_up` at most, then
-    /// to go quiet, for [`Driver::QUIET`] at most. Answers whether it
-    /// loaded.
+    /// to go quiet, for [`Driver::QUIET`] at most, or until its tab
+    /// crashes. Answers whether it loaded.
     async fn settle(
         events: &mut Events,
         session: &SessionId,
@@ -1737,8 +1772,11 @@ impl Open {
                 Ok(Some(event)) => event,
                 Ok(None) | Err(_) => return loaded.is_some(),
             };
-            let Some(step) = event.parse::<page::LifecycleEvent>(Some(session))
-            else {
+            let on = Some(session);
+            if event.parse::<inspector::TargetCrashed>(on).is_some() {
+                return false;
+            }
+            let Some(step) = event.parse::<page::LifecycleEvent>(on) else {
                 continue;
             };
             if step.loader_id != *loader {
@@ -1756,11 +1794,11 @@ impl Open {
     }
 
     /// Waits for the page of `target`'s tab to load, until `give_up`, then
-    /// to go quiet, for [`Driver::QUIET`] at most. `events` began before the
-    /// tab's lifecycle events were last enabled, which replays those of its
-    /// page so far. A tab a page opens, or one the browser restores, shows a
-    /// blank page before its own, so a blank page's load isn't the end.
-    /// Answers whether it loaded.
+    /// to go quiet, for [`Driver::QUIET`] at most, or until the tab crashes.
+    /// `events` began before the tab's lifecycle events were last enabled,
+    /// which replays those of its page so far. A tab a page opens, or one
+    /// the browser restores, shows a blank page before its own, so a blank
+    /// page's load isn't the end. Answers whether it loaded.
     async fn settle_tab(
         &mut self,
         events: &mut Events,
@@ -1785,6 +1823,9 @@ impl Open {
                 Ok(None) | Err(_) => return Ok(loaded.is_some()),
             };
             let on = Some(&session);
+            if event.parse::<inspector::TargetCrashed>(on).is_some() {
+                return Ok(false);
+            }
             let Some(step) = event.parse::<page::LifecycleEvent>(on) else {
                 continue;
             };
@@ -1943,6 +1984,8 @@ impl Tab {
             flatten: true,
         };
         let session = cdp.call(None, &attach).await?.session_id;
+        // First, so that a tab that crashed before says so at once.
+        cdp.call(Some(&session), &inspector::Enable {}).await?;
         let frames = Arc::<Mutex<HashMap<_, _>>>::default();
         let dialogs = Arc::<Mutex<Dialogs>>::default();
         let track = Self::track(
@@ -2192,12 +2235,20 @@ mod helpers {
     /// The failure of a call the browser didn't answer in time, which
     /// [`Driver::worded`] ends with the caller's [`Words::hung`].
     pub(super) const TIMED_OUT: &str = "The browser didn't answer in time";
+    /// What a call says whose tab crashed, which [`Driver::worded`] ends
+    /// with [`Words::read_large`].
+    pub(super) const CRASHED: &str = "The page crashed its tab, most likely \
+                                      by running out of the computer's \
+                                      memory, as a very large page does. \
+                                      Opening it again would likely crash it \
+                                      again.";
 
     /// A failure of the browser's, for the model.
     pub(super) fn failed(error: CdpError) -> DriverError {
         let why = match error {
             CdpError::Closed => "The browser closed".to_owned(),
             CdpError::Timeout(_) => TIMED_OUT.to_owned(),
+            CdpError::Crashed(_) => CRASHED.to_owned(),
             error => format!("The browser failed: {error}"),
         };
         DriverError::Failed(why)

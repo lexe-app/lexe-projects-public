@@ -490,6 +490,156 @@ async fn a_session_closes_its_own_tab_that_hangs() {
     }
 }
 
+/// A page that crashes its tab as it is read, as one too large for the
+/// computer's memory does, fails the read at once, in words that say so and
+/// what may read it.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_crashes_as_it_is_read_says_so() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/huge";
+    serve(&browser, url, "Huge");
+    let words = Words {
+        read_large: "Read it elsewhere.",
+        ..Words::LEXEBOT
+    };
+    let driver = Driver::with_words(config(), words);
+    let on = &*computer;
+    open(&driver, on, url).await.unwrap();
+
+    browser.crash_as_read(url);
+    let began = time::Instant::now();
+    let Err(DriverError::Failed(why)) = read(&driver, on, None).await else {
+        panic!("Read a page that crashed");
+    };
+    assert!(began.elapsed() < Duration::from_secs(1));
+    let crashed = "The page crashed its tab, most likely by running out of \
+                   the computer's memory, as a very large page does. \
+                   Opening it again would likely crash it again. Read it \
+                   elsewhere.";
+    assert_eq!(why, crashed);
+}
+
+/// A tab that crashed fails a read and an act at once, sending its page
+/// nothing, until it goes elsewhere: a reload, a step back, or a page
+/// opened in it, each read.
+#[tokio::test(start_paused = true)]
+async fn a_crashed_tab_says_so_until_it_goes_elsewhere() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, elsewhere) = ("https://example.com/huge", "https://other.com/");
+    serve(&browser, url, "Huge");
+    serve(&browser, elsewhere, "Other");
+    let (driver, on) = (test_driver(), &*computer);
+    open(&driver, on, url).await.unwrap();
+    let tab = browser.sent("Page.navigate")[0]["sessionId"].clone();
+    let shown = |outcome: Outcome| match outcome.shown {
+        Shown::Page { loaded, .. } => loaded.title,
+        _ => panic!("No page"),
+    };
+
+    browser.crash(url);
+    let sent = browser.sent_on(&tab);
+    let began = time::Instant::now();
+    let reading = read(&driver, on, None).await;
+    let tab_key = Act::Press(Key::named("Tab").unwrap());
+    let acted = driver.act(on, None, tab_key, &mut |_| ()).await;
+    let read_large = Words::LEXEBOT.read_large;
+    let crashed = format!("{} {read_large}", helpers::CRASHED);
+    for failed in [reading.err(), acted.err()] {
+        let Some(DriverError::Failed(why)) = failed else {
+            panic!("Not failed");
+        };
+        assert_eq!(why, crashed);
+    }
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(browser.sent_on(&tab), sent);
+
+    let reloaded = driver.act(on, None, Act::Reload, &mut |_| ()).await;
+    assert_eq!(shown(reloaded.unwrap()), "Huge");
+    let loaded = open(&driver, on, elsewhere).await.unwrap();
+    assert_eq!(loaded.title, "Other");
+    browser.crash(elsewhere);
+    let back = driver.act(on, None, Act::Back, &mut |_| ()).await;
+    assert_eq!(shown(back.unwrap()), "Huge");
+    browser.crash(url);
+    let loaded = open(&driver, on, elsewhere).await.unwrap();
+    assert_eq!(loaded.title, "Other");
+    let loaded = read(&driver, on, None).await.unwrap();
+    assert_eq!(loaded.url, elsewhere);
+}
+
+/// A page that crashes its tab as it loads ends the wait for its load at
+/// once, and its open fails as a read of it would.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_crashes_as_it_loads_ends_the_wait() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, huge) = ("https://example.com/", "https://example.com/huge");
+    serve(&browser, url, "Example");
+    serve(&browser, huge, "Huge");
+    let (driver, on) = (test_driver(), &*computer);
+    open(&driver, on, url).await.unwrap();
+
+    browser.crash_as_loaded(huge);
+    let began = time::Instant::now();
+    let Err(DriverError::Failed(why)) = open(&driver, on, huge).await else {
+        panic!("Opened a page that crashed");
+    };
+    assert!(began.elapsed() < Duration::from_secs(1));
+    let read_large = Words::LEXEBOT.read_large;
+    assert_eq!(why, format!("{} {read_large}", helpers::CRASHED));
+}
+
+/// A frame of another process whose process crashes as it is read shows as
+/// left unread, at once, and the page's other lines as they are. A later
+/// read leaves it so without asking it.
+#[tokio::test(start_paused = true)]
+async fn a_frame_whose_process_crashes_is_left_unread() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, frame_url) = ("https://example.com/", "https://ads.example/");
+    let site = |title: &str, nodes| Site {
+        title: title.to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    let page = vec![
+        node(1, "RootWebArea", "Framed", &[2, 5]),
+        node(2, "button", "Stay", &[]),
+        node(5, "Iframe", "Ad", &[]),
+    ];
+    browser.serve(url, site("Framed", page));
+    let frame = vec![
+        node(1, "RootWebArea", "Ad", &[2]),
+        node(2, "button", "Buy", &[]),
+    ];
+    browser.serve(frame_url, site("Ad", frame));
+    browser.serve_remote(url, 5, frame_url);
+    let (driver, on) = (test_driver(), &*computer);
+    let loaded = open(&driver, on, url).await.unwrap();
+    let lines = loaded.text.view(View::Full);
+    assert!(lines.iter().any(|line| line.contains("\"Buy\"")));
+    let frame_reads = || {
+        let reads = browser.sent("Accessibility.getFullAXTree");
+        let reads = reads.iter().filter(|read| {
+            read["sessionId"]
+                .as_str()
+                .is_some_and(|on| on.starts_with("r-"))
+        });
+        reads.count()
+    };
+    assert_eq!(frame_reads(), 1);
+
+    browser.crash_as_read(frame_url);
+    let began = time::Instant::now();
+    for _ in 0..2 {
+        let loaded = read(&driver, on, None).await.unwrap();
+        let lines = loaded.text.view(View::Full);
+        assert!(lines.iter().any(|line| line.contains("\"Stay\"")));
+        let unread = "This frame could not be read.";
+        assert!(lines.iter().any(|line| line.trim() == unread), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("\"Buy\"")));
+    }
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(frame_reads(), 2);
+}
+
 /// A closed tab the browser still lists past [`Driver::CLOSING`], as a page
 /// might keep it, is open again: listed, under a new number, and counted
 /// against the bound, which closes it first, as no call has used it.
@@ -922,6 +1072,16 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     drop(hold);
     let inserted = browser.sent("Input.insertText");
     assert!(inserted.iter().any(|sent| sent["params"]["text"] == person));
+
+    // A tab that crashes as it is read, an act in it, which fails at once,
+    // and a reload, after which it crashes again.
+    browser.crash_as_read(&address);
+    let crashed = driver.read(on, session, &mut |_| ()).await;
+    assert!(matches!(crashed, Err(DriverError::Failed(_))));
+    let refused = act(Act::Press(Key::named("Tab").unwrap())).await;
+    assert!(matches!(refused, Err(DriverError::Failed(_))));
+    let reloaded = act(Act::Reload).await;
+    assert!(matches!(reloaded, Err(DriverError::Failed(_))));
 
     // The tab, closed: the browser's last.
     let tabs = driver.tabs(on, session, &mut |_| ()).await.unwrap();

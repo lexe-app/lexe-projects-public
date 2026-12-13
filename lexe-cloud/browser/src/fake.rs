@@ -112,6 +112,15 @@ struct Fake {
     /// The tabs whose page hangs, by target: no call to the page is
     /// answered.
     hung: HashSet<String>,
+    /// The tabs whose page crashed, by target, and the frames of other
+    /// processes whose page did, by session: their page's process answers
+    /// nothing, while the browser answers its own calls, until the tab goes
+    /// elsewhere.
+    crashed: HashSet<String>,
+    /// The addresses whose pages crash their process as their tree is
+    /// read, and those whose pages crash their tab as they load.
+    crashing_reads: Vec<String>,
+    crashing_loads: Vec<String>,
     /// How many tabs it has opened, and documents it has loaded.
     opened: usize,
     loads: usize,
@@ -527,6 +536,14 @@ impl FakeBrowser {
         sent.cloned().collect()
     }
 
+    /// How many commands it was sent on `session`.
+    #[cfg(test)]
+    pub(crate) fn sent_on(&self, session: &Value) -> usize {
+        let fake = self.0.lock().unwrap();
+        let on = |command: &&Value| command["sessionId"] == *session;
+        fake.commands.iter().filter(on).count()
+    }
+
     /// Has tab `target`'s page paint, as its script would.
     #[cfg(test)]
     pub(crate) fn paint(&self, target: &str) {
@@ -569,6 +586,34 @@ impl FakeBrowser {
     #[cfg(test)]
     pub(crate) fn exit_with_last_tab(&self) {
         self.0.lock().unwrap().exiting_with_last_tab = true;
+    }
+
+    /// Crashes each tab that now shows the page at `url`, as the kernel
+    /// killing its renderer would ([`Fake::crash_in`]).
+    #[cfg(test)]
+    pub(crate) fn crash(&self, url: &str) {
+        let mut fake = self.0.lock().unwrap();
+        let tabs = fake.tabs.iter().filter(|tab| tab.url == url);
+        let targets = tabs.map(|tab| tab.target.clone()).collect::<Vec<_>>();
+        let mut crashes = Vec::new();
+        for target in targets {
+            let session = fake.session_of(&target);
+            crashes.push(fake.crash_in(&session));
+        }
+        fake.push(crashes);
+    }
+
+    /// Has the page at `url`, a tab's or a frame's of another process,
+    /// crash its process as its tree is read, which then goes unanswered.
+    #[cfg(test)]
+    pub(crate) fn crash_as_read(&self, url: &str) {
+        self.0.lock().unwrap().crashing_reads.push(url.to_owned());
+    }
+
+    /// Has the page at `url` crash its tab as it loads, once begun.
+    #[cfg(test)]
+    pub(crate) fn crash_as_loaded(&self, url: &str) {
+        self.0.lock().unwrap().crashing_loads.push(url.to_owned());
     }
 
     /// Has each tab that now shows the page at `url` hang, as a page whose
@@ -743,6 +788,7 @@ impl Fake {
         self.starts += 1;
         self.port = Some(port);
         self.attaches.clear();
+        self.crashed.clear();
         // Its tabs, restored, or a new tab's.
         if self.tabs.is_empty() {
             self.open_tab("chrome://newtab/");
@@ -795,6 +841,40 @@ impl Fake {
         session.strip_prefix("s-")?.split('~').next()
     }
 
+    /// The session `target`'s tab was last attached in.
+    fn session_of(&self, target: &str) -> String {
+        match self.attaches.get(target).copied().unwrap_or(1) {
+            1 => format!("s-{target}"),
+            n => format!("s-{target}~{n}"),
+        }
+    }
+
+    /// Whether the page `session` shows crashed its process: its tab's, or
+    /// its frame's of another process.
+    fn is_crashed(&self, session: &str) -> bool {
+        match session.starts_with("r-") {
+            true => self.crashed.contains(session),
+            false => Self::target_of(session)
+                .is_some_and(|target| self.crashed.contains(target)),
+        }
+    }
+
+    /// Crashes the process of the page `session` shows, and answers the
+    /// event it sends, as Chromium does when its renderer is killed.
+    fn crash_in(&mut self, session: &str) -> Value {
+        let crashed = match session.starts_with("r-") {
+            true => session,
+            false => Self::target_of(session).unwrap_or_default(),
+        };
+        self.crashed.insert(crashed.to_owned());
+        Self::inspector(session, "Inspector.targetCrashed")
+    }
+
+    /// The event `method` of the `Inspector` domain, of `session`.
+    fn inspector(session: &str, method: &str) -> Value {
+        json!({ "method": method, "sessionId": session, "params": {} })
+    }
+
     /// The session of the frame of another process of `target`'s tab, which
     /// is also its target's id.
     fn remote_session(target: &str) -> String {
@@ -841,7 +921,8 @@ impl Fake {
     /// What it sends for `command`, and whether it then closes. The tab
     /// paints after input and a navigation. The tabs closed by the command
     /// before are gone once it answers this one. A page that hangs answers
-    /// nothing.
+    /// nothing, and one that crashed only what the browser answers itself,
+    /// which brings it back if it takes the tab elsewhere.
     fn answer(&mut self, command: &Value) -> (Vec<Value>, bool) {
         self.commands.push(command.clone());
         let method = command["method"].as_str().unwrap_or_default();
@@ -850,8 +931,26 @@ impl Fake {
         if target.is_some_and(|target| self.hung.contains(target)) {
             return (Vec::new(), false);
         }
+        let mut sent = Vec::new();
+        if self.is_crashed(session) {
+            match method {
+                "Inspector.enable"
+                | "Page.getNavigationHistory"
+                | "Target.setAutoAttach" => (),
+                "Page.navigate"
+                | "Page.navigateToHistoryEntry"
+                | "Page.reload" => {
+                    let target = target.unwrap_or_default();
+                    self.crashed.remove(target);
+                    let method = "Inspector.targetReloadedAfterCrash";
+                    sent.push(Self::inspector(session, method));
+                }
+                _ => return (Vec::new(), false),
+            }
+        }
         let gone = mem::take(&mut self.closed);
-        let (mut sent, closing) = self.respond(command);
+        let (answered, closing) = self.respond(command);
+        sent.extend(answered);
         self.tabs.retain(|tab| !gone.contains(&tab.target));
         sent.extend(gone.iter().map(|target| Self::destroyed(target)));
         let painting =
@@ -916,14 +1015,8 @@ impl Fake {
             }
             "Target.attachToTarget" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
-                let attaches = self.attaches.entry(target.to_owned());
-                let n = attaches.or_default();
-                *n += 1;
-                let session = match *n {
-                    1 => format!("s-{target}"),
-                    n => format!("s-{target}~{n}"),
-                };
-                result(json!({ "sessionId": session }))
+                *self.attaches.entry(target.to_owned()).or_default() += 1;
+                result(json!({ "sessionId": self.session_of(target) }))
             }
             "Target.detachFromTarget" => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
@@ -1044,6 +1137,10 @@ impl Fake {
                 result(json!({}))
             }
             "Accessibility.getFullAXTree" => {
+                let url = self.url_in(session).unwrap_or_default();
+                if self.crashing_reads.contains(&url) {
+                    return (vec![self.crash_in(session)], false);
+                }
                 let tab = self.tab_mut(session);
                 let loaded =
                     tab.is_none_or(|tab| tab.arrival == Arrival::Loaded);
@@ -1293,6 +1390,16 @@ impl Fake {
             "Runtime.evaluate" => {
                 let undefined = json!({ "result": { "type": "undefined" } });
                 result(self.evaluated.clone().unwrap_or(undefined))
+            }
+            // As Chromium does, a page that crashed before says so at once.
+            "Inspector.enable" => {
+                let mut sent = Vec::new();
+                if self.is_crashed(session) {
+                    let crashed = "Inspector.targetCrashed";
+                    sent.push(Self::inspector(session, crashed));
+                }
+                sent.push(result(json!({})));
+                return (sent, false);
             }
             "Network.enable"
             | "Page.enable"
@@ -1910,6 +2017,13 @@ impl Fake {
         let (frame, loader) = (tab.target.clone(), tab.loader.clone());
         let result = json!({ "frameId": frame, "loaderId": loader });
         let mut sent = vec![json!({ "id": id, "result": result })];
+        // It crashes its tab once it starts, as its script runs.
+        if self.crashing_loads.contains(&url) {
+            steps.truncate(2);
+            sent.extend(steps);
+            sent.push(self.crash_in(session));
+            return sent;
+        }
         // Its alert opens once it starts, as its script runs.
         if let Some(message) = self.alerts.get(&url) {
             let rest = steps.split_off(2);

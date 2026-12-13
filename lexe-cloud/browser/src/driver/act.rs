@@ -330,7 +330,8 @@ impl Open {
                            can't be acted on: read the page again.";
 
     /// Does `act` in `target`'s tab, `session`'s, then waits for what it set
-    /// off.
+    /// off. In a tab that crashed, only a reload and a step back, which take
+    /// it elsewhere, are done.
     pub(super) async fn act(
         &mut self,
         computer: &dyn Machine,
@@ -339,11 +340,28 @@ impl Open {
         act: Act,
     ) -> Result<Outcome, DriverError> {
         let cdp = self.cdp.clone();
+        let cdp_session = self.tab(target)?.session.clone();
+        let crashed = match Self::unless_crashed(&cdp, &cdp_session) {
+            Err(crashed) if !matches!(act, Act::Reload | Act::Back) =>
+                return Err(crashed),
+            result => result.is_err(),
+        };
         let mut taking = self.downloading.take(&cdp).await?;
         let tab = self.tab(target)?;
-        let cdp_session = tab.session.clone();
-        let tree = cdp.call(Some(&cdp_session), &page::GetFrameTree {}).await;
-        let main = tree.map_err(helpers::failed)?.frame_tree.frame;
+        let main = match crashed {
+            // Its main frame's id is its target's, and it shows no document.
+            true => page::Frame {
+                id: page::FrameId(target.0.clone()),
+                loader_id: page::LoaderId(String::new()),
+                url: String::new(),
+                mime_type: String::new(),
+            },
+            false => {
+                let tree = page::GetFrameTree {};
+                let tree = cdp.call(Some(&cdp_session), &tree).await;
+                tree.map_err(helpers::failed)?.frame_tree.frame
+            }
+        };
         let mut events = cdp.events();
         let give_up = Instant::now() + Driver::LOAD;
 
@@ -1028,6 +1046,10 @@ impl Open {
             Ok(()) => {
                 let opened = async {
                     while let Some(event) = events.next().await {
+                        if event.parse::<inspector::TargetCrashed>(on).is_some()
+                        {
+                            break;
+                        }
                         let parsed = event.parse::<page::FileChooserOpened>(on);
                         if let Some(opened) = parsed {
                             return Some(opened);
@@ -1465,7 +1487,8 @@ impl Wait<'_> {
     const MAX_REQUESTS: usize = 1000;
 
     /// Waits for what an act set off, and for the downloads it set off
-    /// that `taking` holds, until `give_up` at most.
+    /// that `taking` holds, until `give_up` at most, or until the tab
+    /// crashes.
     async fn run(
         &self,
         events: &mut Events,
@@ -1522,6 +1545,9 @@ impl Wait<'_> {
                 continue;
             }
             let on = Some(self.session);
+            if event.parse::<inspector::TargetCrashed>(on).is_some() {
+                return waited(false);
+            }
             if let Some(step) = event.parse::<page::LifecycleEvent>(on) {
                 let new = step.name == "init"
                     && step.frame_id == *self.frame

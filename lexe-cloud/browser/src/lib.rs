@@ -20,12 +20,22 @@
 //!   `cdp::test::a_dead_stream_ends_every_wait`,
 //!   `cdp::test::a_too_large_answer_fails_its_command`,
 //!   `cdp::test::a_long_event_is_dropped_but_a_dialogs`,
+//!   `cdp::test::a_crashed_targets_commands_fail_at_once`,
 //!   `page::test::a_frame_too_large_to_read_says_so`,
 //!   `page::test::a_long_run_is_cut_into_lines`,
 //!   `page::test::a_deep_page_is_read_to_a_depth`,
 //!   `driver::test::a_kept_file_not_as_written_is_none`,
+//!   `driver::test::a_page_that_crashes_as_it_is_read_says_so`,
+//!   `driver::test::a_crashed_tab_says_so_until_it_goes_elsewhere`,
+//!   `driver::test::a_page_that_crashes_as_it_loads_ends_the_wait`,
+//!   `driver::test::a_frame_whose_process_crashes_is_left_unread`,
 //!   `driver::live::test::a_frame_too_large_lowers_its_quality_then_its_width`
-//!   and `driver::live::test::input_is_bounded`.
+//!   and `driver::live::test::input_is_bounded`. A page that crashes its tab,
+//!   as one does that runs the computer out of memory, fails the step that met
+//!   it at once, in words that say so, and then each read, and each act but a
+//!   reload or a step back, until the tab goes elsewhere. Two calls on such a
+//!   tab still wait a command's whole time: one that attaches to a tab that
+//!   crashed before, and an upload whose click crashed it.
 //! - A frame of the live view is never stored, logged or given to a model. No
 //!   test holds it.
 //! - What a person types or clicks in the view is never logged

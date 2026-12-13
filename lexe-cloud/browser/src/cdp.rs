@@ -9,7 +9,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -91,6 +91,8 @@ pub enum CdpError {
     Closed,
     #[error("The browser didn't answer {0} in time")]
     Timeout(&'static str),
+    #[error("The target of {0} crashed before it answered")]
+    Crashed(&'static str),
     #[error("The browser refused {method}: {message}")]
     Refused {
         method: &'static str,
@@ -111,15 +113,26 @@ type Socket = WebSocketStream<Connection>;
 
 /// What an open connection holds.
 struct Open {
-    /// Where each command sent waits for its answer, by its id.
-    waiting: HashMap<u64, oneshot::Sender<Answer>>,
+    /// Where each command sent waits for its answer, by its id, with the
+    /// session it was sent to.
+    waiting: HashMap<u64, (Option<SessionId>, oneshot::Sender<Answer>)>,
     events: broadcast::Sender<Arc<RawEvent>>,
     /// Where each session's screencast frames go ([`Cdp::frames`]).
     frames: HashMap<SessionId, mpsc::Sender<Arc<RawEvent>>>,
+    /// The sessions whose target crashed ([`Cdp::is_crashed`]).
+    crashed: HashSet<SessionId>,
 }
 
-/// A command's answer: its result, or the error it was refused with.
-type Answer = Result<Box<RawValue>, AnswerError>;
+/// A command's answer: its result, or why it has none.
+type Answer = Result<Box<RawValue>, Unanswered>;
+
+/// Why a command has no result.
+enum Unanswered {
+    Refused(AnswerError),
+    /// Its target crashed as it waited, and would answer only once it went
+    /// elsewhere.
+    Crashed,
+}
 
 #[derive(Debug, Deserialize)]
 struct AnswerError {
@@ -203,6 +216,7 @@ impl Cdp {
             waiting: HashMap::new(),
             events: broadcast::channel(Self::BACKLOG).0,
             frames: HashMap::new(),
+            crashed: HashSet::new(),
         };
         let open = Arc::new(Mutex::new(Some(open)));
         let too_long = Arc::<AtomicBool>::default();
@@ -230,7 +244,9 @@ impl Cdp {
     }
 
     /// As [`Self::call`], with the answer's size in bytes as the browser
-    /// sent it, which is [`CdpError::TooLarge`] if over `max_bytes`.
+    /// sent it, which is [`CdpError::TooLarge`] if over `max_bytes`. A
+    /// command of a target that crashes as it waits fails at once, as
+    /// [`CdpError::Crashed`].
     pub async fn call_within<C: Command>(
         &self,
         session: Option<&SessionId>,
@@ -240,7 +256,7 @@ impl Cdp {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         match &mut *self.open.lock().unwrap() {
-            Some(open) => open.waiting.insert(id, tx),
+            Some(open) => open.waiting.insert(id, (session.cloned(), tx)),
             None => return Err(CdpError::Closed),
         };
         let _waiting = Waiting {
@@ -270,9 +286,12 @@ impl Cdp {
         let answer = tokio::time::timeout(Self::TIMEOUT, answer)
             .await
             .map_err(|_| CdpError::Timeout(C::METHOD))??;
-        let result = answer.map_err(|error| CdpError::Refused {
-            method: C::METHOD,
-            message: error.message,
+        let result = answer.map_err(|unanswered| match unanswered {
+            Unanswered::Refused(error) => CdpError::Refused {
+                method: C::METHOD,
+                message: error.message,
+            },
+            Unanswered::Crashed => CdpError::Crashed(C::METHOD),
         })?;
 
         let bytes = result.get().len();
@@ -326,10 +345,21 @@ impl Cdp {
         self.open.lock().unwrap().is_none()
     }
 
+    /// Whether `session`'s target crashed, and hasn't gone elsewhere since:
+    /// what its page would answer goes unanswered until it does, but what
+    /// the browser answers, as a navigation or a reload, still goes out.
+    pub fn is_crashed(&self, session: &SessionId) -> bool {
+        match &*self.open.lock().unwrap() {
+            Some(open) => open.crashed.contains(session),
+            None => false,
+        }
+    }
+
     /// Hands each answer to its command, and each event to whoever listens,
     /// until the connection ends, which ends every wait. A message too long
     /// to take ends it, as the rest of the message is never read. An event
-    /// over [`Self::MAX_EVENT`] is dropped.
+    /// over [`Self::MAX_EVENT`] is dropped. A target's crash fails the
+    /// commands waiting on its session ([`Open::note_crash`]).
     async fn read(
         mut stream: SplitStream<Socket>,
         open: Arc<Mutex<Option<Open>>>,
@@ -360,10 +390,10 @@ impl Cdp {
                     ..
                 } => {
                     let answer = match error {
-                        Some(error) => Err(error),
+                        Some(error) => Err(Unanswered::Refused(error)),
                         None => Ok(helpers::owned(result)),
                     };
-                    if let Some(waiting) = open.waiting.remove(&id) {
+                    if let Some((_, waiting)) = open.waiting.remove(&id) {
                         let _ = waiting.send(answer);
                     }
                 }
@@ -392,6 +422,7 @@ impl Cdp {
                     params,
                     ..
                 } => {
+                    open.note_crash(&method, session_id.as_ref(), params);
                     let long = params.is_some_and(|params| {
                         params.get().len() > Self::MAX_EVENT
                     });
@@ -415,6 +446,43 @@ impl Cdp {
 impl Drop for Cdp {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+impl Open {
+    /// Keeps [`Self::crashed`] as `method`, an event of `session`'s, says.
+    /// A crash fails the commands waiting on the session, which its target
+    /// would answer only once it went elsewhere. A detached session is
+    /// forgotten, so that the set holds only sessions attached.
+    fn note_crash(
+        &mut self,
+        method: &str,
+        session: Option<&SessionId>,
+        params: Option<&RawValue>,
+    ) {
+        match (method, session) {
+            (inspector::TargetCrashed::METHOD, Some(session)) => {
+                self.crashed.insert(session.clone());
+                let crashed = self
+                    .waiting
+                    .extract_if(|_, (on, _)| on.as_ref() == Some(session));
+                for (_, (_, waiting)) in crashed {
+                    let _ = waiting.send(Err(Unanswered::Crashed));
+                }
+            }
+            (inspector::TargetReloadedAfterCrash::METHOD, Some(session)) => {
+                self.crashed.remove(session);
+            }
+            (target::DetachedFromTarget::METHOD, _) => {
+                let params = params.map(RawValue::get).unwrap_or_default();
+                let detached =
+                    serde_json::from_str::<target::DetachedFromTarget>(params);
+                if let Ok(detached) = detached {
+                    self.crashed.remove(&detached.session_id);
+                }
+            }
+            _ => (),
+        }
     }
 }
 
@@ -1421,6 +1489,40 @@ pub mod network {
 
     impl Event for LoadingFailed {
         const METHOD: &'static str = "Network.loadingFailed";
+    }
+}
+
+/// The `Inspector` domain.
+pub mod inspector {
+    use super::*;
+
+    /// `Inspector.enable`, which has a target that crashed before it say so
+    /// at once ([`TargetCrashed`]).
+    #[derive(Serialize)]
+    pub struct Enable {}
+
+    impl Command for Enable {
+        const METHOD: &'static str = "Inspector.enable";
+        type Returns = Empty;
+    }
+
+    /// `Inspector.targetCrashed`: the session's target crashed, as when its
+    /// renderer is killed. It answers no command its page would until it
+    /// goes elsewhere.
+    #[derive(Debug, Deserialize)]
+    pub struct TargetCrashed {}
+
+    impl Event for TargetCrashed {
+        const METHOD: &'static str = "Inspector.targetCrashed";
+    }
+
+    /// `Inspector.targetReloadedAfterCrash`: the session's target, crashed,
+    /// went elsewhere, with a renderer of its own again.
+    #[derive(Debug, Deserialize)]
+    pub struct TargetReloadedAfterCrash {}
+
+    impl Event for TargetReloadedAfterCrash {
+        const METHOD: &'static str = "Inspector.targetReloadedAfterCrash";
     }
 }
 
