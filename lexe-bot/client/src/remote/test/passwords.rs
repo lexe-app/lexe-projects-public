@@ -33,9 +33,10 @@ async fn probe_ended(
 }
 
 /// The other device is signed out at its next token, saying why, and
-/// forgets the account. The device that changed the password goes on,
-/// without a new sign-in: its sockets, which the change closed, open again
-/// with a token minted at the new generation.
+/// forgets the account: its sync's next read, which lexe.bot refuses as
+/// the change ended its token, has it mint one, whose answer says the
+/// change, and whose end it then asks for. The device that changed the
+/// password goes on, without a new sign-in.
 #[tokio::test]
 async fn a_change_signs_out_the_other_devices() {
     let (client, platform, mut watch) = signed_up().await;
@@ -45,12 +46,36 @@ async fn a_change_signs_out_the_other_devices() {
     other_watch.until("live", live).await;
     watch.until("live", live).await;
     let sockets = platform.servers().live.len();
+    let asked = token_asks(&platform);
+    // The homes' polls wait, so that the sync alone asks for a token: a
+    // task that waits on a mint that signs the device out mints again,
+    // unless the sign-out stops it first.
+    let (minted, refused) = {
+        let mut servers = platform.servers();
+        servers.hold_homes = true;
+        (servers.tokens.clone(), servers.unauthorized.len())
+    };
 
     change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
     other_watch
         .until("signed out", forgotten(ErrorView::password_changed()))
         .await;
     assert_eq!(other.native.load("account".to_owned()).await.unwrap(), None);
+    let ended = |s: &Servers| !s.ended_tokens.is_empty();
+    servers_hold(&platform, "the mint's end", ended).await;
+    {
+        let servers = platform.servers();
+        let [read] = &servers.unauthorized[refused..] else {
+            panic!("{:?}", &servers.unauthorized[refused..]);
+        };
+        assert!(read.starts_with("/v1/log/read"), "{read}");
+        let [ended] = servers.ended_tokens.as_slice() else {
+            panic!("{:?}", servers.ended_tokens.len());
+        };
+        assert!(!minted.contains_key(ended));
+    }
+    // That mint and its end, and nothing of the device that changed it.
+    assert_eq!(token_asks(&platform), asked + 2);
 
     assert_eq!(kept_generation(&platform).await, Some(1));
     poll_until("the live log again", async || {
@@ -69,6 +94,55 @@ async fn a_change_signs_out_the_other_devices() {
     })
     .await;
     assert!(Watch::ready(&watch));
+}
+
+/// The device that changed the password keeps the token that the change
+/// spared: its sockets, which the change closed, open again with it, as
+/// lexe.bot counts a socket at the generation it opens at. So it mints
+/// none, ends none, and goes on.
+#[tokio::test]
+async fn a_change_keeps_the_token_it_spared() {
+    let (client, platform, mut watch) = signed_up().await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    watch.until("live", live).await;
+    relay_to_lexebot(&client, &platform).await;
+    let mine = |s: &Servers| {
+        let tokens = s.tokens.iter();
+        let mine = tokens.filter(
+            |(_, bearer)| matches!(bearer, Bearer::Bot(of) if *of == number),
+        );
+        mine.map(|(token, _)| token.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let asked = token_asks(&platform);
+    let (sockets, relays, held) = {
+        let servers = platform.servers();
+        (servers.live.len(), servers.relays.len(), mine(&servers))
+    };
+
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    let opened =
+        |s: &Servers| s.live.len() > sockets && s.relays.len() > relays;
+    servers_hold(&platform, "both sockets again", opened).await;
+    watch.until("live", live).await;
+    // lexe.bot has no other token of the account, so they opened with it.
+    let kept = mine(&platform.servers());
+    assert_eq!(kept.len(), 1);
+    assert!(held.is_superset(&kept));
+
+    let logged = platform.servers().logs[&number].len();
+    client.dispatch(Intent::Send {
+        chat: None,
+        text: "Written after the change".to_owned(),
+        model: None,
+        attachments: Vec::new(),
+    });
+    poll_until("appended", async || {
+        platform.servers().logs[&number].len() > logged
+    })
+    .await;
+    assert_eq!(token_asks(&platform), asked);
+    assert!(platform.servers().ended_tokens.is_empty());
 }
 
 /// A device that learns at a mint that the password changed has lexe.bot

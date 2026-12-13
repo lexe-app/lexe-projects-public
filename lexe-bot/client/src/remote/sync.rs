@@ -360,6 +360,8 @@ impl Ctx {
 
         let mut backoff = Duration::from_secs(1);
         let mut rejoin = false;
+        // Whether the last try ended as lexe.bot refused a request's token.
+        let mut token_refused = false;
         // When, in unix milliseconds, a wait may next end for the user.
         let mut retry_at = 0;
         while self.check_current().is_ok() {
@@ -382,16 +384,23 @@ impl Ctx {
                 Ok(Ended::Closed { useful: true }) =>
                     backoff = Duration::from_secs(1),
                 Ok(Ended::Closed { useful: false }) => (),
-                // The token ended, as a password change ends those of the
-                // account's devices, so the next is minted, whose answer
-                // tells whether this device must sign out.
-                Err(e) if e.bot_kind() == Some(BotErrorKind::Unauthorized) =>
-                    self.lock().token = None,
+                // The request dropped its token, if the device still held it,
+                // so the next try, at once, takes the next, whose mint tells
+                // whether this device must sign out. A second refusal in a
+                // row waits, as any error.
+                Err(e)
+                    if e.bot_kind() == Some(BotErrorKind::Unauthorized)
+                        && !token_refused =>
+                {
+                    token_refused = true;
+                    continue;
+                }
                 Err(e) => {
                     let error = e.retrying_view();
                     self.set_sync(SyncState::Offline { error });
                 }
             }
+            token_refused = false;
 
             // Wait to connect again: what this device writes meanwhile is
             // kept, and sent then. An act of the user's ends the wait sooner,
@@ -474,7 +483,8 @@ impl Ctx {
                 Some(&token),
                 Self::MAX_ENTRY_LEN,
             )
-            .await?;
+            .await
+            .inspect_err(|e| self.forget_refused(&token, e))?;
         if self.reset(read.epoch).await? {
             return Ok(Ended::Stopped);
         }
@@ -501,7 +511,8 @@ impl Ctx {
                 Some(&token),
                 Self::MAX_READ_RESPONSE,
             );
-            let page = page.await?;
+            let page =
+                page.await.inspect_err(|e| self.forget_refused(&token, e))?;
             if self.reset(page.epoch).await? {
                 return Ok(Ended::Stopped);
             }
@@ -546,8 +557,9 @@ impl Ctx {
             }
             match inputs.next().await {
                 Some(Input::Socket(messages)) => {
-                    // A refusal that stops the client stops this too; any
-                    // other fails it, as a refused read does.
+                    // A refusal that stops the client stops this too, a 401
+                    // closes it, and any other fails it, as a refused read
+                    // does.
                     let refusal = messages
                         .iter()
                         .find_map(|message| self.bot.close_refusal(message));
@@ -558,6 +570,11 @@ impl Ctx {
                                 | BotErrorKind::AccountReset
                                 | BotErrorKind::UpdateRequired,
                             ) => Ok(Ended::Stopped),
+                            // It asks the socket to authenticate again, as a
+                            // password change does: only a refused request
+                            // says that the token ended.
+                            Some(BotErrorKind::Unauthorized) =>
+                                Ok(Ended::Closed { useful }),
                             _ => Err(e.into()),
                         };
                     }
@@ -850,7 +867,8 @@ impl Ctx {
                     &request,
                     Some(&token),
                 )
-                .await?;
+                .await
+                .inspect_err(|e| self.forget_refused(&token, e))?;
             sync.sent = next;
         }
     }

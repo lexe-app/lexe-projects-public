@@ -886,7 +886,7 @@ impl Ctx {
                     if text == RELAY_WAITING =>
                     waited = true,
                 // A refusal that stops the client stops this too; any other
-                // but the home's absence or the token's end fails it.
+                // but the home's absence or a 401 fails it.
                 Input::Socket(message) =>
                     if let Some(e) = self.bot.close_refusal(&message) {
                         return match e.bot_kind() {
@@ -897,14 +897,12 @@ impl Ctx {
                                 | BotErrorKind::AccountReset
                                 | BotErrorKind::UpdateRequired,
                             ) => Ok(Ended::Stopped),
-                            // The token ended, as a password change ends
-                            // those of the account's devices, so the next
-                            // session mints one, whose answer tells whether
-                            // this device must sign out.
-                            Some(BotErrorKind::Unauthorized) => {
-                                self.lock().token = None;
-                                Ok(Ended::Closed { useful })
-                            }
+                            // It asks the socket to authenticate again, as a
+                            // password change does. A token refused at open
+                            // closes it so too, which only the sync's refused
+                            // requests tell apart, and drop.
+                            Some(BotErrorKind::Unauthorized) =>
+                                Ok(Ended::Closed { useful }),
                             _ => Err(e.into()),
                         };
                     },

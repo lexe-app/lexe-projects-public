@@ -1427,6 +1427,20 @@ impl Ctx {
         Ok(response.token)
     }
 
+    /// Drops the cached token if it is still `token`, which lexe.bot
+    /// refused with `e` as ended or run out, so that the next request mints
+    /// one. A token cached since stays, and nothing is ended: lexe.bot has
+    /// no such token.
+    fn forget_refused(&self, token: &str, e: &ApiError) {
+        if e.bot_kind() != Some(BotErrorKind::Unauthorized) {
+            return;
+        }
+        let mut shared = self.lock();
+        if shared.token.as_ref().is_some_and(|t| t.token == token) {
+            shared.token = None;
+        }
+    }
+
     /// Holds off every mint of lexe.bot's token until dropped, once none is
     /// in flight, so that the next mint follows what this task does.
     async fn hold_mints(&self) -> Minting<'_> {

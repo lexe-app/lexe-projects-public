@@ -161,6 +161,7 @@ mod secrets;
 mod sign_up;
 mod taken;
 mod tokens;
+mod unauthorized;
 mod update;
 mod user_secrets;
 
@@ -226,6 +227,9 @@ struct Servers {
     tokens: BTreeMap<String, Bearer>,
     /// The tokens that `DELETE /v1/auth` ended, in order.
     ended_tokens: Vec<String>,
+    /// The paths of the requests refused with 401 `Unauthorized`, as those
+    /// with a token lexe.bot doesn't have are, in order.
+    unauthorized: Vec<String>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
     /// Whose each home is, where an account told the server of it.
     owners: BTreeMap<HomeId, AccountNumber>,
@@ -327,6 +331,8 @@ struct Servers {
     refuse_appends: bool,
     /// Holds appends until cleared, as a server slow to answer would.
     hold_appends: bool,
+    /// The URLs of the requests held as they came, in order.
+    held: Vec<String>,
     /// The machine homes deleted, in order.
     deleted_homes: Vec<HomeId>,
     /// Lists still each machine home it deletes, as when a deletion
@@ -740,8 +746,12 @@ impl Servers {
         };
         let (status, body) = match answer {
             Ok(value) => (200, serde_json::to_vec(&value).unwrap()),
-            Err((status, error)) =>
-                (status, serde_json::to_vec(&error).unwrap()),
+            Err((status, error)) => {
+                if error.kind() == Some(BotErrorKind::Unauthorized) {
+                    self.unauthorized.push(path.to_owned());
+                }
+                (status, serde_json::to_vec(&error).unwrap())
+            }
         };
         HttpResponse { status, body }
     }
@@ -2652,8 +2662,8 @@ fn deleted_close() -> SocketMessage {
     close_refused(BotErrorKind::AccountDeleted, DELETED)
 }
 
-/// The close of a socket whose token ended, as a password change ends a
-/// device's.
+/// The close of a device's socket that a password change ends, or whose
+/// token lexe.bot doesn't have.
 fn ended_close() -> SocketMessage {
     close_refused(BotErrorKind::Unauthorized, "Unauthorized")
 }
@@ -2736,7 +2746,10 @@ async fn lexebot(
                 let _ = to_client.try_send(reset_close(at));
                 return;
             }
-            _ => panic!("Not a token"),
+            _ => {
+                let _ = to_client.try_send(ended_close());
+                return;
+            }
         };
         if servers.deleted_accounts.contains(&account) {
             let _ = to_client.try_send(deleted_close());
@@ -3415,6 +3428,12 @@ impl Platform for TestPlatform {
                         && url.contains("/attest")
                         && servers.hold_attestations)
             };
+            {
+                let mut servers = servers.lock().unwrap();
+                if held(&servers) {
+                    servers.held.push(request.url.clone());
+                }
+            }
             while held(&servers.lock().unwrap()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
