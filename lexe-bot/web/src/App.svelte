@@ -2,6 +2,7 @@
 import { onDestroy, onMount } from "svelte";
 import type { ErrorView } from "../wasm/lexe_bot_wasm.js";
 import { handBack } from "./credits/walletTab";
+import { resetDevice } from "./lib/actions";
 import { live } from "./lib/announce.svelte";
 import { makeClient, UnknownScenario } from "./lib/client";
 import { LOCAL_TZ } from "./lib/format";
@@ -42,6 +43,11 @@ const ELSEWHERE =
 const FAILED =
   "This browser's copy of your account couldn't be read. Reloading tries " +
   "again; nothing is lost on the server.";
+const UNREADABLE =
+  "lexe.bot couldn't read what this browser keeps for it. A newer version " +
+  "may have written it, so reload the page first. If that doesn't help, you " +
+  "can reset this browser.";
+const RESET = { label: "Reset this browser", take: resetDevice };
 
 const route = $derived(parseRoute(router.path, router.search));
 const session = $derived(views.session);
@@ -323,13 +329,17 @@ $effect(() => {
     onaction={() => dispatch({ kind: "use_here" })}
   />
 {:else if session.kind === "failed"}
-  <Notice
-    title="lexe.bot couldn't open"
-    body={FAILED}
-    error={session.error}
-    action="Reload"
-    onaction={() => location.reload()}
-  />
+  <!-- A reset that fails says why in a new session: a page afresh. -->
+  {#key session}
+    <Notice
+      title="lexe.bot couldn't open"
+      body={session.unreadable ? UNREADABLE : FAILED}
+      error={session.error}
+      action="Reload"
+      onaction={() => location.reload()}
+      second={session.unreadable ? RESET : null}
+    />
+  {/key}
 {:else if session.kind === "update_required"}
   <Notice
     title="Update lexe.bot"

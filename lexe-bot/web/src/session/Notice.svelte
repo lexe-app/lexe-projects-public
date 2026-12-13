@@ -5,8 +5,9 @@ import Spinner from "../ui/Spinner.svelte";
 import AuthLayout from "./AuthLayout.svelte";
 
 /**
- * A page that says why the app can't go on here, with one way forward, which
- * shows as under way once chosen: the next session replaces the page.
+ * A page that says why the app can't go on here, with one way forward, and
+ * perhaps a quieter second. Each shows as under way once taken: the next
+ * session replaces the page.
  */
 let {
   title,
@@ -14,6 +15,7 @@ let {
   error,
   action,
   onaction,
+  second = null,
 }: {
   title: string;
   body: string;
@@ -21,9 +23,12 @@ let {
   error: ErrorView | null;
   action: string;
   onaction: () => void;
+  /** The second way, which may ask first: `take` gives whether it was taken. */
+  second?: { label: string; take: () => Promise<boolean> } | null;
 } = $props();
 
 let busy = $state(false);
+let secondBusy = $state(false);
 </script>
 
 <AuthLayout>
@@ -48,6 +53,20 @@ let busy = $state(false);
       {#if busy}<Spinner size={14} />{/if}
       {action}
     </button>
+    {#if second}
+      {@const { label, take } = second}
+      <button
+        type="button"
+        class="wide ghost"
+        disabled={secondBusy}
+        onclick={async () => {
+          secondBusy = await take();
+        }}
+      >
+        {#if secondBusy}<Spinner size={14} />{/if}
+        {label}
+      </button>
+    {/if}
   </div>
 </AuthLayout>
 

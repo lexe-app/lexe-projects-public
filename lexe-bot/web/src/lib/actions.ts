@@ -34,6 +34,23 @@ export async function signOut(email: string | null) {
 }
 
 /**
+ * Forgets all this browser keeps, which it couldn't read, and signs out,
+ * once the user confirms: whether they did.
+ */
+export async function resetDevice(): Promise<boolean> {
+  const ok = await confirmDialog({
+    title: "Reset this browser?",
+    body:
+      "It forgets your account here and signs you out. Nothing in your " +
+      "account is deleted. To sign in again you need your account number " +
+      "and your password. Messages that hadn't been sent from here are lost.",
+    confirmLabel: "Reset",
+  });
+  if (ok) dispatch({ kind: "reset_device" });
+  return ok;
+}
+
+/**
  * The sentence that routines keep running with every device signed out,
  * while lexe.cloud holds the cloud home's key; else null.
  */
