@@ -56,6 +56,65 @@ async fn a_change_signs_out_the_other_devices() {
     assert!(Watch::ready(&watch));
 }
 
+/// A change the device can't keep still went through: the form says so,
+/// the failure shows once, and the session goes on at the new generation.
+/// The next start, with the old record, signs out with the notice.
+#[tokio::test]
+async fn a_change_the_device_cant_keep_went_through() {
+    let (client, platform, mut watch) = signed_up().await;
+    watch.until("live", live).await;
+    let sockets = platform.servers().live.len();
+    *platform.clearing.stores_failing.lock().unwrap() = Some("account");
+
+    change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    watch.until("the failure", disk_failed).await;
+    assert_eq!(watch.errors.len(), 1, "{:?}", watch.errors);
+    poll_until("the live log again", async || {
+        platform.servers().live.len() > sockets
+    })
+    .await;
+    watch.until("live", live).await;
+    assert!(Watch::ready(&watch));
+    assert_eq!(kept_generation(&platform).await, Some(0));
+
+    *platform.clearing.stores_failing.lock().unwrap() = None;
+    drop((client, watch));
+    let client = Client::new(config(), platform.clone());
+    let mut watch = Watch::new(&client);
+    watch
+        .until("signed out", forgotten(ErrorView::password_changed()))
+        .await;
+}
+
+/// A lock asked during a change runs once the change lands: the change is
+/// kept and said to have worked, with nothing failing, and the new
+/// password unlocks.
+#[tokio::test]
+async fn a_lock_during_a_change_keeps_the_change() {
+    let (client, platform, mut watch) = signed_up().await;
+    client.dispatch(Intent::ChangePassword {
+        current: Secret::new(PASSWORD),
+        password: Secret::new(NEW_PASSWORD),
+    });
+    client.dispatch(Intent::Lock);
+    watch
+        .until("changed", |w| w.password_changed == Some(None))
+        .await;
+    watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { .. }))
+        })
+        .await;
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+    assert_eq!(kept_generation(&platform).await, Some(1));
+
+    client.dispatch(Intent::Unlock {
+        password: Secret::new(NEW_PASSWORD),
+    });
+    watch.until("ready", Watch::ready).await;
+    watch.until("live", live).await;
+}
+
 /// A change whose answer was lost after it went through is confirmed by
 /// the device, which then goes on as if the answer had come: it keeps the
 /// new password and generation, and stays in.

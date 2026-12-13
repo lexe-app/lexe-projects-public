@@ -1782,12 +1782,25 @@ impl Ctx {
                 }
             }
             drop(minting);
-            self.keep_account(&account).await?;
-            self.keep_seed(epoch, &Keys::new(seed)).await?;
-            Ok::<_, TaskError>(())
+            Ok::<_, TaskError>((account, seed))
         };
-        let error = changed.await.err().map(|e| e.view());
+        let changed = changed.await;
+        let error = changed.as_ref().err().map(|e| e.view());
         self.update(|state| state.password_changed(error));
+        let Ok((account, seed)) = changed else {
+            return;
+        };
+
+        // The change went through, so a failure to keep it is the device's
+        // alone, shown apart. The record left from before signs the device
+        // out at its next start, saying the password changed.
+        let kept = async {
+            self.keep_account(&account).await?;
+            self.keep_seed(epoch, &Keys::new(seed)).await
+        };
+        if let Err(e) = kept.await {
+            self.error(e);
+        }
     }
 
     /// The sign-in generation that this device's change of `account`'s
