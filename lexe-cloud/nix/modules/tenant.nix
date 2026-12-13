@@ -452,6 +452,12 @@ in
       User = "agent";
       Group = "agent";
       WorkingDirectory = "/home/agent";
+      # When a page needs more memory than the desktop has, the kernel kills
+      # its renderer: its tab shows Brave's crash page and the step fails.
+      # By default systemd would then stop the whole unit, the service and
+      # its Brave with it, and the next Brave would restore the page's tab
+      # and load it again.
+      OOMPolicy = "continue";
       Restart = "always";
       RestartSec = 2;
     };
