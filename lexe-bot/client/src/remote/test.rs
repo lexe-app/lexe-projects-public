@@ -4281,6 +4281,65 @@ async fn a_lock_that_cant_forget_the_seed_stays_open() {
     assert!(!seed_kept().await);
 }
 
+/// A lock has lexe.bot end the token it held, and no other: an unlock
+/// asked right after it mints another, whose socket opens.
+#[tokio::test]
+async fn a_lock_ends_the_token_it_held() {
+    let (client, platform, mut watch) = signed_up().await;
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    let (minted, sockets) = {
+        let servers = platform.servers();
+        (servers.tokens.clone(), servers.live.len())
+    };
+
+    client.dispatch(Intent::Lock);
+    unlock(&client);
+    let ended = |s: &Servers| !s.ended_tokens.is_empty();
+    servers_hold(&platform, "the token ended", ended).await;
+    let opened = |s: &Servers| s.live.len() > sockets;
+    servers_hold(&platform, "a socket again", opened).await;
+
+    let servers = platform.servers();
+    let [ended] = servers.ended_tokens.as_slice() else {
+        panic!("{:?}", servers.ended_tokens.len());
+    };
+    assert!(matches!(minted.get(ended), Some(Bearer::Bot(_))));
+    assert!(servers.tokens.iter().any(|(token, bearer)| {
+        matches!(bearer, Bearer::Bot(_)) && !minted.contains_key(token)
+    }));
+}
+
+/// A lock while lexe.bot can't be reached locks all the same, its seed
+/// gone, and an unlock once it can be mints a new token.
+#[tokio::test]
+async fn a_lock_while_lexe_bot_is_down_locks() {
+    let (client, platform, mut watch) = signed_up().await;
+    let minted = platform.servers().tokens.clone();
+    platform.servers().kill_bot(Down::Unanswered);
+
+    client.dispatch(Intent::Lock);
+    watch
+        .until("locked", |w| {
+            matches!(w.session, Some(SessionView::Locked { error: None, .. }))
+        })
+        .await;
+    let seed = platform.native.load_secret("seed".to_owned()).await;
+    assert!(seed.unwrap().is_none());
+
+    platform.servers().bot_down = None;
+    unlock(&client);
+    watch.until("unlocked", Watch::ready).await;
+    let new_token = |s: &Servers| {
+        s.tokens.iter().any(|(token, bearer)| {
+            matches!(bearer, Bearer::Bot(_)) && !minted.contains_key(token)
+        })
+    };
+    servers_hold(&platform, "a new token", new_token).await;
+    assert!(platform.servers().ended_tokens.is_empty());
+}
+
 /// Signing out shows signed out only once the device holds nothing of the
 /// account, and works on it meanwhile, taking no send. A clear that fails
 /// leaves the account open, as a restart opens it, saying why.

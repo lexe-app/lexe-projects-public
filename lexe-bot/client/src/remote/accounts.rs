@@ -227,7 +227,7 @@ impl Ctx {
         true => Duration::from_millis(10),
         false => Duration::from_secs(1),
     };
-    /// How long signing out waits for lexe.bot to end the device's token.
+    /// How long [`Self::end_token`] waits for lexe.bot.
     const END_TOKEN_WAIT: Duration = match cfg!(test) {
         true => Duration::from_millis(50),
         false => Duration::from_secs(3),
@@ -1521,11 +1521,17 @@ impl Ctx {
         }
     }
 
-    /// Locks the account: its seed is gone before it shows as locked. An
-    /// unlocked account whose seed can't be deleted, which a restart would
-    /// open, opens again, saying why, so that Lock can be asked again.
+    /// Locks the account: its seed is gone before it shows as locked. Then
+    /// lexe.bot is asked to end the device's token, apart, so that neither
+    /// the lock nor an unlock after it waits on the network. An unlocked
+    /// account whose seed can't be deleted, which a restart would open,
+    /// opens again, saying why, so that Lock can be asked again.
     async fn lock_account(&self) {
-        let keys = self.lock().unlocked.as_ref().map(|me| me.keys.clone());
+        let (keys, token) = {
+            let shared = self.lock();
+            let keys = shared.unlocked.as_ref().map(|me| me.keys.clone());
+            (keys, shared.token.as_ref().map(|t| t.token.clone()))
+        };
         let Some(account) = self.end_session().await else {
             // A code awaited, which ending the session dropped, is given up.
             self.update(|state| {
@@ -1535,12 +1541,18 @@ impl Ctx {
             });
             return;
         };
-        match self.forget_seed().await {
-            Ok(()) => self.set_session(Session::Locked {
-                number: account.number,
-                error: None,
-            }),
-            Err(e) => self.stay(&account, keys, e).await,
+        if let Err(e) = self.forget_seed().await {
+            return self.stay(&account, keys, e).await;
+        }
+        self.set_session(Session::Locked {
+            number: account.number,
+            error: None,
+        });
+        if let Some(token) = token {
+            let ctx = self.clone();
+            self.spawn_guarded(Box::pin(async move {
+                ctx.end_token(&token).await;
+            }));
         }
     }
 
@@ -1610,10 +1622,9 @@ impl Ctx {
     /// device, so it stays as it was, saying why, and Sign out can be asked
     /// again.
     ///
-    /// Before the clear, lexe.bot is asked to end the device's token, for
-    /// [`Self::END_TOKEN_WAIT`] at most. The answer changes nothing. A token
-    /// lexe.bot didn't end expires within minutes, and a device that stays
-    /// signed in mints another, as after any expiry.
+    /// Before the clear, lexe.bot is asked to end the device's token, by
+    /// [`Self::end_token`]. A device that stays signed in mints another, as
+    /// after any expiry.
     async fn sign_out(&self) {
         let (account, keys, token) = {
             let shared = self.lock();
@@ -1630,9 +1641,7 @@ impl Ctx {
         // it ends, or mints another.
         self.end_session().await;
         if let Some(token) = token {
-            let ended = pin!(self.bot.delete::<Empty>("/auth", Some(&token)));
-            let waited = self.platform.sleep(Self::END_TOKEN_WAIT);
-            future::select(ended, waited).await;
+            self.end_token(&token).await;
         }
 
         let Err(e) = self.forget_account().await else {
@@ -1651,6 +1660,16 @@ impl Ctx {
                 self.set_session(Session::SignedOut { error });
             }
         }
+    }
+
+    /// Asks lexe.bot to end `token`, and no other, waiting
+    /// [`Self::END_TOKEN_WAIT`] at most. The answer changes nothing. A token
+    /// not ended, as when the page or app closes first, runs out by itself
+    /// within minutes.
+    async fn end_token(&self, token: &str) {
+        let ended = pin!(self.bot.delete::<Empty>("/auth", Some(token)));
+        let waited = self.platform.sleep(Self::END_TOKEN_WAIT);
+        future::select(ended, waited).await;
     }
 
     /// Forgets everything this device keeps, which it can't read, and
