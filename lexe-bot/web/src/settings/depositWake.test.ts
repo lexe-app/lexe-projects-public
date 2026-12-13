@@ -32,6 +32,7 @@ const account = {
   deletion: null,
   email_change: null,
   sync: { state: { kind: "live" } },
+  model_consent: true,
 } as AccountView;
 
 /** The settings, with the key not left. */

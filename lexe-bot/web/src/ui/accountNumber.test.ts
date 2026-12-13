@@ -22,7 +22,7 @@ describe("an account number", () => {
 
 describe("the name a password manager files a password by", () => {
   const account = (email: string | null) =>
-    ({ number: "1234 567 894", email }) as AccountView;
+    ({ number: "1234 567 894", email, model_consent: true }) as AccountView;
 
   it("is the email, which signs in", () => {
     expect(signInName(account("user@example.com"))).toBe("user@example.com");

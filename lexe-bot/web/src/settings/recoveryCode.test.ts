@@ -38,6 +38,7 @@ const account = (
     no_recovery_code,
     recovery_change,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   }) as AccountView;
 
 const CODE = "a made-up code";

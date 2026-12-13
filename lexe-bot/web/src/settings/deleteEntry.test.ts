@@ -25,6 +25,7 @@ const account = (deletion: AccountView["deletion"] = null) =>
     changing_password: false,
     deletion,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   }) as AccountView;
 
 describe("deleting the account, from Settings", () => {

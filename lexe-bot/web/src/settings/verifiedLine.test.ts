@@ -185,6 +185,7 @@ describe("the verified line in the homes list", () => {
     number: "1234 567 894",
     email: null,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   } as unknown as AccountView;
 
   /** The sidebar with `homes`; each row's verified line, if it has one. */

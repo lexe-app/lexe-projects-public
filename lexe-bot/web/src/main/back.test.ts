@@ -24,6 +24,7 @@ const account = {
   changing_password: false,
   deletion: null,
   sync: { state: { kind: "live" } },
+  model_consent: true,
 } as AccountView;
 
 /** A payment for the plan by `method`, as `state`. */

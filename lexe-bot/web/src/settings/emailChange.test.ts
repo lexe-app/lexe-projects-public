@@ -47,6 +47,7 @@ const account = (
     deletion: null,
     email_change,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   }) as AccountView;
 
 const TYPED = "a made-up password";

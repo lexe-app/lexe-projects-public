@@ -255,6 +255,7 @@ describe("Settings' email dialog, handed a mailed code", () => {
     deletion: null,
     email_change: null,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   } as AccountView;
   const change: EmailChange = {
     kind: "awaiting_code",

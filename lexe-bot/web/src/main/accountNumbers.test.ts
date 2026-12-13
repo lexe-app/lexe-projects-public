@@ -19,6 +19,7 @@ const account = {
   changing_password: false,
   deletion: null,
   sync: { state: { kind: "live" } },
+  model_consent: true,
 } as AccountView;
 
 /** What each shown number copies as, and each password manager's username. */

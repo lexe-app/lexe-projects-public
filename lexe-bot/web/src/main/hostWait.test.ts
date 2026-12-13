@@ -21,6 +21,7 @@ const account = {
   number: "1234 567 894",
   email: null,
   sync: { state: { kind: "live" } },
+  model_consent: true,
 } as unknown as AccountView;
 
 const home = (id: string, state: HomeState): HomeView => ({

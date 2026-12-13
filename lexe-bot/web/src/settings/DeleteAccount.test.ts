@@ -17,7 +17,7 @@ vi.mock("../lib/views.svelte", () => ({
 const TYPED = "a made-up password";
 
 const account = (deletion: AccountView["deletion"] = null) =>
-  ({ number: "1234 567 894", deletion }) as AccountView;
+  ({ number: "1234 567 894", deletion, model_consent: true }) as AccountView;
 
 describe("the account's deletion", () => {
   let onclose: ReturnType<typeof vi.fn<() => void>>;

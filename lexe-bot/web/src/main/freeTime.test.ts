@@ -11,6 +11,7 @@ const account = {
   number: "1234 567 894",
   email: null,
   sync: { state: { kind: "live" } },
+  model_consent: true,
 } as unknown as AccountView;
 
 /** Dec 4, noon UTC: the same day everywhere. */

@@ -72,6 +72,7 @@ function show(chat: ChatView) {
     number: "1234 567 894",
     email: null,
     sync: { state: { kind: "live" } },
+    model_consent: true,
   } as unknown as AccountView;
   render(Sidebar, {
     account,

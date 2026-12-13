@@ -17,6 +17,7 @@ const account = (email_change: EmailChange | null = null) =>
     number: "1234 567 894",
     email: "user@example.com",
     email_change,
+    model_consent: true,
   }) as AccountView;
 
 describe("the email's removal", () => {
