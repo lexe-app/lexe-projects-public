@@ -1367,8 +1367,9 @@ impl Ctx {
     /// until [`UnknownKey`]'s wait ends, then asks again.
     ///
     /// A mint whose answer says that the password changed since this device
-    /// signed in, or last changed it, keeps no token: lexe.bot hears nothing
-    /// more from the session, which signs out as if its account were reset.
+    /// signed in, or last changed it, keeps no token: the session uses it only
+    /// to have lexe.bot end it, apart, and signs out as if its account were
+    /// reset.
     async fn token(&self) -> Result<String, TaskError> {
         let unknown = || TaskError::Other(ErrorView::account_unknown());
         let (now, _minting) = loop {
@@ -1416,6 +1417,7 @@ impl Ctx {
             if let Some(gone) = self.bot.gone() {
                 gone.tell(ErrorView::password_changed());
             }
+            self.spawn_end_token(response.token);
             return Err(TaskError::Stopped);
         }
         shared.token = Some(Token {

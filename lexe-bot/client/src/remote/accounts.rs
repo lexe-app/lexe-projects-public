@@ -1549,10 +1549,7 @@ impl Ctx {
             error: None,
         });
         if let Some(token) = token {
-            let ctx = self.clone();
-            self.spawn_guarded(Box::pin(async move {
-                ctx.end_token(&token).await;
-            }));
+            self.spawn_end_token(token);
         }
     }
 
@@ -1670,6 +1667,15 @@ impl Ctx {
         let ended = pin!(self.bot.delete::<Empty>("/auth", Some(token)));
         let waited = self.platform.sleep(Self::END_TOKEN_WAIT);
         future::select(ended, waited).await;
+    }
+
+    /// [`Self::end_token`], in a task of its own, which nothing waits on and
+    /// the session's end doesn't stop.
+    pub(super) fn spawn_end_token(&self, token: String) {
+        let ctx = self.clone();
+        self.spawn_guarded(Box::pin(async move {
+            ctx.end_token(&token).await;
+        }));
     }
 
     /// Forgets everything this device keeps, which it can't read, and

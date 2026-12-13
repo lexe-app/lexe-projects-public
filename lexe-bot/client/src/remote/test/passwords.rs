@@ -56,6 +56,52 @@ async fn a_change_signs_out_the_other_devices() {
     assert!(Watch::ready(&watch));
 }
 
+/// A device that learns at a mint that the password changed has lexe.bot
+/// end the token that mint returned, and no other, apart: it signs out with
+/// the notice at once, whether lexe.bot answers the end or not, and a token
+/// whose end goes unanswered runs out by itself.
+#[tokio::test]
+async fn a_mint_that_signs_out_ends_its_token() {
+    for answers in [true, false] {
+        let (client, platform, mut watch) = signed_up().await;
+        let number = *platform.servers().accounts.keys().next().unwrap();
+        let (other, mut other_watch) =
+            sign_in_elsewhere(&platform, number).await;
+        other_watch.until("live", live).await;
+        other.dispatch(Intent::Lock);
+        let lock_ended = |s: &Servers| s.ended_tokens.len() == 1;
+        servers_hold(&platform, "the lock's end", lock_ended).await;
+        let sockets = platform.servers().live.len();
+        change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+        let opened = |s: &Servers| s.live.len() > sockets;
+        servers_hold(&platform, "the live log again", opened).await;
+        let minted = platform.servers().tokens.clone();
+        platform.servers().hold_token_ends = !answers;
+
+        unlock(&other);
+        other_watch
+            .until("signed out", forgotten(ErrorView::password_changed()))
+            .await;
+        assert!(other_watch.errors.is_empty(), "{:?}", other_watch.errors);
+        // The tokens minted since are the other device's.
+        let new = |s: &Servers| {
+            let new = s.tokens.keys().filter(|t| !minted.contains_key(*t));
+            new.count()
+        };
+        if answers {
+            let ended = |s: &Servers| s.ended_tokens.len() > 1 && new(s) == 0;
+            servers_hold(&platform, "its tokens ended", ended).await;
+            let servers = platform.servers();
+            let ended = &servers.ended_tokens[1..];
+            assert!(ended.iter().all(|t| !minted.contains_key(t)));
+        } else {
+            let servers = platform.servers();
+            assert_eq!(servers.ended_tokens.len(), 1);
+            assert!(new(&servers) > 0);
+        }
+    }
+}
+
 /// A change the device can't keep still went through: the form says so,
 /// the failure shows once, and the session goes on at the new generation.
 /// The next start, with the old record, signs out with the notice.
