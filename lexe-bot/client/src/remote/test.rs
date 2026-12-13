@@ -160,6 +160,7 @@ mod refused;
 mod secrets;
 mod sign_up;
 mod taken;
+mod tokens;
 mod update;
 mod user_secrets;
 

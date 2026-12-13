@@ -2,7 +2,9 @@
 //! password, and recovery. The password is stretched on the device, and the
 //! server sees neither it nor the seed.
 
-use std::{collections::BTreeSet, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet, mem, ops::Deref, pin::pin, sync::Arc, time::Duration,
+};
 
 use futures_util::future;
 use lexe_bot_core::{
@@ -203,6 +205,29 @@ impl UnfinishedSignUp {
         let seed = unlock.open_seed(&self.sealed_seed)?;
         let code = unlock.open_recovery_code(&self.sealed_code)?;
         Ok((seed, code))
+    }
+}
+
+/// A bearer token for keys that aren't the client's yet, which a sign-in,
+/// sign-up or recovery uses for a request or two. Once it is dropped, on
+/// any path out, lexe.bot is asked to end it, apart: the session that
+/// follows mints its own.
+struct ScopedToken<'a> {
+    ctx: &'a Ctx,
+    token: String,
+}
+
+impl Deref for ScopedToken<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.token
+    }
+}
+
+impl Drop for ScopedToken<'_> {
+    fn drop(&mut self) {
+        self.ctx.spawn_end_token(mem::take(&mut self.token));
     }
 }
 
@@ -2395,14 +2420,21 @@ impl Ctx {
         self.stretch(password, start.kdf).await
     }
 
-    /// A bearer token for `keys`, which aren't the client's yet.
-    async fn token_for(&self, keys: &Keys) -> Result<String, TaskError> {
+    /// A bearer token for `keys`, which aren't the client's yet, ended once
+    /// dropped.
+    async fn token_for(
+        &self,
+        keys: &Keys,
+    ) -> Result<ScopedToken<'_>, TaskError> {
         let signed = auth_request(&keys.account, self.now_secs());
         let response = self
             .bot
             .post::<_, AuthResponse>("/auth", &signed, None)
             .await?;
-        Ok(response.token)
+        Ok(ScopedToken {
+            ctx: self,
+            token: response.token,
+        })
     }
 
     /// `task`, the attempt `epoch` names, unlocked the account: reads it,
