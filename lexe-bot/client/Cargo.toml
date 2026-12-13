@@ -109,6 +109,7 @@ wasm-bindgen-test = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 lexe-bot-core = { path = "../core", features = ["test-utils"] }
 
+futures-channel = { workspace = true, features = ["sink"] }
 futures-util = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }
