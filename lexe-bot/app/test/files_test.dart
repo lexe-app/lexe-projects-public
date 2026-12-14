@@ -655,6 +655,19 @@ void main() {
       final shown = tester.widget<Text>(csv);
       expect(shown.data, startsWith("country,contractors,currency\n"));
       expect(shown.style?.fontFamily, Fonts.fontMono.fontFamily);
+      // Selectable, as a reply is; a folder's listing isn't. The trail, the
+      // file's head and the way back stand outside the selection.
+      expect(find.byType(SelectionArea), findsOneWidget);
+      final outside = find.byWidgetPredicate(
+        (widget) => widget is SelectionContainer && widget.registrar == null,
+      );
+      for (final text in ["Back to Cloud", "data.csv"]) {
+        expect(
+          find.ancestor(of: find.text(text), matching: outside),
+          findsWidgets,
+          reason: "$text is selectable",
+        );
+      }
 
       await tester.tap(find.text("Download"));
       await drawUntil(
@@ -718,15 +731,23 @@ void main() {
 
     testWidgets("a file larger than a message offers Download", (tester) async {
       await listed(tester);
-      await open(
-        tester,
-        "server.log",
-        find.text(
-          "This file is 2.4 MB, too large to show here. Download it to open "
-          "it.",
-        ),
+      final note = find.text(
+        "This file is 2.4 MB, too large to show here. Download it to open "
+        "it.",
       );
+      await open(tester, "server.log", note);
       expect(find.text("Download"), findsOneWidget);
+      // A note about the file stands outside the file's selection.
+      expect(
+        find.ancestor(
+          of: note,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is SelectionContainer && widget.registrar == null,
+          ),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets("a file a chat links to opens in its folder, as any other: "

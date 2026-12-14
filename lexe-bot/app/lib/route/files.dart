@@ -50,7 +50,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/transfers.dart' show FileCalls, openPdf;
-import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
+import 'package:lexe_bot/widget/blocks.dart' show MessageSelection, formatBytes;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, confirmForGood, isDesktop, openPage, smallOutlined;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
@@ -475,29 +475,31 @@ class _FilesPageState extends State<FilesPage> {
                     : null,
                 child: child,
               ),
-              child: CustomScrollView(
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(
-                      Space.s400,
-                      Space.s100,
-                      Space.s400,
-                      Space.s600,
+              child: this.selectable(
+                CustomScrollView(
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        Space.s400,
+                        Space.s100,
+                        Space.s400,
+                        Space.s600,
+                      ),
+                      sliver: SliverMainAxisGroup(
+                        slivers: home == null
+                            ? [SliverList.list(children: this.noHome(context))]
+                            : this.sections(
+                                context,
+                                home: home,
+                                notice: notice,
+                                listing: listing,
+                                callable: callable,
+                                changeable: changeable,
+                              ),
+                      ),
                     ),
-                    sliver: SliverMainAxisGroup(
-                      slivers: home == null
-                          ? [SliverList.list(children: this.noHome(context))]
-                          : this.sections(
-                              context,
-                              home: home,
-                              notice: notice,
-                              listing: listing,
-                              callable: callable,
-                              changeable: changeable,
-                            ),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -540,6 +542,12 @@ class _FilesPageState extends State<FilesPage> {
       ),
     ];
   }
+
+  /// An open file's text can be selected and copied, as a reply's can, in
+  /// one selection across its pieces. A folder's listing is left as it is.
+  Widget selectable(Widget child) => this.open == null
+      ? child
+      : MessageSelection(actions: const [], child: child);
 
   /// The folder's trail, the transfers, and the folder or file, as slivers.
   List<Widget> sections(
@@ -660,22 +668,29 @@ class _FilesPageState extends State<FilesPage> {
     }
 
     return [
+      // Not part of an open file's selection: only its text is.
       SliverList.list(
         children: [
-          _Trail(crumbs: parts, file: open?.name, onGo: this.go),
+          SelectionContainer.disabled(
+            child: _Trail(crumbs: parts, file: open?.name, onGo: this.go),
+          ),
           const SizedBox(height: Space.s300),
-          TransferList(transfers: this.store.transfers),
+          SelectionContainer.disabled(
+            child: TransferList(transfers: this.store.transfers),
+          ),
           if (this.problem case final problem?)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: Row(
-                children: [
-                  Expanded(child: ErrorLine(problem)),
-                  TextButton(
-                    onPressed: () => this.setState(() => this.problem = null),
-                    child: const Text("Dismiss"),
-                  ),
-                ],
+            SelectionContainer.disabled(
+              child: Padding(
+                padding: const EdgeInsets.only(top: Space.s300),
+                child: Row(
+                  children: [
+                    Expanded(child: ErrorLine(problem)),
+                    TextButton(
+                      onPressed: () => this.setState(() => this.problem = null),
+                      child: const Text("Dismiss"),
+                    ),
+                  ],
+                ),
               ),
             ),
           const SizedBox(height: Space.s300),
@@ -738,7 +753,9 @@ class _FilesPageState extends State<FilesPage> {
       TextFileState(:final text) => () => utf8.encode(text),
       _ => null,
     };
-    Widget words(String text) => Text(text, style: note);
+    // A note about the file isn't part of its selection; only its text is.
+    Widget words(String text) =>
+        SelectionContainer.disabled(child: Text(text, style: note));
     Widget picture({Uint8List? data}) => FilePicture(
       key: ValueKey(open.path),
       calls: this.store.fileCalls,
@@ -750,9 +767,13 @@ class _FilesPageState extends State<FilesPage> {
 
     final bytes = read?.picture;
     final List<Widget> shown = switch (state) {
-      LoadingFileState() => [const _Loading()],
+      LoadingFileState() => [
+        const SelectionContainer.disabled(child: _Loading()),
+      ],
       FailedFileState(:final why) => [
-        _Failed(why: why, onRetry: this.readFile),
+        SelectionContainer.disabled(
+          child: _Failed(why: why, onRetry: this.readFile),
+        ),
       ],
       _ when bytes != null => [picture(data: bytes)],
       _ when pdf != null => [
@@ -782,22 +803,28 @@ class _FilesPageState extends State<FilesPage> {
     };
 
     return [
-      _FileHead(
-        name: name,
-        size: size,
-        onOpen: pdf == null ? null : () => unawaited(this.showPdf(name, pdf())),
-        onDownload: download,
+      SelectionContainer.disabled(
+        child: _FileHead(
+          name: name,
+          size: size,
+          onOpen: pdf == null
+              ? null
+              : () => unawaited(this.showPdf(name, pdf())),
+          onDownload: download,
+        ),
       ),
       const SizedBox(height: Space.s300),
       ...shown,
       const SizedBox(height: Space.s300),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: this.up,
-          style: TextButton.styleFrom(padding: EdgeInsets.zero),
-          icon: const Icon(LxIcons.chevronLeft, size: 18),
-          label: Text("Back to $back"),
+      SelectionContainer.disabled(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: this.up,
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            icon: const Icon(LxIcons.chevronLeft, size: 18),
+            label: Text("Back to $back"),
+          ),
         ),
       ),
     ];
