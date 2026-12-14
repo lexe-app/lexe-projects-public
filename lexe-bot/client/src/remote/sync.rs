@@ -27,8 +27,8 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        AppendRequest, AppendResponse, BotErrorKind, LiveMessage, LiveStart,
-        LogEntry, ReadResponse, SealedRecord,
+        AppendRequest, AppendResponse, BotErrorKind, LiveEpoch, LiveMessage,
+        LiveStart, LogEntry, ReadResponse, SealedRecord,
     },
     log::REPLICA_VERSION,
     seal::{self, LogKey},
@@ -582,7 +582,10 @@ impl Ctx {
                     let mut entries = Vec::new();
                     for message in helpers::live_messages(&messages)? {
                         match message {
-                            LiveMessage::Epoch(said) => {
+                            LiveMessage::Epoch(LiveEpoch {
+                                epoch: said,
+                                ..
+                            }) => {
                                 if self.reset(said).await? {
                                     return Ok(Ended::Stopped);
                                 }
@@ -1012,7 +1015,10 @@ mod test {
         ];
         let read = helpers::live_messages(&messages).unwrap();
         let expected = [
-            LiveMessage::Epoch(0),
+            LiveMessage::Epoch(LiveEpoch {
+                epoch: 0,
+                erases: false,
+            }),
             LiveMessage::Unknown,
             LiveMessage::Keepalive,
             LiveMessage::Entry(entry.clone()),

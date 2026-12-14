@@ -35,7 +35,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
-    api::{LiveMessage, SealedRecord},
+    api::{LiveEpoch, LiveMessage, SealedRecord},
     ids::{BlobHash, ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
@@ -897,7 +897,7 @@ impl HomeLog {
                     let why = "The live log sent an entry before its epoch";
                     return Err(self.broken(why));
                 }
-                LiveMessage::Epoch(said) => {
+                LiveMessage::Epoch(LiveEpoch { epoch: said, .. }) => {
                     self.check_epoch(said)?;
                     epoch_said = true;
                     continue;

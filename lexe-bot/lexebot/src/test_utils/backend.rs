@@ -1294,6 +1294,7 @@ async fn read(
         epoch,
         records,
         latest,
+        erases: false,
     };
     let mut json = serde_json::to_string(&read).expect("Serializes");
     drop(inner);

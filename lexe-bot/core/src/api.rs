@@ -45,6 +45,7 @@
 //! - `GET /v1/log/read`, account or agent: [`ReadQuery`] → [`ReadResponse`].
 //! - `GET /v1/log/live`, account or agent: a WebSocket of [`LiveStart`], then
 //!   [`LiveMessage`]s.
+//! - `POST /v1/log/purge`, account: [`PurgeRequest`] → [`PurgeResponse`].
 //! - `PUT` and `GET /v1/blob/{hash}`, account or agent: a sealed blob's bytes,
 //!   at most [`MAX_BLOB_LEN`](crate::seal::MAX_BLOB_LEN), whose SHA-256 the
 //!   server checks is `hash`.
@@ -150,7 +151,7 @@ use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
     attach::{AttachFlow, AttachMessage},
-    ids::{AccountNumber, HomeId, ModelId},
+    ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{
         AuthSecret, BotSeed, KdfParams, RecoveryCode, RecoveryId, SealedSeed,
     },
@@ -1239,6 +1240,10 @@ pub struct ReadResponse {
     /// The log's last sequence number, so that a reader knows whether to
     /// read on.
     pub latest: u64,
+    /// Whether the deployment erases deleted chats, so that a device may
+    /// purge the log ([`PurgeRequest`]). Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub erases: bool,
 }
 
 /// A record as the server keeps it.
@@ -1270,9 +1275,8 @@ pub struct LiveStart {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LiveMessage {
     Entry(LogEntry),
-    /// `{"epoch":N}`, the log's epoch, which the server sends before any
-    /// entry.
-    Epoch(u32),
+    /// Which the server sends before any entry.
+    Epoch(LiveEpoch),
     /// `{"keepalive":true}`, which the server sends with each ping, for a
     /// page, which can't see pings.
     Keepalive,
@@ -1292,8 +1296,9 @@ impl LiveMessage {
         if object.contains_key("seq") {
             return Err(not_entry);
         }
-        if let Some(epoch) = object.get("epoch") {
-            return u32::deserialize(epoch).map(Self::Epoch);
+        if object.contains_key("epoch") {
+            return serde_json::from_value(Value::Object(object))
+                .map(Self::Epoch);
         }
         Ok(match object.get("keepalive") {
             Some(Value::Bool(true)) => Self::Keepalive,
@@ -1302,8 +1307,62 @@ impl LiveMessage {
     }
 }
 
+/// `{"epoch":N}`: the log's epoch, and whether the deployment erases, as
+/// the live log says them first.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LiveEpoch {
+    pub epoch: u32,
+    /// As [`ReadResponse::erases`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub erases: bool,
+}
+
+/// `POST /v1/log/purge`, from a device alone: erases records in place. In
+/// one transaction the server replaces each husk's entry, keeping its time,
+/// appends `purge` as an append does, and deletes `blobs`. It refuses all
+/// of it with 409 `WrongEpoch` as an append does, with 409 `LogMoved`
+/// unless `after` is the log's last sequence number, with 400 if a husk's
+/// `seq` is 0, after `after`, repeated or already replaced, and with 404
+/// `NotEnabled` unless the deployment erases ([`ReadResponse::erases`]).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PurgeRequest {
+    /// The log's epoch that the records were written in.
+    pub epoch: u32,
+    /// The log's last sequence number, as the device read it.
+    pub after: u64,
+    /// The sealed `purge` record, which names the husks' sequence numbers
+    /// and `blobs`, at most [`MAX_RECORD_LEN`](crate::seal::MAX_RECORD_LEN)
+    /// bytes.
+    pub purge: SealedRecord,
+    /// At most [`Self::MAX_HUSKS`], each at most [`Self::MAX_HUSK_LEN`]
+    /// bytes.
+    pub husks: Vec<SealedHusk>,
+    /// The blobs to delete, at most [`Self::MAX_BLOBS`].
+    pub blobs: Vec<BlobHash>,
+}
+
+/// A sealed husk, the record that stands where an erased one stood, and
+/// that record's sequence number.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SealedHusk {
+    pub seq: u64,
+    pub data: SealedRecord,
+}
+
+/// Where the `purge` record went.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PurgeResponse {
+    pub seq: u64,
+}
+
 impl AppendRequest {
     pub const MAX_RECORDS: usize = 64;
+}
+
+impl PurgeRequest {
+    pub const MAX_HUSKS: usize = 1_000;
+    pub const MAX_HUSK_LEN: usize = 8 * 1024;
+    pub const MAX_BLOBS: usize = 256;
 }
 
 // --- Attaching a machine --- //
@@ -3156,6 +3215,12 @@ pub enum BotErrorKind {
     /// back, as it lately had no room for one: wake it again in a few
     /// minutes.
     NoHostCapacity = 128,
+    /// A purge's `after` isn't the log's last sequence number, as the log
+    /// grew since its device read it: read on, and plan again.
+    LogMoved = 129,
+    /// The deployment doesn't erase deleted chats yet, so it has no
+    /// `POST /v1/log/purge`.
+    NotEnabled = 130,
 }
 
 /// An empty body: `{}`.
@@ -3178,7 +3243,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 40] = [
+    const ALL: [Self; 42] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -3219,6 +3284,8 @@ impl BotErrorKind {
         Self::NothingToResume,
         Self::SignupOpen,
         Self::NoHostCapacity,
+        Self::LogMoved,
+        Self::NotEnabled,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -4367,6 +4434,7 @@ mod test {
                     data: SealedRecord(vec![0xff]),
                 }],
                 latest: 9,
+                erases: false,
             },
             json!({
                 "epoch": 1,
@@ -4374,6 +4442,42 @@ mod test {
                 "latest": 9,
             }),
         );
+        assert_round_trips(
+            &ReadResponse {
+                epoch: 1,
+                records: vec![],
+                latest: 9,
+                erases: true,
+            },
+            json!({ "epoch": 1, "records": [], "latest": 9, "erases": true }),
+        );
+        assert_round_trips(
+            &LiveEpoch {
+                epoch: 1,
+                erases: true,
+            },
+            json!({ "epoch": 1, "erases": true }),
+        );
+        assert_round_trips(
+            &PurgeRequest {
+                epoch: 1,
+                after: 9,
+                purge: SealedRecord(vec![0xff]),
+                husks: vec![SealedHusk {
+                    seq: 7,
+                    data: SealedRecord(vec![0, 1, 2]),
+                }],
+                blobs: vec![BlobHash::from_array([0xcd; 32])],
+            },
+            json!({
+                "epoch": 1,
+                "after": 9,
+                "purge": "/w==",
+                "husks": [{ "seq": 7, "data": "AAEC" }],
+                "blobs": ["cd".repeat(32)],
+            }),
+        );
+        assert_round_trips(&PurgeResponse { seq: 10 }, json!({ "seq": 10 }));
         assert_round_trips(
             &ReadQuery {
                 after: 0,
@@ -4414,9 +4518,13 @@ mod test {
         assert_eq!(spaced, LiveMessage::Keepalive);
         let keepalive = json!({ "keepalive": true, "every": 30 });
         assert_eq!(read(keepalive).unwrap(), LiveMessage::Keepalive);
-        assert_eq!(read(json!({ "epoch": 1 })).unwrap(), LiveMessage::Epoch(1));
-        let epoch = json!({ "epoch": 0, "since": NOW });
-        assert_eq!(read(epoch).unwrap(), LiveMessage::Epoch(0));
+        let epoch =
+            |epoch, erases| LiveMessage::Epoch(LiveEpoch { epoch, erases });
+        assert_eq!(read(json!({ "epoch": 1 })).unwrap(), epoch(1, false));
+        let since = json!({ "epoch": 0, "since": NOW });
+        assert_eq!(read(since).unwrap(), epoch(0, false));
+        let erases = json!({ "epoch": 2, "erases": true });
+        assert_eq!(read(erases).unwrap(), epoch(2, true));
         let controls = [
             json!({ "notice": { "kind": "purge", "before": 9 } }),
             json!({ "keepalive": false }),
@@ -4432,6 +4540,7 @@ mod test {
             json!(7),
             json!({ "seq": 7 }),
             json!({ "epoch": -1 }),
+            json!({ "epoch": 1, "erases": "yes" }),
         ];
         for broken in broken {
             assert!(read(broken.clone()).is_err(), "{broken}");
@@ -5654,6 +5763,8 @@ mod test {
         assert_eq!(BotErrorKind::NothingToResume.code(), 126);
         assert_eq!(BotErrorKind::SignupOpen.code(), 127);
         assert_eq!(BotErrorKind::NoHostCapacity.code(), 128);
+        assert_eq!(BotErrorKind::LogMoved.code(), 129);
+        assert_eq!(BotErrorKind::NotEnabled.code(), 130);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

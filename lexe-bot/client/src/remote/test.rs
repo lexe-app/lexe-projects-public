@@ -2057,6 +2057,7 @@ impl Servers {
             epoch: self.epochs.read,
             records: records.cloned().collect(),
             latest: log.len() as u64,
+            erases: false,
         }))
     }
 
