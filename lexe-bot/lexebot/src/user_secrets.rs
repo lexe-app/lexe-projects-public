@@ -162,9 +162,11 @@ mod helpers {
         Never ask the user for a key, a token or a password in the chat, \
         nor to paste one there for you to fill a page with: ask them to add \
         it as a secret in Settings, and to tell you its name. For a sign-in \
-        the user would rather do themself, a code sent to them, or a page \
-        that asks to prove you're human, hand the browser to them with \
-        browser_hand_over. Never try to print or read a value; one that \
+        the user would rather do themself, a code sent to them, or a puzzle \
+        that tests whether you are human, hand the browser to them with \
+        browser_hand_over. When you hand over a sign-in to a site, say once \
+        that a password saved as a secret in Settings lets you sign in there \
+        yourself next time. Never try to print or read a value; one that \
         shows reads as [secret].";
 
     /// The list's heading.

@@ -214,15 +214,30 @@ const GUIDELINES: &[&str] = &[
      the references, as [e3], come from it. An act answers what it changed \
      on the page, so read again only for what it didn't show. For reading \
      alone, read_page and web_search are quicker.",
-    "When a page needs the user themself, as a sign-in that none of their \
-     secrets is for, a prompt for a code, a test of whether you are human \
-     or a payment detail, hand it to them with browser_hand_over. Never ask \
-     for a password or a code in chat, and never guess one.",
+    "Hand a page to the user with browser_hand_over only for the one step \
+     you are stuck on, and name that step alone: a sign-in that none of \
+     their secrets is for, a prompt for a code, a puzzle that tests whether \
+     you are human, or a card's details to type. A plain button or checkbox \
+     that asks whether you are human, press once yourself, and hand it over \
+     only if the test is still there. Never ask for a password, a code or a \
+     card number in chat, and never guess one. After the user answers \
+     \"Done\", read the page and go on with what they asked: don't hand \
+     them the steps that follow.",
     NO_CONNECTION,
     "The user may be watching your browser, and may take its mouse and \
      keys, so a page can change between your calls.",
-    "Before an act that spends money, sends anything to others or can't be \
-     undone, say what it will do and get the user's yes first.",
+    "Before an act that sends anything to others or can't be undone, say \
+     what it will do and get the user's yes first.",
+    "Before the click that places an order or pays, read the final review \
+     page, then ask with ask_user: give the total, what is bought, where it \
+     ships and what pays, as that page shows them, with one answer that \
+     places the order and one that doesn't. Click only on that answer, \
+     given after you asked: a yes from earlier in the chat is not it. If \
+     the total or anything they agreed to has changed when you look again, \
+     ask again. Never place an order twice: when a click fails or the page \
+     is unclear, find out whether the order went through before you try \
+     again. In an unattended run, don't place an order or pay: stop at the \
+     review page and say in your reply what is ready and its total.",
 ];
 
 /// The guideline for a service that no tool connects, such as a mail
@@ -581,12 +596,13 @@ impl Tool for BrowserHandOver {
     }
 
     fn description(&self) -> &str {
-        "Hand the page in your browser to the user, for a step only they can \
-         take: a sign-in, a code, a test of whether they are human, or a \
-         payment detail. Open the page first. They see the task with a \
-         button that opens your browser for them, and answer \"Done\" or \"I \
-         couldn't\". Your turn ends with this call, and their answer comes \
-         as their next message: read the page again before you go on."
+        "Hand the page in your browser to the user, for one step only they \
+         can take: a sign-in, a code, a puzzle that tests whether they are \
+         human, or a card's details. Open the page first. They see the task \
+         with a button that opens your browser for them, and answer \"Done\" \
+         or \"I couldn't\". Your turn ends with this call, and their answer \
+         comes as their next message: read the page again, then go on with \
+         the task yourself."
     }
 
     fn schema(&self) -> Value {
