@@ -1975,6 +1975,7 @@ class AccountView {
   final RecoveryChange? recoveryChange;
   final AttachState? attach;
   final SyncView sync_;
+  final bool erases;
   final bool? keepUnlocked;
   final bool modelConsent;
   const AccountView({
@@ -1988,6 +1989,7 @@ class AccountView {
     this.recoveryChange,
     this.attach,
     required this.sync_,
+    required this.erases,
     this.keepUnlocked,
     required this.modelConsent,
   });
@@ -2005,6 +2007,7 @@ class AccountView {
           recoveryChange == other.recoveryChange &&
           attach == other.attach &&
           sync_ == other.sync_ &&
+          erases == other.erases &&
           keepUnlocked == other.keepUnlocked &&
           modelConsent == other.modelConsent;
   @override
@@ -2019,6 +2022,7 @@ class AccountView {
     recoveryChange,
     attach,
     sync_,
+    erases,
     keepUnlocked,
     modelConsent,
   ).hashCode;
@@ -2081,6 +2085,11 @@ class FfiConverterAccountView {
     );
     final sync_ = sync__lifted.value;
     new_offset += sync__lifted.bytesRead;
+    final erases_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final erases = erases_lifted.value;
+    new_offset += erases_lifted.bytesRead;
     final keepUnlocked_lifted = FfiConverterOptionalBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -2103,6 +2112,7 @@ class FfiConverterAccountView {
         recoveryChange: recoveryChange,
         attach: attach,
         sync_: sync_,
+        erases: erases,
         keepUnlocked: keepUnlocked,
         modelConsent: modelConsent,
       ),
@@ -2124,6 +2134,7 @@ class FfiConverterAccountView {
         ) +
         FfiConverterOptionalAttachState.allocationSize(value.attach) +
         FfiConverterSyncView.allocationSize(value.sync_) +
+        FfiConverterBool.allocationSize(value.erases) +
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
         FfiConverterBool.allocationSize(value.modelConsent) +
         0;
@@ -2174,6 +2185,10 @@ class FfiConverterAccountView {
       value.sync_,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.erases,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterOptionalBool.write(
       value.keepUnlocked,
       Uint8List.view(buf.buffer, new_offset),
@@ -2198,6 +2213,7 @@ class FfiConverterAccountView {
         ) +
         FfiConverterOptionalAttachState.allocationSize(value.attach) +
         FfiConverterSyncView.allocationSize(value.sync_) +
+        FfiConverterBool.allocationSize(value.erases) +
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
         FfiConverterBool.allocationSize(value.modelConsent) +
         0;

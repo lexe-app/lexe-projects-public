@@ -94,6 +94,7 @@ void main() {
           changingPassword: false,
           noRecoveryCode: false,
           modelConsent: true,
+          erases: false,
           sync_: readyAccount.sync_,
         ),
       ),

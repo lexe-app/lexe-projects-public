@@ -337,6 +337,9 @@ pub(crate) struct AccountState {
     pub models: Vec<ModelView>,
     /// Where the copy of the log is, as the backend reports it.
     pub sync: SyncState,
+    /// Whether lexe.bot erases deleted chats, as the log's last read or
+    /// live socket said.
+    pub erases: bool,
     /// No sync of this device has yet reached the log's end, as when the
     /// replica was empty at unlock or a first sync cut short kept it. So the
     /// model may not yet have a home's retirement or a chat's deletion.
@@ -753,6 +756,7 @@ impl AccountState {
             deleted: BTreeSet::new(),
             models: Vec::new(),
             sync: SyncState::Connecting,
+            erases: false,
             first_sync: false,
             made_here: BTreeSet::new(),
             mark: None,

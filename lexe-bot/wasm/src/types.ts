@@ -55,6 +55,13 @@ attach: AttachState | null,
  */
 sync: SyncView, 
 /**
+ * Whether deleting a chat erases it for good, from lexe.bot's server
+ * and from each device and home, as lexe.bot said when this device last
+ * read the log: a delete dialog says so, and that it can't be undone,
+ * only while it does. False until the sync first reads the log.
+ */
+erases: boolean, 
+/**
  * As the `signed_out` session's. Switched off, the device forgets the
  * seed at once, and the session goes on; on, it keeps it at once.
  */

@@ -555,6 +555,7 @@ void main() {
               changingPassword: false,
               noRecoveryCode: false,
               modelConsent: true,
+              erases: false,
               sync_: SyncView(
                 state: OfflineSyncState(
                   error: ErrorView(

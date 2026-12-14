@@ -30,6 +30,7 @@ AccountView account({required bool consent}) => AccountView(
   changingPassword: false,
   noRecoveryCode: false,
   modelConsent: consent,
+  erases: false,
   sync_: readyAccount.sync_,
 );
 

@@ -488,6 +488,7 @@ impl Ctx {
         if self.reset(read.epoch).await? {
             return Ok(Ended::Stopped);
         }
+        self.note_erases(read.erases);
         if let Some(anchor) = anchor {
             if read.latest < anchor.seq {
                 return Ok(Ended::Refused(helpers::refused(Self::SHORTER)));
@@ -516,6 +517,7 @@ impl Ctx {
             if self.reset(page.epoch).await? {
                 return Ok(Ended::Stopped);
             }
+            self.note_erases(page.erases);
             if page.records.is_empty() {
                 break;
             }
@@ -584,11 +586,12 @@ impl Ctx {
                         match message {
                             LiveMessage::Epoch(LiveEpoch {
                                 epoch: said,
-                                ..
+                                erases,
                             }) => {
                                 if self.reset(said).await? {
                                     return Ok(Ended::Stopped);
                                 }
+                                self.note_erases(erases);
                                 if !epoch_said {
                                     self.go_live(rejoin).await;
                                 }
@@ -873,6 +876,15 @@ impl Ctx {
                 .await
                 .inspect_err(|e| self.forget_refused(&token, e))?;
             sync.sent = next;
+        }
+    }
+
+    /// Keeps whether lexe.bot erases deleted chats, as the server `erases`
+    /// said, for the account's view.
+    fn note_erases(&self, erases: bool) {
+        let was = self.read_account(|account| account.state.erases);
+        if was.is_ok_and(|was| was != erases) {
+            self.update_account(|account| account.state.erases = erases);
         }
     }
 

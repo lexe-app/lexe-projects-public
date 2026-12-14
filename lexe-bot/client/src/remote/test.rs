@@ -149,6 +149,7 @@ mod consent;
 mod desktop_view;
 mod disk;
 mod enclaves;
+mod erase;
 mod files;
 mod first_sync;
 mod halted;
@@ -323,6 +324,9 @@ struct Servers {
     lexebots: BTreeMap<HomeId, FakeLexebot>,
     logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
     epochs: Epochs,
+    /// Whether the deployment erases deleted chats, as reads and the live
+    /// socket say.
+    erases: bool,
     /// The server ends of the live sockets, and of the relay's, by
     /// account.
     live: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
@@ -2057,7 +2061,7 @@ impl Servers {
             epoch: self.epochs.read,
             records: records.cloned().collect(),
             latest: log.len() as u64,
-            erases: false,
+            erases: self.erases,
         }))
     }
 
@@ -2913,7 +2917,11 @@ async fn live_log(
     if servers.refuse_socket("/v1/log/live", &mut to_client) {
         return;
     }
-    let epoch = json!({ "epoch": servers.epochs.live }).to_string();
+    let mut epoch = json!({ "epoch": servers.epochs.live });
+    if servers.erases {
+        epoch["erases"] = json!(true);
+    }
+    let epoch = epoch.to_string();
     let _ = to_client.try_send(SocketMessage::Text(epoch));
     let log = servers
         .logs

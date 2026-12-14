@@ -1294,6 +1294,7 @@ impl State {
                         .as_ref()
                         .map(|attaching| attaching.state.clone()),
                     sync: account.state.sync_view(),
+                    erases: account.state.erases,
                     keep_unlocked: self.keep_unlocked,
                     model_consent: self.model_consent,
                 },

@@ -231,6 +231,7 @@ const AccountView readyAccount = AccountView(
   changingPassword: false,
   noRecoveryCode: false,
   modelConsent: true,
+  erases: false,
   sync_: SyncView(
     state: LiveSyncState(),
     withheld: 0,
@@ -249,6 +250,7 @@ SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
           changingPassword: false,
           noRecoveryCode: false,
           modelConsent: true,
+          erases: false,
           sync_: SyncView(
             state: state,
             withheld: 0,
