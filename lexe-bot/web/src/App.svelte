@@ -28,7 +28,6 @@ import CodePage from "./session/CodePage.svelte";
 import { CodeStep } from "./session/codeStep";
 import { GoneNotice } from "./session/gone.svelte";
 import Locked from "./session/Locked.svelte";
-import ModelConsent from "./session/ModelConsent.svelte";
 import Notice from "./session/Notice.svelte";
 import Scenarios from "./session/Scenarios.svelte";
 import SignedOut from "./session/SignedOut.svelte";
@@ -51,16 +50,8 @@ const RESET = { label: "Reset this browser", take: resetDevice };
 
 const route = $derived(parseRoute(router.path, router.search));
 const session = $derived(views.session);
-/**
- * The open account: ready, and its person agreed to send what they write to
- * the AI models. Until they have, the page shows nothing of it, and what a
- * link asked of it waits.
- */
-const account = $derived(
-  session?.kind === "ready" && session.account.model_consent
-    ? session.account
-    : null,
-);
+/** The open account, once the session is ready. */
+const account = $derived(session?.kind === "ready" ? session.account : null);
 /** Why the client didn't load: `?fake=<name>` named no scenario, or else. */
 let loadError = $state<UnknownScenario | "failed" | null>(null);
 /**
@@ -357,8 +348,6 @@ $effect(() => {
   />
 {:else if account}
   <Main {route} {account} />
-{:else if session.kind === "ready"}
-  <ModelConsent email={session.account.email} />
 {/if}
 
 <div class="sr-only" role="status" aria-live="polite">{live.message}</div>

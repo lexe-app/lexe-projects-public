@@ -58,7 +58,7 @@ describe("a mailed code handed over, on the fake", () => {
       }),
     );
     keep("1234-5678");
-    const { target, click, fill, submit, shows } = await startApp(
+    const { target, fill, submit, shows } = await startApp(
       "signed_out",
       "/sign-in",
     );
@@ -69,8 +69,6 @@ describe("a mailed code handed over, on the fake", () => {
     expect(localStorage.getItem(KEY)).toBeNull();
     fill(".code-form input[autocomplete=current-password]", "any password");
     submit();
-    await shows("Before you start");
-    click("Agree and continue");
     await shows("New chat");
   });
 
@@ -90,13 +88,11 @@ describe("a mailed code handed over, on the fake", () => {
   it("is refused as a typed one, when wrong", {
     timeout: 30_000,
   }, async () => {
-    const { click, shows } = await startApp("code_sign_in");
+    const { shows } = await startApp("code_sign_in");
     await shows("Enter the sign-in code we sent to");
     postCode("1111-2222");
     await shows("That code is wrong or has expired.");
     postCode("1234-5678");
-    await shows("Before you start");
-    click("Agree and continue");
     await shows("New chat");
   });
 });

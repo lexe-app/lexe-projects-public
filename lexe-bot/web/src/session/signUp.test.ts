@@ -169,3 +169,38 @@ describe("signing up without an email", () => {
     expect(target.textContent).not.toContain("Not an email address");
   });
 });
+
+describe("the agreement under the sign-up's button", () => {
+  it("links the Terms and the Privacy Policy, with an email or without", () => {
+    const { target, click, control, lines } = signUp();
+    for (const other of ["Sign up without an email", "Sign up with an email"]) {
+      expect(lines()).toContain(
+        "By creating an account you agree to the Terms and the Privacy " +
+          "Policy.",
+      );
+      const links = ["Terms", "Privacy Policy"].map((name) => {
+        const link = control(name) as HTMLAnchorElement;
+        return [link.href, link.target, link.rel];
+      });
+      expect(links).toEqual([
+        ["https://lexe.bot/terms", "_blank", "noreferrer"],
+        ["https://lexe.bot/privacy", "_blank", "noreferrer"],
+      ]);
+      expect(control("Terms").closest("p")?.previousElementSibling).toBe(
+        target.querySelector("button[type=submit]"),
+      );
+      click(other);
+    }
+  });
+
+  it("isn't on the sign-in form", () => {
+    const { text } = render(SignedOut, {
+      page: "sign_in",
+      error: null,
+      unfinished: false,
+      working: null,
+    });
+    expect(text()).toContain("Sign in");
+    expect(text()).not.toContain("agree");
+  });
+});

@@ -6,6 +6,7 @@ import type {
   SessionView,
   SignupPolicy,
 } from "../../wasm/lexe_bot_wasm.js";
+import { PRIVACY_POLICY, TERMS } from "../connections/connections";
 import { checkPassword, clientKind } from "../lib/client";
 import { navigate } from "../lib/router.svelte";
 import { connected, dispatch } from "../lib/views.svelte";
@@ -558,6 +559,16 @@ async function send() {
     {/if}
 
     <button type="submit" class="wide">{TEXT[shownForm].submit}</button>
+    {#if page === "sign_up"}
+      <p class="hint agreement">
+        By creating an account you agree to the
+        <a href={TERMS} target="_blank" rel="noreferrer">Terms</a>
+        and the
+        <a href={PRIVACY_POLICY} target="_blank" rel="noreferrer">
+          Privacy Policy
+        </a>.
+      </p>
+    {/if}
 
     <div class="links">
       {#if page === "sign_up"}
@@ -650,6 +661,11 @@ async function send() {
     flex-direction: column;
     gap: var(--space-2);
     align-items: flex-start;
+  }
+
+  .agreement {
+    margin-top: calc(-1 * var(--space-3));
+    text-align: center;
   }
 
   .links {
