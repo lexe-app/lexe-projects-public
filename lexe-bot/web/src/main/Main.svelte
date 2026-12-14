@@ -1,5 +1,5 @@
 <script lang="ts">
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
 import ChatPage from "../chat/ChatPage.svelte";
@@ -59,6 +59,13 @@ async function closeDrawer({ refocus = true } = {}) {
 // A wide screen has no drawer.
 $effect(() => {
   if (!narrow.current) drawerOpen = false;
+});
+
+// A new page closes the drawer, as one a link in a desktop's view opens from
+// over it.
+$effect(() => {
+  void route;
+  if (untrack(() => drawerOpen)) closeDrawer({ refocus: false });
 });
 
 // A connect click's tab gets its sign-in here, whichever page shows by then.

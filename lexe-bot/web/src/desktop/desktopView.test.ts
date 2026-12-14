@@ -9,6 +9,7 @@ import type {
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
+import { creditsView } from "../test/credits";
 import { render } from "../test/mount.svelte";
 import { CLOSE_CODES, type Desktop, type DesktopChannel } from "./channel";
 import DesktopView from "./DesktopView.svelte";
@@ -119,6 +120,7 @@ afterEach(() => {
   vi.useRealTimers();
   views.session = null;
   views.homes = [];
+  views.credits = null;
 });
 
 const MIN = 60_000;
@@ -210,6 +212,9 @@ describe("DesktopView", () => {
     await settle();
     expect(shown.lines()).toContain("Desktop");
     expect(shown.lines()).toContain("Cloud");
+    // Nothing shows on the way until the view tells its first step.
+    expect(shown.text()).not.toContain("…");
+    await shown.step("waking");
     expect(shown.text()).toContain("Waking the desktop…");
     expect(shown.status()).toBe("View only");
     expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
@@ -374,8 +379,47 @@ describe("DesktopView", () => {
     await settle();
     expect(shown.desktops[0].freed).toBe(true);
     expect(shown.desktops).toHaveLength(2);
-    expect(shown.text()).toContain("Waking the desktop…");
     expect(shown.text()).not.toContain("went to sleep");
+    await shown.step("waking");
+    expect(shown.text()).toContain("Waking the desktop…");
+  });
+
+  it("says why no wake can help the home, as its row does", async () => {
+    views.homes = [{ ...cloud, state: { kind: "asleep" } }];
+    views.credits = creditsView("below_zero");
+    const shown = open(desktopButton());
+    await settle();
+    await shown.closed("cannot_wake", "The desktop can't wake now.");
+    expect(shown.text()).not.toContain("…");
+    // What could not happen, then why, in the row's words.
+    const lines = shown.lines();
+    const said = lines.indexOf("The desktop can't wake now.");
+    expect(said).toBeGreaterThanOrEqual(0);
+    expect(lines[said + 1]).toBe("Credit below zero");
+    expect(shown.text()).not.toContain("Wake it");
+    expect(shown.status()).toBe("Closed");
+
+    // Its way out goes to the credit page, closing the view.
+    shown.click("See your credit");
+    await settle();
+    expect(location.pathname).toBe("/credits");
+    expect(shown.dialog.open).toBe(false);
+    expect(shown.closes()).toBe(1);
+  });
+
+  it("offers no way out where the row's would make a computer", async () => {
+    const next = "when_used";
+    const state = { kind: "no_computer", deleted_at: 0, next } as const;
+    views.homes = [{ ...cloud, state }];
+    views.credits = creditsView(null);
+    const shown = open();
+    await settle();
+    await shown.closed("cannot_wake", "The desktop can't wake now.");
+    expect(shown.lines()).toContain("The desktop can't wake now.");
+    expect(shown.lines()).toContain("No computer");
+    expect(shown.lines()).toContain("Gets a new computer when you write");
+    const controls = shown.dialog.querySelectorAll(".over button, .over a");
+    expect(controls).toHaveLength(0);
   });
 
   it("ends a tampered stream for good", async () => {

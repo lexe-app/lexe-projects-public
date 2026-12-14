@@ -151,6 +151,20 @@ export function homeStatus(
 }
 
 /**
+ * Why no wake can help `home`, as its row says it, for a desktop's view
+ * that closed so. The view never makes a computer, so the row's way out
+ * goes with it only if it is the credit page, not "Start now".
+ */
+export function noWake(
+  home: HomeView,
+  credits: CreditsView | null,
+): HomeStatus {
+  const status = homeStatus(home, credits);
+  if (status.action?.kind !== "credits") status.action = undefined;
+  return status;
+}
+
+/**
  * A wake of `home` by a button that says `label`. Credit may refuse it, so
  * none is offered until the credit is read, and while the account is out
  * of it, the credit page in its place.

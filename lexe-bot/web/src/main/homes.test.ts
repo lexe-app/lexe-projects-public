@@ -12,6 +12,7 @@ import {
   headLine,
   homeStatus,
   newComputer,
+  noWake,
   removing,
   tryingAgain,
   waitedFor,
@@ -144,6 +145,49 @@ describe("a halted home", () => {
     expect(homeStatus(halted, creditsView(null))).toEqual({
       label: "This home has stopped",
       tone: "bad",
+    });
+  });
+});
+
+describe("a home no wake can help", () => {
+  const credits = { kind: "credits" } as const;
+  const deleted = (next: "with_plan" | "when_used") =>
+    home("cloud", { kind: "no_computer", deleted_at: 0, next });
+
+  it("says why as its row does, with the credit page as the way out", () => {
+    const asleep = home("cloud", { kind: "asleep" });
+    expect(noWake(asleep, creditsView("below_zero"))).toEqual({
+      label: "Credit below zero",
+      tone: "bad",
+      action: credits,
+    });
+    const message = "Your allowance is used up.";
+    const error = { kind: "no_credit", message } as const;
+    const refused = home("cloud", { kind: "failed", error });
+    expect(noWake(refused, creditsView("used_up"))).toEqual({
+      label: "Allowance used up",
+      tone: "bad",
+      detail: message,
+      action: credits,
+    });
+    expect(noWake(deleted("with_plan"), creditsView("broken"))).toEqual({
+      label: "No computer",
+      tone: "",
+      detail: "Gets a new computer with the plan",
+      action: credits,
+    });
+  });
+
+  it("offers no wake, as one that makes a computer", () => {
+    const when = deleted("when_used");
+    expect(homeStatus(when, creditsView(null)).action).toEqual({
+      kind: "wake",
+      label: "Start now",
+    });
+    expect(noWake(when, creditsView(null))).toEqual({
+      label: "No computer",
+      tone: "",
+      detail: "Gets a new computer when you write",
     });
   });
 });

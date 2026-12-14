@@ -2,6 +2,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startFake } from "../test/fake";
 
+// The fake, which the test starts itself, rather than the app's own.
+const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock("../lib/client", async (actual) => ({
+  ...(await actual<object>()),
+  makeClient,
+}));
+
 const until = (check: () => void, timeout = 20_000) =>
   vi.waitFor(check, { timeout, interval: 10 });
 const words = (e: Element | null | undefined) =>
@@ -14,17 +21,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** A phone's width, at which no other query matches. */
+function narrow() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 879px)",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+}
+
+const button = (name: string, within: Element = document.body) =>
+  [...within.querySelectorAll<HTMLElement>("button")].find(
+    (e) => (e.getAttribute("aria-label") ?? words(e)) === name,
+  );
+const drawer = () => document.querySelector(".drawer");
+const view = () => document.querySelector<HTMLDialogElement>("dialog.desktop");
+
 describe("the sidebar's drawer, in a narrow window", () => {
   it("opens the desktop with no chat open, staying open under it", {
     timeout: 60_000,
   }, async () => {
     vi.resetModules();
-    // A phone's width, and no other query matches.
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 879px)",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+    narrow();
     const { views } = await startFake("signed_in");
     const { flushSync, mount, unmount } = await import("svelte");
     const Main = (await import("./Main.svelte")).default;
@@ -41,13 +59,6 @@ describe("the sidebar's drawer, in a narrow window", () => {
     unmountApp = () => unmount(app);
     flushSync();
 
-    const button = (name: string, within: Element = document.body) =>
-      [...within.querySelectorAll<HTMLElement>("button")].find(
-        (e) => (e.getAttribute("aria-label") ?? words(e)) === name,
-      );
-    const drawer = () => target.querySelector(".drawer");
-    const view = () =>
-      document.querySelector<HTMLDialogElement>("dialog.desktop");
     button("Chats and homes", target)!.click();
     flushSync();
     const desktop = button("Desktop", drawer()!)!;
@@ -68,5 +79,32 @@ describe("the sidebar's drawer, in a narrow window", () => {
     close.click();
     await until(() => expect(view()).toBeNull());
     expect(document.activeElement).toBe(desktop);
+  });
+
+  it("gives way to the credit page that the desktop's view opens", {
+    timeout: 60_000,
+  }, async () => {
+    vi.resetModules();
+    narrow();
+    history.replaceState(null, "", "/");
+    const { views } = await startFake("no_credit");
+    // The app, after the fake, so that both use the same Svelte and views.
+    const { flushSync, mount, unmount } = await import("svelte");
+    const App = (await import("../App.svelte")).default;
+    const target = document.body.appendChild(document.createElement("div"));
+    const app = mount(App, { target });
+    unmountApp = () => unmount(app);
+    await until(() => expect(views.credits?.out_of_credit).toBe(true));
+    await until(() => expect(button("Chats and homes", target)).toBeDefined());
+
+    button("Chats and homes", target)!.click();
+    flushSync();
+    button("Desktop", drawer()!)!.click();
+    const credit = () => view()?.querySelector<HTMLAnchorElement>(".over a");
+    await until(() => expect(words(credit())).toBe("See your credit"));
+    credit()!.click();
+    await until(() => expect(view()).toBeNull());
+    await until(() => expect(drawer()).toBeNull());
+    expect(location.pathname).toBe("/credits");
   });
 });

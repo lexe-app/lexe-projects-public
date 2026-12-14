@@ -6,7 +6,9 @@ import type {
   DesktopViewEvent,
   ErrorView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { followLink } from "../lib/router.svelte";
 import { connected, views } from "../lib/views.svelte";
+import { type HomeStatus, noWake } from "../main/homes";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { CLOSE_CODES, type Desktop, DesktopChannel } from "./channel";
@@ -65,9 +67,12 @@ let wakeButton = $state<HTMLButtonElement>();
 
 let view: Desktop | null = null;
 let ended = false;
-let step = $state<DesktopStep>("waking");
+/** The step the view told last: none until it tells one. */
+let step = $state<DesktopStep | null>(null);
 /** Why the view closed, once it has. */
 let closed = $state<{ cause: DesktopClosed; why: string } | null>(null);
+/** Why the home can't wake, in its row's words, once the view closed so. */
+let stuck = $state<HomeStatus | null>(null);
 let controlling = $state(false);
 /** In control, the wait for input, which gives control back as it ends. */
 let lapse: ReturnType<typeof setTimeout> | undefined;
@@ -138,6 +143,9 @@ function tell(event: DesktopViewEvent): boolean {
       return true;
     case "closed":
       letGo(closeCode(event.cause));
+      if (!closed && event.cause === "cannot_wake" && homeView) {
+        stuck = noWake(homeView, views.credits);
+      }
       closed ??= { cause: event.cause, why: event.why };
       controlling = false;
       lapsed = false;
@@ -209,8 +217,13 @@ function wake() {
   view?.free();
   view = null;
   closed = null;
-  step = "waking";
+  step = null;
   void run();
+}
+
+/** Follows the link to the credit page, which closes the view. */
+function seeCredit(e: MouseEvent) {
+  if (followLink(e, "/credits")) dialog.close();
 }
 
 /** Closes the view and its stream, once. */
@@ -281,11 +294,21 @@ function end() {
     <div class="screen" class:view-only={!controlling} bind:this={target}></div>
     {#if closed}
       <div class="over">
-        <div class="callout" role="note">
+        <div class="callout" class:quiet={!!stuck} role="note">
           <Icon name="alert" size={16} />
-          <p>{closed.why}</p>
+          <div>
+            <p>{closed.why}</p>
+            {#if stuck}
+              <p class="reason">{stuck.label}</p>
+              {#if stuck.detail}<p class="reason">{stuck.detail}</p>{/if}
+            {/if}
+          </div>
         </div>
-        {#if closed.cause === "slept"}
+        {#if stuck?.action}
+          <a class="button secondary" href="/credits" onclick={seeCredit}>
+            See your credit
+          </a>
+        {:else if closed.cause === "slept"}
           <button
             bind:this={wakeButton}
             type="button"
@@ -296,7 +319,7 @@ function end() {
           </button>
         {/if}
       </div>
-    {:else if step !== "open"}
+    {:else if step && step !== "open"}
       <p class="over" aria-busy="true">
         <Spinner size={16} />
         {WAIT_WORDS[step]}
@@ -394,6 +417,12 @@ function end() {
   .view-only :global(canvas) {
     /* biome-ignore lint/complexity/noImportantStyles: over noVNC's own. */
     cursor: none !important;
+  }
+
+  /* A state, not a fault: the reason and the icon are quiet. */
+  .quiet > :global(svg),
+  .reason {
+    color: var(--text-muted);
   }
 
   .over {
