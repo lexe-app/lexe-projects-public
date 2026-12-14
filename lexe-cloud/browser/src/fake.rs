@@ -14,6 +14,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::DuplexStream,
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    time::Instant,
 };
 use tokio_tungstenite::tungstenite::Message;
 
@@ -109,6 +111,12 @@ struct Fake {
     /// Whether it exits once it answers the close of its last tab, as a
     /// real browser does.
     exiting_with_last_tab: bool,
+    /// How long after a tab's close it saves its session without the tab,
+    /// if set, and the tabs closed since it last saved, each with when.
+    saving: Option<Duration>,
+    unsaved: Vec<(Tab, Instant)>,
+    /// Whether it fails its next `Target.getTargets`.
+    failing_list: bool,
     /// The tabs whose page hangs, by target: no call to the page is
     /// answered.
     hung: HashSet<String>,
@@ -224,6 +232,8 @@ struct Memory {
     execs: Vec<Exec>,
     handler: Option<ExecHandler>,
     connector: Option<ConnectHandler>,
+    /// Whether each write fails, as on a full disk.
+    failing_writes: bool,
 }
 
 type ExecHandler = Box<dyn Fn(&Exec) -> ExecOutput + Send>;
@@ -593,6 +603,21 @@ impl FakeBrowser {
         self.0.lock().unwrap().exiting_with_last_tab = true;
     }
 
+    /// Saves its session `saving` after each tab's close, as a real browser
+    /// does, so that a tab closed less than that before it dies comes back
+    /// at its next start. Its close saves at once.
+    #[cfg(test)]
+    pub(crate) fn save_after(&self, saving: Duration) {
+        self.0.lock().unwrap().saving = Some(saving);
+    }
+
+    /// Fails its next `Target.getTargets`, as a browser that fails as it
+    /// comes back.
+    #[cfg(test)]
+    pub(crate) fn fail_next_list(&self) {
+        self.0.lock().unwrap().failing_list = true;
+    }
+
     /// Crashes each tab that now shows the page at `url`, as the kernel
     /// killing its renderer would ([`Fake::crash_in`]).
     #[cfg(test)]
@@ -651,9 +676,16 @@ impl FakeBrowser {
         self.0.lock().unwrap().start()
     }
 
-    /// Kills it, cutting its connections.
+    /// Kills it, cutting its connections. The tabs closed less than its time
+    /// to save its session before (`save_after`) come back at its next start.
     pub fn die(&self) {
-        self.0.lock().unwrap().stop();
+        let mut fake = self.0.lock().unwrap();
+        let saving = fake.saving.unwrap_or_default();
+        let unsaved = mem::take(&mut fake.unsaved).into_iter();
+        let unsaved = unsaved.filter(|(_, at)| at.elapsed() < saving);
+        let unsaved = unsaved.map(|(tab, _)| tab).collect::<Vec<_>>();
+        fake.tabs.extend(unsaved);
+        fake.stop();
     }
 
     /// Closes its tabs, as a person would.
@@ -970,7 +1002,13 @@ impl Fake {
         let gone = mem::take(&mut self.closed);
         let (answered, closing) = self.respond(command);
         sent.extend(answered);
-        self.tabs.retain(|tab| !gone.contains(&tab.target));
+        let closed = self.tabs.extract_if(.., |tab| gone.contains(&tab.target));
+        let closed = closed.collect::<Vec<_>>();
+        if self.saving.is_some() {
+            let now = Instant::now();
+            let closed = closed.into_iter().map(|tab| (tab, now));
+            self.unsaved.extend(closed);
+        }
         sent.extend(gone.iter().map(|target| Self::destroyed(target)));
         let painting =
             method.starts_with("Input.") || method.starts_with("Page.navigate");
@@ -997,13 +1035,19 @@ impl Fake {
 
         let answer = match method {
             "Browser.close" => {
+                // As a person closes it, which saves its session.
                 self.closes += 1;
+                self.unsaved.clear();
                 return (vec![result(json!({}))], true);
             }
-            "Target.getTargets" => {
-                let infos = self.tabs.iter().map(|tab| self.info(tab));
-                result(json!({ "targetInfos": infos.collect::<Vec<_>>() }))
-            }
+            "Target.getTargets" =>
+                if mem::take(&mut self.failing_list) {
+                    error("Internal error")
+                } else {
+                    let infos = self.tabs.iter().map(|tab| self.info(tab));
+                    let infos = infos.collect::<Vec<_>>();
+                    result(json!({ "targetInfos": infos }))
+                },
             "Target.getTargetInfo" => {
                 let target = params["targetId"].as_str().unwrap_or_default();
                 match self.tabs.iter().find(|tab| tab.target == target) {
@@ -2095,6 +2139,12 @@ impl MemoryMachine {
     pub(crate) fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
         self.0.lock().unwrap().files.get(path.as_ref()).cloned()
     }
+
+    /// Fails each write while `failing`, as a full disk would.
+    #[cfg(test)]
+    pub(crate) fn fail_writes(&self, failing: bool) {
+        self.0.lock().unwrap().failing_writes = failing;
+    }
 }
 
 #[async_trait]
@@ -2143,6 +2193,10 @@ impl Machine for MemoryMachine {
         data: &[u8],
     ) -> Result<(), MachineError> {
         let mut memory = self.0.lock().unwrap();
+        if memory.failing_writes {
+            let full = "No space left on device".to_owned();
+            return Err(MachineError::Other(full));
+        }
         memory.files.insert(path.to_owned(), data.to_vec());
         Ok(())
     }

@@ -32,6 +32,7 @@
 //!   `driver::test::a_page_of_too_many_nodes_isnt_asked_for_its_tree`,
 //!   `driver::test::a_frame_of_too_many_nodes_shows_as_too_large`,
 //!   `driver::test::a_browser_that_wont_count_is_read_as_before`,
+//!   `driver::test::a_tab_the_browser_wont_close_fails_the_forgetting`,
 //!   `driver::live::test::a_frame_too_large_lowers_its_quality_then_its_width`
 //!   and `driver::live::test::input_is_bounded`. A page that crashes its tab,
 //!   as one does that runs the computer out of memory, fails the step that met
@@ -56,7 +57,8 @@
 //!   `driver::live::test::a_call_queued_as_the_screen_is_taken_waits_for_the_hold`,
 //!   `driver::live::test::a_call_that_waits_for_the_screen_then_a_hand_says_so_once`).
 //!   `has_tab`, the live view and a hand on a tab don't wait
-//!   (`driver::live::test::has_tab_the_view_and_a_hand_dont_wait_for_the_screen`).
+//!   (`driver::live::test::has_tab_the_view_and_a_hand_dont_wait_for_the_screen`,
+//!   `driver::test::forgetting_doesnt_wait_for_a_person`).
 //!   A call under way as the screen is taken runs to its end
 //!   (`driver::live::test::a_call_under_way_as_the_screen_is_taken_ends`). The
 //!   hold ends by itself at its time, with no further word of its caller's, or
@@ -117,6 +119,21 @@
 //!   connection's: one new to a browser that ran on, as after the computer
 //!   slept or lexebot restarted, has none, and a browser that restarts and
 //!   restores its session fills the fields again, as new ones.
+//! - [`driver::Driver::forget`] closes a session's tab for good, as for a chat
+//!   that was deleted, and the file of tabs then names neither the session nor
+//!   its page's address
+//!   (`driver::test::forgetting_closes_the_sessions_tab_and_keeps_the_others`,
+//!   `driver::test::a_forgotten_tab_stays_kept_until_the_browser_saved_its_session`,
+//!   `driver::test::forgetting_a_session_whose_tab_went_takes_it_out_of_the_file`).
+//!   It never starts the browser
+//!   (`driver::test::forgetting_never_starts_the_browser`). With the browser
+//!   away, or killed before it saved its session without the tab, the file
+//!   names the tab's target and its page's address, without the session, until
+//!   a browser is there again and the driver has closed the tab, before any
+//!   call uses it
+//!   (`driver::test::a_browser_killed_as_it_forgets_closes_the_tab_at_its_next_start`,
+//!   `driver::test::a_forgotten_tab_closed_at_a_start_leaves_the_file_at_once`).
+//!   What it leaves is said at the call.
 //! - The file of tabs ([`driver::Config::tabs_file`]) is untrusted: the agent's
 //!   shell can write it. 64 KiB of it at most is read, and it is refused whole
 //!   if larger, if it doesn't parse, or if the driver couldn't have written it;
@@ -126,11 +143,19 @@
 //!   address in it counts only if it is a web address of 2 KiB at most, and
 //!   only to find, among the tabs a browser restored as it started, one at the
 //!   same address; the driver never goes to it
-//!   (`driver::test::a_new_driver_gives_each_session_its_tab_back`; no test
-//!   holds the last). On attaching to the browser that ran on, a target in it
-//!   comes back only as a tab at a web address or a blank one
-//!   (`driver::test::a_kept_tab_not_at_a_web_address_isnt_given_back`). The
-//!   shell may still swap which session has which of those tabs.
+//!   (`driver::test::a_new_driver_gives_each_session_its_tab_back`,
+//!   `driver::test::a_forgotten_tab_is_closed_as_the_browser_starts_again`; no
+//!   test holds the last). On attaching to the browser that ran on, a target in
+//!   it comes back only as a tab at a web address or a blank one
+//!   (`driver::test::a_kept_tab_not_at_a_web_address_isnt_given_back`,
+//!   `driver::test::a_forgotten_tab_is_closed_as_a_new_driver_attaches`). The
+//!   shell may still swap which session has which of those tabs. The file also
+//!   names tabs to close, no more than the browser keeps tabs, none a session's
+//!   in it (`driver::test::a_kept_file_not_as_written_is_none`). Each is closed
+//!   once: by its target, whatever its page, on attaching to the browser that
+//!   ran on, or else by its address, among the tabs a started browser restored
+//!   that no session took back. So the shell can have the driver close that
+//!   many of the browser's tabs, another session's among them.
 //! - The steps of the feature `raw-page` read the page as it is, beyond a
 //!   read's lines: a picture of it (`Driver::screenshot`), what a script of the
 //!   caller's gives in it (`Driver::eval`), and whether a selector matches in

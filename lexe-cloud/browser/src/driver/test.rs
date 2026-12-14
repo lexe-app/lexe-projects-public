@@ -858,6 +858,15 @@ async fn a_kept_file_not_as_written_is_none() {
     let kept = |last: u32, tabs: Vec<Value>| {
         json!({ "last": last, "tabs": tabs }).to_string()
     };
+    // Session `None`'s tab, and the tabs forgotten.
+    let forgotten = |targets: &[&str]| {
+        let forgotten =
+            targets.iter().map(|t| json!({ "target": t, "url": other }));
+        let forgotten = forgotten.collect::<Vec<_>>();
+        let tabs = [tab(0, 1, URL)];
+        let kept = json!({ "last": 1, "tabs": tabs, "forgotten": forgotten });
+        kept.to_string()
+    };
 
     // As written, with fields it doesn't know.
     let known = json!({
@@ -866,6 +875,7 @@ async fn a_kept_file_not_as_written_is_none() {
             "chat": null, "target": "t1", "number": 1, "url": URL,
             "title": "Example",
         }],
+        "forgotten": [{ "target": "t2", "url": other }],
         "more": true,
     });
     let read_known = read_kept(URL, &known.to_string()).await;
@@ -892,6 +902,11 @@ async fn a_kept_file_not_as_written_is_none() {
         (URL, kept(u32::MAX, vec![tab(0, 1, URL)])),
         // An address too long to keep.
         (long.as_str(), kept(1, vec![tab(0, 1, &long)])),
+        // More tabs forgotten than the browser keeps, a target forgotten
+        // twice, and one that is a tab's.
+        (URL, forgotten(&["f1", "f2", "f3", "f4", "f5", "f6", "f7"])),
+        (URL, forgotten(&["f1", "f1"])),
+        (URL, forgotten(&["f1", "t0-1"])),
     ];
     for (url, file) in bad {
         let why = read_kept(url, &file).await.err().unwrap().to_string();
@@ -981,6 +996,702 @@ async fn a_kept_tab_not_at_a_web_address_isnt_given_back() {
     }
     let example = read(&driver, &*computer, session(3)).await.unwrap();
     assert_eq!(example.title, "Example");
+}
+
+/// Forgetting a session's tab closes it, and leaves another session's tab
+/// and its number as they were; the kept file then names neither the session
+/// nor its tab's address. The next tab opened takes the next number.
+#[tokio::test(start_paused = true)]
+async fn forgetting_closes_the_sessions_tab_and_keeps_the_others() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, session(1), "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, session(2), "https://example.org/")
+        .await
+        .unwrap();
+
+    let forgotten = driver.forget(&*computer, session(1)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::Closed);
+    let file = computer.file(&config().tabs_file).unwrap();
+    let file = String::from_utf8(file).unwrap();
+    assert!(!file.contains(&"01".repeat(16)), "{file}");
+    assert!(!file.contains("example.com"), "{file}");
+    assert_eq!(browser.tab_count(), 1);
+    let other = read(&driver, &*computer, session(2)).await.unwrap();
+    assert_eq!(other.title, "Other");
+    let numbers = [(2, Some(InUse::Here))];
+    assert_eq!(listed(&driver, &*computer, session(2)).await, numbers);
+
+    open_in(&driver, &*computer, session(3), "https://example.com/")
+        .await
+        .unwrap();
+    let numbers = [(2, Some(InUse::Elsewhere)), (3, Some(InUse::Here))];
+    assert_eq!(listed(&driver, &*computer, session(3)).await, numbers);
+}
+
+/// Forgetting never starts the browser: with it dead, closed by the idle
+/// closer, or not run since a new driver came, the session's tab is to be
+/// closed at its next start, and the kept file says so, without the session.
+#[tokio::test(start_paused = true)]
+async fn forgetting_never_starts_the_browser() {
+    #[derive(Debug)]
+    enum Away {
+        Dead,
+        Idle,
+        NewDriver,
+    }
+
+    let url = "https://example.com/";
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    for away in [Away::Dead, Away::Idle, Away::NewDriver] {
+        let (browser, computer) = FakeBrowser::on_machine();
+        serve(&browser, url, "Example");
+        let mut driver = test_driver();
+        open_in(&driver, &*computer, one, url).await.unwrap();
+        match away {
+            Away::Dead => browser.die(),
+            Away::Idle => {
+                time::sleep(config().idle + Duration::from_secs(1)).await;
+                assert_eq!(browser.closes(), 1);
+            }
+            // The computer slept, which killed both.
+            Away::NewDriver => {
+                browser.die();
+                driver = test_driver();
+            }
+        }
+
+        let forgotten = driver.forget(&*computer, one).await.unwrap();
+        assert_eq!(forgotten, Forgotten::ClosesAtStart, "{away:?}");
+        assert_eq!(browser.starts(), 1, "{away:?}");
+        let file = computer.file(&config().tabs_file).unwrap();
+        let file = serde_json::from_slice::<Value>(&file).unwrap();
+        assert_eq!(file["tabs"], json!([]), "{away:?}");
+        let pair = json!([{ "target": "t1", "url": url }]);
+        assert_eq!(file["forgotten"], pair, "{away:?}");
+    }
+}
+
+/// A tab forgotten while the browser was away is closed as the next call, of
+/// another session, starts the browser, which restored it, before the call
+/// answers; the kept file then lists no tab forgotten.
+#[tokio::test(start_paused = true)]
+async fn a_forgotten_tab_is_closed_as_the_browser_starts_again() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+    browser.die();
+    let forgotten = driver.forget(&*computer, one).await.unwrap();
+    assert_eq!(forgotten, Forgotten::ClosesAtStart);
+
+    let other = read(&driver, &*computer, None).await.unwrap();
+    assert_eq!(other.title, "Other");
+    assert_eq!(browser.starts(), 2);
+    assert_eq!(browser.tab_count(), 1);
+    let closes = browser.sent("Target.closeTarget");
+    let closed = closes.iter().map(|close| &close["params"]["targetId"]);
+    assert_eq!(closed.collect::<Vec<_>>(), [&json!("t1")]);
+    let numbers = [(2, Some(InUse::Here))];
+    assert_eq!(listed(&driver, &*computer, None).await, numbers);
+    let file = computer.file(&config().tabs_file).unwrap();
+    let file = serde_json::from_slice::<Value>(&file).unwrap();
+    assert_eq!(file.get("forgotten"), None);
+}
+
+/// A tab forgotten while the browser was away is closed as a new driver
+/// attaches to the browser that ran on, by its target: not another tab at
+/// its address.
+#[tokio::test(start_paused = true)]
+async fn a_forgotten_tab_is_closed_as_a_new_driver_attaches() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    // Session `None`'s tab is t1, and session one's t2, at the same address.
+    for session in [None, one] {
+        open_in(&driver, &*computer, session, "https://example.com/")
+            .await
+            .unwrap();
+    }
+
+    // `lexebot` restarted, and found no browser, as no port file says where
+    // the one that ran on is.
+    drop(driver);
+    let forgotten = test_driver().forget(&*computer, one).await.unwrap();
+    assert_eq!(forgotten, Forgotten::ClosesAtStart);
+
+    // It restarted again, and attaches to the browser.
+    let port_file = FakeBrowser::port_file(browser.port().unwrap());
+    write(&*computer, &config().port_file(), &port_file).await;
+    let driver = test_driver();
+    let numbers = [(1, Some(InUse::Here))];
+    assert_eq!(listed(&driver, &*computer, None).await, numbers);
+    assert_eq!(browser.starts(), 1);
+    let closes = browser.sent("Target.closeTarget");
+    let closed = closes.iter().map(|close| &close["params"]["targetId"]);
+    assert_eq!(closed.collect::<Vec<_>>(), [&json!("t2")]);
+    let file = computer.file(&config().tabs_file).unwrap();
+    let file = serde_json::from_slice::<Value>(&file).unwrap();
+    assert_eq!(file.get("forgotten"), None);
+}
+
+/// Forgetting the browser's last tab leaves a blank tab in its place, so the
+/// browser, which exits with its last tab, runs on; so does forgetting a tab
+/// while the browser is away that is its only tab as it starts again.
+#[tokio::test(start_paused = true)]
+async fn forgetting_the_browsers_last_tab_leaves_it_running() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    browser.exit_with_last_tab();
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    let urls = async || {
+        let tabs = driver.tabs(&*computer, None, &mut |_| ()).await.unwrap();
+        tabs.into_iter().map(|tab| tab.url).collect::<Vec<_>>()
+    };
+
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    let forgotten = driver.forget(&*computer, one).await.unwrap();
+    assert_eq!(forgotten, Forgotten::Closed);
+    assert!(browser.is_running());
+    assert_eq!(urls().await, ["about:blank"]);
+    assert_eq!(browser.starts(), 1);
+
+    // The session's tab is the blank one, then the browser's only tab.
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    browser.die();
+    let forgotten = driver.forget(&*computer, one).await.unwrap();
+    assert_eq!(forgotten, Forgotten::ClosesAtStart);
+    assert_eq!(urls().await, ["about:blank"]);
+    assert!(browser.is_running());
+    assert_eq!(browser.starts(), 2);
+}
+
+/// Forgetting doesn't wait for a person who holds the session's tab, whose
+/// hold ends as the tab closes, well before the answer, nor for one who holds
+/// the screen.
+#[tokio::test(start_paused = true)]
+async fn forgetting_doesnt_wait_for_a_person() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let session = |n: u8| Session::new(&[n; 16]).unwrap();
+    let driver = test_driver();
+    for n in [1, 2] {
+        let url = "https://example.com/";
+        open_in(&driver, &*computer, Some(session(n)), url)
+            .await
+            .unwrap();
+    }
+    let forget = async |n: u8| {
+        let forget = driver.forget(&*computer, Some(session(n)));
+        let bound = Driver::CLOSING + Driver::SAVING;
+        time::timeout(bound, forget).await.unwrap()
+    };
+
+    // A hand on session 1's tab.
+    let hold = driver.hold(session(1), ViewerId(1)).unwrap();
+    time::sleep(Duration::from_secs(1)).await;
+    assert!(!hold.is_ended());
+    let start = Instant::now();
+    let ended = async {
+        while !hold.is_ended() {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        start.elapsed()
+    };
+    let (forgotten, ended) = tokio::join!(forget(1), ended);
+    assert_eq!(forgotten.unwrap(), Forgotten::Closed);
+    assert!(ended < Duration::from_secs(1), "{ended:?}");
+    assert!(start.elapsed() >= Driver::SAVING);
+
+    // The screen in hand for an hour.
+    driver.hold_screen(Some(Instant::now() + Duration::from_secs(3600)));
+    assert_eq!(forget(2).await.unwrap(), Forgotten::Closed);
+    assert_eq!(browser.tab_count(), 1);
+}
+
+/// Forgetting a session without a tab does nothing: with the browser there,
+/// with it away, and with no kept file, which it then doesn't write.
+#[tokio::test(start_paused = true)]
+async fn forgetting_a_session_without_a_tab_does_nothing() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, session(1), "https://example.com/")
+        .await
+        .unwrap();
+    let file = computer.file(&config().tabs_file);
+    assert!(file.is_some());
+
+    let forgotten = driver.forget(&*computer, session(2)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::NoTab);
+    browser.die();
+    let forgotten = driver.forget(&*computer, session(2)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::NoTab);
+    assert_eq!(computer.file(&config().tabs_file), file);
+    assert_eq!(browser.tab_count(), 1);
+
+    let (browser, computer) = FakeBrowser::on_machine();
+    let forgotten = test_driver().forget(&*computer, session(2)).await;
+    assert_eq!(forgotten.unwrap(), Forgotten::NoTab);
+    assert_eq!(computer.file(&config().tabs_file), None);
+    assert_eq!(browser.starts(), 0);
+}
+
+/// A tab the browser won't close fails the forgetting, in words that say so:
+/// one it still lists [`Driver::CLOSING`] after its close, and one whose
+/// close it refused, at once. Either is no session's after.
+#[tokio::test(start_paused = true)]
+async fn a_tab_the_browser_wont_close_fails_the_forgetting() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    for n in [1, 2, 3] {
+        open_in(&driver, &*computer, session(n), "https://example.com/")
+            .await
+            .unwrap();
+    }
+    let wont = async |n: u8| {
+        let start = Instant::now();
+        let failed = driver.forget(&*computer, session(n)).await;
+        (failed.err().unwrap().to_string(), start.elapsed())
+    };
+    let why = "The browser didn't close the tab.".to_owned();
+
+    browser.keep_closed_tabs();
+    assert_eq!(wont(1).await, (why.clone(), Driver::CLOSING));
+    browser.refuse_closes();
+    assert_eq!(wont(2).await, (why, Duration::ZERO));
+
+    for n in [1, 2] {
+        let why = read(&driver, &*computer, session(n)).await.err().unwrap();
+        let why = why.to_string();
+        assert!(why.contains(Driver::NO_TAB), "{n}: {why}");
+    }
+}
+
+/// While forgetting waits for the browser to save its session without the
+/// tab, the kept file names the tab to close but not the session, and still
+/// does once another session's call ends; after [`Driver::SAVING`], the tab
+/// is closed, and the file names neither.
+#[tokio::test(start_paused = true)]
+async fn a_forgotten_tab_stays_kept_until_the_browser_saved_its_session() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    serve(&browser, "https://example.net/", "Another");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, session(1), "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, session(2), "https://example.org/")
+        .await
+        .unwrap();
+    let file = || {
+        let file = computer.file(&config().tabs_file).unwrap();
+        String::from_utf8(file).unwrap()
+    };
+    let to_close = || {
+        let file = serde_json::from_str::<Value>(&file()).unwrap();
+        file["forgotten"].clone()
+    };
+    let pair = json!([{ "target": "t1", "url": "https://example.com/" }]);
+
+    let start = Instant::now();
+    let meanwhile = async {
+        time::sleep(Duration::from_secs(1)).await;
+        assert!(!file().contains(&"01".repeat(16)), "{}", file());
+        assert_eq!(to_close(), pair);
+        // A call that changes what the file holds.
+        open_in(&driver, &*computer, session(2), "https://example.net/")
+            .await
+            .unwrap();
+        assert!(file().contains("example.net"), "{}", file());
+        assert_eq!(to_close(), pair);
+    };
+    let forget = driver.forget(&*computer, session(1));
+    let (forgotten, ()) = tokio::join!(forget, meanwhile);
+    assert_eq!(forgotten.unwrap(), Forgotten::Closed);
+    assert!(start.elapsed() >= Driver::SAVING);
+    let file = file();
+    assert!(!file.contains(&"01".repeat(16)), "{file}");
+    assert!(!file.contains("example.com"), "{file}");
+}
+
+/// A browser killed as forgetting waits for it to save its session restores
+/// the tab at its next start, which the next call, of another session,
+/// makes: the tab is closed before the call answers, and the kept file then
+/// lists no tab to close.
+#[tokio::test(start_paused = true)]
+async fn a_browser_killed_as_it_forgets_closes_the_tab_at_its_next_start() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    browser.save_after(Duration::from_secs(3));
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+    let to_close = || {
+        let file = computer.file(&config().tabs_file).unwrap();
+        let file = serde_json::from_slice::<Value>(&file).unwrap();
+        file.get("forgotten").cloned()
+    };
+
+    let killed = async {
+        time::sleep(Duration::from_secs(1)).await;
+        browser.die();
+    };
+    let (forgotten, ()) = tokio::join!(driver.forget(&*computer, one), killed);
+    assert_eq!(forgotten.unwrap(), Forgotten::ClosesAtStart);
+    let pair = json!([{ "target": "t1", "url": "https://example.com/" }]);
+    assert_eq!(to_close(), Some(pair));
+    // Back, as it closed less than 3 s before.
+    assert_eq!(browser.tab_count(), 2);
+
+    let other = read(&driver, &*computer, None).await.unwrap();
+    assert_eq!(other.title, "Other");
+    assert_eq!(browser.starts(), 2);
+    assert_eq!(browser.tab_count(), 1);
+    let closes = browser.sent("Target.closeTarget");
+    let closed = closes.iter().map(|close| &close["params"]["targetId"]);
+    assert_eq!(closed.collect::<Vec<_>>(), [&json!("t1"), &json!("t1")]);
+    assert_eq!(to_close(), None);
+}
+
+/// A browser the idle closer closes as forgetting waits, as a person would,
+/// saved its session without the tab: the tab is closed, the kept file holds
+/// nothing of it, and the next start has no tab to close.
+#[tokio::test(start_paused = true)]
+async fn a_browser_the_closer_closes_has_saved_what_it_forgot() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    browser.save_after(Duration::from_secs(3));
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    // Shorter than `Driver::SAVING`.
+    let idle = Duration::from_secs(1);
+    let driver = Driver::new(Config { idle, ..config() });
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+
+    let forgotten = driver.forget(&*computer, one).await.unwrap();
+    assert_eq!(forgotten, Forgotten::Closed);
+    assert_eq!(browser.closes(), 1);
+    assert!(!browser.is_running());
+    let file = computer.file(&config().tabs_file).unwrap();
+    let file = String::from_utf8(file).unwrap();
+    assert!(!file.contains("example.com"), "{file}");
+    assert!(!file.contains("\"t1\""), "{file}");
+
+    let other = read(&driver, &*computer, None).await.unwrap();
+    assert_eq!(other.title, "Other");
+    assert_eq!(browser.starts(), 2);
+    assert_eq!(browser.sent("Target.closeTarget").len(), 1);
+}
+
+/// Forgetting a session as another's forgetting waits forgets both, each
+/// taking only its own tab off those to close.
+#[tokio::test(start_paused = true)]
+async fn forgetting_two_sessions_at_once_forgets_both() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    for n in [1, 2, 3] {
+        open_in(&driver, &*computer, session(n), "https://example.com/")
+            .await
+            .unwrap();
+    }
+    // The kept file's tabs to close, by target.
+    let to_close = || {
+        let file = computer.file(&config().tabs_file).unwrap();
+        let file = serde_json::from_slice::<Value>(&file).unwrap();
+        let pairs = file["forgotten"].as_array().cloned().unwrap_or_default();
+        let targets = pairs.into_iter().map(|pair| pair["target"].clone());
+        targets.collect::<Vec<_>>()
+    };
+
+    let start = Instant::now();
+    let first = driver.forget(&*computer, session(1));
+    let second = async {
+        time::sleep(Duration::from_secs(1)).await;
+        driver.forget(&*computer, session(2)).await
+    };
+    let looks = async {
+        time::sleep(Duration::from_secs(2)).await;
+        let both = to_close();
+        // The first answered, and the second, which began 1 s later, not yet.
+        let half = Duration::from_millis(500);
+        time::sleep_until(start + Driver::SAVING + half).await;
+        (both, to_close())
+    };
+    let (first, second, looks) = tokio::join!(first, second, looks);
+    assert_eq!(first.unwrap(), Forgotten::Closed);
+    assert_eq!(second.unwrap(), Forgotten::Closed);
+    let (both, later) = looks;
+    assert_eq!(both, [json!("t1"), json!("t2")]);
+    assert_eq!(later, [json!("t2")]);
+    assert_eq!(to_close(), Vec::<Value>::new());
+    assert_eq!(browser.tab_count(), 1);
+}
+
+/// A tab forgotten while the browser was away, closed as the live view's
+/// start of the browser gives the sessions their tabs back, leaves the kept
+/// file as that start ends, though the live view keeps nothing.
+#[tokio::test(start_paused = true)]
+async fn a_forgotten_tab_closed_at_a_start_leaves_the_file_at_once() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let one = Session::new(&[1; 16]).unwrap();
+    let viewed = Session::new(&[2; 16]).unwrap();
+    let driver = Arc::new(test_driver());
+    open_in(&driver, &*computer, Some(one), "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, Some(viewed), "https://example.org/")
+        .await
+        .unwrap();
+    browser.die();
+    let forgotten = driver.forget(&*computer, Some(one)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::ClosesAtStart);
+
+    let machine = computer.clone() as Arc<dyn Machine>;
+    let framed = driver.frame(machine, ViewerId(1), viewed, None, 640).await;
+    assert!(matches!(framed, FrameOutcome::Frame { .. }), "{framed:?}");
+    assert_eq!(browser.starts(), 2);
+    assert_eq!(browser.tab_count(), 1);
+    let file = computer.file(&config().tabs_file).unwrap();
+    let file = serde_json::from_slice::<Value>(&file).unwrap();
+    assert_eq!(file.get("forgotten"), None);
+}
+
+/// A browser that won't start leaves the sessions' tabs with the driver, for
+/// the browser's next start to give back, though the kept file holds none.
+#[tokio::test(start_paused = true)]
+async fn a_browser_that_wont_start_keeps_the_sessions_for_the_next() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    browser.die();
+    // The driver alone holds the sessions.
+    write(&*computer, &config().tabs_file, "{}").await;
+
+    computer.on_exec(|_| ExecOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: Some(ExitStatus::Code(127)),
+    });
+    assert!(read(&driver, &*computer, one).await.is_err());
+    let starting = browser.clone();
+    computer.on_exec(move |exec| starting.exec(exec));
+    let loaded = read(&driver, &*computer, one).await.unwrap();
+    assert_eq!(loaded.title, "Example");
+    assert_eq!(browser.starts(), 2);
+}
+
+/// Forgetting a session whose tab went since the last call, as a person
+/// closed it, answers that it had none, and takes the session and its tab's
+/// address out of the kept file; another session's tab stays as it was.
+#[tokio::test(start_paused = true)]
+async fn forgetting_a_session_whose_tab_went_takes_it_out_of_the_file() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, session(1), "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, session(2), "https://example.org/")
+        .await
+        .unwrap();
+    let file = || {
+        let file = computer.file(&config().tabs_file).unwrap();
+        String::from_utf8(file).unwrap()
+    };
+
+    browser.close_tab("t1");
+    let before = file();
+    assert!(before.contains(&"01".repeat(16)), "{before}");
+    assert!(before.contains("example.com"), "{before}");
+    let forgotten = driver.forget(&*computer, session(1)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::NoTab);
+    let after = file();
+    assert!(!after.contains(&"01".repeat(16)), "{after}");
+    assert!(!after.contains("example.com"), "{after}");
+    assert!(browser.sent("Target.closeTarget").is_empty());
+    let other = read(&driver, &*computer, session(2)).await.unwrap();
+    assert_eq!(other.title, "Other");
+    let numbers = [(2, Some(InUse::Here))];
+    assert_eq!(listed(&driver, &*computer, session(2)).await, numbers);
+}
+
+/// A browser that fails as it comes back while forgetting waits takes the
+/// sessions the driver held with it: forgetting answers that the tab closes
+/// at the next start, as the kept file still names it, and the next start
+/// closes it.
+#[tokio::test(start_paused = true)]
+async fn a_browser_that_fails_as_it_comes_back_leaves_the_tab_to_close() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    browser.save_after(Duration::from_secs(3));
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+    let to_close = || {
+        let file = computer.file(&config().tabs_file).unwrap();
+        let file = serde_json::from_slice::<Value>(&file).unwrap();
+        file.get("forgotten").cloned()
+    };
+
+    // Killed, then started again by another call, whose first list of the
+    // browser's tabs fails.
+    let comes_back = async {
+        time::sleep(Duration::from_secs(1)).await;
+        browser.die();
+        browser.fail_next_list();
+        read(&driver, &*computer, None).await
+    };
+    let forget = driver.forget(&*computer, one);
+    let (forgotten, failed) = tokio::join!(forget, comes_back);
+    assert!(failed.is_err());
+    assert_eq!(browser.starts(), 2);
+    assert_eq!(forgotten.unwrap(), Forgotten::ClosesAtStart);
+    let pair = json!([{ "target": "t1", "url": "https://example.com/" }]);
+    assert_eq!(to_close(), Some(pair));
+
+    let other = read(&driver, &*computer, None).await.unwrap();
+    assert_eq!(other.title, "Other");
+    assert_eq!(browser.starts(), 3);
+    assert_eq!(browser.tab_count(), 1);
+    assert_eq!(to_close(), None);
+}
+
+/// A tab a start closed while forgetting waited is no longer to close, as
+/// the kept file says, though that browser died too and the next start
+/// failed and took the sessions with it: forgetting answers `Closed`.
+#[tokio::test(start_paused = true)]
+async fn a_tab_closed_at_a_start_as_forgetting_waits_is_closed() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    browser.save_after(Duration::from_secs(3));
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+    let to_close = || {
+        let file = computer.file(&config().tabs_file).unwrap();
+        let file = serde_json::from_slice::<Value>(&file).unwrap();
+        file.get("forgotten").cloned()
+    };
+
+    // Killed, then started again by another call, which closes the tab;
+    // killed again, then started by a call whose first list of the
+    // browser's tabs fails.
+    let comes_back = async {
+        time::sleep(Duration::from_secs(1)).await;
+        browser.die();
+        let other = read(&driver, &*computer, None).await.unwrap();
+        assert_eq!(other.title, "Other");
+        assert_eq!(to_close(), None);
+        browser.die();
+        browser.fail_next_list();
+        read(&driver, &*computer, None).await
+    };
+    let forget = driver.forget(&*computer, one);
+    let (forgotten, failed) = tokio::join!(forget, comes_back);
+    assert!(failed.is_err());
+    assert_eq!(browser.starts(), 3);
+    assert_eq!(forgotten.unwrap(), Forgotten::Closed);
+    assert_eq!(to_close(), None);
+}
+
+/// A forgetting whose kept file can't be written fails, in the computer's
+/// words, and closes nothing: the session keeps its tab, which a forgetting
+/// that can write the file then closes. So it is for a session whose tab
+/// went: the file names it until a forgetting can write it.
+#[tokio::test(start_paused = true)]
+async fn a_forgetting_that_cant_be_kept_closes_nothing() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, session(1), "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, session(2), "https://example.org/")
+        .await
+        .unwrap();
+    let file = computer.file(&config().tabs_file);
+    let cant = async |n: u8| {
+        let failed = driver.forget(&*computer, session(n)).await;
+        matches!(failed, Err(DriverError::Computer(_)))
+    };
+
+    computer.fail_writes(true);
+    assert!(cant(1).await);
+    assert!(browser.sent("Target.closeTarget").is_empty());
+    assert_eq!(computer.file(&config().tabs_file), file);
+    let loaded = read(&driver, &*computer, session(1)).await.unwrap();
+    assert_eq!(loaded.title, "Example");
+    // Session 2's tab, closed as a person closes one.
+    browser.close_tab("t2");
+    assert!(cant(2).await);
+    assert_eq!(computer.file(&config().tabs_file), file);
+
+    computer.fail_writes(false);
+    let forgotten = driver.forget(&*computer, session(2)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::NoTab);
+    assert_ne!(computer.file(&config().tabs_file), file);
+    let forgotten = driver.forget(&*computer, session(1)).await.unwrap();
+    assert_eq!(forgotten, Forgotten::Closed);
+    assert_eq!(browser.sent("Target.closeTarget").len(), 1);
 }
 
 /// A refusal's `Debug`, as a log would print it, leaves out the page's words.
@@ -1187,6 +1898,33 @@ async fn no_log_line_carries_a_pages_or_a_persons_words() {
     let number = tab.unwrap().number;
     let closed = driver.close(on, session, number, &mut |_| ()).await;
     assert!(matches!(closed, Err(DriverError::Failed(_))));
+
+    // The tab forgotten, in each case: the browser's last; none; with the
+    // browser dead, then closed as it starts again; with the browser killed
+    // before it saved its session, then closed as it starts again; and one
+    // the browser won't close.
+    let again = Url::parse(&format!("{address}/again")).unwrap();
+    serve(&browser, again.as_str(), title);
+    driver.open(on, session, &again, &mut |_| ()).await.unwrap();
+    let forget = async || driver.forget(on, session).await;
+    assert_eq!(forget().await.unwrap(), Forgotten::Closed);
+    assert_eq!(forget().await.unwrap(), Forgotten::NoTab);
+    driver.open(on, session, &again, &mut |_| ()).await.unwrap();
+    browser.die();
+    assert_eq!(forget().await.unwrap(), Forgotten::ClosesAtStart);
+    driver.tabs(on, None, &mut |_| ()).await.unwrap();
+    driver.open(on, session, &again, &mut |_| ()).await.unwrap();
+    browser.save_after(Driver::SAVING);
+    let killed = async {
+        time::sleep(Duration::from_secs(1)).await;
+        browser.die();
+    };
+    let (forgotten, ()) = tokio::join!(forget(), killed);
+    assert_eq!(forgotten.unwrap(), Forgotten::ClosesAtStart);
+    driver.tabs(on, None, &mut |_| ()).await.unwrap();
+    driver.open(on, session, &again, &mut |_| ()).await.unwrap();
+    browser.keep_closed_tabs();
+    assert!(matches!(forget().await, Err(DriverError::Failed(_))));
 
     // The subscriber took what was logged, and nothing carries a mark.
     tracing::trace!("The capture works");

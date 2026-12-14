@@ -15,16 +15,23 @@
 //! - A browser that died or was closed, and a tab that was closed, is noticed
 //!   at the next call, which starts the browser again, or says the session has
 //!   no tab.
+//! - [`Driver::forget`] closes a session's tab for good, without starting the
+//!   browser or waiting for a person, and answers once the browser has had time
+//!   to save its session without the tab ([`Driver::SAVING`]). Until then, and
+//!   while the browser is away, the tab is kept to close
+//!   (`Sessions::forgotten`): once a browser is there again, as after one died
+//!   before it saved its session, the tab is closed before any call uses it.
 //! - A page's dialogs are answered as they open (`Tab::track`), its requests
 //!   for a permission refused without a window, and its downloads saved in the
 //!   Downloads folder, within bounds (`download`).
 //! - A person may watch a session's tab and take its control, beside the calls
 //!   ([`live`]), and the session's calls wait while they hold it.
 //! - As each call ends, which tab each session uses is kept in a file of the
-//!   computer's (`Kept`). A driver new to the browser, as after the computer
-//!   slept, gives each session its tab back from it. The agent's shell, which
-//!   serves every session, can write the file, so what is read from it is
-//!   checked, but the shell may still swap which session has which web tab.
+//!   computer's (`Kept`), with the tabs forgotten that are yet to close. A
+//!   driver new to the browser, as after the computer slept, gives each session
+//!   its tab back from it, and closes those. The agent's shell, which serves
+//!   every session, can write the file, so what is read from it is checked, but
+//!   the shell may still swap which session has which web tab.
 //! - The driver writes no file but that one, whole, by a rename, and only
 //!   renames and removes downloads. So a computer that sleeps leaves nothing of
 //!   it half written. The browser keeps its own stores safe.
@@ -294,13 +301,28 @@ pub enum InUse {
     Elsewhere,
 }
 
+/// What [`Driver::forget`] did with a session's tab.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Forgotten {
+    /// The session had no tab.
+    NoTab,
+    /// Its tab is closed, and the browser has had time to save its session
+    /// without it ([`Driver::SAVING`]).
+    Closed,
+    /// The browser isn't there, or went before it could have saved its
+    /// session without the tab. Its next start may restore the tab, which
+    /// the driver then closes before any call uses the browser.
+    ClosesAtStart,
+}
+
 #[derive(Default)]
 struct State {
     open: Option<Open>,
     /// Closes the browser once no call has used it for [`Config::idle`].
     closer: Option<LxTask<()>>,
-    /// The sessions of the browser the closer closed, whose tabs it restores
-    /// when it starts again.
+    /// The sessions of a browser that isn't there, whose tabs it restores
+    /// when it starts again: those of the browser the closer closed, or that
+    /// died, or else those kept ([`Kept`]).
     closed: Option<Sessions>,
     /// What [`Kept`]'s file holds, as last written.
     kept: Option<Kept>,
@@ -332,6 +354,12 @@ struct Sessions {
     known: HashMap<TargetId, Known>,
     /// The number of the last tab numbered.
     last: u32,
+    /// The tabs to close when a browser is next there ([`Driver::forget`]),
+    /// each by its target and its page's address as last seen: those
+    /// forgotten while the browser was away, and those it closed less than
+    /// [`Driver::SAVING`] ago, which it may restore if it dies. Its next
+    /// attach or start closes them.
+    forgotten: Vec<(TargetId, String)>,
 }
 
 struct Known {
@@ -353,6 +381,10 @@ struct Kept {
     last: u32,
     /// The sessions' tabs, by number.
     tabs: Vec<KeptTab>,
+    /// [`Sessions::forgotten`], which a driver new to the browser closes.
+    /// Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forgotten: Vec<KeptForgotten>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -364,6 +396,17 @@ struct KeptTab {
     number: u32,
     /// Its page's web address, by which the session finds its tab once the
     /// browser has started anew, or empty if not kept ([`Kept::url`]).
+    url: String,
+}
+
+/// A tab to close ([`Sessions::forgotten`]).
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct KeptForgotten {
+    /// By which a driver that attaches to the browser that ran on closes
+    /// it.
+    target: TargetId,
+    /// Its page's web address, by which the tab a started browser restored
+    /// is found, or empty if not kept ([`Kept::url`]).
     url: String,
 }
 
@@ -421,6 +464,11 @@ impl Driver {
     /// browser still lists it. One listed longer is open again, as a page
     /// might keep it, and is listed, under a new number, and counted.
     pub const CLOSING: Duration = Duration::from_secs(5);
+    /// How long after a tab's close the browser may take to save its
+    /// session without it: one killed sooner may restore the tab as it
+    /// starts again. Brave killed 2 s after a close restored the tab, and
+    /// killed 3 s after it didn't; the rest is for a slow disk.
+    pub const SAVING: Duration = Duration::from_secs(5);
     /// What closing the browser's last tab answers: the browser exits with
     /// it.
     pub const LAST_TAB: &str = "The tab closed. It was the browser's last, \
@@ -741,6 +789,109 @@ impl Driver {
         self.worded(listed)
     }
 
+    /// Closes `session`'s tab for good, if it has one, and keeps the sessions'
+    /// tabs without it (`Kept`). Unlike the calls, it never starts the
+    /// browser, and doesn't wait for a person who holds the tab or the
+    /// screen: a hand on the tab ends as the tab closes.
+    ///
+    /// The tab is kept to close (`Sessions::forgotten`) until the browser has
+    /// had time to save its session without it ([`Self::SAVING`]), which
+    /// `forget` waits out, without the driver's lock, before it answers. A
+    /// browser that goes meanwhile, or is away, has the tab closed once it is
+    /// there again ([`Forgotten::ClosesAtStart`]). A `forget` dropped during
+    /// its wait leaves the tab to close until the browser is next closed,
+    /// attached to or started, so it should be let finish.
+    ///
+    /// It leaves a tab the session used before this one; what the browser
+    /// itself keeps of the page, as its history, cache and cookies; and a
+    /// tab a started browser restores at another address than the one it
+    /// had, as after a redirect, since those tabs are known by their
+    /// addresses alone. A tab closed as the browser comes back is closed
+    /// once: a browser killed within [`Self::SAVING`] of that may restore it
+    /// again, as no session's.
+    ///
+    /// A tab the browser won't close fails the call, and is then no
+    /// session's: a second `forget` answers [`Forgotten::NoTab`].
+    pub async fn forget(
+        &self,
+        computer: &dyn Machine,
+        session: Option<Session>,
+    ) -> Result<Forgotten, DriverError> {
+        let mut state = self.state.clone().lock_owned().await;
+        self.attach(&mut state, computer).await?;
+        if state.open.is_none() {
+            return self.forget_closed(&mut state, computer, session).await;
+        }
+
+        // Kept to close before it closes, as the browser may go before it
+        // saved its session without the tab.
+        let mut using = self.use_open(state);
+        let open = using.open();
+        // Without the tabs that went.
+        open.tab_list().await?;
+        let Some(target) = open.sessions.forget(session) else {
+            // The file may still name a tab of the session's that went.
+            using.try_keep(computer).await?;
+            return Ok(Forgotten::NoTab);
+        };
+        if let Err(e) = using.try_keep(computer).await {
+            using.open().sessions.unforget(session, target);
+            return Err(e);
+        }
+        let open = using.open();
+        let closed = open.close_for_good(&target).await;
+        let cdp = open.cdp.clone();
+
+        drop(using);
+        if closed.is_ok() {
+            time::sleep(Self::SAVING).await;
+        }
+        self.end_forget(computer, &cdp, &target, closed).await
+    }
+
+    /// The end of a `forget` of `target`'s tab in the browser of `cdp`, whose
+    /// close was `closed`, with the driver's lock again: unless that browser
+    /// went, the tab is no longer to close. Keeps the sessions as they are
+    /// now, and answers whether the tab is still to close, as the file of
+    /// tabs then says: its browser went before it could have saved its
+    /// session without it.
+    async fn end_forget(
+        &self,
+        computer: &dyn Machine,
+        cdp: &Arc<Cdp>,
+        target: &TargetId,
+        closed: Result<(), DriverError>,
+    ) -> Result<Forgotten, DriverError> {
+        let mut state = self.state.lock().await;
+        let state = &mut *state;
+        if let Some(open) = &mut state.open
+            && Arc::ptr_eq(&open.cdp, cdp)
+            && open.check().await
+        {
+            let forgotten = &mut open.sessions.forgotten;
+            forgotten.retain(|(forgotten, _)| forgotten != target);
+        }
+
+        // Without sessions, which went with a browser that didn't answer as
+        // it came back, the file stays as last written.
+        let open = state.open.as_ref().map(|open| &open.sessions);
+        let config = &self.config;
+        let kept = match open.or(state.closed.as_ref()) {
+            Some(sessions) =>
+                Kept::keep(&mut state.kept, sessions, computer, config).await,
+            None => Ok(()),
+        };
+        closed?;
+        kept?;
+        // As the file says, by which a browser's next attach or start closes
+        // the tab.
+        let mut forgotten = state.kept.iter().flat_map(|kept| &kept.forgotten);
+        match forgotten.any(|tab| tab.target == *target) {
+            true => Ok(Forgotten::ClosesAtStart),
+            false => Ok(Forgotten::Closed),
+        }
+    }
+
     /// `result`, its failure for a call the browser didn't answer in time
     /// ended with the caller's way past a page that hangs ([`Words::hung`]),
     /// and for a tab that crashed with what may read its page
@@ -867,72 +1018,140 @@ impl Driver {
         computer: &dyn Machine,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Using, DriverError> {
+        self.attach(&mut state, computer).await?;
+        if state.open.is_none() {
+            let open = self.connect(computer, say).await?;
+            self.opened(&mut state, computer, open, false).await?;
+        }
+        Ok(self.use_open(state))
+    }
+
+    /// The browser in `state`, the driver's lock, if it still answers, or
+    /// else the one that runs, attached. Without a browser there, the
+    /// sessions are left in `state.closed`, for its next start to restore.
+    async fn attach(
+        &self,
+        state: &mut State,
+        computer: &dyn Machine,
+    ) -> Result<(), DriverError> {
         if let Some(closer) = state.closer.take() {
             closer.abort();
         }
         // Which tab each session uses outlives the connection, and the browser
         // too: its next start restores its tabs, under new targets.
-        let mut sessions = state.closed.take();
         if let Some(open) = &mut state.open
             && !open.check().await
         {
-            sessions = state.open.take().map(|open| open.sessions);
+            state.closed = state.open.take().map(|open| open.sessions);
         }
-        if state.open.is_none() {
-            // A driver new to the browser, as after the computer slept,
-            // takes the sessions it kept.
-            if sessions.is_none() {
-                sessions = Kept::read(computer, &self.config)
-                    .await
-                    .map(Kept::sessions);
-            }
-            let (mut open, attached) = self.connect(computer, say).await?;
-            if let Some(sessions) = sessions {
-                // The browser that ran on kept its tabs' targets.
-                match attached {
-                    true => open.adopt(sessions).await?,
-                    false => open.restore(sessions).await?,
-                }
-            }
-            state.open = Some(open);
+        if state.open.is_some() {
+            return Ok(());
         }
+        // A driver new to the browser, as after the computer slept, takes the
+        // sessions it kept.
+        if state.closed.is_none() {
+            state.closed =
+                Kept::read(computer, &self.config).await.map(Kept::sessions);
+        }
+        let Some(endpoint) = Endpoint::read(computer, &self.config).await
+        else {
+            return Ok(());
+        };
+        let Ok(open) = self.connect_to(computer, &endpoint).await else {
+            return Ok(());
+        };
+        self.opened(state, computer, open, true).await
+    }
+
+    /// Makes `open`, a browser just attached to or started, `state`'s, once
+    /// the sessions of `state.closed` have their tabs back: by their targets,
+    /// from the browser that ran on, if `attached` ([`Open::adopt`]), or else
+    /// by their addresses ([`Open::restore`]). If they had tabs to close,
+    /// keeps the sessions without them at once: a caller may not keep, as the
+    /// live view's start doesn't.
+    async fn opened(
+        &self,
+        state: &mut State,
+        computer: &dyn Machine,
+        mut open: Open,
+        attached: bool,
+    ) -> Result<(), DriverError> {
+        if let Some(sessions) = state.closed.take() {
+            let forgot = !sessions.forgotten.is_empty();
+            match attached {
+                true => open.adopt(sessions).await?,
+                false => open.restore(sessions).await?,
+            }
+            let (kept, config) = (&mut state.kept, &self.config);
+            if forgot
+                && let Err(e) =
+                    Kept::keep(kept, &open.sessions, computer, config).await
+            {
+                tracing::debug!("Couldn't keep the chats' tabs: {e}");
+            }
+        }
+        state.open = Some(open);
+        Ok(())
+    }
+
+    /// Starts the browser, and connects to it.
+    async fn connect(
+        &self,
+        computer: &dyn Machine,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Open, DriverError> {
+        say("Starting the browser\n");
+        let endpoint = self.start(computer).await?;
+        let open = self.connect_to(computer, &endpoint).await;
+        open.map_err(|e| {
+            let why = format!("The browser started, but didn't answer: {e}");
+            DriverError::Failed(why)
+        })
+    }
+
+    /// Connects to the browser at `endpoint`.
+    async fn connect_to(
+        &self,
+        computer: &dyn Machine,
+        endpoint: &Endpoint,
+    ) -> Result<Open, String> {
+        let (config, live) = (self.config.clone(), self.live.clone());
+        Open::connect(computer, endpoint, config, self.words, live).await
+    }
+
+    /// One call's use of the browser open in `state`, the driver's lock, once
+    /// the tabs a person's click opened are their sessions'.
+    fn use_open(&self, mut state: OwnedMutexGuard<State>) -> Using {
         if let Some(open) = &mut state.open {
             for (session, target) in self.live.take_opened(&open.cdp) {
                 open.sessions.give(session, target);
             }
         }
-        Ok(Using {
+        Using {
             state,
             shared: self.state.clone(),
             calling: None,
-        })
+        }
     }
 
-    /// Attaches to the browser that runs, or else starts one. Answers
-    /// whether it attached.
-    async fn connect(
+    /// Forgets `session`'s tab among `state.closed`, the sessions of the
+    /// browser that isn't there, for its next attach or start to close
+    /// ([`Sessions::forgotten`]), and keeps them so.
+    async fn forget_closed(
         &self,
+        state: &mut State,
         computer: &dyn Machine,
-        say: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<(Open, bool), DriverError> {
-        let connect = async |endpoint: &Endpoint| {
-            let (config, live) = (self.config.clone(), self.live.clone());
-            Open::connect(computer, endpoint, config, self.words, live).await
+        session: Option<Session>,
+    ) -> Result<Forgotten, DriverError> {
+        let Some(sessions) = &mut state.closed else {
+            return Ok(Forgotten::NoTab);
         };
-        if let Some(endpoint) = Endpoint::read(computer, &self.config).await
-            && let Ok(open) = connect(&endpoint).await
-        {
-            return Ok((open, true));
-        }
-
-        say("Starting the browser\n");
-        let endpoint = self.start(computer).await?;
-        let open = connect(&endpoint).await;
-        let open = open.map_err(|e| {
-            let why = format!("The browser started, but didn't answer: {e}");
-            DriverError::Failed(why)
-        })?;
-        Ok((open, false))
+        let forgotten = match sessions.forget(session) {
+            Some(_) => Forgotten::ClosesAtStart,
+            None => Forgotten::NoTab,
+        };
+        Kept::keep(&mut state.kept, sessions, computer, &self.config).await?;
+        Ok(forgotten)
     }
 
     /// Starts the browser, and reads where its DevTools are.
@@ -1000,9 +1219,14 @@ impl Driver {
         }
         let mut state = state.lock().await;
         if let Some(open) = state.open.take() {
-            // As a person closes it, which saves its session.
-            let _ = open.cdp.call(None, &browser::Close {}).await;
-            state.closed = Some(open.sessions);
+            // As a person closes it, which saves its session, without the tabs
+            // it closed: they are no longer to close.
+            let closed = open.cdp.call(None, &browser::Close {}).await;
+            let mut sessions = open.sessions;
+            if closed.is_ok() {
+                sessions.forgotten.clear();
+            }
+            state.closed = Some(sessions);
         }
     }
 }
@@ -1188,6 +1412,9 @@ impl Open {
     /// tree then crashes the tab, the read fails at once
     /// ([`helpers::CRASHED`]).
     const MAX_NODES: u64 = 400_000;
+    /// How often [`Self::close_for_good`] asks whether the browser still
+    /// lists a tab it closed.
+    const CLOSE_POLL: Duration = Duration::from_millis(100);
 
     /// Connects to the browser at `endpoint`, as `config` says.
     async fn connect(
@@ -1262,13 +1489,7 @@ impl Open {
         });
         let target = match blank {
             Some((_, info)) => info.target_id,
-            None => {
-                let blank = target::CreateTarget {
-                    url: "about:blank".to_owned(),
-                };
-                let created = self.cdp.call(None, &blank).await;
-                created.map_err(helpers::failed)?.target_id
-            }
+            None => self.blank_tab().await?,
         };
         self.sessions.in_use.insert(session, target.clone());
         self.bound(Some(&target)).await?;
@@ -1277,10 +1498,12 @@ impl Open {
     }
 
     /// Gives each session of `before`, the sessions of this browser as it ran
-    /// on, its tab back. The kept file can name any target ([`Kept`]), so
-    /// only a tab of the browser's at a web address, as `browser_open`
-    /// opens, or a blank one is given back.
-    async fn adopt(&mut self, before: Sessions) -> Result<(), DriverError> {
+    /// on, its tab back, and closes each tab it forgot that the browser lists
+    /// ([`Sessions::forgotten`]). The kept file can name any target
+    /// ([`Kept`]), so only a tab of the browser's at a web address, as
+    /// `browser_open` opens, or a blank one is given back.
+    async fn adopt(&mut self, mut before: Sessions) -> Result<(), DriverError> {
+        let forgotten = mem::take(&mut before.forgotten);
         self.sessions = before;
         let tabs = self.tab_list().await?;
         let fit = tabs.iter().filter(|(_, info)| {
@@ -1291,12 +1514,23 @@ impl Open {
         self.sessions
             .in_use
             .retain(|_, target| fit.contains(target));
+
+        let listed = tabs.iter().map(|(_, info)| &info.target_id);
+        let listed = listed.collect::<HashSet<_>>();
+        for (target, _) in forgotten {
+            // Tried once: a tab the browser won't close is no session's.
+            if listed.contains(&target) {
+                let _ = self.close_for_good(&target).await;
+            }
+        }
         Ok(())
     }
 
     /// Gives each session of `before`, the sessions of a browser that has since
     /// closed, the tab restored from its own, with its number: the first
-    /// not yet given whose page is at the same address.
+    /// not yet given whose page is at the same address. Then closes, for each
+    /// tab it forgot ([`Sessions::forgotten`]), the first restored tab left
+    /// at that address.
     async fn restore(&mut self, before: Sessions) -> Result<(), DriverError> {
         // The tabs not restored are numbered after `before`'s, which the
         // restored tabs keep.
@@ -1304,21 +1538,30 @@ impl Open {
         let tabs = self.tab_list().await?;
         let mut left =
             tabs.into_iter().map(|(_, info)| info).collect::<Vec<_>>();
+        // The first tab left whose page is at `url`, unless it is empty.
+        let mut take = |url: &str| {
+            let at = left
+                .iter()
+                .position(|info| !url.is_empty() && info.url == url)?;
+            Some(left.remove(at).target_id)
+        };
         for (session, target) in before.in_use {
             let Some(was) = before.known.get(&target) else {
                 continue;
             };
-            let Some(at) = left
-                .iter()
-                .position(|info| !was.url.is_empty() && info.url == was.url)
-            else {
+            let Some(restored) = take(&was.url) else {
                 continue;
             };
-            let restored = left.remove(at).target_id;
             if let Some(known) = self.sessions.known.get_mut(&restored) {
                 known.number = was.number;
             }
             self.sessions.in_use.insert(session, restored);
+        }
+
+        let forgotten = before.forgotten.iter();
+        for target in forgotten.filter_map(|(_, url)| take(url)) {
+            // Tried once: a tab the browser won't close is no session's.
+            let _ = self.close_for_good(&target).await;
         }
         Ok(())
     }
@@ -1472,6 +1715,48 @@ impl Open {
         self.sessions.in_use.retain(|_, used| used != target);
         self.sessions.known.remove(target);
         closed
+    }
+
+    /// Closes `target`'s tab, as [`Self::close_tab`] does, and waits for the
+    /// browser to list it no more, for [`Driver::CLOSING`] at most. The
+    /// browser's last tab is first given a blank tab beside it, as the
+    /// browser would exit with it.
+    async fn close_for_good(
+        &mut self,
+        target: &TargetId,
+    ) -> Result<(), DriverError> {
+        let tabs = self.tab_list().await?;
+        if let [(_, only)] = tabs.as_slice()
+            && only.target_id == *target
+        {
+            self.blank_tab().await?;
+        }
+        let until = Instant::now() + Driver::CLOSING;
+        if self.close_tab(target).await {
+            loop {
+                let targets = self.cdp.call(None, &target::GetTargets {}).await;
+                let targets = targets.map_err(helpers::failed)?.target_infos;
+                if !targets.iter().any(|info| info.target_id == *target) {
+                    return Ok(());
+                }
+                let now = Instant::now();
+                if now >= until {
+                    break;
+                }
+                time::sleep_until(until.min(now + Self::CLOSE_POLL)).await;
+            }
+        }
+        let why = "The browser didn't close the tab.";
+        Err(DriverError::Failed(why.to_owned()))
+    }
+
+    /// A new blank tab.
+    async fn blank_tab(&self) -> Result<TargetId, DriverError> {
+        let blank = target::CreateTarget {
+            url: "about:blank".to_owned(),
+        };
+        let created = self.cdp.call(None, &blank).await;
+        Ok(created.map_err(helpers::failed)?.target_id)
     }
 
     /// `target`'s tab, attached.
@@ -1888,6 +2173,24 @@ impl Sessions {
         self.in_use.retain(|_, used| *used != target);
         self.in_use.insert(session, target);
     }
+
+    /// Forgets `session`'s tab, for the browser's next attach or start to
+    /// close ([`Self::forgotten`]), and answers it, unless the session had
+    /// none. What is known of the tab stays until it closes, so that the
+    /// browser's list doesn't number it anew.
+    fn forget(&mut self, session: Option<Session>) -> Option<TargetId> {
+        let target = self.in_use.remove(&session)?;
+        let known = self.known.get(&target);
+        let url = known.map(|known| known.url.clone()).unwrap_or_default();
+        self.forgotten.push((target.clone(), url));
+        Some(target)
+    }
+
+    /// Gives `session` back its tab `target`, as before [`Self::forget`].
+    fn unforget(&mut self, session: Option<Session>, target: TargetId) {
+        self.forgotten.retain(|(forgotten, _)| *forgotten != target);
+        self.in_use.insert(session, target);
+    }
 }
 
 impl Kept {
@@ -1898,7 +2201,8 @@ impl Kept {
     /// The largest `last` read, which leaves room for the numbers to come.
     const MAX_LAST: u32 = 1 << 30;
 
-    /// What keeps `sessions`: their tabs, the first `max_tabs` by number.
+    /// What keeps `sessions`: their tabs, the first `max_tabs` by number, and
+    /// the first `max_tabs` they forgot.
     fn of(sessions: &Sessions, max_tabs: usize) -> Self {
         let tabs = sessions.in_use.iter().filter_map(|(session, target)| {
             let known = sessions.known.get(target)?;
@@ -1912,9 +2216,15 @@ impl Kept {
         let mut tabs = tabs.collect::<Vec<_>>();
         tabs.sort_by_key(|tab| tab.number);
         tabs.truncate(max_tabs);
+        let forgotten = sessions.forgotten.iter().take(max_tabs);
+        let forgotten = forgotten.map(|(target, url)| KeptForgotten {
+            target: target.clone(),
+            url: Self::url(url),
+        });
         Self {
             last: sessions.last,
             tabs,
+            forgotten: forgotten.collect(),
         }
     }
 
@@ -1933,15 +2243,18 @@ impl Kept {
         if !kept.is_sound(config.max_tabs) {
             return None;
         }
-        for tab in &mut kept.tabs {
-            tab.url = Self::url(&tab.url);
+        let tabs = kept.tabs.iter_mut().map(|tab| &mut tab.url);
+        let forgotten = kept.forgotten.iter_mut().map(|tab| &mut tab.url);
+        for url in tabs.chain(forgotten) {
+            *url = Self::url(url);
         }
         Some(kept)
     }
 
     /// Whether it could have been written: `max_tabs` tabs at most, of
     /// distinct sessions, targets and numbers, each number from 1 to `last`,
-    /// which is [`Self::MAX_LAST`] at most.
+    /// which is [`Self::MAX_LAST`] at most; and `max_tabs` tabs forgotten at
+    /// most, of distinct targets, none a tab's.
     fn is_sound(&self, max_tabs: usize) -> bool {
         let tabs = &self.tabs;
         let sessions =
@@ -1950,9 +2263,14 @@ impl Kept {
         let targets = targets.collect::<HashSet<_>>();
         let numbers = tabs.iter().map(|tab| tab.number);
         let numbers = numbers.collect::<HashSet<_>>();
+        let forgotten = self.forgotten.iter().map(|tab| &tab.target);
+        let forgotten = forgotten.collect::<HashSet<_>>();
         tabs.len() <= max_tabs
+            && self.forgotten.len() <= max_tabs
             && self.last <= Self::MAX_LAST
             && [sessions.len(), targets.len(), numbers.len()] == [tabs.len(); 3]
+            && forgotten.len() == self.forgotten.len()
+            && forgotten.is_disjoint(&targets)
             && numbers
                 .iter()
                 .all(|number| (1..=self.last).contains(number))
@@ -1973,10 +2291,29 @@ impl Kept {
         computer.rename(new, file).await
     }
 
+    /// Writes what keeps `sessions`, unless `kept`, the file as last written,
+    /// holds it already.
+    async fn keep(
+        kept: &mut Option<Self>,
+        sessions: &Sessions,
+        computer: &dyn Machine,
+        config: &Config,
+    ) -> Result<(), MachineError> {
+        let new = Self::of(sessions, config.max_tabs);
+        if kept.as_ref() == Some(&new) {
+            return Ok(());
+        }
+        new.write(computer, config).await?;
+        *kept = Some(new);
+        Ok(())
+    }
+
     /// The sessions it keeps, as those of a browser that has since closed.
     fn sessions(self) -> Sessions {
+        let forgotten = self.forgotten.into_iter();
         let mut sessions = Sessions {
             last: self.last,
+            forgotten: forgotten.map(|tab| (tab.target, tab.url)).collect(),
             ..Sessions::default()
         };
         for tab in self.tabs {
@@ -2196,22 +2533,27 @@ impl Using {
     /// Keeps which tab each session uses ([`Kept`]), as the call ends, if it
     /// changed. A write that fails leaves the file as it was.
     async fn keep(&mut self, computer: &dyn Machine) {
+        // Of the failures, only the write's is the computer's.
+        if let Err(DriverError::Computer(e)) = self.try_keep(computer).await {
+            tracing::debug!("Couldn't keep the chats' tabs: {e}");
+        }
+    }
+
+    /// [`Self::keep`], which fails if the browser doesn't list its tabs, or
+    /// the write fails.
+    async fn try_keep(
+        &mut self,
+        computer: &dyn Machine,
+    ) -> Result<(), DriverError> {
         let state = &mut *self.state;
         let Some(open) = &mut state.open else {
-            return;
+            return Ok(());
         };
         // The tabs' addresses now, without the tabs that went.
-        if open.tab_list().await.is_err() {
-            return;
-        }
-        let kept = Kept::of(&open.sessions, open.config.max_tabs);
-        if state.kept.as_ref() == Some(&kept) {
-            return;
-        }
-        match kept.write(computer, &open.config).await {
-            Ok(()) => state.kept = Some(kept),
-            Err(e) => tracing::debug!("Couldn't keep the chats' tabs: {e}"),
-        }
+        open.tab_list().await?;
+        let config = &open.config;
+        Kept::keep(&mut state.kept, &open.sessions, computer, config).await?;
+        Ok(())
     }
 }
 
