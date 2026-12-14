@@ -215,7 +215,8 @@ pub struct AccountView {
     pub keep_unlocked: Option<bool>,
     /// Whether the user agreed, on this device since signing in, that what
     /// they send goes to the AI models, as `consent_to_models` does. Until
-    /// they have, the UI shows nothing else of the account.
+    /// they have, the iOS app shows nothing else of the account. No other
+    /// client reads it.
     pub model_consent: bool,
 }
 
