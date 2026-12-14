@@ -1471,6 +1471,8 @@ mod helpers {
             Body::Connection { .. } => "connection",
             Body::Deposit(_) => "deposit",
             Body::Secret(_) => "secret",
+            Body::Purged { .. } => "purged",
+            Body::Purge { .. } => "purge",
             Body::Unknown => "unknown",
         }
     }

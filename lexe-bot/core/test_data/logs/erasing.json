@@ -1,0 +1,95 @@
+{
+  "epoch": 0,
+  "seq": 32,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "29264c3c8c7e1965610a26abe54643d6520b2e9e912312a4cf3ec9c863f9a837",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "memories": [
+    {
+      "memory": {
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "text": "Likes tea"
+      },
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "at": 1800001380000
+    }
+  ],
+  "chats": [
+    {
+      "chat": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "A week in Lisbon, again",
+      "model": null,
+      "head": "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4",
+      "nodes": []
+    }
+  ],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 17
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 11
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 19,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 29,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 30,
+      "why": "not_device"
+    },
+    {
+      "seq": 31,
+      "why": "bad_purge"
+    },
+    {
+      "seq": 32,
+      "why": "bad_purge"
+    }
+  ],
+  "dropped": {
+    "count": 4,
+    "last": [
+      {
+        "seq": 25,
+        "why": "signature"
+      },
+      {
+        "seq": 26,
+        "why": "signature"
+      },
+      {
+        "seq": 27,
+        "why": "signature"
+      },
+      {
+        "seq": 28,
+        "why": "signature"
+      }
+    ]
+  },
+  "stray_answers": [],
+  "unread": []
+}

@@ -419,7 +419,7 @@ mod names {
     /// Every [`Rejection`]. A variant added to it breaks the match in
     /// [`rejection`], beside this list, which must then take it too.
     #[cfg(test)]
-    pub(super) const REJECTIONS: [Rejection; 25] = [
+    pub(super) const REJECTIONS: [Rejection; 26] = [
         Rejection::Unreadable,
         Rejection::Replayed,
         Rejection::Overflow,
@@ -445,6 +445,7 @@ mod names {
         Rejection::RoutineDisabled,
         Rejection::RanAlready,
         Rejection::Disconnected,
+        Rejection::BadPurge,
     ];
 
     /// Every [`StrayAnswer`], as [`REJECTIONS`] is every rejection.
@@ -488,6 +489,7 @@ mod names {
             Rejection::RoutineDisabled => "routine_disabled",
             Rejection::RanAlready => "ran_already",
             Rejection::Disconnected => "disconnected",
+            Rejection::BadPurge => "bad_purge",
         }
     }
 
@@ -578,6 +580,39 @@ mod test {
         }
     }
 
+    /// Every record of the samples comes back the same through the types,
+    /// as a device checks before it erases one, but for those written as a
+    /// later release would: these, by sample and sequence number.
+    #[test]
+    fn records_come_back_the_same() {
+        let later = [
+            ("answers", 36),
+            ("answers", 39),
+            ("answers", 40),
+            ("counts-and-unknowns", 6),
+            ("counts-and-unknowns", 7),
+            ("counts-and-unknowns", 9),
+            ("counts-and-unknowns", 10),
+            ("secrets", 10),
+        ];
+        let later =
+            BTreeSet::from(later.map(|(name, seq)| (name.to_owned(), seq)));
+        let mut changed = BTreeSet::new();
+        for sample in Sample::all() {
+            let log_key = sample.log_key();
+            for (seq, sealed) in &sample.entries {
+                let Ok(signed) = log_key.open_record(sealed) else {
+                    continue;
+                };
+                let json = serde_json::from_slice::<Value>(&signed.json);
+                if json.unwrap() != helpers::json(&signed.record) {
+                    changed.insert((sample.name.clone(), *seq));
+                }
+            }
+        }
+        assert_eq!(changed, later);
+    }
+
     /// Every sample that the generator makes is kept.
     #[test]
     fn every_generated_sample_is_kept() {
@@ -661,7 +696,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 14] = [
+        pub(super) const RECORDS: [&str; 16] = [
             "home",
             "settings",
             "request",
@@ -676,6 +711,8 @@ mod test {
             "connection",
             "deposit",
             "secret",
+            "purged",
+            "purge",
         ];
         pub(super) const REQUESTS: [&str; 12] = [
             "new_chat",
@@ -717,6 +754,8 @@ mod test {
                 Body::Connection { .. } => "connection",
                 Body::Deposit(_) => "deposit",
                 Body::Secret(_) => "secret",
+                Body::Purged { .. } => "purged",
+                Body::Purge { .. } => "purge",
                 Body::Unknown => "unknown",
             }
         }

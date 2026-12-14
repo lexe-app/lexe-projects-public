@@ -33,6 +33,10 @@
 //! account's data is reset. A record names the epoch it was written in,
 //! under its writer's signature, and a reader of another epoch drops it. A
 //! replica keeps its epoch, which an empty one takes from its first read.
+//!
+//! A device erases a deleted chat's content by replacing each of its
+//! records in the server's log with a *husk*, the record emptied, and
+//! appending a `purge` record that names them ([`erase`]).
 
 use std::ops::Deref;
 
@@ -56,6 +60,7 @@ use crate::{
     },
 };
 
+pub mod erase;
 pub mod model;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod samples;
@@ -188,10 +193,34 @@ pub enum Body {
     /// is now, written once its vault holds the value. The latest for a home
     /// and a name wins.
     Secret(UserSecret),
+    /// From a device, in place of a record it erased, as a *husk*: the
+    /// record's `v`, `epoch`, `writer`, `n` and `at`, and its body emptied,
+    /// signed with the account key whoever the writer is. A reader reads it
+    /// as the record it stands for, if it holds ([`erase`]).
+    Purged {
+        /// The list of fields `was` has emptied
+        /// ([`HUSK_VERSION`](erase::HUSK_VERSION)).
+        v: u8,
+        /// The sequence number it stands at.
+        seq: u64,
+        /// The SHA-256 of the ciphertext it replaced. Hex.
+        #[serde(with = "hexstr_or_bytes")]
+        hash: [u8; 32],
+        /// The record's body, emptied.
+        was: Box<Body>,
+    },
+    /// From a device, appended with the husks it names: what it erased. It
+    /// empties what a reader holds of them.
+    Purge {
+        /// The husks' sequence numbers, below its own, as runs of
+        /// `(first, count)`, ascending and apart.
+        seqs: Vec<(u64, u64)>,
+        /// The files erased with them.
+        blobs: Vec<BlobHash>,
+    },
     /// A kind this version doesn't know, such as a later version's.
-    /// `checkpoint`, for a home's digest of the log so far, and `purge` and
-    /// `purged`, for deleting what no chat reaches, are reserved. Readers
-    /// count it and otherwise skip it.
+    /// `checkpoint`, for a home's digest of the log so far, is reserved.
+    /// Readers count it and otherwise skip it.
     #[serde(other)]
     Unknown,
 }
@@ -1586,6 +1615,45 @@ mod test {
                     "sites": ["accounts.example.com"],
                 }),
             ),
+            (
+                Body::Purged {
+                    v: 1,
+                    seq: 7,
+                    hash: [0xab; 32],
+                    was: Box::new(Body::Chat {
+                        chat: chat(),
+                        home: home(),
+                        title: String::new(),
+                        model: None,
+                        re: None,
+                    }),
+                },
+                json!({
+                    "kind": "purged",
+                    "v": 1,
+                    "seq": 7,
+                    "hash": "ab".repeat(32),
+                    "was": {
+                        "kind": "chat",
+                        "chat": "02".repeat(16),
+                        "home": "03".repeat(16),
+                        "title": "",
+                        "model": null,
+                        "re": null,
+                    },
+                }),
+            ),
+            (
+                Body::Purge {
+                    seqs: vec![(3, 2), (7, 1)],
+                    blobs: vec![BlobHash::from_array([6; 32])],
+                },
+                json!({
+                    "kind": "purge",
+                    "seqs": [[3, 2], [7, 1]],
+                    "blobs": ["06".repeat(32)],
+                }),
+            ),
         ];
         for (body, json) in cases {
             assert_round_trips(&body, json);
@@ -1602,10 +1670,15 @@ mod test {
         assert!(matches!(body, Body::Request { run: None, .. }));
 
         // A later kind, or a reserved one, parses as unknown.
-        for kind in ["checkpoint", "purge", "purged", "from_the_future"] {
+        for kind in ["checkpoint", "from_the_future"] {
             let json = json!({ "kind": kind, "digest": "00" });
             let body = serde_json::from_value::<Body>(json).unwrap();
             assert_eq!(body, Body::Unknown);
+        }
+        // A husk or a purge that doesn't parse is no record.
+        for kind in ["purged", "purge"] {
+            let json = json!({ "kind": kind, "digest": "00" });
+            serde_json::from_value::<Body>(json).unwrap_err();
         }
     }
 

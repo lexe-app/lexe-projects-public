@@ -27,7 +27,9 @@ use crate::{
         Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
         MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload, Prompt,
         Record, Request, Routine, Schedule, SecretUse, Settings, Usage,
-        UserSecret, WalletBudget, model::NotApplied,
+        UserSecret, WalletBudget,
+        erase::{self, Owed},
+        model::NotApplied,
     },
 };
 
@@ -54,6 +56,7 @@ pub(super) fn logs() -> Vec<Log> {
         titles(),
         runs_by_hand(),
         secrets(),
+        erasing(),
     ]
 }
 
@@ -170,9 +173,14 @@ impl Log {
         pk
     }
 
+    /// The next record's sequence number.
+    fn next_seq(&self) -> u64 {
+        self.entries.len() as u64 + 1
+    }
+
     /// When the next record is written.
     fn now(&self) -> u64 {
-        Self::START_AT + 60_000 * (self.entries.len() as u64 + 1)
+        Self::START_AT + 60_000 * self.next_seq()
     }
 
     /// Node `id` of `chat`, written now.
@@ -292,9 +300,40 @@ impl Log {
         name
     }
 
+    /// Erases what `owed` names: replaces each record with its husk,
+    /// signed with the account key, and appends a device's purge, which
+    /// must leave the model as a reader of the log now reads it.
+    fn erase(&mut self, owed: &Owed, note: &str) {
+        let account_pk = *self.account.public_key();
+        for &seq in owed.seqs() {
+            let at = seq as usize - 1;
+            let sealed = &self.entries[at].1;
+            let signed = self.log_key.open_record(sealed).unwrap();
+            let hash =
+                erase::entry_hash(&account_pk, seq, sealed, Some(&signed));
+            let husk = erase::husk(&signed, seq, hash).expect("A husk");
+            let sealed = self
+                .log_key
+                .seal_record(&mut self.rng, &self.account, &husk)
+                .unwrap();
+            self.lines[2 * at].insert_str(2, "[Erased] ");
+            self.lines[2 * at + 1] = format!("{seq} {}", hex::encode(&sealed));
+            self.entries[at].1 = sealed;
+        }
+        self.write(d1(), owed.purge(), note);
+
+        let mut read = Model::new(account_pk, self.epoch());
+        for (seq, sealed) in &self.entries {
+            let signed = self.log_key.open_record(sealed).unwrap();
+            let _ = read.apply(*seq, signed);
+        }
+        assert_eq!(format!("{read:?}"), format!("{:?}", self.model));
+        assert!(read.owed().is_empty());
+    }
+
     /// Appends `sealed`, which the model must read as `expect`.
     fn append_sealed(&mut self, sealed: Vec<u8>, expect: Expect, note: &str) {
-        let seq = self.entries.len() as u64 + 1;
+        let seq = self.next_seq();
         let read = match self.log_key.open_record(&sealed) {
             Ok(signed) => match self.model.apply(seq, signed) {
                 Ok(_) => Expect::Applied,
@@ -2028,6 +2067,251 @@ fn secrets() -> Log {
         |json| json["body"]["uses"] = json!(["request", "type_in_page"]),
         Expect::Applied,
         "A secret with a use no release knows, which is kept.",
+    );
+    log
+}
+
+fn erasing() -> Log {
+    let mut log = Log::new(
+        "erasing",
+        "A deleted chat erased, but for the messages a fork of it still \
+         shows, and a home's memories from before a clear: husks stand \
+         where the records stood, and a purge names them and the file only \
+         they referred to. Then husks that don't hold, a husk of a later \
+         list, and purges that break the rules.",
+        0x0b,
+    );
+    let cloud = log.cloud(cloud_home());
+    let (a, b) = (chat_id(0xe1), chat_id(0xe2));
+    let [u1, c1, r1, a1, u2, a2, a3] =
+        std::array::from_fn(|i| node_id(0xe1 + i as u8));
+    let itinerary = blob(0x61, "itinerary.pdf");
+    let (fares, room) = (blob(0x62, "fares.png"), blob(0x63, "room.jpg"));
+    let text = "Plan a week in Lisbon.";
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let new_chat = Request::NewChat {
+        chat: a,
+        text: text.to_owned(),
+        attachments: vec![itinerary.clone()],
+        model: None,
+        tz: None,
+    };
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat),
+        "A new chat, with a file.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), "A week in Lisbon", None, None),
+        "The home creates it.",
+    );
+    let payload = user(text, vec![itinerary], d1(), Some(asked));
+    let body = log.node(u1, a, None, payload);
+    log.write(cloud_home(), body, "The user's message.");
+    let body = log.node(c1, a, Some(u1), tool_call("call_1", None, None));
+    log.write(cloud_home(), body, "A tool call,");
+    let result = Payload::ToolResult {
+        call: "call_1".to_owned(),
+        output: vec![
+            Part::Text {
+                text: "Fares from 120 EUR".to_owned(),
+            },
+            Part::Blob { blob: fares },
+        ],
+        is_error: false,
+    };
+    let body = log.node(r1, a, Some(c1), result);
+    log.write(cloud_home(), body, "its result, with a screenshot,");
+    let body = log.node(a1, a, Some(r1), assistant("Fly on the 3rd."));
+    log.write(cloud_home(), body, "and the answer.");
+    log.write(cloud_home(), ack(asked, Outcome::Done), "The turn ends.");
+
+    let fork = Request::Fork {
+        chat: b,
+        from_chat: a,
+        head: Some(a1),
+    };
+    let forked = log.write(
+        d1(),
+        request(cloud_home(), None, fork),
+        "The user forks the chat from the answer.",
+    );
+    log.write(
+        cloud_home(),
+        chat(
+            b,
+            cloud_home(),
+            "A week in Lisbon, again",
+            None,
+            Some(forked),
+        ),
+        "The home creates the fork,",
+    );
+    log.write(cloud_home(), head(b, Some(a1), None), "at the answer.");
+
+    let send = Request::Send {
+        text: "And a hotel?".to_owned(),
+        attachments: vec![room.clone()],
+        tz: None,
+    };
+    let sent = log.write(
+        d1(),
+        request(cloud_home(), Some(a), send),
+        "Another message in the first chat, with a file.",
+    );
+    let body = log.node(
+        u2,
+        a,
+        Some(a1),
+        user("And a hotel?", vec![room], d1(), Some(sent)),
+    );
+    log.write(cloud_home(), body, "The message,");
+    let body = log.node(a2, a, Some(u2), assistant("Try Alfama."));
+    log.write(cloud_home(), body, "and the answer.");
+    log.write(
+        cloud_home(),
+        ack(sent, failed("The turn stopped early.")),
+        "The turn ends, failed.",
+    );
+    let rename = Request::Rename {
+        title: "Lisbon in May".to_owned(),
+    };
+    let renamed = log.write(
+        d1(),
+        request(cloud_home(), Some(a), rename),
+        "The user renames the chat;",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), "Lisbon in May", None, Some(renamed)),
+        "the home does.",
+    );
+    log.write(d1(), Body::Delete { chat: a }, "The user deletes the chat.");
+    let body = log.node(a3, a, Some(a2), assistant("Or Baixa."));
+    log.reject(
+        cloud_home(),
+        body,
+        Rejection::ChatDeleted,
+        "An answer the home wrote before it read the delete.",
+    );
+
+    log.write(
+        d1(),
+        memory_body(cloud_home(), "Flies to Lisbon on the 3rd"),
+        "A device writes the home's memory,",
+    );
+    log.write(
+        cloud_home(),
+        memory_body(cloud_home(), "Flies to Lisbon on the 3rd\nLikes Alfama"),
+        "the home too,",
+    );
+    log.write(
+        d1(),
+        memory_body(cloud_home(), ""),
+        "and a device clears it.",
+    );
+    log.write(
+        cloud_home(),
+        memory_body(cloud_home(), "Likes tea"),
+        "The home writes it again.",
+    );
+
+    let owed = log.model.owed();
+    let room_hash = BlobHash::from_array([0x63; 32]);
+    assert_eq!(owed.blobs().collect::<Vec<_>>(), [&room_hash]);
+    log.erase(
+        &owed,
+        "A device erases what the deletion and the clear left: the chat's \
+         records but the fork's messages, the memories before the clear, \
+         and the file only erased records referred to.",
+    );
+
+    // Husks that don't hold, and one of a later list that does.
+    let blank = chat(a, cloud_home(), "", None, None);
+    let husk = |seq, was: Body| Body::Purged {
+        v: erase::HUSK_VERSION,
+        seq,
+        hash: [0x5a; 32],
+        was: Box::new(was),
+    };
+    let body = husk(log.next_seq(), blank.clone());
+    log.append(
+        cloud_home().into(),
+        cloud_home().into(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "A husk signed by a home's key is dropped,",
+    );
+    let body = husk(log.next_seq() - 1, blank.clone());
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "as is one that names another number,",
+    );
+    let body = husk(
+        log.next_seq(),
+        home(cloud_home(), HomeKind::Cloud, "", cloud, true),
+    );
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "one that stands for a kind no husk may,",
+    );
+    let body =
+        husk(log.next_seq(), chat(a, cloud_home(), "Lisbon", None, None));
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "and one that holds content.",
+    );
+    let body = husk(log.next_seq(), blank);
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |json| json["body"]["v"] = json!(2),
+        Expect::Rejected(Rejection::ChatDeleted),
+        "A husk of a later list, which this release checks against its \
+         own: it reads as the record it stands for, a title for the deleted \
+         chat, rejected as that is.",
+    );
+
+    // Purges that break the rules.
+    let purge = |seqs| Body::Purge {
+        seqs,
+        blobs: vec![],
+    };
+    log.reject(
+        cloud_home(),
+        purge(vec![(2, 1)]),
+        Rejection::NotDevice,
+        "A home's purge is rejected,",
+    );
+    log.reject(
+        d1(),
+        purge(vec![(3, 1), (2, 1)]),
+        Rejection::BadPurge,
+        "as is one whose numbers fall,",
+    );
+    let own = log.next_seq();
+    log.reject(
+        d1(),
+        purge(vec![(own, 1)]),
+        Rejection::BadPurge,
+        "or that names its own.",
     );
     log
 }

@@ -54,6 +54,12 @@ The keys are test keys, for these logs alone.
 - `secrets`: each home's secrets, by name, the latest winning: kept,
   replaced, deleted, and deleted though never kept; one from another home
   or a device, rejected; and one with a use no release knows, kept.
+- `erasing`: a deleted chat erased, but for the messages a fork of it
+  still shows, and a home's memories from before a clear: husks where the
+  records stood, and a purge that names them and the one file only they
+  referred to. Husks that don't hold, dropped: a home's, one at another
+  number, one for a `home` record, one with content. A husk of a later
+  list, read as its record; and purges that break the rules, rejected.
 
 ## Adding samples
 

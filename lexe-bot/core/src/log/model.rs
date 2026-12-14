@@ -11,7 +11,8 @@
 //! weren't in the log, and [`Model::dropped`] notes it. Unlike a rejected
 //! record, it doesn't count for its writer, so nobody can spend another
 //! writer's `n`. So is a record of another epoch than the model's: it isn't
-//! of this log.
+//! of this log. A husk is checked as [`erase`](crate::log::erase) says, and
+//! read as the record it stands for.
 //!
 //! Each kind of record has a writer and preconditions (see [`Body`]). A
 //! record that breaks them is *rejected*: it changes nothing but its
@@ -67,6 +68,10 @@
 //! - A writer's `n` that repeats is a replay, and rejected, as is the largest
 //!   `n`, which has no successor. One that skips is a [`Skip`]: the server
 //!   withheld records.
+//! - A `purge` is a device's, and names numbers below its own, ascending and
+//!   apart, and at most as many numbers and files as one purge takes
+//!   ([`PurgeRequest`]). It empties what the model holds of the records it
+//!   names, and they are owed no more.
 //!
 //! # Turns
 //!
@@ -75,6 +80,15 @@
 //! node names it in `from`, which [`PendingRequest::user_node`] gives back,
 //! so a home that restarts mid-turn continues from the head without
 //! writing the user node twice.
+//!
+//! # Erasing
+//!
+//! The model notes, of each record it doesn't drop, rejected or not, what
+//! a device may erase of it ([`Body::blanked`]), and [`Model::owed`] gives
+//! what is owed now. A record is of a chat by its fields alone: a `chat`
+//! or a `node` by its `chat`, a `request` by its record's chat or the chat
+//! it creates, and an `ack` by the chat of the request it names, once that
+//! is routed. A husk notes nothing, and a `purge` takes what it names off.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -85,11 +99,15 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
 
 use crate::{
-    ids::{ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId, WriterId},
+    api::PurgeRequest,
+    ids::{
+        BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
+        WriterId,
+    },
     log::{
         Body, Connection, ConnectionState, Deposit, Home, MAX_MEMORY_LEN,
         Memory, Node, Payload, Prompt, Record, RecordRef, Request, Routine,
-        RoutineRun, Settings, SignedRecord, UserSecret,
+        RoutineRun, Settings, SignedRecord, UserSecret, erase::Owed,
     },
 };
 
@@ -144,6 +162,27 @@ pub struct Model {
     dropped: Dropped,
     rejected: Vec<(u64, Rejection)>,
     stray_answers: Vec<(u64, StrayAnswer)>,
+    erasable: Erasable,
+}
+
+/// What a device may erase, of the records the model doesn't drop, by
+/// sequence number, from which [`Model::owed`] finds what it owes.
+#[derive(Clone, Debug, Default)]
+struct Erasable {
+    /// Each chat's records that hold content.
+    chats: BTreeMap<ChatId, BTreeSet<u64>>,
+    /// Each home's `memory` records that hold content.
+    memories: BTreeMap<HomeId, BTreeSet<u64>>,
+    /// The `ack` records that hold content and answer requests not routed
+    /// yet, by the request. They move to its chat once it is routed.
+    acks: BTreeMap<RecordRef, BTreeSet<u64>>,
+    /// Each file, with the records that refer to it, whether or not they
+    /// hold content this release knows. Forgotten once none do.
+    blobs: BTreeMap<BlobHash, BTreeSet<u64>>,
+    /// The record that last set each chat's title.
+    titles: BTreeMap<ChatId, u64>,
+    /// The latest `memory` record of each home that cleared it.
+    cleared: BTreeMap<HomeId, u64>,
 }
 
 /// A chat, as its records leave it.
@@ -224,7 +263,8 @@ pub struct Dropped {
 /// Why a record was dropped.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum DropCause {
-    /// Not signed by its writer's key, so it is nobody's.
+    /// Not signed by its writer's key, so it is nobody's; or a husk that
+    /// doesn't hold ([`erase`](crate::log::erase)).
     Signature,
     /// Of another epoch than the model's, or read before it had one.
     Epoch,
@@ -310,6 +350,8 @@ pub enum Rejection {
     RanAlready,
     #[error("The connection is disconnected")]
     Disconnected,
+    #[error("A purge names a number not below its own, or too many")]
+    BadPurge,
 }
 
 /// Why a record's `re` answered nothing.
@@ -329,6 +371,8 @@ pub enum StrayAnswer {
 struct RequestState {
     /// Its sequence number, which keys `pending` until it is answered.
     seq: u64,
+    /// The chat its answer must be about, which its acks are records of.
+    chat: Option<ChatId>,
     /// Cancelled by a `delete` or a retirement, so that a late answer is
     /// no stray.
     cancelled: bool,
@@ -404,21 +448,26 @@ impl Model {
             dropped: Dropped::default(),
             rejected: Vec::new(),
             stray_answers: Vec::new(),
+            erasable: Erasable::default(),
         }
     }
 
     // --- Reading the log --- //
 
     /// Applies `record`, at sequence number `seq`, if its writer signed it
-    /// in this log's epoch, and hands it back checked. Sequence numbers must
-    /// rise; a gap is noted in [`Self::missing`].
+    /// in this log's epoch, and hands it back checked: a husk as the record
+    /// it stands for. Sequence numbers must rise; a gap is noted in
+    /// [`Self::missing`].
     pub fn apply(
         &mut self,
         seq: u64,
         record: SignedRecord,
     ) -> Result<Accepted, NotApplied> {
         self.advance(seq)?;
-        let record = self.check_signature(seq, record)?;
+        self.check_signature(seq, &record)?;
+        let erasable = record.blanked().is_some();
+        let record = record.into_record();
+        self.note_erasable(seq, &record, erasable);
         let result = self
             .count(seq, &record)
             .and_then(|()| self.apply_body(seq, record.clone()));
@@ -451,24 +500,31 @@ impl Model {
         Ok(())
     }
 
-    /// The record, if its writer's key signed it in this log's epoch;
-    /// otherwise notes it as dropped.
+    /// Checks that its writer's key signed the record, or that it is a husk
+    /// that holds, in this log's epoch; otherwise notes it as dropped.
     fn check_signature(
         &mut self,
         seq: u64,
-        signed: SignedRecord,
-    ) -> Result<Record, NotApplied> {
-        let home = HomeId::from_array(signed.record.writer.to_array());
-        let pk = self
-            .homes
-            .get(&home)
-            .map_or(&self.account_pk, |home| &home.pk);
-        let cause = if !signed.is_signed_by(pk) {
+        signed: &SignedRecord,
+    ) -> Result<(), NotApplied> {
+        let signed_ok = match &signed.record.body {
+            Body::Purged { .. } =>
+                signed.husk_hash(&self.account_pk, seq).is_some(),
+            _ => {
+                let home = HomeId::from_array(signed.record.writer.to_array());
+                let pk = self
+                    .homes
+                    .get(&home)
+                    .map_or(&self.account_pk, |home| &home.pk);
+                signed.is_signed_by(pk)
+            }
+        };
+        let cause = if !signed_ok {
             DropCause::Signature
         } else if Some(signed.record.epoch) != self.epoch {
             DropCause::Epoch
         } else {
-            return Ok(signed.record);
+            return Ok(());
         };
         self.dropped.note(seq, cause);
         Err(NotApplied::Dropped)
@@ -490,6 +546,40 @@ impl Model {
         }
         *next_n = after;
         Ok(())
+    }
+
+    /// Notes what a device may erase of a record the model doesn't drop:
+    /// its files, and the record itself if `erasable`
+    /// ([`SignedRecord::blanked`]). One its count rejects, as a replay, is
+    /// noted too: a husk of it is rejected the same.
+    fn note_erasable(&mut self, seq: u64, record: &Record, erasable: bool) {
+        let index = &mut self.erasable;
+        for blob in record.body.blobs() {
+            index.blobs.entry(blob).or_default().insert(seq);
+        }
+        if !erasable {
+            return;
+        }
+        let chat = match &record.body {
+            Body::Chat { chat, .. } => Some(*chat),
+            Body::Node(node) => Some(node.chat),
+            Body::Request { chat, request, .. } => chat.or(request.creates()),
+            Body::Ack { re, .. } => match self.requests.get(re) {
+                Some(state) => state.chat,
+                None => {
+                    index.acks.entry(*re).or_default().insert(seq);
+                    None
+                }
+            },
+            Body::Memory(memory) => {
+                index.memories.entry(memory.home).or_default().insert(seq);
+                None
+            }
+            _ => None,
+        };
+        if let Some(chat) = chat {
+            index.chats.entry(chat).or_default().insert(seq);
+        }
     }
 
     /// Applies the body of a counted record; returns the request it
@@ -566,6 +656,7 @@ impl Model {
                 let answered =
                     self.answer(seq, home, re, Some(chat), Answer::Chat);
                 self.apply_chat(chat, home, title, model);
+                self.erasable.titles.insert(chat, seq);
                 answered
             }
             Body::Node(node) => self.apply_node(seq, writer, node)?,
@@ -616,6 +707,9 @@ impl Model {
                         return Err(Rejection::HomeRetired),
                     Some(_) => (),
                 }
+                if memory.text.is_empty() {
+                    self.erasable.cleared.insert(home, seq);
+                }
                 let len = memory.text.floor_char_boundary(MAX_MEMORY_LEN);
                 memory.text.truncate(len);
                 let at = record.at;
@@ -661,7 +755,14 @@ impl Model {
                 self.secrets.insert(name, secret);
                 None
             }
-            Body::Unknown => None,
+            Body::Purge { seqs, blobs } => {
+                self.check_device(writer)?;
+                let named = Self::check_purge(seq, &seqs, &blobs)?;
+                self.apply_purge(&named, &blobs);
+                None
+            }
+            // A husk comes here as the record it stands for.
+            Body::Purged { .. } | Body::Unknown => None,
         };
         Ok(answered)
     }
@@ -764,9 +865,14 @@ impl Model {
         };
         let state = RequestState {
             seq,
+            chat: pending.chat,
             cancelled: false,
         };
         self.requests.insert(name, state);
+        let acks = self.erasable.acks.remove(&name);
+        if let (Some(acks), Some(chat)) = (acks, pending.chat) {
+            self.erasable.chats.entry(chat).or_default().extend(acks);
+        }
 
         // Judge the answers that came before it.
         let mut answered = false;
@@ -998,6 +1104,60 @@ impl Model {
             _ => false,
         };
         (!fits).then_some(StrayAnswer::WrongKind)
+    }
+
+    /// The sequence numbers that the `purge` at `seq` names in `runs`, if
+    /// they are ascending, apart and below `seq`, and it names at most as
+    /// many numbers and files as one purge takes.
+    fn check_purge(
+        seq: u64,
+        runs: &[(u64, u64)],
+        blobs: &[BlobHash],
+    ) -> Result<BTreeSet<u64>, Rejection> {
+        if blobs.len() > PurgeRequest::MAX_BLOBS {
+            return Err(Rejection::BadPurge);
+        }
+        let (mut named, mut next) = (BTreeSet::new(), 1);
+        for &(first, count) in runs {
+            let end = first
+                .checked_add(count)
+                .filter(|end| count > 0 && first >= next && *end <= seq)
+                .ok_or(Rejection::BadPurge)?;
+            if named.len() as u64 + count > PurgeRequest::MAX_HUSKS as u64 {
+                return Err(Rejection::BadPurge);
+            }
+            named.extend(first..end);
+            next = end;
+        }
+        Ok(named)
+    }
+
+    /// Empties what the model holds of the records `named`, and forgets
+    /// them and `blobs`, which are erased.
+    fn apply_purge(&mut self, named: &BTreeSet<u64>, blobs: &[BlobHash]) {
+        for entry in self.nodes.values_mut() {
+            if named.contains(&entry.seq) {
+                entry.node.blank();
+            }
+        }
+        for (chat, seq) in &self.erasable.titles {
+            if named.contains(seq) {
+                let chat = self.chats.get_mut(chat).expect("A chat's title");
+                chat.title.clear();
+            }
+        }
+
+        let index = &mut self.erasable;
+        let forget = |seqs: &mut BTreeSet<u64>| {
+            seqs.retain(|seq| !named.contains(seq));
+            !seqs.is_empty()
+        };
+        index.chats.retain(|_, seqs| forget(seqs));
+        index.memories.retain(|_, seqs| forget(seqs));
+        index.acks.retain(|_, seqs| forget(seqs));
+        index
+            .blobs
+            .retain(|blob, seqs| !blobs.contains(blob) && forget(seqs));
     }
 
     /// Checks that `run` is of an enabled routine of `home`, at an
@@ -1283,6 +1443,49 @@ impl Model {
     pub fn stray_answers(&self) -> &[(u64, StrayAnswer)] {
         &self.stray_answers
     }
+
+    /// What a device owes to erase now: each record of a deleted chat that
+    /// holds content, but for a node that a chat not deleted still reaches;
+    /// each `memory` record that holds content, of a home cleared since;
+    /// and each file that only those refer to.
+    pub fn owed(&self) -> Owed {
+        // The nodes a chat not deleted reaches: its own, its head, and their
+        // ancestors, whatever chat they are of.
+        let mut reached = BTreeSet::new();
+        let mut next = self
+            .chats()
+            .flat_map(|chat| chat.nodes.iter().chain(&chat.head))
+            .copied()
+            .collect::<Vec<_>>();
+        while let Some(id) = next.pop() {
+            let Some(entry) = self.nodes.get(&id) else {
+                continue;
+            };
+            if reached.insert(entry.seq) {
+                next.extend(entry.node.parent);
+            }
+        }
+
+        let index = &self.erasable;
+        let deleted = index
+            .chats
+            .iter()
+            .filter(|(chat, _)| self.deleted.contains(chat))
+            .flat_map(|(_, seqs)| seqs)
+            .filter(|seq| !reached.contains(seq));
+        let cleared = index.memories.iter().flat_map(|(home, seqs)| {
+            let cleared = index.cleared.get(home).copied().unwrap_or(0);
+            seqs.range(..cleared)
+        });
+        let seqs = deleted.chain(cleared).copied().collect::<BTreeSet<_>>();
+        let blobs = index
+            .blobs
+            .iter()
+            .filter(|(_, refs)| refs.is_subset(&seqs))
+            .filter_map(|(blob, refs)| Some((*blob, *refs.last()?)))
+            .collect();
+        Owed { seqs, blobs }
+    }
 }
 
 impl Dropped {
@@ -1309,14 +1512,15 @@ mod test {
     use lexe_crypto::{ed25519, rng::FastRng};
     use proptest::prelude::*;
     use secrecy::Secret;
-    use serde_json::Map;
+    use serde_json::{Map, json};
 
     use super::*;
     use crate::{
         keys::AgentSecret,
         log::{
-            ConnectionProvider, ConnectionState, Gate, Grant, HeldDeposit,
-            HomeKind, KeyHost, Mode, Outcome, Part, Schedule,
+            BlobRef, ConnectionProvider, ConnectionState, Gate, GateReason,
+            Grant, HeldDeposit, HomeKind, KeyHost, Mode, Outcome, Part,
+            Schedule, Usage,
         },
     };
 
@@ -3325,7 +3529,9 @@ mod test {
     }
 
     /// A body from a small universe of ids, so that random ones collide,
-    /// and apart from the honest chats, nodes, requests and home.
+    /// and apart from the honest chats, nodes, requests and home. A husk
+    /// names a sequence number no log of a test reaches, unless the test
+    /// aims it.
     fn arb_body() -> impl Strategy<Value = Body> {
         let chats = (0u8..3).prop_map(chat);
         let nodes = (0u8..6).prop_map(id);
@@ -3391,6 +3597,13 @@ mod test {
                     ..node(id, chat, parent, payload)
                 })
             });
+        let chat_bodies =
+            (chats.clone(), homes.clone(), prop::option::of(res.clone()))
+                .prop_map(|(chat, home, re)| chat_body_on(home, chat, "", re));
+        let memories =
+            (homes.clone(), any::<bool>()).prop_map(|(home, cleared)| {
+                memory_body(home, if cleared { "" } else { "<m>" })
+            });
         let connection_states = prop_oneof![
             Just(ConnectionState::Connected),
             Just(ConnectionState::Disconnected { revoked: false }),
@@ -3403,6 +3616,35 @@ mod test {
         )
             .prop_map(|(home, id, state, re)| {
                 connection_body(home, id, state, re)
+            });
+        let husks = (
+            1u8..3,
+            1_000u64..1_010,
+            prop_oneof![
+                node_bodies.clone(),
+                chat_bodies.clone(),
+                requests.clone(),
+                res.clone().prop_map(ack),
+                memories.clone(),
+                Just(home_body(other_home(), false)),
+            ],
+        )
+            .prop_map(|(v, seq, was)| Body::Purged {
+                v,
+                seq,
+                hash: [0x5a; 32],
+                was: Box::new(was),
+            });
+        let purges = (
+            prop::collection::vec((1u64..40, 1u64..4), 0..3),
+            any::<bool>(),
+        )
+            .prop_map(|(seqs, file)| Body::Purge {
+                seqs,
+                blobs: file
+                    .then(|| BlobHash::from_array([0xb0; 32]))
+                    .into_iter()
+                    .collect(),
             });
         let other_homes = prop_oneof![Just(other_home()), Just(third_home()),];
         prop_oneof![
@@ -3420,8 +3662,7 @@ mod test {
             ),
             requests,
             chats.clone().prop_map(|chat| Body::Delete { chat }),
-            (chats.clone(), homes, prop::option::of(res.clone()))
-                .prop_map(|(chat, home, re)| chat_body_on(home, chat, "", re)),
+            chat_bodies,
             node_bodies,
             (
                 chats,
@@ -3435,6 +3676,9 @@ mod test {
                 }),
             res.prop_map(ack),
             connections,
+            memories,
+            husks,
+            purges,
             Just(Body::Unknown),
         ]
     }
@@ -3442,7 +3686,8 @@ mod test {
     /// What a test's log does next.
     #[derive(Clone, Debug)]
     enum Action {
-        /// A user's request about honest chat `a`, by `kind`.
+        /// A user's request about honest chat `a`, or another step about
+        /// it, by `kind`.
         Device { kind: u8, a: u8, b: u8 },
         /// The home's next step on its pending work, choosing by `choice`
         /// where it may.
@@ -3453,6 +3698,9 @@ mod test {
             body: Box<Body>,
             odds: u8,
         },
+        /// A record of the log again, by `pick`, as the server may replay
+        /// one.
+        Replay { pick: u16 },
     }
 
     fn arb_action() -> impl Strategy<Value = Action> {
@@ -3463,7 +3711,7 @@ mod test {
             Just(stranger()),
         ];
         prop_oneof![
-            4 => (0u8..9, 0u8..4, 0u8..4)
+            4 => (0u8..13, 0u8..4, 0u8..4)
                 .prop_map(|(kind, a, b)| Action::Device { kind, a, b }),
             6 => any::<u8>().prop_map(|choice| Action::Home { choice }),
             3 => (writers, arb_body(), 0u8..10).prop_map(
@@ -3473,22 +3721,30 @@ mod test {
                     odds,
                 }
             ),
+            1 => any::<u16>().prop_map(|pick| Action::Replay { pick }),
         ]
     }
 
     /// An honest device and home over a [`Log`], which check the model
     /// against what they wrote: the requests unanswered, each turn
-    /// request's user node, and which chats run.
+    /// request's user node, and which chats run. Each content field they
+    /// write holds a marker of its own ([`Honest::mark`]).
     #[derive(Default)]
     struct Honest {
-        /// The requests the device wrote and the home hasn't answered, with
-        /// their user nodes once written.
+        /// The requests the device wrote, and the home's runs of its
+        /// routine, that the home hasn't answered, with their user nodes
+        /// once written.
         open: BTreeMap<RecordRef, Option<NodeId>>,
-        /// Every request the device wrote.
+        /// Every request the device wrote, and every run.
         written: BTreeSet<RecordRef>,
         /// The regenerations whose step back the home has written.
         stepped_back: BTreeSet<RecordRef>,
+        /// The requests each chat's `delete` cancelled.
+        cancelled: BTreeMap<ChatId, Vec<RecordRef>>,
         next_id: u16,
+        marks: u32,
+        /// The occurrence of the home's routine it last ran.
+        last_run: u64,
     }
 
     impl Honest {
@@ -3497,13 +3753,61 @@ mod test {
             honest_id(self.next_id)
         }
 
-        /// Writes the user's request, if the model shows it can be made.
+        /// Content that no other record holds, so that a test can find
+        /// where it went.
+        fn mark(&mut self) -> String {
+            self.marks += 1;
+            format!("<m{}>", self.marks)
+        }
+
+        /// A file from a small universe, so that chats share files.
+        fn file(&mut self, k: u8) -> BlobRef {
+            BlobRef {
+                hash: BlobHash::from_array([0xb0 + k % 3; 32]),
+                name: Some(self.mark()),
+                media_type: "image/png".to_owned(),
+                size: 1,
+                rest: Map::new(),
+            }
+        }
+
+        /// A message's text, files and time zone.
+        fn message(&mut self, k: u8) -> (String, Vec<BlobRef>, Option<String>) {
+            (self.mark(), vec![self.file(k)], Some(self.mark()))
+        }
+
+        fn assistant(&mut self) -> Payload {
+            Payload::Assistant {
+                text: self.mark(),
+                reasoning: Some(self.mark()),
+                model: ModelId::from("glm-5.3"),
+                usage: Some(Usage {
+                    input_tokens: 1,
+                    output_tokens: 2,
+                    cached_tokens: 0,
+                }),
+            }
+        }
+
+        fn tool_call(&mut self, gate: Option<Gate>) -> Payload {
+            Payload::ToolCall {
+                call: self.mark(),
+                name: self.mark(),
+                input: self.mark(),
+                gate,
+                reason: gate.map(|_| GateReason::Share),
+            }
+        }
+
+        /// Writes the user's request, or what the device or the home does
+        /// about chat `a` beside the turns, if the model shows it can.
         fn device(&mut self, log: &mut Log, kind: u8, a: u8, b: u8) {
             let c = chat(HONEST_CHATS[usize::from(a)]);
             let other = chat(HONEST_CHATS[usize::from(b)]);
             let model = &log.model;
             let deleted = model.deleted.contains(&c);
             let exists = model.chat(&c).is_some();
+            let creatable = !deleted && model.chat_home(c).is_none();
             let path = model
                 .path(&c)
                 .iter()
@@ -3515,23 +3819,42 @@ mod test {
                 .find(|n| matches!(n.payload, Payload::User { .. }))
                 .map(|n| n.id);
             let request = match kind {
-                0 if !deleted && model.chat_home(c).is_none() => new_chat(c),
-                1 if exists => send(c),
+                0 if creatable => {
+                    let (text, attachments, tz) = self.message(b);
+                    let new_chat = Request::NewChat {
+                        chat: c,
+                        text,
+                        attachments,
+                        model: None,
+                        tz,
+                    };
+                    request_to(home(), None, new_chat)
+                }
+                1 if exists => {
+                    let (text, attachments, tz) = self.message(b);
+                    let send = Request::Send {
+                        text,
+                        attachments,
+                        tz,
+                    };
+                    about(c, send)
+                }
                 2 if exists => about(
                     c,
                     Request::SetHead {
                         head: path.first().map(|n| n.id),
                     },
                 ),
-                3 if exists && last_user.is_some() => about(
-                    c,
-                    Request::Edit {
+                3 if exists && last_user.is_some() => {
+                    let (text, attachments, tz) = self.message(b);
+                    let edit = Request::Edit {
                         node: last_user.expect("Checked"),
-                        text: String::new(),
-                        attachments: vec![],
-                        tz: None,
-                    },
-                ),
+                        text,
+                        attachments,
+                        tz,
+                    };
+                    about(c, edit)
+                }
                 4 if exists && last_user.is_some() => about(
                     c,
                     Request::Regenerate {
@@ -3550,19 +3873,14 @@ mod test {
                             head: path.last().map(|n| n.id),
                         },
                     ),
-                6 if exists => about(
-                    c,
-                    Request::Rename {
-                        title: "Renamed".to_owned(),
-                    },
-                ),
+                6 if exists => about(c, Request::Rename { title: self.mark() }),
                 7 if exists => match path.last() {
                     Some(call) => about(
                         c,
                         Request::Approve {
                             call: call.id,
                             allow: b.is_multiple_of(2),
-                            sig: None,
+                            sig: Some(ed25519::Signature::new([7; 64])),
                         },
                     ),
                     None => return,
@@ -3572,15 +3890,61 @@ mod test {
                     let cancelled = self
                         .open
                         .keys()
-                        .filter(|re| {
-                            let state = log.model.requests[*re];
-                            state.cancelled
-                        })
+                        .filter(|re| log.model.requests[*re].cancelled)
                         .copied()
                         .collect::<Vec<_>>();
-                    for re in cancelled {
-                        self.open.remove(&re);
+                    for re in &cancelled {
+                        self.open.remove(re);
                     }
+                    self.cancelled.entry(c).or_default().extend(cancelled);
+                    return;
+                }
+                // The account's memory on the home, and its clearing.
+                9 => {
+                    log.ok(device(), memory_body(home(), &self.mark()));
+                    return;
+                }
+                10 => {
+                    log.ok(device(), memory_body(home(), ""));
+                    return;
+                }
+                // The home runs its routine, in the chat or a new one.
+                11 if creatable || exists => {
+                    let (text, attachments, tz) = self.message(b);
+                    let request = match exists {
+                        true => about(
+                            c,
+                            Request::Send {
+                                text,
+                                attachments,
+                                tz,
+                            },
+                        ),
+                        false => {
+                            let new_chat = Request::NewChat {
+                                chat: c,
+                                text,
+                                attachments,
+                                model: None,
+                                tz,
+                            };
+                            request_to(home(), None, new_chat)
+                        }
+                    };
+                    self.last_run += 1;
+                    let run = RoutineRun {
+                        routine: routine_of(home()).id,
+                        at: self.last_run,
+                    };
+                    let re = log.ok(home(), with_run(request, run));
+                    self.written.insert(re);
+                    self.open.insert(re, None);
+                    return;
+                }
+                // The home writes for a deleted chat, as it would if it
+                // hadn't read the delete yet.
+                12 if deleted => {
+                    self.late(log, c, b);
                     return;
                 }
                 _ => return,
@@ -3588,6 +3952,36 @@ mod test {
             let re = log.request(request);
             self.written.insert(re);
             self.open.insert(re, None);
+        }
+
+        /// Writes, as the home, a node, a title or an answer for deleted
+        /// chat `c`, by `b`.
+        fn late(&mut self, log: &mut Log, c: ChatId, b: u8) {
+            let cancelled =
+                self.cancelled.get(&c).and_then(|res| res.first()).copied();
+            match (b % 3, cancelled) {
+                (0, _) => {
+                    let payload = self.assistant();
+                    let node = Node {
+                        harness: Some(self.mark()),
+                        ..node(self.fresh_id(), c, None, payload)
+                    };
+                    let rejection = log.rejects(home(), Body::Node(node));
+                    assert_eq!(rejection, Rejection::ChatDeleted);
+                }
+                (1, _) | (_, None) => {
+                    let title = self.mark();
+                    let rejection =
+                        log.rejects(home(), chat_body(c, &title, None));
+                    assert_eq!(rejection, Rejection::ChatDeleted);
+                }
+                (_, Some(re)) => {
+                    let outcome = Outcome::Failed {
+                        message: self.mark(),
+                    };
+                    log.ok(home(), Body::Ack { re, outcome });
+                }
+            }
         }
 
         /// The home's next step: the first of its honest requests it can
@@ -3625,16 +4019,17 @@ mod test {
             let head_node = head.and_then(|h| log.model.node(&h)).cloned();
             match &pending.request {
                 Request::NewChat { .. } if log.model.chat(&c).is_none() => {
-                    log.ok(home(), chat_body(c, "New", None));
+                    let title = self.mark();
+                    log.ok(home(), chat_body(c, &title, None));
                 }
                 Request::NewChat { .. } | Request::Send { .. }
                     if pending.user_node.is_none() =>
-                    self.write_user(log, c, head, re),
+                    self.write_user(log, c, head, re, choice),
                 Request::Edit { node, .. } if pending.user_node.is_none() => {
                     let parent =
                         log.model.node(node).and_then(|e| e.node.parent);
                     if head == parent {
-                        self.write_user(log, c, head, re);
+                        self.write_user(log, c, head, re, choice);
                     } else {
                         log.ok(
                             home(),
@@ -3661,28 +4056,44 @@ mod test {
                 }
                 request if request.is_turn() => {
                     let Some(head_node) = head_node else {
-                        self.write_node(log, c, head, assistant_payload());
+                        let payload = self.assistant();
+                        self.write_node(log, c, head, payload);
                         return true;
                     };
                     let next = match head_node.node.payload {
                         Payload::ToolCall { gate: Some(_), .. } =>
                             return false,
-                        Payload::User { .. } => match choice % 3 {
-                            0 => assistant_payload(),
-                            1 => tool_call_payload(None),
-                            _ => tool_call_payload(Some(Gate::Approval)),
+                        Payload::User { .. } => match choice % 4 {
+                            0 => self.assistant(),
+                            1 => self.tool_call(None),
+                            2 => self.tool_call(Some(Gate::Approval)),
+                            _ => Payload::Summary { text: self.mark() },
                         },
                         Payload::ToolCall { .. } | Payload::Approval { .. } =>
                             Payload::ToolResult {
-                                call: "call_1".to_owned(),
-                                output: vec![],
+                                call: self.mark(),
+                                output: vec![
+                                    Part::Text { text: self.mark() },
+                                    Part::Blob {
+                                        blob: self.file(choice),
+                                    },
+                                ],
                                 is_error: false,
                             },
-                        Payload::ToolResult { .. } => assistant_payload(),
+                        Payload::ToolResult { .. } => match choice % 2 {
+                            0 => self.assistant(),
+                            _ => Payload::Effect {
+                                what: self.mark(),
+                                detail: json!({ "m": self.mark() }),
+                            },
+                        },
                         _ => {
-                            let outcome = match choice % 2 {
+                            let outcome = match choice % 3 {
                                 0 => Outcome::Done,
-                                _ => Outcome::Stopped,
+                                1 => Outcome::Stopped,
+                                _ => Outcome::Failed {
+                                    message: self.mark(),
+                                },
                             };
                             log.ok(home(), Body::Ack { re, outcome });
                             self.open.remove(&re);
@@ -3703,7 +4114,8 @@ mod test {
                     self.open.remove(&re);
                 }
                 Request::Fork { head: start, .. } => {
-                    log.ok(home(), chat_body(c, "Fork", Some(re)));
+                    let title = self.mark();
+                    log.ok(home(), chat_body(c, &title, Some(re)));
                     log.ok(
                         home(),
                         Body::Head {
@@ -3728,16 +4140,17 @@ mod test {
                         let payload = Payload::Approval {
                             call: *call,
                             allow: *allow,
-                            sig: None,
+                            sig: Some(ed25519::Signature::new([7; 64])),
                         };
                         let node = Node {
                             re: Some(re),
+                            harness: Some(self.mark()),
                             ..node(self.fresh_id(), c, head, payload)
                         };
                         log.ok(home(), Body::Node(node));
                     } else {
                         let outcome = Outcome::Failed {
-                            message: "Nothing waits".to_owned(),
+                            message: self.mark(),
                         };
                         log.ok(home(), Body::Ack { re, outcome });
                     }
@@ -3754,13 +4167,15 @@ mod test {
             c: ChatId,
             head: Option<NodeId>,
             from: RecordRef,
+            k: u8,
         ) {
+            let (text, attachments, tz) = self.message(k);
             let payload = Payload::User {
-                text: String::new(),
-                attachments: vec![],
-                author: device(),
+                text,
+                attachments,
+                author: from.writer,
                 from: Some(from),
-                tz: None,
+                tz,
             };
             let id = self.write_node(log, c, head, payload);
             self.open.insert(from, Some(id));
@@ -3774,7 +4189,11 @@ mod test {
             payload: Payload,
         ) -> NodeId {
             let id = self.fresh_id();
-            log.ok(home(), Body::Node(node(id, c, head, payload)));
+            let node = Node {
+                harness: Some(self.mark()),
+                ..node(id, c, head, payload)
+            };
+            log.ok(home(), Body::Node(node));
             id
         }
 
@@ -3797,24 +4216,32 @@ mod test {
         }
     }
 
-    proptest! {
-        /// Whatever the log holds, the model never panics, accepts every
-        /// honest record, and agrees with the honest writers on what is
-        /// open; and a reader of the whole log agrees with one that read
-        /// along, writers' counts included.
-        #[test]
-        fn any_log_reads(
-            actions in prop::collection::vec(arb_action(), 0..80),
-        ) {
-            let mut log = Log::new();
-            log.ok(device(), home_body(other_home(), false));
-            let mut honest = Honest::default();
-            for action in actions {
-                match action {
-                    Action::Device { kind, a, b } =>
-                        honest.device(&mut log, kind, a, b),
-                    Action::Home { choice } => honest.home(&mut log, choice),
-                    Action::Garbage { writer, body, odds } => match odds {
+    /// Plays `actions` on a log in which a device has added another home,
+    /// and the home a routine, checking the model against the honest
+    /// writers after each.
+    fn play(actions: Vec<Action>) -> Log {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let routine = routine_of(home());
+        log.ok(home(), Body::Routine { routine, re: None });
+        let mut honest = Honest::default();
+        for action in actions {
+            match action {
+                Action::Device { kind, a, b } =>
+                    honest.device(&mut log, kind, a, b),
+                Action::Home { choice } => honest.home(&mut log, choice),
+                Action::Garbage {
+                    writer,
+                    mut body,
+                    odds,
+                } => {
+                    // Some husks name where they stand.
+                    if let Body::Purged { seq, .. } = &mut *body
+                        && odds >= 6
+                    {
+                        *seq = log.records.len() as u64 + 1;
+                    }
+                    match odds {
                         // Withheld by the server.
                         0 => *log.counts.entry(writer).or_default() += 1,
                         // Didn't open.
@@ -3831,27 +4258,65 @@ mod test {
                                 false => home_key(home()),
                             };
                             let (_, result) = log.forge(&key, writer, *body);
-                            prop_assert_eq!(result, Err(NotApplied::Dropped));
+                            assert_eq!(result, Err(NotApplied::Dropped));
                         }
                         _ => {
                             let _ = log.write(writer, *body);
                         }
-                    },
+                    }
                 }
-                honest.check(&log.model);
-                for chat in log.model.chats() {
-                    log.model.path(&chat.id);
+                Action::Replay { pick } => {
+                    let records = log.records.iter().flatten();
+                    let picked = records.cycle().nth(usize::from(pick));
+                    let replay = picked.expect("The home's record").clone();
+                    log.records.push(Some(replay.clone()));
+                    let seq = log.records.len() as u64;
+                    let result = log.model.apply(seq, replay);
+                    assert!(
+                        matches!(
+                            result,
+                            Err(NotApplied::Rejected {
+                                rejection: Rejection::Replayed,
+                                ..
+                            } | NotApplied::Dropped)
+                        ),
+                        "{result:?}"
+                    );
                 }
             }
+            honest.check(&log.model);
+            for chat in log.model.chats() {
+                log.model.path(&chat.id);
+            }
+        }
+        log
+    }
 
-            let mut fresh = Model::new(*account_key().public_key(), 0);
-            for (seq, record) in (1..).zip(log.records.clone()) {
-                match record {
-                    Some(record) => drop(fresh.apply(seq, record)),
-                    None => fresh.apply_unreadable(seq).unwrap(),
-                }
+    /// The model of a log of `records`, read whole.
+    fn read(records: &[Option<SignedRecord>]) -> Model {
+        let mut model = Model::new(*account_key().public_key(), 0);
+        for (seq, record) in (1..).zip(records) {
+            match record {
+                Some(record) => drop(model.apply(seq, record.clone())),
+                None => model.apply_unreadable(seq).unwrap(),
             }
-            prop_assert_eq!(view(&fresh), view(&log.model));
+        }
+        model
+    }
+
+    proptest! {
+        /// Whatever the log holds, the model never panics, accepts every
+        /// honest record, and agrees with the honest writers on what is
+        /// open; and a reader of the whole log agrees with one that read
+        /// along, writers' counts included.
+        #[test]
+        fn any_log_reads(
+            actions in prop::collection::vec(arb_action(), 0..80),
+        ) {
+            let log = play(actions);
+            prop_assert_eq!(view(&read(&log.records)), view(&log.model));
         }
     }
+
+    mod erase;
 }

@@ -1,0 +1,1021 @@
+//! Erasing a record: what a device empties of it, the *husk* that stands
+//! where it stood, and the hash a reader keeps of each entry.
+//!
+//! A device erases what the model finds owed ([`Model::owed`]): a deleted
+//! chat's records, and a home's memories from before it was cleared. It
+//! replaces each record in the server's log with a husk ([`husk`]), a
+//! [`Body::Purged`] that keeps the record's writer, count and time and its
+//! body with the content emptied ([`Body::blanked`]), signed with the
+//! account key. With the husks it appends a [`Body::Purge`] that names
+//! them, which empties what each reader holds of them. A reader takes a
+//! husk only if:
+//!
+//! - H1. The account key signed it.
+//! - H2. It names the sequence number it stands at.
+//! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
+//! - H4. Emptying what it stands for changes nothing. This release knows only
+//!   list 1 ([`HUSK_VERSION`]), which it checks a husk of any list against. A
+//!   husk of list 1, which this release writes, must also hold nothing it
+//!   doesn't know, as a record it erases must; one of a later list may, as a
+//!   later release's.
+//!
+//! It drops any other, as it drops a record with a bad signature. A husk
+//! that holds is read as the record it stands for: it counts for that
+//! record's writer, and changes nothing of what the log says but content.
+//! So a husk only ever says less than a record did.
+//!
+//! A reader that holds the record at a number a purge names checks the
+//! husk it fetches for that number against it before keeping the husk in
+//! its place ([`replaces`]). A release that adds a field or a variant to
+//! any of the five kinds a husk stands for raises [`HUSK_VERSION`], so that
+//! a husk of list 1 never holds what a reader of list 1 doesn't know; such
+//! a reader checks a husk of a later list by its kind alone.
+//!
+//! [`Model::owed`]: crate::log::model::Model::owed
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
+
+use lexe_byte_array::ByteArray;
+use lexe_crypto::ed25519;
+use lexe_sha256::sha256;
+use serde_json::Value;
+
+use crate::{
+    api::PurgeRequest,
+    ids::BlobHash,
+    log::{
+        BlobRef, Body, Node, Outcome, Part, Payload, Record, Request,
+        SignedRecord,
+    },
+};
+
+/// The list of content fields that [`Body::blanked`] empties, which a husk
+/// names as its `v`.
+pub const HUSK_VERSION: u8 = 1;
+
+/// What a device owes to erase ([`Model::owed`]): records, by sequence
+/// number, and the files that only they refer to.
+///
+/// [`Model::owed`]: crate::log::model::Model::owed
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Owed {
+    pub(super) seqs: BTreeSet<u64>,
+    /// Each file, with the last record that refers to it.
+    pub(super) blobs: BTreeMap<BlobHash, u64>,
+}
+
+/// The husk of `signed`, the record at sequence number `seq` whose
+/// ciphertext hashes to `hash`, for a device to sign with the account key
+/// and seal: `None` if this release doesn't know all of the record, it
+/// holds no content, or it is a husk or a purge itself.
+pub fn husk(signed: &SignedRecord, seq: u64, hash: [u8; 32]) -> Option<Record> {
+    let was = signed.blanked()?;
+    let body = Body::Purged {
+        v: HUSK_VERSION,
+        seq,
+        hash,
+        was: Box::new(was.body),
+    };
+    Some(Record { body, ..was })
+}
+
+/// An entry's hash, which a reader keeps to check that the server's log
+/// still holds what it read: for a husk that holds at `seq`, the hash of
+/// the ciphertext it replaced, so that a log hashes the same once erased;
+/// for any other entry, the SHA-256 of `sealed`, its ciphertext. `opened`
+/// is the record `sealed` holds, if it opened.
+pub fn entry_hash(
+    account_pk: &ed25519::PublicKey,
+    seq: u64,
+    sealed: &[u8],
+    opened: Option<&SignedRecord>,
+) -> [u8; 32] {
+    opened
+        .and_then(|signed| signed.husk_hash(account_pk, seq))
+        .unwrap_or_else(|| sha256::digest(sealed).to_array())
+}
+
+/// Whether `husk`, fetched at `seq`, may take the place of `held`, the
+/// record a reader holds there, whose ciphertext hashes to `held_hash`: it
+/// holds there (H1 to H4), names `held_hash`, keeps the record's `v`,
+/// `epoch`, `writer`, `n` and `at`, and stands for its body emptied, as list
+/// 1 empties it, or for a husk of a later list, which may empty more, for a
+/// body of its kind. A reader that holds the husk already needs no check.
+pub fn replaces(
+    account_pk: &ed25519::PublicKey,
+    seq: u64,
+    husk: &SignedRecord,
+    held: &SignedRecord,
+    held_hash: [u8; 32],
+) -> bool {
+    let (Some(hash), Body::Purged { v, was, .. }) =
+        (husk.husk_hash(account_pk, seq), &husk.record.body)
+    else {
+        return false;
+    };
+    let (husk, held) = (&husk.record, &held.record);
+    let stands_for = match *v > HUSK_VERSION {
+        true => mem::discriminant(&**was) == mem::discriminant(&held.body),
+        false => held.body.blanked().as_ref() == Some(&**was),
+    };
+    hash == held_hash
+        && (husk.v, husk.epoch, husk.writer, husk.n, husk.at)
+            == (held.v, held.epoch, held.writer, held.n, held.at)
+        && stands_for
+}
+
+impl Owed {
+    pub fn is_empty(&self) -> bool {
+        self.seqs.is_empty() && self.blobs.is_empty()
+    }
+
+    /// The records' sequence numbers, ascending.
+    pub fn seqs(&self) -> &BTreeSet<u64> {
+        &self.seqs
+    }
+
+    pub fn blobs(&self) -> impl Iterator<Item = &BlobHash> {
+        self.blobs.keys()
+    }
+
+    /// What to erase first, in one purge: as many records and files as one
+    /// takes ([`PurgeRequest`]). It names each file no later than the last
+    /// record that refers to it, as a reader forgets a file once no record
+    /// it knows refers to it.
+    pub fn batch(&self) -> Self {
+        let mut blobs = self
+            .blobs
+            .iter()
+            .map(|(blob, last)| (*last, *blob))
+            .collect::<Vec<_>>();
+        blobs.sort_unstable();
+        // Stop before the last record of the first file left for later.
+        let until = blobs
+            .get(PurgeRequest::MAX_BLOBS)
+            .map_or(u64::MAX, |(last, _)| *last);
+        blobs.truncate(PurgeRequest::MAX_BLOBS);
+        let seqs = self
+            .seqs
+            .iter()
+            .copied()
+            .take_while(|seq| *seq < until)
+            .take(PurgeRequest::MAX_HUSKS);
+        Self {
+            seqs: seqs.collect(),
+            blobs: blobs.into_iter().map(|(last, blob)| (blob, last)).collect(),
+        }
+    }
+
+    /// The body of the `purge` record that names it.
+    pub fn purge(&self) -> Body {
+        let mut runs = Vec::<(u64, u64)>::new();
+        for &seq in &self.seqs {
+            match runs.last_mut() {
+                Some((first, count)) if *first + *count == seq => *count += 1,
+                _ => runs.push((seq, 1)),
+            }
+        }
+        Body::Purge {
+            seqs: runs,
+            blobs: self.blobs.keys().copied().collect(),
+        }
+    }
+}
+
+impl Body {
+    /// The body with its content emptied, as list 1 has it, or `None` if
+    /// that changes nothing: a body of a kind without content, a husk, a
+    /// purge, or one emptied already. What stays are the ids, kinds, times
+    /// and every field the reducer reads, so that a husk applies as the
+    /// record did.
+    pub fn blanked(&self) -> Option<Self> {
+        let mut body = self.clone();
+        body.blank().then_some(body)
+    }
+
+    /// Empties the content as [`Self::blanked`] does, returning whether
+    /// that changed anything.
+    fn blank(&mut self) -> bool {
+        match self {
+            Self::Node(node) => node.blank(),
+            Self::Chat { title, .. } => empty(title),
+            Self::Request { request, .. } => request.blank(),
+            Self::Ack {
+                outcome: Outcome::Failed { message },
+                ..
+            } => empty(message),
+            Self::Memory(memory) => empty(&mut memory.text),
+            Self::Home(_)
+            | Self::Settings(_)
+            | Self::Delete { .. }
+            | Self::Head { .. }
+            | Self::Ack { .. }
+            | Self::Routine { .. }
+            | Self::Prompt(_)
+            | Self::Connection { .. }
+            | Self::Deposit(_)
+            | Self::Secret(_)
+            | Self::Purged { .. }
+            | Self::Purge { .. }
+            | Self::Unknown => false,
+        }
+    }
+
+    /// The files it refers to: a message's attachments, and a tool
+    /// result's.
+    pub(super) fn blobs(&self) -> impl Iterator<Item = BlobHash> + '_ {
+        let (attachments, output): (&[BlobRef], &[Part]) = match self {
+            Self::Request {
+                request:
+                    Request::NewChat { attachments, .. }
+                    | Request::Send { attachments, .. }
+                    | Request::Edit { attachments, .. },
+                ..
+            } => (attachments, &[]),
+            Self::Node(Node { payload, .. }) => match payload {
+                Payload::User { attachments, .. } => (attachments, &[]),
+                Payload::ToolResult { output, .. } => (&[], output),
+                _ => (&[], &[]),
+            },
+            _ => (&[], &[]),
+        };
+        let parts = output.iter().filter_map(|part| match part {
+            Part::Blob { blob } => Some(blob),
+            _ => None,
+        });
+        attachments.iter().chain(parts).map(|blob| blob.hash)
+    }
+
+    /// Whether it holds a kind this release reads as unknown, or fields it
+    /// keeps unread, which may come back the same through the types all the
+    /// same. Only the kinds a husk may stand for, and husks, are looked into.
+    fn holds_unknown(&self) -> bool {
+        let unread = |blob: &BlobRef| !blob.rest.is_empty();
+        match self {
+            Self::Node(node) => match &node.payload {
+                Payload::User { attachments, .. } =>
+                    attachments.iter().any(unread),
+                Payload::ToolResult { output, .. } =>
+                    output.iter().any(|part| match part {
+                        Part::Text { .. } => false,
+                        Part::Blob { blob } => unread(blob),
+                        Part::Unknown => true,
+                    }),
+                Payload::Unknown => true,
+                _ => false,
+            },
+            Self::Request { request, .. } => match request {
+                Request::NewChat { attachments, .. }
+                | Request::Send { attachments, .. }
+                | Request::Edit { attachments, .. } =>
+                    attachments.iter().any(unread),
+                Request::Unknown => true,
+                _ => false,
+            },
+            Self::Ack { outcome, .. } => *outcome == Outcome::Unknown,
+            Self::Memory(memory) => !memory.rest.is_empty(),
+            Self::Purged { was, .. } => was.holds_unknown(),
+            Self::Unknown => true,
+            _ => false,
+        }
+    }
+}
+
+impl Node {
+    /// Empties the content as [`Body::blanked`] does, returning whether
+    /// that changed anything.
+    pub(super) fn blank(&mut self) -> bool {
+        let harness = empty(&mut self.harness);
+        let payload = match &mut self.payload {
+            Payload::User {
+                text,
+                attachments,
+                tz,
+                ..
+            } => empty(text) | empty(attachments) | empty(tz),
+            Payload::Assistant {
+                text,
+                reasoning,
+                usage,
+                ..
+            } => empty(text) | empty(reasoning) | empty(usage),
+            Payload::ToolCall {
+                call,
+                name,
+                input,
+                reason,
+                ..
+            } => empty(call) | empty(name) | empty(input) | empty(reason),
+            Payload::Approval { sig, .. } => empty(sig),
+            Payload::ToolResult { call, output, .. } =>
+                empty(call) | empty(output),
+            Payload::Summary { text } => empty(text),
+            Payload::Effect { what, detail } => empty(what) | empty(detail),
+            Payload::Unknown => false,
+        };
+        harness | payload
+    }
+}
+
+impl Request {
+    /// Empties the content as [`Body::blanked`] does, returning whether
+    /// that changed anything.
+    fn blank(&mut self) -> bool {
+        match self {
+            Self::NewChat {
+                text,
+                attachments,
+                tz,
+                ..
+            }
+            | Self::Send {
+                text,
+                attachments,
+                tz,
+            }
+            | Self::Edit {
+                text,
+                attachments,
+                tz,
+                ..
+            } => empty(text) | empty(attachments) | empty(tz),
+            Self::Rename { title } => empty(title),
+            Self::Approve { sig, .. } => empty(sig),
+            Self::SetHead { .. }
+            | Self::Regenerate { .. }
+            | Self::Fork { .. }
+            | Self::SetModel { .. }
+            | Self::Routine(_)
+            | Self::RunRoutine { .. }
+            | Self::Disconnect { .. }
+            | Self::Unknown => false,
+        }
+    }
+}
+
+impl SignedRecord {
+    /// If it is a husk that holds at `seq` (H1 to H4): the hash of the
+    /// ciphertext it replaced. A reader with a replica tells by it which of
+    /// the entries it holds are husks.
+    pub fn husk_hash(
+        &self,
+        account_pk: &ed25519::PublicKey,
+        seq: u64,
+    ) -> Option<[u8; 32]> {
+        let Body::Purged {
+            v,
+            seq: at,
+            hash,
+            was,
+        } = &self.record.body
+        else {
+            return None;
+        };
+        let content_kind = matches!(
+            **was,
+            Body::Chat { .. }
+                | Body::Node(_)
+                | Body::Request { .. }
+                | Body::Ack { .. }
+                | Body::Memory(_)
+        );
+        let holds = *at == seq
+            && content_kind
+            && was.blanked().is_none()
+            && (*v > HUSK_VERSION || self.is_known())
+            && self.is_signed_by(account_pk);
+        holds.then_some(*hash)
+    }
+
+    /// The record emptied, if a device may erase it: this release knows all
+    /// of it, and emptying it changes something.
+    pub(super) fn blanked(&self) -> Option<Record> {
+        let body = self.record.body.blanked()?;
+        self.is_known().then(|| Record {
+            v: self.record.v,
+            epoch: self.record.epoch,
+            writer: self.record.writer,
+            n: self.record.n,
+            at: self.record.at,
+            body,
+        })
+    }
+
+    /// Whether this release knows all of the record: of the version it
+    /// writes, holding nothing it reads as unknown, and its JSON comes back
+    /// the same through the types.
+    fn is_known(&self) -> bool {
+        let record = &self.record;
+        if record.v != Record::VERSION || record.body.holds_unknown() {
+            return false;
+        }
+        let written = serde_json::to_vec(record).expect("Records serialize");
+        written == self.json
+            || serde_json::from_slice::<Value>(&self.json).ok()
+                == serde_json::to_value(record).ok()
+    }
+
+    /// The record, a husk as the record it stands for.
+    pub(super) fn into_record(self) -> Record {
+        match self.record.body {
+            Body::Purged { was, .. } => Record {
+                body: *was,
+                ..self.record
+            },
+            _ => self.record,
+        }
+    }
+}
+
+/// Empties `value`, returning whether it held anything.
+fn empty<T: Default + PartialEq>(value: &mut T) -> bool {
+    mem::take(value) != T::default()
+}
+
+#[cfg(test)]
+mod test {
+    use serde_json::{Map, json};
+
+    use super::*;
+    use crate::{
+        ids::{ChatId, HomeId, ModelId, NodeId, WriterId},
+        log::{Gate, GateReason, Memory, RecordRef, Usage},
+    };
+
+    fn file() -> BlobRef {
+        BlobRef {
+            hash: BlobHash::from_array([6; 32]),
+            name: Some("cat.png".to_owned()),
+            media_type: "image/png".to_owned(),
+            size: 1,
+            rest: Map::new(),
+        }
+    }
+
+    /// A node of `payload`, with an entry of the harness's if `harness`.
+    fn node(payload: Payload, harness: bool) -> Body {
+        Body::Node(Node {
+            id: NodeId::from_array([4; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: None,
+            at: 5,
+            re: None,
+            payload,
+            harness: harness.then(|| "{\"pi\": 1}".to_owned()),
+        })
+    }
+
+    fn request(request: Request) -> Body {
+        Body::Request {
+            home: HomeId::from_array([3; 16]),
+            chat: None,
+            request,
+            run: None,
+        }
+    }
+
+    /// Each kind of body that holds content, as list 1 empties it; and
+    /// those it leaves as they are.
+    #[test]
+    fn blanking_empties_list_1() {
+        let author = WriterId::from_array([1; 16]);
+        let call = NodeId::from_array([9; 16]);
+        let sig = Some(ed25519::Signature::new([7; 64]));
+        let model = ModelId::from("glm-5.3");
+        let chat = ChatId::from_array([2; 16]);
+        let home = HomeId::from_array([3; 16]);
+        let re = RecordRef {
+            writer: author,
+            n: 5,
+        };
+        let tz = || Some("Europe/Paris".to_owned());
+        let cases = [
+            (
+                node(
+                    Payload::User {
+                        text: "Hi".to_owned(),
+                        attachments: vec![file()],
+                        author,
+                        from: Some(re),
+                        tz: tz(),
+                    },
+                    true,
+                ),
+                node(
+                    Payload::User {
+                        text: String::new(),
+                        attachments: vec![],
+                        author,
+                        from: Some(re),
+                        tz: None,
+                    },
+                    false,
+                ),
+            ),
+            (
+                node(
+                    Payload::Assistant {
+                        text: "Hello".to_owned(),
+                        reasoning: Some("Greet".to_owned()),
+                        model: model.clone(),
+                        usage: Some(Usage {
+                            input_tokens: 1,
+                            output_tokens: 2,
+                            cached_tokens: 0,
+                        }),
+                    },
+                    false,
+                ),
+                node(
+                    Payload::Assistant {
+                        text: String::new(),
+                        reasoning: None,
+                        model,
+                        usage: None,
+                    },
+                    false,
+                ),
+            ),
+            (
+                node(
+                    Payload::ToolCall {
+                        call: "c1".to_owned(),
+                        name: "browse".to_owned(),
+                        input: "{}".to_owned(),
+                        gate: Some(Gate::Approval),
+                        reason: Some(GateReason::Share),
+                    },
+                    false,
+                ),
+                node(
+                    Payload::ToolCall {
+                        call: String::new(),
+                        name: String::new(),
+                        input: String::new(),
+                        gate: Some(Gate::Approval),
+                        reason: None,
+                    },
+                    false,
+                ),
+            ),
+            (
+                node(
+                    Payload::Approval {
+                        call,
+                        allow: true,
+                        sig,
+                    },
+                    false,
+                ),
+                node(
+                    Payload::Approval {
+                        call,
+                        allow: true,
+                        sig: None,
+                    },
+                    false,
+                ),
+            ),
+            (
+                node(
+                    Payload::ToolResult {
+                        call: "c1".to_owned(),
+                        output: vec![
+                            Part::Text {
+                                text: "Done".to_owned(),
+                            },
+                            Part::Blob { blob: file() },
+                        ],
+                        is_error: true,
+                    },
+                    false,
+                ),
+                node(
+                    Payload::ToolResult {
+                        call: String::new(),
+                        output: vec![],
+                        is_error: true,
+                    },
+                    false,
+                ),
+            ),
+            (
+                node(
+                    Payload::Summary {
+                        text: "So far".to_owned(),
+                    },
+                    false,
+                ),
+                node(
+                    Payload::Summary {
+                        text: String::new(),
+                    },
+                    false,
+                ),
+            ),
+            (
+                node(
+                    Payload::Effect {
+                        what: "Paid".to_owned(),
+                        detail: json!({ "sat": 1 }),
+                    },
+                    false,
+                ),
+                node(
+                    Payload::Effect {
+                        what: String::new(),
+                        detail: Value::Null,
+                    },
+                    false,
+                ),
+            ),
+            (
+                Body::Chat {
+                    chat,
+                    home,
+                    title: "Trip".to_owned(),
+                    model: None,
+                    re: Some(re),
+                },
+                Body::Chat {
+                    chat,
+                    home,
+                    title: String::new(),
+                    model: None,
+                    re: Some(re),
+                },
+            ),
+            (
+                request(Request::NewChat {
+                    chat,
+                    text: "Hi".to_owned(),
+                    attachments: vec![file()],
+                    model: None,
+                    tz: tz(),
+                }),
+                request(Request::NewChat {
+                    chat,
+                    text: String::new(),
+                    attachments: vec![],
+                    model: None,
+                    tz: None,
+                }),
+            ),
+            (
+                request(Request::Send {
+                    text: "Hi".to_owned(),
+                    attachments: vec![],
+                    tz: None,
+                }),
+                request(Request::Send {
+                    text: String::new(),
+                    attachments: vec![],
+                    tz: None,
+                }),
+            ),
+            (
+                request(Request::Edit {
+                    node: call,
+                    text: String::new(),
+                    attachments: vec![file()],
+                    tz: None,
+                }),
+                request(Request::Edit {
+                    node: call,
+                    text: String::new(),
+                    attachments: vec![],
+                    tz: None,
+                }),
+            ),
+            (
+                request(Request::Rename {
+                    title: "Trip".to_owned(),
+                }),
+                request(Request::Rename {
+                    title: String::new(),
+                }),
+            ),
+            (
+                request(Request::Approve {
+                    call,
+                    allow: false,
+                    sig,
+                }),
+                request(Request::Approve {
+                    call,
+                    allow: false,
+                    sig: None,
+                }),
+            ),
+            (
+                Body::Ack {
+                    re,
+                    outcome: Outcome::Failed {
+                        message: "No credit".to_owned(),
+                    },
+                },
+                Body::Ack {
+                    re,
+                    outcome: Outcome::Failed {
+                        message: String::new(),
+                    },
+                },
+            ),
+            (
+                Body::Memory(Memory {
+                    home,
+                    text: "Likes tea".to_owned(),
+                    rest: Map::new(),
+                }),
+                Body::Memory(Memory {
+                    home,
+                    text: String::new(),
+                    rest: Map::new(),
+                }),
+            ),
+        ];
+        for (body, blank) in cases {
+            assert_eq!(body.blanked().as_ref(), Some(&blank), "{body:?}");
+            assert_eq!(blank.blanked(), None, "{blank:?}");
+        }
+
+        let husk = Body::Purged {
+            v: HUSK_VERSION,
+            seq: 7,
+            hash: [0xab; 32],
+            was: Box::new(request(Request::Rename {
+                title: "Trip".to_owned(),
+            })),
+        };
+        let without = [
+            Body::Ack {
+                re,
+                outcome: Outcome::Done,
+            },
+            Body::Delete { chat },
+            husk,
+            Body::Purge {
+                seqs: vec![(1, 1)],
+                blobs: vec![file().hash],
+            },
+            Body::Unknown,
+        ];
+        for body in without {
+            assert_eq!(body.blanked(), None, "{body:?}");
+        }
+    }
+
+    /// A husk keeps all of the record but its content; and only a record
+    /// that holds content, all of which this release knows, has one.
+    #[test]
+    fn a_husk_is_its_record_emptied() {
+        let husk_of = |record: &Value| {
+            let json = serde_json::to_vec(record).unwrap();
+            let sig = ed25519::Signature::new([0; 64]);
+            let signed = SignedRecord::parse(sig, json).unwrap();
+            let husk = husk(&signed, 7, [0xab; 32])?;
+            Some(serde_json::to_value(husk).unwrap())
+        };
+        let memory = |text: &str| {
+            json!({
+                "v": 1,
+                "epoch": 2,
+                "writer": "03".repeat(16),
+                "n": 4,
+                "at": 5,
+                "body": {
+                    "kind": "memory",
+                    "home": "03".repeat(16),
+                    "text": text,
+                },
+            })
+        };
+        let record = memory("Likes tea");
+        let mut emptied = memory("");
+        let was = emptied["body"].take();
+        emptied["body"] = json!({
+            "kind": "purged",
+            "v": 1,
+            "seq": 7,
+            "hash": "ab".repeat(32),
+            "was": was,
+        });
+        assert_eq!(husk_of(&record), Some(emptied.clone()));
+
+        // A later version's, one holding fields or kinds this release
+        // doesn't know, one without content, and a husk.
+        let mut later = record.clone();
+        later["v"] = json!(2);
+        let mut unknown_field = record.clone();
+        unknown_field["signed_at"] = json!(5);
+        let mut unknown_body_field = record.clone();
+        unknown_body_field["body"]["pinned"] = json!(["Likes tea"]);
+        let mut unknown_part = record.clone();
+        unknown_part["body"] = serde_json::to_value(node(
+            Payload::ToolResult {
+                call: "c1".to_owned(),
+                output: vec![Part::Unknown],
+                is_error: false,
+            },
+            true,
+        ))
+        .unwrap();
+        let mut unknown_file_field = record.clone();
+        let mut file = file();
+        file.rest.insert("crop".to_owned(), json!(1));
+        unknown_file_field["body"] =
+            serde_json::to_value(request(Request::Send {
+                text: "Hi".to_owned(),
+                attachments: vec![file],
+                tz: None,
+            }))
+            .unwrap();
+        let none = [
+            later,
+            unknown_field,
+            unknown_body_field,
+            unknown_part,
+            unknown_file_field,
+            memory(""),
+            emptied,
+        ];
+        for record in none {
+            assert_eq!(husk_of(&record), None, "{record}");
+        }
+    }
+
+    /// A husk fetched for a number takes the place of the record held there
+    /// only if it is that record's: emptied as list 1 empties it, or, of a
+    /// later list, of its kind.
+    #[test]
+    fn a_husk_replaces_only_its_record() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = *account.public_key();
+        let sign = |record: Record| SignedRecord::sign(&account, record);
+        let chat = |byte, title: &str, model: Option<&str>| Body::Chat {
+            chat: ChatId::from_array([byte; 16]),
+            home: HomeId::from_array([3; 16]),
+            title: title.to_owned(),
+            model: model.map(ModelId::from),
+            re: None,
+        };
+        let held = sign(Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: WriterId::from_array([3; 16]),
+            n: 4,
+            at: 5,
+            body: chat(2, "Trip", Some("glm-5.3")),
+        });
+        let held_hash = [0xab; 32];
+        let good = husk(&held, 7, held_hash).unwrap();
+        assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
+        let of_list = |v, was| Record {
+            body: Body::Purged {
+                v,
+                seq: 7,
+                hash: held_hash,
+                was: Box::new(was),
+            },
+            ..good.clone()
+        };
+
+        let other_key = ed25519::KeyPair::from_seed(&[2; 32]);
+        let cases = [
+            (
+                "H1",
+                SignedRecord::sign(&other_key, good.clone()),
+                7,
+                held_hash,
+            ),
+            ("H2", sign(good.clone()), 8, held_hash),
+            ("the hash", sign(good.clone()), 7, [0xcd; 32]),
+            (
+                "the version",
+                sign(Record {
+                    v: 2,
+                    ..of_list(2, chat(2, "", None))
+                }),
+                7,
+                held_hash,
+            ),
+            (
+                "the epoch",
+                sign(Record {
+                    epoch: 1,
+                    ..good.clone()
+                }),
+                7,
+                held_hash,
+            ),
+            (
+                "the writer",
+                sign(Record {
+                    writer: WriterId::from_array([4; 16]),
+                    ..good.clone()
+                }),
+                7,
+                held_hash,
+            ),
+            (
+                "the count",
+                sign(Record {
+                    n: 5,
+                    ..good.clone()
+                }),
+                7,
+                held_hash,
+            ),
+            (
+                "the time",
+                sign(Record {
+                    at: 6,
+                    ..good.clone()
+                }),
+                7,
+                held_hash,
+            ),
+            (
+                "list 1 emptying more",
+                sign(of_list(1, chat(2, "", None))),
+                7,
+                held_hash,
+            ),
+            (
+                "a later list's of another kind",
+                sign(of_list(
+                    2,
+                    Body::Memory(Memory {
+                        home: HomeId::from_array([3; 16]),
+                        text: String::new(),
+                        rest: Map::new(),
+                    }),
+                )),
+                7,
+                held_hash,
+            ),
+        ];
+        for (why, husk, seq, hash) in cases {
+            assert!(!replaces(&pk, seq, &husk, &held, hash), "{why}");
+        }
+
+        // A later list's that empties more.
+        let more = sign(of_list(2, chat(2, "", None)));
+        assert!(replaces(&pk, 7, &more, &held, held_hash));
+
+        // A husk of another record of the same kind and writer, at its
+        // count and time.
+        let other = sign(Record {
+            body: chat(9, "Plans", None),
+            ..held.record.clone()
+        });
+        let other = sign(husk(&other, 7, held_hash).unwrap());
+        assert!(!replaces(&pk, 7, &other, &held, held_hash));
+    }
+
+    #[test]
+    fn a_purge_names_runs() {
+        let owed = Owed {
+            seqs: BTreeSet::from([1, 2, 3, 7, 9, 10]),
+            blobs: BTreeMap::from([(file().hash, 3)]),
+        };
+        let purge = Body::Purge {
+            seqs: vec![(1, 3), (7, 1), (9, 2)],
+            blobs: vec![file().hash],
+        };
+        assert_eq!(owed.purge(), purge);
+    }
+
+    /// Batch by batch, what is owed goes in purges no larger than one
+    /// takes, and each file no later than its last record: a file left for
+    /// later still has its last record left too.
+    #[test]
+    fn batches_name_each_file_by_its_last_record() {
+        let file = |i: u64| {
+            let mut hash = [0; 32];
+            hash[..8].copy_from_slice(&i.to_be_bytes());
+            BlobHash::from_array(hash)
+        };
+        let mut owed = Owed {
+            seqs: (1..=2_500).collect(),
+            blobs: (0..600).map(|i| (file(i), 2_500 - 3 * i)).collect(),
+        };
+        let mut purges = 0;
+        while !owed.is_empty() {
+            let batch = owed.batch();
+            assert!(!batch.is_empty());
+            assert!(batch.seqs.len() <= PurgeRequest::MAX_HUSKS);
+            assert!(batch.blobs.len() <= PurgeRequest::MAX_BLOBS);
+            owed.seqs.retain(|seq| !batch.seqs.contains(seq));
+            owed.blobs.retain(|blob, _| !batch.blobs.contains_key(blob));
+            for last in owed.blobs.values() {
+                assert!(owed.seqs.contains(last), "{last}");
+            }
+            purges += 1;
+        }
+        assert_eq!(purges, 3);
+    }
+}

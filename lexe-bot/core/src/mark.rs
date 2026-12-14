@@ -83,7 +83,10 @@ impl Mark {
     pub const START: [u8; 32] = [0; 32];
 
     /// The chained hash through a record, from `before`, the chained hash
-    /// through the record before it, and `record`, its ciphertext's hash.
+    /// through the record before it, and `record`, its entry's hash
+    /// ([`entry_hash`]).
+    ///
+    /// [`entry_hash`]: crate::log::erase::entry_hash
     pub fn chain(before: &[u8; 32], record: &[u8; 32]) -> [u8; 32] {
         sha256::digest_many(&[before, record]).to_array()
     }
