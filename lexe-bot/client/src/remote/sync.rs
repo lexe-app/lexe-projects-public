@@ -30,11 +30,10 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, BotErrorKind, LiveEpoch, LiveMessage,
         LiveStart, LogEntry, ReadResponse, SealedRecord,
     },
-    log::REPLICA_VERSION,
+    log::{REPLICA_VERSION, erase},
     seal::{self, LogKey},
 };
-use lexe_byte_array::ByteArray;
-use lexe_sha256::sha256;
+use lexe_crypto::ed25519;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -101,6 +100,7 @@ struct Stamp {
 /// What a sync task keeps across connections.
 struct Sync {
     log_key: LogKey,
+    account_pk: ed25519::PublicKey,
     /// The `n` after this device's last appended record.
     sent: u64,
     /// The replica's last entry's sequence number, as this task last read
@@ -154,12 +154,12 @@ impl Ctx {
         &self,
         mut account: Box<Account>,
     ) -> Result<Box<Account>, TaskError> {
-        let stamp = self.stamp_replica().await?;
+        let keys = account.keys.clone();
+        let (log_key, account_pk) = (&keys.log, keys.account.public_key());
+        let stamp = self.stamp_replica(log_key, account_pk).await?;
         if let Some(epoch) = stamp.epoch {
             account.state.model.adopt(epoch);
         }
-        let keys = account.keys.clone();
-        let log_key = &keys.log;
         match self.load_outbox(log_key).await {
             Ok((outbox, recent)) => {
                 account.state.outbox = outbox;
@@ -203,8 +203,14 @@ impl Ctx {
                             return state.apply_uncounted(entry.seq),
                     };
                     let signed = log_key.open_record(&sealed).ok();
-                    let hash = Some(helpers::hash(&sealed));
-                    if let Err(e) = state.apply(entry.seq, signed, hash, false)
+                    let hash = erase::entry_hash(
+                        account_pk,
+                        entry.seq,
+                        &sealed,
+                        signed.as_ref(),
+                    );
+                    if let Err(e) =
+                        state.apply(entry.seq, signed, Some(hash), false)
                     {
                         refused = Some(helpers::refused(&e.message));
                     }
@@ -236,7 +242,11 @@ impl Ctx {
     /// out, so that the log is read again from the start, unless the log is
     /// refused. The replica's stamp, with the mark a rebuilt replica must
     /// reach.
-    async fn stamp_replica(&self) -> Result<Stamp, TaskError> {
+    async fn stamp_replica(
+        &self,
+        log_key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+    ) -> Result<Stamp, TaskError> {
         // compat: Replicas from before stamps are version 1's.
         let stamp = self.load_json::<Stamp>(Self::REPLICA).await?;
         let mut stamp = stamp.unwrap_or(Stamp {
@@ -260,7 +270,7 @@ impl Ctx {
         // short keeps it. A replica this build can't read, as a newer build
         // may lay out, gives none.
         let last = self.platform.last_log().await.ok().flatten();
-        let last = last.map(|last| helpers::mark(&last));
+        let last = last.map(|last| helpers::mark(log_key, account_pk, &last));
         let mark = stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq);
         // compat: Of epoch 0, as above, if it held anything.
         let epoch = stamp.epoch.or(mark.is_some().then_some(0));
@@ -337,8 +347,10 @@ impl Ctx {
         kept: UnboundedReceiver<()>,
         retries: UnboundedReceiver<()>,
     ) {
-        let Ok(log_key) = self.with_keys(|keys| keys.agent.derive_log_key())
-        else {
+        let keys = self.with_keys(|keys| {
+            (keys.agent.derive_log_key(), *keys.account.public_key())
+        });
+        let Ok((log_key, account_pk)) = keys else {
             return;
         };
         match self.load_json::<KeptError>(Self::REFUSED).await {
@@ -349,6 +361,7 @@ impl Ctx {
         }
         let mut sync = Sync {
             log_key,
+            account_pk,
             sent: 0,
             replica: 0,
         };
@@ -467,7 +480,10 @@ impl Ctx {
         let (model, mark) = self.read_account(|account| {
             (account.state.model.seq(), account.state.mark)
         })?;
-        let anchor = mark.or_else(|| last.as_ref().map(helpers::mark));
+        let anchor = mark.or_else(|| {
+            let last = last.as_ref()?;
+            Some(helpers::mark(&sync.log_key, &sync.account_pk, last))
+        });
 
         // A task of a client before this one on the device may have appended
         // to the replica after the model read it, and an append that failed
@@ -494,7 +510,11 @@ impl Ctx {
                 return Ok(Ended::Refused(helpers::refused(Self::SHORTER)));
             }
             let first = read.records.first();
-            if !first.is_some_and(|entry| helpers::matches(&anchor, entry)) {
+            let (log_key, pk) = (&sync.log_key, &sync.account_pk);
+            let matches = |entry: &LogEntry| {
+                helpers::matches(log_key, pk, &anchor, entry)
+            };
+            if !first.is_some_and(matches) {
                 return Ok(Ended::Refused(helpers::refused(Self::DIFFERS)));
             }
         }
@@ -673,7 +693,9 @@ impl Ctx {
         let mark = self.read_account(|account| account.state.mark)?;
         let changed = |entry: &LogEntry| {
             mark.is_some_and(|mark| {
-                entry.seq == mark.seq && !helpers::matches(&mark, entry)
+                let (log_key, pk) = (&sync.log_key, &sync.account_pk);
+                entry.seq == mark.seq
+                    && !helpers::matches(log_key, pk, &mark, entry)
             })
         };
         if entries.iter().any(changed) {
@@ -685,8 +707,14 @@ impl Ctx {
         let mut sealed = entries.iter();
         self.in_slices(|| {
             self.slice(&mut sealed, |entry| {
-                let signed = sync.log_key.open_record(&entry.data.0).ok();
-                let hash = helpers::hash(&entry.data.0);
+                let sealed = &entry.data.0;
+                let signed = sync.log_key.open_record(sealed).ok();
+                let hash = erase::entry_hash(
+                    &sync.account_pk,
+                    entry.seq,
+                    sealed,
+                    signed.as_ref(),
+                );
                 opened.push((entry.seq, signed, hash));
             })
         })
@@ -928,15 +956,27 @@ impl Ctx {
 mod helpers {
     use super::*;
 
-    /// The SHA-256 of a sealed record, as the server sent it.
-    pub(super) fn hash(sealed: &[u8]) -> [u8; 32] {
-        sha256::digest(sealed).to_array()
+    /// The hash a reader keeps of `sealed`, the log's entry at `seq`
+    /// ([`erase::entry_hash`]).
+    pub(super) fn hash(
+        log_key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+        seq: u64,
+        sealed: &[u8],
+    ) -> [u8; 32] {
+        let signed = log_key.open_record(sealed).ok();
+        erase::entry_hash(account_pk, seq, sealed, signed.as_ref())
     }
 
     /// The replica's entry `kept`, as a reader checks it.
-    pub(super) fn mark(kept: &Kept) -> Mark {
+    pub(super) fn mark(
+        log_key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+        kept: &Kept,
+    ) -> Mark {
         let hash = match &kept.data {
-            KeptData::Signed(sealed) => self::hash(sealed),
+            KeptData::Signed(sealed) =>
+                self::hash(log_key, account_pk, kept.seq, sealed),
             KeptData::Unsigned { hash, .. } | KeptData::Uncounted { hash } =>
                 *hash,
         };
@@ -948,10 +988,16 @@ mod helpers {
     }
 
     /// Whether the server's `entry` is the one `mark` notes.
-    pub(super) fn matches(mark: &Mark, entry: &LogEntry) -> bool {
+    pub(super) fn matches(
+        log_key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+        mark: &Mark,
+        entry: &LogEntry,
+    ) -> bool {
         mark.seq == entry.seq
             && mark.at == entry.at
-            && mark.hash == self::hash(&entry.data.0)
+            && mark.hash
+                == self::hash(log_key, account_pk, entry.seq, &entry.data.0)
     }
 
     /// The live socket's `messages`, read, but for its closes.
@@ -1053,6 +1099,7 @@ mod bench {
         log::{Body, Home, HomeKind, Node, Payload, Record, model::Model},
         version::Software,
     };
+    use lexe_byte_array::ByteArray;
     use lexe_crypto::{ed25519, rng::SysRng};
     use serde_json::Map;
     use wasm_bindgen::{JsCast, JsValue};
@@ -1153,6 +1200,7 @@ mod bench {
             .update(|state| state.session = Session::Ready(account()));
         let mut sync = Sync {
             log_key,
+            account_pk: *keys.account.public_key(),
             sent: 0,
             replica: 0,
         };

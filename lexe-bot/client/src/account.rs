@@ -367,7 +367,8 @@ pub(crate) struct AccountState {
 }
 
 /// An entry of the log, as a reader checks that the server still holds it:
-/// its sequence number and time, and the SHA-256 of what the server sent.
+/// its sequence number and time, and its hash
+/// ([`erase::entry_hash`](lexe_bot_core::log::erase::entry_hash)).
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Mark {
     pub seq: u64,
@@ -771,7 +772,9 @@ impl AccountState {
 
     /// Applies the log's record at `seq`, if the model accepts it: `signed`
     /// as it opened, or `None` if it didn't, and `hash`, if known, the
-    /// SHA-256 of what the server sent, by which this device knows its own.
+    /// entry's hash
+    /// ([`erase::entry_hash`](lexe_bot_core::log::erase::entry_hash)), by
+    /// which this device knows its own, erased or not.
     /// `fresh` for a record the server just sent, not one the replica had,
     /// which was checked when it was fresh. An error if the record shows
     /// that this device's records aren't as it wrote them, so that the log

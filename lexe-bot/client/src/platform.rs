@@ -221,8 +221,10 @@ pub enum KeptData {
     /// The SHA-256 of what the server sent, of one nobody signed: dropped
     /// for a signature not its writer's, or unreadable.
     Unsigned { hash: [u8; 32], dropped: bool },
-    /// The SHA-256 of what the server sent, of one its writer signed that
-    /// the model rejected without counting it, as a replay.
+    /// The entry's hash, of one its writer signed that the model rejected
+    /// without counting it, as a replay: the SHA-256 of the record as the
+    /// server first sent it, which its husk names once it is erased
+    /// ([`erase::entry_hash`](lexe_bot_core::log::erase::entry_hash)).
     Uncounted { hash: [u8; 32] },
 }
 
