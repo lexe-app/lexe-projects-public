@@ -5,7 +5,8 @@ import 'dart:math' show max;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as rs;
 import 'package:flutter/cupertino.dart' show CupertinoScrollBehavior;
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -32,10 +33,14 @@ bool get isApple => switch (defaultTargetPlatform) {
 /// doesn't offer, so people pay on the web there.
 bool get takesPayment => defaultTargetPlatform != TargetPlatform.iOS;
 
-/// Whether the step before an account's first use on a device shows: on iOS
-/// alone, as the App Store asks an app that sends a person's data to another
-/// company's AI to say where it goes and get their permission first.
-bool get asksModelConsent => defaultTargetPlatform == TargetPlatform.iOS;
+/// Whether the step before an account's first use on a device shows here.
+/// No platform shows it now, though iOS did last. Its page stays for a store
+/// that requires the step.
+bool get asksModelConsent => defaultTargetPlatform == modelConsentPlatform;
+
+/// The platform that shows that step, if any; tests set it.
+@visibleForTesting
+TargetPlatform? modelConsentPlatform;
 
 /// Copies `text`, and says so.
 Future<void> copyText(BuildContext context, String text, {String? what}) async {

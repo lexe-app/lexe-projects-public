@@ -1,7 +1,7 @@
 // Before the account is ready: sign up, sign in, recover, the new account's
-// recovery code, the agreement that iOS asks for before its first use on a
-// device, and unlocking. Also the notices that stand in for the app, as when
-// it must be updated.
+// recovery code, the agreement that a platform may ask for before its first
+// use on a device, and unlocking. Also the notices that stand in for the app,
+// as when it must be updated.
 
 import 'dart:async' show unawaited;
 import 'dart:math' show min;
@@ -1595,9 +1595,10 @@ class _Labelled extends StatelessWidget {
   );
 }
 
-/// Before an account's first use on this device, on iOS alone: where what
-/// the user sends goes, and their agreement, which the device keeps until it
-/// signs out. Nothing else of the account shows until they agree or sign out.
+/// Before an account's first use on this device, if `asksModelConsent`:
+/// where what the user sends goes, and their agreement, which the device
+/// keeps until it signs out. Nothing else of the account shows until they
+/// agree or sign out.
 class ModelConsentPage extends StatelessWidget {
   const ModelConsentPage({super.key, required this.store});
 

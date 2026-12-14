@@ -121,9 +121,10 @@ class _TitleBarInset extends StatelessWidget {
 }
 
 /// The screen for the session: the signed-out flow, the recovery code,
-/// unlocking, or the chats, after the agreement that iOS asks for before an
-/// account's first use on a device. Leaving `ready` closes every page opened
-/// over the chats. Errors no view shows appear for a moment at the bottom.
+/// unlocking, or the chats, after the agreement that a platform may ask for
+/// before an account's first use on a device. Leaving `ready` closes every
+/// page opened over the chats. Errors no view shows appear for a moment at
+/// the bottom.
 class SessionGate extends StatefulWidget {
   const SessionGate({
     super.key,
