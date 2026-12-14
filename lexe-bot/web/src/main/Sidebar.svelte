@@ -6,6 +6,7 @@ import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
 import { creditLine } from "../credits/out";
 import { freeTimeEnding } from "../credits/plan";
+import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
 import { chatPath, followLink, navigate } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
@@ -235,22 +236,35 @@ function wake(home: HomeView, button: HTMLElement) {
         {#if check && home.state.kind !== "waking"}
           <div class="under"><VerifiedLine {check} short {onnavigate} /></div>
         {/if}
-        {#if status.action?.kind === "wake"}
-          <button
-            type="button"
-            class="ghost sm under"
-            onclick={(e) => wake(home, e.currentTarget)}
-          >
-            {status.action.label}
-          </button>
-        {:else if status.action?.kind === "credits"}
-          <a
-            class="under"
-            href="/credits"
-            onclick={(e) => follow(e, "/credits")}
-          >
-            See your credit
-          </a>
+        {#if status.action || home.kind === "cloud"}
+          <div class="under actions">
+            {#if status.action?.kind === "wake"}
+              <button
+                type="button"
+                class="ghost sm action"
+                onclick={(e) => wake(home, e.currentTarget)}
+              >
+                {status.action.label}
+              </button>
+            {:else if status.action?.kind === "credits"}
+              <a
+                class="action"
+                href="/credits"
+                onclick={(e) => follow(e, "/credits")}
+              >
+                See your credit
+              </a>
+            {/if}
+            {#if home.kind === "cloud"}
+              <button
+                type="button"
+                class="ghost sm desktop"
+                onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
+              >
+                <Icon name="monitor" size={14} /> Desktop
+              </button>
+            {/if}
+          </div>
         {:else if pairShown(home, pairing === home.id)}
           <div class="under pair"><PairForm {home} /></div>
         {:else if home.state.kind === "unpaired"}
@@ -603,15 +617,32 @@ function wake(home: HomeView, button: HTMLElement) {
     text-decoration: underline;
   }
 
+  /* The row's action, then a cloud home's "Desktop", on one line. */
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
   button.under,
-  a.under {
+  button.action,
+  a.action,
+  .desktop {
     height: 1.75rem;
     padding: 0 var(--space-2);
+  }
+
+  button.under,
+  button.action,
+  a.action {
     color: var(--accent);
   }
 
+  .desktop {
+    color: var(--text-muted);
+  }
+
   /* As the ghost button beside it. */
-  a.under {
+  a.action {
     display: inline-flex;
     align-items: center;
     font-size: var(--fs-xs);

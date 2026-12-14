@@ -80,7 +80,7 @@ describe("a new chat's page, on the fake", () => {
 
     // The cloud home offers no wake, which would be refused without the plan.
     expect(words(cloud())).toMatch(
-      /^Cloud No plan ✓ Verified .+ See your credit$/,
+      /^Cloud No plan ✓ Verified .+ See your credit Desktop$/,
     );
   });
 
@@ -93,7 +93,7 @@ describe("a new chat's page, on the fake", () => {
     expect(control("Pay $50")).toBeDefined();
     expect(page().querySelector("textarea")).toBeNull();
     expect(words(cloud())).toMatch(
-      /^Cloud Plan lapsed ✓ Verified .+ See your credit$/,
+      /^Cloud Plan lapsed ✓ Verified .+ See your credit Desktop$/,
     );
   });
 
@@ -125,7 +125,7 @@ describe("a new chat's page, on the fake", () => {
     expect(page().querySelector("textarea")).not.toBeNull();
     // The cloud home offers no wake, which the allowance would refuse.
     expect(words(cloud())).toMatch(
-      /^Cloud Allowance used up ✓ Verified .+ See your credit$/,
+      /^Cloud Allowance used up ✓ Verified .+ See your credit Desktop$/,
     );
   });
 

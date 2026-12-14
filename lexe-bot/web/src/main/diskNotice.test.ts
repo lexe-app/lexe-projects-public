@@ -65,7 +65,7 @@ function under(home: HomeView) {
 describe("a full disk's warning, under its home", () => {
   it("stays while the home sleeps, beside its wake", () => {
     expect(under(cloud({ kind: "asleep" }, FULL))).toEqual([
-      "Wake now",
+      "Wake now Desktop",
       "Almost full",
     ]);
   });
@@ -78,13 +78,16 @@ describe("a full disk's warning, under its home", () => {
       confirm: "Start this home over?",
     };
     expect(under(cloud({ kind: "halted", halt }, FULL))).toEqual([
+      "Desktop",
       `${halt.body} ${halt.action}`,
     ]);
   });
 
   it("goes with the warning", () => {
     const online = { kind: "online", computer: "ready" } as const;
-    expect(under(cloud(online, { ...FULL, warning: null }))).toEqual([]);
-    expect(under(cloud(online, null))).toEqual([]);
+    expect(under(cloud(online, { ...FULL, warning: null }))).toEqual([
+      "Desktop",
+    ]);
+    expect(under(cloud(online, null))).toEqual(["Desktop"]);
   });
 });

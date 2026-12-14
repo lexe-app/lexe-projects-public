@@ -78,7 +78,9 @@ function back() {
 <svelte:window
   onfocus={back}
   onkeydown={(e) => {
-    if (e.key === "Escape" && drawerOpen) closeDrawer();
+    if (e.key !== "Escape" || !drawerOpen) return;
+    // A dialog over the drawer, such as a desktop's view, takes its Escape.
+    if (!document.querySelector("dialog[open]")) closeDrawer();
   }}
 />
 
