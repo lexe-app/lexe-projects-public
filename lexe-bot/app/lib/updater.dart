@@ -57,6 +57,11 @@ abstract interface class Updater {
   /// Installs the update that is ready and relaunches into it, keeping
   /// `drafts`, the composers' text, for the next launch.
   Future<void> install(Map<String, String> drafts);
+
+  /// Forgets the drafts that an [install] kept, as the app forgot them. An
+  /// app still running wasn't relaunched by that install, and the next
+  /// install writes the drafts anew.
+  void forgetDrafts();
 }
 
 /// Sparkle's updater, in a build that has one.
@@ -135,6 +140,12 @@ class SparkleUpdater implements Updater {
     }
     await _channel.invokeMethod<void>("install");
   }
+
+  @override
+  void forgetDrafts() {
+    final file = _draftsFile(this._dataDir);
+    if (file.existsSync()) file.deleteSync();
+  }
 }
 
 /// An updater for the `design` flavor and the tests, starting in `state`.
@@ -179,4 +190,8 @@ class FakeUpdater implements Updater {
     this._step?.cancel();
     this.state.value = const UpdateIdle();
   }
+
+  /// It keeps no drafts.
+  @override
+  void forgetDrafts() {}
 }

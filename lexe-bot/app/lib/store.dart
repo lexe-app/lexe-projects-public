@@ -33,6 +33,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         HomesUpdate,
         Intent,
+        LockedSessionView,
         ModelView,
         ModelsUpdate,
         OffSearchView,
@@ -43,6 +44,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         QuestionBlockContent,
         ReadySessionView,
         ReasoningBlockContent,
+        RecoveryCodeSessionView,
         RoutineView,
         RoutinesUpdate,
         RunView,
@@ -53,6 +55,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SettingsUpdate,
         SettingsView,
         ShowBranchIntent,
+        SignedOutSessionView,
         SignupPolicy,
         SummaryBlockContent,
         ToolCallBlockContent,
@@ -214,11 +217,18 @@ class ClientStore {
   ({String chat, String node})? _switched;
 
   /// Each chat's unsent text in the composer, by its id, until the chat is
-  /// deleted; a new chat's under "".
+  /// deleted or the account gone; a new chat's under "".
   final Map<String, String> drafts = {};
 
   /// Each composer's files, by the key of its draft, kept until sent.
   final Map<String, ValueNotifier<List<ComposerFile>>> _files = {};
+
+  /// The account whose drafts the store keeps: the one the last session
+  /// named, or none once signed out.
+  String? _account;
+
+  /// What keeps a copy of the drafts, and forgets it with them.
+  final Set<VoidCallback> _forgetters = {};
 
   final StreamController<ComposerText> _composer = StreamController.broadcast(
     sync: true,
@@ -513,6 +523,7 @@ class ClientStore {
   void apply(Update update) {
     switch (update) {
       case SessionUpdate(:final session):
+        this._forgetAccountGone(session);
         this.session.value = session;
       case ChatsUpdate(:final chats):
         this._forgetDropped(chats);
@@ -572,11 +583,17 @@ class ClientStore {
     }
   }
 
+  /// Calls `forget` each time the store forgets drafts, a deleted chat's or
+  /// a gone account's, for what keeps a copy of them. Gives what stops it.
+  VoidCallback onForget(VoidCallback forget) {
+    this._forgetters.add(forget);
+    return () => this._forgetters.remove(forget);
+  }
+
   /// Forgets what the store keeps of each chat that `chats` drops from the
   /// list: one deleted, here or on another device, or asked for and never
-  /// made. Its draft and files go, and the pictures kept, which may be its.
-  /// While the account isn't open the client lists no chats, which deletes
-  /// none.
+  /// made. While the account isn't open the client lists no chats, which
+  /// deletes none.
   void _forgetDropped(List<ChatSummary> chats) {
     if (this.session.value is! ReadySessionView) return;
     final listed = {for (final chat in chats) chat.id};
@@ -584,14 +601,47 @@ class ClientStore {
       for (final chat in this.chats.value)
         if (!listed.contains(chat.id)) chat.id,
     ];
-    if (dropped.isEmpty) return;
-    for (final chat in dropped) {
-      this.drafts.remove(chat);
+    if (dropped.isNotEmpty) this._forget(dropped);
+  }
+
+  /// Forgets what the store keeps of every chat, a new chat's draft too, once
+  /// the account's session on this device ends, as `session` tells:
+  /// - at a sign-out, which the account's deletion or reset ends in too;
+  /// - at a new account's recovery code, as a reset from a mailed link
+  ///   makes one in place of the open account, under its number or not;
+  /// - or once the session names another account, as one that another
+  ///   client on the device signed in to before this one took it back.
+  ///
+  /// A lock keeps it all.
+  void _forgetAccountGone(SessionView session) {
+    final kept = this._account;
+    this._account = switch (session) {
+      SignedOutSessionView() => null,
+      ReadySessionView(:final account) => account.number,
+      LockedSessionView(:final account) ||
+      RecoveryCodeSessionView(:final account) => account,
+      _ => kept,
+    };
+    final gone = switch (session) {
+      SignedOutSessionView() || RecoveryCodeSessionView() => true,
+      _ => kept != null && this._account != kept,
+    };
+    if (gone) this._forget({...this.drafts.keys, ...this._files.keys});
+  }
+
+  /// Forgets the drafts under `keys` and their files, and the pictures kept,
+  /// which may be theirs.
+  void _forget(Iterable<String> keys) {
+    for (final key in keys) {
+      this.drafts.remove(key);
       // Its composer may still listen, and an upload under way finds its
       // file gone.
-      this._files[chat]?.value = const [];
+      this._files[key]?.value = const [];
     }
     this._pictures.clear();
+    for (final forget in this._forgetters) {
+      forget();
+    }
   }
 
   /// Makes `text` and `attachments` the draft under `draft`, and tells its

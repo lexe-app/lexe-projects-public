@@ -8,9 +8,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatSummary,
         ChatsUpdate,
+        LockedSessionView,
         RunView,
         SendIntent,
         SessionUpdate,
+        SignedOutSessionView,
         UpdateRequiredSessionView;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
@@ -334,6 +336,43 @@ void main() {
       t.apply(ChatsUpdate(chats: [a]));
       await updater.install(t.store.drafts);
       expect(SparkleUpdater.takeDrafts(dataDir.path), {"a": "Half a thought"});
+    });
+
+    testWidgets("keeps no signed-out account's drafts", (tester) async {
+      answer({"kind": "ready", "version": "0.2.0-abc"});
+      final updater = await tester.runAsync(
+        () => SparkleUpdater.open(dataDir.path),
+      );
+      // Only its opening asks for macOS, and a widget test must end with
+      // none asked for.
+      debugDefaultTargetPlatformOverride = null;
+      final t = await pumpApp(tester, updater);
+      t.store.drafts[""] = "A new idea";
+      final kept = File("${dataDir.path}/update-drafts.json");
+
+      // An install that didn't relaunch, as when Sparkle held none: the app
+      // runs on, its drafts kept. A lock keeps them.
+      await tester.runAsync(() => updater!.install(t.store.drafts));
+      t
+        ..apply(
+          SessionUpdate(
+            session: LockedSessionView(account: readyAccount.number),
+          ),
+        )
+        ..apply(const ChatsUpdate(chats: []));
+      await tester.pump();
+      expect(kept.existsSync(), true);
+
+      // A sign-out forgets them, and an install after keeps none.
+      t.apply(
+        const SessionUpdate(
+          session: SignedOutSessionView(signUpUnfinished: false),
+        ),
+      );
+      await tester.pump();
+      expect(kept.existsSync(), false);
+      await tester.runAsync(() => updater!.install(t.store.drafts));
+      expect(kept.existsSync(), false);
     });
   });
 }

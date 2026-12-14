@@ -295,9 +295,15 @@ class _UpdateGateState extends State<UpdateGate> {
     RunView.waking,
   };
 
+  /// Stops the drafts kept for an update going with the store's.
+  late final VoidCallback stopForgetting;
+
   @override
   void initState() {
     super.initState();
+    this.stopForgetting = this.widget.store.onForget(
+      this.widget.updater.forgetDrafts,
+    );
     this.quiet = Timer(UpdateGate.quietTime, this.onChange);
     this.changes.addListener(this.onChange);
     // Every key and pointer event the app gets, wherever it goes.
@@ -310,6 +316,7 @@ class _UpdateGateState extends State<UpdateGate> {
     HardwareKeyboard.instance.removeHandler(this.onKey);
     GestureBinding.instance.pointerRouter.removeGlobalRoute(this.onPointer);
     this.changes.removeListener(this.onChange);
+    this.stopForgetting();
     this.quiet.cancel();
     this.later?.cancel();
     super.dispose();
