@@ -2396,6 +2396,20 @@ impl AccountState {
         deleted.is_some_and(|deleted| !deleted.replaced)
     }
 
+    /// Whether cloud home `home` shows that no wake can help until the user
+    /// acts: it is asleep while the account is out of credit, a wake was
+    /// refused for want of it, or it has no computer.
+    pub fn cannot_wake(&self, home: &HomeId) -> bool {
+        match self.home_state(home, HomeKind::Cloud) {
+            HomeState::Asleep => self
+                .shown_credits()
+                .is_some_and(|credits| !credits.spends()),
+            HomeState::Failed { error } => error.kind == ErrorKind::NoCredit,
+            HomeState::NoComputer { .. } => true,
+            _ => false,
+        }
+    }
+
     /// What focus, a request of the user's, or a routine does about waking
     /// cloud home `home`, at `now`, in unix milliseconds, making it a
     /// computer if `make`. It wakes the home at once unless the credit
@@ -3084,38 +3098,10 @@ impl AccountState {
                     LogHomeKind::Machine => HomeKind::Machine,
                     LogHomeKind::Unknown => return None,
                 };
-                let halt = self.halts.get(&home.home);
-                let state = match self.unheard.get(&home.home) {
-                    Some(shown) => shown.as_ref(),
-                    None => self.home_states.get(&home.home),
-                };
-                let state = match (state, halt) {
-                    (Some(HomeState::Online { .. }), _)
-                        if self.starting_over.contains_key(&home.home) =>
-                        HomeState::Connecting,
-                    (Some(HomeState::Online { .. }), Some(why)) =>
-                        HomeState::Halted {
-                            halt: HaltView::new(why),
-                        },
-                    (Some(HomeState::Failed { error }), _)
-                        if error.kind == ErrorKind::NoCredit =>
-                        HomeState::Failed {
-                            error: self.no_credit(),
-                        },
-                    (Some(state), _) => state.clone(),
-                    (None, _) if kind == HomeKind::Cloud => HomeState::Asleep,
-                    (None, _) => HomeState::Offline,
-                };
-                let deleted = self.deleted_desktops.get(&home.home);
-                let state = match (state, deleted) {
-                    (HomeState::Asleep, Some(deleted)) if !deleted.replaced =>
-                        HomeState::NoComputer {
-                            deleted_at: deleted.at,
-                            next: self.next_computer(),
-                        },
-                    (state, _) => state,
-                };
-                let files_gone_before = deleted
+                let state = self.home_state(&home.home, kind);
+                let files_gone_before = self
+                    .deleted_desktops
+                    .get(&home.home)
                     .filter(|deleted| deleted.replaced)
                     .map(|deleted| deleted.at);
                 let disk = self.disks.get(&home.home).filter(|_| {
@@ -3147,6 +3133,39 @@ impl AccountState {
                 })
             })
             .collect()
+    }
+
+    /// How `home`, of `kind`, shows: as it last showed while unheard, else
+    /// as its state stands, halted, starting over, or with no computer.
+    fn home_state(&self, home: &HomeId, kind: HomeKind) -> HomeState {
+        let state = match self.unheard.get(home) {
+            Some(shown) => shown.as_ref(),
+            None => self.home_states.get(home),
+        };
+        let state = match (state, self.halts.get(home)) {
+            (Some(HomeState::Online { .. }), _)
+                if self.starting_over.contains_key(home) =>
+                HomeState::Connecting,
+            (Some(HomeState::Online { .. }), Some(why)) => HomeState::Halted {
+                halt: HaltView::new(why),
+            },
+            (Some(HomeState::Failed { error }), _)
+                if error.kind == ErrorKind::NoCredit =>
+                HomeState::Failed {
+                    error: self.no_credit(),
+                },
+            (Some(state), _) => state.clone(),
+            (None, _) if kind == HomeKind::Cloud => HomeState::Asleep,
+            (None, _) => HomeState::Offline,
+        };
+        match (state, self.deleted_desktops.get(home)) {
+            (HomeState::Asleep, Some(deleted)) if !deleted.replaced =>
+                HomeState::NoComputer {
+                    deleted_at: deleted.at,
+                    next: self.next_computer(),
+                },
+            (state, _) => state,
+        }
     }
 
     /// `home`'s memory, as this device has it.

@@ -13,6 +13,10 @@
 //! can change, nothing but ciphertext: a message from the host that fails to
 //! open, or any text from it, closes the view as tampered.
 //!
+//! A home that shows that no wake can help, as one out of credit or with no
+//! computer, is asked no wake: the view closes at once, or as soon as the home
+//! turns so while it waits.
+//!
 //! A stream that drops is opened again, each time under a new session, after
 //! each of [`RECONNECT_WAITS`] in turn, until it opens or the desktop is found
 //! asleep. A first open is tried again, after waking the home anew, if the
@@ -202,6 +206,10 @@ pub enum DesktopClosed {
     Untrusted,
     /// The home is no cloud home, which alone has a desktop.
     NotCloud,
+    /// The home shows that no wake can help until the person acts, as one
+    /// out of credit or with no computer. A UI may follow `why` with the
+    /// reason in the home's own words, as its row says it.
+    CannotWake,
     /// Anything else, which `why` says.
     Failed,
 }
@@ -323,22 +331,26 @@ pub(crate) type DesktopAnswer<T> = oneshot::Sender<Result<T, DesktopFailure>>;
 
 impl DesktopView {
     /// Opens a view of `home`'s desktop, if it is a cloud home, and wakes
-    /// the desktop if it sleeps: else a view closed as why not.
+    /// the desktop if it sleeps: else, or if the home shows that no wake can
+    /// help, a view closed as why not.
     pub(crate) fn open(client: Arc<Inner>, home: &str) -> Self {
         let known = client.read(|state| {
-            let account =
-                state.session.account().ok_or_else(ErrorView::locked)?;
-            let home = account.state.known_home(home)?;
-            let cloud = account.state.is_cloud(&home);
-            Ok::<_, ErrorView>((home, cloud, account.epoch))
+            let account = state.session.account().ok_or_else(locked)?;
+            let home = account
+                .state
+                .known_home(home)
+                .map_err(|e| (DesktopClosed::Failed, e.message))?;
+            if !account.state.is_cloud(&home) {
+                return Err((DesktopClosed::NotCloud, words::NOT_CLOUD.into()));
+            }
+            if account.state.cannot_wake(&home) {
+                return Err(cannot_wake());
+            }
+            Ok((home, account.epoch))
         });
         let (opened, closed) = match known {
-            Ok((home, true, epoch)) => (Some((home, epoch)), None),
-            Ok((_, false, _)) => (
-                None,
-                Some((DesktopClosed::NotCloud, words::NOT_CLOUD.into())),
-            ),
-            Err(e) => (None, Some((DesktopClosed::Failed, e.message))),
+            Ok(opened) => (Some(opened), None),
+            Err(closing) => (None, Some(closing)),
         };
         let shared = Shared {
             step: DesktopStep::Waking,
@@ -587,19 +599,29 @@ impl View {
         home: HomeId,
         bound_at: u64,
     ) -> Result<bool, Closing> {
-        self.client.run(vec![Effect::Ready { home, make: false }]);
         let shows_at = self.now() + WAKE_SHOWS.as_millis() as u64;
         let mut woke = false;
         let mut waited = false;
         loop {
-            let state = self.client.read(|state| {
+            let read = self.client.read(|state| {
                 let account = state.session.account()?;
                 let unlocked = self.opened_in(account.epoch);
-                unlocked.then(|| account.state.home_states.get(&home).cloned())
+                let state = &account.state;
+                unlocked.then(|| {
+                    let shown = state.home_states.get(&home).cloned();
+                    (shown, !state.cannot_wake(&home))
+                })
             });
-            let Some(state) = state else {
+            let Some((state, wakes)) = read else {
                 return Err(locked());
             };
+            if !wakes {
+                return Err(cannot_wake());
+            }
+            // The first look found that a wake can help, so it asks for one.
+            if !waited {
+                self.client.run(vec![Effect::Ready { home, make: false }]);
+            }
             let now = self.now();
             // Until its wake shows, the home's state may be the last wake's.
             let shown = woke || now >= shows_at;
@@ -616,8 +638,7 @@ impl View {
                 Some(HomeState::Waking { .. }) => woke = true,
                 Some(HomeState::Failed { error }) if shown =>
                     return Err((DesktopClosed::Failed, error.message)),
-                Some(HomeState::Asleep | HomeState::NoComputer { .. })
-                    if shown =>
+                Some(HomeState::Asleep) if shown =>
                     return Err(match woke {
                         true => (DesktopClosed::Slept, words::SLEPT.into()),
                         false => (DesktopClosed::Failed, words::UNWOKEN.into()),
@@ -920,6 +941,11 @@ fn locked() -> Closing {
     (DesktopClosed::Failed, ErrorView::locked().message)
 }
 
+/// Why a view closes for a home that no wake can help.
+fn cannot_wake() -> Closing {
+    (DesktopClosed::CannotWake, words::CANNOT_WAKE.into())
+}
+
 mod words {
     /// What a view says once the UI closed it.
     pub(super) const CLOSED: &str = "Closed.";
@@ -929,6 +955,7 @@ mod words {
         "A message from the host failed to verify, so the desktop closed.";
     pub(super) const NOT_CLOUD: &str = "Only a cloud home has a desktop.";
     pub(super) const UNWOKEN: &str = "The desktop didn't wake. Try again.";
+    pub(super) const CANNOT_WAKE: &str = "The desktop can't wake now.";
     /// As the home's row says of a failed computer.
     pub(super) const COMPUTER_FAILED: &str = "Its computer failed to start.";
 }

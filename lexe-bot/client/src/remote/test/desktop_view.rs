@@ -805,6 +805,82 @@ async fn closes_on_another_failure_of_a_first_open() {
     assert_eq!(opened.screen(|s| s.asked.len()), 1);
 }
 
+/// A view of a home that shows no wake can help closes at once, before any
+/// step, and asks for no wake: asleep while the account is out of credit,
+/// or with no computer.
+#[tokio::test]
+async fn closes_at_once_on_a_home_no_wake_can_help() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    platform.servers().spendable_micro = Some(0);
+    sign_up(&client, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let out = |w: &Watch| w.credits.as_ref().is_some_and(|c| c.out_of_credit);
+    watch.until("out of credit", out).await;
+    watch
+        .until("asleep", state_is(home, HomeState::Asleep))
+        .await;
+    closes_at_once(&client, &platform, home).await;
+
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    platform.servers().delete_desktop(DELETED_AT);
+    let no_computer = |w: &Watch| {
+        let state = w.homes.first().map(|h| &h.state);
+        matches!(state, Some(HomeState::NoComputer { .. }))
+    };
+    watch.until("no computer", no_computer).await;
+    closes_at_once(&client, &platform, home).await;
+}
+
+/// A home whose wake the server refuses for want of credit, which the
+/// client last read as there, closes the view as soon as it shows so,
+/// asking nothing of the host.
+#[tokio::test]
+async fn closes_once_the_home_shows_no_wake_can_help() {
+    let (client, platform, _watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    platform.servers().spendable_micro = Some(0);
+
+    let view = client.desktop_view(&home.to_string());
+    assert_eq!(view.next().await, step(DesktopStep::Waking));
+    let closed = DesktopViewEvent::Closed {
+        cause: DesktopClosed::CannotWake,
+        why: CANNOT_WAKE.to_owned(),
+    };
+    assert_eq!(view.next().await, closed);
+    let servers = platform.servers();
+    assert_eq!(servers.refused_wakes, 1);
+    assert!(!servers.urls.iter().any(|u| u.contains("/relay/")));
+}
+
+/// The view's words for a home that no wake can help.
+const CANNOT_WAKE: &str = "The desktop can't wake now.";
+
+/// Opens a view of `home`, which must close as no wake can help before any
+/// step, asking no wake and nothing of the host.
+async fn closes_at_once(
+    client: &Client,
+    platform: &TestPlatform,
+    home: HomeId,
+) {
+    let asked = |platform: &TestPlatform| {
+        let servers = platform.servers();
+        let relayed = servers.urls.iter().filter(|u| u.contains("/relay/"));
+        let wakes = servers.wakes + servers.refused_wakes;
+        (wakes, servers.computerless_wakes, relayed.count())
+    };
+    let before = asked(platform);
+    let view = client.desktop_view(&home.to_string());
+    let closed = DesktopViewEvent::Closed {
+        cause: DesktopClosed::CannotWake,
+        why: CANNOT_WAKE.to_owned(),
+    };
+    assert_eq!(view.next().await, closed);
+    tokio::time::sleep(LOOK_EVERY * 5).await;
+    assert_eq!(asked(platform), before);
+}
+
 /// The changes of control of the desktop that `received` holds: each one's
 /// `take`.
 fn controls(received: &Mutex<Vec<ToHome>>) -> Vec<bool> {
