@@ -4,7 +4,7 @@
 //! names each path with no state kept. That text gives a file's media type
 //! only if it is one, as [`media_type`] checks.
 
-use lexe_bot_core::log::BlobRef;
+use lexe_bot_core::{ids::BlobHash, log::BlobRef};
 
 /// The folder, in the agent's home directory, that holds attachments.
 pub const DIR: &str = "uploads";
@@ -22,10 +22,17 @@ const UNKNOWN_MEDIA_TYPE: &str = "application/octet-stream";
 /// Where `attachment` goes, relative to the agent's home directory:
 /// `uploads/<its hash's first 8 hex digits>/<its name, made safe>`.
 pub fn path(attachment: &BlobRef) -> String {
-    let hash = attachment.hash.to_string();
-    let folder = &hash[..8];
+    let folder = folder(&attachment.hash);
     let name = name(attachment.name.as_deref());
-    format!("{DIR}/{folder}/{name}")
+    format!("{folder}/{name}")
+}
+
+/// The folder of the files whose hash is `hash`, relative to the agent's
+/// home directory: `uploads/<the hash's first 8 hex digits>`.
+pub fn folder(hash: &BlobHash) -> String {
+    let hash = hash.to_string();
+    let digits = &hash[..8];
+    format!("{DIR}/{digits}")
 }
 
 /// `name` made safe as a file's name: its last path component, without
