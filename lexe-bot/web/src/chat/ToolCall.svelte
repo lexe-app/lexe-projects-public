@@ -145,9 +145,14 @@ const written = $derived.by(() => {
   const home = views.chat?.home;
   return path && home ? filesPath(home, parentPath(path), path) : null;
 });
+/**
+ * The chat's home, whose browser a working call uses, if it may be watched.
+ * The header's "Browser" opens the same view, so a finished call has none.
+ */
+const watchHome = $derived(
+  content.watch && busy ? views.chat?.home : undefined,
+);
 /** The home whose memory a finished memory call changed, or tried to. */
-/** The chat's home, whose browser the call used, if it may be watched. */
-const watchHome = $derived(content.watch ? views.chat?.home : undefined);
 const memoryHome = $derived(
   MEMORY_TOOLS.has(content.name ?? "") &&
     (content.status === "done" || content.status === "failed")
@@ -171,7 +176,9 @@ async function showMemory(e: MouseEvent, home: string) {
       <span class="icon">
         <Icon name={ICONS[content.name ?? ""] ?? "zap"} size={15} />
       </span>
-      <span class="action">{content.title.action}</span>
+      <span class={["action", content.status === "waiting" && "waits"]}>
+        {content.title.action}
+      </span>
       {#if content.title.detail}
         <span class="detail">{content.title.detail}</span>
       {/if}
@@ -318,8 +325,16 @@ async function showMemory(e: MouseEvent, home: string) {
     background: none;
   }
 
+  /* Quieter than a reply's words, so that a run of calls doesn't outweigh
+   * the reply. A call that waits is the row to see, so its action stays
+   * strong, as does a hovered one. */
   .action {
     flex: none;
+    color: var(--text-2);
+  }
+
+  .action.waits,
+  :global(.toggle:hover) .action {
     color: var(--text-strong);
   }
 

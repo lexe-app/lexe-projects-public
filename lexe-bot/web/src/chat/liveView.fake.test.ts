@@ -58,7 +58,7 @@ async function start(scenario: FakeScenario) {
 }
 
 describe("the browser's live view, on the fake", () => {
-  it("watches a browser call's tab, and answers a hand-over", {
+  it("watches the chat's tab, and answers a hand-over", {
     timeout: 60_000,
   }, async () => {
     const { target, card, view, doing, control, click } =
@@ -72,14 +72,17 @@ describe("the browser's live view, on the fake", () => {
       "Done",
       "I couldn't",
     ]);
-    // `browser_open`'s card alone offers to watch.
-    const watches = () =>
-      [...target.querySelectorAll("button")].filter(
-        (b) => words(b) === "Watch",
-      );
-    await until(() => expect(watches()).toHaveLength(1));
-
-    click("Watch", target);
+    // Its `browser_open` ran, so its card offers no "Watch": the chat's
+    // header opens the tab's view.
+    await until(() =>
+      expect(target.querySelector(".block.tool_call")).not.toBeNull(),
+    );
+    expect(control("Watch", target)).toBeUndefined();
+    const head = document.querySelector(".chat-head")!;
+    expect(control("Browser", head)?.getAttribute("aria-label")).toBe(
+      "See the agent's browser",
+    );
+    click("Browser", head);
     await until(() =>
       expect(view()?.querySelector("img")?.getAttribute("src")).toMatch(
         /^blob:/,
@@ -88,16 +91,6 @@ describe("the browser's live view, on the fake", () => {
     expect(words(view())).toContain("Sign in · Shop");
     expect(words(view())).toContain("shop.example");
     expect(doing()).toBe("Watching");
-    view()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
-    await until(() => expect(view()).toBeNull());
-
-    // The chat's header opens the same view.
-    const head = document.querySelector(".chat-head")!;
-    expect(control("Browser", head)?.getAttribute("aria-label")).toBe(
-      "See the agent's browser",
-    );
-    click("Browser", head);
-    await until(() => expect(doing()).toBe("Watching"));
     view()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
     await until(() => expect(view()).toBeNull());
 

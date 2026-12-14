@@ -9,6 +9,7 @@ import type {
   LiveViewEvent,
   LiveViewState,
   SessionView,
+  ToolStatus,
 } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
 import { creditsView } from "../test/credits";
@@ -595,7 +596,7 @@ describe("the live view", () => {
 });
 
 describe("a browser call's card", () => {
-  const call = (name: string, watch: boolean) => {
+  const call = (name: string, watch: boolean, status: ToolStatus) => {
     views.chat = shop;
     const content: Extract<BlockContent, { kind: "tool_call" }> = {
       kind: "tool_call",
@@ -603,7 +604,7 @@ describe("a browser call's card", () => {
       name,
       title: { action: name, detail: null },
       input: "{}",
-      status: "done",
+      status,
       exit_code: null,
       working_since: null,
       output: [],
@@ -613,9 +614,19 @@ describe("a browser call's card", () => {
     return render(ToolCall, { key: "k", chat: "c", content });
   };
 
-  it("offers to watch the tab when the core says so, and not otherwise", () => {
-    expect(call("browser_open", true).control("Watch")).toBeTruthy();
-    expect(() => call("read_file", false).control("Watch")).toThrow();
+  it("offers to watch the tab while it works, when the core says so", () => {
+    for (const status of ["writing", "running"] as const) {
+      expect(call("browser_open", true, status).control("Watch")).toBeTruthy();
+    }
+    // Otherwise the header's "Browser" opens the same view.
+    for (const status of ["waiting", "denied", "done", "failed"] as const) {
+      expect(() =>
+        call("browser_open", true, status).control("Watch"),
+      ).toThrow();
+    }
+    expect(() =>
+      call("read_file", false, "running").control("Watch"),
+    ).toThrow();
   });
 });
 

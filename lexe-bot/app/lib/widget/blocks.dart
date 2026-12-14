@@ -1572,7 +1572,12 @@ class ToolCallCard extends StatelessWidget {
                 children: [
                   SizedBox.square(dimension: 18, child: Center(child: lead)),
                   const SizedBox(width: Space.s200),
-                  Expanded(child: _ToolTitleLine(title: call.title)),
+                  Expanded(
+                    child: _ToolTitleLine(
+                      title: call.title,
+                      waits: call.status == ToolStatus.waiting,
+                    ),
+                  ),
                   Waited(
                     label: status,
                     since: call.workingSince,
@@ -1639,10 +1644,15 @@ class ToolCallCard extends StatelessWidget {
         memoryTools.contains(call.name) &&
         (call.status == ToolStatus.done || call.status == ToolStatus.failed);
     final written = writtenFile(call.name, call.status, call.input);
+    // The header's "Browser" opens the same view, so a call offers it only
+    // while it works.
+    final working =
+        call.status == ToolStatus.writing || call.status == ToolStatus.running;
+    final watch = call.watch && working;
     if (versions == null &&
         !memory &&
         written == null &&
-        !call.watch &&
+        !watch &&
         files.isEmpty) {
       return card;
     }
@@ -1667,7 +1677,7 @@ class ToolCallCard extends StatelessWidget {
             label: "What it remembers",
             onPressed: this.actions.onMemory,
           ),
-        if (call.watch)
+        if (watch)
           _CardLink(
             icon: LxIcons.visibility,
             label: "Watch",
@@ -1681,7 +1691,8 @@ class ToolCallCard extends StatelessWidget {
   }
 }
 
-/// A link under a call's card, to what the call changed.
+/// A link under a call's card, to what the call changed or to its tab, in
+/// no color, as it asks nothing of the user.
 class _CardLink extends StatelessWidget {
   const _CardLink({
     required this.icon,
@@ -1699,18 +1710,24 @@ class _CardLink extends StatelessWidget {
     icon: Icon(this.icon, size: 16),
     label: Text(this.label),
     style: TextButton.styleFrom(
-      foregroundColor: LxPalette.of(context).link,
+      foregroundColor: LxPalette.of(context).fgSecondary,
       minimumSize: const Size(0, 36),
       visualDensity: VisualDensity.compact,
     ),
   );
 }
 
-/// What a call does, on one line: its action, then what it acts on.
+/// What a call does, on one line: its action, then what it acts on. The
+/// action is quieter than a reply's words, so that a run of calls doesn't
+/// outweigh the reply. A call that waits is the row to see, so its action
+/// stays strong.
 class _ToolTitleLine extends StatelessWidget {
-  const _ToolTitleLine({required this.title});
+  const _ToolTitleLine({required this.title, required this.waits});
 
   final ToolTitle title;
+
+  /// The call waits for the user.
+  final bool waits;
 
   @override
   Widget build(BuildContext context) {
@@ -1720,8 +1737,11 @@ class _ToolTitleLine extends StatelessWidget {
       TextSpan(
         text: this.title.action,
         style: Fonts.fontUI.copyWith(
+          color: this.waits ? p.foreground : p.fgSecondary,
           fontSize: Fonts.size200,
-          fontVariations: [Fonts.weightSemiBold],
+          fontVariations: [
+            this.waits ? Fonts.weightSemiBold : Fonts.weightMedium,
+          ],
         ),
         children: [
           if (detail != null)
@@ -2714,9 +2734,11 @@ class _Effect extends StatelessWidget {
               child: Text(
                 this.effect.what,
                 overflow: TextOverflow.ellipsis,
+                // As quiet as a call's action.
                 style: Fonts.fontUI.copyWith(
+                  color: p.fgSecondary,
                   fontSize: Fonts.size200,
-                  fontVariations: [Fonts.weightSemiBold],
+                  fontVariations: [Fonts.weightMedium],
                 ),
               ),
             ),

@@ -251,7 +251,12 @@ function goOn() {
     font-size: var(--fs-sm);
   }
 
+  /* As quiet as a call's action. */
   .effect-what {
+    color: var(--text-2);
+  }
+
+  :global(.toggle:hover) .effect-what {
     color: var(--text-strong);
   }
 

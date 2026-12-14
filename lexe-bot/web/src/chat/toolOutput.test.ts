@@ -106,7 +106,7 @@ describe("a tool call's card", () => {
     expect(pill("failed")).toBe("Failed");
   });
 
-  it("shows a finished call's kind, and colors only a wait", () => {
+  it("shows a finished call's kind, and only a wait stands out", () => {
     const icon = (target: Element) =>
       target.querySelector(".icon svg")?.innerHTML;
     const search = render(Icon, { name: "search" }).target;
@@ -117,6 +117,11 @@ describe("a tool call's card", () => {
     expect(icon(done)).toBe(search.querySelector("svg")?.innerHTML);
     expect(done.querySelector(".pill")).toBeNull();
     expect(words(done.querySelector(".toggle > .sr-only"))).toBe("Done");
+    // Its action is quieter than a reply's words, but for a wait's.
+    const waits = (status: ToolStatus) =>
+      card([], status).target.querySelector(".action")?.classList;
+    expect(waits("done")?.contains("waits")).toBe(false);
+    expect(waits("waiting")?.contains("waits")).toBe(true);
 
     // A failure is said, in no color, as is a denial.
     const tones = (status: ToolStatus, output = "") => {

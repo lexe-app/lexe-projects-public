@@ -98,12 +98,14 @@ void main() {
     expect(find.text("Waiting for you"), findsOne);
   });
 
-  testWidgets("a call shows its kind, and only a wait has a color", (
+  testWidgets("a call shows its kind, and only a wait stands out", (
     tester,
   ) async {
     const p = LxPalette.light;
     Color? iconColor(IconData icon) =>
         tester.widget<Icon>(find.byIcon(icon)).color;
+    Color? actionColor(String action) =>
+        tester.widget<Text>(find.textContaining(action)).textSpan?.style?.color;
     // Every color the card draws its icons and words in.
     Set<Color?> colors() => {
       for (final icon in tester.widgetList<Icon>(find.byType(Icon))) icon.color,
@@ -124,6 +126,8 @@ void main() {
     );
     expect(iconColor(LxIcons.search), p.fgTertiary);
     expect(colors(), isNot(contains(p.success)));
+    // Its action is quieter than a reply's words.
+    expect(actionColor("Searched"), p.fgSecondary);
     // A tool with no icon of its own has the tool icon.
     await pumpCall(tester, searched, ToolStatus.done, [], null, null, "other");
     expect(iconColor(LxIcons.tool), p.fgTertiary);
@@ -145,9 +149,10 @@ void main() {
     expect(find.text("403 Forbidden"), findsOne);
     expect(colors(), isNot(contains(p.error)));
 
-    // A wait asks for the user, so it has a color.
+    // A wait asks for the user, so it has a color, and its action is strong.
     await pumpCall(tester, read, ToolStatus.waiting);
     expect(iconColor(LxIcons.pending), p.warning);
+    expect(actionColor("Read"), p.foreground);
   });
 
   testWidgets("a working call shows its spinner, then its clock alone", (

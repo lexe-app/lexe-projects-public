@@ -717,35 +717,50 @@ void main() {
     });
   });
 
-  testWidgets("a browser call's card offers to watch it, another's not", (
+  testWidgets("a browser call's card offers to watch it while it works", (
     tester,
   ) async {
     final t = TestStore()..signIn();
     final opened = <bool>[];
-    Future<void> pumpCall(String name, {required bool watch}) =>
-        tester.pumpWidget(
-          MaterialApp(
-            theme: LxTheme.light(),
-            home: Scaffold(
-              body: ToolCallCard(
-                call: ToolCallBlockContent(
-                  node: "n",
-                  name: name,
-                  title: ToolTitle(action: name),
-                  input: "{}",
-                  status: ToolStatus.done,
-                  output: const [],
-                  watch: watch,
-                ),
-                actions: actions(t, opened: opened),
-              ),
+    Future<void> pumpCall(
+      String name,
+      ToolStatus status, {
+      bool watch = true,
+    }) => tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(
+          body: ToolCallCard(
+            call: ToolCallBlockContent(
+              node: "n",
+              name: name,
+              title: ToolTitle(action: name),
+              input: "{}",
+              status: status,
+              output: const [],
+              watch: watch,
             ),
+            actions: actions(t, opened: opened),
           ),
-        );
-    await pumpCall("browser_open", watch: true);
-    await tester.tap(find.text("Watch"));
-    expect(opened, [false]);
-    await pumpCall("read_file", watch: false);
+        ),
+      ),
+    );
+    for (final status in [ToolStatus.writing, ToolStatus.running]) {
+      await pumpCall("browser_open", status);
+      await tester.tap(find.text("Watch"));
+    }
+    expect(opened, [false, false]);
+    // Otherwise the header's "Browser" opens the same view.
+    for (final status in [
+      ToolStatus.waiting,
+      ToolStatus.denied,
+      ToolStatus.done,
+      ToolStatus.failed,
+    ]) {
+      await pumpCall("browser_open", status);
+      expect(find.text("Watch"), findsNothing);
+    }
+    await pumpCall("read_file", ToolStatus.running, watch: false);
     expect(find.text("Watch"), findsNothing);
   });
 
