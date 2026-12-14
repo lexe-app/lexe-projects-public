@@ -629,16 +629,7 @@ impl Platform for WebPlatform {
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
         let mode = IdbTransactionMode::Readwrite;
         self.with_store(Self::LOG, mode, async move |store| {
-            let prev = IdbCursorDirection::Prev;
-            let request = store
-                .open_key_cursor_with_range_and_direction(&JsValue::NULL, prev)
-                .map_err(storage)?;
-            let cursor = helpers::done(&request).await?;
-            let last = match cursor.dyn_into::<IdbCursor>() {
-                Ok(cursor) => cursor.key().map_err(storage)?.as_f64(),
-                Err(_) => None,
-            };
-            let next = last.map_or(1, |last| last as u64 + 1);
+            let next = helpers::last_seq(&store).await? + 1;
 
             // Every add is made before any is awaited, so that none finds the
             // transaction committed.
@@ -654,6 +645,36 @@ impl Platform for WebPlatform {
             }
             for add in adds {
                 helpers::done(&add).await?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The replica holds every entry up to its last, so an entry it holds
+    /// is one no later than that. A browser frees what an entry held as it
+    /// sees fit.
+    fn replace_log(
+        &self,
+        entries: Vec<Kept>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let mode = IdbTransactionMode::Readwrite;
+        self.with_store(Self::LOG, mode, async move |store| {
+            let last = helpers::last_seq(&store).await?;
+            let missing = entries.iter().find(|e| !(1..=last).contains(&e.seq));
+            if let Some(Kept { seq, .. }) = missing {
+                let message = format!("The replica holds no entry {seq}");
+                return Err(PlatformError::Storage(message));
+            }
+
+            // Every put is made before any is awaited, as in `append_log`.
+            let mut puts = Vec::new();
+            for entry in &entries {
+                let key = JsValue::from(entry.seq as f64);
+                let value = helpers::entry_value(entry);
+                puts.push(store.put_with_key(&value, &key).map_err(storage)?);
+            }
+            for put in puts {
+                helpers::done(&put).await?;
             }
             Ok(())
         })
@@ -857,6 +878,23 @@ mod helpers {
         socket.set_onmessage(None);
         socket.set_onclose(None);
         let _ = socket.close();
+    }
+
+    /// The sequence number of the replica's last entry in `store`, or 0 if
+    /// it holds none.
+    pub(super) async fn last_seq(
+        store: &IdbObjectStore,
+    ) -> Result<u64, PlatformError> {
+        let prev = IdbCursorDirection::Prev;
+        let request = store
+            .open_key_cursor_with_range_and_direction(&JsValue::NULL, prev)
+            .map_err(storage)?;
+        let cursor = done(&request).await?;
+        let last = match cursor.dyn_into::<IdbCursor>() {
+            Ok(cursor) => cursor.key().map_err(storage)?.as_f64(),
+            Err(_) => None,
+        };
+        Ok(last.map_or(0, |last| last as u64))
     }
 
     /// What `request` gave, once it succeeds.
@@ -1142,6 +1180,21 @@ mod test {
         assert_eq!(load(0, 100, 40).await.unwrap(), entries[..2]);
         assert_eq!(load(0, 100, 1).await.unwrap(), entries[..1]);
         assert_eq!(platform.last_log().await.unwrap(), Some(entry(5)));
+
+        // Entries are replaced in place, as one, and only those it holds.
+        let mut entries = entries;
+        let husk = |seq| Kept {
+            seq,
+            at: 1_700_000_000 + seq,
+            data: KeptData::Signed(vec![0xee; 2]),
+        };
+        let missing = vec![husk(2), husk(6)];
+        platform.replace_log(missing).await.unwrap_err();
+        assert_eq!(load(0, 100, usize::MAX).await.unwrap(), entries);
+        platform.replace_log(vec![husk(2), husk(4)]).await.unwrap();
+        entries[1] = husk(2);
+        entries[3] = husk(4);
+        assert_eq!(load(0, 100, usize::MAX).await.unwrap(), entries);
 
         let key = || "device".to_owned();
         platform.store(key(), Some(vec![1])).await.unwrap();

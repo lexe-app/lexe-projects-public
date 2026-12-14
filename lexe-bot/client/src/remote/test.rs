@@ -3588,6 +3588,13 @@ impl Platform for TestPlatform {
         self.native.append_log(entries)
     }
 
+    fn replace_log(
+        &self,
+        entries: Vec<Kept>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.native.replace_log(entries)
+    }
+
     fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.native.clear_log()
     }

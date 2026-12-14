@@ -534,6 +534,35 @@ impl Platform for NativePlatform {
         })
     }
 
+    /// `secure_delete` overwrites what each entry held.
+    fn replace_log(
+        &self,
+        entries: Vec<Kept>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let db = self.db(move |db| {
+            let tx = db.transaction()?;
+            for entry in &entries {
+                let (kind, data) = entry.data.kind();
+                let replaced = tx.execute(
+                    "UPDATE replica SET at = ?2, kind = ?3, data = ?4
+                     WHERE seq = ?1",
+                    params![entry.seq, entry.at, kind, data],
+                )?;
+                if replaced == 0 {
+                    return Ok(Err(entry.seq));
+                }
+            }
+            tx.commit()?;
+            Ok(Ok(()))
+        });
+        Box::pin(async move {
+            db.await?.map_err(|seq| {
+                let message = format!("The replica holds no entry {seq}");
+                PlatformError::Storage(message)
+            })
+        })
+    }
+
     fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         self.db(|db| db.execute("DELETE FROM replica", []).map(drop))
     }
@@ -896,6 +925,23 @@ mod test {
         assert_eq!(platform.load_log(0, 100, 40).await.unwrap(), entries[..2]);
         assert_eq!(platform.load_log(0, 100, 1).await.unwrap(), entries[..1]);
         assert_eq!(platform.last_log().await.unwrap(), Some(entry(5)));
+
+        // Entries are replaced in place, as one, and only those it holds.
+        let mut entries = entries;
+        let husk = |seq| Kept {
+            seq,
+            at: 1_700_000_000 + seq,
+            data: KeptData::Signed(vec![0xee; 2]),
+        };
+        let missing = vec![husk(2), husk(6)];
+        platform.replace_log(missing).await.unwrap_err();
+        let all = platform.load_log(0, 100, usize::MAX).await.unwrap();
+        assert_eq!(all, entries);
+        platform.replace_log(vec![husk(2), husk(4)]).await.unwrap();
+        entries[1] = husk(2);
+        entries[3] = husk(4);
+        let all = platform.load_log(0, 100, usize::MAX).await.unwrap();
+        assert_eq!(all, entries);
 
         let key = || "device".to_owned();
         platform.store(key(), Some(vec![1])).await.unwrap();

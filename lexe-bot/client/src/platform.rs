@@ -124,6 +124,14 @@ pub trait Platform: MaybeSendSync + 'static {
         entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
+    /// Puts each of `entries` in place of the replica's entry of its
+    /// sequence number, which it must hold, as one: a husk where a record
+    /// was erased. What it replaced is overwritten where the store can.
+    fn replace_log(
+        &self,
+        entries: Vec<Kept>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
     /// Deletes the replica's entries, as one.
     fn clear_log(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
 
