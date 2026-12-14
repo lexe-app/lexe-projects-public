@@ -47,19 +47,23 @@ let {
 } = $props();
 
 /**
- * A working call's label is for screen readers alone, as its title says what
- * the call does.
+ * A call's status. A working call's is for screen readers alone, as its title
+ * says what the call does, and so is a finished one's, as what went as
+ * expected needs no mark.
  */
-const STATUS: Record<ToolStatus, { label: string; tone: string }> = {
-  writing: { label: "Working", tone: "" },
-  waiting: { label: "Waiting for you", tone: "warn" },
-  denied: { label: "Denied", tone: "bad" },
-  running: { label: "Working", tone: "" },
-  done: { label: "Done", tone: "ok" },
-  failed: { label: "Failed", tone: "bad" },
+const STATUS: Record<ToolStatus, string> = {
+  writing: "Working",
+  waiting: "Waiting for you",
+  denied: "Denied",
+  running: "Working",
+  done: "Done",
+  failed: "Failed",
 };
 
-/** By the agent's tool names, and the fake's. */
+/**
+ * By the agent's tool names, and the fake's, in the order of the app's
+ * `ToolCallCard._icons` in `blocks.dart`.
+ */
 const ICONS: Record<string, IconName> = {
   shell: "terminal",
   read: "file",
@@ -94,7 +98,7 @@ const ICONS: Record<string, IconName> = {
 const status = $derived(
   content.exit_code === null
     ? STATUS[content.status]
-    : { label: `Exit ${content.exit_code}`, tone: "" },
+    : `Exit ${content.exit_code}`,
 );
 const busy = $derived(
   content.status === "writing" || content.status === "running",
@@ -171,18 +175,24 @@ async function showMemory(e: MouseEvent, home: string) {
       {#if content.title.detail}
         <span class="detail">{content.title.detail}</span>
       {/if}
-      <!-- A denied call's status says how it was answered. -->
-      <span
-        class={["pill", status.tone]}
-        title={answer && !answer.allow ? answered : undefined}
-      >
-        {#if busy}
-          <Spinner size={10} /><span class="sr-only">{status.label}</span>
-          {clock}
-        {:else}
-          {status.label}
-        {/if}
-      </span>
+      {#if content.status === "done"}
+        <span class="sr-only">{status}</span>
+      {:else}
+        <!-- Only a call that waits for the user has a color: a failure is
+        routine, as the agent tries another way. A denied call's status says
+        how it was answered. -->
+        <span
+          class={["pill", content.status === "waiting" && "warn"]}
+          title={answer && !answer.allow ? answered : undefined}
+        >
+          {#if busy}
+            <Spinner size={10} /><span class="sr-only">{status}</span>
+            {clock}
+          {:else}
+            {status}
+          {/if}
+        </span>
+      {/if}
       {#if failure}<span class="why">{failure}</span>{/if}
       {#if answer?.allow}
         <span class="answer" title={answered}>
@@ -328,10 +338,6 @@ async function showMemory(e: MouseEvent, home: string) {
     flex: none;
   }
 
-  .why {
-    color: var(--bad);
-  }
-
   .files {
     margin-top: var(--space-2);
   }
@@ -343,10 +349,6 @@ async function showMemory(e: MouseEvent, home: string) {
     align-items: center;
     color: var(--text-muted);
     font-size: var(--fs-xs);
-  }
-
-  .answer > :global(svg) {
-    color: var(--ok-text);
   }
 
   .card {

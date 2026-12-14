@@ -15,7 +15,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ToolTitle;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme;
 import 'package:lexe_bot/tool_calls.dart' show failureLine;
 import 'package:lexe_bot/widget/blocks.dart'
     show BlockActions, FileChip, ToolCallCard;
@@ -96,6 +96,58 @@ void main() {
     await pumpCall(tester, title, ToolStatus.waiting);
     expect(find.text("Sending a mail"), findsOne);
     expect(find.text("Waiting for you"), findsOne);
+  });
+
+  testWidgets("a call shows its kind, and only a wait has a color", (
+    tester,
+  ) async {
+    const p = LxPalette.light;
+    Color? iconColor(IconData icon) =>
+        tester.widget<Icon>(find.byIcon(icon)).color;
+    // Every color the card draws its icons and words in.
+    Set<Color?> colors() => {
+      for (final icon in tester.widgetList<Icon>(find.byType(Icon))) icon.color,
+      for (final text in tester.widgetList<Text>(find.byType(Text)))
+        text.style?.color,
+    };
+
+    // A finished call shows its kind's icon, quiet.
+    const searched = ToolTitle(action: "Searched the web for", detail: "x");
+    await pumpCall(
+      tester,
+      searched,
+      ToolStatus.done,
+      [],
+      null,
+      null,
+      "web_search",
+    );
+    expect(iconColor(LxIcons.search), p.fgTertiary);
+    expect(colors(), isNot(contains(p.success)));
+    // A tool with no icon of its own has the tool icon.
+    await pumpCall(tester, searched, ToolStatus.done, [], null, null, "other");
+    expect(iconColor(LxIcons.tool), p.fgTertiary);
+
+    // A failure is routine: said, and why, in no color.
+    const read = ToolTitle(action: "Read", detail: "example.com");
+    const forbidden = [TextOutputPart(text: "403 Forbidden")];
+    await pumpCall(
+      tester,
+      read,
+      ToolStatus.failed,
+      forbidden,
+      null,
+      null,
+      "read_page",
+    );
+    expect(iconColor(LxIcons.file), p.fgTertiary);
+    expect(find.text("Failed"), findsOne);
+    expect(find.text("403 Forbidden"), findsOne);
+    expect(colors(), isNot(contains(p.error)));
+
+    // A wait asks for the user, so it has a color.
+    await pumpCall(tester, read, ToolStatus.waiting);
+    expect(iconColor(LxIcons.pending), p.warning);
   });
 
   testWidgets("a working call shows its spinner, then its clock alone", (

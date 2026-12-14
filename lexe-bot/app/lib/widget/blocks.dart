@@ -1469,29 +1469,75 @@ class ToolCallCard extends StatelessWidget {
   final ToolCallBlockContent call;
   final BlockActions actions;
 
+  /// Each tool's icon, by the agent's tool names and the fake's, in the
+  /// order of the web client's `ICONS` in `ToolCall.svelte`.
+  static const Map<String, IconData> _icons = {
+    "shell": LxIcons.terminal,
+    "read": LxIcons.file,
+    "write": LxIcons.file,
+    "edit": LxIcons.file,
+    "list": LxIcons.folder,
+    "search": LxIcons.search,
+    "read_file": LxIcons.file,
+    "write_file": LxIcons.file,
+    "remember": LxIcons.memory,
+    "edit_memory": LxIcons.memory,
+    "web_search": LxIcons.search,
+    "read_page": LxIcons.file,
+    "browser_open": LxIcons.file,
+    "browser_read": LxIcons.file,
+    "browser_click": LxIcons.pointer,
+    "browser_type": LxIcons.edit,
+    "browser_choose": LxIcons.pointer,
+    "browser_key": LxIcons.keyboard,
+    "browser_back": LxIcons.chevronLeft,
+    "browser_upload": LxIcons.upload,
+    "browser_tabs": LxIcons.copy,
+    "read_skill": LxIcons.file,
+    "search_cloud_files": LxIcons.search,
+    "list_cloud_folder": LxIcons.folder,
+    "read_cloud_file": LxIcons.file,
+    "save_cloud_file": LxIcons.download,
+    "upload_cloud_file": LxIcons.upload,
+  };
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final call = this.call;
     // A working call's title says what it does, so its spinner shows alone,
-    // and from 5 s with its clock. A command that ran and exited non-zero
-    // names its exit status instead of "Failed".
+    // and from 5 s with its clock. Only a call that waits for the user, or
+    // that they denied, has a mark of its own; any other shows its kind. A
+    // failure is routine, as the agent tries another way, so it is said in
+    // no color: "Failed", or the exit status of a command that ran.
     final code = call.exitCode;
-    final (icon, color, status) = switch (call.status) {
-      ToolStatus.writing => (LxIcons.tool, p.fgSecondary, null),
-      ToolStatus.waiting => (LxIcons.pending, p.warning, "Waiting for you"),
-      ToolStatus.denied => (LxIcons.deny, p.fgTertiary, "Denied"),
-      ToolStatus.running => (LxIcons.terminal, p.fgSecondary, null),
-      ToolStatus.done => (LxIcons.done, p.success, null),
-      ToolStatus.failed when code != null => (
-        LxIcons.terminal,
+    final kind = Icon(
+      _icons[call.name] ?? LxIcons.tool,
+      size: 16,
+      color: p.fgTertiary,
+    );
+    Icon mark(IconData icon, Color color) =>
+        Icon(icon, size: 18, color: color, fill: 1);
+    final (lead, color, status) = switch (call.status) {
+      ToolStatus.writing || ToolStatus.running => (
+        Spinner(size: 13, color: p.fgSecondary, label: "Working"),
         p.fgSecondary,
-        "Exit $code",
+        null,
       ),
-      ToolStatus.failed => (LxIcons.error, p.error, "Failed"),
+      ToolStatus.waiting => (
+        mark(LxIcons.pending, p.warning),
+        p.warning,
+        "Waiting for you",
+      ),
+      ToolStatus.denied => (
+        mark(LxIcons.deny, p.fgTertiary),
+        p.fgTertiary,
+        "Denied",
+      ),
+      ToolStatus.done => (kind, p.fgTertiary, null),
+      ToolStatus.failed when code != null => (kind, p.fgTertiary, "Exit $code"),
+      ToolStatus.failed => (kind, p.fgTertiary, "Failed"),
     };
-    final busy =
-        call.status == ToolStatus.running || call.status == ToolStatus.writing;
 
     final text = call.output
         .whereType<TextOutputPart>()
@@ -1524,14 +1570,7 @@ class ToolCallCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  SizedBox.square(
-                    dimension: 18,
-                    child: Center(
-                      child: busy
-                          ? Spinner(size: 13, color: color, label: "Working")
-                          : Icon(icon, size: 18, color: color, fill: 1),
-                    ),
-                  ),
+                  SizedBox.square(dimension: 18, child: Center(child: lead)),
                   const SizedBox(width: Space.s200),
                   Expanded(child: _ToolTitleLine(title: call.title)),
                   Waited(
@@ -1565,7 +1604,7 @@ class ToolCallCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Fonts.fontUI.copyWith(
-                      color: p.error,
+                      color: p.fgTertiary,
                       fontSize: Fonts.size100,
                     ),
                   ),
@@ -1730,7 +1769,7 @@ class _ApprovalMark extends StatelessWidget {
             child: _IconLabel(
               icon: answer.allow ? LxIcons.approve : LxIcons.deny,
               label: answer.allow ? "Allowed" : "Denied",
-              color: answer.allow ? p.success : p.fgTertiary,
+              color: p.fgTertiary,
             ),
           ),
         );
@@ -2663,7 +2702,13 @@ class _Effect extends StatelessWidget {
       child: _Disclosure(
         header: Row(
           children: [
-            Icon(LxIcons.effect, size: 18, color: p.warning, fill: 1),
+            // Quiet, like a call's kind, as it asks nothing of the user.
+            SizedBox.square(
+              dimension: 18,
+              child: Center(
+                child: Icon(LxIcons.effect, size: 16, color: p.fgTertiary),
+              ),
+            ),
             const SizedBox(width: Space.s200),
             Flexible(
               child: Text(

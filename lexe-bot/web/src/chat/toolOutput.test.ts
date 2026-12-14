@@ -7,6 +7,7 @@ import type {
   ToolStatus,
 } from "../../wasm/lexe_bot_wasm.js";
 import { render } from "../test/mount.svelte";
+import Icon from "../ui/Icon.svelte";
 import ToolCall from "./ToolCall.svelte";
 
 type Call = Extract<BlockContent, { kind: "tool_call" }>;
@@ -102,8 +103,33 @@ describe("a tool call's card", () => {
     expect(pill("writing")).toBe("");
     expect(pill("waiting")).toBe("Waiting for you");
     expect(pill("denied")).toBe("Denied");
-    expect(pill("done")).toBe("Done");
     expect(pill("failed")).toBe("Failed");
+  });
+
+  it("shows a finished call's kind, and colors only a wait", () => {
+    const icon = (target: Element) =>
+      target.querySelector(".icon svg")?.innerHTML;
+    const search = render(Icon, { name: "search" }).target;
+
+    // A finished call has its kind's icon, and no pill but for screen
+    // readers.
+    const done = card([], "done", null, null, "web_search").target;
+    expect(icon(done)).toBe(search.querySelector("svg")?.innerHTML);
+    expect(done.querySelector(".pill")).toBeNull();
+    expect(words(done.querySelector(".toggle > .sr-only"))).toBe("Done");
+
+    // A failure is said, in no color, as is a denial.
+    const tones = (status: ToolStatus, output = "") => {
+      const { target } = card(output, status, null, null, "read_page");
+      const pill = target.querySelector(".pill");
+      return ["ok", "warn", "bad"].filter((t) => pill?.classList.contains(t));
+    };
+    expect(tones("failed", "403 Forbidden")).toEqual([]);
+    expect(tones("denied")).toEqual([]);
+    expect(tones("waiting")).toEqual(["warn"]);
+    const failed = card("403 Forbidden", "failed", null, null, "read_page");
+    expect(shown(failed.target.querySelector(".pill"))).toBe("Failed");
+    expect(words(failed.target.querySelector(".why"))).toBe("403 Forbidden");
   });
 
   it("names a command's exit status on its pill, not as a failure", () => {
