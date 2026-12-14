@@ -18,12 +18,16 @@ class HomeMemory extends StatefulWidget {
     required this.home,
     required this.on,
     required this.dispatch,
+    required this.erases,
     this.reveal = false,
   });
 
   final HomeView home;
   final bool on;
   final ValueChanged<Intent> dispatch;
+
+  /// Clearing it erases its earlier versions, as its question then says.
+  final bool erases;
 
   /// Scrolls into view once built, as Settings opened at it.
   final bool reveal;
@@ -89,7 +93,11 @@ class _HomeMemoryState extends State<HomeMemory> {
     final sure = await confirmForGood(
       this.context,
       title: "Clear what your agent remembers on ${this.widget.home.name}?",
-      body: "New chats there start without it.",
+      body: this.widget.erases
+          ? "New chats there start without it. Its earlier versions are "
+                "erased from your devices and our servers. This can't be "
+                "undone. Chats you already have keep what they started with."
+          : "New chats there start without it.",
       action: "Clear",
     );
     if (!sure) return;

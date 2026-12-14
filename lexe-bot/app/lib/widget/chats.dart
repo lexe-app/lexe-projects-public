@@ -24,7 +24,7 @@ import 'package:lexe_bot/widget/components.dart'
     show SectionLabel, Spinner, confirmForGood, isDesktop;
 import 'package:lexe_bot/widget/homes.dart'
     show HomeTile, haltOf, restartToUpdate, showPairDialog;
-import 'package:lexe_bot/widget/sync.dart' show inFirstSync;
+import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
 import 'package:lexe_bot/widget/verified.dart' show VerifiedLine, verifiedCheck;
 
 /// Opens chat `chat`, at block `at` if given, as a search hit opens its
@@ -83,6 +83,7 @@ class ChatsList extends StatelessWidget {
       builder: (context, _) {
         final chats = store.chats.value;
         final firstSync = inFirstSync(store.session.value);
+        final erases = erasesDeleted(store.session.value);
         final homes = store.homes.value;
         final credits = store.readCredit;
         final plan = planWanted(credits) == null ? null : this.plan;
@@ -179,6 +180,7 @@ class ChatsList extends StatelessWidget {
                       onOpen: () => this.onOpen(chats[i].id),
                       dispatch: store.dispatch,
                       exportChat: store.exportChat,
+                      erases: erases,
                     ),
                   ),
                 ),
@@ -454,6 +456,7 @@ class ChatTile extends StatelessWidget {
     required this.onOpen,
     required this.dispatch,
     required this.exportChat,
+    required this.erases,
   });
 
   final ChatSummary chat;
@@ -471,6 +474,9 @@ class ChatTile extends StatelessWidget {
 
   /// Saves a chat as a Markdown file.
   final Future<void> Function(String chat) exportChat;
+
+  /// Deleting it erases it, as its dialog then says.
+  final bool erases;
 
   Future<void> showMenuAt(BuildContext context, Offset position) async {
     final overlay =
@@ -496,7 +502,13 @@ class ChatTile extends StatelessWidget {
       case "export":
         await this.exportChat(this.chat.id);
       case "delete":
-        await deleteChat(context, this.dispatch, this.chat.id, this.chat.title);
+        await deleteChat(
+          context,
+          this.dispatch,
+          this.chat.id,
+          this.chat.title,
+          erases: this.erases,
+        );
     }
   }
 
@@ -616,19 +628,23 @@ Future<void> renameChat(
   dispatch(rs.RenameIntent(chat: chat, title: trimmed));
 }
 
-/// Asks to be sure, and deletes a chat.
+/// Asks to be sure, and deletes a chat. Only while lexe.bot `erases` deleted
+/// chats does the dialog say it is erased, and can't be undone.
 Future<void> deleteChat(
   BuildContext context,
   ValueChanged<rs.Intent> dispatch,
   String chat,
-  String title,
-) async {
+  String title, {
+  required bool erases,
+}) async {
   final confirmed = await confirmForGood(
     context,
     title: "Delete chat?",
-    body:
-        "“$title” disappears from your devices. What its agent did on the "
-        "computer stays.",
+    body: erases
+        ? "“$title” is erased from your devices and our servers. This can't "
+              "be undone. What its agent did on the computer stays."
+        : "“$title” disappears from your devices. What its agent did on the "
+              "computer stays.",
     action: "Delete",
   );
   if (confirmed) dispatch(rs.DeleteIntent(chat: chat));

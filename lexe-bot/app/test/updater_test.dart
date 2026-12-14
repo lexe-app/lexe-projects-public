@@ -319,5 +319,21 @@ void main() {
       expect(SparkleUpdater.takeDrafts(dataDir.path), isEmpty);
       expect(dataDir.listSync(), isEmpty);
     });
+
+    test("carries over no deleted chat's draft", () async {
+      answer({"kind": "ready", "version": "0.2.0-abc"});
+      final updater = (await SparkleUpdater.open(dataDir.path))!;
+      final t = TestStore()..signIn();
+      final a = chatSummary("a", "Look at my notes");
+      t.apply(ChatsUpdate(chats: [a, chatSummary("b", "Plan the trip")]));
+      t.store.drafts
+        ..["a"] = "Half a thought"
+        ..["b"] = "Pack light";
+
+      // Chat b is deleted, here or on another device.
+      t.apply(ChatsUpdate(chats: [a]));
+      await updater.install(t.store.drafts);
+      expect(SparkleUpdater.takeDrafts(dataDir.path), {"a": "Half a thought"});
+    });
   });
 }

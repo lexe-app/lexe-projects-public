@@ -261,6 +261,21 @@ SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
       ),
     );
 
+/// The ready account, where lexe.bot `erases` what is deleted or not.
+SessionUpdate erasing(bool erases) => SessionUpdate(
+  session: ReadySessionView(
+    account: AccountView(
+      number: readyAccount.number,
+      emailRefused: false,
+      changingPassword: false,
+      noRecoveryCode: false,
+      modelConsent: true,
+      erases: erases,
+      sync_: readyAccount.sync_,
+    ),
+  ),
+);
+
 /// A device's checks of the hosts, before it made any, and before its cloud
 /// home reported its checkers.
 const VerificationView unverified = VerificationView(

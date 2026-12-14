@@ -85,6 +85,7 @@ import 'package:lexe_bot/widget/mailed_code.dart'
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'package:lexe_bot/widget/models.dart' show ModelChoice, ModelsCaption;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
+import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
 
 /// Opens settings: a page on a phone, a dialog on a wide screen, scrolled to
 /// the disk of the home `diskOf` or to what the home `memoryOf` remembers if
@@ -232,6 +233,7 @@ class SettingsPage extends StatelessWidget {
                                 home: home,
                                 on: store.settings.value?.memory ?? true,
                                 dispatch: store.dispatch,
+                                erases: erasesDeleted(session),
                                 reveal: home.id == this.memoryOf,
                               ),
                             if (!removing(home))

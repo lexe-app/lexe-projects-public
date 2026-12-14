@@ -23,6 +23,14 @@ SyncView? syncOf(SessionView? session) => switch (session) {
 /// here until it ends.
 bool inFirstSync(SessionView? session) => syncOf(session)?.firstSync ?? false;
 
+/// Whether lexe.bot erases what is deleted, as a chat or a memory's earlier
+/// versions, as the log last said: not until the account is open and its
+/// log read.
+bool erasesDeleted(SessionView? session) => switch (session) {
+  ReadySessionView(:final account) => account.erases,
+  _ => false,
+};
+
 /// A quiet word while the device connects; nothing otherwise. While it is
 /// offline, [SyncOfflineLine] says why.
 class SyncNote extends StatelessWidget {

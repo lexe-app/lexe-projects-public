@@ -56,7 +56,7 @@ import 'package:lexe_bot/widget/homes.dart'
         unreachableWords,
         waitedFor;
 import 'package:lexe_bot/widget/sync.dart'
-    show SyncRefusedBanner, inFirstSync, syncOf;
+    show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
 import 'package:lexe_bot/widget/verified.dart' show VerifiedLine, verifiedCheck;
 
 /// The open chat, or a new chat's welcome when none is open.
@@ -537,6 +537,7 @@ class ChatHeader extends StatelessWidget {
                   chat: chat,
                   dispatch: store.dispatch,
                   exportChat: store.exportChat,
+                  erases: erasesDeleted(store.session.value),
                 ),
             ],
           ),
@@ -572,6 +573,7 @@ class _ChatMenu extends StatelessWidget {
     required this.chat,
     required this.dispatch,
     required this.exportChat,
+    required this.erases,
   });
 
   final ChatView chat;
@@ -579,6 +581,9 @@ class _ChatMenu extends StatelessWidget {
 
   /// Saves a chat as a Markdown file.
   final Future<void> Function(String chat) exportChat;
+
+  /// Deleting it erases it, as its dialog then says.
+  final bool erases;
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
@@ -595,7 +600,7 @@ class _ChatMenu extends StatelessWidget {
         case "export":
           this.exportChat(id);
         case "delete":
-          deleteChat(context, this.dispatch, id, title);
+          deleteChat(context, this.dispatch, id, title, erases: this.erases);
       }
     },
     itemBuilder: (context) => [

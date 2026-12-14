@@ -41,6 +41,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpenConnectState,
         PasswordChangedUpdate,
         QuestionBlockContent,
+        ReadySessionView,
         ReasoningBlockContent,
         RoutineView,
         RoutinesUpdate,
@@ -212,7 +213,8 @@ class ClientStore {
   /// drops the switch.
   ({String chat, String node})? _switched;
 
-  /// Each chat's unsent text in the composer; a new chat's under "".
+  /// Each chat's unsent text in the composer, by its id, until the chat is
+  /// deleted; a new chat's under "".
   final Map<String, String> drafts = {};
 
   /// Each composer's files, by the key of its draft, kept until sent.
@@ -513,6 +515,7 @@ class ClientStore {
       case SessionUpdate(:final session):
         this.session.value = session;
       case ChatsUpdate(:final chats):
+        this._forgetDropped(chats);
         this.chats.value = chats;
       case ChatUpdate(:final chat):
         // Another chat's blocks are gone; all of the new one's follow.
@@ -567,6 +570,28 @@ class ClientStore {
       case ErrorUpdate(:final error):
         this._errors.add(error);
     }
+  }
+
+  /// Forgets what the store keeps of each chat that `chats` drops from the
+  /// list: one deleted, here or on another device, or asked for and never
+  /// made. Its draft and files go, and the pictures kept, which may be its.
+  /// While the account isn't open the client lists no chats, which deletes
+  /// none.
+  void _forgetDropped(List<ChatSummary> chats) {
+    if (this.session.value is! ReadySessionView) return;
+    final listed = {for (final chat in chats) chat.id};
+    final dropped = [
+      for (final chat in this.chats.value)
+        if (!listed.contains(chat.id)) chat.id,
+    ];
+    if (dropped.isEmpty) return;
+    for (final chat in dropped) {
+      this.drafts.remove(chat);
+      // Its composer may still listen, and an upload under way finds its
+      // file gone.
+      this._files[chat]?.value = const [];
+    }
+    this._pictures.clear();
   }
 
   /// Makes `text` and `attachments` the draft under `draft`, and tells its

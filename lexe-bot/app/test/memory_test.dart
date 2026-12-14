@@ -1,12 +1,15 @@
 // What each home's agent remembers, in Settings over the fake's `signed_in`:
 // the cloud home's seeded memory and the machine home's empty one, an edit
 // saved or cancelled, the count and the refusal past the limit, Clear after
-// its question, the user's edits kept under the agent's change, the switch
-// off and on, and Settings opened at a home's block.
+// its question, which says the earlier versions are erased while lexe.bot
+// erases, the user's edits kept under the agent's change, the switch off
+// and on, and Settings opened at a home's block.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        HomeView,
+        HomesUpdate,
         Intent,
         MemoryAuthor,
         MemoryChange,
@@ -24,6 +27,7 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import 'fake.dart';
+import 'fixtures.dart' show TestStore, erasing, homes;
 
 /// The fake's seeded memory of "Cloud", which its agent wrote.
 const String cloudText =
@@ -293,6 +297,63 @@ void main() {
     await waitFor(tester, () => kept(store, "Cloud").text.isEmpty);
     expect(fieldText(tester, "Cloud"), "");
     expect(buttons(tester, "Cloud"), isEmpty);
+  });
+
+  testWidgets("Clear says the earlier versions are erased only while "
+      "lexe.bot erases what is deleted", (tester) async {
+    tester.view.physicalSize =
+        const Size(800, 3600) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    final t = TestStore()..signIn();
+    final cloud = homes.first;
+    t.apply(
+      HomesUpdate(
+        homes: [
+          HomeView(
+            id: cloud.id,
+            kind: cloud.kind,
+            name: cloud.name,
+            selected: cloud.selected,
+            connections: cloud.connections,
+            connect: cloud.connect,
+            files: cloud.files,
+            memory: const MemoryView(text: cloudText, maxLen: 8000),
+            secrets: cloud.secrets,
+            state: cloud.state,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpWidget(
+      AppearanceScope(
+        appearance: Appearance(ThemeMode.system),
+        child: MaterialApp(
+          theme: LxTheme.light(),
+          home: SettingsPage(store: t.store, onChat: (_) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const plain = "New chats there start without it.";
+    const erased =
+        "New chats there start without it. Its earlier versions are erased "
+        "from your devices and our servers. This can't be undone. Chats you "
+        "already have keep what they started with.";
+    for (final (erases, body) in [(false, plain), (true, erased)]) {
+      t.apply(erasing(erases));
+      await tester.pumpAndSettle();
+      await press(tester, "Cloud", "Clear");
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(body),
+        ),
+        findsOne,
+      );
+      await answer(tester, "Cancel");
+    }
+    expect(t.dispatched.whereType<SetMemoryIntent>(), isEmpty);
   });
 
   testWidgets("the user's edits stay as the agent changes the memory, with a "
