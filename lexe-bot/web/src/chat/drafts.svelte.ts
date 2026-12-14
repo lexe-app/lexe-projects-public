@@ -129,7 +129,7 @@ export class Draft {
   }
 }
 
-/** Each chat's draft, and a new chat's under "". */
+/** Each chat's draft, by its id, and a new chat's under "". */
 const drafts = new Map<string, Draft>();
 
 /** The draft of `chat`, or of a new chat. */
@@ -141,6 +141,15 @@ export function draftOf(chat: string | null): Draft {
     drafts.set(key, draft);
   }
   return draft;
+}
+
+/**
+ * Forgets `chat`'s draft, as the chat was deleted. A composer that still
+ * shows it shows it empty, and an upload under way finds its file gone.
+ */
+export function forgetDraft(chat: string): void {
+  drafts.get(chat)?.clear();
+  drafts.delete(chat);
 }
 
 export function isImage(file: ComposerFile): boolean {

@@ -158,6 +158,17 @@ export class TurnNotices {
     this.#shown.set(chat, notification);
   }
 
+  /**
+   * Forgets `chat`, as it was deleted: closes its notification, if this page
+   * made it, and counts it no more. With no service worker, one that the page
+   * made before a reload can't be reached.
+   */
+  forget(chat: string): void {
+    this.#withdraw(chat);
+    this.#began.delete(chat);
+    this.#finished.delete(chat);
+  }
+
   #withdraw(chat: string): void {
     this.unseen.delete(chat);
     this.#shown.get(chat)?.close();

@@ -41,6 +41,16 @@ export function withdraw(message: string): void {
   if (live.message === message) live.message = "";
 }
 
+/**
+ * Takes back all that was said or is still to be, which may quote a deleted
+ * chat.
+ */
+export function withdrawAll(): void {
+  for (const said of pending.values()) clearTimeout(said);
+  pending.clear();
+  live.message = "";
+}
+
 /** Announces what `update` changed in `before`, the open chat's blocks. */
 export function announceChanges(before: BlockList, update: BlocksUpdate): void {
   // A chat that opens shows its history, which isn't news.

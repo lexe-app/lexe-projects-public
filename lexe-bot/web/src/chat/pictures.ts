@@ -38,6 +38,11 @@ export function pictureBlob(file: AttachmentView): Promise<Blob> {
   return blob;
 }
 
+/** Forgets the pictures kept, which may be a deleted chat's. */
+export function forgetPictures(): void {
+  kept.clear();
+}
+
 /**
  * Draws picture `file` from memory: gives `drawn` its object URL once it is
  * downloaded, or calls `failed` if it can't be. The cleanup it returns, for

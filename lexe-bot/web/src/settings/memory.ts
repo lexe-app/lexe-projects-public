@@ -50,11 +50,20 @@ export function memoryIntro(home: HomeView): string {
   );
 }
 
-/** The question before clearing `home`'s memory. */
-export function clearDialog(home: HomeView): ConfirmOptions {
+/**
+ * The question before clearing `home`'s memory. Only while lexe.bot `erases`
+ * what is deleted does it say the earlier versions are erased, and can't be
+ * undone.
+ */
+export function clearDialog(home: HomeView, erases: boolean): ConfirmOptions {
+  const body = "New chats there start without it.";
   return {
     title: `Clear what your agent remembers on ${home.name}?`,
-    body: "New chats there start without it.",
+    body: erases
+      ? `${body} Its earlier versions are erased from your devices and our ` +
+        "servers. This can't be undone. Chats you already have keep what " +
+        "they started with."
+      : body,
     confirmLabel: "Clear",
   };
 }

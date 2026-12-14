@@ -3,13 +3,19 @@
 import type { SettingsView } from "../../wasm/lexe_bot_wasm.js";
 import { confirmDialog } from "../ui/confirm";
 import { day } from "./format";
-import { dispatch, views } from "./views.svelte";
+import { dispatch, erasesDeleted, views } from "./views.svelte";
 
-/** Deletes `chat`, once the user confirms. */
+/**
+ * Deletes `chat`, once the user confirms. Only while lexe.bot erases deleted
+ * chats does the dialog say it is erased, and can't be undone.
+ */
 export async function deleteChat(chat: { id: string; title: string }) {
   const ok = await confirmDialog({
     title: `Delete “${chat.title}”?`,
-    body: "It goes from all your devices. What the agent did stays done.",
+    body: erasesDeleted()
+      ? "It is erased from all your devices and from our servers, and can't " +
+        "be undone. What the agent did stays done."
+      : "It goes from all your devices. What the agent did stays done.",
     confirmLabel: "Delete",
   });
   if (ok) dispatch({ kind: "delete", chat: chat.id });

@@ -1,9 +1,11 @@
 <script lang="ts">
 import { onDestroy, onMount } from "svelte";
 import type { ErrorView } from "../wasm/lexe_bot_wasm.js";
+import { forgetDraft } from "./chat/drafts.svelte";
+import { forgetPictures } from "./chat/pictures";
 import { handBack } from "./credits/walletTab";
 import { resetDevice } from "./lib/actions";
-import { live } from "./lib/announce.svelte";
+import { live, withdrawAll } from "./lib/announce.svelte";
 import { makeClient, UnknownScenario } from "./lib/client";
 import { LOCAL_TZ } from "./lib/format";
 import { TurnNotices } from "./lib/notices.svelte";
@@ -11,6 +13,7 @@ import { navigate, parseRoute, router } from "./lib/router.svelte";
 import {
   connect,
   dispatch,
+  onChatGone,
   openRoutedChat,
   views,
 } from "./lib/views.svelte";
@@ -143,6 +146,18 @@ $effect(() => {
   const live = account?.sync.state.kind === "live";
   notices.follow(views.chats, views.blocks, live);
 });
+
+// What the page keeps of a chat goes with it, deleted here or elsewhere: its
+// draft and notification, and the pictures and words kept of any chat, which
+// may be its. Math's module, loaded once a formula shows, forgets its own.
+onDestroy(
+  onChatGone((chat) => {
+    forgetDraft(chat);
+    notices.forget(chat);
+    forgetPictures();
+    withdrawAll();
+  }),
+);
 
 /** A sign-up's or sign-in's code step, kept across a reload of this tab. */
 const codeStep = new CodeStep();

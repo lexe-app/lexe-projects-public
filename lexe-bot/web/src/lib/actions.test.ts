@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AccountView,
   Client,
   DepositView,
+  SessionView,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { verificationView } from "../test/verification";
-import { signOut } from "./actions";
+import { deleteChat, signOut } from "./actions";
 import { connect, views } from "./views.svelte";
 
 const confirmDialog = vi.hoisted(() =>
@@ -23,6 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  views.session = null;
   views.settings = null;
   confirmDialog.mockClear();
 });
@@ -68,5 +71,39 @@ describe("signing out", () => {
     // Not while the key isn't held yet, or no settings were read.
     expect(await body(settings({ kind: "working" }))).toBe(back);
     expect(await body(null)).toBe(back);
+  });
+});
+
+describe("deleting a chat", () => {
+  const goes = "It goes from all your devices. What the agent did stays done.";
+  const ready = (erases: boolean): SessionView => ({
+    kind: "ready",
+    account: { erases } as AccountView,
+  });
+
+  /** What the delete dialog says, with `session`. */
+  async function deleteBody(session: SessionView | null) {
+    views.session = session;
+    await deleteChat({ id: "ab".repeat(16), title: "Plan the trip" });
+    return confirmDialog.mock.lastCall?.[0].body;
+  }
+
+  it("says the chat is erased only while lexe.bot erases deleted chats", async () => {
+    expect(await deleteBody(ready(true))).toBe(
+      "It is erased from all your devices and from our servers, and can't " +
+        "be undone. What the agent did stays done.",
+    );
+    expect(await deleteBody(ready(false))).toBe(goes);
+  });
+
+  it("says it isn't erased until the account is open", async () => {
+    expect(await deleteBody(null)).toBe(goes);
+    const locked: SessionView = {
+      kind: "locked",
+      account: "1234 567 894",
+      error: null,
+      keep_unlocked: null,
+    };
+    expect(await deleteBody(locked)).toBe(goes);
   });
 });

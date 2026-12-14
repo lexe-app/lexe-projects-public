@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { changedLine, memoryCount, memoryLen } from "./memory";
+import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
+import { changedLine, clearDialog, memoryCount, memoryLen } from "./memory";
 
 describe("a memory's count", () => {
   it("measures bytes, as the core does", () => {
@@ -41,5 +42,22 @@ describe("who changed a memory", () => {
 
   it("is nothing before anyone wrote it", () => {
     expect(changedLine(null, now)).toBeNull();
+  });
+});
+
+describe("the question before a clear", () => {
+  const home = { name: "Cloud" } as HomeView;
+  const body = "New chats there start without it.";
+
+  it("says the earlier versions are erased only while lexe.bot erases", () => {
+    expect(clearDialog(home, true)).toEqual({
+      title: "Clear what your agent remembers on Cloud?",
+      body:
+        `${body} Its earlier versions are erased from your devices and our ` +
+        "servers. This can't be undone. Chats you already have keep what " +
+        "they started with.",
+      confirmLabel: "Clear",
+    });
+    expect(clearDialog(home, false).body).toBe(body);
   });
 });

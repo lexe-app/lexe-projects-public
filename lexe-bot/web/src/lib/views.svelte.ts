@@ -116,6 +116,7 @@ function apply(update: Update): void {
       views.session = update.session;
       break;
     case "chats":
+      forgetDropped(update.chats);
       views.chats = update.chats;
       break;
     case "chat": {
@@ -180,6 +181,33 @@ function apply(update: Update): void {
   }
 }
 
+/** What forgets what the page keeps of a chat, once it is gone. */
+const forgetters = new Set<(chat: string) => void>();
+
+/**
+ * Calls `forget` with each chat that goes from the list: one deleted, here
+ * or on another device, or asked for and never made. Gives what stops it.
+ */
+export function onChatGone(forget: (chat: string) => void): () => void {
+  forgetters.add(forget);
+  return () => forgetters.delete(forget);
+}
+
+/**
+ * Forgets each chat that `chats` drops from the list, and a message the core
+ * gave for its composer. While the account isn't open the core lists no
+ * chats, which deletes none.
+ */
+function forgetDropped(chats: ChatSummary[]): void {
+  if (views.session?.kind !== "ready") return;
+  const listed = new Set(chats.map((chat) => chat.id));
+  for (const { id } of views.chats) {
+    if (listed.has(id)) continue;
+    if (views.composer?.chat === id) views.composer = null;
+    for (const forget of forgetters) forget(id);
+  }
+}
+
 /**
  * Puts the open chat in the address bar, while a chat's page shows: in place
  * of a new chat's page or of a chat that went, else as a new entry.
@@ -216,4 +244,14 @@ export function awaitsSync(chat: string): boolean {
     views.session?.kind === "ready" ? views.session.account.sync : null;
   const reading = sync?.state.kind === "connecting" || sync?.first_sync;
   return !!reading && !views.chats.some((summary) => summary.id === chat);
+}
+
+/**
+ * Whether lexe.bot erases what is deleted, as a chat or a memory's earlier
+ * versions, as the log last said: not until the account is open and its log
+ * read.
+ */
+export function erasesDeleted(): boolean {
+  const session = views.session;
+  return session?.kind === "ready" && session.account.erases;
 }

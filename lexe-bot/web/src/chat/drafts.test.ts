@@ -150,3 +150,31 @@ describe("a draft's files", () => {
     expect(draft.empty).toBe(true);
   });
 });
+
+describe("a deleted chat's draft", () => {
+  it("goes, with its files, and only it", async () => {
+    vi.resetModules();
+    const { draftOf, forgetDraft } = await import("./drafts.svelte");
+    const upload = answerLater();
+    const draft = draftOf("a");
+    draft.text = "Half a thought";
+    await draft.attach([new File(["one"], "one.txt")]);
+    draftOf("b").fill("Pack light", [attached("two.txt")]);
+    await until(() => expect(client.attach).toHaveBeenCalledTimes(1));
+
+    forgetDraft("a");
+    expect(draft.empty).toBe(true);
+    expect(draftOf("a")).not.toBe(draft);
+    expect(draftOf("a").empty).toBe(true);
+    expect(draftOf("b").text).toBe("Pack light");
+    expect(draftOf("b").files).toHaveLength(1);
+
+    // The upload under way ends, and doesn't bring its file back. The next
+    // upload waits for it.
+    upload.resolve(attached("one.txt"));
+    client.attach.mockResolvedValueOnce(attached("three.txt"));
+    await draftOf("b").attach([new File(["three"], "three.txt")]);
+    await until(() => expect(draftOf("b").sendable).toBe(true));
+    expect(draft.files).toEqual([]);
+  });
+});
