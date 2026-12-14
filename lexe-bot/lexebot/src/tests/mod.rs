@@ -13,6 +13,7 @@ mod deleted;
 mod desktop;
 mod disk;
 mod early;
+mod erase;
 mod files;
 mod folders;
 mod forged;

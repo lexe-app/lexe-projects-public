@@ -1051,7 +1051,7 @@ async fn a_run_deletes_its_own_routine() {
 }
 
 /// Waits until no turn of `chat` runs.
-async fn ended(world: &World, chat: ChatId) {
+pub(super) async fn ended(world: &World, chat: ChatId) {
     world
         .until("the turn's end", |model| {
             (!model.running(&chat)).then_some(())
@@ -1070,7 +1070,7 @@ async fn all_ended(world: &World) {
 }
 
 /// How many runs of routine `id` the log has.
-fn runs(world: &World, id: RoutineId) -> usize {
+pub(super) fn runs(world: &World, id: RoutineId) -> usize {
     test_utils::records(&world.backend, &world.account)
         .into_iter()
         .filter(|record| match &record.body {

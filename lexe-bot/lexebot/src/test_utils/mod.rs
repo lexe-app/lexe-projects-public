@@ -35,11 +35,15 @@ use lexe_bot_agent::{
     tools::Tool,
 };
 use lexe_bot_core::{
-    api::{self, HomeConfig, SealedRecord},
+    api::{
+        self, BotErrorKind, HomeConfig, LogEntry, PurgeRequest, SealedHusk,
+        SealedRecord,
+    },
     ids::{AccountNumber, HomeId, ModelId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, StretchedPassword},
     log::{
-        Body, Home, HomeKind, Prompt, Record, RecordRef, Usage, model::Model,
+        Body, Home, HomeKind, Prompt, Record, RecordRef, Usage, erase,
+        model::Model,
     },
     seal::LogKey,
 };
@@ -259,6 +263,14 @@ impl Device {
 
     /// Seals `body` as this device's next record, without appending it.
     pub fn seal(&mut self, body: Body) -> (RecordRef, SealedRecord) {
+        let sealed = self.seal_next(body);
+        self.n += 1;
+        sealed
+    }
+
+    /// Seals `body` as this device's next record, which it doesn't count
+    /// until the log has it.
+    fn seal_next(&self, body: Body) -> (RecordRef, SealedRecord) {
         let record = Record {
             v: Record::VERSION,
             epoch: self.epoch,
@@ -267,7 +279,6 @@ impl Device {
             at: crate::time::now_ms(),
             body,
         };
-        self.n += 1;
         let sealed = self
             .key
             .seal_record(&mut SysRng::new(), &self.signer, &record)
@@ -310,6 +321,92 @@ impl Device {
         re
     }
 
+    /// Erases what the fake's log owes, a batch at a time, as a device does,
+    /// planning again if the log moves on meanwhile, and returns the
+    /// sequence numbers of the records it erased.
+    pub fn erase(
+        &mut self,
+        backend: &FakeBackend,
+        account: &Account,
+    ) -> Vec<u64> {
+        let mut erased = Vec::new();
+        while let Some(erasure) = self.plan(backend, account) {
+            let seqs = erasure.husks.iter().map(|(seq, _)| *seq);
+            let seqs = seqs.collect::<Vec<_>>();
+            match self.purge(backend, erasure) {
+                Ok(_) => erased.extend(seqs),
+                Err(BotErrorKind::LogMoved) => (),
+                Err(kind) => panic!("The purge was refused: {kind:?}"),
+            }
+        }
+        erased
+    }
+
+    /// What the fake's log owes to erase first, as a device plans it, unless
+    /// it owes nothing.
+    pub fn plan(
+        &self,
+        backend: &FakeBackend,
+        account: &Account,
+    ) -> Option<Erasure> {
+        let log = backend.log();
+        let (model, _) = read_log(&log, backend.epochs().read, account);
+        let owed = model.owed().batch();
+        if owed.is_empty() {
+            return None;
+        }
+        let husks = owed.seqs().iter().map(|&seq| {
+            let sealed = &log[seq as usize - 1].data.0;
+            let signed = self.key.open_record(sealed).unwrap();
+            let hash = sha256::digest(sealed).to_array();
+            let husk = erase::husk(&signed, seq, hash).expect("Owed");
+            (seq, husk)
+        });
+        Some(Erasure {
+            after: log.len() as u64,
+            husks: husks.collect(),
+            purge: owed.purge(),
+        })
+    }
+
+    /// Sends `erasure` as this device's purge, which its key signs with
+    /// each husk, and returns the purge's sequence number.
+    pub fn purge(
+        &mut self,
+        backend: &FakeBackend,
+        erasure: Erasure,
+    ) -> Result<u64, BotErrorKind> {
+        let Erasure {
+            after,
+            husks,
+            purge,
+        } = erasure;
+        let mut rng = SysRng::new();
+        let husks = husks
+            .into_iter()
+            .map(|(seq, husk)| {
+                let data = self.key.seal_record(&mut rng, &self.signer, &husk);
+                let data = SealedRecord(data.unwrap());
+                SealedHusk { seq, data }
+            })
+            .collect();
+        let blobs = match &purge {
+            Body::Purge { blobs, .. } => blobs.clone(),
+            _ => Vec::new(),
+        };
+        let (_, purge) = self.seal_next(purge);
+        let request = PurgeRequest {
+            epoch: self.epoch,
+            after,
+            purge,
+            husks,
+            blobs,
+        };
+        let purged = backend.purge(request)?;
+        self.n += 1;
+        Ok(purged.seq)
+    }
+
     /// Adds home `home` to the account.
     pub fn add_home(
         &mut self,
@@ -330,6 +427,15 @@ impl Device {
     }
 }
 
+/// What a device sends to erase what the log owes ([`Device::plan`]): the
+/// husks, unsealed, by the sequence number each stands at, and the purge
+/// that names them, planned on the log through `after`.
+pub struct Erasure {
+    pub after: u64,
+    pub husks: Vec<(u64, Record)>,
+    pub purge: Body,
+}
+
 /// The fake's log, read into a model as a client would.
 pub fn model(backend: &FakeBackend, account: &Account) -> Model {
     read(backend, account).0
@@ -342,11 +448,20 @@ pub fn records(backend: &FakeBackend, account: &Account) -> Vec<Record> {
 
 /// The fake's log read into a model, and the records it accepted.
 fn read(backend: &FakeBackend, account: &Account) -> (Model, Vec<Record>) {
+    read_log(&backend.log(), backend.epochs().read, account)
+}
+
+/// `log`, of `epoch`, read into a model, and the records it accepted.
+fn read_log(
+    log: &[LogEntry],
+    epoch: u32,
+    account: &Account,
+) -> (Model, Vec<Record>) {
     let key = account.log_key();
     let account_pk = *account.account_key().public_key();
-    let mut model = Model::new(account_pk, backend.epochs().read);
+    let mut model = Model::new(account_pk, epoch);
     let mut accepted = Vec::new();
-    for entry in backend.log() {
+    for entry in log {
         match key.open_record(&entry.data.0) {
             Ok(record) => accepted.extend(model.apply(entry.seq, record).ok()),
             Err(_) => drop(model.apply_unreadable(entry.seq)),

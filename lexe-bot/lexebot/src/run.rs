@@ -60,6 +60,7 @@ use crate::{
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
+    uploads,
     user_secrets::{self, SecretSource},
     web::{
         self,
@@ -425,11 +426,13 @@ impl Running {
             secret.derive_agent_key_pair(),
         ));
 
+        let log_key = secret.derive_log_key();
         let (replica, pairing) = match &place {
             Place::Machine { state_dir, .. } => {
                 start::create_state_dir(state_dir)?;
+                let path = state_dir.join(MachineFiles::REPLICA);
                 let replica =
-                    Replica::open(&state_dir.join(MachineFiles::REPLICA))
+                    Replica::open(&path, &log_key, &config.account_pk)
                         .context("Failed to open the replica")?;
                 let pairing =
                     Pairing::open(&state_dir.join(MachineFiles::PAIRED))
@@ -504,7 +507,7 @@ impl Running {
         let log = HomeLog::new(
             WriterId::from(id),
             home_key,
-            secret.derive_log_key(),
+            log_key,
             config.account_pk,
             backend.clone(),
             replica,
@@ -722,7 +725,9 @@ impl Running {
         let mut serving = vec![
             tasks.spawn(home.log.clone().follow()),
             tasks.spawn(home.log.clone().write()),
+            tasks.spawn(home.log.clone().take_husks()),
             tasks.spawn(helpers::check_mark(home.clone(), began)),
+            tasks.spawn(uploads::remove_erased(home.clone())),
         ];
         serving.extend(proxy_task);
         serving.extend(search_task);

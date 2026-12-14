@@ -20,14 +20,20 @@
 //! first response, built from the log as read, and stream the words. A
 //! client can start a halted home over, which forgets its replica or its
 //! mark and reads the log anew.
+//!
+//! A device may erase records, each in place by its husk, which a home
+//! reads as the record it stands for and hashes as that record
+//! ([`erase::entry_hash`]), so that its checks hold across an erase. A
+//! `purge` record names them: a machine home takes their husks into its
+//! replica, and every home removes the files that the purge names.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{File, OpenOptions},
     future::Future,
     io::{self, Read, Write},
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex, RwLock, Weak},
     time::{Duration, Instant},
@@ -39,7 +45,7 @@ use lexe_bot_core::{
     ids::{BlobHash, ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, REPLICA_VERSION, Record, RecordRef, SignedRecord,
+        Body, REPLICA_VERSION, Record, RecordRef, SignedRecord, erase,
         model::{Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -63,6 +69,8 @@ pub struct HomeLog {
     /// Signs this home's records.
     signer: HomeKey,
     key: LogKey,
+    /// The account's key, whose signature a husk needs.
+    account_pk: ed25519::PublicKey,
     backend: Arc<Backend>,
     seen: RwLock<Seen>,
     /// The last sequence number applied.
@@ -76,6 +84,11 @@ pub struct HomeLog {
     /// next batch goes out.
     mine: Mutex<BTreeMap<u64, Weak<Awaited>>>,
     replica: Option<Mutex<Replica>>,
+    /// The records that accepted purges named, for a machine home to
+    /// replace with their husks in its replica.
+    named: watch::Sender<BTreeSet<u64>>,
+    /// The files that accepted purges named, for the home to remove.
+    erased: watch::Sender<BTreeSet<BlobHash>>,
     /// How many records a home with a replica reads that no writer signed,
     /// or that don't open, before it halts: the replica keeps their hashes.
     max_unauthentic: u64,
@@ -95,8 +108,8 @@ pub struct HomeLog {
 type Applied = ([u8; 32], Result<(), Rejection>);
 
 /// What became of an append's records, by `n`, as the model applies them:
-/// the hash of the first ciphertext seen with that `n`, and whether the
-/// model took it.
+/// the hash of the first entry seen with that `n` ([`erase::entry_hash`]),
+/// and whether the model took it.
 #[derive(Default)]
 struct Awaited(Mutex<BTreeMap<u64, Applied>>);
 
@@ -144,8 +157,8 @@ struct Seen {
     /// When each routine's latest record that the model took was written,
     /// in unix milliseconds by the home's clock, as only homes write them.
     changed: BTreeMap<RoutineId, u64>,
-    /// The last record read: its sequence number and its ciphertext's
-    /// hash, which a read again must match.
+    /// The last record read: its sequence number and its entry's hash
+    /// ([`erase::entry_hash`]), which a read again must match.
     last: Option<(u64, [u8; 32])>,
     /// The same of the replica's last record before it was rebuilt, which
     /// the log must still hold.
@@ -194,8 +207,8 @@ impl Seen {
         }
     }
 
-    /// Notes that the record at `seq`, whose ciphertext's hash is `hash`,
-    /// is the last read.
+    /// Notes that the record at `seq`, whose entry's hash is `hash`, is the
+    /// last read.
     fn note_read(&mut self, seq: u64, hash: [u8; 32]) {
         self.last = Some((seq, hash));
         if let Some(chain) = &mut self.chain {
@@ -206,8 +219,8 @@ impl Seen {
         }
     }
 
-    /// Whether the record at `seq`, whose ciphertext's hash is `hash`, is
-    /// the model's next. A record read again must be the last one read, or
+    /// Whether the record at `seq`, whose entry's hash is `hash`, is the
+    /// model's next. A record read again must be the last one read, or
     /// the mark, or the backend changed it, which is the error.
     fn next(&self, seq: u64, hash: [u8; 32]) -> Result<bool, ()> {
         let mut read = self.last.into_iter().chain(self.mark);
@@ -315,6 +328,7 @@ impl HomeLog {
             me,
             signer,
             key,
+            account_pk,
             backend,
             checked: watch::channel(chain.is_none()).0,
             seen: RwLock::new(Seen::new(account_pk, epoch, mark, chain)),
@@ -323,6 +337,8 @@ impl HomeLog {
             writer: Mutex::new(Some(writer)),
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
+            named: watch::channel(BTreeSet::new()).0,
+            erased: watch::channel(BTreeSet::new()).0,
             max_unauthentic,
             max_replica_bytes,
             halted: watch::channel(None).0,
@@ -590,7 +606,9 @@ impl HomeLog {
         let Queued { awaited, taken } = queued;
         let (ns, hashes) = taken.await.map_err(|_| AppendError::Stopped)??;
 
-        // The model must take each, and not another record with its `n`.
+        // The model must take each, and not another record with its `n`. One
+        // that a device erased before the home read it back shows as its
+        // husk, which carries its hash.
         let outcomes = self.outcomes(&awaited, ns.clone()).await?;
         for (hash, (theirs, outcome)) in hashes.iter().zip(outcomes) {
             if theirs != *hash {
@@ -723,6 +741,8 @@ impl HomeLog {
                 mine.extend(ns.clone().map(|n| (n, awaited.clone())));
             }
         }
+        // A home's record is no husk, so its entry's hash is its
+        // ciphertext's.
         let hashes = sealed
             .iter()
             .map(|record| sha256::digest(&record.0).to_array())
@@ -1016,13 +1036,153 @@ impl HomeLog {
         BackendError::Broken(why.to_owned())
     }
 
+    /// Waits for files that accepted purges named, and takes them: those
+    /// of every purge the home reads, its replica's at the start included.
+    pub async fn erased(&self) -> BTreeSet<BlobHash> {
+        helpers::take(&self.erased).await
+    }
+
+    /// A machine home's: replaces each record of its replica that an
+    /// accepted purge named with the husk the log holds there now, but those
+    /// it holds as husks already. The purges it holds name them again at
+    /// each start, so a stop between a purge and its husks leaves none
+    /// behind. A husk that isn't of the record held halts the home, as a
+    /// changed log does. Run once.
+    pub async fn take_husks(self: Arc<Self>) {
+        let Some(replica) = &self.replica else {
+            return;
+        };
+        let mut backoff = Backoff::new();
+        loop {
+            let named = tokio::select! {
+                named = helpers::take(&self.named) => named,
+                _ = self.ended() => return,
+            };
+            let took = tokio::select! {
+                took = self.replace_named(replica, &named) => took,
+                _ = self.ended() => return,
+            };
+            if let Err(error) = took {
+                tracing::warn!(
+                    "Failed to take erased records' husks: {error:#}"
+                );
+                self.named.send_modify(|seqs| seqs.extend(named));
+                tokio::select! {
+                    () = backoff.wait() => (),
+                    _ = self.ended() => return,
+                }
+            }
+        }
+    }
+
+    /// Replaces the records `named` in `replica` with the log's husks of
+    /// them, but those it holds as husks already.
+    async fn replace_named(
+        &self,
+        replica: &Mutex<Replica>,
+        named: &BTreeSet<u64>,
+    ) -> anyhow::Result<()> {
+        let (key, account_pk) = (&self.key, &self.account_pk);
+        let held = replica.lock().unwrap().entries_at(named)?;
+        let held = held
+            .into_iter()
+            .filter(|(seq, kept)| !kept.is_husk(*seq, key, account_pk))
+            .collect::<BTreeMap<_, _>>();
+        if held.is_empty() {
+            return Ok(());
+        }
+        let mut fetched = self.fetch(held.keys().copied()).await?;
+
+        let mut husks = BTreeMap::new();
+        for (seq, kept) in held {
+            let data = fetched.remove(&seq).expect("Each was fetched");
+            if !self.is_husk_of(seq, &kept, &data) {
+                tracing::debug!("Record {seq} isn't the husk of the one read");
+                let detail = "an erased record isn't the husk of the one read";
+                self.halt(Self::CHANGED_LOG, detail);
+                return Ok(());
+            }
+            // Of a record that didn't open, or that no writer signed, the
+            // replica keeps the hash alone, which its husk carries.
+            if let Kept::Record(_) = kept {
+                husks.insert(seq, data);
+            }
+        }
+        let seqs = husks.keys().copied().collect::<Vec<_>>();
+        replica.lock().unwrap().replace(husks)?;
+        tracing::debug!("Took the husks of records {seqs:?}");
+        Ok(())
+    }
+
+    /// The log's records at `seqs`, read again.
+    async fn fetch(
+        &self,
+        seqs: impl IntoIterator<Item = u64>,
+    ) -> Result<BTreeMap<u64, Vec<u8>>, BackendError> {
+        let mut left = seqs.into_iter().collect::<BTreeSet<_>>();
+        let mut fetched = BTreeMap::new();
+        let mut limit = Self::READ_LIMIT;
+        while let Some(&first) = left.first() {
+            // The numbers that follow `first` with no gap, up to the limit.
+            let run = left.iter().zip(first..).take_while(|(s, n)| **s == *n);
+            let count = run.count().min(limit as usize) as u32;
+            // A body too long to take is asked for again with fewer records.
+            let read = match self.backend.read(first - 1, count).await {
+                Err(BackendError::TooLong { .. }) if limit > 1 => {
+                    limit /= 2;
+                    continue;
+                }
+                read => read?,
+            };
+            self.check_epoch(read.epoch)?;
+            if read.records.first().map(|entry| entry.seq) != Some(first) {
+                let why = "The backend's log lacks an erased record";
+                return Err(self.broken(why));
+            }
+            for entry in read.records {
+                if !left.remove(&entry.seq) {
+                    break;
+                }
+                fetched.insert(entry.seq, entry.data.0);
+            }
+        }
+        Ok(fetched)
+    }
+
+    /// Whether `data`, the log's record at `seq` now, is the husk of
+    /// `held`, what the replica holds there, which is no husk. Of a record
+    /// kept as its hash alone, only the hash can be checked.
+    fn is_husk_of(&self, seq: u64, held: &Kept, data: &[u8]) -> bool {
+        let account_pk = &self.account_pk;
+        let Ok(husk) = self.key.open_record(data) else {
+            return false;
+        };
+        match held {
+            Kept::Record(sealed) => {
+                let Ok(held) = self.key.open_record(sealed) else {
+                    return false;
+                };
+                let hash = sha256::digest(sealed).to_array();
+                erase::replaces(account_pk, seq, &husk, &held, hash)
+            }
+            Kept::Hash(hash) => husk.husk_hash(account_pk, seq) == Some(*hash),
+        }
+    }
+
     /// Applies the record at `seq`, the model's next, whose ciphertext is
     /// `data`, keeping it in the replica if `keep`: all of an authentic
     /// record, one the model accepted or rejected, and only the hash of one
     /// that no writer signed or that doesn't open. A record read again must
-    /// be the one read, or the home halts.
+    /// be the one read, by its entry's hash, which a husk shares with the
+    /// record it replaced, or the home halts.
     fn apply(&self, seq: u64, data: &[u8], keep: bool) {
-        let hash = sha256::digest(data).to_array();
+        let opened = self.key.open_record(data);
+        let hash = erase::entry_hash(
+            &self.account_pk,
+            seq,
+            data,
+            opened.as_ref().ok(),
+        );
         let mut seen = self.seen.write().unwrap();
         match seen.next(seq, hash) {
             Ok(true) if self.halted().is_none() => (),
@@ -1033,7 +1193,7 @@ impl HomeLog {
                 return self.halt(Self::CHANGED_LOG, &detail);
             }
         }
-        let authentic = match self.key.open_record(data) {
+        let authentic = match opened {
             Ok(record) => self.reduce(&mut seen, seq, record, hash),
             Err(error) => {
                 tracing::warn!("Record {seq} doesn't open: {error}");
@@ -1105,6 +1265,8 @@ impl HomeLog {
                     Body::Routine { routine, .. } => {
                         seen.changed.insert(routine.id, record.at);
                     }
+                    Body::Purge { seqs, blobs } =>
+                        self.note_purge(seq, seqs, blobs),
                     _ => (),
                 }
                 (record.as_ref(), Ok(()))
@@ -1120,6 +1282,19 @@ impl HomeLog {
             }
         }
         true
+    }
+
+    /// Notes what the accepted purge at `seq` named: its records, for a
+    /// machine home to replace in its replica ([`Self::take_husks`]), and
+    /// its files, for the home to remove ([`Self::erased`]).
+    fn note_purge(&self, seq: u64, runs: &[(u64, u64)], blobs: &[BlobHash]) {
+        let files = blobs.len();
+        tracing::debug!("Purge {seq} names records {runs:?} and {files} files");
+        if self.replica.is_some() {
+            let named = runs.iter().flat_map(|&(first, n)| first..first + n);
+            self.named.send_modify(|seqs| seqs.extend(named));
+        }
+        self.erased.send_modify(|erased| erased.extend(blobs));
     }
 
     /// Tells the waiters that record `seq` is applied, unless a home with a
@@ -1183,6 +1358,7 @@ impl Drop for Stuck<'_> {
 /// to be read again, and the whole of one that a reader of another
 /// [`REPLICA_VERSION`] laid out.
 pub struct Replica {
+    path: PathBuf,
     /// Opened to append.
     file: File,
     /// How long the file is.
@@ -1219,12 +1395,35 @@ pub enum Kept {
 }
 
 impl Kept {
-    /// The hash of the record's ciphertext.
-    fn hash(&self) -> [u8; 32] {
+    /// Its hash as the entry at `seq` ([`erase::entry_hash`]), which `key`
+    /// opens and `account_pk` checks.
+    fn hash(
+        &self,
+        seq: u64,
+        key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+    ) -> [u8; 32] {
         match self {
-            Self::Record(data) => sha256::digest(data).to_array(),
+            Self::Record(data) => {
+                let opened = key.open_record(data).ok();
+                erase::entry_hash(account_pk, seq, data, opened.as_ref())
+            }
             Self::Hash(hash) => *hash,
         }
+    }
+
+    /// Whether it is a husk that holds at `seq`.
+    fn is_husk(
+        &self,
+        seq: u64,
+        key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+    ) -> bool {
+        let Self::Record(data) = self else {
+            return false;
+        };
+        key.open_record(data)
+            .is_ok_and(|signed| signed.husk_hash(account_pk, seq).is_some())
     }
 }
 
@@ -1250,9 +1449,14 @@ impl Replica {
     /// Opens the replica at `path`, keeping its entries from sequence
     /// number 1 on, up to the first that doesn't follow or is torn. One
     /// that a reader of another [`REPLICA_VERSION`] laid out is dropped,
-    /// keeping its last entry as the mark. One that holds nothing is left
-    /// empty and unstamped until it [stamps its epoch](Self::stamp_epoch).
-    pub fn open(path: &Path) -> io::Result<Self> {
+    /// keeping its last entry as the mark, hashed with `key` and
+    /// `account_pk` ([`Kept::hash`]). One that holds nothing is left empty
+    /// and unstamped until it [stamps its epoch](Self::stamp_epoch).
+    pub fn open(
+        path: &Path,
+        key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+    ) -> io::Result<Self> {
         let mut data = Vec::new();
         if let Ok(mut file) = File::open(path) {
             file.read_to_end(&mut data)?;
@@ -1279,8 +1483,9 @@ impl Replica {
             Some(epoch) if version != REPLICA_VERSION => {
                 // Of a layout this build knows, the last entry is the mark.
                 if version < REPLICA_VERSION {
-                    let last =
-                        entries.last().map(|(seq, kept)| (*seq, kept.hash()));
+                    let last = entries.last().map(|(seq, kept)| {
+                        (*seq, kept.hash(*seq, key, account_pk))
+                    });
                     mark = mark
                         .into_iter()
                         .chain(last)
@@ -1300,12 +1505,11 @@ impl Replica {
                 Self::STAMP_LEN + read
             }
         };
-        let file =
-            helpers::private(OpenOptions::new().create(true).append(true))
-                .open(path)?;
+        let file = Self::open_to_append(path)?;
         let len = len as u64;
         file.set_len(len)?;
         Ok(Self {
+            path: path.to_owned(),
             file,
             len,
             entries,
@@ -1368,6 +1572,12 @@ impl Replica {
         std::fs::rename(&new, path)
     }
 
+    /// The file at `path`, opened to append, made if missing.
+    fn open_to_append(path: &Path) -> io::Result<File> {
+        helpers::private(OpenOptions::new().create(true).append(true))
+            .open(path)
+    }
+
     /// Stamps the empty replica with `epoch`, the log's, once read. A torn
     /// stamp is no stamp, which leaves the replica empty when it opens.
     fn stamp_epoch(&mut self, epoch: u32) -> io::Result<()> {
@@ -1425,6 +1635,14 @@ impl Replica {
         if self.epoch.is_none() {
             return Err(io::Error::other("The replica has no epoch yet"));
         }
+        let entry = Self::entry(seq, kept)?;
+        self.file.write_all(&entry)?;
+        self.len += entry.len() as u64;
+        Ok(())
+    }
+
+    /// `kept`'s entry, at `seq`, as the file lays it out.
+    fn entry(seq: u64, kept: &Kept) -> io::Result<Vec<u8>> {
         let (body, flag) = match kept {
             Kept::Record(data) => (data.as_slice(), 0),
             Kept::Hash(hash) => (hash.as_slice(), Self::HASH_ONLY),
@@ -1434,9 +1652,37 @@ impl Replica {
             .filter(|len| len & Self::HASH_ONLY == 0)
             .ok_or_else(|| io::Error::other("Too long to keep"))?;
         let len = (len | flag).to_be_bytes();
-        let entry = [&seq.to_be_bytes()[..], &len, body].concat();
-        self.file.write_all(&entry)?;
-        self.len += entry.len() as u64;
+        Ok([&seq.to_be_bytes()[..], &len, body].concat())
+    }
+
+    /// Its entries at `seqs`, as the file holds them now.
+    fn entries_at(
+        &self,
+        seqs: &BTreeSet<u64>,
+    ) -> io::Result<BTreeMap<u64, Kept>> {
+        let data = std::fs::read(&self.path)?;
+        let (entries, _) = Self::entries(helpers::after_stamp(&data));
+        let entries = entries.into_iter();
+        Ok(entries.filter(|(seq, _)| seqs.contains(seq)).collect())
+    }
+
+    /// Replaces its entries at the sequence numbers of `husks` with them. It
+    /// writes the file anew, as [`Self::restamp`] does, so that a crash
+    /// leaves the old file or the new one.
+    fn replace(&mut self, mut husks: BTreeMap<u64, Vec<u8>>) -> io::Result<()> {
+        let epoch = self
+            .epoch
+            .ok_or_else(|| io::Error::other("The replica has no epoch yet"))?;
+        let data = std::fs::read(&self.path)?;
+        let (entries, _) = Self::entries(helpers::after_stamp(&data));
+        let mut laid_out = Vec::new();
+        for (seq, kept) in entries {
+            let kept = husks.remove(&seq).map_or(kept, Kept::Record);
+            laid_out.extend(Self::entry(seq, &kept)?);
+        }
+        Self::restamp(&self.path, self.mark, epoch, &laid_out)?;
+        self.file = Self::open_to_append(&self.path)?;
+        self.len = (Self::STAMP_LEN + laid_out.len()) as u64;
         Ok(())
     }
 }
@@ -1452,6 +1698,20 @@ mod helpers {
             options.mode(0o600);
         }
         options
+    }
+
+    /// The entries of `data`, a replica of this build's, past its stamp.
+    pub(super) fn after_stamp(data: &[u8]) -> &[u8] {
+        data.get(Replica::STAMP_LEN..).unwrap_or_default()
+    }
+
+    /// Waits until `pending` holds something, and takes it all.
+    pub(super) async fn take<T: Ord>(
+        pending: &watch::Sender<BTreeSet<T>>,
+    ) -> BTreeSet<T> {
+        let mut changes = pending.subscribe();
+        let _ = changes.wait_for(|pending| !pending.is_empty()).await;
+        pending.send_replace(BTreeSet::new())
     }
 
     /// What kind of record `body` makes, as its `kind` names it.
@@ -1485,7 +1745,15 @@ mod test {
     use lexe_bot_core::log::samples::Sample;
 
     use super::*;
-    use crate::test_utils::backend::FakeBackend;
+    use crate::test_utils::{Account, backend::FakeBackend};
+
+    /// The replica at `path`, of a log of the test account's.
+    fn open(path: &Path) -> Replica {
+        let account = Account::new();
+        let account_key = account.account_key();
+        let account_pk = account_key.public_key();
+        Replica::open(path, &account.log_key(), account_pk).unwrap()
+    }
 
     /// Every sample log of the core's reads, through a home's log, to the
     /// summary beside it, and again from the replica, which kept only the
@@ -1509,7 +1777,14 @@ mod test {
                     sample.log_key(),
                     sample.account_pk(),
                     Arc::new(backend),
-                    Some(Replica::open(&path).unwrap()),
+                    Some(
+                        Replica::open(
+                            &path,
+                            &sample.log_key(),
+                            &sample.account_pk(),
+                        )
+                        .unwrap(),
+                    ),
                     Limits::default(),
                 );
                 log.catch_up().await.unwrap();
@@ -1533,7 +1808,7 @@ mod test {
     fn the_replica_keeps_what_reads_cleanly() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("replica");
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert!(replica.take_entries().is_empty());
         replica.stamp_epoch(0).unwrap();
         let one = Kept::Record(b"one".to_vec());
@@ -1542,7 +1817,7 @@ mod test {
         replica.append(2, &two).unwrap();
         drop(replica);
 
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         let entries = replica.take_entries();
         assert_eq!(entries, [(1, one), (2, two)]);
         // A torn entry, then one out of order, are dropped.
@@ -1550,12 +1825,12 @@ mod test {
         replica.file.write_all(&[0, 0, 0]).unwrap();
         drop(replica);
         let len = fs::metadata(&path).unwrap().len();
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert_eq!(replica.take_entries().len(), 3);
         assert_eq!(fs::metadata(&path).unwrap().len(), len - 3);
         replica.append(5, &Kept::Record(b"five".to_vec())).unwrap();
         drop(replica);
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert_eq!(replica.take_entries().len(), 3);
     }
 
@@ -1576,7 +1851,7 @@ mod test {
             [entry(1, b"one", 0), entry(2, &[2; 32], Replica::HASH_ONLY)]
                 .concat();
         fs::write(&path, &unstamped).unwrap();
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert_eq!(replica.take_entries(), [(1, one), (2, two.clone())]);
         assert_eq!(replica.mark, None);
         drop(replica);
@@ -1591,12 +1866,12 @@ mod test {
         ]
         .concat();
         fs::write(&path, stamped).unwrap();
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert!(replica.take_entries().is_empty());
         assert_eq!(replica.mark, Some((2, [2; 32])));
         replica.append(1, &Kept::Hash([1; 32])).unwrap();
         drop(replica);
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert_eq!(replica.take_entries(), [(1, Kept::Hash([1; 32]))]);
         assert_eq!(replica.mark, Some((2, [2; 32])));
         drop(replica);
@@ -1607,7 +1882,7 @@ mod test {
         newer[8..12].copy_from_slice(&(REPLICA_VERSION + 1).to_be_bytes());
         newer.extend(entry(2, b"two in a newer layout", 0));
         fs::write(&path, newer).unwrap();
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert!(replica.take_entries().is_empty());
         assert_eq!(replica.mark, Some((2, [2; 32])));
         let len = fs::metadata(&path).unwrap().len();
@@ -1653,7 +1928,7 @@ mod test {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("replica");
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         replica.stamp_epoch(0).unwrap();
         replica.append(1, &Kept::Record(b"one".to_vec())).unwrap();
         drop(replica);
@@ -1678,7 +1953,7 @@ mod test {
 
         for kept in [[&stamp[..], &entry[..]].concat(), entry.clone()] {
             fs::write(&path, &kept).unwrap();
-            let mut replica = Replica::open(&path).unwrap();
+            let mut replica = open(&path);
             assert_eq!(replica.epoch, Some(0));
             assert_eq!(replica.take_entries(), slice::from_ref(&one));
             drop(replica);
@@ -1688,20 +1963,20 @@ mod test {
             assert_eq!(stamp[..8], *b"lexebot2");
             assert_eq!(stamp[52..], 0u32.to_be_bytes());
             assert_eq!(entries, entry);
-            let mut replica = Replica::open(&path).unwrap();
+            let mut replica = open(&path);
             assert_eq!(replica.epoch, Some(0));
             assert_eq!(replica.take_entries(), slice::from_ref(&one));
         }
 
         fs::write(&path, &stamp).unwrap();
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert_eq!(replica.epoch, None);
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
         replica.append(1, &one.1).unwrap_err();
         replica.stamp_epoch(3).unwrap();
         replica.append(1, &one.1).unwrap();
         drop(replica);
-        let mut replica = Replica::open(&path).unwrap();
+        let mut replica = open(&path);
         assert_eq!(replica.epoch, Some(3));
         assert_eq!(replica.take_entries(), [one]);
     }

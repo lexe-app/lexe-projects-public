@@ -283,7 +283,7 @@ pub(super) fn status(running: &Running) -> (ToClient, ClientId) {
 
 /// Starts a cloud home again, and checks that it halts for `why` and
 /// stays halted: it writes nothing, to the log or to its mark.
-async fn assert_cloud_halts(world: &World, why: &str) {
+pub(super) async fn assert_cloud_halts(world: &World, why: &str) {
     let (records, marked) = (world.backend.log().len(), slots(world));
     let (running, _) = world.start(vec![vec![say("Again")]]).await;
     let log = &running.home.log;

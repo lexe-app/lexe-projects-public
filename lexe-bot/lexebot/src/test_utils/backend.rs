@@ -1,9 +1,10 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
 //! a home uses: auth, the log and its blobs, `home/start`, the
 //! alarm, usage, the start's timings, the relay's two ends, the connect
-//! flows and the vault; the providers' return route; and those
-//! `lexebot login` uses: the password's two steps and `PUT /v1/homes`. It
-//! checks signatures and tokens but not scopes, and keeps one account.
+//! flows and the vault; the providers' return route; a device's purge; and
+//! those `lexebot login` uses: the password's two steps and
+//! `PUT /v1/homes`. It checks signatures and tokens but not scopes, and
+//! keeps one account.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
@@ -39,14 +40,14 @@ use lexe_bot_core::{
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
-        Offer, Provider, PutHomeRequest, PutVaultRequest, ReadQuery,
-        ReadResponse, RelayEvent, RelayMessage, SealedRecord, SignedPayload,
-        SignedRequest, SlowRequest, StartTimings, TokenMessage, UsageReport,
-        VaultResponse,
+        Offer, Provider, PurgeRequest, PurgeResponse, PutHomeRequest,
+        PutVaultRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
+        SealedHusk, SealedRecord, SignedPayload, SignedRequest, SlowRequest,
+        StartTimings, TokenMessage, UsageReport, VaultResponse,
     },
     ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
-    version,
+    seal, version,
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{
@@ -253,6 +254,8 @@ pub struct Password {
 #[derive(Default)]
 struct Inner {
     log: Vec<LogEntry>,
+    /// The sequence numbers of the records that a purge replaced.
+    replaced: BTreeSet<u64>,
     /// How many records came through the append route: the homes'.
     appended: usize,
     tokens: BTreeMap<String, ()>,
@@ -384,6 +387,7 @@ impl FakeBackend {
             .route("/v1/log/append", post(append))
             .route("/v1/log/read", get(read))
             .route("/v1/log/live", get(live))
+            .route("/v1/log/purge", post(purge))
             .route("/v1/home/start", post(home_start))
             .route("/v1/home/alarm", put(alarm))
             .route("/v1/home/usage", post(usage))
@@ -803,6 +807,14 @@ impl FakeBackend {
         self.state.push(records)
     }
 
+    /// Erases records in place, as a device's `POST /v1/log/purge` does.
+    pub fn purge(
+        &self,
+        request: PurgeRequest,
+    ) -> Result<PurgeResponse, BotErrorKind> {
+        self.state.purge(request).map_err(|(_, kind)| kind)
+    }
+
     /// Holds every append that would take the records appended through the
     /// route, which homes use and devices don't, past `records`.
     pub fn hold_after(&self, records: usize) {
@@ -968,6 +980,16 @@ impl Drop for FakeBackend {
 }
 
 impl Inner {
+    /// Appends `records`, returning the first's sequence number.
+    fn push(&mut self, records: Vec<SealedRecord>) -> u64 {
+        let first_seq = self.log.len() as u64 + 1;
+        let at = time::now_secs();
+        for (seq, data) in (first_seq..).zip(records) {
+            self.log.push(LogEntry { seq, at, data });
+        }
+        first_seq
+    }
+
     /// `home`'s vault: version 0, with none sealed, before the first write.
     fn vault(&self, home: &HomeId) -> VaultResponse {
         let vault = self.vaults.get(home).cloned();
@@ -981,15 +1003,66 @@ impl Inner {
 impl Fake {
     fn push(&self, records: Vec<SealedRecord>) -> u64 {
         let mut inner = self.inner.lock().unwrap();
-        let first_seq = inner.log.len() as u64 + 1;
-        let at = time::now_secs();
-        for (seq, data) in (first_seq..).zip(records) {
-            inner.log.push(LogEntry { seq, at, data });
-        }
+        let first_seq = inner.push(records);
         let latest = inner.log.len() as u64;
         drop(inner);
         self.latest.send_replace(latest);
         first_seq
+    }
+
+    /// Erases records in place, as [`PurgeRequest`] says, in one go: replaces
+    /// each husk's entry, keeping its time, appends the purge, and deletes
+    /// the blobs. Or refuses it all, with why: first, as the backend does, a
+    /// purge over its limits, with 413 `TooLong`.
+    fn purge(
+        &self,
+        request: PurgeRequest,
+    ) -> Result<PurgeResponse, (StatusCode, BotErrorKind)> {
+        let PurgeRequest {
+            epoch,
+            after,
+            purge,
+            husks,
+            blobs,
+        } = request;
+        let max_husk = PurgeRequest::MAX_HUSK_LEN;
+        let too_long = husks.len() > PurgeRequest::MAX_HUSKS
+            || blobs.len() > PurgeRequest::MAX_BLOBS
+            || husks.iter().any(|husk| husk.data.0.len() > max_husk)
+            || purge.0.len() > seal::MAX_RECORD_LEN;
+        if too_long {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, BotErrorKind::TooLong));
+        }
+        if epoch != self.epochs.lock().unwrap().append {
+            return Err((StatusCode::CONFLICT, BotErrorKind::WrongEpoch));
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if after != inner.log.len() as u64 {
+            return Err((StatusCode::CONFLICT, BotErrorKind::LogMoved));
+        }
+        let mut seqs = BTreeSet::new();
+        let bad_husk = husks.iter().any(|husk| {
+            husk.seq == 0
+                || husk.seq > after
+                || !seqs.insert(husk.seq)
+                || inner.replaced.contains(&husk.seq)
+        });
+        if bad_husk {
+            return Err((StatusCode::BAD_REQUEST, BotErrorKind::Rejection));
+        }
+
+        for SealedHusk { seq, data } in husks {
+            inner.log[seq as usize - 1].data = data;
+            inner.replaced.insert(seq);
+        }
+        let seq = inner.push(vec![purge]);
+        drop(inner);
+        self.latest.send_replace(seq);
+        let mut kept = self.blobs.lock().unwrap();
+        for blob in blobs {
+            kept.remove(&blob.to_string());
+        }
+        Ok(PurgeResponse { seq })
     }
 
     fn mint_token(&self) -> String {
@@ -1259,6 +1332,21 @@ async fn append(
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
     Json(AppendResponse { first_seq }).into_response()
+}
+
+/// Erases records in place, for a device ([`Fake::purge`]).
+async fn purge(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<PurgeRequest>,
+) -> Response {
+    if !fake.authorized(&headers) {
+        return unauthorized();
+    }
+    match fake.purge(request) {
+        Ok(purged) => Json(purged).into_response(),
+        Err((status, kind)) => error(status, kind),
+    }
 }
 
 async fn read(

@@ -2,17 +2,25 @@
 //! [`uploads::path`], where the model reads them. Each is fetched from the
 //! backend as a sealed blob, opened with the log key, and written there,
 //! unless a file of its size is there already, as when a turn runs again.
+//! A purge that erases a file removes its folder ([`remove_erased`]).
 
-use std::{ffi::OsStr, path::Path};
+use std::{collections::BTreeSet, ffi::OsStr, path::Path, sync::Arc};
 
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, EntryKind},
     uploads,
 };
-use lexe_bot_core::{log::BlobRef, seal::OpenError};
+use lexe_bot_core::{
+    ids::{BlobHash, HomeId},
+    log::{BlobRef, Part, Payload, Request, model::Model},
+    seal::OpenError,
+};
 use reqwest::StatusCode;
 
-use crate::{backend::BackendError, home::Home};
+use crate::{
+    backend::{BackendError, Backoff},
+    home::Home,
+};
 
 /// Puts each of `attachments` at its path on the home's computer; or says
 /// why one couldn't be, in the user's words, naming it.
@@ -47,8 +55,127 @@ async fn place_one(home: &Home, attachment: &BlobRef) -> Result<(), String> {
         .map_err(helpers::unwritten)
 }
 
+/// Removes the folder of each file that a purge erases ([`uploads::folder`],
+/// which its hash alone names), as purges come, but a folder that a file
+/// the model still refers to shares. It tries again the folders it held
+/// back each time the log changes, and those of a pass that failed after a
+/// wait. The device purges some seconds after the delete that stops a
+/// chat's turn, so a file that the turn was still putting there rarely
+/// lands after its folder is removed; one that does stays until the next
+/// start. Runs once the log is checked, for as long as the home.
+pub async fn remove_erased(home: Arc<Home>) {
+    if home.log.checked().await.is_err() {
+        return;
+    }
+    let mut changes = home.log.subscribe();
+    let mut backoff = Backoff::new();
+    // The files whose folders are still to remove, and whether the pass at
+    // them failed.
+    let mut owed = BTreeSet::new();
+    let mut failed = false;
+    loop {
+        tokio::select! {
+            erased = home.log.erased() => owed.extend(erased),
+            () = backoff.wait(), if failed => (),
+            Ok(()) = changes.changed(), if !failed && !owed.is_empty() => (),
+            _ = home.log.ended() => return,
+        }
+        changes.mark_unchanged();
+        match remove_folders(&home, &owed).await {
+            Ok(held) => {
+                owed = held;
+                failed = false;
+            }
+            Err(error) => {
+                tracing::warn!("Failed to remove erased files");
+                tracing::debug!("Failed to remove erased files: {error}");
+                failed = true;
+            }
+        }
+    }
+}
+
+/// Removes the folders of `erased` that the computer has, but those that a
+/// file the model still refers to shares, and returns the files of those.
+async fn remove_folders(
+    home: &Home,
+    erased: &BTreeSet<BlobHash>,
+) -> Result<BTreeSet<BlobHash>, ComputerError> {
+    let computer = &*home.computer;
+    computer.ready().await?;
+    let placed = match computer.list(Path::new(uploads::DIR)).await {
+        Ok(placed) => placed,
+        Err(ComputerError::NotFound(_)) => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error),
+    };
+    let placed = placed
+        .into_iter()
+        .map(|entry| format!("{}/{}", uploads::DIR, entry.name))
+        .collect::<BTreeSet<_>>();
+    let referred = home
+        .log
+        .read(|model| helpers::referred(model, &home.config.home));
+    let (held, unreferred) = erased
+        .iter()
+        .map(|hash| (*hash, uploads::folder(hash)))
+        .filter(|(_, folder)| placed.contains(folder))
+        .partition::<Vec<_>, _>(|(_, folder)| referred.contains(folder));
+    let folders = unreferred.into_iter().map(|(_, folder)| folder);
+    for folder in folders.collect::<BTreeSet<_>>() {
+        match computer.remove(Path::new(&folder), true).await {
+            Ok(()) | Err(ComputerError::NotFound(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(held.into_iter().map(|(hash, _)| hash).collect())
+}
+
 mod helpers {
     use super::*;
+
+    /// The folders of the files that the model still refers to: in a node
+    /// that a chat not deleted reaches, or in a request pending at `home`.
+    pub(super) fn referred(model: &Model, home: &HomeId) -> BTreeSet<String> {
+        // Each chat's nodes, its head, and their ancestors, whatever chat
+        // they are of.
+        let mut next = model
+            .chats()
+            .flat_map(|chat| chat.nodes.iter().chain(&chat.head))
+            .copied()
+            .collect::<Vec<_>>();
+        let mut reached = BTreeSet::new();
+        let mut files = Vec::new();
+        while let Some(id) = next.pop() {
+            let Some(entry) = model.node(&id) else {
+                continue;
+            };
+            if !reached.insert(id) {
+                continue;
+            }
+            next.extend(entry.node.parent);
+            match &entry.node.payload {
+                Payload::User { attachments, .. } => files.extend(attachments),
+                Payload::ToolResult { output, .. } =>
+                    files.extend(output.iter().filter_map(|part| match part {
+                        Part::Blob { blob } => Some(blob),
+                        _ => None,
+                    })),
+                _ => (),
+            }
+        }
+        for pending in model.pending(home) {
+            if let Request::NewChat { attachments, .. }
+            | Request::Send { attachments, .. }
+            | Request::Edit { attachments, .. } = &pending.request
+            {
+                files.extend(attachments);
+            }
+        }
+        files
+            .iter()
+            .map(|file| uploads::folder(&file.hash))
+            .collect()
+    }
 
     /// Whether a file of `size` bytes is at `path`.
     pub(super) async fn placed(
