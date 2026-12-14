@@ -15,7 +15,8 @@
 //! A refusal lasts: the device keeps why, and what made it refuse never
 //! enters the replica, so that a restart comes back up refused.
 //!
-//! The outbox is appended as [`outbox`](super::outbox) keeps it.
+//! The outbox is appended as [`outbox`](super::outbox) keeps it, but for a
+//! purge, which goes by itself, as [`purge`] sends it.
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -30,7 +31,7 @@ use lexe_bot_core::{
         AppendRequest, AppendResponse, BotErrorKind, LiveEpoch, LiveMessage,
         LiveStart, LogEntry, ReadResponse, SealedRecord,
     },
-    log::{REPLICA_VERSION, erase},
+    log::{REPLICA_VERSION, SignedRecord, erase},
     seal::{self, LogKey},
 };
 use lexe_crypto::ed25519;
@@ -44,6 +45,8 @@ use crate::{
     update::Update,
     view::{ErrorKind, ErrorView, SyncState},
 };
+
+mod purge;
 
 /// What a sync task waits on.
 enum Input {
@@ -160,16 +163,10 @@ impl Ctx {
         if let Some(epoch) = stamp.epoch {
             account.state.model.adopt(epoch);
         }
-        match self.load_outbox(log_key).await {
-            Ok((outbox, recent)) => {
-                account.state.outbox = outbox;
-                account.state.recent = recent;
-            }
-            Err(e) => {
-                let message = format!("Lost what this device hadn't sent: {e}");
-                let error = ErrorView::new(ErrorKind::Other, message);
-                account.state.once.push(Update::Error { error });
-            }
+        if let Err(e) = self.load_outbox(log_key, &mut account.state).await {
+            let message = format!("Lost what this device hadn't sent: {e}");
+            let error = ErrorView::new(ErrorKind::Other, message);
+            account.state.once.push(Update::Error { error });
         }
 
         // This device's records are checked against the outbox as when
@@ -203,12 +200,15 @@ impl Ctx {
                             return state.apply_uncounted(entry.seq),
                     };
                     let signed = log_key.open_record(&sealed).ok();
-                    let hash = erase::entry_hash(
+                    let (hash, husk) = helpers::hashed(
                         account_pk,
                         entry.seq,
                         &sealed,
                         signed.as_ref(),
                     );
+                    if husk {
+                        state.husks.insert(entry.seq);
+                    }
                     if let Err(e) =
                         state.apply(entry.seq, signed, Some(hash), false)
                     {
@@ -235,6 +235,7 @@ impl Ctx {
         }
         account.state.first_sync = first_sync;
         account.state.mark = stamp.mark.filter(|mark| mark.seq > after);
+        account.state.settle_let_go(after);
         Ok(account)
     }
 
@@ -570,14 +571,40 @@ impl Ctx {
         let mut inputs = stream::select(Box::pin(socket), inputs);
         // The server says the log's epoch first, once it takes the socket.
         let mut epoch_said = false;
+        let mut erasing = purge::Erasing::new();
         loop {
+            if let Some(ended) = self.fetch_husks(sync).await? {
+                return Ok(ended);
+            }
+            if let Some(ended) = self.send_purge(sync, &mut erasing).await? {
+                return Ok(ended);
+            }
             match self.send_outbox(sync).await {
                 Err(TaskError::Api(e))
                     if e.bot_kind() == Some(BotErrorKind::WrongEpoch) =>
                     return Ok(Ended::Stopped),
                 sent => sent?,
             }
-            match inputs.next().await {
+            // A purge is planned once the log stands still.
+            let input = match erasing.plan_at {
+                Some(at) => {
+                    let left = at.saturating_sub(self.platform.now_ms());
+                    let quiet =
+                        self.platform.sleep(Duration::from_millis(left));
+                    match future::select(inputs.next(), quiet).await {
+                        Either::Left((input, _)) => input,
+                        Either::Right(((), _)) => {
+                            erasing.plan_at = None;
+                            match self.plan_purge(sync, &mut erasing).await? {
+                                Some(ended) => return Ok(ended),
+                                None => continue,
+                            }
+                        }
+                    }
+                }
+                None => inputs.next().await,
+            };
+            match input {
                 Some(Input::Socket(messages)) => {
                     // A refusal that stops the client stops this too, a 401
                     // closes it, and any other fails it, as a refused read
@@ -614,6 +641,7 @@ impl Ctx {
                                 self.note_erases(erases);
                                 if !epoch_said {
                                     self.go_live(rejoin).await;
+                                    self.arm_purge(&mut erasing);
                                 }
                                 epoch_said = true;
                             }
@@ -627,11 +655,15 @@ impl Ctx {
                             LiveMessage::Keepalive | LiveMessage::Unknown => (),
                         }
                     }
+                    let changed = !entries.is_empty();
                     let took = self.take_entries(sync, seq, seq, entries);
                     match took.await? {
                         Took::Up(up) => seq = up,
                         Took::Refused(error) =>
                             return Ok(Ended::Refused(error)),
+                    }
+                    if changed {
+                        self.arm_purge(&mut erasing);
                     }
                 }
                 Some(Input::Outbox | Input::Retry) => (),
@@ -709,13 +741,13 @@ impl Ctx {
             self.slice(&mut sealed, |entry| {
                 let sealed = &entry.data.0;
                 let signed = sync.log_key.open_record(sealed).ok();
-                let hash = erase::entry_hash(
+                let (hash, husk) = helpers::hashed(
                     &sync.account_pk,
                     entry.seq,
                     sealed,
                     signed.as_ref(),
                 );
-                opened.push((entry.seq, signed, hash));
+                opened.push((entry.seq, signed, hash, husk));
             })
         })
         .await;
@@ -728,22 +760,27 @@ impl Ctx {
         let mut heard = BTreeSet::new();
         self.in_slices(|| {
             let more = self.update_account(|account| {
-                let more = self.slice(&mut opened, |(seq, signed, hash)| {
-                    if refused.is_some() {
-                        return;
-                    }
-                    // Up to the mark, as from the replica, this device's
-                    // records were checked when they were fresh.
-                    let state = &mut account.state;
-                    let fresh = state.mark.is_none_or(|mark| seq > mark.seq);
-                    match state.apply(seq, signed, Some(hash), fresh) {
-                        Ok(verdict) => verdicts.push((verdict, hash)),
-                        Err(error) => refused = Some(error),
-                    }
-                    if state.mark.is_some_and(|mark| seq >= mark.seq) {
-                        state.mark = None;
-                    }
-                });
+                let more =
+                    self.slice(&mut opened, |(seq, signed, hash, husk)| {
+                        if refused.is_some() {
+                            return;
+                        }
+                        // Up to the mark, as from the replica, this device's
+                        // records were checked when they were fresh.
+                        let state = &mut account.state;
+                        let fresh =
+                            state.mark.is_none_or(|mark| seq > mark.seq);
+                        if husk {
+                            state.husks.insert(seq);
+                        }
+                        match state.apply(seq, signed, Some(hash), fresh) {
+                            Ok(verdict) => verdicts.push((verdict, hash)),
+                            Err(error) => refused = Some(error),
+                        }
+                        if state.mark.is_some_and(|mark| seq >= mark.seq) {
+                            state.mark = None;
+                        }
+                    });
                 credit_spent |= std::mem::take(&mut account.state.credit_spent);
                 heard.append(&mut account.state.homes_heard);
                 if !more && seq >= latest && refused.is_none() {
@@ -795,7 +832,11 @@ impl Ctx {
         if first_ended {
             self.end_first_sync().await?;
         }
-        self.update_account(|account| account.state.replica_bytes += bytes);
+        self.update_account(|account| {
+            let state = &mut account.state;
+            state.replica_bytes += bytes;
+            state.settle_let_go(replica);
+        });
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
         self.outbox_changed();
@@ -870,6 +911,8 @@ impl Ctx {
                 let outbox = account.state.outbox.iter();
                 let kept = outbox.take_while(|mine| mine.kept);
                 let unsent = kept.filter(|mine| mine.record.n >= sync.sent);
+                // A purge goes by itself, as `send_purge` sends it.
+                let unsent = unsent.take_while(|mine| !mine.purges());
                 let mut records = Vec::new();
                 let mut len = 0;
                 let mut next = sync.sent;
@@ -966,6 +1009,21 @@ mod helpers {
     ) -> [u8; 32] {
         let signed = log_key.open_record(sealed).ok();
         erase::entry_hash(account_pk, seq, sealed, signed.as_ref())
+    }
+
+    /// The hash a reader keeps of `sealed`, the log's entry at `seq`, which
+    /// opened as `opened` ([`erase::entry_hash`]), and whether it is a husk
+    /// that holds there.
+    pub(super) fn hashed(
+        account_pk: &ed25519::PublicKey,
+        seq: u64,
+        sealed: &[u8],
+        opened: Option<&SignedRecord>,
+    ) -> ([u8; 32], bool) {
+        match opened.and_then(|signed| signed.husk_hash(account_pk, seq)) {
+            Some(hash) => (hash, true),
+            None => (erase::entry_hash(account_pk, seq, sealed, None), false),
+        }
     }
 
     /// The replica's entry `kept`, as a reader checks it.

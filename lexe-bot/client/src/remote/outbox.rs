@@ -2,10 +2,11 @@
 //! log doesn't have yet, stored as soon as it can be and whatever the sync's
 //! state, so that it survives a restart before it is appended. Each is a
 //! blob sealed under the log key, stored under its `n`, and an index lists
-//! them, with the hashes of those the log took lately. A record and the
-//! index that names it are stored as one, and only then is it sent.
+//! them, with the hashes of those the log took lately and the purges let go
+//! that may land all the same. A record and the index that names it are
+//! stored as one, and only then is it sent.
 
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 
 use futures_channel::{
     mpsc::{UnboundedReceiver, UnboundedSender},
@@ -21,7 +22,7 @@ use lexe_crypto::rng::SysRng;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    account::{self, Outgoing},
+    account::{self, AccountState, LetGo, Outgoing},
     remote::{Ctx, TaskError},
     view::{ErrorKind, ErrorView},
 };
@@ -41,6 +42,10 @@ struct Index {
     ns: Vec<u64>,
     /// [`AccountState::recent`](crate::account::AccountState::recent).
     recent: Vec<(u64, [u8; 32])>,
+    /// [`AccountState::let_go`](crate::account::AccountState::let_go): none
+    /// in an index kept before purges.
+    #[serde(default)]
+    let_go: Vec<LetGo>,
 }
 
 impl Ctx {
@@ -121,6 +126,7 @@ impl Ctx {
             let index = Index {
                 ns: state.outbox.iter().map(|mine| mine.record.n).collect(),
                 recent: state.recent.iter().copied().collect(),
+                let_go: state.let_go.clone(),
             };
             (new.collect::<Vec<_>>(), index)
         })?;
@@ -155,10 +161,12 @@ impl Ctx {
             }
         }
 
+        // A record rewritten meanwhile, as a purge planned again, waits to
+        // be kept again.
         self.update_account(|account| {
             let outbox = account.state.outbox.iter_mut();
             let is_new = |mine: &&mut Outgoing| {
-                new.iter().any(|new| new.record.n == mine.record.n)
+                new.iter().any(|new| new.sealed == mine.sealed)
             };
             for mine in outbox.filter(is_new) {
                 mine.kept = true;
@@ -192,12 +200,14 @@ impl Ctx {
         Ok(index.ns.len())
     }
 
-    /// The outbox the device kept, and the hashes of records of this
-    /// device's the log took lately.
+    /// Puts the outbox the device kept in `state`, with the hashes of
+    /// records of this device's the log took lately and the purges it let
+    /// go; or, if it can't read them, none of it.
     pub(super) async fn load_outbox(
         &self,
         log_key: &LogKey,
-    ) -> Result<(Vec<Outgoing>, VecDeque<(u64, [u8; 32])>), TaskError> {
+        state: &mut AccountState,
+    ) -> Result<(), TaskError> {
         let storage =
             |e: &dyn std::fmt::Display| TaskError::storage(e.to_string());
         let index = self.load_json::<Index>(Self::OUTBOX).await?;
@@ -217,7 +227,10 @@ impl Ctx {
             mine.kept = true;
             outbox.push(mine);
         }
-        Ok((outbox, index.recent.into()))
+        state.outbox = outbox;
+        state.recent = index.recent.into();
+        state.let_go = index.let_go;
+        Ok(())
     }
 }
 

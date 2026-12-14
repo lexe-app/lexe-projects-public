@@ -31,14 +31,15 @@ use lexe_bot_core::{
         PasswordProof, PasswordResponse, PayMethod as WirePayMethod, Payment,
         PaymentPurpose, PaymentState as WireState, Period, PlacedDesktop,
         PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
-        PutDesktopRequest, PutHomeRequest, RELAY_WAITING, ReadResponse,
-        RecoverStartRequest, RecoverStartResponse, RecoveryPair,
-        RemoveEmailRequest, Renewal, RenewalRequest, ResetResponse,
-        ResetStartRequest, SealedRecord, SetEmailRequest, SetPasswordRequest,
-        SetRecoveryRequest, SignedPayload, SignedRequest, SignupCodeRequest,
-        SignupResponse, TokenMessage, TopUpRequest, WaitlistJoinRequest,
-        WakeResponse, WakeTimings, WalletKind as WireWalletKind,
-        WalletStanding as WireStanding, WalletStatus,
+        PurgeRequest, PurgeResponse, PutDesktopRequest, PutHomeRequest,
+        RELAY_WAITING, ReadResponse, RecoverStartRequest, RecoverStartResponse,
+        RecoveryPair, RemoveEmailRequest, Renewal, RenewalRequest,
+        ResetResponse, ResetStartRequest, SealedRecord, SetEmailRequest,
+        SetPasswordRequest, SetRecoveryRequest, SignedPayload, SignedRequest,
+        SignupCodeRequest, SignupResponse, TokenMessage, TopUpRequest,
+        WaitlistJoinRequest, WakeResponse, WakeTimings,
+        WalletKind as WireWalletKind, WalletStanding as WireStanding,
+        WalletStatus,
     },
     attach::{AttachMessage, MachineAttach},
     ids::{
@@ -325,8 +326,19 @@ struct Servers {
     logs: BTreeMap<AccountNumber, Vec<LogEntry>>,
     epochs: Epochs,
     /// Whether the deployment erases deleted chats, as reads and the live
-    /// socket say.
+    /// socket say, and as it takes purges.
     erases: bool,
+    /// The entries that purges replaced, by account, which none may replace
+    /// again.
+    purged: BTreeMap<AccountNumber, BTreeSet<u64>>,
+    /// Holds purges until cleared, as a server slow to answer would.
+    hold_purges: bool,
+    /// Sends the live sockets nothing appended, as a lagging connection.
+    mute_live: bool,
+    /// Keeps the next purge unanswered, as one still on its way, which lands
+    /// once [`Self::land_delayed`].
+    delay_purge: bool,
+    delayed: Vec<HttpRequest>,
     /// The server ends of the live sockets, and of the relay's, by
     /// account.
     live: Vec<(AccountNumber, mpsc::Sender<SocketMessage>)>,
@@ -695,6 +707,7 @@ impl Servers {
             (Method::Post, "/v1/attach/2") => self.reply_attach(bearer, &body),
             (Method::Get, "/v1/attach/3") => self.read_answer(bearer, path),
             (Method::Post, "/v1/log/append") => self.append(bearer, &body, now),
+            (Method::Post, "/v1/log/purge") => self.purge(bearer, &body, now),
             (Method::Get, "/v1/log/read") =>
                 self.read_log(bearer, path.split_once('?').unwrap().1),
             (Method::Get, "/v1/models") => bot_account(bearer).map(|_| {
@@ -1687,6 +1700,69 @@ impl Servers {
         Ok(json!(AppendResponse { first_seq }))
     }
 
+    /// Purges records of the log in place, as the server does: their husks
+    /// take their places, the purge is appended, and the blobs go.
+    fn purge(
+        &mut self,
+        bearer: Option<Bearer>,
+        body: &[u8],
+        now: u64,
+    ) -> Answer {
+        let account = bot_account(bearer)?;
+        if !self.erases {
+            return Err(refused(404, BotErrorKind::NotEnabled, "Not erasing"));
+        }
+        let PurgeRequest {
+            epoch,
+            after,
+            purge,
+            husks,
+            blobs,
+        } = parse(body)?;
+        let long = husks.len() > PurgeRequest::MAX_HUSKS
+            || blobs.len() > PurgeRequest::MAX_BLOBS
+            || husks
+                .iter()
+                .any(|husk| husk.data.0.len() > PurgeRequest::MAX_HUSK_LEN);
+        if long {
+            return Err(refused(413, BotErrorKind::TooLong, "Too long"));
+        }
+        let mut seqs = BTreeSet::new();
+        let mut named = |seq| (1..=after).contains(&seq) && seqs.insert(seq);
+        if !husks.iter().all(|husk| named(husk.seq)) {
+            return Err(refused(400, BotErrorKind::Rejection, "Bad husks"));
+        }
+        if epoch != self.epochs.append {
+            let error = "The log is of another epoch";
+            return Err(refused(409, BotErrorKind::WrongEpoch, error));
+        }
+        let log = self.logs.entry(account).or_default();
+        if after != log.len() as u64 {
+            return Err(refused(409, BotErrorKind::LogMoved, "The log moved"));
+        }
+        let purged = self.purged.entry(account).or_default();
+        if !purged.is_disjoint(&seqs) {
+            let error = "Replaced already";
+            return Err(refused(400, BotErrorKind::Rejection, error));
+        }
+        for husk in husks {
+            log[husk.seq as usize - 1].data = husk.data;
+        }
+        purged.append(&mut seqs);
+        for blob in blobs {
+            self.blobs.remove(&(account, blob));
+        }
+        let seq = self.push(account, vec![purge], now);
+        Ok(json!(PurgeResponse { seq }))
+    }
+
+    /// Lands, late, the purges that [`Self::delay_purge`] kept.
+    fn land_delayed(&mut self, now: u64) {
+        for request in std::mem::take(&mut self.delayed) {
+            self.handle(&request, now);
+        }
+    }
+
     /// Appends `records` to `account`'s log, and sends them to its live
     /// sockets.
     fn push(
@@ -1703,6 +1779,7 @@ impl Servers {
             let json = serde_json::to_string(&entry).unwrap();
             self.live.retain_mut(|(to, live)| {
                 *to != account
+                    || self.mute_live
                     || live.try_send(SocketMessage::Text(json.clone())).is_ok()
             });
             log.push(entry);
@@ -3408,6 +3485,7 @@ impl Platform for TestPlatform {
             let url = &request.url;
             let held = |servers: &Servers| {
                 (url.ends_with("/log/append") && servers.hold_appends)
+                    || (url.ends_with("/log/purge") && servers.hold_purges)
                     || (url.contains("/log/read")
                         && (servers.hold_log_reads
                             || servers.log_reads_left == Some(0)))
@@ -3466,6 +3544,11 @@ impl Platform for TestPlatform {
                 .find(|(name, _)| name == version::HEADER)
                 .map(|(_, value)| value.parse::<Software>().unwrap());
             servers.clients.push((request.url.clone(), client));
+            if url.ends_with("/log/purge") && servers.delay_purge {
+                servers.delay_purge = false;
+                servers.delayed.push(request.clone());
+                return Err(PlatformError::Network("Lost".to_owned()));
+            }
             if url.ends_with("/v1/account/password")
                 && servers.unlanded_password
             {

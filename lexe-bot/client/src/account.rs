@@ -184,6 +184,9 @@ pub(crate) struct AccountState {
     /// The `n`s and sealed bytes' hashes of this device's records that the
     /// log took lately, oldest first, by which a copy of one is known.
     pub recent: VecDeque<(u64, [u8; 32])>,
+    /// This device's purges let go that may land all the same, oldest
+    /// first ([`Self::let_go_purge`]).
+    pub let_go: Vec<LetGo>,
     /// The `n`s of this device's requests that the log took: a user node is
     /// this device's only if it names one of them.
     my_requests: BTreeSet<u64>,
@@ -201,6 +204,12 @@ pub(crate) struct AccountState {
     forged_before: u64,
     /// What the replica takes, in bytes.
     pub replica_bytes: u64,
+    /// The entries that the replica holds as husks, and that no purge it
+    /// read has named yet.
+    pub husks: BTreeSet<u64>,
+    /// The entries that a purge named while the replica held them whole:
+    /// their husks are yet to be fetched.
+    pub unfetched: BTreeSet<u64>,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
@@ -575,6 +584,28 @@ pub(crate) struct Outgoing {
     pub kept: bool,
 }
 
+impl Outgoing {
+    /// Whether it is a purge that names anything, which goes by itself.
+    pub fn purges(&self) -> bool {
+        matches!(
+            &self.record.body,
+            Body::Purge { seqs, blobs } if !seqs.is_empty() || !blobs.is_empty()
+        )
+    }
+}
+
+/// A purge of this device's that it let go, but that a send of it may yet
+/// land: its `n`, its sealed bytes' hash, and the replica's last entry when
+/// it was let go. Each send of it went `after` that entry or an earlier
+/// one, and a purge lands, if at all, as the entry after the one it went
+/// `after`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LetGo {
+    pub n: u64,
+    pub hash: [u8; 32],
+    pub after: u64,
+}
+
 /// Whether the user waits for its home to answer `request`: one that starts
 /// or joins a turn, or answers an approval.
 fn awaits_answer(request: &Request) -> bool {
@@ -665,6 +696,10 @@ pub(crate) enum MarkdownField {
 impl AccountState {
     /// How many of this device's records [`Self::recent`] keeps.
     const RECENT: usize = 64;
+    /// How many purges [`Self::let_go`] keeps. One at most may land in
+    /// practice: a purge is planned only once the outbox is empty, by when
+    /// the one let go before it can't.
+    const MAX_LET_GO: usize = 8;
     /// The most titles [`Self::titles`] keeps: a full cache starts over, as
     /// a title is cheap to read again.
     pub(crate) const MAX_TITLES: usize = 4_096;
@@ -698,6 +733,7 @@ impl AccountState {
             model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
+            let_go: Vec::new(),
             my_requests: BTreeSet::new(),
             run_requests: BTreeMap::new(),
             my_approvals: BTreeSet::new(),
@@ -705,6 +741,8 @@ impl AccountState {
             unsigned: 0,
             forged_before: 0,
             replica_bytes: 0,
+            husks: BTreeSet::new(),
+            unfetched: BTreeSet::new(),
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
             live: Vec::new(),
@@ -881,6 +919,15 @@ impl AccountState {
                 self.last_disconnected
                     .insert(connection.home, connection.id);
             }
+            Body::Purge { seqs, .. } => {
+                let named =
+                    seqs.iter().flat_map(|&(first, n)| first..first + n);
+                for seq in named {
+                    if !self.husks.remove(&seq) {
+                        self.unfetched.insert(seq);
+                    }
+                }
+            }
             _ => (),
         }
         if let Some(chat) = helpers::record_chat(&record.body) {
@@ -909,8 +956,10 @@ impl AccountState {
     /// bytes. A rejected one shows an error that names it. A copy of one the
     /// log took lately, as a retried append makes, changes nothing, and nor
     /// does one the replica had from before the outbox's first, which was
-    /// checked when it was fresh. Anything else means the server reordered
-    /// or withheld this device's records, or another writer shares its id.
+    /// checked when it was fresh. A purge let go that lands all the same is
+    /// taken as landed, in place of the one that names nothing under its
+    /// `n`. Anything else means the server reordered or withheld this
+    /// device's records, or another writer shares its id.
     fn logged(
         &mut self,
         re: RecordRef,
@@ -925,10 +974,7 @@ impl AccountState {
         if self.outbox.first().is_some_and(same) {
             let mine = self.outbox.remove(0);
             if let Some(hash) = hash {
-                if self.recent.len() == Self::RECENT {
-                    self.recent.pop_front();
-                }
-                self.recent.push_back((re.n, hash));
+                self.note_recent(re.n, hash);
             }
             if let Some(rejection) = rejection {
                 let what = describe(&mine.record.body);
@@ -937,6 +983,24 @@ impl AccountState {
                 self.once.extend(unsent(mine.record.body));
                 self.once.push(Update::Error { error });
             }
+            return Ok(());
+        }
+        // The purge that names nothing in its place goes no more, and is a
+        // copy should it land too.
+        if let Some(hash) = hash
+            && let Some(i) = self
+                .let_go
+                .iter()
+                .position(|go| go.n == re.n && go.hash == hash)
+        {
+            self.let_go.remove(i);
+            let first = self.outbox.first();
+            if first.is_some_and(|first| first.record.n == re.n) {
+                let replaced = self.outbox.remove(0);
+                let sealed = sha256::digest(&replaced.sealed).to_array();
+                self.note_recent(re.n, sealed);
+            }
+            self.note_recent(re.n, hash);
             return Ok(());
         }
         let copy = hash.is_some_and(|hash| self.recent.contains(&(re.n, hash)));
@@ -951,6 +1015,21 @@ impl AccountState {
         let message = "This device's records came out of order, or another \
                        device shares its id";
         Err(ErrorView::new(ErrorKind::Other, message))
+    }
+
+    /// Notes that the log took this device's record `n`, of sealed bytes
+    /// whose hash is `hash`.
+    fn note_recent(&mut self, n: u64, hash: [u8; 32]) {
+        if self.recent.len() == Self::RECENT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((n, hash));
+    }
+
+    /// Forgets the purges let go that can't land any more, as the replica
+    /// holds every entry up to `replica`.
+    pub fn settle_let_go(&mut self, replica: u64) {
+        self.let_go.retain(|go| go.after >= replica);
     }
 
     /// Notes a turn that ended early or with no answer, or a request of
@@ -1551,18 +1630,78 @@ impl AccountState {
             at,
             body,
         };
-        let sealed = keys
-            .log
-            .seal_record(&mut SysRng::new(), &keys.account, &record)
-            .map_err(|_| {
-                ErrorView::new(ErrorKind::Other, "Too long to send")
-            })?;
+        let sealed = helpers::seal(&record, keys)?;
         self.outbox.push(Outgoing {
             record: record.clone(),
             sealed,
             kept: false,
         });
         Ok(record)
+    }
+
+    /// The outbox's purge: its first record, if a purge that names
+    /// anything, which goes by itself.
+    pub fn outbox_purge(&self) -> Option<&Outgoing> {
+        self.outbox.first().filter(|mine| mine.purges())
+    }
+
+    /// Puts a purge of `body` in place of the outbox's purge, with its `n`,
+    /// sealed with `keys`: it is kept again before it goes.
+    pub fn rewrite_purge(
+        &mut self,
+        at: u64,
+        body: Body,
+        keys: &Keys,
+    ) -> Result<Record, ErrorView> {
+        let first = self.outbox.first_mut();
+        let Some(mine) = first.filter(|mine| mine.purges()) else {
+            let message = "Not sent: there is no purge to replace";
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        };
+        let old = &mine.record;
+        let record = Record {
+            v: old.v,
+            epoch: old.epoch,
+            writer: old.writer,
+            n: old.n,
+            at,
+            body,
+        };
+        let sealed = helpers::seal(&record, keys)?;
+        *mine = Outgoing {
+            record: record.clone(),
+            sealed,
+            kept: false,
+        };
+        Ok(record)
+    }
+
+    /// Lets go of the outbox's purge, which may land all the same as the
+    /// entry after `after`, the replica's last: a purge that names nothing
+    /// takes its place under its `n`, which no other record may take, and
+    /// it is remembered until the replica holds that entry. Whether there
+    /// was one.
+    pub fn let_go_purge(&mut self, at: u64, after: u64, keys: &Keys) -> bool {
+        let Some(purge) = self.outbox_purge() else {
+            return false;
+        };
+        let let_go = LetGo {
+            n: purge.record.n,
+            hash: sha256::digest(&purge.sealed).to_array(),
+            after,
+        };
+        let body = Body::Purge {
+            seqs: Vec::new(),
+            blobs: Vec::new(),
+        };
+        if self.rewrite_purge(at, body, keys).is_err() {
+            return false;
+        }
+        if self.let_go.len() == Self::MAX_LET_GO {
+            self.let_go.remove(0);
+        }
+        self.let_go.push(let_go);
+        true
     }
 
     // --- Reading --- //
@@ -3601,6 +3740,16 @@ mod helpers {
     use std::str::FromStr;
 
     use super::*;
+
+    /// `record`, sealed with `keys`, for the outbox and the log.
+    pub(super) fn seal(
+        record: &Record,
+        keys: &Keys,
+    ) -> Result<Vec<u8>, ErrorView> {
+        keys.log
+            .seal_record(&mut SysRng::new(), &keys.account, record)
+            .map_err(|_| ErrorView::new(ErrorKind::Other, "Too long to send"))
+    }
 
     /// The tools that run programs, which `lexebot` has ask for approval every
     /// time while its sandbox is off (`Tool::runs_programs` in
