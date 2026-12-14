@@ -113,6 +113,7 @@ function openChatIntent(chat: string | null): void {
 function apply(update: Update): void {
   switch (update.kind) {
     case "session":
+      forgetAccountGone(update.session);
       views.session = update.session;
       break;
     case "chats":
@@ -184,6 +185,15 @@ function apply(update: Update): void {
 /** What forgets what the page keeps of a chat, once it is gone. */
 const forgetters = new Set<(chat: string) => void>();
 
+/** What forgets what the page keeps of the account, once it is gone. */
+const accountForgetters = new Set<() => void>();
+
+/**
+ * The account whose chats the page keeps: the one the last session named,
+ * or null once signed out.
+ */
+let keptFor: string | null = null;
+
 /**
  * Calls `forget` with each chat that goes from the list: one deleted, here
  * or on another device, or asked for and never made. Gives what stops it.
@@ -206,6 +216,49 @@ function forgetDropped(chats: ChatSummary[]): void {
     if (views.composer?.chat === id) views.composer = null;
     for (const forget of forgetters) forget(id);
   }
+}
+
+/**
+ * Calls `forget` each time the account's session on this device ends, as
+ * `forgetAccountGone` tells. Gives what stops it.
+ */
+export function onAccountGone(forget: () => void): () => void {
+  accountForgetters.add(forget);
+  return () => accountForgetters.delete(forget);
+}
+
+/**
+ * Forgets what the page keeps of every chat, a new chat's draft too, once
+ * the account's session on this device ends, as `session` tells:
+ * - at a sign-out, which the account's deletion or reset ends in too;
+ * - at a new account's recovery code, as a reset from a mailed link makes
+ *   one in place of the open account, under its number or not;
+ * - or once the session names another account, as one that another tab
+ *   signed in to before this one took it back.
+ *
+ * A lock keeps it all.
+ */
+function forgetAccountGone(session: SessionView): void {
+  const kept = keptFor;
+  switch (session.kind) {
+    case "signed_out":
+      keptFor = null;
+      break;
+    case "ready":
+      keptFor = session.account.number;
+      break;
+    case "locked":
+    case "recovery_code":
+      keptFor = session.account;
+      break;
+  }
+  const gone =
+    session.kind === "signed_out" ||
+    session.kind === "recovery_code" ||
+    (kept !== null && keptFor !== kept);
+  if (!gone) return;
+  views.composer = null;
+  for (const forget of accountForgetters) forget();
 }
 
 /**

@@ -152,6 +152,11 @@ export function forgetDraft(chat: string): void {
   drafts.delete(chat);
 }
 
+/** Forgets every draft, a new chat's too, as the account's session ended. */
+export function forgetDrafts(): void {
+  for (const chat of drafts.keys()) forgetDraft(chat);
+}
+
 export function isImage(file: ComposerFile): boolean {
   return file.mediaType.startsWith("image/");
 }

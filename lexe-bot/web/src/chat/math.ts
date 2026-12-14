@@ -16,7 +16,7 @@
 
 import katex, { type KatexOptions } from "katex";
 import "katex/dist/katex.min.css";
-import { onChatGone } from "../lib/views.svelte";
+import { onAccountGone, onChatGone } from "../lib/views.svelte";
 
 /** The longest TeX drawn, in UTF-16 code units. */
 export const MAX_TEX = 4_000;
@@ -77,8 +77,10 @@ const DEFINERS = new Set([
 
 /** Each formula's drawing, by its kind and TeX, or null if left as source. */
 const drawings = new Map<string, Element | null>();
-// They may be a deleted chat's.
-onChatGone(() => drawings.clear());
+// They may be a deleted chat's, or a gone account's.
+const forgetDrawings = () => drawings.clear();
+onChatGone(forgetDrawings);
+onAccountGone(forgetDrawings);
 
 /**
  * Draws formula `tex` into `span` in place of its source, unless it is left

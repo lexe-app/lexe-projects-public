@@ -169,6 +169,15 @@ export class TurnNotices {
     this.#finished.delete(chat);
   }
 
+  /**
+   * Forgets every chat, as the account's session on this device ended:
+   * closes the notifications this page made, and counts none.
+   */
+  forgetAll(): void {
+    this.#withdrawAll();
+    this.#began.clear();
+  }
+
   #withdraw(chat: string): void {
     this.unseen.delete(chat);
     this.#shown.get(chat)?.close();
@@ -177,6 +186,10 @@ export class TurnNotices {
 
   #seen(): void {
     // Someone looking at the page needs no notification of it.
+    this.#withdrawAll();
+  }
+
+  #withdrawAll(): void {
     for (const notification of this.#shown.values()) notification.close();
     this.unseen.clear();
     this.#finished.clear();

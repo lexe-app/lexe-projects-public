@@ -1,7 +1,7 @@
 <script lang="ts">
 import { onDestroy, onMount } from "svelte";
 import type { ErrorView } from "../wasm/lexe_bot_wasm.js";
-import { forgetDraft } from "./chat/drafts.svelte";
+import { forgetDraft, forgetDrafts } from "./chat/drafts.svelte";
 import { forgetPictures } from "./chat/pictures";
 import { handBack } from "./credits/walletTab";
 import { resetDevice } from "./lib/actions";
@@ -13,6 +13,7 @@ import { navigate, parseRoute, router } from "./lib/router.svelte";
 import {
   connect,
   dispatch,
+  onAccountGone,
   onChatGone,
   openRoutedChat,
   views,
@@ -154,6 +155,15 @@ onDestroy(
   onChatGone((chat) => {
     forgetDraft(chat);
     notices.forget(chat);
+    forgetPictures();
+    withdrawAll();
+  }),
+);
+// All of it goes with the account's session on this device.
+onDestroy(
+  onAccountGone(() => {
+    forgetDrafts();
+    notices.forgetAll();
     forgetPictures();
     withdrawAll();
   }),

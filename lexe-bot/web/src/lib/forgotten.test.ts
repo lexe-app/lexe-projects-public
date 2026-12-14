@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
-// A deleted chat, here or on another device: what the page keeps of it goes
-// with it, its draft, the draft's files and its notification, and a lock
-// takes none of them.
+// What the page forgets. A chat deleted, here or on another device, takes
+// its draft, the draft's files and its notification. The account's session
+// gone from this device takes every chat's, and a new chat's draft too. A
+// lock takes none of them.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AccountView,
   AttachmentView,
   ChatSummary,
   Client,
+  ErrorView,
   RunView,
+  SessionView,
   Update,
 } from "../../wasm/lexe_bot_wasm.js";
 
@@ -100,6 +103,18 @@ const LOCKED: Update = {
   },
 };
 const chats = (...chats: ChatSummary[]): Update => ({ kind: "chats", chats });
+const session = (session: SessionView): Update => ({
+  kind: "session",
+  session,
+});
+/** Signed out, as after a sign-out, or with `error` as the account went. */
+const signedOut = (error: ErrorView | null = null) =>
+  session({
+    kind: "signed_out",
+    error,
+    sign_up_unfinished: false,
+    keep_unlocked: null,
+  });
 
 /** What a send carries of `name`, uploaded. */
 const attached = (name: string): AttachmentView => ({
@@ -199,5 +214,81 @@ describe("a deleted chat", () => {
     expect(toldA.closed).toBe(true);
     expect(toldB.closed).toBe(false);
     expect(document.title).toMatch(/^\(1\) /);
+  });
+});
+
+describe("the account's session gone from this device", () => {
+  /**
+   * The app with a draft and a file in chat A's composer and a new chat's,
+   * and A's turn told in a notification.
+   */
+  async function withDrafts() {
+    const app = await start();
+    app.update(chats(chat(A, "thinking"), chat(B)));
+    app.update(chats(chat(A), chat(B)));
+    const a = app.draftOf(A);
+    a.fill("Half a thought", [attached("notes.txt")]);
+    const fresh = app.draftOf(null);
+    fresh.fill("A new idea", [attached("idea.txt")]);
+    const [told] = FakeNotification.made;
+    return { ...app, a, fresh, told };
+  }
+
+  it("takes every draft and notification at a sign-out, and none at a lock", async () => {
+    const { update, draftOf, a, fresh, told } = await withDrafts();
+    expect(document.title).toMatch(/^\(1\) /);
+
+    update(LOCKED, chats());
+    update(READY, chats(chat(A), chat(B)));
+    expect(draftOf(A)).toBe(a);
+    expect(draftOf(null)).toBe(fresh);
+    expect(fresh.text).toBe("A new idea");
+    expect(fresh.files).toHaveLength(1);
+    expect(told.closed).toBe(false);
+
+    update(signedOut(), chats());
+    for (const draft of [a, fresh]) expect(draft.empty).toBe(true);
+    expect(draftOf(null)).not.toBe(fresh);
+    expect(draftOf(A).empty).toBe(true);
+    expect(told.closed).toBe(true);
+    expect(document.title).toBe("lexe.bot");
+  });
+
+  it("takes them as the account goes, a new account comes or another opens", async () => {
+    const elsewhere = session({ kind: "open_elsewhere", error: null });
+    const other = session({
+      kind: "locked",
+      account: "9876 543 210",
+      error: null,
+      keep_unlocked: null,
+    });
+    // As a reset from a mailed link makes, in place of the open account.
+    const recovery = session({
+      kind: "recovery_code",
+      account: "1234 567 894",
+      code: "ABCD EFGH IJKL MNOP QRST UVWX YZ23 4567",
+      email: null,
+    });
+    const gone = [
+      [signedOut({ kind: "account_deleted", message: "It was deleted." })],
+      [signedOut({ kind: "account_reset", message: "It was reset." })],
+      [recovery],
+      // Another tab held the account meanwhile, and signed in to another.
+      [elsewhere, other],
+    ];
+    for (const updates of gone) {
+      const { update, a, fresh, told } = await withDrafts();
+      update(...updates);
+      for (const draft of [a, fresh]) expect(draft.empty).toBe(true);
+      expect(told.closed).toBe(true);
+      unmountApp();
+      FakeNotification.made = [];
+    }
+
+    // The account held elsewhere a while is the same account.
+    const { update, a, told } = await withDrafts();
+    update(elsewhere, READY);
+    expect(a.text).toBe("Half a thought");
+    expect(told.closed).toBe(false);
   });
 });
