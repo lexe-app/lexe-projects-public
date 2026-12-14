@@ -39,7 +39,8 @@ import 'package:lexe_bot/route/signed_out.dart'
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
 import 'package:lexe_bot/updater.dart' show UpdateReady, Updater;
-import 'package:lexe_bot/widget/components.dart' show LxLogo, isDesktop;
+import 'package:lexe_bot/widget/components.dart'
+    show LxLogo, asksModelConsent, isDesktop;
 
 class LexeBotApp extends StatelessWidget {
   LexeBotApp({
@@ -120,8 +121,8 @@ class _TitleBarInset extends StatelessWidget {
 }
 
 /// The screen for the session: the signed-out flow, the recovery code,
-/// unlocking, or the chats, after the agreement that the device asks for
-/// before an account's first use. Leaving `ready` closes every page opened
+/// unlocking, or the chats, after the agreement that iOS asks for before an
+/// account's first use on a device. Leaving `ready` closes every page opened
 /// over the chats. Errors no view shows appear for a moment at the bottom.
 class SessionGate extends StatefulWidget {
   const SessionGate({
@@ -221,7 +222,8 @@ class _SessionGateState extends State<SessionGate> {
           account: account,
           error: error,
         ),
-        ReadySessionView(:final account) when !account.modelConsent =>
+        ReadySessionView(:final account)
+            when asksModelConsent && !account.modelConsent =>
           ModelConsentPage(store: this.store),
         ReadySessionView() => HomeShell(store: this.store),
         OpenElsewhereSessionView(:final error) => OpenElsewherePage(

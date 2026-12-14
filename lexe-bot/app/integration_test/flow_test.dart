@@ -21,7 +21,8 @@ import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/blocks.dart'
     show EditMessage, HoverActions, StreamingDot;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
-import 'package:lexe_bot/widget/components.dart' show isDesktop;
+import 'package:lexe_bot/widget/components.dart'
+    show asksModelConsent, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 
 import 'harness.dart';
@@ -132,9 +133,10 @@ class Tour {
     await this.h.settle(const Duration(milliseconds: 200));
   }
 
-  /// Agrees on the step before the account's first use on this device,
-  /// shooting it as `shot` if given.
+  /// Agrees on the step before the account's first use on this device, where
+  /// the platform asks it, shooting it as `shot` if given.
   Future<void> agree({String? shot}) async {
+    if (!asksModelConsent) return;
     await this.h.until(find.text("Before you start"));
     if (shot != null) await this.h.shoot(shot);
     await this.press(find.text("Agree and continue"));

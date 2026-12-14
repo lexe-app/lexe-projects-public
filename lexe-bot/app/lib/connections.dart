@@ -79,11 +79,10 @@ String continueWith(ConnectionProvider provider) =>
     "Continue with ${providerName(provider)}";
 
 /// lexe.bot's privacy policy, which the step before a sign-in links to, as
-/// does the step before an account's first use on a device.
+/// does the sign-up form.
 const String privacyPolicy = "https://lexe.bot/privacy";
 
-/// lexe.bot's terms, which the step before an account's first use on a
-/// device links to.
+/// lexe.bot's terms, which the sign-up form links to.
 const String terms = "https://lexe.bot/terms";
 
 /// What the step before `provider`'s sign-in says of connecting `grants`:

@@ -1,6 +1,6 @@
-// The step before an account's first use on a device: its words and links,
-// its two ways on, and the chats in its place once the device keeps the
-// agreement.
+// The step before an account's first use on a device, which iOS alone shows:
+// its words, its two ways on, and the chats in its place once the device
+// keeps the agreement.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -12,14 +12,14 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/connections.dart' show privacyPolicy, terms;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart' show ModelConsentPage;
-import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
-    show UrlLauncherPlatform;
 
 import 'fixtures.dart';
 import 'sign_in_test.dart' show tall;
+
+final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
+final android = TargetPlatformVariant.only(TargetPlatform.android);
 
 /// The ready account, with its agreement on this device given or not.
 AccountView account({required bool consent}) => AccountView(
@@ -49,15 +49,8 @@ Future<TestStore> pumpReady(
 }
 
 void main() {
-  late RecordingLauncher launcher;
-  setUp(() {
-    launcher = RecordingLauncher();
-    UrlLauncherPlatform.instance = launcher;
-  });
-
-  testWidgets("unset, the step shows in the chats' place, in its words", (
-    tester,
-  ) async {
+  testWidgets("unset on iOS, the step shows in the chats' place, in its "
+      "words", (tester) async {
     await pumpReady(tester, consent: false);
     expect(find.byType(ModelConsentPage), findsOne);
     expect(find.byType(HomeShell), findsNothing);
@@ -72,23 +65,17 @@ void main() {
     ]) {
       expect(find.text(line), findsOne);
     }
-    expect(
-      find.text(
-        "By continuing you agree to the Terms and the Privacy Policy.",
-        findRichText: true,
-      ),
-      findsOne,
-    );
-  });
+    // The sign-up form says what creating an account agrees to.
+    expect(find.textContaining("agree", findRichText: true), findsNothing);
+  }, variant: ios);
 
-  testWidgets("its links open the terms and the privacy policy", (
+  testWidgets("unset elsewhere, the chats show and the step doesn't", (
     tester,
   ) async {
     await pumpReady(tester, consent: false);
-    await tester.tapOnText(find.textRange.ofSubstring("Terms"));
-    await tester.tapOnText(find.textRange.ofSubstring("Privacy Policy"));
-    expect(launcher.opened, [terms, privacyPolicy]);
-  });
+    expect(find.byType(HomeShell), findsOne);
+    expect(find.byType(ModelConsentPage), findsNothing);
+  }, variant: android);
 
   testWidgets("\"Agree and continue\" asks the core to keep it, and the "
       "chats show once it has", (tester) async {
@@ -103,7 +90,7 @@ void main() {
     await tester.pump();
     expect(find.byType(ModelConsentPage), findsNothing);
     expect(find.byType(HomeShell), findsOne);
-  });
+  }, variant: ios);
 
   testWidgets("\"Sign out\" asks as Sign out does elsewhere, and signs out", (
     tester,
@@ -116,11 +103,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(t.dispatched.last, const SignOutIntent());
     expect(t.dispatched, isNot(contains(const ConsentToModelsIntent())));
-  });
+  }, variant: ios);
 
-  testWidgets("set, the chats show and the step doesn't", (tester) async {
+  testWidgets("set on iOS, the chats show and the step doesn't", (
+    tester,
+  ) async {
     await pumpReady(tester, consent: true);
     expect(find.byType(HomeShell), findsOne);
     expect(find.byType(ModelConsentPage), findsNothing);
-  });
+  }, variant: ios);
 }

@@ -1,7 +1,7 @@
 // Before the account is ready: sign up, sign in, recover, the new account's
-// recovery code, the agreement before its first use on a device, and
-// unlocking. Also the notices that stand in for the app, as when it must be
-// updated.
+// recovery code, the agreement that iOS asks for before its first use on a
+// device, and unlocking. Also the notices that stand in for the app, as when
+// it must be updated.
 
 import 'dart:async' show unawaited;
 import 'dart:math' show min;
@@ -458,6 +458,8 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
               }),
               onTap: this.passwordOk ? this.submit : null,
             ),
+            const SizedBox(height: Space.s300),
+            const _AgreementLine(),
             const SizedBox(height: Space.s300),
             TextButton(
               onPressed: () => this.showSignUp(
@@ -1593,9 +1595,9 @@ class _Labelled extends StatelessWidget {
   );
 }
 
-/// Before an account's first use on this device: where what the user sends
-/// goes, and their agreement, which the device keeps until it signs out.
-/// Nothing else of the account shows until they agree or sign out.
+/// Before an account's first use on this device, on iOS alone: where what
+/// the user sends goes, and their agreement, which the device keeps until it
+/// signs out. Nothing else of the account shows until they agree or sign out.
 class ModelConsentPage extends StatelessWidget {
   const ModelConsentPage({super.key, required this.store});
 
@@ -1623,8 +1625,6 @@ class ModelConsentPage extends StatelessWidget {
         text: "Nothing of yours is used for ads or to train a model.",
       ),
       SizedBox(height: Space.s500),
-      _AgreementLine(),
-      SizedBox(height: Space.s500),
     ],
     buttons: [
       LxFilledButton(
@@ -1640,8 +1640,8 @@ class ModelConsentPage extends StatelessWidget {
   );
 }
 
-/// That continuing agrees to the terms and the privacy policy, each named
-/// as a link to its page.
+/// Under the sign-up's button: that creating an account agrees to the terms
+/// and the privacy policy, each named as a link to its page.
 class _AgreementLine extends StatefulWidget {
   const _AgreementLine();
 
@@ -1678,16 +1678,17 @@ class _AgreementLineState extends State<_AgreementLine> {
     return Text.rich(
       TextSpan(
         children: [
-          const TextSpan(text: "By continuing you agree to the "),
+          const TextSpan(text: "By creating an account you agree to the "),
           link("Terms", this.toTerms),
           const TextSpan(text: " and the "),
           link("Privacy Policy", this.toPrivacy),
           const TextSpan(text: "."),
         ],
       ),
+      textAlign: TextAlign.center,
       style: Fonts.fontUI.copyWith(
         color: p.fgSecondary,
-        fontSize: Fonts.size200,
+        fontSize: Fonts.size100,
         height: 1.35,
       ),
     );

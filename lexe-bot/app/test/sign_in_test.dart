@@ -29,11 +29,14 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/connections.dart' show privacyPolicy, terms;
 import 'package:lexe_bot/route/signed_out.dart' show RecoveryCodePage;
 import 'package:lexe_bot/store.dart'
     show ClientStore, FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show AccountNumber, Spinner;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
+    show UrlLauncherPlatform;
 
 import 'account_number_test.dart' show recordCopies;
 import 'fake.dart';
@@ -201,6 +204,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(textOf(tester, "Email"), "new@example.com");
       expect(textOf(tester, "Password"), "typed");
+    });
+
+    testWidgets("says under its button, with an email or without, that "
+        "creating an account agrees to the terms and the privacy policy, "
+        "each a link", (tester) async {
+      final launcher = RecordingLauncher();
+      UrlLauncherPlatform.instance = launcher;
+      await openSignUp(tester);
+      const line =
+          "By creating an account you agree to the Terms and the Privacy "
+          "Policy.";
+      for (final (button, other) in [
+        ("Continue", "Sign up without an email"),
+        ("Create account", "Sign up with an email"),
+      ]) {
+        // Between the main button and the other way to sign up.
+        final at = tester.getRect(find.text(line, findRichText: true));
+        final main = find.widgetWithText(FilledButton, button);
+        expect(at.top, greaterThan(tester.getRect(main).bottom));
+        expect(at.bottom, lessThan(tester.getRect(find.text(other)).top));
+        await tester.tap(find.text(other));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tapOnText(find.textRange.ofSubstring("Terms"));
+      await tester.tapOnText(find.textRange.ofSubstring("Privacy Policy"));
+      expect(launcher.opened, [terms, privacyPolicy]);
     });
 
     testWidgets("sends the email trimmed, or none", (tester) async {
@@ -553,6 +583,14 @@ void main() {
   });
 
   group("signing in", () {
+    testWidgets("says nothing of the terms", (tester) async {
+      await pumpSession(tester, signedOut);
+      await tester.tap(find.widgetWithText(OutlinedButton, "Sign in"));
+      await tester.pumpAndSettle();
+      expect(field("Email or account number"), findsOne);
+      expect(find.textContaining("agree", findRichText: true), findsNothing);
+    });
+
     testWidgets("says plainly, over the form, that the account was reset", (
       tester,
     ) async {

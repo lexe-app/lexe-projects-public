@@ -32,6 +32,11 @@ bool get isApple => switch (defaultTargetPlatform) {
 /// doesn't offer, so people pay on the web there.
 bool get takesPayment => defaultTargetPlatform != TargetPlatform.iOS;
 
+/// Whether the step before an account's first use on a device shows: on iOS
+/// alone, as the App Store asks an app that sends a person's data to another
+/// company's AI to say where it goes and get their permission first.
+bool get asksModelConsent => defaultTargetPlatform == TargetPlatform.iOS;
+
 /// Copies `text`, and says so.
 Future<void> copyText(BuildContext context, String text, {String? what}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
