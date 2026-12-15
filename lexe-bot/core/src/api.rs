@@ -1,10 +1,10 @@
 //! The backend's HTTP API models, under `/v1`.
 //!
-//! A device proves it holds the account key, and a home its agent key, by
-//! signing: a signed signup creates the account, and a signed auth request
-//! mints a short-lived bearer token, which every other route takes as
-//! `Authorization: Bearer <token>`. The `auth_key` table ties each key to the
-//! account with a [`Scope`].
+//! A device proves it holds the account key, and a home its own key or the
+//! agent key, by signing: a signed signup creates the account, and a signed
+//! auth request mints a short-lived bearer token, which every other route
+//! takes as `Authorization: Bearer <token>`. The `auth_key` table ties each
+//! key to the account with a [`Scope`].
 //!
 //! Signatures cover plain bytes, not a canonical serialization, so that any
 //! language can produce them: an ed25519 signature over the payload's
@@ -40,15 +40,16 @@
 //!   [`FlowResponse`].
 //! - `PUT /v1/account/email`, account: [`SetEmailRequest`] → [`Empty`].
 //! - `DELETE /v1/account/email`, account: [`RemoveEmailRequest`] → [`Empty`].
-//! - `POST /v1/log/append`, account or agent: [`AppendRequest`] →
+//! - `POST /v1/log/append`, account, agent or home: [`AppendRequest`] →
 //!   [`AppendResponse`].
-//! - `GET /v1/log/read`, account or agent: [`ReadQuery`] → [`ReadResponse`].
-//! - `GET /v1/log/live`, account or agent: a WebSocket of [`LiveStart`], then
-//!   [`LiveMessage`]s.
+//! - `GET /v1/log/read`, account, agent or home: [`ReadQuery`] →
+//!   [`ReadResponse`].
+//! - `GET /v1/log/live`, account, agent or home: a WebSocket of [`LiveStart`],
+//!   then [`LiveMessage`]s.
 //! - `POST /v1/log/purge`, account: [`PurgeRequest`] → [`PurgeResponse`].
-//! - `PUT` and `GET /v1/blob/{hash}`, account or agent: a sealed blob's bytes,
-//!   at most [`MAX_BLOB_LEN`](crate::seal::MAX_BLOB_LEN), whose SHA-256 the
-//!   server checks is `hash`.
+//! - `PUT` and `GET /v1/blob/{hash}`, account, agent or home: a sealed blob's
+//!   bytes, at most [`MAX_BLOB_LEN`](crate::seal::MAX_BLOB_LEN), whose SHA-256
+//!   the server checks is `hash`.
 //! - `PUT /v1/homes/{home}`, account: [`PutHomeRequest`] → [`HomeStatus`].
 //! - `DELETE /v1/homes/{home}`, account: → [`Empty`].
 //! - `GET /v1/homes`, account: → [`HomesResponse`].
@@ -57,23 +58,23 @@
 //!   [`Empty`].
 //! - `PUT /v1/homes/{home}/desktop`, account: [`PutDesktopRequest`] →
 //!   [`HomeStatus`].
-//! - `POST /v1/home/start`, agent: [`HomeStartRequest`] →
+//! - `POST /v1/home/start`, agent or home: [`HomeStartRequest`] →
 //!   [`HomeStartResponse`].
-//! - `PUT /v1/home/alarm`, agent: [`AlarmRequest`] → [`Empty`].
-//! - `PUT /v1/home/busy`, agent: a [`HomeStartRequest`] → [`Empty`].
-//! - `POST /v1/home/usage`, agent: [`UsageReport`] → [`Empty`].
+//! - `PUT /v1/home/alarm`, agent or home: [`AlarmRequest`] → [`Empty`].
+//! - `PUT /v1/home/busy`, agent or home: a [`HomeStartRequest`] → [`Empty`].
+//! - `POST /v1/home/usage`, agent or home: [`UsageReport`] → [`Empty`].
 //! - `POST /v1/home/timings`, agent alone: [`StartTimings`] → [`Empty`].
 //! - `POST /v1/home/slow`, agent alone: [`SlowRequest`] → [`Empty`].
-//! - `POST /v1/home/connect`, agent: [`HomeConnectRequest`] →
+//! - `POST /v1/home/connect`, agent or home: [`HomeConnectRequest`] →
 //!   [`HomeConnectResponse`].
-//! - `GET /v1/home/connect?home=<id>&state=<hex>` ([`HomeConnectQuery`]),
-//!   agent: → [`ConnectReturn`], or nothing (204) before the provider's
+//! - `GET /v1/home/connect?home=<id>&state=<hex>` ([`HomeConnectQuery`]), agent
+//!   or home: → [`ConnectReturn`], or nothing (204) before the provider's
 //!   redirect.
 //! - `GET /v1/connect/return`, public: a provider's redirect → a redirect to
 //!   `/open`, a page.
-//! - `GET /v1/home/vault?home=<id>` ([`HomeQuery`]), agent: →
+//! - `GET /v1/home/vault?home=<id>` ([`HomeQuery`]), agent or home: →
 //!   [`VaultResponse`].
-//! - `PUT /v1/home/vault`, agent: [`PutVaultRequest`] → [`Empty`].
+//! - `PUT /v1/home/vault`, agent or home: [`PutVaultRequest`] → [`Empty`].
 //! - `GET /v1/models`, account: → [`ModelsResponse`].
 //! - `GET /v1/credits` ([`CreditsQuery`]), account: → [`CreditsResponse`].
 //! - `POST /v1/plan/checkout`, account: [`PlanCheckoutRequest`] → [`Payment`].
@@ -109,8 +110,8 @@
 //!   [`WaitlistRemoveRequest`] → nothing (204).
 //! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
 //! - `GET /v1/admin/status`, account (an admin's): → [`StatusResponse`].
-//! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent: a WebSocket of
-//!   [`TokenMessage`], then [`RelayMessage`]s.
+//! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent or home: a WebSocket
+//!   of [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>&wait=true` ([`RelayClientQuery`]),
 //!   account: a WebSocket of [`TokenMessage`], then the session's binary
 //!   messages.
@@ -123,6 +124,12 @@
 //! - `POST /v1/attach/3`, public: [`AttachWrite`] → [`Empty`].
 //! - `GET /v1/attach/3?flow=<hex>` ([`AttachQuery`]), account: →
 //!   [`AttachRead`], which ends the flow.
+//!
+//! A route that names a home takes the account key's token for any of the
+//! account's homes, and a home's for that home alone. It takes the agent
+//! key's for the cloud home, and for a machine home only while the backend's
+//! `lexebot` floor is below the first release that signs in with a machine
+//! home's own key. Any other token gets 403 `InsufficientScope`.
 //!
 //! Browsers can't set a WebSocket's headers, so its first message carries
 //! the token. A failed request answers with a 4xx or 5xx status and an
@@ -167,7 +174,7 @@ use crate::{
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignedRequest {
     /// The signer: the account key (for a reset, the new one), or for
-    /// `auth` the agent key.
+    /// `auth` the agent key or a machine home's own key.
     pub pk: ed25519::PublicKey,
     /// A [`SignedPayload`] as JSON: the exact string that was signed.
     pub payload: String,
@@ -1573,7 +1580,7 @@ pub struct HomeStartResponse {
     pub connect: ConnectClients,
 }
 
-/// What a home is started with besides its agent secret, which the client
+/// What a home is started with besides its keys, which the client
 /// writes and the server never sees: on a cloud home, the config that the
 /// client provisions with the agent secret, and on a machine home, the file
 /// that `lexebot login` writes.
@@ -1937,7 +1944,7 @@ pub struct AccountDetail {
     /// Its homes' keys at lexerouter, those gone included.
     pub router_keys: Vec<RouterKeyRow>,
     /// The keys that sign for it: the account key of each device signed in,
-    /// and the agent key, which its homes share.
+    /// the agent key, and each machine home's own key.
     pub auth_keys: Vec<AuthKeyRow>,
     pub payments: Vec<PaymentRow>,
     /// The refunds and disputes of its payments.
