@@ -11,9 +11,18 @@
 //! language can produce them: an ed25519 signature over the payload's
 //! [`domain`](SignedPayload::domain) followed by its JSON exactly as sent.
 //!
+//! That JSON also names the site the request is sent to, in the member
+//! `site` ([`SiteName`]): the host of the address the client dials, and
+//! `:port` when the address has one, as `app.lexe.cloud` or
+//! `localhost:3100`. A client takes it from the address it was given, never
+//! from anything a server says. A server refuses a request signed for
+//! another site, so that one signed for staging never acts on prod; and,
+//! once it requires one, a request that names none
+//! ([`SignedRequest::verify_for`]).
+//!
 //! [`RootSecret::derive_user_key_pair`]: crate::keys::RootSecret::derive_user_key_pair
 
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use lexe_crypto::ed25519;
 use serde::{Deserialize, Serialize};
@@ -101,6 +110,30 @@ pub struct SponsorSuccession {
     pub sponsor_pk: UserPk,
 }
 
+/// The name of the site a [`SignedRequest`] is sent to, as in its address:
+/// the host, and `:port` when the address has one, as `staging.lexe.cloud`,
+/// `app.lexe.cloud` or `localhost:3100`. 1 to 255 bytes of ASCII lowercase
+/// letters, digits, `.`, `-`, `:`, `[` and `]`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SiteName(String);
+
+/// Why a string is not a [`SiteName`].
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error(
+    "A site name is 1 to {} bytes of a-z, 0-9, '.', '-', ':', '[' and ']'",
+    SiteName::MAX_LEN
+)]
+pub struct InvalidSiteName;
+
+/// The [`SiteName`]s a server answers to, and whether it still takes a
+/// [`SignedRequest`] that names none, as an older client signs it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SiteNames {
+    pub names: Vec<SiteName>,
+    pub takes_unnamed: bool,
+}
+
 /// Why a [`SignedRequest`] was rejected.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidRequest {
@@ -116,15 +149,42 @@ pub enum InvalidRequest {
         SignedRequest::MAX_CLOCK_SKEW_SECS
     )]
     Stale,
+    #[error("Signed for another site")]
+    WrongSite,
+    #[error("This request names no site. Update the app that signed it.")]
+    NoSite,
 }
 
 impl SignedRequest {
     /// How far `issued_at` may be from the server's clock.
     pub const MAX_CLOCK_SKEW_SECS: u64 = 5 * 60;
 
-    /// Signs `payload` with `key_pair`, the user key pair.
+    /// Signs `payload` with `key_pair`, the user key pair, naming no site,
+    /// as an older client does: a server may refuse it
+    /// ([`Self::verify_for`]). [`Self::sign_for`] names the site.
     pub fn sign(key_pair: &ed25519::KeyPair, payload: &SignedPayload) -> Self {
         let json = serde_json::to_string(payload).expect("Payloads serialize");
+        Self::sign_json(key_pair, payload, json)
+    }
+
+    /// Signs `payload` with `key_pair`, the user key pair, for `site`, the
+    /// site it is sent to: the payload's JSON with the member `site` added.
+    pub fn sign_for(
+        key_pair: &ed25519::KeyPair,
+        payload: &SignedPayload,
+        site: &SiteName,
+    ) -> Self {
+        let json = serde_json::to_string(&SiteSigned { payload, site })
+            .expect("Payloads serialize");
+        Self::sign_json(key_pair, payload, json)
+    }
+
+    /// Signs `json`, `payload` as sent, over `payload`'s domain.
+    fn sign_json(
+        key_pair: &ed25519::KeyPair,
+        payload: &SignedPayload,
+        json: String,
+    ) -> Self {
         let sig = key_pair.sign_raw(&payload.signed_message(&json));
         Self {
             user_pk: UserPk::from(*key_pair.public_key()),
@@ -135,6 +195,8 @@ impl SignedRequest {
 
     /// The payload, if `user_pk` signed it, it names `user_pk`, and it was
     /// issued within [`Self::MAX_CLOCK_SKEW_SECS`] of `now` (unix seconds).
+    /// It doesn't look at the site the request names: a server checks that
+    /// with [`Self::verify_for`].
     pub fn verify(&self, now: u64) -> Result<SignedPayload, InvalidRequest> {
         let payload = serde_json::from_str::<SignedPayload>(&self.payload)
             .map_err(|e| InvalidRequest::Malformed(e.to_string()))?;
@@ -161,6 +223,80 @@ impl SignedRequest {
             return Err(InvalidRequest::Stale);
         }
         Ok(payload)
+    }
+
+    /// [`Self::verify`], then the site the request names, read from the
+    /// same signed string: one of `sites.names` passes, and another fails;
+    /// none passes only if `sites.takes_unnamed`.
+    pub fn verify_for(
+        &self,
+        now: u64,
+        sites: &SiteNames,
+    ) -> Result<SignedPayload, InvalidRequest> {
+        let payload = self.verify(now)?;
+        // Fails if the member is there twice.
+        let SiteOf { site } = serde_json::from_str(&self.payload)
+            .map_err(|e| InvalidRequest::Malformed(e.to_string()))?;
+        match site {
+            Some(site) if sites.names.contains(&site) => Ok(payload),
+            Some(_) => Err(InvalidRequest::WrongSite),
+            None if sites.takes_unnamed => Ok(payload),
+            None => Err(InvalidRequest::NoSite),
+        }
+    }
+}
+
+/// A payload's JSON as [`SignedRequest::sign_for`] signs it: its members,
+/// then `site`.
+#[derive(Serialize)]
+struct SiteSigned<'a> {
+    #[serde(flatten)]
+    payload: &'a SignedPayload,
+    site: &'a SiteName,
+}
+
+/// The site a payload's JSON names, if any.
+#[derive(Deserialize)]
+struct SiteOf {
+    site: Option<SiteName>,
+}
+
+impl SiteName {
+    pub const MAX_LEN: usize = 255;
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SiteName {
+    type Err = InvalidSiteName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::try_from(name.to_owned())
+    }
+}
+
+impl TryFrom<String> for SiteName {
+    type Error = InvalidSiteName;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let allowed = |b: u8| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || b".-:[]".contains(&b)
+        };
+        let len_ok = (1..=Self::MAX_LEN).contains(&name.len());
+        if !len_ok || !name.bytes().all(allowed) {
+            return Err(InvalidSiteName);
+        }
+        Ok(Self(name))
+    }
+}
+
+impl From<SiteName> for String {
+    fn from(name: SiteName) -> Self {
+        name.0
     }
 }
 
@@ -1111,6 +1247,41 @@ mod test {
         })
     }
 
+    fn site(name: &str) -> SiteName {
+        SiteName::from_str(name).unwrap()
+    }
+
+    /// A server that answers to `app.lexe.cloud` and `localhost:3100`.
+    fn sites(takes_unnamed: bool) -> SiteNames {
+        SiteNames {
+            names: vec![site("app.lexe.cloud"), site("localhost:3100")],
+            takes_unnamed,
+        }
+    }
+
+    /// The user's payload of each kind.
+    fn each_kind() -> [SignedPayload; 4] {
+        let sponsor_pk = UserPk::new([1; 32]);
+        [
+            SignedPayload::Signup(SignupRequest {
+                user_pk: user_pk(),
+                issued_at: NOW,
+                email: Some("user@example.com".to_owned()),
+            }),
+            auth(user_pk(), NOW),
+            SignedPayload::SponsorGrant(SponsorGrant {
+                user_pk: user_pk(),
+                issued_at: NOW,
+                sponsor_pk,
+            }),
+            SignedPayload::SponsorSuccession(SponsorSuccession {
+                user_pk: user_pk(),
+                issued_at: NOW,
+                sponsor_pk,
+            }),
+        ]
+    }
+
     /// Pins the signed bytes, which clients in other languages reproduce.
     /// Recomputed independently with Python's `cryptography`; the
     /// frontend's `keys.test.ts` checks the same signature.
@@ -1393,5 +1564,191 @@ mod test {
             garbage.verify(NOW),
             Err(InvalidRequest::Malformed(_))
         ));
+    }
+
+    /// Pins the signed bytes of a request that names its site: the
+    /// payload's members, then `site`, over the kind's domain.
+    #[test]
+    fn a_request_signed_for_this_site_verifies() {
+        let payload = auth(user_pk(), NOW);
+        let req = SignedRequest::sign_for(
+            &key_pair(),
+            &payload,
+            &site("app.lexe.cloud"),
+        );
+        assert_eq!(
+            req.payload,
+            "{\"kind\":\"auth\",\
+             \"user_pk\":\"7b3e843cd481ce58fa75aeea6274c7ed7716cf836c24348a7e865488fd506d1e\",\
+             \"issued_at\":1700000000,\"lifetime_secs\":600,\
+             \"site\":\"app.lexe.cloud\"}",
+        );
+        assert_eq!(
+            req.sig.to_string(),
+            "46bc43de6433543e921367c2162b3883f21b849da090deb42a13c4a4903bec22\
+             66e5e9123cf9bfdacc7712ea0298173bf47f5248751668fc5baa4793d7d83e07",
+        );
+        for takes_unnamed in [false, true] {
+            let sites = sites(takes_unnamed);
+            assert_eq!(req.verify_for(NOW, &sites).unwrap(), payload);
+        }
+
+        for payload in each_kind() {
+            let local = site("localhost:3100");
+            let req = SignedRequest::sign_for(&key_pair(), &payload, &local);
+            assert_eq!(req.verify_for(NOW, &sites(false)).unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn a_request_signed_for_another_site_is_refused() {
+        assert_eq!(
+            InvalidRequest::WrongSite.to_string(),
+            "Signed for another site",
+        );
+        for payload in each_kind() {
+            for other in ["staging.lexe.cloud", "localhost:3101"] {
+                let req = SignedRequest::sign_for(
+                    &key_pair(),
+                    &payload,
+                    &site(other),
+                );
+                for takes_unnamed in [false, true] {
+                    let sites = sites(takes_unnamed);
+                    let refused = req.verify_for(NOW, &sites);
+                    assert_eq!(refused, Err(InvalidRequest::WrongSite));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_that_names_no_site_is_taken_until_the_server_requires_one() {
+        assert_eq!(
+            InvalidRequest::NoSite.to_string(),
+            "This request names no site. Update the app that signed it.",
+        );
+        for payload in each_kind() {
+            let req = SignedRequest::sign(&key_pair(), &payload);
+            assert_eq!(req.verify_for(NOW, &sites(true)).unwrap(), payload);
+            let refused = req.verify_for(NOW, &sites(false));
+            assert_eq!(refused, Err(InvalidRequest::NoSite));
+        }
+
+        // The site is checked after the rest, as `verify` checks it.
+        let req = SignedRequest::sign(&key_pair(), &auth(user_pk(), NOW));
+        let skew = SignedRequest::MAX_CLOCK_SKEW_SECS;
+        let stale = req.verify_for(NOW + skew + 1, &sites(false));
+        assert_eq!(stale, Err(InvalidRequest::Stale));
+    }
+
+    /// The member changed or removed after signing fails as a bad signature.
+    #[test]
+    fn the_site_is_under_the_signature() {
+        let req = SignedRequest::sign_for(
+            &key_pair(),
+            &auth(user_pk(), NOW),
+            &site("staging.lexe.cloud"),
+        );
+        let member = ",\"site\":\"staging.lexe.cloud\"";
+        assert!(req.payload.contains(member), "{}", req.payload);
+        for tampered in [",\"site\":\"app.lexe.cloud\"", ""] {
+            let mut req = req.clone();
+            req.payload = req.payload.replace(member, tampered);
+            for takes_unnamed in [false, true] {
+                let sites = sites(takes_unnamed);
+                let refused = req.verify_for(NOW, &sites);
+                assert_eq!(refused, Err(InvalidRequest::BadSignature));
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_that_names_its_site_twice_is_malformed() {
+        let payload = auth(user_pk(), NOW);
+        let json = serde_json::to_string(&payload).unwrap();
+        let open = json.strip_suffix('}').unwrap();
+        for second in ["app.lexe.cloud", "staging.lexe.cloud"] {
+            let mut req = SignedRequest::sign(&key_pair(), &payload);
+            req.payload = format!(
+                "{open},\"site\":\"app.lexe.cloud\",\"site\":\"{second}\"}}"
+            );
+            req.sig =
+                key_pair().sign_raw(&payload.signed_message(&req.payload));
+            let refused = req.verify_for(NOW, &sites(true));
+            assert!(
+                matches!(refused, Err(InvalidRequest::Malformed(_))),
+                "{refused:?}",
+            );
+        }
+    }
+
+    /// `verify`, as a server that predates the member runs it, takes a
+    /// request that names a site, and reads the payload that was signed.
+    #[test]
+    fn an_older_server_takes_a_request_that_names_a_site() {
+        for payload in each_kind() {
+            let local = site("localhost:3100");
+            let req = SignedRequest::sign_for(&key_pair(), &payload, &local);
+            assert_eq!(req.verify(NOW).unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn a_site_name_is_1_to_255_bytes_of_a_host_and_its_port() {
+        let longest = "a".repeat(SiteName::MAX_LEN);
+        for name in [
+            "app.lexe.cloud",
+            "staging.lexe.cloud",
+            "localhost:3100",
+            "127.0.0.1:5173",
+            "[::1]:3100",
+            "xn--lxe-bma.example",
+            "a",
+            &longest,
+        ] {
+            assert_eq!(SiteName::from_str(name).unwrap().as_str(), name);
+            let json = serde_json::to_value(site(name)).unwrap();
+            assert_eq!(json, name);
+            let parsed = serde_json::from_value::<SiteName>(json).unwrap();
+            assert_eq!(parsed, site(name));
+        }
+
+        let too_long = "a".repeat(SiteName::MAX_LEN + 1);
+        for name in [
+            "",
+            &too_long,
+            "App.lexe.cloud",
+            "app.lexe.cloud/",
+            "https://app.lexe.cloud",
+            "app lexe cloud",
+            "app_lexe.cloud",
+            "lexé.cloud",
+            "app.lexe.cloud\n",
+        ] {
+            assert_eq!(
+                SiteName::from_str(name),
+                Err(InvalidSiteName),
+                "{name}"
+            );
+            let json = serde_json::Value::from(name);
+            assert!(
+                serde_json::from_value::<SiteName>(json).is_err(),
+                "{name}"
+            );
+        }
+
+        // As a request's member: a server refuses it as malformed.
+        let payload = auth(user_pk(), NOW);
+        let json = serde_json::to_string(&payload).unwrap();
+        let open = json.strip_suffix('}').unwrap();
+        let mut req = SignedRequest::sign(&key_pair(), &payload);
+        req.payload = format!("{open},\"site\":\"App.lexe.cloud\"}}");
+        req.sig = key_pair().sign_raw(&payload.signed_message(&req.payload));
+        let refused = req.verify_for(NOW, &sites(true));
+        assert!(
+            matches!(refused, Err(InvalidRequest::Malformed(_))),
+            "{refused:?}",
+        );
     }
 }
