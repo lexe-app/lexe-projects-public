@@ -32,6 +32,7 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/updater.dart'
     show
+        CarriedDrafts,
         UpToDate,
         UpdateChecking,
         UpdateDownloading,
@@ -2025,7 +2026,7 @@ class UpdateRequiredPage extends StatelessWidget {
     super.key,
     required this.message,
     this.updater,
-    this.drafts = const {},
+    required this.drafts,
   });
 
   /// The servers' words.
@@ -2033,8 +2034,8 @@ class UpdateRequiredPage extends StatelessWidget {
 
   final Updater? updater;
 
-  /// The composers' text, which the restart keeps.
-  final Map<String, String> drafts;
+  /// The drafts that the restart carries, read as it starts.
+  final CarriedDrafts? Function() drafts;
 
   @override
   Widget build(BuildContext context) {
@@ -2088,7 +2089,7 @@ class UpdateRequiredPage extends StatelessWidget {
               UpdateChecking() || UpdateDownloading() => null,
               UpdateReady() => LxFilledButton(
                 label: const Text("Restart to update"),
-                onTap: () => updater.install(this.drafts),
+                onTap: () => updater.install(this.drafts()),
               ),
             },
           ],

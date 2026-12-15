@@ -241,7 +241,7 @@ class _SessionGateState extends State<SessionGate> {
         UpdateRequiredSessionView(:final message) => UpdateRequiredPage(
           message: message,
           updater: this.widget.updater,
-          drafts: this.store.drafts,
+          drafts: () => this.store.draftsToCarry,
         ),
       };
     },
@@ -373,7 +373,7 @@ class _UpdateGateState extends State<UpdateGate> {
         UpdateReadyPage(
           version: version,
           onRestart: () =>
-              this.widget.updater.install(this.widget.store.drafts),
+              this.widget.updater.install(this.widget.store.draftsToCarry),
           onLater: this.hideForADay,
         ),
     ],

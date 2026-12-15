@@ -33,6 +33,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         HomesUpdate,
         Intent,
+        LiveSyncState,
         LockedSessionView,
         ModelView,
         ModelsUpdate,
@@ -66,6 +67,7 @@ import 'package:flutter/foundation.dart';
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/transfers.dart'
     show ClientFileCalls, FileCalls, PlatformSaver, Saver, Transfers, saveFile;
+import 'package:lexe_bot/updater.dart' show CarriedDrafts;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// Text for a composer, by the key of its [ClientStore.drafts].
@@ -88,7 +90,8 @@ typedef Attach =
 class ClientStore {
   /// A store that sends intents to `dispatch`, and applies each batch of
   /// updates that `nextUpdates` returns until it returns none. With no
-  /// `nextUpdates`, it applies only the updates passed to [apply].
+  /// `nextUpdates`, it applies only the updates passed to [apply]. It starts
+  /// with the drafts that a restart into an update `carried`.
   ClientStore({
     required void Function(Intent) dispatch,
     Future<List<Update>> Function()? nextUpdates,
@@ -103,6 +106,7 @@ class ClientStore {
     Saver saver = const PlatformSaver(),
     this.server = const FakeServer(),
     VoidCallback? onClose,
+    CarriedDrafts? carried,
   }) : _dispatch = dispatch,
        _askReset = askReset,
        _signupPolicy = signupPolicy,
@@ -113,7 +117,10 @@ class ClientStore {
        _fileCalls = fileCalls,
        _liveView = liveView,
        _saver = saver,
-       _onClose = onClose {
+       _onClose = onClose,
+       drafts = {...?carried?.drafts},
+       _account = carried?.account,
+       _carried = carried?.drafts.keys.toSet() {
     if (nextUpdates != null) unawaited(this._pull(nextUpdates));
   }
 
@@ -125,6 +132,7 @@ class ClientStore {
     Server server = const FakeServer(),
     FileCalls? fileCalls,
     Saver saver = const PlatformSaver(),
+    CarriedDrafts? carried,
   }) => ClientStore(
     dispatch: (intent) => client.dispatch(intent: intent),
     nextUpdates: client.nextUpdates,
@@ -146,6 +154,7 @@ class ClientStore {
         client.liveView(chat: chat, maxWidth: maxWidth),
     saver: saver,
     server: server,
+    carried: carried,
     onClose: () {
       // Ends the pending call for updates, which holds the client.
       client.close();
@@ -153,13 +162,14 @@ class ClientStore {
     },
   );
 
-  /// A store whose client couldn't start: `failed` with `error`.
-  factory ClientStore.failed(ErrorView error) => ClientStore(dispatch: (_) {})
-    ..apply(
-      SessionUpdate(
-        session: FailedSessionView(error: error, unreadable: false),
-      ),
-    );
+  /// A store whose client couldn't start: `failed` with `error`, and the
+  /// drafts a restart into an update `carried`.
+  factory ClientStore.failed(ErrorView error, {CarriedDrafts? carried}) =>
+      ClientStore(dispatch: (_) {}, carried: carried)..apply(
+        SessionUpdate(
+          session: FailedSessionView(error: error, unreadable: false),
+        ),
+      );
 
   final void Function(Intent) _dispatch;
   final Future<ErrorView?> Function(String email)? _askReset;
@@ -218,14 +228,22 @@ class ClientStore {
 
   /// Each chat's unsent text in the composer, by its id, until the chat is
   /// deleted or the account gone; a new chat's under "".
-  final Map<String, String> drafts = {};
+  final Map<String, String> drafts;
 
   /// Each composer's files, by the key of its draft, kept until sent.
   final Map<String, ValueNotifier<List<ComposerFile>>> _files = {};
 
   /// The account whose drafts the store keeps: the one the last session
-  /// named, or none once signed out.
+  /// named, or none once signed out. Before the first, the one whose drafts
+  /// a restart into an update carried.
   String? _account;
+
+  /// The keys of the drafts that a restart into an update carried, until
+  /// the list of chats is first complete.
+  Set<String>? _carried;
+
+  /// The updates applied in a row with the session ready and its sync live.
+  int _liveUpdates = 0;
 
   /// What keeps a copy of the drafts, and forgets it with them.
   final Set<VoidCallback> _forgetters = {};
@@ -581,6 +599,8 @@ class ClientStore {
       case ErrorUpdate(:final error):
         this._errors.add(error);
     }
+    this._liveUpdates = this._live ? this._liveUpdates + 1 : 0;
+    if (this._listComplete) this._forgetUnlisted();
   }
 
   /// Calls `forget` each time the store forgets drafts, a deleted chat's or
@@ -588,6 +608,23 @@ class ClientStore {
   VoidCallback onForget(VoidCallback forget) {
     this._forgetters.add(forget);
     return () => this._forgetters.remove(forget);
+  }
+
+  /// The drafts for a restart into an update to carry, with the account
+  /// whose they are: none once signed out. While the list of chats is
+  /// complete, only a new chat's and those of the chats listed.
+  CarriedDrafts? get draftsToCarry {
+    final account = this._account;
+    if (account == null) return null;
+    final complete = this._listComplete;
+    final listed = {for (final chat in this.chats.value) chat.id};
+    return (
+      account: account,
+      drafts: {
+        for (final MapEntry(:key, :value) in this.drafts.entries)
+          if (!complete || key.isEmpty || listed.contains(key)) key: value,
+      },
+    );
   }
 
   /// Forgets what the store keeps of each chat that `chats` drops from the
@@ -603,6 +640,37 @@ class ClientStore {
     ];
     if (dropped.isNotEmpty) this._forget(dropped);
   }
+
+  /// Forgets each carried draft of a chat that the complete list lacks, but
+  /// a new chat's, once: one deleted while the app was closed, which the
+  /// list never showed in this run for [_forgetDropped] to find.
+  void _forgetUnlisted() {
+    final carried = this._carried;
+    if (carried == null) return;
+    this._carried = null;
+    final listed = {for (final chat in this.chats.value) chat.id};
+    final unlisted = [
+      for (final key in carried)
+        if (key.isNotEmpty &&
+            !listed.contains(key) &&
+            this.drafts.containsKey(key))
+          key,
+    ];
+    if (unlisted.isNotEmpty) this._forget(unlisted);
+  }
+
+  /// Whether the list of chats has every chat of the account. A first sync,
+  /// a rebuilt replica's too, lists only the chats made here until it is
+  /// live. The client sends a session's change before the list's, so the
+  /// list is complete once an update after the session went live is applied,
+  /// the session still live.
+  bool get _listComplete => this._liveUpdates > 1;
+
+  /// Whether the session is ready and its sync live.
+  bool get _live => switch (this.session.value) {
+    ReadySessionView(:final account) => account.sync_.state is LiveSyncState,
+    _ => false,
+  };
 
   /// Forgets what the store keeps of every chat, a new chat's draft too, once
   /// the account's session on this device ends, as `session` tells:

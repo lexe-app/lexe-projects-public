@@ -47,6 +47,11 @@ final class UpdateFailed extends UpdateState {
   final String error;
 }
 
+/// The composers' text that a restart into an update carries, by the key of
+/// each draft, and the account whose it is: none in a file that a build
+/// before this one wrote.
+typedef CarriedDrafts = ({String? account, Map<String, String> drafts});
+
 /// Checks for an update of the app, downloads it, and installs it.
 abstract interface class Updater {
   ValueListenable<UpdateState> get state;
@@ -55,8 +60,8 @@ abstract interface class Updater {
   void check();
 
   /// Installs the update that is ready and relaunches into it, keeping
-  /// `drafts`, the composers' text, for the next launch.
-  Future<void> install(Map<String, String> drafts);
+  /// `carried` for the next launch: none without an account.
+  Future<void> install(CarriedDrafts? carried);
 
   /// Forgets the drafts that an [install] kept, as the app forgot them. An
   /// app still running wasn't relaunched by that install, and the next
@@ -92,15 +97,30 @@ class SparkleUpdater implements Updater {
     return updater;
   }
 
-  /// The drafts that [install] kept in `dataDir`, which it forgets.
-  static Map<String, String> takeDrafts(String dataDir) {
+  /// The drafts that [install] kept in `dataDir`, which it forgets as it
+  /// reads them. A file that names no account, from a build before this
+  /// one, gives its drafts to whichever account opens first, as that build
+  /// did.
+  static CarriedDrafts? takeDrafts(String dataDir) {
     final file = _draftsFile(dataDir);
-    if (!file.existsSync()) return const {};
+    if (!file.existsSync()) return null;
     try {
-      return Map.from(jsonDecode(file.readAsStringSync()) as Map);
+      return switch (jsonDecode(file.readAsStringSync())) {
+        {"account": final String account, "drafts": final Map drafts} => (
+          account: account,
+          drafts: Map<String, String>.from(drafts),
+        ),
+        final Map drafts => (
+          account: null,
+          drafts: Map<String, String>.from(drafts),
+        ),
+        _ => null,
+      };
     } catch (e) {
-      logger.error("Couldn't read the drafts kept for the update: $e");
-      return const {};
+      // Its kind alone: a parse error quotes the file, drafts and all.
+      final kind = e.runtimeType;
+      logger.error("Couldn't read the drafts kept for the update: $kind");
+      return null;
     } finally {
       file.deleteSync();
     }
@@ -132,11 +152,16 @@ class SparkleUpdater implements Updater {
   void check() => _channel.invokeMethod<void>("check").ignore();
 
   @override
-  Future<void> install(Map<String, String> drafts) async {
-    if (drafts.isNotEmpty) {
-      await _draftsFile(
-        this._dataDir,
-      ).writeAsString(jsonEncode(drafts), flush: true);
+  Future<void> install(CarriedDrafts? carried) async {
+    if (carried case (
+      :final String account,
+      :final drafts,
+    ) when drafts.isNotEmpty) {
+      final json = jsonEncode({"account": account, "drafts": drafts});
+      await _draftsFile(this._dataDir).writeAsString(json, flush: true);
+    } else {
+      // Nor those of an earlier install, which didn't relaunch.
+      this.forgetDrafts();
     }
     await _channel.invokeMethod<void>("install");
   }
@@ -164,8 +189,11 @@ class FakeUpdater implements Updater {
   @override
   final ValueNotifier<UpdateState> state;
 
-  /// The drafts of each install, in order.
-  final List<Map<String, String>> installs = [];
+  /// What each install carried, in order.
+  final List<CarriedDrafts?> installs = [];
+
+  /// How many times the app forgot the drafts.
+  int forgot = 0;
 
   Timer? _step;
 
@@ -185,13 +213,15 @@ class FakeUpdater implements Updater {
   }
 
   @override
-  Future<void> install(Map<String, String> drafts) async {
-    this.installs.add(Map.of(drafts));
+  Future<void> install(CarriedDrafts? carried) async {
+    this.installs.add(carried);
     this._step?.cancel();
     this.state.value = const UpdateIdle();
   }
 
   /// It keeps no drafts.
   @override
-  void forgetDrafts() {}
+  void forgetDrafts() {
+    this.forgot++;
+  }
 }

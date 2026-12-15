@@ -12,7 +12,8 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/transfers.dart' show PlatformSaver;
-import 'package:lexe_bot/updater.dart' show SparkleUpdater, Updater;
+import 'package:lexe_bot/updater.dart'
+    show CarriedDrafts, SparkleUpdater, Updater;
 import 'package:path_provider/path_provider.dart'
     show getApplicationCacheDirectory, getApplicationSupportDirectory;
 
@@ -41,7 +42,7 @@ Future<void> main() async {
       dataDir: dataDir,
       appearance: Appearance.open(dataDir),
       updater: await cfg.openUpdater(dataDir),
-      drafts: SparkleUpdater.takeDrafts(dataDir),
+      carried: SparkleUpdater.takeDrafts(dataDir),
     ),
   );
 }
@@ -53,23 +54,25 @@ class _Main extends StatefulWidget {
     required this.dataDir,
     required this.appearance,
     required this.updater,
-    required this.drafts,
+    required this.carried,
   });
 
   final String dataDir;
   final Appearance appearance;
   final Updater? updater;
 
-  /// The composers' text that a restart into an update kept.
-  final Map<String, String> drafts;
+  /// The drafts that a restart into an update carried.
+  final CarriedDrafts? carried;
 
   @override
   State<_Main> createState() => _MainState();
 }
 
 class _MainState extends State<_Main> {
-  late ClientStore store = cfg.openStore(this.widget.dataDir)
-    ..drafts.addAll(this.widget.drafts);
+  late ClientStore store = cfg.openStore(
+    this.widget.dataDir,
+    carried: this.widget.carried,
+  );
 
   void restart() {
     this.store.close();

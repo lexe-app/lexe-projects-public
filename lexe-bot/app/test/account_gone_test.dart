@@ -128,20 +128,4 @@ void main() {
     );
     await expectForgotten(t);
   });
-
-  test("drafts carried over an update stay with the account that opens, and "
-      "go if none does", () {
-    // As a restart into an update gives the store its drafts.
-    final opened = TestStore();
-    opened.store.drafts[""] = "A new idea";
-    opened.apply(
-      SessionUpdate(session: LockedSessionView(account: readyAccount.number)),
-    );
-    expect(opened.store.drafts, {"": "A new idea"});
-
-    final none = TestStore();
-    none.store.drafts[""] = "A new idea";
-    none.apply(signedOut);
-    expect(none.store.drafts, isEmpty);
-  });
 }

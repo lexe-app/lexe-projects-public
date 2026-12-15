@@ -8,7 +8,7 @@ import 'package:flutter/services.dart' show appFlavor;
 import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
 import 'package:lexe_bot/updater.dart'
-    show FakeUpdater, SparkleUpdater, UpdateReady, Updater;
+    show CarriedDrafts, FakeUpdater, SparkleUpdater, UpdateReady, Updater;
 
 /// The app's flavor, as `--flavor <flavor>` builds it, which picks the client
 /// it runs. Each flavor installs apart, under an id and a name of its own.
@@ -74,11 +74,14 @@ Future<Updater?> openUpdater(String dataDir) async {
 }
 
 /// Opens the client of the app's [flavor], which keeps what the device holds
-/// in `dataDir`.
-ClientStore openStore(String dataDir) {
+/// in `dataDir`, with the drafts that a restart into an update `carried`.
+ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
   try {
     return switch (flavor) {
-      "design" => ClientStore.client(AppClient.fake(scenario: fakeScenario)),
+      "design" => ClientStore.client(
+        AppClient.fake(scenario: fakeScenario),
+        carried: carried,
+      ),
       "dev" => ClientStore.client(
         AppClient.dev(
           backendUrl: devBackend,
@@ -87,6 +90,7 @@ ClientStore openStore(String dataDir) {
           dataDir: dataDir,
         ),
         server: const RemoteServer(devBackend),
+        carried: carried,
       ),
       "staging" => _deployed(
         AppClient.staging(
@@ -95,24 +99,30 @@ ClientStore openStore(String dataDir) {
           macKeychain: macKeychain,
         ),
         staging: true,
+        carried: carried,
       ),
       "prod" => _deployed(
         AppClient.prod(deviceName: deviceName, dataDir: dataDir),
+        carried: carried,
       ),
       _ => throw ArgumentError.value(flavor, "flavor"),
     };
   } on FailedOpenException catch (e) {
     logger.error("Couldn't open the $flavor client: ${e.error.message}");
-    return ClientStore.failed(e.error);
+    return ClientStore.failed(e.error, carried: carried);
   }
 }
 
 /// The store of a deployment's `client`, whose backend its config names.
-ClientStore _deployed(AppClient client, {bool staging = false}) =>
-    ClientStore.client(
-      client,
-      server: RemoteServer(client.backendUrl()!, staging: staging),
-    );
+ClientStore _deployed(
+  AppClient client, {
+  bool staging = false,
+  CarriedDrafts? carried,
+}) => ClientStore.client(
+  client,
+  server: RemoteServer(client.backendUrl()!, staging: staging),
+  carried: carried,
+);
 
 /// This device's name, for the user to tell their devices apart.
 String get deviceName => switch (defaultTargetPlatform) {

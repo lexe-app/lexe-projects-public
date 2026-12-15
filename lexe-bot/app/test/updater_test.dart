@@ -89,9 +89,8 @@ void main() {
 
       await tester.tap(find.text("Restart to update"));
       await tester.pump();
-      expect(updater.installs, [
-        {"a": "Half a thought"},
-      ]);
+      expect(updater.installs.single?.account, readyAccount.number);
+      expect(updater.installs.single?.drafts, {"a": "Half a thought"});
     });
 
     testWidgets("waits for a running turn, then stays", (tester) async {
@@ -191,7 +190,8 @@ void main() {
       WidgetTester tester,
       Updater? updater,
     ) async {
-      final t = TestStore();
+      // The session before names the account whose drafts are carried.
+      final t = TestStore()..signIn();
       t.apply(
         const SessionUpdate(
           session: UpdateRequiredSessionView(message: mustUpdate),
@@ -226,9 +226,8 @@ void main() {
 
       await tester.tap(find.text("Restart to update"));
       await tester.pump();
-      expect(updater.installs, [
-        {"": "A new chat's first words"},
-      ]);
+      expect(updater.installs.single?.account, readyAccount.number);
+      expect(updater.installs.single?.drafts, {"": "A new chat's first words"});
     });
 
     testWidgets("says when it found nothing, or failed", (tester) async {
@@ -310,16 +309,34 @@ void main() {
       expect((updater.state.value as UpdateReady).version, "0.2.0-abc");
 
       updater.check();
-      await updater.install({"a": "Half a thought"});
+      const drafts = {"a": "Half a thought"};
+      await updater.install((account: readyAccount.number, drafts: drafts));
       expect(calls, ["state", "check", "install"]);
-      expect(SparkleUpdater.takeDrafts(dataDir.path), {"a": "Half a thought"});
+      final carried = SparkleUpdater.takeDrafts(dataDir.path);
+      expect(carried?.account, readyAccount.number);
+      expect(carried?.drafts, drafts);
       // Taken once.
-      expect(SparkleUpdater.takeDrafts(dataDir.path), isEmpty);
+      expect(SparkleUpdater.takeDrafts(dataDir.path), isNull);
+
+      // A file from a build before this one names no account.
+      final file = File("${dataDir.path}/update-drafts.json")
+        ..writeAsStringSync('{"a": "Half a thought"}');
+      final older = SparkleUpdater.takeDrafts(dataDir.path);
+      expect(older?.account, isNull);
+      expect(older?.drafts, drafts);
 
       // A file that isn't drafts is forgotten.
-      File("${dataDir.path}/update-drafts.json").writeAsStringSync("[1]");
-      expect(SparkleUpdater.takeDrafts(dataDir.path), isEmpty);
+      file.writeAsStringSync("[1]");
+      expect(SparkleUpdater.takeDrafts(dataDir.path), isNull);
       expect(dataDir.listSync(), isEmpty);
+
+      // An install with no account carries nothing, not even what an
+      // earlier install kept.
+      await updater.install((account: readyAccount.number, drafts: drafts));
+      await updater.install((account: null, drafts: drafts));
+      expect(file.existsSync(), false);
+      await updater.install(null);
+      expect(file.existsSync(), false);
     });
 
     test("carries over no deleted chat's draft", () async {
@@ -334,8 +351,10 @@ void main() {
 
       // Chat b is deleted, here or on another device.
       t.apply(ChatsUpdate(chats: [a]));
-      await updater.install(t.store.drafts);
-      expect(SparkleUpdater.takeDrafts(dataDir.path), {"a": "Half a thought"});
+      await updater.install(t.store.draftsToCarry);
+      expect(SparkleUpdater.takeDrafts(dataDir.path)?.drafts, {
+        "a": "Half a thought",
+      });
     });
 
     testWidgets("keeps no signed-out account's drafts", (tester) async {
@@ -352,7 +371,7 @@ void main() {
 
       // An install that didn't relaunch, as when Sparkle held none: the app
       // runs on, its drafts kept. A lock keeps them.
-      await tester.runAsync(() => updater!.install(t.store.drafts));
+      await tester.runAsync(() => updater!.install(t.store.draftsToCarry));
       t
         ..apply(
           SessionUpdate(
@@ -371,7 +390,7 @@ void main() {
       );
       await tester.pump();
       expect(kept.existsSync(), false);
-      await tester.runAsync(() => updater!.install(t.store.drafts));
+      await tester.runAsync(() => updater!.install(t.store.draftsToCarry));
       expect(kept.existsSync(), false);
     });
   });

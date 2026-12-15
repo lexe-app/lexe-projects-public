@@ -64,6 +64,7 @@ import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/store.dart'
     show Attach, ClientStore, FakeServer, Server;
 import 'package:lexe_bot/transfers.dart' show FileCalls, PlatformSaver, Saver;
+import 'package:lexe_bot/updater.dart' show CarriedDrafts;
 import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show LaunchOptions, UrlLauncherPlatform;
@@ -74,6 +75,7 @@ class TestStore {
     Server server = const FakeServer(),
     Saver saver = const PlatformSaver(),
     OpenLiveView? liveView,
+    CarriedDrafts? carried,
   }) {
     this.store = ClientStore(
       dispatch: (intent) {
@@ -105,6 +107,7 @@ class TestStore {
       liveView: liveView,
       saver: saver,
       server: server,
+      carried: carried,
     );
   }
 

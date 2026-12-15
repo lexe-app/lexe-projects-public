@@ -195,9 +195,12 @@ void main() {
 
   test("a draft carried over an update goes once its chat's deletion is "
       "read", () {
-    // As a restart into an update gives the store its drafts.
-    final t = TestStore();
-    t.store.drafts.addAll({"a": "Half a thought", "": "A new idea"});
+    final t = TestStore(
+      carried: (
+        account: readyAccount.number,
+        drafts: {"a": "Half a thought", "": "A new idea"},
+      ),
+    );
     t.signIn();
     expect(t.store.drafts.length, 2);
     t.apply(const ChatsUpdate(chats: []));
