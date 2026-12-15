@@ -2891,7 +2891,7 @@ void _checkApiChecksums() {
       33572) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_dev() != 28751) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_dev() != 43701) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_fake() != 19452) {
