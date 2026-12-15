@@ -66,10 +66,22 @@ fn purges_sent(servers: &Servers) -> usize {
     urls.filter(|url| url.ends_with("/v1/log/purge")).count()
 }
 
-/// Has lexe.bot refuse purges as too many.
+/// Has lexe.bot refuse purges as ones it doesn't take now.
 fn refuse_purges(servers: &mut Servers) {
+    let error = ErrorResponse::new(BotErrorKind::NotEnabled, "Not erasing");
+    servers.refuse_on = Some(("/v1/log/purge", 404, error));
+}
+
+/// Has lexe.bot refuse purges as too many.
+fn limit_purges(servers: &mut Servers) {
     let error = ErrorResponse::new(BotErrorKind::RateLimited, "Slow down");
     servers.refuse_on = Some(("/v1/log/purge", 429, error));
+}
+
+/// How many live sockets the devices opened.
+fn live_sockets(servers: &Servers) -> usize {
+    let clients = servers.clients.iter();
+    clients.filter(|(url, _)| url == "/v1/log/live").count()
 }
 
 /// Whether an append is held.
@@ -451,6 +463,85 @@ async fn a_chat_deleted_while_lexe_bot_does_not_erase_is_erased_later() {
     }
     servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
         .await;
+    assert!(writer.read(&platform.servers()).owed().is_empty());
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    assert_eq!(watch.errors, []);
+}
+
+/// A purge refused as too many goes again on the same connection once a
+/// random 60 to 120 s have passed, and lands.
+#[tokio::test]
+async fn a_rate_limited_purge_goes_again_after_a_wait() {
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let writer = Writer::of(&a);
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+    let sockets = live_sockets(&platform.servers());
+
+    limit_purges(&mut platform.servers());
+    a.dispatch(Intent::Delete {
+        chat: chat.to_string(),
+    });
+    servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
+    platform.servers().refuse_on = None;
+    tokio::time::pause();
+    platform.sleep_by_clock(Duration::from_secs(59)).await;
+    assert_eq!(purges_sent(&platform.servers()), 1);
+    platform.sleep_by_clock(Duration::from_secs(62)).await;
+    tokio::time::resume();
+    servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
+        .await;
+    {
+        let servers = platform.servers();
+        assert_eq!(purges_sent(&servers), 2);
+        assert_eq!(live_sockets(&servers), sockets);
+        assert!(writer.read(&servers).owed().is_empty());
+    }
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    assert_eq!(watch.errors, []);
+}
+
+/// A message written while a purge refused as too many waits lets the
+/// purge go, and lands; once the wait ends, a new purge, of a new `n`,
+/// erases the chat.
+#[tokio::test]
+async fn a_record_written_while_a_purge_waits_lets_it_go() {
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let writer = Writer::of(&a);
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+    let (other, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+
+    limit_purges(&mut platform.servers());
+    a.dispatch(Intent::Delete {
+        chat: chat.to_string(),
+    });
+    servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
+    send(&a, other);
+    let sent = |s: &Servers| writer.read(s).pending(&home).count() == 1;
+    servers_hold(&platform, "the message", sent).await;
+    poll_until("the outbox", async || outbox(&a) == 0).await;
+    poll_until("forgotten", async || let_go(&a) == 0).await;
+    assert_eq!(purges_sent(&platform.servers()), 1);
+
+    platform.servers().refuse_on = None;
+    tokio::time::pause();
+    platform.sleep_by_clock(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
+        .await;
+    let records = purge_records(&writer, &platform.servers());
+    let [(let_go_n, named), (n, _)] = &records[..] else {
+        panic!("Not two purges: {records:?}");
+    };
+    assert!(named.is_empty());
+    assert!(n > let_go_n);
     assert!(writer.read(&platform.servers()).owed().is_empty());
     watch
         .until("live", |w| w.sync() == Some(&SyncState::Live))

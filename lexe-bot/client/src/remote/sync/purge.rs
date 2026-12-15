@@ -20,10 +20,15 @@
 //!   on, then plans again, in the purge's place.
 //! - No answer: the purge may have landed. The device connects again and,
 //!   unless its read finds the purge, sends it again as it was.
-//! - Any other refusal, such as 404 `NotEnabled` or a rate limit: no purge goes
-//!   until the next connection, and nothing shows. A record written meanwhile
-//!   doesn't wait that long behind it: a purge that names nothing takes the
-//!   purge's place under its `n`, and goes as records do.
+//! - 429 `RateLimited`, as devices erasing at once may pass lexe.bot's limit:
+//!   no purge goes for a while ([`Ctx::PURGE_LIMITED`]), then the outbox's
+//!   purge goes again, if all it names is still owed.
+//! - Any other refusal, such as 404 `NotEnabled`: no purge goes until the next
+//!   connection, and nothing shows.
+//!
+//! A record written while the outbox's purge can't go doesn't wait behind
+//! it: a purge that names nothing takes the purge's place under its `n`,
+//! and goes as records do.
 //!
 //! A purge sent `after` the log's last entry lands, if at all, as the next.
 //! So the device puts another purge in its place only once the replica
@@ -70,7 +75,7 @@ pub(super) struct Erasing {
     /// still a while.
     pub plan_at: Option<u64>,
     /// Whether to send the outbox's purge once it is kept: as the connection
-    /// starts, or once planned.
+    /// starts, once planned, or once a rate limit's wait ends.
     send: bool,
     /// The outbox's purge as planned, if it was this connection.
     planned: Option<Planned>,
@@ -80,6 +85,9 @@ pub(super) struct Erasing {
     moved: Option<u64>,
     /// Whether lexe.bot refused a purge as one it doesn't take now.
     stopped: bool,
+    /// Until when no purge goes, in unix milliseconds, as lexe.bot refused
+    /// one as too many.
+    limited: Option<u64>,
 }
 
 /// A purge, by its `n`, and the entries it names: as the replica holds them,
@@ -110,6 +118,7 @@ impl Erasing {
             planned: None,
             moved: None,
             stopped: false,
+            limited: None,
         }
     }
 }
@@ -124,14 +133,18 @@ impl Ctx {
         true => Duration::from_millis(200),
         false => Duration::from_secs(10),
     };
+    /// About how long no purge goes once lexe.bot refused one as too many:
+    /// a random wait from half of it to all of it.
+    const PURGE_LIMITED: Duration = Duration::from_secs(120);
 
     /// Has the connection plan a purge once the log stands still, if
-    /// lexe.bot erases.
+    /// lexe.bot erases, but not before a rate limit's wait ends.
     pub(super) fn arm_purge(&self, erasing: &mut Erasing) {
         let erases = self.read_account(|account| account.state.erases);
         if erases.unwrap_or(false) && !erasing.stopped {
             let quiet = Self::jittered(Self::PURGE_QUIET).as_millis() as u64;
-            erasing.plan_at = Some(self.platform.now_ms() + quiet);
+            let at = self.platform.now_ms() + quiet;
+            erasing.plan_at = Some(at.max(erasing.limited.unwrap_or(0)));
         }
     }
 
@@ -139,12 +152,17 @@ impl Ctx {
     /// once that can't land, or a new one if the outbox is empty. Each send
     /// of the outbox's purge went `after` the replica's last entry then,
     /// which only grows, so once the replica holds the entry after the one
-    /// refused as moved, no send of it can land.
+    /// refused as moved, no send of it can land. Once a rate limit's wait
+    /// ends, the outbox's purge goes again, as at the next connection.
     pub(super) async fn plan_purge(
         &self,
         sync: &Sync,
         erasing: &mut Erasing,
     ) -> Result<Option<Ended>, TaskError> {
+        // Planning waits out a rate limit (`arm_purge`), so any wait is over.
+        if erasing.limited.take().is_some() {
+            erasing.send = true;
+        }
         let moved = erasing.moved.is_some_and(|after| sync.replica > after);
         let again = self.read_account(|account| {
             let state = &account.state;
@@ -179,8 +197,8 @@ impl Ctx {
         let Some((purge, behind, erases)) = first else {
             return Ok(None);
         };
-        if erasing.stopped || !erases {
-            // A record behind it can't wait for the next connection.
+        if erasing.stopped || erasing.limited.is_some() || !erases {
+            // A record behind it can't wait that long.
             if behind {
                 self.let_go_purge(sync);
             }
@@ -245,6 +263,12 @@ impl Ctx {
         };
         match e.bot_kind() {
             Some(BotErrorKind::LogMoved) => erasing.moved = Some(after),
+            Some(BotErrorKind::RateLimited) => {
+                let wait = Self::jittered(Self::PURGE_LIMITED);
+                let until = self.platform.now_ms() + wait.as_millis() as u64;
+                erasing.limited = Some(until);
+                erasing.plan_at = Some(until);
+            }
             Some(BotErrorKind::WrongEpoch) => return Ok(Some(Ended::Stopped)),
             Some(
                 BotErrorKind::Unauthorized
@@ -255,9 +279,7 @@ impl Ctx {
             _ if e.unanswered() =>
                 return Ok(Some(Ended::Closed { useful: false })),
             kind => {
-                let quiet =
-                    [BotErrorKind::NotEnabled, BotErrorKind::RateLimited];
-                if !kind.is_some_and(|kind| quiet.contains(&kind)) {
+                if kind != Some(BotErrorKind::NotEnabled) {
                     tracing::warn!("lexe.bot refused a purge: {e}");
                 }
                 erasing.stopped = true;
