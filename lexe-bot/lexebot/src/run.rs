@@ -100,15 +100,16 @@ pub struct Switched(String);
 #[error("A task of the home panicked, so it stopped")]
 pub struct Panicked;
 
-/// The log retired the home, which runs no more.
+/// The log retired the cloud home, which runs no more.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "Home {0} is retired, so it doesn't start; `lexebot logout` removes it"
 )]
 pub struct Retired(HomeId);
 
-/// The backend doesn't know a machine home's key, which removing the machine
-/// from the account deletes, so the home runs no more.
+/// A device removed the machine from the account, so its home runs no more.
+/// The device first retires the home in the log, then has the backend forget
+/// it and its key, and the home says this at whichever it finds first.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "This computer was removed from the account. Run `lexebot logout`, then \
@@ -403,7 +404,11 @@ impl Running {
                 }
                 () = running.home.updates() => Ended::Update,
                 () = running.retired() => {
-                    tracing::warn!("The home was retired; stopping");
+                    match place {
+                        Place::Machine { .. } => tracing::warn!("{Removed}"),
+                        Place::Cloud { .. } =>
+                            tracing::warn!("The home was retired; stopping"),
+                    }
                     Ended::Stopped
                 }
                 () = running.home.backend.key_unknown(), if keeps_keys => {
@@ -705,7 +710,10 @@ impl Running {
         match log
             .read(|model| model.home(&id).map(|home| (home.pk, home.retired)))
         {
-            Some((_, true)) => return Err(Retired(id).into()),
+            Some((_, true)) => match place {
+                Place::Machine { .. } => return Err(Removed.into()),
+                Place::Cloud { .. } => return Err(Retired(id).into()),
+            },
             Some((named, false)) if named == pk => (),
             Some(_) => bail!("The log names another key for home {id}"),
             None => bail!("The log has no home {id}"),

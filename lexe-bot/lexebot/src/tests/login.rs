@@ -19,7 +19,7 @@ use crate::{
     login::{
         self, CodeAsk, Found, Leaving, Locked, Login, SignInBy, Unfinished,
     },
-    run::Removed,
+    run::{Removed, Retired},
     start::{self, AnotherRuns, Credentials, MachineConfig, RunLock},
     test_utils::backend::{Epochs, Password},
     vault::{Changed, Kept},
@@ -715,32 +715,87 @@ async fn a_failed_login_leaves_nothing() {
     assert!(backend.homes().is_empty());
 }
 
-/// A home stops once the log retires it, as a device's logout does, and
-/// doesn't start again.
+/// A home stops once the log retires it, as a device's removal does, and
+/// doesn't start again: a machine says it was removed from the account,
+/// though the backend still knows its key, and the cloud home that it is
+/// retired.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retired_home_stops() {
-    let mut world = World::new(HomeKind::Machine).await;
-    let (running, _) = world.start(Vec::new()).await;
-    let home = world.model().home(&world.home).unwrap().clone();
-    world.device.write(
-        &world.backend,
-        Body::Home(Home {
-            retired: true,
-            ..home
-        }),
-    );
-    tokio::time::timeout(PATIENCE, running.retired())
-        .await
-        .expect("The home saw its retirement");
-    running.stop().await;
+    for kind in [HomeKind::Machine, HomeKind::Cloud] {
+        let mut world = World::new(kind).await;
+        let (running, _) = world.start(Vec::new()).await;
+        retire(&mut world);
+        tokio::time::timeout(PATIENCE, running.retired())
+            .await
+            .expect("The home saw its retirement");
+        running.stop().await;
 
-    let wiring = TestWiring {
-        harness: Arc::new(ScriptedHarness::new(Vec::new())),
-        computer: world.computer.clone(),
-    };
-    let start = Running::start(world.start_config().await, &wiring).await;
-    let error = start.err().expect("A retired home doesn't start");
-    assert!(error.is::<crate::run::Retired>(), "{error:#}");
+        let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+        let start = Running::start(world.start_config().await, &wiring).await;
+        let error = start.err().expect("A retired home doesn't start");
+        match kind {
+            HomeKind::Machine => assert!(error.is::<Removed>(), "{error:#}"),
+            _ => assert!(error.is::<Retired>(), "{error:#}"),
+        }
+    }
+}
+
+/// A machine whose home the log retires while it runs, as a device's
+/// removal does before the backend forgets the home, says so as it does
+/// once the backend no longer knows its key, whether it keeps its keys or
+/// `A`, and stops, leaving its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_retired_while_it_runs_says_it_was_removed() {
+    for keeps_a in [false, true] {
+        let (lines, _logging) = test_utils::Lines::capture();
+        let mut world = World::new(HomeKind::Machine).await;
+        if keeps_a {
+            machine_keys::keep_a(&world);
+        }
+        let dir = world.dir.path().to_owned();
+        let held = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+        let stop = future::pending::<anyhow::Result<()>>();
+        let run = Running::run(world.start_config().await, &wiring, stop);
+        let retiring = async {
+            // The socket answers once the home runs.
+            let socket = dir.join(start::MachineFiles::SOCKET);
+            while Connection::open(&socket).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            retire(&mut world);
+        };
+        let (exit, ()) = tokio::time::timeout(PATIENCE, async {
+            tokio::join!(run, retiring)
+        })
+        .await
+        .expect("The retired machine stopped");
+        assert_eq!(exit.unwrap(), Exit::Stopped);
+
+        let logged = lines.lines();
+        let removed = Removed.to_string();
+        let said =
+            |line: &String| line.contains("WARN") && line.contains(&removed);
+        assert!(logged.iter().any(said), "{logged:?}");
+        let retired = |line: &String| line.contains("retired");
+        assert!(!logged.iter().any(retired), "{logged:?}");
+        for path in held {
+            assert!(path.exists(), "{}", path.display());
+        }
+    }
+}
+
+/// Retires `world`'s home in the log, as a device does.
+fn retire(world: &mut World) {
+    let home = world.model().home(&world.home).unwrap().clone();
+    let retired = Body::Home(Home {
+        retired: true,
+        ..home
+    });
+    world.device.write(&world.backend, retired);
 }
 
 /// A machine removed from the account, as a device's removal deletes its
