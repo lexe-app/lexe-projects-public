@@ -457,6 +457,74 @@ async fn a_restored_tab_not_yet_loaded_is_waited_for() {
     assert_eq!(detaches.cloned().collect::<Vec<_>>(), failed);
 }
 
+/// After a start, when no tab has been used since, the first tab past
+/// `Config::max_tabs` closes the lowest-numbered tab no session uses before
+/// any session's. With every tab a session's, the lowest-numbered goes.
+#[tokio::test(start_paused = true)]
+async fn a_start_closes_no_sessions_tabs_before_a_sessions() {
+    let session = |n: u8| Some(Session::new(&[n; 16]).unwrap());
+    let url = |n: u8| format!("https://example.com/{n}");
+
+    // Session 1's tab is 1, session 2's is 6, and 2-5 are no session's.
+    let (browser, computer) = FakeBrowser::on_machine();
+    let on = &*computer;
+    for n in 1..=7 {
+        serve(&browser, &url(n), "Example");
+    }
+    let driver = test_driver();
+    open_in(&driver, on, session(1), &url(1)).await.unwrap();
+    open_in(&driver, on, session(2), &url(2)).await.unwrap();
+    for n in 3..=6 {
+        let url = Url::parse(&url(n)).unwrap();
+        driver
+            .open_tab(on, session(2), Some(&url), &mut |_| ())
+            .await
+            .unwrap();
+    }
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    // The start numbers the tabs of no session anew, above the sessions'.
+    let numbers = |tabs: &[(u32, Option<InUse>)]| {
+        tabs.iter().map(|(number, _)| *number).collect::<Vec<_>>()
+    };
+    let before = listed(&driver, on, None).await;
+    let no_sessions = before.iter().filter(|(_, in_use)| in_use.is_none());
+    let lowest = no_sessions.map(|(number, _)| *number).min().unwrap();
+    // A third session, so that no session lets go of a tab.
+    let seventh = Url::parse(&url(7)).unwrap();
+    driver
+        .open_tab(on, session(3), Some(&seventh), &mut |_| ())
+        .await
+        .unwrap();
+    let after = numbers(&listed(&driver, on, None).await);
+    let gone = numbers(&before).into_iter().filter(|n| !after.contains(n));
+    assert_eq!(gone.collect::<Vec<_>>(), [lowest], "{before:?} {after:?}");
+    let loaded = read(&driver, on, session(1)).await.unwrap();
+    assert_eq!(loaded.url, url(1));
+
+    // Six sessions, a tab each, and a seventh session's first open.
+    let (browser, computer) = FakeBrowser::on_machine();
+    let on = &*computer;
+    for n in 1..=7 {
+        serve(&browser, &url(n), "Example");
+    }
+    let driver = test_driver();
+    for n in 1..=6 {
+        open_in(&driver, on, session(n), &url(n)).await.unwrap();
+    }
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    open_in(&driver, on, session(7), &url(7)).await.unwrap();
+    let why = read(&driver, on, session(1)).await.err().unwrap();
+    assert!(why.to_string().contains(Driver::NO_TAB), "{why}");
+    for n in 2..=7 {
+        let loaded = read(&driver, on, session(n)).await.unwrap();
+        assert_eq!(loaded.url, url(n));
+    }
+}
+
 /// A kept address that no tab the browser restored is at, as a tab's that a
 /// person closed after the last call, holds up the start that looks for it
 /// for `Driver::RESTORING`: its session then has no tab, the kept file names

@@ -1739,9 +1739,10 @@ impl Open {
         self.live.publish(&self.cdp, &self.sessions.in_use);
     }
 
-    /// Closes the tabs unused longest, those no call has used first, until
-    /// there are [`Config::max_tabs`] at most, but for `keep` and those a
-    /// person holds control of.
+    /// Closes the tabs unused longest, those no call has used first, and of
+    /// those, the ones no session uses first, until there are
+    /// [`Config::max_tabs`] at most, but for `keep` and those a person holds
+    /// control of.
     async fn bound(
         &mut self,
         keep: Option<&TargetId>,
@@ -1751,6 +1752,7 @@ impl Open {
         if over == 0 {
             return Ok(());
         }
+        let in_use = self.sessions.in_use.values().collect::<HashSet<_>>();
         let mut unused = tabs
             .into_iter()
             .filter(|(_, info)| {
@@ -1758,12 +1760,14 @@ impl Open {
                 Some(target) != keep && !self.live.is_held(target)
             })
             .map(|(number, info)| {
-                let used = self.sessions.known.get(&info.target_id);
-                (used.and_then(|known| known.used), number, info.target_id)
+                let target = info.target_id;
+                let used = self.sessions.known.get(&target);
+                let used = used.and_then(|known| known.used);
+                (used, in_use.contains(&target), number, target)
             })
             .collect::<Vec<_>>();
-        unused.sort_by_key(|(used, number, _)| (*used, *number));
-        for (_, _, target) in unused.into_iter().take(over) {
+        unused.sort_by_key(|&(used, in_use, number, _)| (used, in_use, number));
+        for (.., target) in unused.into_iter().take(over) {
             self.close_tab(&target).await;
         }
         Ok(())
