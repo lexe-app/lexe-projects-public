@@ -87,7 +87,7 @@ async fn a_new_machine_refuses_a_reply_without_keys() {
     let dir = temp.path().join("state");
 
     let (added, home) = from_device(&backend, &account, &dir, false).await;
-    let error = added.err().expect("Added with `A`");
+    let error = added.err().expect("Added without keys");
     assert_eq!(error.downcast_ref::<NotAdded>(), Some(&NotAdded::NoKeys));
     assert_eq!(
         error.to_string(),
@@ -103,8 +103,8 @@ async fn a_new_machine_refuses_a_reply_without_keys() {
 
 /// Runs `lexebot login` from a device in the state directory `dir`, with a
 /// device of `account` that replies with the home's keys if `keys`, else
-/// with `A`, as an older app does: what the login made, and the home the
-/// device added, if any.
+/// without them, as an older app does: what the login made, and the home
+/// the device added, if any.
 async fn from_device(
     backend: &FakeBackend,
     account: &Account,
@@ -131,7 +131,7 @@ async fn from_device(
 }
 
 /// A device of `account` that opens the link `shown` brings, and replies
-/// with the home's keys if `keys`, else with `A`. If the machine says yes,
+/// with the home's keys if `keys`, else without them. If the machine says yes,
 /// it registers the machine's home key and writes its record, as an app
 /// does. The home it added, if any.
 async fn add_from_device(
@@ -154,7 +154,6 @@ async fn add_from_device(
     let reply = DeviceReply {
         account: account.number,
         account_pk: *account.account_key().public_key(),
-        agent_secret: (!keys).then(|| account.agent_secret()),
         device_pk: *device_key.public_key(),
         keys: keys.then(|| a.derive_machine_keys(&hello.home)),
     };

@@ -87,7 +87,6 @@ impl Ctx {
             let reply = self.with_keys(|keys| DeviceReply {
                 account,
                 account_pk: *keys.account.public_key(),
-                agent_secret: None,
                 device_pk,
                 keys: Some(
                     keys.seed

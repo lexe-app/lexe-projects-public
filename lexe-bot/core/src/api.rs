@@ -3242,9 +3242,8 @@ pub enum BotErrorKind {
     /// The deployment doesn't erase deleted chats yet, so it has no
     /// `POST /v1/log/purge`.
     NotEnabled = 130,
-    /// `POST /v1/auth` signed by a home's key that no device has registered
-    /// by `PUT /v1/homes/{home}` yet.
-    UnknownHomeKey = 131,
+    // 131 is retired. Older clients read it as `UnknownHomeKey`, so a new
+    // kind takes 132.
 }
 
 /// An empty body: `{}`.
@@ -3267,7 +3266,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 43] = [
+    const ALL: [Self; 42] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -3310,7 +3309,6 @@ impl BotErrorKind {
         Self::NoHostCapacity,
         Self::LogMoved,
         Self::NotEnabled,
-        Self::UnknownHomeKey,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -5810,7 +5808,7 @@ mod test {
         assert_eq!(BotErrorKind::NoHostCapacity.code(), 128);
         assert_eq!(BotErrorKind::LogMoved.code(), 129);
         assert_eq!(BotErrorKind::NotEnabled.code(), 130);
-        assert_eq!(BotErrorKind::UnknownHomeKey.code(), 131);
+        assert_eq!(BotErrorKind::from_code(131), None);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

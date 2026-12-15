@@ -32,7 +32,7 @@ use snow::{HandshakeState, TransportState};
 
 use crate::{
     ids::{AccountNumber, HomeId},
-    keys::{AgentSecret, AttachSecret, MachineKeys},
+    keys::{AttachSecret, MachineKeys},
     session::noise,
     text,
 };
@@ -71,13 +71,11 @@ pub struct MachineHello {
 pub struct DeviceReply {
     pub account: AccountNumber,
     pub account_pk: ed25519::PublicKey,
-    /// The agent secret `A`, which only devices before [`Self::keys`] sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_secret: Option<AgentSecret>,
     pub device_pk: ed25519::PublicKey,
     /// The machine's keys in place of `A`, for a machine whose hello
     /// asks for them ([`MachineHello::keys`]).
-    // compat: Absent from devices before it.
+    // compat: Devices before it sent `A` as `agent_secret` instead, so
+    // their reply reads as one without keys, which the machine refuses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<MachineKeys>,
 }
@@ -312,6 +310,7 @@ mod test {
     use secrecy::Secret;
 
     use super::*;
+    use crate::keys::AgentSecret;
 
     fn hello() -> MachineHello {
         MachineHello {
@@ -326,9 +325,8 @@ mod test {
         DeviceReply {
             account: AccountNumber::new(8029807394).unwrap(),
             account_pk: *ed25519::KeyPair::from_seed(&[3; 32]).public_key(),
-            agent_secret: Some(agent_secret()),
             device_pk: *ed25519::KeyPair::from_seed(&[5; 32]).public_key(),
-            keys: None,
+            keys: Some(agent_secret().derive_machine_keys(&hello().home)),
         }
     }
 
@@ -359,12 +357,9 @@ mod test {
         assert_eq!(replied.account, reply().account);
         assert_eq!(replied.account_pk, reply().account_pk);
         assert_eq!(replied.device_pk, reply().device_pk);
-        let replied_secret = replied.agent_secret.unwrap();
-        assert_eq!(
-            replied_secret.expose_secret(),
-            agent_secret().expose_secret(),
-        );
-        assert!(replied.keys.is_none());
+        let replied_psk = replied.keys.unwrap().session_psk;
+        let psk = agent_secret().derive_session_psk(&hello().home);
+        assert_eq!(replied_psk.expose_secret(), psk.expose_secret());
 
         let three = answering.answer(true);
         let answer = awaiting.read_answer(&three).unwrap();
@@ -448,36 +443,27 @@ mod test {
         );
     }
 
-    /// A reply with `A` alone, as every device before `keys` sent and a
-    /// machine before it reads, and one with the machine's keys alone,
-    /// both read.
+    /// A reply carries the machine's keys. One from a device before them,
+    /// with `A` as `agent_secret` and no keys, reads as a reply without
+    /// keys.
     #[test]
-    fn a_reply_reads_with_either_secret() {
+    fn an_older_devices_reply_reads_without_keys() {
         let json = serde_json::to_value(reply()).unwrap();
         let fields = json.as_object().unwrap().keys().collect::<Vec<_>>();
-        assert_eq!(
-            fields,
-            ["account", "account_pk", "agent_secret", "device_pk"]
-        );
-        let read = serde_json::from_value::<DeviceReply>(json).unwrap();
-        let secret = read.agent_secret.unwrap();
-        assert_eq!(secret.expose_secret(), agent_secret().expose_secret());
-        assert!(read.keys.is_none());
-
-        let home = hello().home;
-        let with_keys = DeviceReply {
-            agent_secret: None,
-            keys: Some(agent_secret().derive_machine_keys(&home)),
-            ..reply()
-        };
-        let json = serde_json::to_value(&with_keys).unwrap();
-        let fields = json.as_object().unwrap().keys().collect::<Vec<_>>();
         assert_eq!(fields, ["account", "account_pk", "device_pk", "keys"]);
-        let read = serde_json::from_value::<DeviceReply>(json).unwrap();
-        assert!(read.agent_secret.is_none());
-        let psk = agent_secret().derive_session_psk(&home);
+        let read = serde_json::from_value::<DeviceReply>(json.clone()).unwrap();
+        let psk = agent_secret().derive_session_psk(&hello().home);
         let read_psk = read.keys.unwrap().session_psk;
         assert_eq!(read_psk.expose_secret(), psk.expose_secret());
+
+        let mut older = json;
+        let older_fields = older.as_object_mut().unwrap();
+        older_fields.remove("keys");
+        let a = serde_json::to_value(agent_secret()).unwrap();
+        older_fields.insert("agent_secret".to_owned(), a);
+        let read = serde_json::from_value::<DeviceReply>(older).unwrap();
+        assert!(read.keys.is_none());
+        assert_eq!(read.account, reply().account);
     }
 
     #[test]
@@ -501,13 +487,11 @@ mod test {
         let message = AttachMessage::new(vec![0xab; 3]);
         assert_eq!(format!("{message:?}"), "AttachMessage(3 bytes)");
         let keys = agent_secret().derive_machine_keys(&hello().home);
-        let both = DeviceReply {
-            keys: Some(keys),
-            ..reply()
-        };
-        let shown = format!("{both:?}");
-        assert!(shown.contains("AgentSecret(..)"), "{shown}");
+        let hexes = serde_json::to_value(&keys).unwrap();
+        let shown = format!("{:?}", reply());
         assert!(shown.contains("LogKey(..)"), "{shown}");
-        assert!(!shown.contains("0404"), "{shown}");
+        for hex in hexes.as_object().unwrap().values() {
+            assert!(!shown.contains(hex.as_str().unwrap()), "{shown}");
+        }
     }
 }

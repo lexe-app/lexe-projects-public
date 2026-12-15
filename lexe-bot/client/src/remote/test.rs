@@ -1754,7 +1754,7 @@ impl Servers {
 
     /// Takes the device's reply to a flow's computer, which answers yes.
     /// 404 for a flow without a computer, or one replied to already; 400
-    /// for a reply with the agent secret, or without the home's keys.
+    /// for a reply without the home's keys.
     fn reply_attach(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         bot_account(bearer)?;
         let AttachWrite { flow, message } = parse(body)?;
@@ -1763,7 +1763,7 @@ impl Servers {
             return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
         };
         let (reply, answering) = machine.read_reply(&message).unwrap();
-        let (None, Some(keys)) = (reply.agent_secret, reply.keys) else {
+        let Some(keys) = reply.keys else {
             let msg = "Not the reply this computer takes";
             return Err(refused(400, BotErrorKind::Rejection, msg));
         };
