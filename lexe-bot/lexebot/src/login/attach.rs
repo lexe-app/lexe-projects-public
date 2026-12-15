@@ -4,10 +4,10 @@
 //!
 //! The machine opens the flow before it shows the link, so that nobody who
 //! reads the link can open the flow in its place. The device's reply holds
-//! the agent secret `A`, which the machine keeps, with a home key it made,
-//! only once its user typed yes and the log names the home with that key,
-//! as the device writes it then. Until then it writes nothing in its state
-//! directory.
+//! the home's [`MachineKeys`](lexe_bot_core::keys::MachineKeys), never `A`.
+//! The machine keeps them, with a home key it made, only once its user typed
+//! yes and the log names the home with that key, as the device writes it
+//! then. Until then it writes nothing in its state directory.
 
 use std::{fs, time::Duration};
 
@@ -25,7 +25,10 @@ use tokio::time::Instant;
 
 use super::{Found, Locked, Login, Unfinished};
 use crate::{
-    backend::Backend, pairing::Pairing, start::MachineFiles, vault::Kept,
+    backend::{Backend, BackendError},
+    pairing::Pairing,
+    start::MachineFiles,
+    vault::Kept,
 };
 
 /// How long the machine waits, once its user typed yes, for the log to
@@ -56,12 +59,13 @@ pub enum NotAdded {
     /// The flow ended at the mailbox before the machine answered.
     #[error("The link ran out. Run lexebot login again.")]
     Expired,
-    /// The device's reply held no agent secret.
+    /// The device's reply held no keys for the home, as an app older than
+    /// this lexebot sends.
     #[error(
-        "That device sent no key this lexebot can use. Update lexebot, then \
-         run `lexebot login` again."
+        "Update the lexe.bot app on your phone, or reload lexe.bot, then run \
+         `lexebot login` again."
     )]
-    NoAgentSecret,
+    NoKeys,
     /// The log didn't name the home within [`RECORD_WAIT`].
     #[error(
         "Your device didn't finish adding this computer. Look at it for why, \
@@ -162,7 +166,7 @@ async fn handshake(
     let hello = MachineHello {
         home,
         home_pk: *home_key.public_key(),
-        keys: false,
+        keys: true,
         name: login.name.clone(),
     };
     let name = hello
@@ -178,9 +182,9 @@ async fn handshake(
         .read_reply(&reply)
         .map_err(|e| anyhow!(e).context(NotAdded::Declined))?;
     // Answering no ends the device's flow at once, with nothing added.
-    let Some(agent_secret) = reply.agent_secret else {
+    let Some(keys) = reply.keys else {
         let _ = mailbox.answer(answering.answer(false)).await;
-        return Err(NotAdded::NoAgentSecret.into());
+        return Err(NotAdded::NoKeys.into());
     };
     let approved = person.approves(reply.account);
     let accept = matches!(approved, Ok(true));
@@ -200,10 +204,7 @@ async fn handshake(
         account_pk: reply.account_pk,
         connect_url: None,
     };
-    let kept = Kept {
-        secret: agent_secret,
-        home_key,
-    };
+    let kept = Kept::Keys { keys, home_key };
     recorded(&config, &kept).await?;
     let unfinished = Unfinished {
         config,
@@ -215,11 +216,14 @@ async fn handshake(
 
 /// Waits up to [`RECORD_WAIT`] for the log of `config`'s account to name
 /// its home as this machine made it, which the device writes once its user
-/// typed yes: a machine home with `kept`'s key, not retired.
+/// typed yes: a machine home with `kept`'s key, not retired. It reads the
+/// log signed in with that key.
 async fn recorded(config: &HomeConfig, kept: &Kept) -> anyhow::Result<()> {
     let until = Instant::now() + RECORD_WAIT;
-    let log = super::helpers::reader(config, &kept.secret);
-    let (id, pk) = (config.home, *kept.home_key.public_key());
+    let reader =
+        || super::helpers::reader(config, kept.log_key(), kept.reader_key());
+    let mut log = reader();
+    let (id, pk) = (config.home, *kept.home_key().public_key());
     let made = |home: &Home| {
         *home.home_kind == HomeKind::Machine && home.pk == pk && !home.retired
     };
@@ -233,6 +237,12 @@ async fn recorded(config: &HomeConfig, kept: &Kept) -> anyhow::Result<()> {
                 Ok(()) => anyhow!(NotAdded::Unrecorded),
                 Err(e) => anyhow!(e).context(NotAdded::Unrecorded),
             });
+        }
+        // The backend knows the key only once the device registers it, as
+        // it adds the home. A reader refused the key would wait out the
+        // refusal before it offered the key again, so a new one offers it.
+        if read.as_ref().is_err_and(BackendError::is_unknown_key) {
+            log = reader();
         }
         tokio::time::sleep(RETRY).await;
     }

@@ -1241,8 +1241,8 @@ mod test {
     }
 
     /// The namespace is the account's: its cloud and machine homes, which
-    /// each build their tap from the account's `A`, agree, and other
-    /// accounts differ.
+    /// each build their tap from the cache secret the account's `A`
+    /// derives, agree, and other accounts differ.
     #[test]
     fn an_accounts_homes_share_its_cache_namespace() {
         let provider = api::Provider {

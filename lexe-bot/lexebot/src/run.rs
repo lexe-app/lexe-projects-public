@@ -23,10 +23,12 @@ use lexe_bot_core::{
         BotErrorKind, HomeConfig, HomeStartResponse, SlowRequest, UsageReport,
     },
     ids::{HomeId, WriterId},
+    keys::MachineKeys,
     mark::MarkKey,
     session::{ComputerState, DiskUse},
     vault::VaultKey,
 };
+use lexe_crypto::ed25519;
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
 use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
@@ -56,12 +58,13 @@ use crate::{
     relay, schedule,
     secrets::Secrets,
     skills,
-    start::{self, MachineFiles, Place, RunLock, Search, Start},
+    start::{self, Credentials, MachineFiles, Place, RunLock, Search, Start},
     tap::{SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
     uploads,
     user_secrets::{self, SecretSource},
+    vault::{Kept, Vault},
     web::{
         self,
         search::{Server, WebSearch},
@@ -78,6 +81,9 @@ pub struct Running {
     finishing: Vec<Task>,
     /// The tasks that serve them until then: the live log, the sessions.
     serving: Vec<Task>,
+    /// How the backend answered a machine that keeps `A` offering its home
+    /// key at the start.
+    offered: Option<Offered>,
     /// A machine home's, held until it has stopped.
     _lock: Option<RunLock>,
 }
@@ -101,6 +107,25 @@ pub struct Panicked;
 )]
 pub struct Retired(HomeId);
 
+/// The backend doesn't know a machine home's key, which removing the machine
+/// from the account deletes, so the home runs no more.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "This computer was removed from the account. Run `lexebot logout`, then \
+     `lexebot login` to add it again."
+)]
+pub struct Removed;
+
+/// The backend no longer takes the agent key for a machine home that keeps
+/// `A`, and doesn't know its home key yet, which a device of the account
+/// registers once its user opens lexe.bot.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Open lexe.bot on your phone or in a browser once, signed in, to finish \
+     this computer's update"
+)]
+pub struct Unregistered;
+
 /// How `lexebot run` ends.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Exit {
@@ -113,7 +138,8 @@ pub enum Exit {
 
 /// Why a running home stopped.
 enum Ended {
-    /// As asked, or as the log retired it.
+    /// As asked, as the log retired it, or as the backend no longer knows
+    /// the machine's home key.
     Stopped,
     /// The backend said its account was deleted or reset.
     Gone(Gone),
@@ -127,6 +153,27 @@ enum Ended {
     Update,
     /// One of its tasks panicked.
     Panicked,
+    /// The backend refused the agent key of a machine that keeps `A` for its
+    /// home, as once the oldest `lexebot` it takes signs in with home keys.
+    AgentRefused,
+    /// The backend took the home key of a machine that keeps `A`, as once a
+    /// device registered it.
+    HomeKeyTaken,
+}
+
+/// How the backend answered a machine that keeps `A` offering its home key.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Offered {
+    /// It took the key, and the vault keeps the keys `A` derives in place of
+    /// `A`, which the next starts sign in with.
+    Upgraded,
+    /// It doesn't know the key yet, as before a device registers it, or took
+    /// it while the vault failed to keep the keys. Asked again every
+    /// [`Running::KEY_CHECK`].
+    NotYet,
+    /// No answer came, as while the backend can't be reached. Asked again
+    /// after each [`Backoff`] wait.
+    Unanswered,
 }
 
 impl Exit {
@@ -245,6 +292,26 @@ impl Running {
     } else {
         Duration::from_secs(60 * 60)
     };
+    /// How long a machine home that waits for the backend to know its home
+    /// key first waits to offer it again ([`Unregistered`]).
+    const KEY_RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(10)
+    };
+    /// The longest it waits.
+    const KEY_RETRY_MAX: Duration = if cfg!(test) {
+        Duration::from_millis(40)
+    } else {
+        Duration::from_secs(2 * 60)
+    };
+    /// How often a machine home that keeps `A` offers its home key while it
+    /// runs on the agent key, counted from its start.
+    pub(crate) const KEY_CHECK: Duration = if cfg!(test) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(60 * 60)
+    };
     /// How long a home that the backend says is too old waits to ask again.
     const UPDATE_RETRY: Duration = if cfg!(test) {
         Duration::from_millis(100)
@@ -253,19 +320,23 @@ impl Running {
     };
 
     /// Runs the home until `stop` resolves, as on a signal, the log retires
-    /// it, or the backend says its account was deleted or reset, then stops
-    /// cleanly. A stop while it starts, as while it waits for credit, ends
-    /// the start. A home whose account was reset then revokes the tokens it
-    /// holds. A machine home whose account was deleted or reset then forgets
-    /// its secrets and what it made. A home the backend says is too old
-    /// stops, and starts again, which waits until the backend takes it; one
-    /// whose log a later release reset waits for an update. A halted home
-    /// that a client asks to start over stops, forgets what it read, and
-    /// starts again. A home that a client has switch to a staged release
-    /// stops, for `lexebot` to restart into it, as does one that switches to
-    /// a newer release while it waits for an update. A home one of whose
-    /// tasks panicked, or whose shared state a panic poisoned, stops as well
-    /// as it can and ends with [`Panicked`].
+    /// it, the backend says its machine was removed, or its account was
+    /// deleted or reset, then stops cleanly. A home whose account was reset
+    /// then revokes the tokens it holds. A machine home whose account was
+    /// deleted or reset then forgets its secrets and what it made. A stop
+    /// while it starts, as while it waits for credit, ends the start. A
+    /// machine that keeps `A` offers its home key every hour, and starts again
+    /// on it once the backend takes it. One whose agent key the backend
+    /// refuses starts again too, and waits for the backend to know its home
+    /// key if it doesn't yet. A home the backend says is too old stops, and
+    /// starts again, which waits until the backend takes it; one whose log a
+    /// later release reset waits for an update. A halted home that a client
+    /// asks to start over stops, forgets what it read, and starts again. A
+    /// home that a client has switch to a staged release stops, for `lexebot`
+    /// to restart into it, as does one that switches to a newer release while
+    /// it waits for an update. A home one of whose tasks panicked, or whose
+    /// shared state a panic poisoned, stops as well as it can and ends with
+    /// [`Panicked`].
     pub async fn run(
         mut start: Start,
         wiring: &dyn Wiring,
@@ -284,9 +355,26 @@ impl Running {
             };
             // Ends cleanly, so that the service doesn't start it again.
             let running = match running {
-                Err(e) if e.is::<Retired>() => {
+                Err(e) if e.is::<Retired>() || e.is::<Removed>() => {
                     tracing::warn!("{e}");
                     return Ok(Exit::Stopped);
+                }
+                Err(e) if e.is::<Unregistered>() => {
+                    tracing::error!("{e}");
+                    let registered =
+                        helpers::until_registered(&start, e.to_string());
+                    let gone = tokio::select! {
+                        gone = registered => gone?,
+                        stopped = &mut stop => return stopped,
+                    };
+                    if let Some(gone) = gone {
+                        return helpers::forget_gone(&config, &place, gone);
+                    }
+                    tracing::info!(
+                        "The backend knows this machine's home key now; \
+                         starting again"
+                    );
+                    continue;
                 }
                 Err(e) if e.is::<Switched>() => {
                     tracing::warn!("{e}; restarting into it");
@@ -299,6 +387,15 @@ impl Running {
                 },
                 Ok(running) => running,
             };
+            if running.offered == Some(Offered::Upgraded) {
+                start.credentials = start.credentials.upgraded(&config.home);
+            }
+            let answered = running.offered != Some(Offered::Unanswered);
+            let (keeps_agent_secret, keeps_keys) = match &start.credentials {
+                Credentials::Machine(Kept::Agent { .. }) => (true, false),
+                Credentials::Machine(Kept::Keys { .. }) => (false, true),
+                Credentials::Cloud(_) => (false, false),
+            };
             let ended = tokio::select! {
                 stopped = &mut stop => {
                     stopped?;
@@ -309,11 +406,19 @@ impl Running {
                     tracing::warn!("The home was retired; stopping");
                     Ended::Stopped
                 }
+                () = running.home.backend.key_unknown(), if keeps_keys => {
+                    tracing::warn!("{Removed}");
+                    Ended::Stopped
+                }
                 gone = running.home.backend.gone() => Ended::Gone(gone),
                 () = running.home.backend.outdated() => Ended::Outdated,
                 () = running.home.backend.reset() => Ended::Reset,
                 () = running.home.starts_over() => Ended::StartOver,
                 () = running.tasks.panicked() => Ended::Panicked,
+                () = running.home.backend.scope_refused(),
+                    if keeps_agent_secret => Ended::AgentRefused,
+                () = helpers::home_key_taken(&start, answered),
+                    if keeps_agent_secret => Ended::HomeKeyTaken,
                 never = &mut reset => match never {},
             };
             let home = running.home.clone();
@@ -337,6 +442,14 @@ impl Running {
                     return Ok(Exit::restart(home.update.as_deref())),
                 Ended::Outdated => tracing::info!(
                     "The backend says this lexebot is too old; starting again"
+                ),
+                Ended::AgentRefused => tracing::info!(
+                    "The backend refused the agent key for this home; starting \
+                     again"
+                ),
+                Ended::HomeKeyTaken => tracing::info!(
+                    "The backend takes this machine's home key now; starting \
+                     again on it"
                 ),
                 Ended::Reset => {
                     let why = BackendError::OtherEpoch.to_string();
@@ -380,12 +493,11 @@ impl Running {
     ) -> anyhow::Result<Self> {
         let began = Instant::now();
         let Start {
-            secret,
+            credentials,
             config,
             provider_url,
             tinfoil_proxy,
             search,
-            home_key,
             place,
             limits,
             lock,
@@ -421,12 +533,71 @@ impl Running {
             proxy.as_ref(),
             search.as_ref(),
         );
-        let backend = Arc::new(Backend::new(
-            &config.backend_url,
-            secret.derive_agent_key_pair(),
-        ));
+        let home_key = credentials.home_key(&id);
+        let MachineKeys {
+            log_key,
+            session_psk,
+            cache_secret,
+        } = credentials.keys(&id);
+        // A cloud home signs in with the agent key, a machine with its home
+        // key. A machine that keeps `A` offers its home key first: once the
+        // backend takes it, its vault keeps the keys `A` derives in its place.
+        // Until then it signs in with the agent key.
+        let url = &config.backend_url;
+        let home_key_backend = || {
+            let seed = home_key.expose_secret();
+            Backend::new(url, ed25519::KeyPair::from_seed(seed))
+        };
+        let (backend, offered, on_agent_key) = match &credentials {
+            Credentials::Cloud(secret) => (
+                Backend::new(url, secret.derive_agent_key_pair()),
+                None,
+                false,
+            ),
+            Credentials::Machine(Kept::Keys { .. }) =>
+                (home_key_backend(), None, false),
+            Credentials::Machine(kept @ Kept::Agent { secret, .. }) => {
+                let backend = home_key_backend();
+                match backend.sign_in().await {
+                    Ok(()) => {
+                        let offered = if helpers::upgrade(&place, id, kept) {
+                            Offered::Upgraded
+                        } else {
+                            Offered::NotYet
+                        };
+                        (backend, Some(offered), false)
+                    }
+                    Err(e) => {
+                        let offered = if e.is_unknown_key() {
+                            tracing::info!(
+                                "The backend doesn't take this machine's home \
+                                 key yet, so it signs in with the agent key"
+                            );
+                            Offered::NotYet
+                        } else {
+                            tracing::info!(
+                                "Couldn't ask the backend whether it takes \
+                                 this machine's home key, so it signs in with \
+                                 the agent key, and asks again soon: {e}"
+                            );
+                            Offered::Unanswered
+                        };
+                        let agent_key = secret.derive_agent_key_pair();
+                        (Backend::new(url, agent_key), Some(offered), true)
+                    }
+                }
+            }
+        };
+        // Once a machine keeps the keys `A` derives, it holds `A` no more.
+        let credentials = match offered {
+            Some(Offered::Upgraded) => credentials.upgraded(&id),
+            _ => credentials,
+        };
+        let backend = Arc::new(backend);
+        // A machine home key the backend doesn't know was removed with its
+        // machine from the account.
+        let removable = matches!(place, Place::Machine { .. }) && !on_agent_key;
 
-        let log_key = secret.derive_log_key();
         let (replica, pairing) = match &place {
             Place::Machine { state_dir, .. } => {
                 start::create_state_dir(state_dir)?;
@@ -485,15 +656,18 @@ impl Running {
         let signed_in = helpers::until_current(
             || {
                 let refused = waiting(LocalReply::KeyRefused);
-                helpers::sign_in(&backend, &sign_in, refused)
+                helpers::sign_in(&backend, &sign_in, refused, removable)
             },
             too_old,
             outdated,
         );
-        signed_in
-            .await?
-            .map_err(|e| helpers::failed_start(&backend, e))
-            .context("Failed to sign in")?;
+        match signed_in.await? {
+            Err(e) if removable && e.is_unknown_key() =>
+                return Err(Removed.into()),
+            signed_in => signed_in
+                .map_err(|e| helpers::failed_start(&backend, e))
+                .context("Failed to sign in")?,
+        }
         // A turn's first request may go before the log is checked, so a
         // cloud home reads its vault beside the log's open, for the scrub to
         // know the vault's tokens by then.
@@ -503,7 +677,6 @@ impl Running {
         });
 
         let pk = *home_key.public_key();
-        let home_key_hex = hex::encode(home_key.expose_secret());
         let log = HomeLog::new(
             WriterId::from(id),
             home_key,
@@ -555,10 +728,19 @@ impl Running {
             let no_credit = waiting(LocalReply::NoCredit);
             helpers::start_funded(first, retry, backoff, no_credit)
         };
-        let started = helpers::until_current(start_funded, too_old, outdated)
-            .await?
-            .map_err(|e| helpers::failed_start(&backend, e))
-            .context("Failed to start with the backend")?;
+        let started =
+            match helpers::until_current(start_funded, too_old, outdated)
+                .await?
+            {
+                Err(e)
+                    if on_agent_key
+                        && e.kind()
+                            == Some(BotErrorKind::InsufficientScope) =>
+                    return Err(Unregistered.into()),
+                started => started
+                    .map_err(|e| helpers::failed_start(&backend, e))
+                    .context("Failed to start with the backend")?,
+            };
         clock.reached(Step::Started);
         let seq = log.read(|model| model.seq());
         tracing::info!("Home {id} read the log to {seq}");
@@ -569,41 +751,34 @@ impl Running {
             let keys = pairing.lock().unwrap().keys().to_vec();
             keys.into_iter().map(|key| key.to_string())
         });
-        let derived = [
-            *secret.expose_secret(),
-            *secret.derive_agent_key_pair().secret_key(),
-            *secret.derive_home_key(&id).expose_secret(),
-            *secret.derive_session_psk(&id).expose_secret(),
-            *secret.derive_cache_secret().expose_secret(),
-        ];
+        let held = credentials.held(&id);
         let google_secret = started
             .connect
             .google
             .as_ref()
             .map(|client| client.client_secret.clone());
-        let secrets = derived
+        let secrets = held
             .iter()
             .map(|secret| hex::encode(secret))
-            .chain([home_key_hex, started.provider.key.clone()])
+            .chain([started.provider.key.clone()])
             .chain(google_secret)
             .chain(paired);
         let secrets = Arc::new(Secrets::new(secrets.collect::<Vec<_>>()));
 
         // A machine home would keep its vault on its own disk, not built yet.
-        let absent = match &place {
-            Place::Machine { .. } => Some(
+        let vault = credentials
+            .cloud_secret()
+            .map(|secret| VaultKey::derive(secret, &id))
+            .ok_or_else(|| {
                 "Only lexe.bot's cloud home connects mail and calendar for now"
-                    .to_owned(),
-            ),
-            Place::Cloud { .. } => None,
-        };
+                    .to_owned()
+            });
         let connections = Arc::new(Connections::new(
             id,
-            absent,
+            vault,
             log.clone(),
             backend.clone(),
             secrets.clone(),
-            VaultKey::derive(&secret, &id),
             wiring.providers(&config, &started.connect),
         ));
 
@@ -611,7 +786,6 @@ impl Running {
             Some(proxied) => proxied.connect(),
             None => wiring.connect(&provider_url),
         };
-        let cache = secret.derive_cache_secret();
         let funding = StartFunding {
             backend: backend.clone(),
             home: id,
@@ -624,7 +798,7 @@ impl Running {
         });
         let tap = Arc::new(Tap::new(
             connect,
-            cache,
+            cache_secret,
             &started.provider,
             secrets.clone(),
             Arc::new(funding),
@@ -678,20 +852,16 @@ impl Running {
             ),
             Site::Cloud(_) => (None, None, None),
         };
-        let marks = match &place {
-            Place::Machine { .. } => None,
-            Place::Cloud { .. } => {
-                let key = MarkKey::derive(&secret, &id);
-                Some(Marks::new(key, computer.clone()))
-            }
-        };
+        let marks = credentials.cloud_secret().map(|secret| {
+            Marks::new(MarkKey::derive(secret, &id), computer.clone())
+        });
         let hub = Hub::new(
             helpers::computer_shown(&log, &*computer),
             checkers.enclaves(),
             sandbox,
         );
         let home = Arc::new(Home {
-            psk: secret.derive_session_psk(&id),
+            psk: session_psk,
             config,
             place,
             backend,
@@ -799,6 +969,7 @@ impl Running {
             tasks,
             finishing,
             serving,
+            offered,
             _lock: lock,
         })
     }
@@ -1093,18 +1264,24 @@ mod helpers {
     /// can't be told from a fault, and a home that exited on it would be
     /// started again within 30 s, so it waits here, offering the key ever
     /// less often, meanwhile running `waiting`. It logs one line as the wait
-    /// begins and one as it ends.
+    /// begins and one as it ends. A key the backend doesn't know ends it at
+    /// once if `removable`, as a machine's home key, which a removal
+    /// deletes.
     pub(super) async fn sign_in<S, F>(
         backend: &Backend,
         mut sign_in: S,
         waiting: impl Future<Output = Infallible>,
+        removable: bool,
     ) -> Result<(), BackendError>
     where
         S: FnMut() -> F,
         F: Future<Output = Result<(), BackendError>>,
     {
+        let removed = |e: &BackendError| removable && e.is_unknown_key();
         let error = match sign_in().await {
-            Err(error @ BackendError::KeyRefused(_)) => error,
+            Err(error @ BackendError::KeyRefused { .. })
+                if !removed(&error) =>
+                error,
             signed => return signed,
         };
 
@@ -1113,7 +1290,9 @@ mod helpers {
             loop {
                 backend.refusal_over().await;
                 match sign_in().await {
-                    Err(BackendError::KeyRefused(_)) => (),
+                    Err(error @ BackendError::KeyRefused { .. })
+                        if !removed(&error) =>
+                        (),
                     signed => return signed,
                 }
             }
@@ -1126,6 +1305,119 @@ mod helpers {
             tracing::info!("The backend took the key again; starting");
         }
         signed
+    }
+
+    /// Keeps, in place of the agent secret that `kept` holds, the keys it
+    /// derives for home `home`, in the vault of the machine home at `place`.
+    /// Says how that went, and returns whether it did.
+    pub(super) fn upgrade(place: &Place, home: HomeId, kept: &Kept) -> bool {
+        let Place::Machine { state_dir, vault } = place else {
+            return false;
+        };
+        let vault = Vault::of(*vault, state_dir, home);
+        match vault.upgrade(&kept.upgraded(&home)) {
+            Ok(()) => {
+                tracing::info!(
+                    "This machine keeps its keys in place of the agent secret \
+                     now"
+                );
+                true
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Failed to keep this machine's keys in place of the agent \
+                     secret, which it tries again at its next start: {e:#}"
+                );
+                false
+            }
+        }
+    }
+
+    /// Waits until the backend takes the home key of `start`'s machine home,
+    /// which it offers at once, then after each [`Backoff`] wait, meanwhile
+    /// saying `why` on its socket. A home key no device registered names no
+    /// account, so the backend answers 404 for it even once the account is
+    /// gone. Thus each round also signs in with the agent key, and the wait
+    /// ends with how the account is gone if the backend says so.
+    pub(super) async fn until_registered(
+        start: &Start,
+        why: String,
+    ) -> anyhow::Result<Option<Gone>> {
+        let Place::Machine { state_dir, .. } = &start.place else {
+            return future::pending().await;
+        };
+        let path = state_dir.join(MachineFiles::SOCKET);
+        let socket = local::Socket::bind(&path)
+            .context("Failed to open the local socket")?;
+        let tries = async {
+            let mut backoff =
+                Backoff::between(Running::KEY_RETRY, Running::KEY_RETRY_MAX);
+            loop {
+                if home_key_backend(start).sign_in().await.is_ok() {
+                    return None;
+                }
+                if let Some(gone) = agent_key_gone(start).await {
+                    return Some(gone);
+                }
+                backoff.wait().await;
+            }
+        };
+        let reply = LocalReply::Error { message: why };
+        tokio::select! {
+            gone = tries => Ok(gone),
+            never = local::serve_waiting(&socket, reply) => match never {},
+        }
+    }
+
+    /// How the account of `start`'s home is gone, if the backend says so to
+    /// the agent key.
+    async fn agent_key_gone(start: &Start) -> Option<Gone> {
+        let secret = start.credentials.agent_secret()?;
+        let key = secret.derive_agent_key_pair();
+        let backend = Backend::new(&start.config.backend_url, key);
+        backend.sign_in().await.err()?.gone()
+    }
+
+    /// Resolves once the backend takes the home key of `start`'s machine
+    /// home. It offers the key again every [`Running::KEY_CHECK`] while the
+    /// backend answers that it doesn't know it, and after each [`Backoff`]
+    /// wait while no answer comes. `answered` is whether the start's offer
+    /// got an answer.
+    pub(super) async fn home_key_taken(start: &Start, mut answered: bool) {
+        let mut backoff =
+            Backoff::between(Running::KEY_RETRY, Running::KEY_RETRY_MAX);
+        loop {
+            if answered {
+                tokio::time::sleep(Running::KEY_CHECK).await;
+            } else {
+                backoff.wait().await;
+            }
+            answered = match home_key_backend(start).sign_in().await {
+                Ok(()) => return,
+                Err(e) if e.is_unknown_key() => {
+                    tracing::debug!(
+                        "The backend doesn't take this machine's home key yet"
+                    );
+                    true
+                }
+                Err(e) => {
+                    tracing::debug!(
+                        "Couldn't ask the backend whether it takes this \
+                         machine's home key: {e}"
+                    );
+                    false
+                }
+            };
+        }
+    }
+
+    /// A backend that `start`'s machine home signs in to with its home key,
+    /// new each time, as one that refused the key offers it again only
+    /// later.
+    fn home_key_backend(start: &Start) -> Backend {
+        let home_key = start.credentials.home_key(&start.config.home);
+        let key = ed25519::KeyPair::from_seed(home_key.expose_secret());
+        Backend::new(&start.config.backend_url, key)
     }
 
     /// Says that the account of the home `config` describes is `gone`, and
@@ -1729,7 +2021,10 @@ mod test {
                 StatusCode::UPGRADE_REQUIRED,
                 BotErrorKind::UpdateRequired,
             ),
-            BackendError::KeyRefused("Refused".to_owned()),
+            BackendError::KeyRefused {
+                unknown: true,
+                why: "Refused".to_owned(),
+            },
             BackendError::Silent,
         ];
         for failure in failures {

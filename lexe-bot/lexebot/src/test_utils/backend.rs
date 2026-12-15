@@ -2,16 +2,23 @@
 //! a home uses: auth, the log and its blobs, `home/start`, the
 //! alarm, usage, the start's timings, the relay's two ends, the connect
 //! flows and the vault; the providers' return route; a device's purge; and
-//! those `lexebot login` uses: the password's two steps and
-//! `PUT /v1/homes`. It checks signatures and tokens but not scopes, and
-//! keeps one account.
+//! those `lexebot login` uses: the password's two steps, `PUT /v1/homes`
+//! and the attach mailbox. It keeps one account.
+//!
+//! It checks signatures and tokens, and the scope of a token for a route
+//! that names a home. A machine home's key, once registered, signs in for
+//! that home alone; a home key it knows but no home has answers 404, as
+//! before a device registers it or once one removed its home, even once the
+//! account is gone. Any other key is the account's, which acts for every
+//! home but a machine home whose floor a test passed, keyed or not. A route
+//! that names a home a device removed answers 404, whoever asks.
 //!
 //! Tests can hold appends past a number of records, to stop a home as if
 //! killed between two of its records, and then drop them unapplied, and
 //! can have a route send more than a home takes.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     iter,
     net::SocketAddr,
     sync::{
@@ -34,19 +41,22 @@ use axum::{
 };
 use lexe_bot_core::{
     api::{
-        Account, AlarmRequest, AppendRequest, AppendResponse, AuthResponse,
-        BotErrorKind, ConnectClients, ConnectReturn, Empty, ErrorData,
-        ErrorResponse, FlowResponse, HomeConnectQuery, HomeConnectRequest,
-        HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
-        HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
-        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
-        Offer, Provider, PurgeRequest, PurgeResponse, PutHomeRequest,
-        PutVaultRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
-        SealedHusk, SealedRecord, SignedPayload, SignedRequest, SlowRequest,
-        StartTimings, TokenMessage, UsageReport, VaultResponse,
+        Account, AlarmRequest, AppendRequest, AppendResponse, AttachQuery,
+        AttachRead, AttachWrite, AuthResponse, BotErrorKind, ConnectClients,
+        ConnectReturn, Empty, ErrorData, ErrorResponse, FlowResponse,
+        HomeConnectQuery, HomeConnectRequest, HomeConnectResponse, HomeQuery,
+        HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart, LogEntry,
+        LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
+        LoginStartRequest, LoginStartResponse, MailedCode, Offer, Provider,
+        PurgeRequest, PurgeResponse, PutHomeRequest, PutVaultRequest,
+        ReadQuery, ReadResponse, RelayEvent, RelayMessage, SealedHusk,
+        SealedRecord, SignedPayload, SignedRequest, SlowRequest, StartTimings,
+        TokenMessage, UsageReport, VaultResponse,
     },
+    attach::{AttachFlow, AttachMessage},
     ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
+    log::HomeKind,
     seal, version,
 };
 use lexe_byte_array::ByteArray;
@@ -168,19 +178,23 @@ struct Fake {
     clients: Mutex<BTreeSet<Option<String>>>,
     /// How it refuses the account, once it was deleted or reset.
     gone: watch::Sender<Option<Gone>>,
+    /// How many times it dropped every home's sockets, as a restart of the
+    /// backend drops them, and a home's removal drops the home's.
+    drops: watch::Sender<u64>,
     /// A route whose sockets the deletion leaves open, as if their close
     /// were lost.
     spared: Mutex<Option<Route>>,
     /// How many sign-ins came with a key that the account's deletion or
     /// reset refuses.
     gone_sign_ins: AtomicUsize,
-    /// Whether `/v1/auth` refuses every key as one no account has, as a
-    /// deleted account's once its keys are dropped.
-    refuse_keys: AtomicBool,
-    /// How many keys it refused so.
-    refused_keys: watch::Sender<usize>,
+    /// How many sign-ins came with a home key that no home has.
+    unknown_keys: AtomicUsize,
     /// While set, how `/v1/auth` refuses each sign-in.
     refuse_sign_ins: Mutex<Option<(StatusCode, BotErrorKind)>>,
+    /// How many sign-ins it refused so.
+    refused_sign_ins: watch::Sender<usize>,
+    /// The attach mailbox's flows, each with its messages so far.
+    attach: watch::Sender<HashMap<AttachFlow, Vec<AttachMessage>>>,
     /// The account's password, once a test sets it.
     password: Mutex<Option<Password>>,
     /// The codes mailed to sign in, oldest first.
@@ -258,7 +272,17 @@ struct Inner {
     replaced: BTreeSet<u64>,
     /// How many records came through the append route: the homes'.
     appended: usize,
-    tokens: BTreeMap<String, ()>,
+    /// Each token minted, with the home it acts for alone, if a home key
+    /// signed in for it.
+    tokens: BTreeMap<String, Option<HomeId>>,
+    /// The home keys known, each with its home while registered.
+    home_keys: HashMap<ed25519::PublicKey, Option<HomeId>>,
+    /// The machine homes that the agent key no longer acts for, as once
+    /// the deployment's `lexebot` floor reached the release that signs in
+    /// with home keys. Below it, the agent key acts for every home.
+    past_floor: BTreeSet<HomeId>,
+    /// The homes devices removed, which no route serves.
+    removed: BTreeSet<HomeId>,
     alarms: BTreeMap<HomeId, Option<u64>>,
     /// The homes devices told of, as they last put them.
     put_homes: BTreeMap<HomeId, PutHomeRequest>,
@@ -350,11 +374,13 @@ impl FakeBackend {
             refuse_starts: Mutex::new(None),
             clients: Mutex::new(BTreeSet::new()),
             gone: watch::channel(None).0,
+            drops: watch::channel(0).0,
             spared: Mutex::new(None),
             gone_sign_ins: AtomicUsize::new(0),
-            refuse_keys: AtomicBool::new(false),
-            refused_keys: watch::channel(0).0,
+            unknown_keys: AtomicUsize::new(0),
             refuse_sign_ins: Mutex::new(None),
+            refused_sign_ins: watch::channel(0).0,
+            attach: watch::channel(HashMap::new()).0,
             password: Mutex::new(None),
             mailed: Mutex::new(Vec::new()),
             login_codes: AtomicUsize::new(0),
@@ -384,6 +410,9 @@ impl FakeBackend {
             .route("/v1/login/finish", post(login_finish))
             .route("/v1/account", get(account))
             .route("/v1/homes/{home}", put(put_home).delete(delete_home))
+            .route("/v1/attach/1", post(attach_open))
+            .route("/v1/attach/2", get(attach_reply))
+            .route("/v1/attach/3", post(attach_answer))
             .route("/v1/log/append", post(append))
             .route("/v1/log/read", get(read))
             .route("/v1/log/live", get(live))
@@ -596,22 +625,16 @@ impl FakeBackend {
         self.state.gone_sign_ins.load(Ordering::SeqCst)
     }
 
-    /// Whether to refuse every key at `/v1/auth` with 404, as one no account
-    /// has, as a deleted account's once its keys are dropped.
-    pub fn refuse_keys(&self, refuse: bool) {
-        self.state.refuse_keys.store(refuse, Ordering::SeqCst);
-    }
-
-    /// Waits until `/v1/auth` has refused `keys` keys.
-    pub async fn wait_refused_keys(&self, keys: usize) {
-        let mut refused = self.state.refused_keys.subscribe();
-        let _ = refused.wait_for(|refused| *refused >= keys).await;
-    }
-
     /// Refuses each sign-in with `status` and `kind`, until
     /// [`Self::let_sign_ins_through`].
     pub fn refuse_sign_ins(&self, status: StatusCode, kind: BotErrorKind) {
         *self.state.refuse_sign_ins.lock().unwrap() = Some((status, kind));
+    }
+
+    /// Waits until `/v1/auth` has refused `n` sign-ins so.
+    pub async fn wait_refused_sign_ins(&self, n: usize) {
+        let mut refused = self.state.refused_sign_ins.subscribe();
+        let _ = refused.wait_for(|refused| *refused >= n).await;
     }
 
     pub fn let_sign_ins_through(&self) {
@@ -899,7 +922,88 @@ impl FakeBackend {
 
     /// A bearer token, for a client of the relay.
     pub fn token(&self) -> String {
-        self.state.mint_token()
+        self.state.mint_token(None)
+    }
+
+    /// Knows `pk` as a home key that no home has, as before a device
+    /// registers it: a sign-in with it answers 404 `NotFound`.
+    pub fn know_home_key(&self, pk: ed25519::PublicKey) {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.home_keys.entry(pk).or_insert(None);
+    }
+
+    /// Registers `pk` as machine home `home`'s key, as a device's
+    /// `PUT /v1/homes/{home}` does.
+    pub fn register_home_key(&self, home: HomeId, pk: ed25519::PublicKey) {
+        let mut inner = self.state.inner.lock().unwrap();
+        inner.home_keys.insert(pk, Some(home));
+    }
+
+    /// Knows the key registered for `home` as no home's, as before a device
+    /// registered it, while the home stays.
+    pub fn unregister_home_key(&self, home: &HomeId) {
+        self.state.inner.lock().unwrap().unregister(home);
+    }
+
+    /// The key registered for `home`, if any.
+    pub fn home_key(&self, home: &HomeId) -> Option<ed25519::PublicKey> {
+        let inner = self.state.inner.lock().unwrap();
+        inner.registered(home)
+    }
+
+    /// Removes home `home`, as a device's `DELETE /v1/homes/{home}` does.
+    pub fn remove_home(&self, home: &HomeId) {
+        self.state.inner.lock().unwrap().remove_home(home);
+        self.state.drop_sockets();
+    }
+
+    /// How many sign-ins came with a home key that no home has.
+    pub fn unknown_key_sign_ins(&self) -> usize {
+        self.state.unknown_keys.load(Ordering::SeqCst)
+    }
+
+    /// Passes the floor for machine home `home`: the agent key no longer
+    /// acts for it.
+    pub fn pass_floor(&self, home: HomeId) {
+        self.state.inner.lock().unwrap().past_floor.insert(home);
+    }
+
+    /// Drops every home's sockets, as a restart of the backend does.
+    pub fn restart(&self) {
+        self.state.drop_sockets();
+    }
+
+    /// How many tokens were minted for `home`'s key.
+    pub fn home_sign_ins(&self, home: &HomeId) -> usize {
+        let inner = self.state.inner.lock().unwrap();
+        inner
+            .tokens
+            .values()
+            .filter(|of| *of == &Some(*home))
+            .count()
+    }
+
+    /// Message `n`, from 1, of attach flow `flow`, once it came.
+    pub async fn attach_message(
+        &self,
+        flow: AttachFlow,
+        n: usize,
+    ) -> AttachMessage {
+        let mut flows = self.state.attach.subscribe();
+        let came = flows
+            .wait_for(|flows| flows.get(&flow).is_some_and(|m| m.len() >= n))
+            .await
+            .unwrap();
+        came[&flow][n - 1].clone()
+    }
+
+    /// Writes `reply`, message 2 of attach flow `flow`, as a device does.
+    pub fn attach_reply(&self, flow: AttachFlow, reply: AttachMessage) {
+        let written = self.state.attach.send_if_modified(|flows| {
+            let messages = flows.get_mut(&flow).filter(|m| m.len() == 1);
+            messages.map(|messages| messages.push(reply)).is_some()
+        });
+        assert!(written, "No flow waits for its reply");
     }
 
     /// Gives `clients` from `home/start`.
@@ -980,6 +1084,54 @@ impl Drop for FakeBackend {
 }
 
 impl Inner {
+    /// The key registered for `home`, if any.
+    fn registered(&self, home: &HomeId) -> Option<ed25519::PublicKey> {
+        let mut keys = self.home_keys.iter();
+        keys.find(|(_, of)| *of == &Some(*home)).map(|(pk, _)| *pk)
+    }
+
+    /// Whether a token minted for `of`, a home's or the account's, acts for
+    /// `home`.
+    fn acts_for(&self, of: Option<HomeId>, home: &HomeId) -> bool {
+        match of {
+            Some(of) => of == *home,
+            None => !self.past_floor.contains(home),
+        }
+    }
+
+    /// Why a token for `of`, the account's if `None`, may not act for
+    /// `home`: 404 `NotFound` for a removed home, whoever asks, and 403
+    /// `InsufficientScope` out of its scope.
+    fn home_refusal(
+        &self,
+        of: Option<HomeId>,
+        home: &HomeId,
+    ) -> Option<(StatusCode, BotErrorKind)> {
+        if self.removed.contains(home) {
+            return Some((StatusCode::NOT_FOUND, BotErrorKind::NotFound));
+        }
+        let scope = (StatusCode::FORBIDDEN, BotErrorKind::InsufficientScope);
+        (!self.acts_for(of, home)).then_some(scope)
+    }
+
+    /// Knows `home`'s key as no home's.
+    fn unregister(&mut self, home: &HomeId) {
+        for of in self.home_keys.values_mut() {
+            if *of == Some(*home) {
+                *of = None;
+            }
+        }
+    }
+
+    /// Forgets `home`, its key and the tokens of its key, which then
+    /// signs in no more.
+    fn remove_home(&mut self, home: &HomeId) -> Option<PutHomeRequest> {
+        self.unregister(home);
+        self.tokens.retain(|_, of| *of != Some(*home));
+        self.removed.insert(*home);
+        self.put_homes.remove(home)
+    }
+
     /// Appends `records`, returning the first's sequence number.
     fn push(&mut self, records: Vec<SealedRecord>) -> u64 {
         let first_seq = self.log.len() as u64 + 1;
@@ -1065,9 +1217,14 @@ impl Fake {
         Ok(PurgeResponse { seq })
     }
 
-    fn mint_token(&self) -> String {
+    /// A token, for `home` alone if a home key signed in for it.
+    fn mint_token(&self, home: Option<HomeId>) -> String {
         let token = hex::encode(&SysRng::new().gen_bytes::<32>());
-        self.inner.lock().unwrap().tokens.insert(token.clone(), ());
+        self.inner
+            .lock()
+            .unwrap()
+            .tokens
+            .insert(token.clone(), home);
         token
     }
 
@@ -1132,6 +1289,11 @@ impl Fake {
         }
     }
 
+    /// Drops every home's sockets.
+    fn drop_sockets(&self) {
+        self.drops.send_modify(|drops| *drops += 1);
+    }
+
     fn minted(&self, token: &str) -> bool {
         self.inner.lock().unwrap().tokens.contains_key(token)
     }
@@ -1172,6 +1334,29 @@ impl Fake {
 
     fn authorized(&self, headers: &HeaderMap) -> bool {
         self.minted(bearer(headers))
+    }
+
+    /// Refuses `headers`' token for a route that names `home`: 401 for one
+    /// it didn't mint, else as [`Inner::home_refusal`] says.
+    fn scoped(&self, headers: &HeaderMap, home: &HomeId) -> Option<Response> {
+        let inner = self.inner.lock().unwrap();
+        let Some(of) = inner.tokens.get(bearer(headers)) else {
+            return Some(unauthorized());
+        };
+        let (status, kind) = inner.home_refusal(*of, home)?;
+        Some(error(status, kind))
+    }
+
+    /// Refuses `headers`' token for a route only a device calls: 401 for
+    /// one it didn't mint, and 403 `InsufficientScope` for a home's.
+    fn device_scoped(&self, headers: &HeaderMap) -> Option<Response> {
+        let inner = self.inner.lock().unwrap();
+        let scope = BotErrorKind::InsufficientScope;
+        match inner.tokens.get(bearer(headers)) {
+            None => Some(unauthorized()),
+            Some(Some(_)) => Some(error(StatusCode::FORBIDDEN, scope)),
+            Some(None) => None,
+        }
     }
 
     /// Holds a report's answer as long as [`FakeBackend::hold_reports`]
@@ -1258,17 +1443,26 @@ async fn auth(
         return error(StatusCode::UNAUTHORIZED, BotErrorKind::BadSignedRequest);
     };
     if let Some((status, kind)) = *fake.refuse_sign_ins.lock().unwrap() {
+        fake.refused_sign_ins.send_modify(|refused| *refused += 1);
         return error(status, kind);
     }
-    if fake.refuse_keys.load(Ordering::SeqCst) {
-        fake.refused_keys.send_modify(|refused| *refused += 1);
+    let home = fake
+        .inner
+        .lock()
+        .unwrap()
+        .home_keys
+        .get(&request.pk)
+        .copied();
+    // A home key no home has names no account, so not one that's gone.
+    if home == Some(None) {
+        fake.unknown_keys.fetch_add(1, Ordering::SeqCst);
         return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
     }
     if let Some(error) = fake.key_refusal(&request.pk) {
         fake.gone_sign_ins.fetch_add(1, Ordering::SeqCst);
         return gone_answer(error);
     }
-    let token = fake.mint_token();
+    let token = fake.mint_token(home.flatten());
     let expires_at = time::now_secs() + u64::from(request.lifetime_secs);
     let response = AuthResponse {
         token,
@@ -1428,6 +1622,7 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
+    let mut drops = fake.drops.subscribe();
     let mut outdated = fake.outdated.subscribe();
     loop {
         if let Some(error) = fake.closes(Route::Live, &start.token) {
@@ -1470,6 +1665,7 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
             // Closed at the loop's top.
             _ = fake.until_closes(Route::Live, &start.token) => (),
             _ = outdated.wait_for(|outdated| *outdated) => (),
+            _ = drops.changed() => return,
         }
     }
     // Stalled: holds the socket open, and reads nothing from it.
@@ -1606,11 +1802,34 @@ async fn put_home(
     Path(home): Path<HomeId>,
     Json(request): Json<PutHomeRequest>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.device_scoped(&headers) {
+        return refusal;
     }
     if take(&fake.refuse_puts) {
         return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
+    }
+    if request.pk.is_some() && request.kind != HomeKind::Machine {
+        return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
+    }
+    let quota = *fake.home_quota.lock().unwrap();
+    let mut inner = fake.inner.lock().unwrap();
+    let homes = &inner.put_homes;
+    if !homes.contains_key(&home)
+        && quota.is_some_and(|quota| homes.len() >= quota)
+    {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            BotErrorKind::QuotaExceeded,
+        );
+    }
+    // A home's key is registered once: a put without one keeps it.
+    if let Some(pk) = request.pk {
+        let taken = inner.home_keys.get(&pk).is_some_and(|of| of.is_some());
+        let other = inner.registered(&home).is_some_and(|ours| ours != pk);
+        if (taken && inner.registered(&home) != Some(pk)) || other {
+            return error(StatusCode::CONFLICT, BotErrorKind::Conflict);
+        }
+        inner.home_keys.insert(pk, Some(home));
     }
     let status = HomeStatus {
         home,
@@ -1620,20 +1839,9 @@ async fn put_home(
         desktop: None,
         alarm: None,
         deleted: None,
-        has_key: false,
+        has_key: inner.registered(&home).is_some(),
     };
-    let quota = *fake.home_quota.lock().unwrap();
-    let mut inner = fake.inner.lock().unwrap();
-    let homes = &mut inner.put_homes;
-    if !homes.contains_key(&home)
-        && quota.is_some_and(|quota| homes.len() >= quota)
-    {
-        return error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            BotErrorKind::QuotaExceeded,
-        );
-    }
-    homes.insert(home, request);
+    inner.put_homes.insert(home, request);
     Json(status).into_response()
 }
 
@@ -1642,15 +1850,69 @@ async fn delete_home(
     headers: HeaderMap,
     Path(home): Path<HomeId>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.device_scoped(&headers) {
+        return refusal;
     }
     if fake.lack_deletes.load(Ordering::SeqCst) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    match fake.inner.lock().unwrap().put_homes.remove(&home) {
-        Some(_) => StatusCode::NO_CONTENT.into_response(),
-        None => error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+    if fake.inner.lock().unwrap().remove_home(&home).is_none() {
+        return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    }
+    fake.drop_sockets();
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Opens attach flow `flow` with message 1, once.
+async fn attach_open(
+    State(fake): State<Arc<Fake>>,
+    Json(AttachWrite { flow, message }): Json<AttachWrite>,
+) -> Response {
+    let opened = fake.attach.send_if_modified(|flows| {
+        let open = !flows.contains_key(&flow);
+        if open {
+            flows.insert(flow, vec![message]);
+        }
+        open
+    });
+    match opened {
+        true => Json(Empty {}).into_response(),
+        false => error(StatusCode::CONFLICT, BotErrorKind::Conflict),
+    }
+}
+
+/// Message 2 of a flow, which it waits a moment for: 404 for a flow it
+/// doesn't know.
+async fn attach_reply(
+    State(fake): State<Arc<Fake>>,
+    Query(AttachQuery { flow }): Query<AttachQuery>,
+) -> Response {
+    let mut flows = fake.attach.subscribe();
+    let came = |flows: &HashMap<_, Vec<_>>| {
+        flows.get(&flow).is_none_or(|messages| messages.len() >= 2)
+    };
+    let wait = Duration::from_millis(200);
+    let _ = tokio::time::timeout(wait, flows.wait_for(came)).await;
+    let flows = flows.borrow();
+    let Some(messages) = flows.get(&flow) else {
+        return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound);
+    };
+    let message = messages.get(1).cloned();
+    Json(AttachRead { message }).into_response()
+}
+
+/// Writes message 3 of a flow replied to: 404 for any other.
+async fn attach_answer(
+    State(fake): State<Arc<Fake>>,
+    Json(AttachWrite { flow, message }): Json<AttachWrite>,
+) -> Response {
+    let answered = fake.attach.send_if_modified(|flows| {
+        let messages = flows.get_mut(&flow).filter(|m| m.len() == 2);
+        messages.map(|messages| messages.push(message)).is_some()
+    });
+    match answered {
+        true => Json(Empty {}).into_response(),
+        false => error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
     }
 }
 
@@ -1659,8 +1921,8 @@ async fn home_start(
     headers: HeaderMap,
     Json(request): Json<HomeStartRequest>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &request.home) {
+        return refusal;
     }
     if let Some(refusal) = fake.refuse_starts.lock().unwrap().clone() {
         return refusal.into_response();
@@ -1693,8 +1955,8 @@ async fn alarm(
     headers: HeaderMap,
     Json(request): Json<AlarmRequest>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &request.home) {
+        return refusal;
     }
     if take(&fake.refuse_alarms) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
@@ -1709,8 +1971,8 @@ async fn busy(
     headers: HeaderMap,
     Json(HomeStartRequest { home }): Json<HomeStartRequest>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &home) {
+        return refusal;
     }
     if take(&fake.refuse_busy) {
         return error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited);
@@ -1769,8 +2031,8 @@ async fn open_flow(
     headers: HeaderMap,
     Json(request): Json<HomeConnectRequest>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &request.home) {
+        return refusal;
     }
     if let Some((status, kind)) = fake.refuse_flow.lock().unwrap().take() {
         return error(status, kind);
@@ -1805,8 +2067,8 @@ async fn flow_return(
     headers: HeaderMap,
     Query(query): Query<HomeConnectQuery>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &query.home) {
+        return refusal;
     }
     let inner = fake.inner.lock().unwrap();
     let open = inner.flows.get(&query.state).filter(|flow| {
@@ -1858,8 +2120,8 @@ async fn vault(
     headers: HeaderMap,
     Query(HomeQuery { home }): Query<HomeQuery>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &home) {
+        return refusal;
     }
     fake.vault_reads.fetch_add(1, Ordering::SeqCst);
     let mut held = fake.vault_read_hold.subscribe();
@@ -1929,8 +2191,8 @@ async fn put_vault(
     headers: HeaderMap,
     Json(request): Json<PutVaultRequest>,
 ) -> Response {
-    if !fake.authorized(&headers) {
-        return unauthorized();
+    if let Some(refusal) = fake.scoped(&headers, &request.home) {
+        return refusal;
     }
     fake.vault_puts.fetch_add(1, Ordering::SeqCst);
     let refusal = fake.vault_refusals.lock().unwrap().pop_front();
@@ -1969,6 +2231,16 @@ async fn relay_home_socket(
     let Some(token) = authenticate(&fake, &mut socket).await else {
         return;
     };
+    let refusal = {
+        let inner = fake.inner.lock().unwrap();
+        let of = inner.tokens.get(&token).copied().flatten();
+        inner.home_refusal(of, &home)
+    };
+    if let Some((_, kind)) = refusal {
+        let error = ErrorResponse::new(kind, "Not for this home");
+        close_refused(&mut socket, error).await;
+        return;
+    }
     if fake.call(Route::Relay) {
         let long = vec![0; Backend::MAX_RELAY_MESSAGE + 1];
         let _ = socket.send(Message::Binary(long.into())).await;
@@ -1977,6 +2249,7 @@ async fn relay_home_socket(
     for message in first.unwrap_or_default() {
         let _ = socket.send(message).await;
     }
+    let mut drops = fake.drops.subscribe();
     let (tx, mut rx) = mpsc::unbounded_channel();
     {
         let mut inner = fake.inner.lock().unwrap();
@@ -2015,6 +2288,7 @@ async fn relay_home_socket(
                     break;
                 }
             }
+            _ = drops.changed() => break,
             error = fake.until_closes(Route::Relay, &token) =>
                 return close_refused(&mut socket, error).await,
             else => break,

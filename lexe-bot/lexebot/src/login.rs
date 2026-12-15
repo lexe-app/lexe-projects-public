@@ -4,11 +4,12 @@
 //!
 //! Both act as a device of the account: they take its password, open its
 //! seed as a client does, and sign the log's `home` record for this machine
-//! with the account key, which only a device may write. Login keeps the
-//! agent secret `A`, which `lexebot run` needs, and a home key it makes here
-//! and never sends anywhere, in its vault; it keeps nothing above `A`, so a
-//! running home never holds the account key. Logout retires the home in the
-//! log, then removes what login kept.
+//! with the account key, which only a device may write. Login keeps in its
+//! vault the home's [`MachineKeys`](lexe_bot_core::keys::MachineKeys), which
+//! `lexebot run` needs, and a home key it makes here, whose public key it
+//! registers with the backend. It keeps neither `A` nor anything above it,
+//! so a running home never holds the account key. Logout retires the home
+//! in the log, then removes what login kept.
 //!
 //! A login that fails once the backend may have heard of its home removes
 //! nothing, unless the backend surely refused it, as the log may name the
@@ -52,7 +53,7 @@ use crate::{
     log::HomeLog,
     start::{self, Limits, MachineConfig, MachineFiles},
     time,
-    vault::{Changed, Kept, Vault, VaultKind},
+    vault::{self, Changed, Kept, Vault, VaultKind},
 };
 
 /// `lexebot login`: adding this machine from a signed-in device.
@@ -260,9 +261,10 @@ pub fn find(locked: &Locked) -> anyhow::Result<Found> {
         None => (),
     }
     let dir = state_dir.display();
+    let secrets = [MachineFiles::SECRET, MachineFiles::KEYS];
     ensure!(
-        !state_dir.join(MachineFiles::SECRET).exists(),
-        "{dir} holds a home's secret; remove it first"
+        !secrets.iter().any(|name| state_dir.join(name).exists()),
+        "{dir} holds a home's secrets; remove them first"
     );
     Ok(Found::Nothing)
 }
@@ -282,7 +284,8 @@ pub fn already_home(locked: &Locked, config: &HomeConfig) -> anyhow::Error {
 /// account `by` names, with its `password`. Refuses a machine that is
 /// already a home, or in the middle of a login. The home's config keeps the
 /// account's number, which the backend names for a sign-in by email, and
-/// by which everything after signs in.
+/// by which everything after signs in. Of the seed it unlocks, it keeps
+/// only the keys it derives for the home.
 ///
 /// Once the backend may have heard of the home, a failure removes nothing
 /// unless the backend surely refused it: [`finish`] then finishes the login.
@@ -314,6 +317,8 @@ pub async fn login(
 
     let mut rng = SysRng::new();
     let home = HomeId::from_rng(&mut rng);
+    let keys = secret.derive_machine_keys(&home);
+    drop(secret);
     let mut unfinished = Unfinished {
         config: HomeConfig {
             // Only a cloud home's config is deposited.
@@ -328,8 +333,8 @@ pub async fn login(
         name: login.name.clone(),
         kept: false,
     };
-    let kept = Kept {
-        secret,
+    let kept = Kept::Keys {
+        keys,
         home_key: HomeKey::from_rng(&mut rng),
     };
 
@@ -371,6 +376,10 @@ pub struct Leaving {
     /// Whether the backend said, as the log was read, that the account was
     /// deleted or reset, which leaves nothing to retire.
     pub gone: Option<Gone>,
+    /// Whether the backend refused the home key as one it doesn't know, as
+    /// once a device removed this machine from the account, which leaves
+    /// nothing to retire.
+    pub removed: bool,
 }
 
 /// A home cleared to retire, with what that takes.
@@ -415,18 +424,22 @@ impl Leaving {
             kept => (kept, false),
         };
         let named = match &kept {
-            Ok(kept) if !changed => helpers::named(&config, &kept.secret)
-                .await
-                .map(|(_, home)| home),
+            Ok(kept) if !changed =>
+                helpers::named(&config, kept.log_key(), kept.reader_key())
+                    .await
+                    .map(|(_, home)| home),
             _ => Ok(None),
         };
         let gone = named.as_ref().err().and_then(backend::says_gone);
+        let removed = matches!(kept, Ok(Kept::Keys { .. }))
+            && named.as_ref().is_err_and(backend::says_unknown_key);
         Ok(Self {
             config,
             kept,
             changed,
             named: named.ok().flatten(),
             gone,
+            removed,
         })
     }
 
@@ -446,7 +459,11 @@ impl Leaving {
         })?;
         let (account_key, secret) = helpers::unlocked(config, password).await?;
         helpers::ensure_same(kept, &secret)?;
-        let (epoch, record) = helpers::named(config, &secret).await?;
+        let log_key = secret.derive_log_key();
+        drop(secret);
+        let reader_key = helpers::copy_key(&account_key);
+        let (epoch, record) =
+            helpers::named(config, vault::copy(&log_key), reader_key).await?;
         if let Some(home) = &record {
             ensure!(
                 *home.home_kind == HomeKind::Machine,
@@ -454,7 +471,7 @@ impl Leaving {
                 *home.home_kind,
             );
             ensure!(
-                home.pk == *kept.home_key.public_key(),
+                home.pk == *kept.home_key().public_key(),
                 "The log names home {id} with another key than this machine's",
             );
         }
@@ -465,7 +482,6 @@ impl Leaving {
                     retired: true,
                     ..home
                 });
-                let log_key = secret.derive_log_key();
                 helpers::seal_as_device(&account_key, &log_key, epoch, retired)
                     .map(|sealed| (epoch, sealed))
             })
@@ -695,16 +711,23 @@ mod helpers {
         Ok((account_key, seed.derive_agent_secret()))
     }
 
-    /// Refuses what this machine keeps if it isn't for `secret`'s account.
+    /// Refuses what this machine keeps if it isn't for `secret`'s account:
+    /// if its log key isn't the one `secret` derives.
     pub(super) fn ensure_same(
         kept: &Kept,
         secret: &AgentSecret,
     ) -> anyhow::Result<()> {
+        let (kept, theirs) = (kept.log_key(), secret.derive_log_key());
         ensure!(
-            kept.secret.expose_secret() == secret.expose_secret(),
+            vault::same_secret(kept.expose_secret(), theirs.expose_secret()),
             "This machine keeps another account's secrets for the home",
         );
         Ok(())
+    }
+
+    /// A copy of `key`.
+    pub(super) fn copy_key(key: &ed25519::KeyPair) -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(key.secret_key())
     }
 
     /// `seed`'s account key, and the number of its account, as the backend
@@ -733,12 +756,12 @@ mod helpers {
         Ok((seed.derive_account_key_pair(), signed_in))
     }
 
-    /// Tells the backend of `unfinished`'s home, then writes its `home`
-    /// record in the log's epoch, so that the log names only homes the
-    /// backend routes to; then `config.json`, which ends the login. A login
-    /// `resumed` reads the log first, and is done if it has the record. A
-    /// failure the backend surely refused undoes the login, as nothing names
-    /// the home then; any other leaves it for [`finish`].
+    /// Tells the backend of `unfinished`'s home and its key, then writes its
+    /// `home` record in the log's epoch, so that the log names only homes
+    /// the backend routes to; then `config.json`, which ends the login. A
+    /// login `resumed` reads the log first, and is done if it has the
+    /// record. A failure the backend surely refused undoes the login, as
+    /// nothing names the home then; any other leaves it for [`finish`].
     pub(super) async fn add(
         locked: &Locked,
         unfinished: &Unfinished,
@@ -752,18 +775,19 @@ mod helpers {
             home,
             home_kind: HomeKind::Machine.into(),
             name: name.clone(),
-            pk: *kept.home_key.public_key(),
+            pk: *kept.home_key().public_key(),
             retired: false,
             rest: Map::new(),
         };
+        let log_key = kept.log_key();
+        let reader_key = copy_key(&account_key);
         let read = match resumed {
-            true => named(config, &kept.secret).await,
-            false => log_epoch(config, &kept.secret)
+            true => named(config, vault::copy(&log_key), reader_key).await,
+            false => log_epoch(config, reader_key)
                 .await
                 .map(|epoch| (epoch, None)),
         };
         let (epoch, named) = read.map_err(unfinished_error)?;
-        let log_key = kept.secret.derive_log_key();
         let body = Body::Home(record.clone());
         let sealed = seal_as_device(&account_key, &log_key, epoch, body)?;
         let backend = Backend::new(&config.backend_url, account_key);
@@ -773,7 +797,7 @@ mod helpers {
             kind: HomeKind::Machine,
             name: name.clone(),
             new: false,
-            pk: None,
+            pk: Some(record.pk),
         };
 
         let added = async {
@@ -883,46 +907,47 @@ mod helpers {
     }
 
     /// The log's epoch, and the `home` record of `config`'s home in it, if
-    /// any, read with its account's `secret`.
+    /// any, read as [`reader`] reads.
     pub(super) async fn named(
         config: &HomeConfig,
-        secret: &AgentSecret,
+        log_key: LogKey,
+        key: ed25519::KeyPair,
     ) -> anyhow::Result<(u32, Option<Home>)> {
-        let log = reader(config, secret);
+        let log = reader(config, log_key, key);
         log.catch_up().await.context("Failed to read the log")?;
         let id = config.home;
         Ok((log.epoch(), log.read(|model| model.home(&id).cloned())))
     }
 
-    /// The log of `config`'s account, read with its `secret` from the
-    /// start once caught up.
+    /// The log of `config`'s account, opened with `log_key` and read, from
+    /// the start once caught up, signed in with `key`.
     pub(super) fn reader(
         config: &HomeConfig,
-        secret: &AgentSecret,
+        log_key: LogKey,
+        key: ed25519::KeyPair,
     ) -> Arc<HomeLog> {
-        let agent =
-            Backend::new(&config.backend_url, secret.derive_agent_key_pair());
+        let backend = Backend::new(&config.backend_url, key);
         // It only reads, so it signs nothing.
         let unused = HomeKey::from_rng(&mut SysRng::new());
         HomeLog::new(
             WriterId::from(config.home),
             unused,
-            secret.derive_log_key(),
+            log_key,
             config.account_pk,
-            Arc::new(agent),
+            Arc::new(backend),
             None,
             Limits::default(),
         )
     }
 
-    /// The epoch of `config`'s account's log, read with its `secret`.
+    /// The epoch of `config`'s account's log, signed in with `key`.
     pub(super) async fn log_epoch(
         config: &HomeConfig,
-        secret: &AgentSecret,
+        key: ed25519::KeyPair,
     ) -> anyhow::Result<u32> {
-        let agent =
-            Backend::new(&config.backend_url, secret.derive_agent_key_pair());
-        let read = agent.read(0, 1).await.context("Failed to read the log")?;
+        let backend = Backend::new(&config.backend_url, key);
+        let read =
+            backend.read(0, 1).await.context("Failed to read the log")?;
         Ok(read.epoch)
     }
 

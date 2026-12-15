@@ -366,7 +366,9 @@ pub struct Connections {
     log: Arc<HomeLog>,
     backend: Arc<Backend>,
     secrets: Arc<Secrets>,
-    key: VaultKey,
+    /// Its vault's key, unless it keeps no vault, which is then
+    /// [`VaultState::Absent`] for good.
+    key: Option<VaultKey>,
     /// The providers it connects: those the backend gave a client for that
     /// this version implements.
     providers: Vec<Arc<dyn OAuthProvider>>,
@@ -569,21 +571,20 @@ impl Connections {
     const REVOKE_WAIT: Duration = Duration::from_secs(10);
 
     /// The connections of home `home`, which keeps its vault at the backend
-    /// unless `absent` says why it keeps none.
+    /// under `vault`'s key, unless `vault` says why it keeps none.
     pub(crate) fn new(
         home: HomeId,
-        absent: Option<String>,
+        vault: Result<VaultKey, String>,
         log: Arc<HomeLog>,
         backend: Arc<Backend>,
         secrets: Arc<Secrets>,
-        key: VaultKey,
         providers: Vec<Arc<dyn OAuthProvider>>,
     ) -> Self {
-        let learned = watch::channel(absent.is_some()).0;
-        let started = watch::channel(absent.is_some()).0;
-        let vault = match absent {
-            Some(why) => VaultState::Absent { why },
-            None => VaultState::Unread,
+        let learned = watch::channel(vault.is_err()).0;
+        let started = watch::channel(vault.is_err()).0;
+        let (vault, key) = match vault {
+            Ok(key) => (VaultState::Unread, Some(key)),
+            Err(why) => (VaultState::Absent { why }, None),
         };
         let state = watch::channel(Self::shown(&vault, &providers)).0;
         Self {
@@ -1001,7 +1002,11 @@ impl Connections {
         match sealed {
             None if version == 0 => Ok(Vault::default()),
             None => Err(VaultError::Malformed),
-            Some(SealedVault(sealed)) => self.key.open(version, &sealed),
+            Some(SealedVault(sealed)) => match &self.key {
+                Some(key) => key.open(version, &sealed),
+                // Never read: the vault is absent for good.
+                None => Err(VaultError::Malformed),
+            },
         }
     }
 
@@ -1037,7 +1042,9 @@ impl Connections {
             let mut next = vault.clone();
             change(&mut next);
             let version = version + 1;
-            let sealed = self.key.seal(&mut SysRng::new(), version, &next)?;
+            // Never written: the vault is absent for good.
+            let key = self.key.as_ref().ok_or(WriteError::Unavailable)?;
+            let sealed = key.seal(&mut SysRng::new(), version, &next)?;
             let put = PutVaultRequest {
                 home: self.home,
                 version,

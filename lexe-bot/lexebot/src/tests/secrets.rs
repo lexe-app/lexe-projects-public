@@ -13,32 +13,38 @@ use super::*;
 async fn no_node_carries_a_secret() {
     for kind in [HomeKind::Machine, HomeKind::Cloud] {
         let mut world = World::new(kind).await;
-        let a = hex::encode(world.account.agent_secret().expose_secret());
+        // A secret of the home's: a cloud home's `A`, or, as a machine
+        // holds `A` no more, a machine's log key.
+        let a = world.account.agent_secret();
+        let secret = match kind {
+            HomeKind::Cloud => hex::encode(a.expose_secret()),
+            _ => hex::encode(a.derive_log_key().expose_secret()),
+        };
         let home_key = world.account.home_key(&world.home, kind);
         let home_key = hex::encode(home_key.expose_secret());
 
-        // The computer prints the home key; the model writes A, in a call
-        // and in a reply whose pieces split it.
+        // The computer prints the home key; the model writes the secret, in
+        // a call and in a reply whose pieces split it.
         let printed = home_key.clone();
         world.computer.on_exec(move |_| ExecOutput {
             stdout: format!("key: {printed}\n").into_bytes(),
             stderr: Vec::new(),
             status: ExitStatus::Code(0),
         });
-        let (head, tail) = a.split_at(a.len() / 2);
+        let (head, tail) = secret.split_at(secret.len() / 2);
         let reply = Step::Item {
             deltas: vec![
-                (DeltaField::Text, format!("A is {head}")),
+                (DeltaField::Text, format!("It is {head}")),
                 (DeltaField::Text, format!("{tail}, done")),
             ],
             payload: Payload::Assistant {
-                text: format!("A is {a}, done"),
+                text: format!("It is {secret}, done"),
                 reasoning: None,
                 model: ModelId::from("glm-5.3"),
                 usage: None,
             },
         };
-        let script = vec![exec("c1", &format!("echo {a}")), reply];
+        let script = vec![exec("c1", &format!("echo {secret}")), reply];
         let (running, _) = world.start(vec![script]).await;
         let c = chat_id();
         let mut watcher = Watcher::new(&running, c);
@@ -48,7 +54,7 @@ async fn no_node_carries_a_secret() {
             "user: hi".to_owned(),
             "call c1".to_owned(),
             "result c1: key: [secret]\n".to_owned(),
-            "assistant: A is [secret], done".to_owned(),
+            "assistant: It is [secret], done".to_owned(),
         ];
         world
             .path_is(c, &expected.each_ref().map(String::as_str))
@@ -64,9 +70,9 @@ async fn no_node_carries_a_secret() {
         });
         assert!(call.unwrap().contains("[secret]"));
         let streamed = watcher.streamed();
-        assert!(streamed.contains("A is [secret], done"), "{streamed}");
+        assert!(streamed.contains("It is [secret], done"), "{streamed}");
         let everything = format!("{records:?}{streamed}");
-        for secret in [&a, &home_key] {
+        for secret in [&secret, &home_key] {
             assert!(!everything.contains(secret.as_str()), "{kind:?}");
         }
         running.stop().await;

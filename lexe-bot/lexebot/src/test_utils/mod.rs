@@ -154,21 +154,49 @@ impl Account {
         }
     }
 
-    /// Writes a machine home's state directory at `dir`, for `home`.
+    /// Writes a machine home's state directory at `dir`, for `home`, with
+    /// the file vault: the home's keys and its home key.
     pub fn write_state_dir(&self, dir: &Path, backend_url: &str, home: HomeId) {
+        let keys = self.agent_secret().derive_machine_keys(&home);
+        let keys = serde_json::to_vec(&keys).unwrap();
+        self.write_machine(dir, backend_url, home, MachineFiles::KEYS, keys);
+    }
+
+    /// [`Self::write_state_dir`], with the vault as a machine kept it
+    /// before it signed in with its home key: `A` and the home key.
+    pub fn write_old_state_dir(
+        &self,
+        dir: &Path,
+        backend_url: &str,
+        home: HomeId,
+    ) {
+        let secret = self.agent_secret();
+        let secret = lexe_hex::hex::encode(secret.expose_secret());
+        let (name, secret) = (MachineFiles::SECRET, secret.into_bytes());
+        self.write_machine(dir, backend_url, home, name, secret);
+    }
+
+    /// Writes a machine home's config, its home key, and `secret` in file
+    /// `name`, all a vault of files holds but the home key.
+    fn write_machine(
+        &self,
+        dir: &Path,
+        backend_url: &str,
+        home: HomeId,
+        name: &str,
+        secret: Vec<u8>,
+    ) {
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(dir).unwrap();
         let config =
             serde_json::to_vec(&self.config(backend_url, home)).unwrap();
         fs::write(dir.join(MachineFiles::CONFIG), config).unwrap();
         let home_key = self.home_key(&home, HomeKind::Machine);
-        let secrets = [
-            (MachineFiles::SECRET, *self.agent_secret().expose_secret()),
-            (MachineFiles::HOME_KEY, *home_key.expose_secret()),
-        ];
-        for (name, secret) in secrets {
+        let home_key = lexe_hex::hex::encode(home_key.expose_secret());
+        let files = [(name, secret), (MachineFiles::HOME_KEY, home_key.into())];
+        for (name, contents) in files {
             let path = dir.join(name);
-            fs::write(&path, lexe_hex::hex::encode(&secret)).unwrap();
+            fs::write(&path, contents).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
                 .unwrap();
         }
@@ -407,7 +435,8 @@ impl Device {
         Ok(purged.seq)
     }
 
-    /// Adds home `home` to the account.
+    /// Adds home `home` to the account, with the key a test's home of its
+    /// kind has. A machine home's is registered with the backend.
     pub fn add_home(
         &mut self,
         backend: &FakeBackend,
@@ -415,11 +444,27 @@ impl Device {
         home_kind: HomeKind,
         name: &str,
     ) {
+        let pk = *home_key(&self.agent, &home, home_kind).public_key();
+        if home_kind == HomeKind::Machine {
+            backend.register_home_key(home, pk);
+        }
+        self.add_home_with(backend, home, home_kind, name, pk);
+    }
+
+    /// Writes home `home`'s record, with key `pk`, and registers nothing.
+    pub fn add_home_with(
+        &mut self,
+        backend: &FakeBackend,
+        home: HomeId,
+        home_kind: HomeKind,
+        name: &str,
+        pk: ed25519::PublicKey,
+    ) {
         let body = Body::Home(Home {
             home,
             home_kind: home_kind.into(),
             name: name.to_owned(),
-            pk: *home_key(&self.agent, &home, home_kind).public_key(),
+            pk,
             retired: false,
             rest: Map::new(),
         });

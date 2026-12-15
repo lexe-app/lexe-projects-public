@@ -1,5 +1,5 @@
-//! Where a machine home's agent secret and home key rest, which `lexebot login`
-//! puts there and `lexebot run` reads:
+//! Where a machine home's keys and home key rest, which `lexebot login` puts
+//! there and `lexebot run` reads:
 //!
 //! - On macOS, the login keychain, one generic password per home, whose access
 //!   list trusts only the `lexebot` that made it, by its designated
@@ -8,14 +8,18 @@
 //!   requirement names its fixed identifier and Lexe's team alone, so each
 //!   release is the same program to the keychain; any other build's names its
 //!   hash, so a rebuilt `lexebot` is another program.
-//! - Elsewhere, `secret` and `home-key` in the state directory, which only the
-//!   user may read. Linux's Secret Service would add nothing: it answers any
-//!   program of the user.
+//! - Elsewhere, `machine-keys.json` and `home-key` in the state directory,
+//!   which only the user may read. Linux's Secret Service would add nothing: it
+//!   answers any program of the user.
 //!
 //! On macOS, a home's secrets are in the keychain whatever its state
-//! directory holds, as a program of the user could write a `secret` and a
-//! `home-key` of its own there, to keep `lexebot` from the keychain and its
-//! check of `config.json`. Only the tests keep them in files there.
+//! directory holds, as a program of the user could write files of its own
+//! there, to keep `lexebot` from the keychain and its check of
+//! `config.json`. Only the tests keep them in files there.
+//!
+//! A machine logged in before machines signed in with their home key keeps
+//! the agent secret `A` in place of its keys: in the same item, or in
+//! `secret`. [`Vault::upgrade`] replaces it.
 //!
 //! `config.json` is a plain file, which any program of the user can change,
 //! as to name another backend or provider, or copy from another home's
@@ -28,7 +32,7 @@
 //! files beside it.
 
 use std::{
-    fs,
+    fmt, fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -38,8 +42,12 @@ use std::{
 use anyhow::{Context, ensure};
 use lexe_bot_core::{
     ids::HomeId,
-    keys::{AgentSecret, HomeKey},
+    keys::{AgentSecret, HomeKey, MachineKeys},
+    seal::LogKey,
 };
+use lexe_crypto::ed25519;
+use lexe_hex::hex;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
 use crate::start::{self, MachineFiles};
@@ -76,9 +84,128 @@ pub enum Vault {
 
 /// What a machine home keeps in its vault.
 #[derive(Serialize, Deserialize)]
-pub struct Kept {
-    pub secret: AgentSecret,
-    pub home_key: HomeKey,
+#[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // One per home
+pub enum Kept {
+    Keys {
+        keys: MachineKeys,
+        home_key: HomeKey,
+    },
+    /// As a machine kept them before it signed in with its home key: the
+    /// agent secret `A`, from which its keys derive, and its home key.
+    Agent {
+        secret: AgentSecret,
+        home_key: HomeKey,
+    },
+}
+
+impl Kept {
+    pub fn home_key(&self) -> &HomeKey {
+        match self {
+            Self::Keys { home_key, .. } | Self::Agent { home_key, .. } =>
+                home_key,
+        }
+    }
+
+    pub fn log_key(&self) -> LogKey {
+        match self {
+            Self::Keys { keys, .. } => copy(&keys.log_key),
+            Self::Agent { secret, .. } => secret.derive_log_key(),
+        }
+    }
+
+    /// The key it reads the log with, which signs its sign-in: its home
+    /// key, or the agent key while it keeps `A`.
+    pub fn reader_key(&self) -> ed25519::KeyPair {
+        match self {
+            Self::Keys { home_key, .. } =>
+                ed25519::KeyPair::from_seed(home_key.expose_secret()),
+            Self::Agent { secret, .. } => secret.derive_agent_key_pair(),
+        }
+    }
+
+    /// A copy with, in place of `A`, the keys it derives for home `home`:
+    /// the form [`Vault::upgrade`] keeps.
+    pub fn upgraded(&self, home: &HomeId) -> Self {
+        match self {
+            Self::Agent { secret, home_key } => Self::Keys {
+                keys: secret.derive_machine_keys(home),
+                home_key: copy(home_key),
+            },
+            Self::Keys { .. } => self.again(),
+        }
+    }
+
+    /// A copy.
+    pub fn again(&self) -> Self {
+        match self {
+            Self::Keys { keys, home_key } => Self::Keys {
+                keys: copy_keys(keys),
+                home_key: copy(home_key),
+            },
+            Self::Agent { secret, home_key } => Self::Agent {
+                secret: copy(secret),
+                home_key: copy(home_key),
+            },
+        }
+    }
+
+    /// Whether `self` and `other` both hold keys, the same ones.
+    pub fn same_keys(&self, other: &Self) -> bool {
+        let (
+            Self::Keys { keys, home_key },
+            Self::Keys {
+                keys: other_keys,
+                home_key: other_home_key,
+            },
+        ) = (self, other)
+        else {
+            return false;
+        };
+        [
+            (
+                keys.log_key.expose_secret(),
+                other_keys.log_key.expose_secret(),
+            ),
+            (
+                keys.session_psk.expose_secret(),
+                other_keys.session_psk.expose_secret(),
+            ),
+            (
+                keys.cache_secret.expose_secret(),
+                other_keys.cache_secret.expose_secret(),
+            ),
+            (home_key.expose_secret(), other_home_key.expose_secret()),
+        ]
+        .into_iter()
+        .all(|(a, b)| same_secret(a, b))
+    }
+}
+
+/// Whether `a` and `b` are the same, compared in time that doesn't depend on
+/// where they differ.
+pub fn same_secret(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let differ = a.iter().zip(b).fold(0, |differ, (a, b)| differ | (a ^ b));
+    std::hint::black_box(differ) == 0
+}
+
+/// A copy of `secret`, made from its hex, as outside `lexe-bot-core` most
+/// secrets can only be made.
+pub fn copy<T>(secret: &T) -> T
+where
+    T: ExposeSecret<[u8; 32]> + FromStr<Err: fmt::Debug>,
+{
+    let hex = SecretString::new(hex::encode(secret.expose_secret()));
+    T::from_str(hex.expose_secret()).expect("A secret's own hex parses")
+}
+
+/// A copy of `keys`.
+pub fn copy_keys(keys: &MachineKeys) -> MachineKeys {
+    MachineKeys {
+        log_key: copy::<LogKey>(&keys.log_key),
+        session_psk: copy(&keys.session_psk),
+        cache_secret: copy(&keys.cache_secret),
+    }
 }
 
 impl Vault {
@@ -133,6 +260,51 @@ impl Vault {
         self.read(None)
     }
 
+    /// Replaces the agent secret `A` that a machine kept before it signed in
+    /// with its home key with `kept`, the keys `A` derives
+    /// ([`Kept::upgraded`]): writes them, reads them back, and only then
+    /// removes `A`. The keychain's item is replaced whole, still vouching
+    /// for what it vouched for; in files, `machine-keys.json` is written,
+    /// then `secret` removed.
+    pub fn upgrade(&self, kept: &Kept) -> anyhow::Result<()> {
+        match self {
+            Self::Keychain { home, .. } => {
+                let item = item::replaced(home, &keychain::read(home)?, kept)?;
+                keychain::store(home, &item)?;
+            }
+            Self::Files { dir } => files::write_keys(dir, kept)?,
+            #[cfg(test)]
+            Self::ItemFile { home, dir } => {
+                let item = item::replaced(home, &item_file::read(dir)?, kept)?;
+                item_file::store(dir, &item)?;
+            }
+        }
+        let read = self.load_unchecked()?;
+        ensure!(
+            read.same_keys(kept),
+            "The vault doesn't read back the keys it was given"
+        );
+        self.remove_old_secret()
+    }
+
+    /// The file that still holds `A` beside the keys it derives, as a crash
+    /// between [`Self::upgrade`]'s write and its removal leaves, if any. A
+    /// keychain's item, replaced whole, never holds both.
+    pub fn old_secret(&self) -> Option<PathBuf> {
+        match self {
+            Self::Files { dir } => files::old_secret(dir),
+            _ => None,
+        }
+    }
+
+    /// Removes [`Self::old_secret`], if any. Fails with [`OldSecret`].
+    pub fn remove_old_secret(&self) -> anyhow::Result<()> {
+        let Some(secret) = self.old_secret() else {
+            return Ok(());
+        };
+        start::remove_file(&secret).context(OldSecret(secret))
+    }
+
     /// Removes what is kept, if anything is.
     pub fn remove(&self) -> anyhow::Result<()> {
         match self {
@@ -176,6 +348,15 @@ pub struct Refused {
 )]
 pub struct Changed(HomeId);
 
+/// A file that holds `A` beside the keys it derives ([`Vault::old_secret`]).
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{} still holds the account's agent secret, which this machine no longer \
+     needs: remove it",
+    .0.display()
+)]
+pub struct OldSecret(pub PathBuf);
+
 /// The secret in hex at `path`.
 pub fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
     let shown = path.display();
@@ -186,22 +367,39 @@ pub fn read_hex<T: FromStr>(path: &Path) -> anyhow::Result<T> {
 }
 
 mod files {
-    use lexe_hex::hex;
-    use secrecy::{ExposeSecret, SecretString};
+    use secrecy::SecretVec;
 
     use super::*;
 
-    const NAMES: [&str; 2] = [MachineFiles::SECRET, MachineFiles::HOME_KEY];
+    /// The files each form of [`Kept`] is kept in, and what each holds:
+    /// hex, or the keys' JSON.
+    fn contents(
+        kept: &Kept,
+    ) -> anyhow::Result<[(&'static str, SecretVec<u8>); 2]> {
+        let hex = |secret: &[u8; 32]| {
+            SecretVec::new(hex::encode(secret).into_bytes())
+        };
+        Ok(match kept {
+            Kept::Keys { keys, home_key } => [
+                (
+                    MachineFiles::KEYS,
+                    SecretVec::new(serde_json::to_vec(keys)?),
+                ),
+                (MachineFiles::HOME_KEY, hex(home_key.expose_secret())),
+            ],
+            Kept::Agent { secret, home_key } => [
+                (MachineFiles::SECRET, hex(secret.expose_secret())),
+                (MachineFiles::HOME_KEY, hex(home_key.expose_secret())),
+            ],
+        })
+    }
 
-    /// Writes each secret in hex to a new file that only its owner may read,
-    /// or, failing that, none.
+    /// Writes each of `kept`'s files to a new file that only its owner may
+    /// read, or, failing that, none.
     pub(super) fn store(dir: &Path, kept: &Kept) -> anyhow::Result<()> {
-        let secrets =
-            [kept.secret.expose_secret(), kept.home_key.expose_secret()];
         let mut made = Vec::new();
-        for (name, secret) in NAMES.into_iter().zip(secrets) {
+        for (name, data) in contents(kept)? {
             let path = dir.join(name);
-            let hex = SecretString::new(hex::encode(secret));
             let written = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -209,7 +407,7 @@ mod files {
                 .open(&path)
                 .and_then(|mut file| {
                     made.push(path.clone());
-                    file.write_all(hex.expose_secret().as_bytes())
+                    file.write_all(data.expose_secret())
                 })
                 .with_context(|| format!("Failed to write {}", path.display()));
             if let Err(e) = written {
@@ -224,20 +422,63 @@ mod files {
         Ok(())
     }
 
+    /// What `dir` keeps: its keys if it has them, else `A`.
     pub(super) fn load(dir: &Path) -> anyhow::Result<Kept> {
-        let [secret, home_key] = NAMES.map(|name| dir.join(name));
-        check_private(&secret)?;
+        let home_key = dir.join(MachineFiles::HOME_KEY);
         check_private(&home_key)?;
-        Ok(Kept {
+        let home_key = read_hex(&home_key)?;
+        let keys = dir.join(MachineFiles::KEYS);
+        if keys.exists() {
+            check_private(&keys)?;
+            let keys = read_keys(&keys)?;
+            return Ok(Kept::Keys { keys, home_key });
+        }
+        let secret = dir.join(MachineFiles::SECRET);
+        check_private(&secret)?;
+        Ok(Kept::Agent {
             secret: read_hex(&secret)?,
-            home_key: read_hex(&home_key)?,
+            home_key,
         })
     }
 
+    /// Writes `kept`'s keys over any, whole or not at all.
+    pub(super) fn write_keys(dir: &Path, kept: &Kept) -> anyhow::Result<()> {
+        let Kept::Keys { keys, .. } = kept else {
+            anyhow::bail!("Only keys replace the agent secret");
+        };
+        let path = dir.join(MachineFiles::KEYS);
+        let json = SecretVec::new(serde_json::to_vec(keys)?);
+        start::write_whole(&path, json.expose_secret())
+            .with_context(|| format!("Failed to write {}", path.display()))
+    }
+
+    /// `secret`, if it is beside `machine-keys.json`.
+    pub(super) fn old_secret(dir: &Path) -> Option<PathBuf> {
+        let secret = dir.join(MachineFiles::SECRET);
+        let beside = dir.join(MachineFiles::KEYS).exists() && secret.exists();
+        beside.then_some(secret)
+    }
+
     pub(super) fn remove(dir: &Path) -> anyhow::Result<()> {
-        NAMES
-            .iter()
-            .try_for_each(|name| start::remove_file(&dir.join(name)))
+        let keys = dir.join(MachineFiles::KEYS);
+        [
+            dir.join(MachineFiles::SECRET),
+            start::tmp_path(&keys),
+            keys,
+            dir.join(MachineFiles::HOME_KEY),
+        ]
+        .iter()
+        .try_for_each(|path| start::remove_file(path))
+    }
+
+    /// The keys in `path`, in JSON. An error quotes none of it.
+    fn read_keys(path: &Path) -> anyhow::Result<MachineKeys> {
+        let shown = path.display();
+        let json = fs::read(path)
+            .map(SecretVec::new)
+            .with_context(|| format!("Failed to read {shown}"))?;
+        serde_json::from_slice(json.expose_secret())
+            .map_err(|_| anyhow::anyhow!("{shown} doesn't hold a home's keys"))
     }
 
     /// Refuses a file that anyone but its owner may read or write.
@@ -258,9 +499,8 @@ mod files {
 /// The keychain's item of a home: its secrets, and what they were kept for.
 mod item {
     use lexe_byte_array::ByteArray;
-    use lexe_hex::hex;
     use lexe_sha256::sha256;
-    use secrecy::{ExposeSecret, SecretVec};
+    use secrecy::SecretVec;
 
     use super::*;
 
@@ -287,6 +527,18 @@ mod item {
         Ok(SecretVec::new(serde_json::to_vec(&item)?))
     }
 
+    /// Home `home`'s `item`, with `kept` in place of what it keeps, vouching
+    /// for what it vouched for.
+    pub(super) fn replaced(
+        home: &HomeId,
+        item: &SecretVec<u8>,
+        kept: &Kept,
+    ) -> anyhow::Result<SecretVec<u8>> {
+        let Item { vouched, .. } = parse(home, item)?;
+        let item = Item { kept, vouched };
+        Ok(SecretVec::new(serde_json::to_vec(&item)?))
+    }
+
     /// What home `home`'s `item` keeps. Fails with [`Changed`] unless it
     /// was kept for `config_json`, if given, in the state directory `dir`.
     pub(super) fn open(
@@ -295,14 +547,21 @@ mod item {
         dir: &Path,
         config_json: Option<&[u8]>,
     ) -> anyhow::Result<Kept> {
-        let item = serde_json::from_slice::<Item<Kept>>(item.expose_secret())
-            .with_context(|| {
-            format!("The keychain's item for home {home} is malformed")
-        })?;
+        let item = parse(home, item)?;
         if let Some(config_json) = config_json {
             ensure!(item.vouched == vouched(config_json, dir)?, Changed(*home));
         }
         Ok(item.kept)
+    }
+
+    /// Home `home`'s `item`, read. An error quotes none of it.
+    fn parse(
+        home: &HomeId,
+        item: &SecretVec<u8>,
+    ) -> anyhow::Result<Item<Kept>> {
+        serde_json::from_slice(item.expose_secret()).map_err(|_| {
+            anyhow::anyhow!("The keychain's item for home {home} is malformed")
+        })
     }
 
     /// What an item vouches for, hashed: `config_json`, the bytes of
@@ -323,7 +582,7 @@ mod item {
 
 #[cfg(target_os = "macos")]
 mod keychain {
-    use secrecy::{ExposeSecret, SecretVec};
+    use secrecy::SecretVec;
     use security_framework::passwords::{self, PasswordOptions};
 
     use super::*;
@@ -402,7 +661,7 @@ mod keychain {
 /// The keychain's item in a file of the state directory, for tests.
 #[cfg(test)]
 mod item_file {
-    use secrecy::{ExposeSecret, SecretVec};
+    use secrecy::SecretVec;
 
     use super::*;
 
@@ -427,8 +686,8 @@ mod item_file {
 #[cfg(test)]
 mod test {
     use lexe_bot_core::{api::HomeConfig, ids::AccountNumber};
-    use lexe_crypto::{ed25519, rng::SysRng};
-    use secrecy::{ExposeSecret, Secret};
+    use lexe_crypto::rng::SysRng;
+    use secrecy::Secret;
     use serde_json::json;
 
     use super::*;
@@ -448,31 +707,78 @@ mod test {
     #[test]
     fn files_keep_secrets() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let files = Vault::Files {
-            dir: dir.path().to_owned(),
-        };
-        let json = serde_json::to_vec(&config(home())).unwrap();
-        files.store(&kept(), &json).unwrap();
+        let (dir, files) = files();
+        let home = home();
+        let json = serde_json::to_vec(&config(home)).unwrap();
+        files.store(&keys(&home), &json).unwrap();
         let loaded = files.load(&json).unwrap();
-        assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
-        assert_eq!(loaded.home_key.expose_secret(), &[4; 32]);
-        let secret = dir.path().join(MachineFiles::SECRET);
-        let mode = fs::metadata(&secret).unwrap().permissions().mode();
+        assert!(loaded.same_keys(&keys(&home)));
+        let path = dir.path().join(MachineFiles::KEYS);
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(files.store(&kept(), &json).is_err());
+        assert!(!dir.path().join(MachineFiles::SECRET).exists());
+        assert!(files.store(&keys(&home), &json).is_err());
 
         files.remove().unwrap();
         assert!(files.load(&json).is_err());
-        assert!(!secret.exists());
+        assert!(!path.exists());
         files.remove().unwrap();
 
         // A failed write leaves none.
         let home_key = dir.path().join(MachineFiles::HOME_KEY);
         fs::create_dir(&home_key).unwrap();
-        assert!(files.store(&kept(), &json).is_err());
-        assert!(!secret.exists());
+        assert!(files.store(&keys(&home), &json).is_err());
+        assert!(!path.exists());
         assert!(home_key.is_dir());
+    }
+
+    /// Files that keep `A`, as a machine kept them before it signed in with
+    /// its home key, are read as such, and upgraded to the keys `A`
+    /// derives: `A` is gone once they are read back.
+    #[test]
+    fn files_upgrade_the_old_form() {
+        let (dir, files) = files();
+        let home = home();
+        let json = serde_json::to_vec(&config(home)).unwrap();
+        files.store(&old(), &json).unwrap();
+        let loaded = files.load(&json).unwrap();
+        let Kept::Agent { secret, home_key } = &loaded else {
+            panic!("Not read as the old form");
+        };
+        assert_eq!(secret.expose_secret(), &[3; 32]);
+        assert_eq!(home_key.expose_secret(), &[4; 32]);
+        assert_eq!(files.old_secret(), None);
+
+        files.upgrade(&loaded.upgraded(&home)).unwrap();
+        assert!(files.load(&json).unwrap().same_keys(&keys(&home)));
+        assert!(!dir.path().join(MachineFiles::SECRET).exists());
+        files.remove().unwrap();
+        assert!(!dir.path().join(MachineFiles::KEYS).exists());
+    }
+
+    /// A crash between an upgrade's write and its removal of `A` leaves
+    /// both: the keys are read, and `A` is the old secret to remove. One
+    /// that can't be removed fails with [`OldSecret`], and the keys are
+    /// still read.
+    #[test]
+    fn files_remove_an_a_left_beside_the_keys() {
+        let (dir, files) = files();
+        let home = home();
+        let json = serde_json::to_vec(&config(home)).unwrap();
+        files.store(&old(), &json).unwrap();
+        files::write_keys(dir.path(), &keys(&home)).unwrap();
+        assert!(files.load(&json).unwrap().same_keys(&keys(&home)));
+        let secret = dir.path().join(MachineFiles::SECRET);
+        assert_eq!(files.old_secret(), Some(secret.clone()));
+        files.remove_old_secret().unwrap();
+        assert!(!secret.exists());
+        assert_eq!(files.old_secret(), None);
+
+        // `remove_file` can't remove a directory.
+        fs::create_dir(&secret).unwrap();
+        let error = files.remove_old_secret().unwrap_err();
+        assert!(error.is::<OldSecret>(), "{error:#}");
+        assert!(files.load(&json).unwrap().same_keys(&keys(&home)));
     }
 
     /// On macOS, the keychain keeps a home's secrets even beside files that
@@ -526,17 +832,75 @@ mod test {
         assert_ne!(written, rewritten);
 
         let vault = Vault::of(VaultKind::ItemFile, dir.path(), home);
-        vault.store(&kept(), &written).unwrap();
+        vault.store(&keys(&home), &written).unwrap();
         let loaded = vault.load(&written).unwrap();
-        assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
-        assert_eq!(loaded.home_key.expose_secret(), &[4; 32]);
+        assert!(loaded.same_keys(&keys(&home)));
         let refused = vault.load(&rewritten).err().unwrap();
         assert!(refused.is::<Changed>(), "{refused:#}");
         let loaded = vault.load_unchecked().unwrap();
-        assert_eq!(loaded.secret.expose_secret(), &[3; 32]);
+        assert!(loaded.same_keys(&keys(&home)));
 
         vault.remove().unwrap();
         assert!(vault.load_unchecked().is_err());
+    }
+
+    /// An item that keeps `A` is read as such, and upgraded in place: the
+    /// item then holds the keys `A` derives, and no `A`, and still vouches
+    /// for what it did.
+    #[test]
+    fn an_item_upgrades_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home();
+        let json = serde_json::to_vec(&config(home)).unwrap();
+        let vault = Vault::of(VaultKind::ItemFile, dir.path(), home);
+        vault.store(&old(), &json).unwrap();
+        let loaded = vault.load(&json).unwrap();
+        assert!(matches!(loaded, Kept::Agent { .. }));
+
+        vault.upgrade(&loaded.upgraded(&home)).unwrap();
+        assert!(vault.load(&json).unwrap().same_keys(&keys(&home)));
+        assert_eq!(vault.old_secret(), None);
+        let item = fs::read(dir.path().join("keychain-item.json")).unwrap();
+        let item = serde_json::from_slice::<serde_json::Value>(&item).unwrap();
+        let mut fields = item.as_object().unwrap().keys().collect::<Vec<_>>();
+        fields.sort();
+        assert_eq!(fields, ["home_key", "keys", "vouched"]);
+    }
+
+    /// What a vault can't read is refused in words that quote none of it.
+    #[test]
+    fn a_vault_quotes_no_secret() {
+        use std::os::unix::fs::PermissionsExt;
+        let secret = hex::encode(&[3; 32]);
+        let unreadable = json!({ "log_key": secret, "home_key": secret });
+        let unreadable = serde_json::to_vec(&unreadable).unwrap();
+
+        let (dir, files) = files();
+        for name in [MachineFiles::KEYS, MachineFiles::HOME_KEY] {
+            let path = dir.path().join(name);
+            let data = match name {
+                MachineFiles::KEYS => unreadable.clone(),
+                _ => secret.clone().into_bytes(),
+            };
+            fs::write(&path, data).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+        let error = files.load_unchecked().err().unwrap();
+        assert!(
+            !format!("{error:#} {error:?}").contains(&secret),
+            "{error:#}"
+        );
+
+        let home = home();
+        let vault = Vault::of(VaultKind::ItemFile, dir.path(), home);
+        let item = dir.path().join("keychain-item.json");
+        fs::write(&item, &unreadable).unwrap();
+        let error = vault.load_unchecked().err().unwrap();
+        assert!(
+            !format!("{error:#} {error:?}").contains(&secret),
+            "{error:#}"
+        );
     }
 
     /// The keychain's item vouches for a config only in the state directory
@@ -560,11 +924,33 @@ mod test {
         HomeId::from_rng(&mut SysRng::new())
     }
 
-    fn kept() -> Kept {
-        Kept {
-            secret: AgentSecret::new(Secret::new([3; 32])),
+    /// A vault of files in a new temporary directory.
+    fn files() -> (tempfile::TempDir, Vault) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Vault::Files {
+            dir: dir.path().to_owned(),
+        };
+        (dir, files)
+    }
+
+    /// What home `home` keeps: the keys `A` derives for it.
+    fn keys(home: &HomeId) -> Kept {
+        Kept::Keys {
+            keys: secret().derive_machine_keys(home),
             home_key: HomeKey::new(Secret::new([4; 32])),
         }
+    }
+
+    /// What a home kept before it signed in with its home key: `A`.
+    fn old() -> Kept {
+        Kept::Agent {
+            secret: secret(),
+            home_key: HomeKey::new(Secret::new([4; 32])),
+        }
+    }
+
+    fn secret() -> AgentSecret {
+        AgentSecret::new(Secret::new([3; 32]))
     }
 
     fn config(home: HomeId) -> HomeConfig {

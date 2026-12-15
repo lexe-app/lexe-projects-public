@@ -1,25 +1,27 @@
 //! `lexebot login` and `logout` against the fake backend.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, future, path::Path};
 
 use lexe_bot_core::{
     api::{HomeConfig, PutHomeRequest},
     ids::AccountNumber,
     log::{Body, Home},
 };
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use serde_json::json;
 
 use super::*;
 use crate::{
     backend::Backend,
+    cli::Connection,
     local,
     login::{
         self, CodeAsk, Found, Leaving, Locked, Login, SignInBy, Unfinished,
     },
-    start::{self, AnotherRuns, MachineConfig, RunLock},
+    run::Removed,
+    start::{self, AnotherRuns, Credentials, MachineConfig, RunLock},
     test_utils::backend::{Epochs, Password},
-    vault::Changed,
+    vault::{Changed, Kept},
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -37,8 +39,9 @@ fn options(backend: &FakeBackend) -> Login {
 }
 
 /// Login makes this machine a home, as a device of the account: the log
-/// names it with the key it made and keeps, the backend routes to it, and it
-/// runs. Another login says so and changes nothing. Logout retires it, has
+/// names it with the key it made and keeps, which the backend knows, the
+/// backend routes to it, and it runs. It keeps the home's keys, and not `A`.
+/// Another login says so and changes nothing. Logout retires it, has
 /// the backend forget it, so that it no longer counts against the quota,
 /// and leaves nothing behind. By number, nothing asks for a mailed code.
 #[tokio::test(flavor = "multi_thread")]
@@ -71,16 +74,25 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     assert!(!named.retired);
     let start = Start::machine(&dir, VaultKind::Files).unwrap();
     assert_eq!(start.config, config);
-    assert_eq!(named.pk, *start.home_key.public_key());
-    let a = account.agent_secret();
-    assert_eq!(start.secret.expose_secret(), a.expose_secret());
+    let home_key = start.credentials.home_key(&home);
+    assert_eq!(named.pk, *home_key.public_key());
+    let Credentials::Machine(kept) = &start.credentials else {
+        panic!("Not a machine's credentials");
+    };
+    let keys = Kept::Keys {
+        keys: account.agent_secret().derive_machine_keys(&home),
+        home_key,
+    };
+    assert!(kept.same_keys(&keys));
+    assert!(!dir.join(start::MachineFiles::SECRET).exists());
     let put = PutHomeRequest {
         kind: HomeKind::Machine,
         name: "Test machine".to_owned(),
         new: false,
-        pk: None,
+        pk: Some(named.pk),
     };
     assert_eq!(backend.homes(), BTreeMap::from([(home, put)]));
+    assert_eq!(backend.home_key(&home), Some(named.pk));
 
     // Another login waits for this one's lock, then changes nothing.
     let error = Locked::take(&dir, VaultKind::Files).err().unwrap();
@@ -104,9 +116,11 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     };
     let running = Running::start(start, &wiring).await.unwrap();
     running.stop().await;
+    assert!(backend.home_sign_ins(&home) > 0);
 
     let leaving = Leaving::read(&locked).await.unwrap();
     assert_eq!(leaving.named.as_ref().unwrap(), &named);
+    assert!(!leaving.removed);
     let retiring = leaving.check(&password).await.unwrap();
     assert!(retiring.retire().await.unwrap());
     retiring.delete().await.unwrap();
@@ -221,7 +235,7 @@ async fn logout_retires_only_this_machine() {
     fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
 
     // Its secrets gone.
-    for name in [start::MachineFiles::SECRET, start::MachineFiles::HOME_KEY] {
+    for name in [start::MachineFiles::KEYS, start::MachineFiles::HOME_KEY] {
         fs::remove_file(dir.join(name)).unwrap();
     }
     let leaving = Leaving::read(&locked).await.unwrap();
@@ -452,7 +466,8 @@ async fn an_unfinished_login_finishes() {
         let model = test_utils::model(&backend, &account);
         let named = model.home(&home).unwrap();
         let start = Start::machine(&dir, VaultKind::Files).unwrap();
-        assert_eq!(named.pk, *start.home_key.public_key());
+        let home_key = start.credentials.home_key(&home);
+        assert_eq!(named.pk, *home_key.public_key());
     }
 }
 
@@ -500,10 +515,10 @@ async fn a_login_cut_short_recovers() {
     };
     let marker = dir.join(start::MachineFiles::LOGIN);
     fs::write(&marker, serde_json::to_vec(&unkept).unwrap()).unwrap();
-    let secret = dir.join(start::MachineFiles::SECRET);
-    fs::write(&secret, "00").unwrap();
+    let keys = dir.join(start::MachineFiles::KEYS);
+    fs::write(&keys, "00").unwrap();
     assert_eq!(login::find(&locked).unwrap(), Found::Nothing);
-    assert!(!secret.exists());
+    assert!(!keys.exists());
     assert!(!marker.exists());
 }
 
@@ -668,6 +683,89 @@ async fn a_retired_home_stops() {
     let start = Running::start(world.start_config().await, &wiring).await;
     let error = start.err().expect("A retired home doesn't start");
     assert!(error.is::<crate::run::Retired>(), "{error:#}");
+}
+
+/// A machine removed from the account, as a device's removal deletes its
+/// home key, doesn't start: `lexebot run` stops, saying how to add it
+/// again, and forgets nothing, which only `lexebot logout` does. Logout
+/// then takes no password: it retires nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_machine_stops() {
+    let world = World::new(HomeKind::Machine).await;
+    let dir = world.dir.path();
+    let (running, _) = world.start(Vec::new()).await;
+    running.stop().await;
+
+    world.backend.remove_home(&world.home);
+    let wiring = TestWiring {
+        harness: Arc::new(ScriptedHarness::new(Vec::new())),
+        computer: world.computer.clone(),
+    };
+    let start = Running::start(world.start_config().await, &wiring).await;
+    let error = start.err().expect("A removed machine doesn't start");
+    assert!(error.is::<Removed>(), "{error:#}");
+    let removed = "This computer was removed from the account. Run `lexebot \
+                   logout`, then `lexebot login` to add it again.";
+    assert_eq!(error.to_string(), removed);
+
+    let (lines, logging) = test_utils::Lines::capture();
+    let stop = future::pending::<anyhow::Result<()>>();
+    let run = Running::run(world.start_config().await, &wiring, stop);
+    let exit = tokio::time::timeout(PATIENCE, run).await.unwrap().unwrap();
+    drop(logging);
+    assert_eq!(exit, Exit::Stopped);
+    said_removed_and_forgot_nothing(&lines.lines(), dir);
+
+    let locked = Locked::take(dir, VaultKind::Files).unwrap();
+    let leaving = Leaving::read(&locked).await.unwrap();
+    assert!(leaving.removed);
+    assert!(leaving.gone.is_none());
+    login::forget(&locked, &leaving.config).unwrap();
+    assert!(!dir.exists());
+}
+
+/// A machine removed while it runs stops so too, once it signs in again:
+/// the backend drops a removed home's sockets, and refuses its token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_removed_while_it_runs_stops() {
+    let (lines, _logging) = test_utils::Lines::capture();
+    let world = World::new(HomeKind::Machine).await;
+    let dir = world.dir.path();
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    let stop = future::pending::<anyhow::Result<()>>();
+    let run = Running::run(world.start_config().await, &wiring, stop);
+    let remove = async {
+        let socket = dir.join(start::MachineFiles::SOCKET);
+        while Connection::open(&socket).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        world.backend.remove_home(&world.home);
+    };
+    let (exit, ()) =
+        tokio::time::timeout(PATIENCE, async { tokio::join!(run, remove) })
+            .await
+            .expect("The removed machine stopped");
+    assert_eq!(exit.unwrap(), Exit::Stopped);
+    said_removed_and_forgot_nothing(&lines.lines(), dir);
+}
+
+/// Asserts that the removed machine at `dir` said so in `logged`, and still
+/// holds what only `lexebot logout` forgets.
+fn said_removed_and_forgot_nothing(logged: &[String], dir: &Path) {
+    let removed = Removed.to_string();
+    assert!(
+        logged.iter().any(|line| line.contains(&removed)),
+        "{logged:?}"
+    );
+    let held = [
+        start::MachineFiles::KEYS,
+        start::MachineFiles::HOME_KEY,
+        start::MachineFiles::CONFIG,
+        start::MachineFiles::REPLICA,
+    ];
+    for name in held {
+        assert!(dir.join(name).exists(), "{name}");
+    }
 }
 
 /// A backend that keeps `account`'s password, with `EMAIL` as its address.

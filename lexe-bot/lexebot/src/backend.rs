@@ -79,6 +79,12 @@ pub struct Backend {
     /// Whether the account's log is of another epoch than the replica's: a
     /// later release reset the account's data, which only an update follows.
     reset: watch::Sender<bool>,
+    /// Whether the backend refused the token for a route as out of its
+    /// scope.
+    scope_refused: watch::Sender<bool>,
+    /// Whether the backend refused the key at sign-in as one it doesn't
+    /// know.
+    key_unknown: watch::Sender<bool>,
 }
 
 /// A token, and the backend's refusal of the key, if it refused it last.
@@ -97,7 +103,9 @@ struct Token {
 /// The backend's refusal of the key at `/v1/auth`, after which the key isn't
 /// offered again until `until`.
 struct Refusal {
-    /// What the backend said.
+    /// Whether it refused the key as one it doesn't know.
+    unknown: bool,
+    /// What it said.
     why: String,
     until: Instant,
     /// How long it waits until then, at most.
@@ -176,10 +184,10 @@ pub enum BackendError {
     /// requests and sockets are then answered; nothing asks it again.
     #[error("The account was reset")]
     AccountReset { at: Option<u64> },
-    /// It refused the key at `/v1/auth`, which isn't offered again for a
-    /// while.
-    #[error("The backend refused the key: {0}")]
-    KeyRefused(String),
+    /// It refused the key at `/v1/auth`, as one it doesn't know if
+    /// `unknown`, after which the key isn't offered again for a while.
+    #[error("The backend refused the key: {why}")]
+    KeyRefused { unknown: bool, why: String },
     /// The log is of another epoch than the replica's: a later release
     /// reset the account's data, which only an update can follow.
     #[error(
@@ -202,7 +210,7 @@ impl BackendError {
             | Self::Redirected(_)
             | Self::Broken(_)
             | Self::Closed { .. }
-            | Self::KeyRefused(_) => true,
+            | Self::KeyRefused { .. } => true,
             Self::AccountDeleted
             | Self::AccountReset { .. }
             | Self::OtherEpoch => false,
@@ -235,6 +243,12 @@ impl BackendError {
                     ),
             _ => false,
         }
+    }
+
+    /// Whether the backend refused the key at `/v1/auth` as one it doesn't
+    /// know: a 404 that says `NotFound`.
+    pub fn is_unknown_key(&self) -> bool {
+        matches!(self, Self::KeyRefused { unknown: true, .. })
     }
 
     /// Whether the backend said this lexebot is too old.
@@ -303,6 +317,12 @@ impl From<Gone> for BackendError {
 /// its saying so.
 pub fn says_gone(error: &anyhow::Error) -> Option<Gone> {
     said(error).find_map(BackendError::gone)
+}
+
+/// Whether `error` comes of the backend's refusing the key as one it
+/// doesn't know.
+pub fn says_unknown_key(error: &anyhow::Error) -> bool {
+    said(error).any(BackendError::is_unknown_key)
 }
 
 /// Whether `error` comes of the backend's saying this lexebot is too old.
@@ -385,6 +405,8 @@ impl Backend {
             gone: watch::channel(None).0,
             outdated: watch::channel(false).0,
             reset: watch::channel(false).0,
+            scope_refused: watch::channel(false).0,
+            key_unknown: watch::channel(false).0,
         }
     }
 
@@ -434,6 +456,21 @@ impl Backend {
     pub async fn reset(&self) {
         let mut reset = self.reset.subscribe();
         let _ = reset.wait_for(|reset| *reset).await;
+    }
+
+    /// Resolves once the backend refuses the token for a route as out of its
+    /// scope, as it does an agent token for a machine home once the oldest
+    /// `lexebot` it takes signs in with home keys.
+    pub async fn scope_refused(&self) {
+        let mut refused = self.scope_refused.subscribe();
+        let _ = refused.wait_for(|refused| *refused).await;
+    }
+
+    /// Resolves once the backend refuses the key at sign-in as one it
+    /// doesn't know, as a removed machine home's.
+    pub async fn key_unknown(&self) {
+        let mut unknown = self.key_unknown.subscribe();
+        let _ = unknown.wait_for(|unknown| *unknown).await;
     }
 
     /// Resolves once the backend says this lexebot is too old.
@@ -908,7 +945,7 @@ impl Backend {
         if let Some(refused) = &sign_in.refused
             && Instant::now() < refused.until
         {
-            return Err(BackendError::KeyRefused(refused.why.clone()));
+            return Err(refused.error());
         }
         let payload = SignedPayload::Auth(AuthRequest {
             pk: *self.key_pair.public_key(),
@@ -929,11 +966,19 @@ impl Backend {
                         | StatusCode::NOT_FOUND
                 ) =>
             {
+                let kind = said
+                    .as_ref()
+                    .and_then(|(code, _)| BotErrorKind::from_code(*code));
+                let unknown = status == StatusCode::NOT_FOUND
+                    && kind == Some(BotErrorKind::NotFound);
+                if unknown {
+                    self.key_unknown.send_replace(true);
+                }
                 let why =
                     format!("{status}{}", BackendError::saying(said.as_ref()));
                 let last = sign_in.refused.as_ref();
-                let refused = Refusal::at(Instant::now(), last, why);
-                let error = BackendError::KeyRefused(refused.why.clone());
+                let refused = Refusal::at(Instant::now(), last, unknown, why);
+                let error = refused.error();
                 sign_in.refused = Some(refused);
                 return Err(error);
             }
@@ -962,6 +1007,9 @@ impl Backend {
                 self.outdated.send_replace(true);
             }
             Some(BotErrorKind::WrongEpoch) => self.note_reset(),
+            Some(BotErrorKind::InsufficientScope) => {
+                self.scope_refused.send_replace(true);
+            }
             _ => (),
         }
         result
@@ -1081,14 +1129,28 @@ impl Refusal {
 
     /// A refusal at `now`, for `why`, after `last`, if the key was refused
     /// last.
-    fn at(now: Instant, last: Option<&Self>, why: String) -> Self {
+    fn at(
+        now: Instant,
+        last: Option<&Self>,
+        unknown: bool,
+        why: String,
+    ) -> Self {
         let wait = last.map_or(Self::FIRST_WAIT, |last| {
             (last.wait * 2).min(Self::MAX_WAIT)
         });
         Self {
+            unknown,
             why,
             until: now + Backoff::jittered(wait),
             wait,
+        }
+    }
+
+    /// What a call fails with until it is over.
+    fn error(&self) -> BackendError {
+        BackendError::KeyRefused {
+            unknown: self.unknown,
+            why: self.why.clone(),
         }
     }
 }
@@ -1255,7 +1317,8 @@ mod test {
         let mut last = None::<Refusal>;
         let waits = (0..6)
             .map(|_| {
-                let refused = Refusal::at(now, last.as_ref(), String::new());
+                let refused =
+                    Refusal::at(now, last.as_ref(), true, String::new());
                 let (waited, wait) = (refused.until - now, refused.wait);
                 assert!(wait / 2 <= waited && waited <= wait, "{waited:?}");
                 last.insert(refused).wait.as_millis()
@@ -1322,7 +1385,7 @@ mod test {
         let refusal = ErrorResponse::new(BotErrorKind::NotFound, "No");
         let (backend, asked) = answering("404 Not Found", refusal).await;
         let refused = |error: BackendError| {
-            assert!(matches!(error, BackendError::KeyRefused(_)), "{error}");
+            assert!(error.is_unknown_key(), "{error}");
         };
         refused(backend.account().await.unwrap_err());
         refused(backend.account().await.unwrap_err());
@@ -1332,6 +1395,14 @@ mod test {
         backend.refusal_over().await;
         refused(backend.account().await.unwrap_err());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        // A 404 that doesn't say `NotFound` refuses the key, but not as one
+        // the backend doesn't know.
+        let refusal = ErrorResponse::new(BotErrorKind::General, "No");
+        let (backend, _) = answering("404 Not Found", refusal).await;
+        let error = backend.account().await.unwrap_err();
+        assert!(matches!(error, BackendError::KeyRefused { .. }), "{error}");
+        assert!(!error.is_unknown_key(), "{error}");
     }
 
     /// A backend that answers each request `status` with `refusal`, and how

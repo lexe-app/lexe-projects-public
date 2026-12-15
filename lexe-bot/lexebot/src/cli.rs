@@ -34,7 +34,7 @@ use tokio::{
 };
 
 use crate::{
-    backend,
+    backend::{self, Backend},
     folders::{
         Access, Share,
         ask::{self, Asker, Named},
@@ -49,12 +49,13 @@ use crate::{
     memory,
     proxy::State,
     release,
+    run::Removed,
     sandbox::Machine,
     service::{NoAnswer, NoManager, Service, Unit},
     start::{self, MachineConfig, MachineFiles, Place, RunLock},
     time,
     update::{self, Update},
-    vault::{Changed, Vault, VaultKind},
+    vault::{Changed, Kept, OldSecret, Vault, VaultKind},
 };
 
 /// A connection to `lexebot`'s local socket.
@@ -371,7 +372,7 @@ pub async fn attach(
     service: Option<Option<String>>,
 ) -> anyhow::Result<()> {
     start::ensure_socket_fits(state_dir)?;
-    // The agent secret lives in this process until it exits.
+    // The home's keys live in this process until it exits.
     memory::guard()?;
     let listed = state_dir.join(MachineFiles::FOLDERS).exists();
     start::create_state_dir(state_dir)?;
@@ -510,8 +511,14 @@ pub async fn logout(
              device signed in to the account"
         );
     }
-    if let Some(gone) = leaving.gone {
-        println!("Account {account} {gone}, which leaves nothing to");
+    let left = match leaving.gone {
+        Some(gone) => Some(format!("Account {account} {gone}")),
+        None if leaving.removed =>
+            Some(format!("Home {home} was removed from account {account}")),
+        None => None,
+    };
+    if let Some(left) = left {
+        println!("{left}, which leaves nothing to");
         println!("retire; logout removes what lexebot keeps here.");
         let _stopped = helpers::stop_home(&service, state_dir).await?;
         login::forget(&locked, &leaving.config)?;
@@ -627,10 +634,15 @@ pub async fn status(
     let service = Service::of(state_dir, service)?;
     println!("home      {}", config.home);
     println!("account   {}", config.account);
-    if let Err(e) = Vault::of(vault_kind, state_dir, config.home).load(&json)
+    let vault = Vault::of(vault_kind, state_dir, config.home);
+    let kept = vault.load(&json);
+    if let Err(e) = &kept
         && e.is::<Changed>()
     {
         println!("CHANGED   {e}");
+    }
+    if let Some(secret) = vault.old_secret() {
+        println!("SECRET    {}", OldSecret(secret));
     }
     let name = &service.name;
     match service.state() {
@@ -654,6 +666,11 @@ pub async fn status(
                     println!("lexebot   waiting: {}", helpers::shown(why)),
                 None =>
                     println!("lexebot   not answering on {}", socket.display()),
+            }
+            if let Ok(kept) = &kept
+                && helpers::removed(&config, kept).await
+            {
+                println!("REMOVED   {Removed}");
             }
             return Ok(());
         }
@@ -1042,6 +1059,19 @@ impl View {
 
 mod helpers {
     use super::*;
+
+    /// Whether the backend refuses the home key `kept` signs in with as one
+    /// it doesn't know, as once a device removed this machine from the
+    /// account. A machine that keeps `A` hasn't registered its key yet.
+    pub(super) async fn removed(config: &HomeConfig, kept: &Kept) -> bool {
+        if !matches!(kept, Kept::Keys { .. }) {
+            return false;
+        }
+        let backend = Backend::new(&config.backend_url, kept.reader_key());
+        let signed_in =
+            tokio::time::timeout(Duration::from_secs(10), backend.sign_in());
+        matches!(signed_in.await, Ok(Err(e)) if e.is_unknown_key())
+    }
 
     /// Installs service `name`, or the platform's default, in place of the
     /// home's earlier one, which it records, as `lexebot install` and

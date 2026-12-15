@@ -2,6 +2,7 @@
 //! crate's scripted harness and in-memory computer.
 
 mod approvals;
+mod attach;
 mod attachments;
 mod blips;
 mod catch_up;
@@ -19,6 +20,7 @@ mod folders;
 mod forged;
 mod in_use;
 mod login;
+mod machine_keys;
 mod memory;
 mod models;
 mod panics;

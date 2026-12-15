@@ -1,17 +1,18 @@
-//! What a home is started with, and nothing else: its agent secret `A`, the
-//! config its client wrote, and the key it signs its records with. There
-//! are two places to find them.
+//! What a home is started with, and nothing else: its [`Credentials`] and
+//! the config its client wrote. There are two places to find them.
 //!
-//! - A lexe.cloud tenant service (a *cloud home*): hostd puts the secret and
-//!   the config in `$CREDENTIALS_DIRECTORY`, and the address of the tenant's
-//!   container, where the tool server runs, in `LEXE_CLOUD_TENANT_ADDR`. Its
-//!   host's image names its provider in `LEXE_BOT_PROVIDER_URL`, and its search
-//!   server, if any, in `LEXE_BOT_SEARCH_URL`. Its key derives from `A`.
+//! - A lexe.cloud tenant service (a *cloud home*): hostd puts the agent secret
+//!   `A` and the config in `$CREDENTIALS_DIRECTORY`, and the address of the
+//!   tenant's container, where the tool server runs, in
+//!   `LEXE_CLOUD_TENANT_ADDR`. Its host's image names its provider in
+//!   `LEXE_BOT_PROVIDER_URL`, and its search server, if any, in
+//!   `LEXE_BOT_SEARCH_URL`. Its keys derive from `A`.
 //! - The user's own machine (a *machine home*): the state directory that
 //!   `lexebot login` made, which holds the config, which names its provider,
 //!   and keeps the paired devices' keys, the log's replica and the local
-//!   socket, and the vault, which holds `A` and its own key. Its key is random,
-//!   so that nothing holding only `A`, as a cloud host does, can write as it.
+//!   socket, and the vault, which holds its [`MachineKeys`] and its own key.
+//!   Its key is random, so that nothing holding only `A`, as a cloud host does,
+//!   can write as it, and `A` stays off the machine.
 
 use std::{
     cmp, env,
@@ -26,9 +27,10 @@ use std::{
 use anyhow::{Context, anyhow};
 use lexe_bot_core::{
     api::HomeConfig,
-    keys::{AgentSecret, HomeKey},
+    ids::HomeId,
+    keys::{AgentSecret, HomeKey, MachineKeys},
 };
-use secrecy::{ExposeSecret, Secret};
+use secrecy::ExposeSecret;
 
 use crate::{
     memory,
@@ -58,7 +60,7 @@ pub enum Place {
 
 /// What a home is started with.
 pub struct Start {
-    pub secret: AgentSecret,
+    pub credentials: Credentials,
     pub config: HomeConfig,
     /// The model provider's endpoint, which sees every turn's plaintext.
     pub provider_url: String,
@@ -67,8 +69,6 @@ pub struct Start {
     pub tinfoil_proxy: Option<Proxy>,
     /// Where its searches go, if it has search.
     pub search: Option<Search>,
-    /// Signs the home's records.
-    pub home_key: HomeKey,
     pub place: Place,
     pub limits: Limits,
     /// A machine home's lock, held while it runs.
@@ -79,6 +79,18 @@ pub struct Start {
     /// A machine home's `lexebot`, if it is a release as lexe.bot's
     /// installer lays one out, which updates itself.
     pub update: Option<Arc<Update>>,
+}
+
+/// What a home runs on: what it signs in, reads and writes with.
+#[allow(clippy::large_enum_variant)] // One per home
+pub enum Credentials {
+    /// A cloud home's agent secret `A`, from hostd. Its keys derive from
+    /// it, and it signs in with the agent key.
+    Cloud(AgentSecret),
+    /// A machine home's, as its vault keeps them. It signs in with its home
+    /// key, which opens nothing of another home. One that keeps `A` signs
+    /// in with the agent key until the backend knows its home key.
+    Machine(Kept),
 }
 
 /// Where a home's searches go.
@@ -249,19 +261,17 @@ impl Start {
         let secret =
             vault::read_hex::<AgentSecret>(&credentials.join("secret"))?;
         let (config, _) = helpers::read_config(&credentials.join("config"))?;
-        let home_key = secret.derive_home_key(&config.home);
         let ip = IpAddr::from_str(tenant_addr.trim())
             .context("LEXE_CLOUD_TENANT_ADDR is not an IP address")?;
         let computer = SocketAddr::new(ip, tool_port);
         let place = Place::Cloud { computer };
         Ok(Self {
-            secret,
+            credentials: Credentials::Cloud(secret),
             config,
             provider_url,
             tinfoil_proxy: None,
             // A cloud home's provider is Tinfoil's, behind its host's proxy.
             search: Some(Search::Host(search_url)),
-            home_key,
             place,
             limits: Limits::default(),
             lock: None,
@@ -274,7 +284,9 @@ impl Start {
     /// and its vault, of kind `vault_kind`. Fails first with [`LongSocket`]
     /// if its socket can't bind, then with [`NoHome`] without a home, then
     /// if its config names no provider, then with [`AnotherRuns`] if a
-    /// daemon runs it, before it reads the vault.
+    /// daemon runs it, before it reads the vault. A vault that keeps keys
+    /// has `A` removed from beside them, if a crash left it there; failing
+    /// that, it says so at error, and starts.
     pub fn machine(
         state_dir: &Path,
         vault_kind: VaultKind,
@@ -288,19 +300,23 @@ impl Start {
             .map(|proxy| Search::Proxy(proxy.search()));
         let lock = RunLock::try_take(state_dir)?
             .ok_or_else(|| AnotherRuns(state_dir.display().to_string()))?;
-        let Kept { secret, home_key } =
-            Vault::of(vault_kind, state_dir, config.home).load(&json)?;
+        let vault = Vault::of(vault_kind, state_dir, config.home);
+        let kept = vault.load(&json)?;
+        if let Kept::Keys { .. } = kept
+            && let Err(e) = vault.remove_old_secret()
+        {
+            tracing::error!("{e:#}");
+        }
         let place = Place::Machine {
             state_dir: state_dir.to_owned(),
             vault: vault_kind,
         };
         Ok(Self {
-            secret,
+            credentials: Credentials::Machine(kept),
             config,
             provider_url,
             tinfoil_proxy,
             search,
-            home_key,
             place,
             limits: Limits::default(),
             lock: Some(lock),
@@ -312,20 +328,91 @@ impl Start {
     /// Another start of the same home, with copies of its secrets, but
     /// neither its lock nor the service manager's socket.
     pub fn again(&self) -> Self {
-        let secret = Secret::new(*self.secret.expose_secret());
-        let home_key = Secret::new(*self.home_key.expose_secret());
         Self {
-            secret: AgentSecret::new(secret),
+            credentials: self.credentials.again(),
             config: self.config.clone(),
             provider_url: self.provider_url.clone(),
             tinfoil_proxy: self.tinfoil_proxy.clone(),
             search: self.search.clone(),
-            home_key: HomeKey::new(home_key),
             place: self.place.clone(),
             limits: self.limits,
             lock: None,
             notify_socket: None,
             update: self.update.clone(),
+        }
+    }
+}
+
+impl Credentials {
+    /// The key that home `home` signs its records with.
+    pub fn home_key(&self, home: &HomeId) -> HomeKey {
+        match self {
+            Self::Cloud(secret) => secret.derive_home_key(home),
+            Self::Machine(kept) => vault::copy(kept.home_key()),
+        }
+    }
+
+    /// Home `home`'s log key, session psk and cache secret.
+    pub fn keys(&self, home: &HomeId) -> MachineKeys {
+        match self {
+            Self::Cloud(secret) | Self::Machine(Kept::Agent { secret, .. }) =>
+                secret.derive_machine_keys(home),
+            Self::Machine(Kept::Keys { keys, .. }) => vault::copy_keys(keys),
+        }
+    }
+
+    /// The cloud home's `A`, from which the keys of its vault and its mark
+    /// derive, which a machine home keeps neither of.
+    pub fn cloud_secret(&self) -> Option<&AgentSecret> {
+        match self {
+            Self::Cloud(secret) => Some(secret),
+            Self::Machine(_) => None,
+        }
+    }
+
+    /// The secrets home `home` holds, which nothing it sends out carries.
+    pub fn held(&self, home: &HomeId) -> Vec<[u8; 32]> {
+        let MachineKeys {
+            log_key,
+            session_psk,
+            cache_secret,
+        } = self.keys(home);
+        let mut held = vec![
+            *self.home_key(home).expose_secret(),
+            *log_key.expose_secret(),
+            *session_psk.expose_secret(),
+            *cache_secret.expose_secret(),
+        ];
+        if let Some(secret) = self.agent_secret() {
+            held.push(*secret.expose_secret());
+            held.push(*secret.derive_agent_key_pair().secret_key());
+        }
+        held
+    }
+
+    /// These, with the keys a machine's `A` derives for home `home` in place
+    /// of `A`, as [`Vault::upgrade`] keeps them.
+    pub fn upgraded(self, home: &HomeId) -> Self {
+        match self {
+            Self::Machine(kept) => Self::Machine(kept.upgraded(home)),
+            Self::Cloud(_) => self,
+        }
+    }
+
+    /// A copy.
+    pub fn again(&self) -> Self {
+        match self {
+            Self::Cloud(secret) => Self::Cloud(vault::copy(secret)),
+            Self::Machine(kept) => Self::Machine(kept.again()),
+        }
+    }
+
+    /// A cloud home's `A`, or a machine's while it keeps it.
+    pub fn agent_secret(&self) -> Option<&AgentSecret> {
+        match self {
+            Self::Cloud(secret) | Self::Machine(Kept::Agent { secret, .. }) =>
+                Some(secret),
+            Self::Machine(Kept::Keys { .. }) => None,
         }
     }
 }
@@ -357,7 +444,10 @@ impl RunLock {
 pub struct MachineFiles;
 
 impl MachineFiles {
-    /// The agent secret, hex.
+    /// The home's [`MachineKeys`], JSON.
+    pub const KEYS: &str = "machine-keys.json";
+    /// The agent secret, hex, which a machine kept in place of its keys
+    /// before it signed in with its home key.
     pub const SECRET: &str = "secret";
     /// The home's key's seed, hex.
     pub const HOME_KEY: &str = "home-key";
@@ -560,6 +650,7 @@ mod test {
     use lexe_bot_core::ids::{AccountNumber, HomeId};
     use lexe_byte_array::ByteArray;
     use lexe_crypto::ed25519;
+    use secrecy::Secret;
 
     use super::*;
 
@@ -610,9 +701,14 @@ mod test {
         assert_eq!(start.tinfoil_proxy, None);
         let search = Search::Host(Some(SEARCH.to_owned()));
         assert_eq!(start.search, Some(search));
-        assert_eq!(start.secret.expose_secret(), &[0xab; 32]);
-        let derived = start.secret.derive_home_key(&config().home);
-        assert_eq!(start.home_key.public_key(), derived.public_key());
+        let Credentials::Cloud(secret) = &start.credentials else {
+            panic!("Not a cloud home's credentials");
+        };
+        assert_eq!(secret.expose_secret(), &[0xab; 32]);
+        let home = config().home;
+        let derived = secret.derive_home_key(&home);
+        let home_key = start.credentials.home_key(&home);
+        assert_eq!(home_key.public_key(), derived.public_key());
         let computer = SocketAddr::from(([10, 231, 2, 2], TOOL_SERVER_PORT));
         assert_eq!(start.place, Place::Cloud { computer });
 
@@ -652,7 +748,10 @@ mod test {
         let dir = tempfile::tempdir().unwrap();
         let config_json = serde_json::to_string(&config()).unwrap();
         write(dir.path(), MachineFiles::CONFIG, &config_json, 0o644);
-        write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
+        let a = AgentSecret::new(Secret::new([0xcd; 32]));
+        let keys = a.derive_machine_keys(&config().home);
+        let keys_json = serde_json::to_string(&keys).unwrap();
+        write(dir.path(), MachineFiles::KEYS, &keys_json, 0o600);
 
         // Without its key, it doesn't start.
         assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
@@ -661,8 +760,16 @@ mod test {
         assert_eq!(start.config, config());
         assert_eq!(start.provider_url, "https://inference.example/v1");
         assert_eq!(start.tinfoil_proxy, None);
-        assert_eq!(start.secret.expose_secret(), &[0xcd; 32]);
-        assert_eq!(start.home_key.expose_secret(), &[0xef; 32]);
+        let Credentials::Machine(kept @ Kept::Keys { .. }) = &start.credentials
+        else {
+            panic!("Not a machine's keys");
+        };
+        let held = Kept::Keys {
+            keys,
+            home_key: HomeKey::new(Secret::new([0xef; 32])),
+        };
+        assert!(kept.same_keys(&held));
+        assert!(start.credentials.agent_secret().is_none());
         let state_dir = dir.path().to_owned();
         let vault = VaultKind::Files;
         assert_eq!(start.place, Place::Machine { state_dir, vault });
@@ -672,8 +779,46 @@ mod test {
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o640);
         assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
         write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
-        write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o644);
+        write(dir.path(), MachineFiles::KEYS, &keys_json, 0o644);
         assert!(Start::machine(dir.path(), VaultKind::Files).is_err());
+    }
+
+    /// A machine that keeps `A`, as before machines signed in with their
+    /// home key, starts with it, and the agent key. One that keeps its keys
+    /// removes an `A` left beside them, and starts without it if it can't.
+    #[test]
+    fn a_machine_home_starts_from_either_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_json = serde_json::to_string(&config()).unwrap();
+        write(dir.path(), MachineFiles::CONFIG, &config_json, 0o644);
+        write(dir.path(), MachineFiles::SECRET, &"cd".repeat(32), 0o600);
+        write(dir.path(), MachineFiles::HOME_KEY, &"ef".repeat(32), 0o600);
+        let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
+        let Credentials::Machine(Kept::Agent { secret, .. }) =
+            &start.credentials
+        else {
+            panic!("Not the old form");
+        };
+        assert_eq!(secret.expose_secret(), &[0xcd; 32]);
+        assert!(start.credentials.agent_secret().is_some());
+        drop(start);
+
+        // `A` beside the keys, as a crash mid-upgrade leaves it.
+        let a = AgentSecret::new(Secret::new([0xcd; 32]));
+        let keys = a.derive_machine_keys(&config().home);
+        let keys_json = serde_json::to_string(&keys).unwrap();
+        write(dir.path(), MachineFiles::KEYS, &keys_json, 0o600);
+        let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
+        assert!(start.credentials.agent_secret().is_none());
+        assert!(!dir.path().join(MachineFiles::SECRET).exists());
+        drop(start);
+
+        // One that can't be removed, as `remove_file` can't a directory.
+        let secret = dir.path().join(MachineFiles::SECRET);
+        fs::create_dir(&secret).unwrap();
+        let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
+        assert!(start.credentials.agent_secret().is_none());
+        assert!(secret.exists());
     }
 
     /// A machine home whose provider is Tinfoil's sends its turns through

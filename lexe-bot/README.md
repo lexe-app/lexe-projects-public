@@ -93,8 +93,8 @@ export LEXEBOT_TINFOIL_PROXY=$PWD/result/bin/tinfoil-proxy
 
 ### Where its secrets rest
 
-`lexebot login` keeps the home's agent secret and home key, never the
-account's seed or key.
+`lexebot login` keeps the keys the home needs and a home key of its own,
+never the account's agent secret, seed or key.
 On macOS they rest in the login keychain, in an item that trusts only the
 `lexebot` that made it, so another program gets them only if you allow it in
 a dialog that asks for your login password.
