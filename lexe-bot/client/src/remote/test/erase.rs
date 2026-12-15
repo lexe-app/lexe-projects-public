@@ -549,6 +549,39 @@ async fn a_record_written_while_a_purge_waits_lets_it_go() {
     assert_eq!(watch.errors, []);
 }
 
+/// A purge refused for good, here as naming a record past the log's end,
+/// stops purges for the connection, and the warning says only the
+/// refusal's kind and code, as its words may name the log's numbers.
+#[tokio::test]
+async fn a_refused_purge_is_logged_by_its_kind_and_code() {
+    let (logged, _capture) = Logged::capture();
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+
+    let error =
+        ErrorResponse::new(BotErrorKind::Rejection, "Husk 12 is after 11");
+    platform.servers().refuse_on = Some(("/v1/log/purge", 400, error));
+    a.dispatch(Intent::Delete {
+        chat: chat.to_string(),
+    });
+    servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
+    tokio::time::pause();
+    platform.sleep_by_clock(Duration::from_secs(150)).await;
+    tokio::time::resume();
+    assert_eq!(purges_sent(&platform.servers()), 1);
+
+    let code = BotErrorKind::Rejection.code();
+    let logged = logged.text();
+    let warned = logged.lines().filter(|line| line.contains("a purge"));
+    let said = format!(
+        " message=lexe.bot refused a purge kind=Some(Rejection) code={code}"
+    );
+    assert_eq!(warned.collect::<Vec<_>>(), [said]);
+    assert!(!logged.contains("Husk 12"), "{logged}");
+}
+
 /// A purge whose husk doesn't stand for the record the device holds there
 /// refuses the log, as one that differs.
 #[tokio::test]

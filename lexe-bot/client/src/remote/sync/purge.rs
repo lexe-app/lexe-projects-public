@@ -279,8 +279,10 @@ impl Ctx {
             _ if e.unanswered() =>
                 return Ok(Some(Ended::Closed { useful: false })),
             kind => {
+                // Its words may name the log's numbers, so not them.
                 if kind != Some(BotErrorKind::NotEnabled) {
-                    tracing::warn!("lexe.bot refused a purge: {e}");
+                    let code = e.code();
+                    tracing::warn!(?kind, code, "lexe.bot refused a purge");
                 }
                 erasing.stopped = true;
                 erasing.plan_at = None;

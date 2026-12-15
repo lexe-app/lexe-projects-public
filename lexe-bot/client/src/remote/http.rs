@@ -379,6 +379,14 @@ impl ApiError {
         }
     }
 
+    /// A refusal's code.
+    pub fn code(&self) -> Option<u16> {
+        match self {
+            Self::Refused { code, .. } => Some(*code),
+            Self::Network { .. } | Self::Malformed { .. } => None,
+        }
+    }
+
     /// Whether the request may have gone through with no answer that says
     /// so: none came, or the server failed, or what came doesn't parse.
     pub fn unanswered(&self) -> bool {
