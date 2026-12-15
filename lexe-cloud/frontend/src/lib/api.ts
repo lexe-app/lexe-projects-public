@@ -416,10 +416,18 @@ export function getSite(): Promise<Site> {
 
 // --- Signed requests --- //
 
+/**
+ * The name of the site a signed request is sent to, which it names: the
+ * page's own host and port, as the API is called at the page's own origin.
+ */
+function site(): string {
+  return location.host;
+}
+
 /** Creates the account for `key`. */
 export function signup(key: UserKey, email: string | null): Promise<Account> {
   const fields = email ? { email } : {};
-  const body: SignedRequest = signRequest(key, "signup", now(), fields);
+  const body: SignedRequest = signRequest(key, "signup", now(), fields, site());
   return request("POST", "/signup", { body });
 }
 
@@ -429,7 +437,7 @@ const TOKEN_LIFETIME_SECS = 600;
 /** A fresh bearer token for `key`. 404 if it has no account. */
 export function auth(key: UserKey): Promise<AuthResponse> {
   const fields = { lifetime_secs: TOKEN_LIFETIME_SECS };
-  const body = signRequest(key, "auth", now(), fields);
+  const body = signRequest(key, "auth", now(), fields, site());
   return request("POST", "/auth", { body });
 }
 

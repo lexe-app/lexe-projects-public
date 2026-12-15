@@ -11,15 +11,17 @@ test("derives the same user_pk as Rust", () => {
   expect(deriveUserKey(ROOT_SECRET).userPk).toBe(USER_PK);
 });
 
+// `a_request_signed_for_this_site_verifies`'s.
 test("signs the same bytes as Rust", () => {
   const key = deriveUserKey(ROOT_SECRET);
-  const req = signRequest(key, "auth", 1_700_000_000, { lifetime_secs: 600 });
+  const fields = { lifetime_secs: 600 };
+  const req = signRequest(key, "auth", 1_700_000_000, fields, "app.lexe.cloud");
   expect(req).toEqual({
     user_pk: USER_PK,
-    payload: `{"kind":"auth","user_pk":"${USER_PK}","issued_at":1700000000,"lifetime_secs":600}`,
+    payload: `{"kind":"auth","user_pk":"${USER_PK}","issued_at":1700000000,"lifetime_secs":600,"site":"app.lexe.cloud"}`,
     sig:
-      "d5a381c042c2da538ca2140b7632348a191470635ff6eb87edebdb370cd5db8b" +
-      "e30361a615491b75394401df620293e5393c6e0988ca67320ce64da51e61bd06",
+      "46bc43de6433543e921367c2162b3883f21b849da090deb42a13c4a4903bec22" +
+      "66e5e9123cf9bfdacc7712ea0298173bf47f5248751668fc5baa4793d7d83e07",
   });
 });
 

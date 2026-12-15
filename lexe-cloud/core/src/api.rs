@@ -1283,8 +1283,7 @@ mod test {
     }
 
     /// Pins the signed bytes, which clients in other languages reproduce.
-    /// Recomputed independently with Python's `cryptography`; the
-    /// frontend's `keys.test.ts` checks the same signature.
+    /// Recomputed independently with Python's `cryptography`.
     #[test]
     fn signed_request_snapshot() {
         let req = SignedRequest::sign(&key_pair(), &auth(user_pk(), NOW));
@@ -1566,8 +1565,9 @@ mod test {
         ));
     }
 
-    /// Pins the signed bytes of a request that names its site: the
-    /// payload's members, then `site`, over the kind's domain.
+    /// Pins the signed bytes of a request that names its site, which the
+    /// frontend's `keys.test.ts` checks too: the payload's members, then
+    /// `site`, over the kind's domain.
     #[test]
     fn a_request_signed_for_this_site_verifies() {
         let payload = auth(user_pk(), NOW);

@@ -291,7 +291,8 @@ impl DesktopClient {
             issued_at: now_secs(),
             lifetime_secs: AuthRequest::MAX_LIFETIME_SECS,
         });
-        let request = SignedRequest::sign(&self.user_key, &payload);
+        let site = self.cloud.site();
+        let request = SignedRequest::sign_for(&self.user_key, &payload, site);
         let response = self
             .cloud
             .auth(&request)

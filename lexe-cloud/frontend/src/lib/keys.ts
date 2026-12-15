@@ -84,21 +84,25 @@ export function deriveUserKey(rootSecret: Uint8Array): UserKey {
 }
 
 /**
- * `SignedRequest::sign`: signs `{ kind, user_pk, issued_at, ...fields }` over
- * the kind's domain. The field order matches the Rust side's, so the same
- * request serializes to the same bytes there.
+ * `SignedRequest::sign_for`: signs `{ kind, user_pk, issued_at, ...fields,
+ * site }` over the kind's domain, `site` being the name of the site the
+ * request is sent to: its host, and `:port` when its address has one. The
+ * field order matches the Rust side's, so the same request serializes to the
+ * same bytes there.
  */
 export function signRequest(
   key: UserKey,
   kind: "signup" | "auth",
   issuedAt: number,
   fields: Record<string, unknown>,
+  site: string,
 ): SignedRequest {
   const payload = JSON.stringify({
     kind,
     user_pk: key.userPk,
     issued_at: issuedAt,
     ...fields,
+    site,
   });
   const domain = utf8ToBytes(`lexe.cloud/${kind}/v1`);
   const message = concatBytes(domain, utf8ToBytes(payload));

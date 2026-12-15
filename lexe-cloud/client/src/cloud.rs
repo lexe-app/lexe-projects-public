@@ -3,12 +3,12 @@
 //! verified by the caller ([`desktop`](crate::desktop)), never trusted on its
 //! word.
 
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::IpAddr, str::FromStr, sync::Arc, time::Duration};
 
 use anyhow::{Context, anyhow};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_core::{
-    api::{AttestRequest, AuthResponse, Desktop, SignedRequest},
+    api::{AttestRequest, AuthResponse, Desktop, SignedRequest, SiteName},
     attest::{AttestationDoc, Nonce},
     hostd_api::{ContainerStatus, ErrorCode, ErrorResponse},
     ids::InstanceId,
@@ -47,6 +47,9 @@ pub struct CloudClient {
     /// The streams' base: [`Self::api`] as a `ws` or `wss` URL.
     ws: String,
     loopback: bool,
+    /// The name of the site at the URL, which a request signed for it
+    /// names.
+    site: SiteName,
 }
 
 /// A desktop's stream, as lexe.cloud's relay opens it.
@@ -117,6 +120,7 @@ impl CloudClient {
             format!("{}/api/v1", url.as_str().trim_end_matches('/'))
         };
         let api = api_of(&parsed);
+        let site = site_name(&parsed)?;
         let ws_scheme = if https { "wss" } else { "ws" };
         parsed
             .set_scheme(ws_scheme)
@@ -143,6 +147,7 @@ impl CloudClient {
             api,
             ws,
             loopback,
+            site,
         })
     }
 
@@ -154,6 +159,12 @@ impl CloudClient {
     /// Whether lexe.cloud is at a loopback address, as a dev stack is.
     pub fn is_loopback(&self) -> bool {
         self.loopback
+    }
+
+    /// The name of the site at lexe.cloud's URL, for
+    /// [`SignedRequest::sign_for`].
+    pub fn site(&self) -> &SiteName {
+        &self.site
     }
 
     /// `POST /auth`: a bearer token for the user who signed `request`.
@@ -278,6 +289,18 @@ impl CloudClient {
         }
         send(request).await
     }
+}
+
+/// The name of the site at `url`: its host, and `:port` when the URL has
+/// one other than its scheme's.
+fn site_name(url: &Url) -> anyhow::Result<SiteName> {
+    let host = url.host_str().unwrap_or_default();
+    let name = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    SiteName::from_str(&name)
+        .with_context(|| format!("lexe.cloud's URL names no site: {url}"))
 }
 
 /// Whether `url`'s host is a loopback address, or `localhost`.
@@ -496,5 +519,24 @@ mod test {
         assert!(!cloud.is_loopback());
         assert_eq!(cloud.api_url(), "https://lexe.cloud/api/v1");
         assert_eq!(cloud.ws, "wss://lexe.cloud/api/v1");
+    }
+
+    /// A request is signed for the host the client dials, and its port
+    /// unless it is the scheme's.
+    #[test]
+    fn requests_are_signed_for_the_host_and_port_dialed() {
+        for (url, site) in [
+            ("https://app.lexe.cloud", "app.lexe.cloud"),
+            ("https://app.lexe.cloud:443/", "app.lexe.cloud"),
+            ("HTTPS://Staging.Lexe.Cloud/", "staging.lexe.cloud"),
+            ("https://lexe.cloud:8443/path", "lexe.cloud:8443"),
+            ("http://127.0.0.1:3100", "127.0.0.1:3100"),
+            ("http://localhost:5173/", "localhost:5173"),
+            ("http://[::1]:8080/", "[::1]:8080"),
+            ("http://localhost", "localhost"),
+        ] {
+            let cloud = CloudClient::new(url).unwrap();
+            assert_eq!(cloud.site().as_str(), site, "{url}");
+        }
     }
 }
