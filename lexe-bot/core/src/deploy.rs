@@ -100,7 +100,15 @@ pub fn site_name(url: &str) -> Result<SiteName, NoSiteName> {
         }
         _ => (authority.as_str(), None),
     };
-    if host.is_empty() {
+    // The host is an IPv6 address in brackets, or a name.
+    let ipv6 = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    let valid_host = match ipv6 {
+        Some(ipv6) => !ipv6.contains(['[', ']']),
+        None => !host.is_empty() && !host.contains([':', '[', ']']),
+    };
+    if !valid_host {
         return Err(NoSiteName);
     }
     let name = match port {
@@ -155,6 +163,14 @@ mod test {
             "https://:3100",
             "https://app.lexe.cloud:",
             "https://app.lexe.cloud:65536",
+            "https://app.lexe.cloud:443:8443",
+            "https://a:b:443",
+            "http://[::1",
+            "http://::1]:80",
+            "http://a]b",
+            "http://[::1]x:80",
+            "http://[::1]]",
+            "http://[[::1]",
             "https://user@app.lexe.cloud",
             "https://app_lexe.cloud",
             "https://\u{e4}pp.lexe.cloud",
