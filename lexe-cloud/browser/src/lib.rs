@@ -144,9 +144,15 @@
 //!   only to find, among the tabs a browser restored as it started, one at the
 //!   same address; the driver never goes to it
 //!   (`driver::test::a_new_driver_gives_each_session_its_tab_back`,
-//!   `driver::test::a_forgotten_tab_is_closed_as_the_browser_starts_again`; no
-//!   test holds the last). On attaching to the browser that ran on, a target in
-//!   it comes back only as a tab at a web address or a blank one
+//!   `driver::test::a_browser_that_lists_its_restored_tabs_late_gives_them_back`,
+//!   `driver::test::a_forgotten_tab_is_closed_as_the_browser_starts_again`,
+//!   `driver::test::a_tab_to_close_restored_late_is_closed_at_the_start`; no
+//!   test holds the last). An address in it that no restored tab is at holds up
+//!   one start of the browser, for [`driver::Driver::RESTORING`] at most
+//!   (`driver::test::a_kept_address_that_never_comes_back_holds_one_start`,
+//!   `driver::test::the_live_views_start_drops_a_lost_tab_from_the_file`). On
+//!   attaching to the browser that ran on, a target in it comes back only as a
+//!   tab at a web address or a blank one
 //!   (`driver::test::a_kept_tab_not_at_a_web_address_isnt_given_back`,
 //!   `driver::test::a_forgotten_tab_is_closed_as_a_new_driver_attaches`). The
 //!   shell may still swap which session has which of those tabs. The file also

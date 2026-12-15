@@ -469,6 +469,12 @@ impl Driver {
     /// starts again. Brave killed 2 s after a close restored the tab, and
     /// killed 3 s after it didn't; the rest is for a slow disk.
     pub const SAVING: Duration = Duration::from_secs(5);
+    /// How long a browser just started may take to list the tabs it
+    /// restored at their addresses: it answers DevTools before it lists
+    /// them, and a restored tab shows a blank page before its own. Brave
+    /// started in a desktop just woken listed them 0.7 s after; the rest
+    /// is for a busy host.
+    pub const RESTORING: Duration = Duration::from_secs(5);
     /// What closing the browser's last tab answers: the browser exits with
     /// it.
     pub const LAST_TAB: &str = "The tab closed. It was the browser's last, \
@@ -1066,9 +1072,8 @@ impl Driver {
     /// Makes `open`, a browser just attached to or started, `state`'s, once
     /// the sessions of `state.closed` have their tabs back: by their targets,
     /// from the browser that ran on, if `attached` ([`Open::adopt`]), or else
-    /// by their addresses ([`Open::restore`]). If they had tabs to close,
-    /// keeps the sessions without them at once: a caller may not keep, as the
-    /// live view's start doesn't.
+    /// by their addresses ([`Open::restore`]). Then keeps the sessions as they
+    /// are at once: a caller may not keep, as the live view's start doesn't.
     async fn opened(
         &self,
         state: &mut State,
@@ -1077,15 +1082,13 @@ impl Driver {
         attached: bool,
     ) -> Result<(), DriverError> {
         if let Some(sessions) = state.closed.take() {
-            let forgot = !sessions.forgotten.is_empty();
             match attached {
                 true => open.adopt(sessions).await?,
                 false => open.restore(sessions).await?,
             }
             let (kept, config) = (&mut state.kept, &self.config);
-            if forgot
-                && let Err(e) =
-                    Kept::keep(kept, &open.sessions, computer, config).await
+            if let Err(e) =
+                Kept::keep(kept, &open.sessions, computer, config).await
             {
                 tracing::debug!("Couldn't keep the chats' tabs: {e}");
             }
@@ -1415,6 +1418,9 @@ impl Open {
     /// How often [`Self::close_for_good`] asks whether the browser still
     /// lists a tab it closed.
     const CLOSE_POLL: Duration = Duration::from_millis(100);
+    /// How often [`Self::restored`] lists the tabs while the browser
+    /// restores them.
+    const RESTORE_POLL: Duration = Duration::from_millis(100);
 
     /// Connects to the browser at `endpoint`, as `config` says.
     async fn connect(
@@ -1530,12 +1536,21 @@ impl Open {
     /// closed, the tab restored from its own, with its number: the first
     /// not yet given whose page is at the same address. Then closes, for each
     /// tab it forgot ([`Sessions::forgotten`]), the first restored tab left
-    /// at that address.
+    /// at that address. A browser just started answers before it lists the
+    /// tabs it restored, so it first waits until each of those addresses has
+    /// a tab of its own, for [`Driver::RESTORING`] at most
+    /// ([`Self::restored`]).
     async fn restore(&mut self, before: Sessions) -> Result<(), DriverError> {
         // The tabs not restored are numbered after `before`'s, which the
         // restored tabs keep.
         self.sessions.last = self.sessions.last.max(before.last);
-        let tabs = self.tab_list().await?;
+        // The sessions' tabs' addresses, then those of the tabs to close.
+        let in_use = before.in_use.values();
+        let kept = in_use.filter_map(|target| before.known.get(target));
+        let kept = kept.map(|known| known.url.as_str());
+        let forgotten = before.forgotten.iter().map(|(_, url)| url.as_str());
+        let urls = kept.chain(forgotten).collect::<Vec<_>>();
+        let tabs = self.restored(&urls).await?;
         let mut left =
             tabs.into_iter().map(|(_, info)| info).collect::<Vec<_>>();
         // The first tab left whose page is at `url`, unless it is empty.
@@ -1564,6 +1579,26 @@ impl Open {
             let _ = self.close_for_good(&target).await;
         }
         Ok(())
+    }
+
+    /// The browser's tabs, as [`Self::tab_list`] answers them, once each of
+    /// `urls` but the empty ones has a tab of its own at it
+    /// ([`helpers::all_listed`]), or [`Driver::RESTORING`] after the first
+    /// list. With none to find, the first list.
+    async fn restored(
+        &mut self,
+        urls: &[&str],
+    ) -> Result<Vec<(u32, TargetInfo)>, DriverError> {
+        let until = Instant::now() + Driver::RESTORING;
+        loop {
+            let tabs = self.tab_list().await?;
+            let listed = tabs.iter().map(|(_, info)| info.url.as_str());
+            let now = Instant::now();
+            if helpers::all_listed(urls, listed) || now >= until {
+                return Ok(tabs);
+            }
+            time::sleep_until(until.min(now + Self::RESTORE_POLL)).await;
+        }
     }
 
     /// The browser's tabs, by number, each numbered as it is first seen.
@@ -2650,6 +2685,25 @@ mod helpers {
     pub(super) fn is_blank(url: &str) -> bool {
         let blank = ["", "about:blank", "chrome://newtab/", "brave://newtab/"];
         blank.contains(&url)
+    }
+
+    /// Whether each of `urls` but the empty ones has a tab of its own among
+    /// `listed`, the tabs' addresses, as `Open::restore` gives one tab to one
+    /// address: an address twice needs two tabs at it.
+    pub(super) fn all_listed<'a>(
+        urls: &[&str],
+        listed: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let mut wanted = HashMap::<&str, usize>::new();
+        for url in urls.iter().copied().filter(|url| !url.is_empty()) {
+            *wanted.entry(url).or_default() += 1;
+        }
+        for url in listed {
+            if let Some(count) = wanted.get_mut(url) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        wanted.values().all(|count| *count == 0)
     }
 
     /// The points of a thing at which a click is tried, given its `quads`

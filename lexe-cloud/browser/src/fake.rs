@@ -115,6 +115,10 @@ struct Fake {
     /// if set, and the tabs closed since it last saved, each with when.
     saving: Option<Duration>,
     unsaved: Vec<(Tab, Instant)>,
+    /// How long after a start that restored tabs it takes to list its tabs
+    /// at their addresses (`list_restored_after`), and when it so started.
+    listing_restored: Duration,
+    restored_at: Option<Instant>,
     /// Whether it fails its next `Target.getTargets`.
     failing_list: bool,
     /// The tabs whose page hangs, by target: no call to the page is
@@ -611,6 +615,16 @@ impl FakeBrowser {
         self.0.lock().unwrap().saving = Some(saving);
     }
 
+    /// After a start that restored tabs, lists its tabs at their addresses
+    /// only `after` that start, as Brave started in a computer just woken
+    /// lists the tabs it restored: none for the first half of that time,
+    /// then each at a blank page, as a restored tab shows one before its
+    /// own.
+    #[cfg(test)]
+    pub(crate) fn list_restored_after(&self, after: Duration) {
+        self.0.lock().unwrap().listing_restored = after;
+    }
+
     /// Fails its next `Target.getTargets`, as a browser that fails as it
     /// comes back.
     #[cfg(test)]
@@ -841,6 +855,7 @@ impl Fake {
         self.attaches.clear();
         self.crashed.clear();
         // Its tabs, restored, or a new tab's.
+        self.restored_at = (!self.tabs.is_empty()).then(Instant::now);
         if self.tabs.is_empty() {
             self.open_tab("chrome://newtab/");
         }
@@ -1044,7 +1059,8 @@ impl Fake {
                 if mem::take(&mut self.failing_list) {
                     error("Internal error")
                 } else {
-                    let infos = self.tabs.iter().map(|tab| self.info(tab));
+                    let infos = self.tabs.iter();
+                    let infos = infos.filter_map(|tab| self.listed(tab));
                     let infos = infos.collect::<Vec<_>>();
                     result(json!({ "targetInfos": infos }))
                 },
@@ -1482,6 +1498,23 @@ impl Fake {
             method => error(&format!("'{method}' wasn't found")),
         };
         (vec![answer], false)
+    }
+
+    /// `tab`'s target's info as `Target.getTargets` lists it: not yet, or
+    /// at a blank page, while a start that restored tabs lists them late
+    /// (`FakeBrowser::list_restored_after`).
+    fn listed(&self, tab: &Tab) -> Option<Value> {
+        let since = self.restored_at.map_or(Duration::MAX, |at| at.elapsed());
+        let late = self.listing_restored;
+        if since < late / 2 {
+            return None;
+        }
+        let mut info = self.info(tab);
+        if since < late {
+            info["title"] = json!("about:blank");
+            info["url"] = json!("about:blank");
+        }
+        Some(info)
     }
 
     /// `tab`'s target's info.
