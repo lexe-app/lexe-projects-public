@@ -6,8 +6,8 @@ version: 0.1.0+1
 # Flutter and Dart as the Lexe app pins them. Keep in sync with
 # `../app_rs_dart/pubspec.yaml`.
 environment:
-  sdk: 3.11.5
-  flutter: 3.41.9
+  sdk: 3.12.2
+  flutter: 3.44.9
 
 dependencies:
   # The clients' core: `../app-rs` and its generated bindings.
@@ -39,7 +39,7 @@ dependencies:
   # Material 3's icons, as the Lexe app uses them. Pinned to the version the
   # Lexe app ships: 4.2960.0's font, once tree shaken, draws some icons blank
   # at our weight of 500.
-  material_symbols_icons: 4.2815.1
+  material_symbols_icons: 4.2960.0
 
   # A picked file's media type, from its name, where the picker gives none.
   mime: ^2.1.0
@@ -67,7 +67,7 @@ dev_dependencies:
     git:
       url: https://github.com/lexe-app/lexe-public.git
       path: app_lints
-      ref: 5a76742fa704d04aa6c925ca2075b11ee29d7d0a
+      ref: e5bc657935174aaeae6728cfd2d8044405ab0228
 
   # Runs `app_lints`' rules: `just lint`.
   custom_lint: ^0.8.1
