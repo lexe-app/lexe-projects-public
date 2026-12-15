@@ -791,13 +791,19 @@ mod helpers {
         let body = Body::Home(record.clone());
         let sealed = seal_as_device(&account_key, &log_key, epoch, body)?;
         let backend = Backend::new(&config.backend_url, account_key);
-        // A login that resumes puts again the home that its first try may
-        // have added, so this request doesn't only add.
+        // A 409 to the new home says that the account has a home of its id,
+        // as a resumed login's first try may have added, or that its key is
+        // another's. The key alone, without `new`, then answers 200 only if
+        // the home is there with this key, and 409 or 404 refuses the login.
         let put = PutHomeRequest {
             kind: HomeKind::Machine,
             name: name.clone(),
-            new: false,
+            new: true,
             pk: Some(record.pk),
+        };
+        let key_alone = PutHomeRequest {
+            new: false,
+            ..put.clone()
         };
 
         let added = async {
@@ -807,7 +813,11 @@ mod helpers {
                     "The log names home {home} with another key"
                 ))),
                 None => {
-                    backend.put_home(home, &put).await?;
+                    match backend.put_home(home, &put).await {
+                        Err(e) if is_kind(&e, BotErrorKind::Conflict) =>
+                            backend.put_home(home, &key_alone).await?,
+                        added => added?,
+                    };
                     backend.append(epoch, vec![sealed]).await?;
                     Ok(())
                 }

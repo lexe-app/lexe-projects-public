@@ -284,7 +284,8 @@ struct Inner {
     /// The homes devices removed, which no route serves.
     removed: BTreeSet<HomeId>,
     alarms: BTreeMap<HomeId, Option<u64>>,
-    /// The homes devices told of, as they last put them.
+    /// The homes devices told of, as they last put them. A key put alone
+    /// changes only the key.
     put_homes: BTreeMap<HomeId, PutHomeRequest>,
     usage: Vec<UsageReport>,
     /// The homes that said they were busy, a report at a time.
@@ -550,7 +551,8 @@ impl FakeBackend {
         self.state.lack_deletes.store(true, Ordering::SeqCst);
     }
 
-    /// The homes devices told of, as they last put them.
+    /// The homes devices told of, as they last put them. A key put alone
+    /// changes only the key.
     pub fn homes(&self) -> BTreeMap<HomeId, PutHomeRequest> {
         self.state.inner.lock().unwrap().put_homes.clone()
     }
@@ -1814,16 +1816,28 @@ async fn put_home(
     let quota = *fake.home_quota.lock().unwrap();
     let mut inner = fake.inner.lock().unwrap();
     let homes = &inner.put_homes;
-    if !homes.contains_key(&home)
-        && quota.is_some_and(|quota| homes.len() >= quota)
-    {
-        return error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            BotErrorKind::QuotaExceeded,
-        );
-    }
+    let pk = request.pk;
+    // As the backend: with `new`, a put adds a home or fails; with a key
+    // alone, it keeps the key of a home the account has, whose name stays,
+    // or fails; otherwise it renames a home, else adds one.
+    let put = match (request.new, pk, homes.get(&home)) {
+        (true, _, Some(_)) =>
+            return error(StatusCode::CONFLICT, BotErrorKind::Conflict),
+        (false, Some(_), None) =>
+            return error(StatusCode::NOT_FOUND, BotErrorKind::NotFound),
+        (false, Some(pk), Some(had)) => PutHomeRequest {
+            pk: Some(pk),
+            ..had.clone()
+        },
+        (_, _, None) if quota.is_some_and(|quota| homes.len() >= quota) =>
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                BotErrorKind::QuotaExceeded,
+            ),
+        _ => request,
+    };
     // A home's key is registered once: a put without one keeps it.
-    if let Some(pk) = request.pk {
+    if let Some(pk) = pk {
         let taken = inner.home_keys.get(&pk).is_some_and(|of| of.is_some());
         let other = inner.registered(&home).is_some_and(|ours| ours != pk);
         if (taken && inner.registered(&home) != Some(pk)) || other {
@@ -1833,15 +1847,15 @@ async fn put_home(
     }
     let status = HomeStatus {
         home,
-        kind: request.kind,
-        name: request.name.clone(),
+        kind: put.kind,
+        name: put.name.clone(),
         connected: false,
         desktop: None,
         alarm: None,
         deleted: None,
         has_key: inner.registered(&home).is_some(),
     };
-    inner.put_homes.insert(home, request);
+    inner.put_homes.insert(home, put);
     Json(status).into_response()
 }
 

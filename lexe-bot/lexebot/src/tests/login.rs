@@ -7,6 +7,7 @@ use lexe_bot_core::{
     ids::AccountNumber,
     log::{Body, Home},
 };
+use lexe_crypto::ed25519;
 use secrecy::SecretString;
 use serde_json::json;
 
@@ -88,7 +89,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
     let put = PutHomeRequest {
         kind: HomeKind::Machine,
         name: "Test machine".to_owned(),
-        new: false,
+        new: true,
         pk: Some(named.pk),
     };
     assert_eq!(backend.homes(), BTreeMap::from([(home, put)]));
@@ -413,7 +414,8 @@ async fn logout_stops_the_daemon() {
 /// A login whose append's answer is lost, or that fails at the backend
 /// without being refused, keeps what it made, and finishes later without
 /// writing its home's record twice, or asking the backend for a home the
-/// log names already.
+/// log names already. One that asks finds the home its first try added,
+/// with its key.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unfinished_login_finishes() {
     crate::install_crypto();
@@ -429,7 +431,7 @@ async fn an_unfinished_login_finishes() {
         match lost {
             // Taken, and answered as failed.
             true => backend.lose_responses(1),
-            // Failed, as a server does.
+            // Failed, as a server does, once the home was added.
             false => backend.refuse_appends(1),
         }
         let locked = lock(&dir);
@@ -468,6 +470,62 @@ async fn an_unfinished_login_finishes() {
         let start = Start::machine(&dir, VaultKind::Files).unwrap();
         let home_key = start.credentials.home_key(&home);
         assert_eq!(named.pk, *home_key.public_key());
+    }
+}
+
+/// A resumed login whose home isn't its own is refused and undone: the
+/// backend's home of its id has another key, or none of the account's has
+/// that id and its key is another home's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_login_finds_its_home_or_is_undone() {
+    crate::install_crypto();
+    let backend = FakeBackend::start().await;
+    let account = Account::new();
+    backend.set_password(account.password(PASSWORD));
+    let temp = tempfile::tempdir().unwrap();
+    let password = SecretString::new(PASSWORD.to_owned());
+    let options = options(&backend);
+    let other = *ed25519::KeyPair::from_seed(&[9; 32]).public_key();
+
+    for keyed in [true, false] {
+        let dir = temp.path().join(format!("state-{keyed}"));
+        let locked = lock(&dir);
+        backend.refuse_appends(1);
+        login::login(
+            &locked,
+            &options,
+            SignInBy::Number(account.number),
+            &password,
+        )
+        .await
+        .unwrap_err();
+        let Found::Unfinished(unfinished) = login::find(&locked).unwrap()
+        else {
+            panic!("No unfinished login");
+        };
+        let home = unfinished.config.home;
+        let pk = backend.home_key(&home).unwrap();
+        match keyed {
+            // The home has another key.
+            true => {
+                backend.unregister_home_key(&home);
+                backend.register_home_key(home, other);
+            }
+            // A device removed the home, and the key is another home's.
+            false => {
+                backend.remove_home(&home);
+                let elsewhere = HomeId::from_rng(&mut SysRng::new());
+                backend.register_home_key(elsewhere, pk);
+            }
+        }
+
+        let error = login::finish(&locked, &unfinished, &password)
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("refused the home"), "{error}");
+        assert!(!dir.exists());
+        assert!(!backend.homes().contains_key(&home));
     }
 }
 
