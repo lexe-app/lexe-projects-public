@@ -139,6 +139,15 @@ impl Search {
         }
     }
 
+    /// Drops its hits in `chat`, as deleted, and the text it folded last,
+    /// which may be that chat's.
+    pub fn forget(&mut self, chat: ChatId) {
+        self.hits.retain(|hit| hit.chat != chat);
+        if let Progress::Text { folded, .. } = &mut self.progress {
+            folded.clear();
+        }
+    }
+
     /// Searches the text of `model`'s chats on, asking `out_of_time` after
     /// each message: whether the search goes on.
     pub fn slice(
@@ -828,6 +837,18 @@ mod test {
         assert_eq!(log.view(), whole);
         // Out of time after each message but one that matched.
         assert_eq!(slices, 2);
+    }
+
+    /// A chat deleted drops the search's hits in it, which hold its words,
+    /// though the list from before the delete would still show them.
+    #[test]
+    fn a_deleted_chat_leaves_no_hits() {
+        let mut log = three_chats();
+        let chats = log.state.chat_summaries();
+        log.search("flight");
+        log.delete(3);
+        let view = log.state.search_view(&chats);
+        assert_eq!(hits(&view), [title_hit("Flight to Lisbon")]);
     }
 
     #[test]

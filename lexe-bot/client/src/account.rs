@@ -925,6 +925,7 @@ impl AccountState {
                 self.last_disconnected
                     .insert(connection.home, connection.id);
             }
+            Body::Delete { chat } => self.forget_chat(*chat),
             Body::Purge { seqs, .. } => {
                 let named =
                     seqs.iter().flat_map(|&(first, n)| first..first + n);
@@ -1459,6 +1460,19 @@ impl AccountState {
     /// again: the home's first delta per item then carries all of it.
     pub fn forget_live(&mut self, chat: ChatId) {
         self.live.retain(|live| live.chat != chat);
+    }
+
+    /// Drops what the client holds of `chat` beyond the model, as it is
+    /// deleted: the calls' titles (all of them, as a render makes them
+    /// again), what its home streamed, the turns that ended early, with
+    /// their errors' words, and the search's hits in it.
+    fn forget_chat(&mut self, chat: ChatId) {
+        self.titles.clear();
+        self.forget_live(chat);
+        self.turn_ends.remove(&chat);
+        if let Some(search) = &mut self.search {
+            search.forget(chat);
+        }
     }
 
     /// Forgets what `home`'s session said, once it ends. A halted home

@@ -3984,6 +3984,68 @@ pub(crate) mod test {
         assert_eq!(log.state.titles.len(), 1);
     }
 
+    /// A delete drops at once what the client holds of the chat beyond the
+    /// model: the calls' titles, which a render makes again, what its home
+    /// streamed, and the turns that ended early, with their errors' words.
+    /// A fork keeps what it reaches.
+    #[test]
+    fn a_delete_drops_what_the_chat_left_beyond_the_model() {
+        let mut log = started();
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "shell".to_owned(),
+            input: r#"{"command":"ls"}"#.to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(3), call, None);
+        let sent = ask_turn(&mut log, message("Look"));
+        ack(&mut log, sent, failed("Can't read the notes"));
+        log.delta(id(4), DeltaField::Text, "Streamed");
+
+        // A fork from the call, streaming too.
+        let fork = ChatId::from_array([0xc8; 16]);
+        let body = Body::Chat {
+            chat: fork,
+            home: home(),
+            title: "Fork".to_owned(),
+            model: None,
+            re: None,
+        };
+        log.write(home().into(), body);
+        let body = Body::Head {
+            chat: fork,
+            head: Some(id(3)),
+            re: None,
+        };
+        log.write(home().into(), body);
+        log.state.open = Some(fork);
+        let delta = ToClient::Delta {
+            chat: fork,
+            item: id(5),
+            field: DeltaField::Text,
+            text: "Forked".to_owned(),
+        };
+        log.state.on_message(home(), delta, 0);
+        log.state.open = Some(chat());
+        log.blocks();
+        assert!(!log.state.titles.is_empty());
+        assert_eq!(log.state.live.len(), 2);
+        assert!(log.state.turn_ends.contains_key(&chat()));
+
+        log.write(other_device(), Body::Delete { chat: chat() });
+        assert!(log.state.titles.is_empty());
+        let live = log.state.live.iter().map(|live| live.chat);
+        assert_eq!(live.collect::<Vec<_>>(), [fork]);
+        assert!(log.state.turn_ends.is_empty());
+        let mut blocks = log.state.blocks(fork, 0).into_iter();
+        let title = blocks.find_map(|block| match block.content {
+            BlockContent::ToolCall { title, .. } => title.detail,
+            _ => None,
+        });
+        assert_eq!(title.as_deref(), Some("ls"));
+    }
+
     /// An item's reasoning streams until its answer or a call begins,
     /// whichever comes first.
     #[test]
