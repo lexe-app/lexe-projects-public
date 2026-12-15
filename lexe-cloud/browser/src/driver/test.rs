@@ -401,6 +401,62 @@ async fn a_browser_that_lists_its_restored_tabs_late_gives_them_back() {
     }
 }
 
+/// A tab the browser restored behind another, and hasn't loaded, answers its
+/// attach as one that crashed until it has been in front a while: a
+/// session's first step brings it to the front before it attaches, and tries
+/// the attach again until the tab has its page, detaching each that failed.
+#[tokio::test(start_paused = true)]
+async fn a_restored_tab_not_yet_loaded_is_waited_for() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    serve(&browser, "https://example.com/", "Example");
+    serve(&browser, "https://example.org/", "Other");
+    let one = Some(Session::new(&[1; 16]).unwrap());
+    let driver = test_driver();
+    open_in(&driver, &*computer, one, "https://example.com/")
+        .await
+        .unwrap();
+    open_in(&driver, &*computer, None, "https://example.org/")
+        .await
+        .unwrap();
+
+    // The computer slept, which killed both. Session one's tab, t1, comes
+    // back behind the other's.
+    drop(driver);
+    browser.die();
+    let loading = Duration::from_millis(1_500);
+    browser.load_restored_after(loading);
+    let sent = |method: &str| browser.sent(method).len();
+    let (activated, attached, detached) = (
+        sent("Target.activateTarget"),
+        sent("Target.attachToTarget"),
+        sent("Target.detachFromTarget"),
+    );
+    let driver = test_driver();
+    let began = Instant::now();
+    let example = read(&driver, &*computer, one).await.unwrap();
+    let took = began.elapsed();
+    assert_eq!(example.title, "Example");
+    assert!(took <= loading + Open::RELOAD_POLL, "{took:?}");
+
+    // The new driver's commands for t1, whose ids follow their order.
+    let of_t1 = |command: &&Value| command["params"]["targetId"] == "t1";
+    let activates = &browser.sent("Target.activateTarget")[activated..];
+    let activate = activates.iter().find(of_t1).unwrap();
+    let attaches = &browser.sent("Target.attachToTarget")[attached..];
+    let attaches = attaches.iter().filter(of_t1).collect::<Vec<_>>();
+    assert!(activate["id"].as_u64() < attaches[0]["id"].as_u64());
+    // Each attach but the last failed, and its session was detached.
+    let failed = (1..attaches.len()).map(|n| match n {
+        1 => json!("s-t1"),
+        n => json!(format!("s-t1~{n}")),
+    });
+    let failed = failed.collect::<Vec<_>>();
+    let detaches = &browser.sent("Target.detachFromTarget")[detached..];
+    let detaches = detaches.iter().map(|detach| &detach["params"]["sessionId"]);
+    assert!(failed.len() > 1);
+    assert_eq!(detaches.cloned().collect::<Vec<_>>(), failed);
+}
+
 /// A kept address that no tab the browser restored is at, as a tab's that a
 /// person closed after the last call, holds up the start that looks for it
 /// for `Driver::RESTORING`: its session then has no tab, the kept file names
@@ -770,6 +826,127 @@ async fn a_crashed_tab_says_so_until_it_goes_elsewhere() {
     assert_eq!(loaded.title, "Other");
     let loaded = read(&driver, on, None).await.unwrap();
     assert_eq!(loaded.url, elsewhere);
+}
+
+/// A tab that crashed before a call attached to it, as one whose process the
+/// kernel killed, is waited for as a tab not yet loaded is, and then fails
+/// the call once in the words of a crash, no sooner than `Driver::RELOADING`,
+/// and is closed, with no session of it left attached: its session has no
+/// tab, and opens one anew at once. The other session's tab stays.
+#[tokio::test(start_paused = true)]
+async fn a_tab_that_crashed_before_says_so_once_and_is_closed() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, other) = ("https://example.com/huge", "https://example.org/");
+    let elsewhere = "https://example.net/";
+    serve(&browser, url, "Huge");
+    serve(&browser, other, "Other");
+    serve(&browser, elsewhere, "Third");
+    let (one, on) = (Some(Session::new(&[1; 16]).unwrap()), &*computer);
+    let driver = test_driver();
+    open_in(&driver, on, one, url).await.unwrap();
+    open_in(&driver, on, None, other).await.unwrap();
+
+    // A new driver starts the browser for the other session's tab, and
+    // session one's, which no call has used since, crashes.
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    read(&driver, on, None).await.unwrap();
+    browser.crash(url);
+    let starts = browser.starts();
+    let attached = browser.sent("Target.attachToTarget").len();
+    let detached = browser.sent("Target.detachFromTarget").len();
+    let began = Instant::now();
+    let Err(DriverError::Failed(why)) = read(&driver, on, one).await else {
+        panic!("Read a tab that crashed");
+    };
+    let took = began.elapsed();
+    let read_large = Words::LEXEBOT.read_large;
+    assert_eq!(why, format!("{} {read_large}", helpers::CRASHED));
+    let bound = Driver::RELOADING..Driver::RELOADING + Open::RELOAD_POLL;
+    assert!(bound.contains(&took), "{took:?}");
+    let attaches = browser.sent("Target.attachToTarget").len() - attached;
+    let detaches = browser.sent("Target.detachFromTarget").len() - detached;
+    assert!(attaches > 1);
+    assert_eq!(detaches, attaches);
+
+    // The tab, 1, is gone, and the session has none until it opens one.
+    let others = [(2, Some(InUse::Elsewhere))];
+    assert_eq!(listed(&driver, on, one).await, others);
+    let began = Instant::now();
+    let why = read(&driver, on, one).await.err().unwrap();
+    assert!(why.to_string().contains(Driver::NO_TAB), "{why}");
+    let loaded = open_in(&driver, on, one, elsewhere).await.unwrap();
+    assert_eq!(loaded.title, "Third");
+    assert!(began.elapsed() < Duration::from_secs(1));
+    // In a tab of a new number, beside the other session's.
+    let tabs = listed(&driver, on, one).await;
+    let [(2, Some(InUse::Elsewhere)), (new, Some(InUse::Here))] = tabs[..]
+    else {
+        panic!("{tabs:?}");
+    };
+    assert!(new > 2, "{tabs:?}");
+    assert_eq!(browser.starts(), starts);
+    let loaded = read(&driver, on, None).await.unwrap();
+    assert_eq!(loaded.title, "Other");
+}
+
+/// A tab that crashed before, the browser's only one, is closed as any is,
+/// beside a blank tab, so that the browser runs on, and the session's next
+/// open has a tab.
+#[tokio::test(start_paused = true)]
+async fn a_crashed_only_tab_is_closed_and_the_browser_runs_on() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, other) = ("https://example.com/huge", "https://example.org/");
+    serve(&browser, url, "Huge");
+    serve(&browser, other, "Other");
+    browser.exit_with_last_tab();
+    let (one, on) = (Some(Session::new(&[1; 16]).unwrap()), &*computer);
+    let driver = test_driver();
+    open_in(&driver, on, one, url).await.unwrap();
+    assert_eq!(browser.tab_count(), 1);
+
+    // A new driver starts the browser for a session with no tab, and the
+    // tab, which no call has used since, crashes.
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    listed(&driver, on, None).await;
+    browser.crash(url);
+    let starts = browser.starts();
+    let Err(DriverError::Failed(why)) = read(&driver, on, one).await else {
+        panic!("Read a tab that crashed");
+    };
+    let read_large = Words::LEXEBOT.read_large;
+    assert_eq!(why, format!("{} {read_large}", helpers::CRASHED));
+    let loaded = open_in(&driver, on, one, other).await.unwrap();
+    assert_eq!(loaded.title, "Other");
+    assert_eq!(browser.starts(), starts);
+}
+
+/// A tab whose page hangs as a call attaches to it fails the call as a hang
+/// does, and stays open: only a tab that answers as crashed is closed.
+#[tokio::test(start_paused = true)]
+async fn a_tab_that_hangs_as_it_is_attached_stays() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    serve(&browser, url, "Example");
+    let (one, on) = (Some(Session::new(&[1; 16]).unwrap()), &*computer);
+    let driver = test_driver();
+    open_in(&driver, on, one, url).await.unwrap();
+
+    drop(driver);
+    browser.die();
+    let driver = test_driver();
+    listed(&driver, on, None).await;
+    browser.hang(url);
+    let Err(DriverError::Failed(why)) = read(&driver, on, one).await else {
+        panic!("Read a page that hangs");
+    };
+    let hang = Words::LEXEBOT.hung;
+    assert_eq!(why, format!("The browser didn't answer in time. {hang}"));
+    assert_eq!(browser.sent("Target.closeTarget"), Vec::<Value>::new());
+    assert_eq!(browser.tab_count(), 1);
 }
 
 /// A page that crashes its tab as it loads ends the wait for its load at

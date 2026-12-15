@@ -37,12 +37,19 @@
 //!   and `driver::live::test::input_is_bounded`. A page that crashes its tab,
 //!   as one does that runs the computer out of memory, fails the step that met
 //!   it at once, in words that say so, and then each read, and each act but a
-//!   reload or a step back, until the tab goes elsewhere. Two calls on such a
-//!   tab still wait a command's whole time: one that attaches to a tab that
-//!   crashed before, and an upload whose click crashed it. A page whose process
-//!   holds over 400,000 DOM nodes is never asked for its tree: the browser
-//!   would build it whole, in memory enough to crash the tab, before any bound
-//!   here could refuse it.
+//!   reload or a step back, until the tab goes elsewhere. A tab whose page has
+//!   no process when a call first attaches to it, as one the browser restored
+//!   and has yet to load, is brought to the front and waited for, for
+//!   [`driver::Driver::RELOADING`] at most
+//!   (`driver::test::a_restored_tab_not_yet_loaded_is_waited_for`). One that
+//!   crashed before stays so: the call then fails in the words of a crash, and
+//!   the tab is closed, so that its session's next call opens a tab anew
+//!   (`driver::test::a_tab_that_crashed_before_says_so_once_and_is_closed`,
+//!   `driver::test::a_crashed_only_tab_is_closed_and_the_browser_runs_on`). An
+//!   upload whose click crashed its tab still waits a command's whole time. A
+//!   page whose process holds over 400,000 DOM nodes is never asked for its
+//!   tree: the browser would build it whole, in memory enough to crash the tab,
+//!   before any bound here could refuse it.
 //! - A frame of the live view is never stored, logged or given to a model. No
 //!   test holds it.
 //! - What a person types or clicks in the view is never logged

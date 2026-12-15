@@ -119,6 +119,14 @@ struct Fake {
     /// at their addresses (`list_restored_after`), and when it so started.
     listing_restored: Duration,
     restored_at: Option<Instant>,
+    /// How long after it is brought to the front a tab restored behind
+    /// another has no process (`load_restored_after`), if set; and those
+    /// tabs, by target, each with when it gets one once it is in front.
+    loading_restored: Option<Duration>,
+    unloaded: HashMap<String, Option<Instant>>,
+    /// The tab last brought to the front, by target, which a start restores
+    /// in front.
+    front: Option<String>,
     /// Whether it fails its next `Target.getTargets`.
     failing_list: bool,
     /// The tabs whose page hangs, by target: no call to the page is
@@ -625,6 +633,16 @@ impl FakeBrowser {
         self.0.lock().unwrap().listing_restored = after;
     }
 
+    /// After a start that restored tabs, has each but the one in front get
+    /// its page's process only `after` it is brought to the front, as Brave
+    /// restores a tab behind another without loading it, and loads it once
+    /// in front (or a while after the start, which this leaves out). Until
+    /// then the tab answers `Inspector.enable` as one that crashed.
+    #[cfg(test)]
+    pub(crate) fn load_restored_after(&self, after: Duration) {
+        self.0.lock().unwrap().loading_restored = Some(after);
+    }
+
     /// Fails its next `Target.getTargets`, as a browser that fails as it
     /// comes back.
     #[cfg(test)]
@@ -856,6 +874,14 @@ impl Fake {
         self.crashed.clear();
         // Its tabs, restored, or a new tab's.
         self.restored_at = (!self.tabs.is_empty()).then(Instant::now);
+        self.unloaded.clear();
+        if self.loading_restored.is_some() {
+            let front = self.front.as_ref();
+            let behind =
+                self.tabs.iter().filter(|tab| Some(&tab.target) != front);
+            self.unloaded
+                .extend(behind.map(|tab| (tab.target.clone(), None)));
+        }
         if self.tabs.is_empty() {
             self.open_tab("chrome://newtab/");
         }
@@ -923,6 +949,14 @@ impl Fake {
             false => Self::target_of(session)
                 .is_some_and(|target| self.crashed.contains(target)),
         }
+    }
+
+    /// Whether the tab `session` is attached to was restored behind another
+    /// and has no process yet ([`FakeBrowser::load_restored_after`]).
+    fn is_unloaded(&self, session: &str) -> bool {
+        let target = Self::target_of(session);
+        let unloaded = target.and_then(|target| self.unloaded.get(target));
+        unloaded.is_some_and(|at| at.is_none_or(|at| Instant::now() < at))
     }
 
     /// Crashes the process of the page `session` shows, and answers the
@@ -1100,6 +1134,20 @@ impl Fake {
             "Target.detachFromTarget" => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 self.screencasts.remove(session);
+                let target = Self::target_of(session).unwrap_or_default();
+                let detached = json!({
+                    "method": "Target.detachedFromTarget",
+                    "params": { "sessionId": session, "targetId": target },
+                });
+                return (vec![detached, result(json!({}))], false);
+            }
+            "Target.activateTarget" => {
+                let target = params["targetId"].as_str().unwrap_or_default();
+                let after = self.loading_restored.unwrap_or_default();
+                if let Some(at) = self.unloaded.get_mut(target) {
+                    at.get_or_insert(Instant::now() + after);
+                }
+                self.front = Some(target.to_owned());
                 result(json!({}))
             }
             "Page.startScreencast" => {
@@ -1480,10 +1528,11 @@ impl Fake {
                 };
                 result(json!({ "documents": 1, "nodes": nodes }))
             }
-            // As Chromium does, a page that crashed before says so at once.
+            // As Chromium does, a page that crashed before says so at once,
+            // as does a tab not yet loaded.
             "Inspector.enable" => {
                 let mut sent = Vec::new();
-                if self.is_crashed(session) {
+                if self.is_crashed(session) || self.is_unloaded(session) {
                     let crashed = "Inspector.targetCrashed";
                     sent.push(Self::inspector(session, crashed));
                 }
@@ -1492,7 +1541,6 @@ impl Fake {
             }
             "Network.enable"
             | "Page.enable"
-            | "Target.activateTarget"
             | "Target.setAutoAttach"
             | "Target.setDiscoverTargets" => result(json!({})),
             method => error(&format!("'{method}' wasn't found")),

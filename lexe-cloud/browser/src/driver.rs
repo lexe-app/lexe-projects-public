@@ -475,6 +475,13 @@ impl Driver {
     /// started in a desktop just woken listed them 0.7 s after; the rest
     /// is for a busy host.
     pub const RESTORING: Duration = Duration::from_secs(5);
+    /// How long a tab whose page has no process may take to get one once
+    /// it is in front: the browser restores a tab that isn't in front
+    /// without loading it, and until it has, the tab answers as one that
+    /// crashed. Brave took from under 0.1 s to about 2 s on an idle host.
+    /// The time errs long: a tab that still answers so when it ends is
+    /// closed, and one that crashed for good waits it only once.
+    pub const RELOADING: Duration = Duration::from_secs(30);
     /// What closing the browser's last tab answers: the browser exits with
     /// it.
     pub const LAST_TAB: &str = "The tab closed. It was the browser's last, \
@@ -1421,6 +1428,9 @@ impl Open {
     /// How often [`Self::restored`] lists the tabs while the browser
     /// restores them.
     const RESTORE_POLL: Duration = Duration::from_millis(100);
+    /// How often [`Self::attach_tab`] tries again to attach to a tab whose
+    /// page has no process.
+    const RELOAD_POLL: Duration = Duration::from_millis(250);
 
     /// Connects to the browser at `endpoint`, as `config` says.
     async fn connect(
@@ -1679,24 +1689,49 @@ impl Open {
             .ok_or_else(|| self.words.no_such_tab(number))
     }
 
-    /// Attaches to `target`'s tab, unless it is, and brings it to the front,
-    /// as a call now uses it.
+    /// Brings `target`'s tab to the front, as a call now uses it, and
+    /// attaches to it, unless it is. The front first: the browser loads a tab
+    /// it restored behind another only once it is in front, or a while after
+    /// it starts, and until then the tab can't be attached
+    /// ([`Self::attach_tab`]). A tab that still answers as crashed is closed,
+    /// as nothing can be done with it, so that its session's next call opens
+    /// a tab anew.
     async fn use_tab(&mut self, target: &TargetId) -> Result<(), DriverError> {
-        if !self.tabs.contains_key(target) {
-            let tab = Tab::attach(&self.cdp, target, self.words).await;
-            let tab = tab.map_err(helpers::failed)?;
-            self.tabs.insert(target.clone(), tab);
-        }
-        if let Some(known) = self.sessions.known.get_mut(target) {
-            known.used = Some(Instant::now());
-        }
         // So that the desktop shows the page a call acts on.
         let front = target::ActivateTarget {
             target_id: target.clone(),
         };
         let _ = self.cdp.call(None, &front).await;
+        if !self.tabs.contains_key(target) {
+            let attached = self.attach_tab(target).await;
+            if let Err(CdpError::Crashed(_)) = attached {
+                let _ = self.close_for_good(target).await;
+            }
+            let tab = attached.map_err(helpers::failed)?;
+            self.tabs.insert(target.clone(), tab);
+        }
+        if let Some(known) = self.sessions.known.get_mut(target) {
+            known.used = Some(Instant::now());
+        }
         self.publish();
         Ok(())
+    }
+
+    /// `target`'s tab, attached. A tab whose page has no process answers its
+    /// attach as one that crashed: one that did, one the browser restored
+    /// behind another and hasn't loaded yet, or one it unloaded to save
+    /// memory. In front, the browser loads such a tab, unless it crashed, so
+    /// the attach is tried again, for [`Driver::RELOADING`] at most, before
+    /// the tab is called crashed, and [`Self::use_tab`] closes it.
+    async fn attach_tab(&self, target: &TargetId) -> Result<Tab, CdpError> {
+        let until = Instant::now() + Driver::RELOADING;
+        loop {
+            match Tab::attach(&self.cdp, target, self.words).await {
+                Err(CdpError::Crashed(_)) if Instant::now() < until =>
+                    time::sleep(Self::RELOAD_POLL).await,
+                attached => return attached,
+            }
+        }
     }
 
     /// Publishes the tab each session uses to the live view.
@@ -2378,7 +2413,9 @@ impl Tab {
     const MAX_MESSAGE: usize = 300;
 
     /// Attaches to `target`'s tab, and to its frames of other processes, as
-    /// they come, and answers its dialogs as they open.
+    /// they come, and answers its dialogs as they open. An attach that fails
+    /// past `Target.attachToTarget` detaches, so that nothing of its session
+    /// is left, in the browser or in `cdp`.
     async fn attach(
         cdp: &Arc<Cdp>,
         target: &TargetId,
@@ -2389,7 +2426,25 @@ impl Tab {
             flatten: true,
         };
         let session = cdp.call(None, &attach).await?.session_id;
-        // First, so that a tab that crashed before says so at once.
+        let tab = Self::attached(cdp, target, session.clone(), words).await;
+        if tab.is_err() {
+            let detach = target::DetachFromTarget {
+                session_id: session,
+            };
+            let _ = cdp.call(None, &detach).await;
+        }
+        tab
+    }
+
+    /// [`Self::attach`] once `session` is attached to `target`.
+    async fn attached(
+        cdp: &Arc<Cdp>,
+        target: &TargetId,
+        session: SessionId,
+        words: Words,
+    ) -> Result<Self, CdpError> {
+        // First, so that a tab whose page has no process says so at once:
+        // one that crashed, or one the browser has yet to load.
         cdp.call(Some(&session), &inspector::Enable {}).await?;
         let frames = Arc::<Mutex<HashMap<_, _>>>::default();
         let dialogs = Arc::<Mutex<Dialogs>>::default();
