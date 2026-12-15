@@ -3062,4 +3062,13 @@ mod test {
                      with its new password.";
         assert_eq!(notice, words);
     }
+
+    /// The app's and the web's tests of adding a computer show this sentence
+    /// as it is, so a change to it changes them.
+    #[test]
+    fn an_outdated_lexebot_is_refused_in_these_words() {
+        let words = "Update lexebot on that computer, then try again.";
+        let refusal = ErrorView::new(ErrorKind::Other, words);
+        assert_eq!(ErrorView::lexebot_outdated(), refusal);
+    }
 }

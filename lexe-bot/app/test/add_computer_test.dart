@@ -7,7 +7,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ApproveAttachIntent,
         AskingAttachState,
         AttachState,
+        ErrorKind,
+        ErrorView,
         ExpiredAttachState,
+        FailedAttachState,
         LiveSyncState,
         OpenAttachIntent,
         ReadySessionView,
@@ -22,30 +25,31 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'fixtures.dart' show TestStore, readyAccount;
 
+/// The account, ready, with the flow `attach`.
+SessionUpdate attaching(AttachState attach) => SessionUpdate(
+  session: ReadySessionView(
+    account: AccountView(
+      number: readyAccount.number,
+      emailRefused: false,
+      changingPassword: false,
+      noRecoveryCode: false,
+      modelConsent: true,
+      erases: false,
+      sync_: const SyncView(
+        state: LiveSyncState(),
+        withheld: 0,
+        forged: 0,
+        firstSync: false,
+      ),
+      attach: attach,
+    ),
+  ),
+);
+
 void main() {
   testWidgets("shows the steps, then what the computer asks", (tester) async {
     final test = TestStore()..signIn();
-    void show(AttachState attach) => test.apply(
-      SessionUpdate(
-        session: ReadySessionView(
-          account: AccountView(
-            number: readyAccount.number,
-            emailRefused: false,
-            changingPassword: false,
-            noRecoveryCode: false,
-            modelConsent: true,
-            erases: false,
-            sync_: const SyncView(
-              state: LiveSyncState(),
-              withheld: 0,
-              forged: 0,
-              firstSync: false,
-            ),
-            attach: attach,
-          ),
-        ),
-      ),
-    );
+    void show(AttachState attach) => test.apply(attaching(attach));
     await tester.pumpWidget(
       MaterialApp(
         theme: LxTheme.light(),
@@ -95,6 +99,27 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets("says why the core refused a computer, in its words", (
+    tester,
+  ) async {
+    final test = TestStore()..signIn();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: AddComputerPage(store: test.store),
+      ),
+    );
+
+    // As the core refuses a computer whose lexebot is too old.
+    // Its owner: the client's an_outdated_lexebot_is_refused_in_these_words.
+    const message = "Update lexebot on that computer, then try again.";
+    const error = ErrorView(kind: ErrorKind.other, message: message);
+    test.apply(attaching(const FailedAttachState(error: error)));
+    await tester.pump();
+    expect(find.text(message), findsOneWidget);
+    expect(find.text("Done"), findsOneWidget);
   });
 
   testWidgets("names production's backend, as its installer does", (
