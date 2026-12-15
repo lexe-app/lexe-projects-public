@@ -34,6 +34,7 @@ mod sandbox;
 mod secrets;
 mod sessions;
 mod skills;
+mod tabs;
 mod timings;
 mod titles;
 mod unreliable;

@@ -484,6 +484,47 @@ async fn restored(
     (read, browser, computer)
 }
 
+/// A forget of a deleted chat's tab that keeps failing holds up no other,
+/// and stays owed.
+#[tokio::test(start_paused = true)]
+async fn a_forget_that_keeps_failing_holds_up_no_other() {
+    let (browser, computer) = fake_browser();
+    browser.serve(URL, page(&[]));
+    let config = helpers::config("test-browser".to_owned(), ":7".to_owned());
+    let driver = Driver::new(config);
+    let machine = AsMachine(computer);
+    let url = Url::parse(URL).unwrap();
+    let stuck = Session::new(&[1]).unwrap();
+    let freed = Session::new(&[2]).unwrap();
+    for session in [stuck, freed] {
+        let say = &mut |_: &str| ();
+        driver
+            .open(&machine, Some(session), &url, say)
+            .await
+            .unwrap();
+    }
+
+    let forget = |session| match session == stuck {
+        true =>
+            future::ready(Err(DriverError::Failed("Stuck".to_owned()))).boxed(),
+        false => driver.forget(&machine, Some(session)).boxed(),
+    };
+    let mut forgetting = Forgetting {
+        owed: HashSet::from([stuck, freed]),
+        ..Forgetting::default()
+    };
+    for _ in 0..2 {
+        assert!(!forgetting.forget(forget).await);
+        assert!(forgetting.owed == HashSet::from([stuck]));
+        assert!(forgetting.forgotten == HashSet::from([freed]));
+    }
+    for (session, tab) in [(stuck, true), (freed, false)] {
+        let say = &mut |_: &str| ();
+        let has_tab = driver.has_tab(&machine, Some(session), say).await;
+        assert_eq!(has_tab.unwrap(), tab);
+    }
+}
+
 /// Both tools only read, so neither waits for approval in any mode.
 #[test]
 fn neither_tool_asks() {

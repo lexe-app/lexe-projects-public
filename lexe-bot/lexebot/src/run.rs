@@ -37,7 +37,7 @@ use crate::{
     backend::{
         self, Backend, BackendError, Backoff, Gone, StartFunding, Unreachable,
     },
-    browser::Browser,
+    browser::{self, Browser},
     cards,
     checker::Checkers,
     connections::{self, ConnectionSource, Connections},
@@ -729,6 +729,10 @@ impl Running {
             tasks.spawn(helpers::check_mark(home.clone(), began)),
             tasks.spawn(uploads::remove_erased(home.clone())),
         ];
+        // Only a cloud home has a browser, whose tabs a deleted chat leaves.
+        if home.browser.is_some() {
+            serving.push(tasks.spawn(browser::forget_deleted(home.clone())));
+        }
         serving.extend(proxy_task);
         serving.extend(search_task);
         serving.push(tasks.spawn({

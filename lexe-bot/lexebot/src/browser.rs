@@ -9,20 +9,27 @@
 //! and the tabs don't. What a page says reaches the model only framed
 //! ([`untrusted`]). A person of the account may watch a chat's tab and
 //! take its mouse and keys ([`view`]), as [`frame`], [`control`] and
-//! [`input`] answer their device.
+//! [`input`] answer their device. A deleted chat's tab closes for good
+//! ([`forget_deleted`]).
 //!
 //! [`driver`]: lexe_cloud_browser::driver
 //! [`page`]: lexe_cloud_browser::page
 
-use std::{env, panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet, env, panic::AssertUnwindSafe, sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
-use futures_util::FutureExt;
+use futures_util::{
+    FutureExt,
+    future::{self, BoxFuture},
+};
 use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
 use lexe_bot_core::{
     browser::{HandOver, WAITING},
-    ids::{ChatId, NodeId},
-    log::{Gate, Mode},
+    ids::{ChatId, HomeId, NodeId},
+    log::{Gate, Mode, model::Model},
     session::{
         BrowserControlOutcome, BrowserFrameOutcome, BrowserInput, ToClient,
     },
@@ -30,8 +37,8 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_cloud_browser::{
     driver::{
-        Config, Downloads, Driver, DriverError, Happened, InUse, Listed,
-        Loaded, Named, Outcome, Saved, Session, Shown,
+        Config, Downloads, Driver, DriverError, Forgotten, Happened, InUse,
+        Listed, Loaded, Named, Outcome, Saved, Session, Shown,
     },
     page::View,
 };
@@ -44,6 +51,7 @@ use self::{
     view::Controls,
 };
 use crate::{
+    backend::Backoff,
     files,
     home::Home,
     hub::ClientId,
@@ -203,6 +211,113 @@ pub fn client_gone(home: &Home, client: ClientId) {
     if let Some(browser) = &home.browser {
         browser.controls.client_gone(&browser.driver, client);
         browser.desktop.take(&browser.driver, client, false);
+    }
+}
+
+/// Has the driver forget the tab of each of the home's deleted chats, which
+/// closes it for good ([`Driver::forget`]): first those deleted before the
+/// home started, then each as its delete comes. Each session is forgotten
+/// once a run, unless a chat not deleted shares it, as a fork shares its
+/// chat's. A forget that fails is called again after a wait, and at the
+/// log's next change.
+pub async fn forget_deleted(home: Arc<Home>) {
+    let Some(browser) = &home.browser else {
+        return;
+    };
+    if home.log.checked().await.is_err() {
+        return;
+    }
+    let computer = AsMachine(home.computer.clone());
+    let forget =
+        |session| browser.driver.forget(&computer, Some(session)).boxed();
+    let mut changes = home.log.subscribe();
+    let mut backoff = Backoff::new();
+    let mut forgetting = Forgetting::default();
+    loop {
+        home.log.read(|model| forgetting.read(model, home.id()));
+        // A computer that isn't ready would read as one without the file of
+        // tabs, where no session has a tab.
+        let failed = !forgetting.owed.is_empty()
+            && (home.computer.ready().await.is_err()
+                || !forgetting.forget(forget).await);
+        if failed {
+            tracing::warn!("Failed to forget a deleted chat's tab");
+        }
+        tokio::select! {
+            Ok(()) = changes.changed() => (),
+            () = backoff.wait(), if failed => (),
+            _ = home.log.ended() => return,
+        }
+        changes.mark_unchanged();
+    }
+}
+
+/// The sessions of the chats deleted, which [`forget_deleted`] has the
+/// driver forget.
+#[derive(Default)]
+struct Forgetting {
+    /// The deleted chats seen.
+    seen: HashSet<ChatId>,
+    /// Their sessions still to forget.
+    owed: HashSet<Session>,
+    /// Those forgotten this run.
+    forgotten: HashSet<Session>,
+}
+
+impl Forgetting {
+    /// Owes the session of each chat of `home` that `model` deleted since
+    /// the last read, but one that a chat of `home` not deleted shares, or
+    /// one forgotten already. Another home's chats never use its browser.
+    fn read(&mut self, model: &Model, home: HomeId) {
+        let heads = model
+            .deleted_chats()
+            .filter(|chat| chat.home == home && !self.seen.contains(&chat.id))
+            .map(|chat| (chat.id, chat.head))
+            .collect::<Vec<_>>();
+        if heads.is_empty() {
+            return;
+        }
+        let live = model
+            .chats()
+            .filter(|chat| chat.home == home)
+            .filter_map(|chat| helpers::root_node(model, chat.head))
+            .collect::<HashSet<_>>();
+        self.seen.extend(heads.iter().map(|(chat, _)| *chat));
+        let owed = heads
+            .into_iter()
+            .filter_map(|(_, head)| helpers::root_node(model, head))
+            .filter(|root| !live.contains(root))
+            .filter_map(|root| Session::new(root.as_slice()).ok())
+            .filter(|session| !self.forgotten.contains(session));
+        self.owed.extend(owed);
+    }
+
+    /// Has `forget` forget each session owed, and answers whether each did.
+    /// The calls start together, so one that fails holds up no other, and
+    /// all queue for the driver ahead of any call that comes after.
+    async fn forget<'f>(
+        &mut self,
+        forget: impl Fn(Session) -> BoxFuture<'f, Result<Forgotten, DriverError>>,
+    ) -> bool {
+        let forgets = self.owed.iter().map(|&session| {
+            forget(session).map(move |forgot| (session, forgot))
+        });
+        let mut settled = true;
+        for (session, forgot) in future::join_all(forgets).await {
+            match forgot {
+                Ok(_) => {
+                    self.owed.remove(&session);
+                    self.forgotten.insert(session);
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        "Failed to forget a deleted chat's tab: {error}"
+                    );
+                    settled = false;
+                }
+            }
+        }
+        settled
     }
 }
 
@@ -727,8 +842,23 @@ mod helpers {
     pub(super) fn root(home: &Home, chat: ChatId) -> Option<Session> {
         let root = home
             .log
-            .read(|model| model.path(&chat).first().map(|node| node.id))?;
+            .read(|model| root_node(model, model.chat(&chat)?.head))?;
         Session::new(root.as_slice()).ok()
+    }
+
+    /// The first node of the path to `head`, as [`Model::path`] has it: the
+    /// root that a chat's calls are named by, which its forks share.
+    pub(super) fn root_node(
+        model: &Model,
+        head: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let mut root = None;
+        let mut next = head;
+        while let Some(entry) = next.and_then(|id| model.node(&id)) {
+            root = Some(entry.node.id);
+            next = entry.node.parent;
+        }
+        root
     }
 
     /// The most bytes of lines an answer holds, as [`fit`] counts them,

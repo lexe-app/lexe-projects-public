@@ -1261,6 +1261,11 @@ impl Model {
             .filter(|chat| !self.deleted.contains(&chat.id))
     }
 
+    /// Every chat deleted that was created.
+    pub fn deleted_chats(&self) -> impl Iterator<Item = &Chat> {
+        self.deleted.iter().filter_map(|chat| self.chats.get(chat))
+    }
+
     pub fn node(&self, node: &NodeId) -> Option<&Entry> {
         self.nodes.get(node)
     }
