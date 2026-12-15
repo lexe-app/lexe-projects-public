@@ -59,4 +59,6 @@ mod live_output;
 mod picture;
 mod remote;
 mod search;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_utils;
 mod tool_title;

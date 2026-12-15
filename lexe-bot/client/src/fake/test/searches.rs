@@ -1,19 +1,10 @@
 //! The search of the chats, as a UI sees it.
 
-use std::{
-    fmt::{self, Write as _},
-    sync::Mutex,
-};
-
-use tracing::{
-    Dispatch, Event, Metadata, Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record as SpanRecord},
-    subscriber::NoSubscriber,
-};
-
 use super::*;
-use crate::view::{ExcerptSpan, SearchHit};
+use crate::{
+    test_utils::Logged,
+    view::{ExcerptSpan, SearchHit},
+};
 
 fn search(query: &str) -> Intent {
     Intent::Search {
@@ -102,60 +93,9 @@ async fn leaves_out_a_chat_deleted_since() {
     assert_eq!(hits(&ui.mirror), []);
 }
 
-/// Every field of every event and span, at every level, as text.
-#[derive(Clone, Default)]
-struct Logged(Arc<Mutex<String>>);
-
-/// Writes each field as `name=value`.
-struct Line<'a>(&'a mut String);
-
-impl Logged {
-    fn take(&self, record: impl FnOnce(&mut dyn Visit)) {
-        let mut logged = self.0.lock().unwrap();
-        record(&mut Line(&mut logged));
-        logged.push('\n');
-    }
-}
-
-impl Visit for Line<'_> {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        let _ = write!(self.0, " {}={value:?}", field.name());
-    }
-}
-
-impl Subscriber for Logged {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, span: &Attributes<'_>) -> Id {
-        self.take(|line| span.record(line));
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, values: &SpanRecord<'_>) {
-        self.take(|line| values.record(line));
-    }
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        self.take(|line| event.record(line));
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
-
 #[tokio::test(start_paused = true)]
 async fn logs_nothing_of_a_search() {
-    let logged = Logged::default();
-    let _logging = tracing::subscriber::set_default(logged.clone());
-    // With one dispatcher registered, tracing caches each callsite's
-    // interest from the thread that first reaches it, which may be another
-    // test's, with none. With two, each event asks its own thread's.
-    let _another = Dispatch::new(NoSubscriber::default());
+    let (logged, _capture) = Logged::capture();
     tracing::trace!(probe = "logged", "The capture sees each level");
 
     let (client, mut ui) = signed_in().await;
@@ -173,7 +113,7 @@ async fn logs_nothing_of_a_search() {
     ui.until("off", |mirror| mirror.search == SearchView::Off)
         .await;
 
-    let logged = logged.0.lock().unwrap().to_lowercase();
+    let logged = logged.text().to_lowercase();
     assert!(logged.contains("probe=\"logged\""), "{logged}");
     for word in ["grilled", "sardines", "alfama"] {
         assert!(!logged.contains(word), "Logged {word}: {logged}");
