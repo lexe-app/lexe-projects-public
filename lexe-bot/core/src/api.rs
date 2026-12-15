@@ -1417,7 +1417,9 @@ pub struct PutHomeRequest {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
     /// A machine home's key, as its `home` record names it, for the
-    /// server to keep.
+    /// server to keep. Without `new`, the request keeps the key alone,
+    /// neither adding nor renaming a home, and answers 404 `NotFound` if
+    /// the account has no machine home of this id.
     // compat: Absent from clients before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pk: Option<ed25519::PublicKey>,
