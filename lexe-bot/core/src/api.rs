@@ -272,6 +272,9 @@ pub enum Scope {
     Account,
     /// The agent key: the routes a home calls, and the log and blobs.
     Agent,
+    /// A machine home's own key: the routes a home calls, for that home
+    /// alone, and the log and blobs.
+    Home,
 }
 
 impl RecoveryPair {
@@ -1406,6 +1409,11 @@ pub struct PutHomeRequest {
     // compat: Absent from clients before it, whose requests may rename.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
+    /// A machine home's key, as its `home` record names it, for the
+    /// server to keep.
+    // compat: Absent from clients before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pk: Option<ed25519::PublicKey>,
 }
 
 /// `PUT /v1/homes/{home}/desktop`: makes the cloud home a desktop, if it
@@ -1440,6 +1448,10 @@ pub struct HomeStatus {
     /// broke, by an operator, or found gone at lexe.cloud.
     #[serde(default)]
     pub deleted: Option<DeletedDesktop>,
+    /// Whether the server keeps the machine home's key
+    /// ([`PutHomeRequest::pk`]).
+    #[serde(default)]
+    pub has_key: bool,
 }
 
 /// `POST /v1/homes/{home}/wake`'s answer: the home's status, and where
@@ -3221,6 +3233,9 @@ pub enum BotErrorKind {
     /// The deployment doesn't erase deleted chats yet, so it has no
     /// `POST /v1/log/purge`.
     NotEnabled = 130,
+    /// `POST /v1/auth` signed by a home's key that no device has registered
+    /// by `PUT /v1/homes/{home}` yet.
+    UnknownHomeKey = 131,
 }
 
 /// An empty body: `{}`.
@@ -3243,7 +3258,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -3286,6 +3301,7 @@ impl BotErrorKind {
         Self::NoHostCapacity,
         Self::LogMoved,
         Self::NotEnabled,
+        Self::UnknownHomeKey,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -3970,6 +3986,7 @@ mod test {
                 at: NOW - 60,
                 replaced: true,
             }),
+            has_key: false,
         };
         let home_json = json!({
             "home": "01".repeat(16),
@@ -3982,14 +3999,17 @@ mod test {
                 "outcome": { "kind": "retrying", "at": NOW + 60 },
             },
             "deleted": { "at": NOW - 60, "replaced": true },
+            "has_key": false,
         });
         // A server that shows no alarms, or knows of no deleted desktops,
-        // sends neither.
+        // sends neither, and one before `has_key` sends no `has_key`.
         let mut without = home_json.clone();
-        without.as_object_mut().unwrap().remove("alarm");
-        without.as_object_mut().unwrap().remove("deleted");
+        for field in ["alarm", "deleted", "has_key"] {
+            without.as_object_mut().unwrap().remove(field);
+        }
         let without = serde_json::from_value::<HomeStatus>(without).unwrap();
         assert_eq!((without.alarm, without.deleted), (None, None));
+        assert!(!without.has_key);
         let account_json = json!({
             "account": 1_234_567_894,
             "email": "max@example.com",
@@ -4041,6 +4061,7 @@ mod test {
                 kind: HomeKind::Machine,
                 name: "Max's MacBook".to_owned(),
                 new: false,
+                pk: None,
             },
             json!({ "kind": "machine", "name": "Max's MacBook" }),
         );
@@ -4049,8 +4070,23 @@ mod test {
                 kind: HomeKind::Machine,
                 name: "Max's MacBook".to_owned(),
                 new: true,
+                pk: None,
             },
             json!({ "kind": "machine", "name": "Max's MacBook", "new": true }),
+        );
+        assert_round_trips(
+            &PutHomeRequest {
+                kind: HomeKind::Machine,
+                name: "Max's MacBook".to_owned(),
+                new: true,
+                pk: Some(ed25519::PublicKey::new([2; 32])),
+            },
+            json!({
+                "kind": "machine",
+                "name": "Max's MacBook",
+                "new": true,
+                "pk": "02".repeat(32),
+            }),
         );
     }
 
@@ -5765,6 +5801,7 @@ mod test {
         assert_eq!(BotErrorKind::NoHostCapacity.code(), 128);
         assert_eq!(BotErrorKind::LogMoved.code(), 129);
         assert_eq!(BotErrorKind::NotEnabled.code(), 130);
+        assert_eq!(BotErrorKind::UnknownHomeKey.code(), 131);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

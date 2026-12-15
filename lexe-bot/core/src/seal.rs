@@ -15,14 +15,19 @@ use std::iter;
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{aes::AesMasterKey, ed25519, rng::Crng};
 use lexe_sha256::sha256;
+use secrecy::{ExposeSecret, Secret};
 
 use crate::{
     ids::BlobHash,
     log::{Record, SignedRecord},
 };
 
-/// Seals the log's records and its blobs.
-pub struct LogKey(AesMasterKey);
+/// Seals the log's records and its blobs. Serialized as a 64-character hex
+/// string.
+pub struct LogKey {
+    bytes: Secret<[u8; 32]>,
+    aes: AesMasterKey,
+}
 
 /// A blob, sealed and named.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,8 +83,9 @@ impl LogKey {
     const RECORD_AAD: &[u8] = b"lexe.bot/record/v1";
     const BLOB_AAD: &[u8] = b"lexe.bot/blob/v1";
 
-    pub(crate) fn new(key: &[u8; 32]) -> Self {
-        Self(AesMasterKey::new(key))
+    pub(crate) fn new(bytes: Secret<[u8; 32]>) -> Self {
+        let aes = AesMasterKey::new(bytes.expose_secret());
+        Self { bytes, aes }
     }
 
     /// `record`, signed by `key`, its writer's ([`SignedRecord::sign`]),
@@ -156,7 +162,7 @@ impl LogKey {
         data: &[u8],
         max: usize,
     ) -> Result<Vec<u8>, TooLong> {
-        seal(&self.0, rng, &[aad], data, max)
+        seal(&self.aes, rng, &[aad], data, max)
     }
 
     fn open(
@@ -165,7 +171,13 @@ impl LogKey {
         sealed: &[u8],
         max: usize,
     ) -> Result<Vec<u8>, OpenError> {
-        open(&self.0, &[aad], sealed, max)
+        open(&self.aes, &[aad], sealed, max)
+    }
+}
+
+impl ExposeSecret<[u8; 32]> for LogKey {
+    fn expose_secret(&self) -> &[u8; 32] {
+        self.bytes.expose_secret()
     }
 }
 
@@ -372,7 +384,7 @@ mod test {
             let mut plaintext = Vec::new();
             frame::write(&mut plaintext, &[sig.as_slice(), &json].concat());
             let mut seal = |plaintext: &[u8]| {
-                key.0.encrypt(&mut rng, &[LogKey::RECORD_AAD], None, &|out| {
+                key.aes.encrypt(&mut rng, &[LogKey::RECORD_AAD], None, &|out| {
                     out.extend_from_slice(plaintext)
                 })
             };
@@ -577,9 +589,10 @@ mod test {
         let key = log_key(1);
         let mut rng = FastRng::from_u64(1);
         let mut seal_frame = |frame: &[u8]| {
-            key.0.encrypt(&mut rng, &[LogKey::BLOB_AAD], None, &|out| {
-                out.extend_from_slice(frame)
-            })
+            key.aes
+                .encrypt(&mut rng, &[LogKey::BLOB_AAD], None, &|out| {
+                    out.extend_from_slice(frame)
+                })
         };
 
         let good = [&[0, 0, 0, 5][..], b"abcde", &[0]].concat();
@@ -612,7 +625,7 @@ mod test {
         // Frames that open, but not as a record: too short to hold a
         // signature, or no JSON after it.
         let mut seal_record_data = |data: &[u8]| {
-            key.0
+            key.aes
                 .encrypt(&mut rng, &[LogKey::RECORD_AAD], None, &|out| {
                     frame::write(out, data)
                 })

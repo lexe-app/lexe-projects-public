@@ -584,12 +584,24 @@ pub struct AgentSecret(Secret<[u8; 32]>);
 /// string.
 pub struct HomeKey(ed25519::KeyPair);
 
-/// The Noise pre-shared key of agent sessions with one home.
+/// The Noise pre-shared key of agent sessions with one home. Serialized as
+/// a 64-character hex string.
 pub struct SessionPsk(Secret<[u8; 32]>);
 
 /// Names the provider's prompt cache for the account, so that no other
-/// account's requests can hit it.
+/// account's requests can hit it. Serialized as a 64-character hex string.
 pub struct CacheSecret(Secret<[u8; 32]>);
+
+/// What a machine home uses of the keys `A` derives: the log key, its own
+/// session psk and the account's cache secret. No other home's key, nor
+/// the agent key, derives from these, so a machine may hold them in place
+/// of `A`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MachineKeys {
+    pub log_key: LogKey,
+    pub session_psk: SessionPsk,
+    pub cache_secret: CacheSecret,
+}
 
 impl AgentSecret {
     /// The lexe.cloud tenant service that `lexebot` runs as, which the client
@@ -611,8 +623,7 @@ impl AgentSecret {
     }
 
     pub fn derive_log_key(&self) -> LogKey {
-        let key = Secret::new(self.derive(&[b"log key"]));
-        LogKey::new(key.expose_secret())
+        LogKey::new(Secret::new(self.derive(&[b"log key"])))
     }
 
     /// Signs a home's requests to lexe.bot's backend.
@@ -634,6 +645,15 @@ impl AgentSecret {
 
     pub fn derive_cache_secret(&self) -> CacheSecret {
         CacheSecret(Secret::new(self.derive(&[b"cache secret"])))
+    }
+
+    /// The keys of the machine home `home`.
+    pub fn derive_machine_keys(&self, home: &HomeId) -> MachineKeys {
+        MachineKeys {
+            log_key: self.derive_log_key(),
+            session_psk: self.derive_session_psk(home),
+            cache_secret: self.derive_cache_secret(),
+        }
     }
 
     pub(crate) fn derive(&self, info: &[&[u8]]) -> [u8; 32] {
@@ -658,6 +678,18 @@ impl HomeKey {
 
     pub fn public_key(&self) -> &ed25519::PublicKey {
         self.0.public_key()
+    }
+}
+
+impl SessionPsk {
+    fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl CacheSecret {
+    fn new(bytes: Secret<[u8; 32]>) -> Self {
+        Self(bytes)
     }
 }
 
@@ -781,7 +813,15 @@ macro_rules! impl_hex_secret {
     };
 }
 
-impl_hex_secret!(AgentSecret, AuthSecret, HomeKey, RecoveryId);
+impl_hex_secret!(
+    AgentSecret,
+    AuthSecret,
+    CacheSecret,
+    HomeKey,
+    LogKey,
+    RecoveryId,
+    SessionPsk
+);
 
 /// Debug impls that never format the secret.
 macro_rules! impl_debug_redacted {
@@ -803,6 +843,7 @@ impl_debug_redacted!(
     BotSeed,
     CacheSecret,
     HomeKey,
+    LogKey,
     RecoveryCode,
     RecoveryId,
     RecoveryKey,
@@ -1331,6 +1372,43 @@ mod test {
         let parsed = HomeKey::from_str(&hex).unwrap();
         assert_eq!(parsed.public_key(), key.public_key());
         assert_eq!(format!("{key:?}"), "HomeKey(..)");
+    }
+
+    /// A machine's keys are those `A` derives for its home, as
+    /// `agent_secret_snapshots` pins them, and travel as hex.
+    #[test]
+    fn machine_keys_are_as_derived_and_round_trip() {
+        let a = agent_secret(0);
+        let home = HomeId::from_array([1; 16]);
+        let keys = a.derive_machine_keys(&home);
+        let json = serde_json::json!({
+            "log_key":
+            "06992ffbbe8c282e97f4bc95a4bb571f4a1ad76a096115662f4d3d4f36b862f8",
+            "session_psk":
+            "0fd027e515a2ebee741d4449b8c2a94427e4ecad94cc8da942a27214675edd36",
+            "cache_secret":
+            "716b5ecb7d7bdfa91dcc1772da3293a9c93b42ec920bdd6b4527d2852968243d",
+        });
+        assert_eq!(serde_json::to_value(&keys).unwrap(), json);
+
+        let read = serde_json::from_value::<MachineKeys>(json).unwrap();
+        assert_eq!(
+            read.log_key.expose_secret(),
+            a.derive_log_key().expose_secret(),
+        );
+        assert_eq!(
+            read.session_psk.expose_secret(),
+            a.derive_session_psk(&home).expose_secret(),
+        );
+        assert_eq!(
+            read.cache_secret.expose_secret(),
+            a.derive_cache_secret().expose_secret(),
+        );
+
+        let shown = format!("{keys:?}");
+        for redacted in ["LogKey(..)", "SessionPsk(..)", "CacheSecret(..)"] {
+            assert!(shown.contains(redacted), "{shown}");
+        }
     }
 
     #[test]

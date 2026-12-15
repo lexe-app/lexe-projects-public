@@ -1169,6 +1169,9 @@ mod test {
     use serde_json::json;
 
     use super::*;
+    use crate::api::{
+        AuthRequest, InvalidRequest, SignedPayload, SignedRequest,
+    };
 
     fn writer() -> WriterId {
         WriterId::from_array([1; 16])
@@ -2612,5 +2615,49 @@ mod test {
         let named =
             Connection::named(&both, "ada@example.com", Some(Grant::Mail));
         assert!(matches!(named, Err(Unnamed::Several { .. })));
+    }
+
+    /// A home's key signs both records and requests to the backend, but
+    /// their signatures cover different domains, so neither verifies as the
+    /// other.
+    #[test]
+    fn a_requests_signature_is_never_a_records() {
+        let key = ed25519::KeyPair::from_seed(&[7; 32]);
+        let pk = *key.public_key();
+        let now = 1_795_000_000;
+        let auth = SignedPayload::Auth(AuthRequest {
+            pk,
+            issued_at: now,
+            lifetime_secs: 600,
+        });
+        let request = SignedRequest::sign(&key, &auth);
+        request.verify(now).unwrap();
+        let json = request.payload.as_bytes().to_vec();
+        // `is_signed_by` reads only the JSON and the signature.
+        let as_record = |sig| SignedRecord {
+            sig,
+            json: json.clone(),
+            record: Record {
+                v: Record::VERSION,
+                epoch: 0,
+                writer: writer(),
+                n: 5,
+                at: 1_700_000_000_000,
+                body: Body::Delete { chat: chat() },
+            },
+        };
+
+        // The request's signature, over its JSON, as a record's.
+        assert!(!as_record(request.sig).is_signed_by(&pk));
+
+        // A record's signature over the same JSON, as the request's.
+        let record_sig = SignedRecord::sign_json(&key, &json);
+        assert!(as_record(record_sig).is_signed_by(&pk));
+        let as_request = SignedRequest {
+            sig: record_sig,
+            ..request
+        };
+        let refused = as_request.verify(now).unwrap_err();
+        assert_eq!(refused, InvalidRequest::BadSignature);
     }
 }

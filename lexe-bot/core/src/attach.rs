@@ -1,7 +1,7 @@
 //! Attaching a machine to the account: `lexebot login` on a machine with no
 //! account, approved on a device that is signed in. The two run one Noise
 //! handshake through the backend's mailbox, which learns nothing they say,
-//! and can't make the device hand the agent secret to anyone but the
+//! and can't make the device hand the account's secrets to anyone but the
 //! machine.
 //!
 //! The machine draws an [`AttachSecret`] `K`, from which the flow's
@@ -16,7 +16,7 @@
 //!    prologue `lexe.bot/attach/v1`.
 //! 2. Message 1, machine to device, the handshake's first: [`MachineHello`].
 //! 3. Message 2, device to machine, its second: [`DeviceReply`], which carries
-//!    the agent secret.
+//!    the agent secret `A`, or the machine's [`MachineKeys`] in its place.
 //! 4. Message 3, machine to device, a transport message: [`MachineAnswer`].
 //!
 //! Each payload is JSON, and each message at most [`AttachMessage::MAX_LEN`]
@@ -32,7 +32,7 @@ use snow::{HandshakeState, TransportState};
 
 use crate::{
     ids::{AccountNumber, HomeId},
-    keys::{AgentSecret, AttachSecret},
+    keys::{AgentSecret, AttachSecret, MachineKeys},
     session::noise,
     text,
 };
@@ -54,20 +54,31 @@ pub struct AttachMessage(#[serde(with = "base64_or_bytes")] Vec<u8>);
 pub struct MachineHello {
     pub home: HomeId,
     pub home_pk: ed25519::PublicKey,
+    /// Whether the machine takes [`MachineKeys`] in place of `A`.
+    // compat: Absent from machines before it, which take `A`.
+    #[serde(default)]
+    pub keys: bool,
     /// What the machine calls itself. A device shows and registers
     /// [`Self::shown_name`] instead.
     pub name: String,
 }
 
 /// Message 2: the device adds the machine to its account `account`, whose
-/// key is `account_pk`, hands it the account's agent secret, and asks it to
-/// pair the device's own key, `device_pk`.
+/// key is `account_pk`, hands it the keys a home needs, and asks it to
+/// pair the device's own key, `device_pk`. A device sends the agent secret
+/// `A`, which every machine takes.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DeviceReply {
     pub account: AccountNumber,
     pub account_pk: ed25519::PublicKey,
-    pub agent_secret: AgentSecret,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_secret: Option<AgentSecret>,
     pub device_pk: ed25519::PublicKey,
+    /// The machine's keys in place of `A`, for a machine whose hello
+    /// asks for them ([`MachineHello::keys`]).
+    // compat: Absent from devices before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<MachineKeys>,
 }
 
 /// Message 3: whether the machine's user typed yes.
@@ -248,8 +259,7 @@ mod helpers {
         handshake: &mut HandshakeState,
         payload: &impl Serialize,
     ) -> Result<AttachMessage, AttachError> {
-        // Message 2's JSON holds the agent secret, so no copy of it outlives
-        // the call.
+        // Message 2's JSON holds secrets, so no copy of it outlives the call.
         let mut json =
             Zeroizing::new(Vec::with_capacity(AttachMessage::MAX_LEN));
         serde_json::to_writer(&mut *json, payload).expect("Serializes");
@@ -306,6 +316,7 @@ mod test {
         MachineHello {
             home: HomeId::from_array([1; 16]),
             home_pk: *ed25519::KeyPair::from_seed(&[2; 32]).public_key(),
+            keys: false,
             name: "Max's MacBook".to_owned(),
         }
     }
@@ -314,9 +325,14 @@ mod test {
         DeviceReply {
             account: AccountNumber::new(8029807394).unwrap(),
             account_pk: *ed25519::KeyPair::from_seed(&[3; 32]).public_key(),
-            agent_secret: AgentSecret::new(Secret::new([4; 32])),
+            agent_secret: Some(agent_secret()),
             device_pk: *ed25519::KeyPair::from_seed(&[5; 32]).public_key(),
+            keys: None,
         }
+    }
+
+    fn agent_secret() -> AgentSecret {
+        AgentSecret::new(Secret::new([4; 32]))
     }
 
     /// The machine and the device, each with its copy of `K`.
@@ -342,10 +358,12 @@ mod test {
         assert_eq!(replied.account, reply().account);
         assert_eq!(replied.account_pk, reply().account_pk);
         assert_eq!(replied.device_pk, reply().device_pk);
+        let replied_secret = replied.agent_secret.unwrap();
         assert_eq!(
-            replied.agent_secret.expose_secret(),
-            reply().agent_secret.expose_secret(),
+            replied_secret.expose_secret(),
+            agent_secret().expose_secret(),
         );
+        assert!(replied.keys.is_none());
 
         let three = answering.answer(true);
         let answer = awaiting.read_answer(&three).unwrap();
@@ -409,6 +427,58 @@ mod test {
         assert_eq!(started.err(), Some(AttachError::TooLong));
     }
 
+    /// A hello from a machine before `keys` reads as one that takes `A`.
+    #[test]
+    fn a_hello_says_whether_its_machine_takes_keys() {
+        let mut json = serde_json::to_value(hello()).unwrap();
+        assert_eq!(json["keys"], false);
+        json.as_object_mut().unwrap().remove("keys");
+        let older = serde_json::from_value::<MachineHello>(json.clone());
+        assert_eq!(older.unwrap(), hello());
+
+        json["keys"] = true.into();
+        let read = serde_json::from_value::<MachineHello>(json).unwrap();
+        assert_eq!(
+            read,
+            MachineHello {
+                keys: true,
+                ..hello()
+            }
+        );
+    }
+
+    /// A reply with `A` alone, as every device before `keys` sent and a
+    /// machine before it reads, and one with the machine's keys alone,
+    /// both read.
+    #[test]
+    fn a_reply_reads_with_either_secret() {
+        let json = serde_json::to_value(reply()).unwrap();
+        let fields = json.as_object().unwrap().keys().collect::<Vec<_>>();
+        assert_eq!(
+            fields,
+            ["account", "account_pk", "agent_secret", "device_pk"]
+        );
+        let read = serde_json::from_value::<DeviceReply>(json).unwrap();
+        let secret = read.agent_secret.unwrap();
+        assert_eq!(secret.expose_secret(), agent_secret().expose_secret());
+        assert!(read.keys.is_none());
+
+        let home = hello().home;
+        let with_keys = DeviceReply {
+            agent_secret: None,
+            keys: Some(agent_secret().derive_machine_keys(&home)),
+            ..reply()
+        };
+        let json = serde_json::to_value(&with_keys).unwrap();
+        let fields = json.as_object().unwrap().keys().collect::<Vec<_>>();
+        assert_eq!(fields, ["account", "account_pk", "device_pk", "keys"]);
+        let read = serde_json::from_value::<DeviceReply>(json).unwrap();
+        assert!(read.agent_secret.is_none());
+        let psk = agent_secret().derive_session_psk(&home);
+        let read_psk = read.keys.unwrap().session_psk;
+        assert_eq!(read_psk.expose_secret(), psk.expose_secret());
+    }
+
     #[test]
     fn names_show_cleaned_and_cut() {
         let named = |name: &str| MachineHello {
@@ -429,8 +499,14 @@ mod test {
         assert_eq!(format!("{flow:?}"), "AttachFlow(..)");
         let message = AttachMessage::new(vec![0xab; 3]);
         assert_eq!(format!("{message:?}"), "AttachMessage(3 bytes)");
-        let shown = format!("{:?}", reply());
+        let keys = agent_secret().derive_machine_keys(&hello().home);
+        let both = DeviceReply {
+            keys: Some(keys),
+            ..reply()
+        };
+        let shown = format!("{both:?}");
         assert!(shown.contains("AgentSecret(..)"), "{shown}");
+        assert!(shown.contains("LogKey(..)"), "{shown}");
         assert!(!shown.contains("0404"), "{shown}");
     }
 }
