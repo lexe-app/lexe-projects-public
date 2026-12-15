@@ -3,9 +3,10 @@
 
 use std::iter;
 
-use lexe_bot_core::log::{erase, model::Rejection};
+use lexe_bot_core::log::{BlobRef, erase, model::Rejection};
 
 use super::*;
+use crate::test_utils::Logged;
 
 /// Longer than a device waits, in tests, for the log to stand still before
 /// it plans a purge.
@@ -620,6 +621,117 @@ async fn a_long_chat_is_erased_in_several_purges() {
         .until("live", |w| w.sync() == Some(&SyncState::Live))
         .await;
     assert_eq!(watch.errors, []);
+}
+
+/// A record owed that this release can't husk, a request whose model's id
+/// is too long for its husk, is set aside with one warning: the device
+/// erases what else is owed, but not the file the record refers to, and
+/// goes on to erase a chat deleted later.
+#[tokio::test]
+async fn a_record_that_cant_be_husked_is_set_aside() {
+    let (logged, _capture) = Logged::capture();
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let writer = Writer::of(&a);
+    let account = writer.account;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let file = BlobRef {
+        hash: BlobHash::from_array([7; 32]),
+        name: None,
+        media_type: "image/png".to_owned(),
+        size: 1,
+        rest: Default::default(),
+    };
+
+    // Owed: chat `before`'s record, the request for chat `held`, and the
+    // message in it, both with the file. `held`'s own record holds nothing.
+    let before = ChatId::from_rng(&mut SysRng::new());
+    let held = ChatId::from_rng(&mut SysRng::new());
+    let mut owed = Vec::new();
+    {
+        let mut servers = platform.servers();
+        let mut write = |writer_id: WriterId, body, is_owed: bool| {
+            writer.write(&mut servers, writer_id, body);
+            if is_owed {
+                owed.push(servers.logs[&account].len() as u64);
+            }
+        };
+        let chat = |chat, title: &str| Body::Chat {
+            chat,
+            home,
+            title: title.to_owned(),
+            model: None,
+            re: None,
+        };
+        write(home.into(), chat(before, "Before"), true);
+        let request = Request::NewChat {
+            chat: held,
+            text: "Hi".to_owned(),
+            attachments: vec![file.clone()],
+            model: Some(ModelId("m".repeat(PurgeRequest::MAX_HUSK_LEN))),
+            tz: None,
+        };
+        let asked = Body::Request {
+            home,
+            chat: None,
+            request,
+            run: None,
+        };
+        write(Writer::device(), asked, true);
+        write(home.into(), chat(held, ""), false);
+        let payload = Payload::User {
+            text: "Hi".to_owned(),
+            attachments: vec![file.clone()],
+            author: home.into(),
+            from: None,
+            tz: None,
+        };
+        let node = Node {
+            id: NodeId::from_rng(&mut SysRng::new()),
+            chat: held,
+            parent: None,
+            at: 1_700_000_000_000,
+            re: None,
+            payload,
+            harness: None,
+        };
+        write(home.into(), Body::Node(node), true);
+        for chat in [before, held] {
+            write(Writer::device(), Body::Delete { chat }, false);
+        }
+        servers.blobs.insert((account, file.hash), vec![1]);
+        let model = writer.read(&servers);
+        assert_eq!(model.owed().seqs(), &BTreeSet::from_iter(owed.clone()));
+    }
+
+    // The request stays owed, with the file.
+    let (first, request, message) = (owed[0], owed[1], owed[2]);
+    let left = |s: &Servers| {
+        let owed = writer.read(s).owed();
+        assert_eq!(owed.seqs(), &BTreeSet::from([request]));
+        assert_eq!(owed.blobs().collect::<Vec<_>>(), [&file.hash]);
+        assert!(s.blobs.contains_key(&(account, file.hash)));
+    };
+    servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
+        .await;
+    assert_eq!(purges(&writer, &platform.servers()), [[first, message]]);
+    left(&platform.servers());
+
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+    a.dispatch(Intent::Delete {
+        chat: chat.to_string(),
+    });
+    servers_hold(&platform, "the next", |s| purges(&writer, s).len() == 2)
+        .await;
+    left(&platform.servers());
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    assert_eq!(watch.errors, []);
+    let logged = logged.text();
+    let warned = logged.lines().filter(|line| line.contains("Can't erase"));
+    let warned = warned.collect::<Vec<_>>();
+    assert_eq!(warned, [" message=Can't erase: a husk is too long"]);
 }
 
 /// That `client` took its purge, let go, as landed once it landed late: it

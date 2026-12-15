@@ -11,6 +11,11 @@
 //! one `POST /v1/log/purge`, and once lexe.bot takes it the device puts the
 //! husks in place of the entries it holds whole.
 //!
+//! A record owed that this release can't husk, such as one whose husk would
+//! be too long, is set aside until the account is next unlocked, with a
+//! warning, and the device plans without it and the files it refers to
+//! ([`AccountState::aside`]).
+//!
 //! - 409 `LogMoved`: the log grew since the device read it. The device reads
 //!   on, then plans again, in the purge's place.
 //! - No answer: the purge may have landed. The device connects again and,
@@ -34,6 +39,7 @@
 //! anything else refuses the log. What is left to fetch is found again at
 //! each start: a number a purge names whose entry is no husk.
 //!
+//! [`AccountState::aside`]: crate::account::AccountState::aside
 //! [`AccountState::let_go`]: crate::account::AccountState::let_go
 //! [`Model::owed`]: lexe_bot_core::log::model::Model::owed
 
@@ -91,8 +97,9 @@ enum Unmade {
     /// An entry kept by hash is a husk on the server already, by a purge the
     /// device hasn't read yet.
     Erased,
-    /// This release can't husk a record that its model owes.
-    Fault(&'static str),
+    /// This release can't husk records that its model owes: each, by its
+    /// number, with why.
+    Faults(Vec<(u64, &'static str)>),
 }
 
 impl Erasing {
@@ -189,7 +196,7 @@ impl Ctx {
         };
         let seqs = named(&seqs);
         let stale = self.read_account(|account| {
-            let owed = account.state.model.owed();
+            let owed = account.state.owed();
             !seqs.iter().all(|seq| owed.seqs().contains(seq))
         })?;
         if stale {
@@ -200,6 +207,11 @@ impl Ctx {
             Some(planned) if planned.n == n => planned,
             _ => match self.make_husks(sync, seqs).await? {
                 Ok((held, husks)) => Planned { n, held, husks },
+                // It names what is set aside now.
+                Err(Unmade::Faults(faults)) => {
+                    self.set_aside(faults);
+                    return self.plan(sync, erasing, true).await;
+                }
                 Err(unmade) => return Ok(self.unmade(unmade, sync, erasing)),
             },
         };
@@ -307,25 +319,29 @@ impl Ctx {
 
     /// Plans a purge of what is owed, as many records as one takes, in the
     /// outbox's purge's place if `again`. With nothing owed, the outbox's
-    /// purge goes.
+    /// purge goes. Records it can't husk are set aside, and it plans again
+    /// without them.
     async fn plan(
         &self,
         sync: &Sync,
         erasing: &mut Erasing,
         again: bool,
     ) -> Result<Option<Ended>, TaskError> {
-        let batch =
-            self.read_account(|account| account.state.model.owed().batch())?;
-        if batch.is_empty() {
-            if again {
-                self.let_go_purge(sync);
+        let (batch, held, husks) = loop {
+            let batch =
+                self.read_account(|account| account.state.owed().batch())?;
+            if batch.is_empty() {
+                if again {
+                    self.let_go_purge(sync);
+                }
+                return Ok(None);
             }
-            return Ok(None);
-        }
-        let seqs = batch.seqs().iter().copied().collect();
-        let (held, husks) = match self.make_husks(sync, seqs).await? {
-            Ok(husked) => husked,
-            Err(unmade) => return Ok(self.unmade(unmade, sync, erasing)),
+            let seqs = batch.seqs().iter().copied().collect();
+            match self.make_husks(sync, seqs).await? {
+                Ok((held, husks)) => break (batch, held, husks),
+                Err(Unmade::Faults(faults)) => self.set_aside(faults),
+                Err(unmade) => return Ok(self.unmade(unmade, sync, erasing)),
+            }
         };
 
         let now = self.platform.now_ms();
@@ -385,18 +401,27 @@ impl Ctx {
                 return Some(Ended::Refused(helpers::refused(Self::DIFFERS))),
             // The purge that erased it is on its way.
             Unmade::Erased => erasing.moved = Some(sync.replica),
-            Unmade::Fault(why) => {
-                tracing::warn!("Can't erase: {why}");
-                erasing.stopped = true;
-                erasing.plan_at = None;
-            }
+            Unmade::Faults(_) => unreachable!("Set aside, then planned again"),
         }
         None
     }
 
+    /// Sets aside the owed records that this release can't husk, each with
+    /// why, until the account is next unlocked: as none is husked again,
+    /// each is warned of once.
+    fn set_aside(&self, faults: Vec<(u64, &'static str)>) {
+        for (_, why) in &faults {
+            tracing::warn!("Can't erase: {why}");
+        }
+        self.update_account(|account| {
+            let seqs = faults.iter().map(|(seq, _)| *seq);
+            account.state.aside.extend(seqs);
+        });
+    }
+
     /// The replica's entries at `seqs`, ascending, and the husk of each,
     /// sealed: of what the replica holds, or of the server's entry, for one
-    /// it keeps only by hash.
+    /// it keeps only by hash. Or else each that this release can't husk.
     async fn make_husks(
         &self,
         sync: &Sync,
@@ -413,13 +438,14 @@ impl Ctx {
 
         let keys = self.read_account(|account| account.keys.clone())?;
         let mut husks = Vec::with_capacity(held.len());
-        let mut unmade = None;
+        let (mut faults, mut unmade) = (Vec::new(), None);
         let mut each = held.iter();
         self.in_slices(|| {
             self.slice(&mut each, |kept| {
                 if unmade.is_none() {
                     match sync.husk(&keys, kept, &fetched) {
                         Ok(husk) => husks.push(husk),
+                        Err(Unmade::Faults(more)) => faults.extend(more),
                         Err(e) => unmade = Some(e),
                     }
                 }
@@ -428,6 +454,7 @@ impl Ctx {
         .await;
         Ok(match unmade {
             Some(unmade) => Err(unmade),
+            None if !faults.is_empty() => Err(Unmade::Faults(faults)),
             None => Ok((held, husks)),
         })
     }
@@ -543,6 +570,7 @@ impl Sync {
         fetched: &BTreeMap<u64, LogEntry>,
     ) -> Result<SealedHusk, Unmade> {
         let seq = kept.seq;
+        let fault = |why: &'static str| Unmade::Faults(vec![(seq, why)]);
         let sealed = match &kept.data {
             KeptData::Signed(sealed) => sealed,
             KeptData::Uncounted { hash } => {
@@ -564,22 +592,22 @@ impl Sync {
                 sealed
             }
             KeptData::Unsigned { .. } =>
-                return Err(Unmade::Fault("an unsigned record is owed")),
+                return Err(fault("an unsigned record is owed")),
         };
         let signed = self
             .log_key
             .open_record(sealed)
-            .map_err(|_| Unmade::Fault("an owed record doesn't open"))?;
+            .map_err(|_| fault("an owed record doesn't open"))?;
         let hash =
             erase::entry_hash(&self.account_pk, seq, sealed, Some(&signed));
         let record = erase::husk(&signed, seq, hash)
-            .ok_or(Unmade::Fault("an owed record has nothing to erase"))?;
+            .ok_or_else(|| fault("an owed record has nothing to erase"))?;
         let husk = keys
             .log
             .seal_record(&mut SysRng::new(), &keys.account, &record)
             .ok()
             .filter(|husk| husk.len() <= PurgeRequest::MAX_HUSK_LEN)
-            .ok_or(Unmade::Fault("a husk is too long"))?;
+            .ok_or_else(|| fault("a husk is too long"))?;
         Ok(SealedHusk {
             seq,
             data: SealedRecord(husk),

@@ -27,6 +27,7 @@ use lexe_bot_core::{
         HomeKind as LogHomeKind, Lossless, MAX_ATTACHMENTS, MAX_MEMORY_LEN,
         Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
         Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
+        erase::Owed,
         model::{
             Accepted, Chat, Model, NotApplied, PendingRequest, Rejection, Skip,
         },
@@ -210,6 +211,10 @@ pub(crate) struct AccountState {
     /// The entries that a purge named while the replica held them whole:
     /// their husks are yet to be fetched.
     pub unfetched: BTreeSet<u64>,
+    /// The owed records that this release can't husk, set aside until the
+    /// account is next unlocked so that the rest can be erased
+    /// ([`Self::owed`]).
+    pub aside: BTreeSet<u64>,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
@@ -743,6 +748,7 @@ impl AccountState {
             replica_bytes: 0,
             husks: BTreeSet::new(),
             unfetched: BTreeSet::new(),
+            aside: BTreeSet::new(),
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
             live: Vec::new(),
@@ -1643,6 +1649,12 @@ impl AccountState {
     /// anything, which goes by itself.
     pub fn outbox_purge(&self) -> Option<&Outgoing> {
         self.outbox.first().filter(|mine| mine.purges())
+    }
+
+    /// What this device owes to erase, but the records it set aside
+    /// ([`Self::aside`]) and the files they refer to.
+    pub fn owed(&self) -> Owed {
+        self.model.owed_except(&self.aside)
     }
 
     /// Puts a purge of `body` in place of the outbox's purge, with its `n`,

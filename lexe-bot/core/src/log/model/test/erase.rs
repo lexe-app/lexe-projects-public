@@ -620,7 +620,8 @@ fn a_fork_keeps_what_it_shows() {
 /// What a log owes: a deleted chat's records that hold content, rejected
 /// ones and an answer placed before its request included; a home's
 /// memories from before it was cleared, whoever wrote them; and the files
-/// that only those refer to.
+/// that only those refer to. With records set aside, it owes neither them
+/// nor the files they refer to.
 #[test]
 fn what_a_log_owes() {
     let file = |byte| BlobRef {
@@ -677,6 +678,11 @@ fn what_a_log_owes() {
     assert_eq!(owed.seqs(), &BTreeSet::from(seqs));
     let blobs = owed.blobs().copied().collect::<Vec<_>>();
     assert_eq!(blobs, [file(1).hash]);
+
+    let owed = log.model.owed_except(&BTreeSet::from([asked, sent]));
+    let seqs = [m1, m2.0, titled, first, early, late];
+    assert_eq!(owed.seqs(), &BTreeSet::from(seqs));
+    assert_eq!(owed.blobs().count(), 0);
 }
 
 /// A purge is a device's, and names numbers below its own, ascending and

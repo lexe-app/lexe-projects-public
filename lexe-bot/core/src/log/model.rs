@@ -1454,6 +1454,13 @@ impl Model {
     /// each `memory` record that holds content, of a home cleared since;
     /// and each file that only those refer to.
     pub fn owed(&self) -> Owed {
+        self.owed_except(&BTreeSet::new())
+    }
+
+    /// What [`Self::owed`] says, but for the records at `aside` and each
+    /// file that one of them refers to: what a device can still erase, once
+    /// it sets aside the records it can't.
+    pub fn owed_except(&self, aside: &BTreeSet<u64>) -> Owed {
         // The nodes a chat not deleted reaches: its own, its head, and their
         // ancestors, whatever chat they are of.
         let mut reached = BTreeSet::new();
@@ -1482,7 +1489,8 @@ impl Model {
             let cleared = index.cleared.get(home).copied().unwrap_or(0);
             seqs.range(..cleared)
         });
-        let seqs = deleted.chain(cleared).copied().collect::<BTreeSet<_>>();
+        let seqs = deleted.chain(cleared).filter(|seq| !aside.contains(*seq));
+        let seqs = seqs.copied().collect::<BTreeSet<_>>();
         let blobs = index
             .blobs
             .iter()
