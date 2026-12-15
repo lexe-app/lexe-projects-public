@@ -110,6 +110,65 @@ fn send(client: &Client, chat: ChatId) {
     });
 }
 
+/// Has `client` let its purge of `chat` go: the first send goes
+/// unanswered and stays on its way, the second is refused, and a message
+/// to `other` is written behind it, whose append is held.
+async fn let_purge_go(
+    client: &Client,
+    platform: &TestPlatform,
+    chat: ChatId,
+    other: ChatId,
+) {
+    {
+        let mut servers = platform.servers();
+        servers.delay_purge = true;
+        refuse_purges(&mut servers);
+    }
+    client.dispatch(Intent::Delete {
+        chat: chat.to_string(),
+    });
+    servers_hold(platform, "the refusal", |s| purges_sent(s) == 2).await;
+    platform.servers().hold_appends = true;
+    send(client, other);
+    servers_hold(platform, "the append", appending).await;
+    assert_eq!(let_go(client), 1);
+}
+
+/// Stops `client`'s device while its append is held, which then goes
+/// unanswered, and starts it again from what it stored, until it appends
+/// its outbox again, held.
+async fn restart(
+    client: Client,
+    watch: Watch,
+    platform: &Arc<TestPlatform>,
+) -> (Client, Watch) {
+    let held = |s: &Servers| {
+        let held = s.held.iter();
+        held.filter(|url| url.ends_with("/log/append")).count()
+    };
+    let before = held(&platform.servers());
+    drop((client, watch));
+    {
+        let mut servers = platform.servers();
+        servers.kill_bot(Down::Unanswered);
+        servers.hold_appends = false;
+    }
+    let lost = |s: &Servers| {
+        s.unanswered.iter().any(|url| url.ends_with("/log/append"))
+    };
+    servers_hold(platform, "the lost append", lost).await;
+    {
+        let mut servers = platform.servers();
+        servers.bot_down = None;
+        servers.hold_appends = true;
+    }
+
+    let client = Client::new(config(), platform.clone());
+    let watch = Watch::new(&client);
+    servers_hold(platform, "the append again", |s| held(s) > before).await;
+    (client, watch)
+}
+
 /// Whether `device`'s replica holds husks at each of `seqs`.
 async fn holds_husks(
     device: &TestPlatform,
@@ -604,20 +663,7 @@ async fn a_purge_let_go_that_lands_late_is_taken_as_landed() {
     let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
     let (other, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
 
-    {
-        let mut servers = platform.servers();
-        servers.delay_purge = true;
-        refuse_purges(&mut servers);
-    }
-    a.dispatch(Intent::Delete {
-        chat: chat.to_string(),
-    });
-    servers_hold(&platform, "the refusal", |s| purges_sent(s) == 2).await;
-    platform.servers().hold_appends = true;
-    send(&a, other);
-    servers_hold(&platform, "the append", appending).await;
-    assert_eq!(let_go(&a), 1);
-
+    let_purge_go(&a, &platform, chat, other).await;
     land_late(&platform);
     landed_late(&a, &platform, &mut watch, home).await;
 }
@@ -658,6 +704,60 @@ async fn a_purge_let_go_for_a_message_behind_it_is_taken_as_landed() {
     landed_late(&a, &platform, &mut watch, home).await;
 }
 
+/// A purge let go as a message is written, with the device stopped and
+/// started again before the purge lands late: the device knows it from
+/// what it stored, and takes it as landed.
+#[tokio::test]
+async fn a_purge_let_go_that_lands_after_a_restart_is_taken_as_landed() {
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+    let (other, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+
+    let_purge_go(&a, &platform, chat, other).await;
+    let (a, mut watch) = restart(a, watch, &platform).await;
+    land_late(&platform);
+    landed_late(&a, &platform, &mut watch, home).await;
+}
+
+/// That `client`, whose append is held, forgets its purge let go, which
+/// never lands, once the append lands; and that a new purge, of a new `n`,
+/// erases the chat at the next connection.
+async fn forgotten(
+    client: &Client,
+    platform: &TestPlatform,
+    writer: &Writer,
+    watch: &mut Watch,
+) {
+    {
+        let mut servers = platform.servers();
+        servers.delayed.clear();
+        servers.hold_appends = false;
+    }
+    poll_until("forgotten", async || let_go(client) == 0).await;
+    poll_until("the outbox", async || outbox(client) == 0).await;
+
+    // The next connection erases the chat.
+    {
+        let mut servers = platform.servers();
+        servers.refuse_on = None;
+        servers.live.clear();
+    }
+    servers_hold(platform, "the purge", |s| purges(writer, s).len() == 1).await;
+    let records = purge_records(writer, &platform.servers());
+    let [(let_go_n, named), (n, _)] = &records[..] else {
+        panic!("Not two purges: {records:?}");
+    };
+    assert!(named.is_empty());
+    assert!(n > let_go_n);
+    assert!(writer.read(&platform.servers()).owed().is_empty());
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    assert_eq!(watch.errors, []);
+}
+
 /// A purge let go that never lands is forgotten once the replica holds the
 /// entry it would have been, and a new purge, of a new `n`, erases the
 /// chat later.
@@ -670,44 +770,23 @@ async fn a_purge_let_go_that_never_lands_is_forgotten() {
     let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
     let (other, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
 
-    {
-        let mut servers = platform.servers();
-        servers.delay_purge = true;
-        refuse_purges(&mut servers);
-    }
-    a.dispatch(Intent::Delete {
-        chat: chat.to_string(),
-    });
-    servers_hold(&platform, "the refusal", |s| purges_sent(s) == 2).await;
-    platform.servers().hold_appends = true;
-    send(&a, other);
-    servers_hold(&platform, "the append", appending).await;
-    assert_eq!(let_go(&a), 1);
-    {
-        let mut servers = platform.servers();
-        servers.delayed.clear();
-        servers.hold_appends = false;
-    }
-    poll_until("forgotten", async || let_go(&a) == 0).await;
-    poll_until("the outbox", async || outbox(&a) == 0).await;
+    let_purge_go(&a, &platform, chat, other).await;
+    forgotten(&a, &platform, &writer, &mut watch).await;
+}
 
-    // The next connection erases the chat.
-    {
-        let mut servers = platform.servers();
-        servers.refuse_on = None;
-        servers.live.clear();
-    }
-    servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
-        .await;
-    let records = purge_records(&writer, &platform.servers());
-    let [(let_go_n, named), (n, _)] = &records[..] else {
-        panic!("Not two purges: {records:?}");
-    };
-    assert!(named.is_empty());
-    assert!(n > let_go_n);
-    assert!(writer.read(&platform.servers()).owed().is_empty());
-    watch
-        .until("live", |w| w.sync() == Some(&SyncState::Live))
-        .await;
-    assert_eq!(watch.errors, []);
+/// The same, with the device stopped and started again before its append
+/// lands: it knows the purge it let go from what it stored until then.
+#[tokio::test]
+async fn a_purge_let_go_before_a_restart_that_never_lands_is_forgotten() {
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let writer = Writer::of(&a);
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+    let (other, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+
+    let_purge_go(&a, &platform, chat, other).await;
+    let (a, mut watch) = restart(a, watch, &platform).await;
+    assert_eq!(let_go(&a), 1);
+    forgotten(&a, &platform, &writer, &mut watch).await;
 }
