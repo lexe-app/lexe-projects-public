@@ -1,6 +1,7 @@
 //! Adding a computer from its link: the device reads what the computer asks
 //! only once the account follows the log, and refuses a computer that names
-//! a home the account has.
+//! a home the account has, or whose `lexebot` can't take its home's keys.
+//! It sends a computer it adds those keys, never `A`.
 
 use lexe_bot_core::{
     attach::{AttachFlow, MachineAttach, MachineHello},
@@ -8,7 +9,7 @@ use lexe_bot_core::{
 };
 
 use super::*;
-use crate::view::AttachState;
+use crate::view::{AttachState, ErrorView};
 
 /// The name each computer asks to be added as.
 const NAME: &str = "Studio desktop";
@@ -165,6 +166,89 @@ async fn ends_as_not_valid_when_the_backend_has_the_home() {
     assert_eq!(platform.servers().homes[&laptop].name, "Laptop");
 }
 
+/// A computer added is sent its home's keys and not `A`, and registered
+/// with its home key.
+#[tokio::test]
+async fn adds_a_computer_with_its_keys_alone() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    watch.until("live", live).await;
+
+    let home = HomeId::from_rng(&mut SysRng::new());
+    let home_key = HomeKey::from_rng(&mut SysRng::new());
+    let link = computer_with(&platform, home, &home_key, true);
+    client.dispatch(Intent::OpenAttach { link });
+    let asking = AttachState::Asking {
+        name: NAME.to_owned(),
+    };
+    watch
+        .until("the computer asks", |w| attach(w) == Some(&asking))
+        .await;
+    client.dispatch(Intent::ApproveAttach);
+    let added = AttachState::Added {
+        name: NAME.to_owned(),
+    };
+    watch.until("added", |w| attach(w) == Some(&added)).await;
+
+    let servers = platform.servers();
+    let put = &servers.homes[&home];
+    assert_eq!(put.pk, Some(*home_key.public_key()));
+    assert!(put.new);
+    let [sent] = servers.sent_keys.values().collect::<Vec<_>>()[..] else {
+        panic!("Sent keys to {} computers", servers.sent_keys.len());
+    };
+    let theirs = Writer::of(&client).agent.derive_machine_keys(&home);
+    let same = [
+        (sent.log_key.expose_secret(), theirs.log_key.expose_secret()),
+        (
+            sent.session_psk.expose_secret(),
+            theirs.session_psk.expose_secret(),
+        ),
+        (
+            sent.cache_secret.expose_secret(),
+            theirs.cache_secret.expose_secret(),
+        ),
+    ];
+    assert!(same.iter().all(|(sent, theirs)| sent == theirs));
+}
+
+/// A computer whose `lexebot` asks for `A`, as one older than its home's
+/// keys does, is refused before it shows, with what to do about it. The
+/// device writes it no reply, and neither registers nor records it.
+#[tokio::test]
+async fn refuses_a_computer_whose_lexebot_is_too_old() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    watch.until("live", live).await;
+
+    let home = HomeId::from_rng(&mut SysRng::new());
+    let home_key = HomeKey::from_rng(&mut SysRng::new());
+    let asked = platform.servers().urls.len();
+    client.dispatch(Intent::OpenAttach {
+        link: computer_with(&platform, home, &home_key, false),
+    });
+    let failed = AttachState::Failed {
+        error: ErrorView::lexebot_outdated(),
+    };
+    watch.until("refused", |w| attach(w) == Some(&failed)).await;
+    tokio::time::sleep(SETTLE).await;
+
+    let servers = platform.servers();
+    let urls = &servers.urls[asked..];
+    let wrote = |url: &String| {
+        url.contains("/v1/attach/2")
+            || url.contains("/v1/homes/")
+            || url.ends_with("/v1/log/append")
+    };
+    assert!(!urls.iter().any(wrote), "{urls:?}");
+    assert!(servers.sent_keys.is_empty());
+    assert!(!servers.homes.contains_key(&home));
+    drop(servers);
+    assert!(!shows(home)(&watch));
+}
+
 /// Signs up, then locks and unlocks while the log's reads wait, so the
 /// account is unlocked but doesn't follow the log until they are let
 /// through.
@@ -186,12 +270,24 @@ async fn unlocked_behind() -> (Client, Arc<TestPlatform>, Watch) {
 /// The link of a computer that asks to be added as `home`, whose first
 /// message the mailbox holds, and which answers a reply with yes.
 pub(super) fn computer(platform: &TestPlatform, home: HomeId) -> Secret {
+    let home_key = HomeKey::from_rng(&mut SysRng::new());
+    computer_with(platform, home, &home_key, true)
+}
+
+/// [`computer`], with `home_key`, whose `lexebot` takes its home's keys if
+/// `keys`, and asks for `A` if not.
+fn computer_with(
+    platform: &TestPlatform,
+    home: HomeId,
+    home_key: &HomeKey,
+    keys: bool,
+) -> Secret {
     let rng = &mut SysRng::new();
     let secret = AttachSecret::from_rng(rng);
     let hello = MachineHello {
         home,
-        home_pk: *HomeKey::from_rng(rng).public_key(),
-        keys: false,
+        home_pk: *home_key.public_key(),
+        keys,
         name: NAME.to_owned(),
     };
     let (machine, message) =

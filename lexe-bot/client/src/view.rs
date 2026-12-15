@@ -687,6 +687,13 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
+    /// A computer asked to be added by a `lexebot` too old to take its
+    /// home's keys.
+    pub(crate) fn lexebot_outdated() -> Self {
+        let message = "Update lexebot on that computer, then try again.";
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// Why the session ended: lexe.bot said its account was deleted.
     pub(crate) fn account_deleted() -> Self {
         Self::new(ErrorKind::AccountDeleted, "This account was deleted.")

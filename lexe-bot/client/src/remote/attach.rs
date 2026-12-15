@@ -1,8 +1,10 @@
 //! Adding a computer to the account: this device's end of the handshake
 //! that `lexebot login` starts ([`lexe_bot_core::attach`]). The device reads
-//! what the computer asks, and replies once its user taps to add it. It
-//! registers the computer, and writes its `home` record, only once the
-//! computer's user typed yes there.
+//! what the computer asks, and replies once its user taps to add it, with
+//! the keys of the computer's home, never `A`, so it refuses a computer
+//! whose `lexebot` can't take them. It registers the computer with its home
+//! key, and writes its `home` record, only once the computer's user typed
+//! yes there.
 
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use serde_json::Map;
 use crate::{
     account::Asking,
     remote::{Ctx, TaskError, http::ApiError},
-    view::AttachState,
+    view::{AttachState, ErrorView},
 };
 
 /// Why a flow ended short of adding its computer.
@@ -43,6 +45,10 @@ impl Ctx {
             let rng = &mut SysRng::new();
             let read = DeviceAttach::read_hello(rng, &secret, &hello);
             let (device, hello) = read.map_err(|_| Ended::Expired)?;
+            if !hello.keys {
+                let outdated = ErrorView::lexebot_outdated();
+                return Err(Ended::Failed(TaskError::Other(outdated)));
+            }
             // Adding a computer that names a home of the account would
             // rename that home at the server, though the log refuses the
             // new `home` record.
@@ -81,9 +87,13 @@ impl Ctx {
             let reply = self.with_keys(|keys| DeviceReply {
                 account,
                 account_pk: *keys.account.public_key(),
-                agent_secret: Some(keys.seed.derive_agent_secret()),
+                agent_secret: None,
                 device_pk,
-                keys: None,
+                keys: Some(
+                    keys.seed
+                        .derive_agent_secret()
+                        .derive_machine_keys(&hello.home),
+                ),
             })?;
             let (awaiting, message) =
                 device.reply(&reply).map_err(|_| Ended::Expired)?;
@@ -117,8 +127,9 @@ impl Ctx {
         self.update_account(|account| account.state.attach_held_out(n));
     }
 
-    /// Registers the machine home `hello` asks for as `name`, as a new one,
-    /// then writes its `home` record, which the outbox adds to the log.
+    /// Registers the machine home `hello` asks for as `name`, as a new one
+    /// with its home key, then writes its `home` record, which the outbox
+    /// adds to the log.
     async fn add_machine(
         &self,
         hello: &MachineHello,
@@ -130,7 +141,7 @@ impl Ctx {
             kind: HomeKind::Machine,
             name: name.to_owned(),
             new: true,
-            pk: None,
+            pk: Some(hello.home_pk),
         };
         let path = format!("/homes/{home}");
         self.bot

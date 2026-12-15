@@ -16,7 +16,7 @@
 //!    prologue `lexe.bot/attach/v1`.
 //! 2. Message 1, machine to device, the handshake's first: [`MachineHello`].
 //! 3. Message 2, device to machine, its second: [`DeviceReply`], which carries
-//!    the agent secret `A`, or the machine's [`MachineKeys`] in its place.
+//!    the machine's [`MachineKeys`], never the agent secret `A`.
 //! 4. Message 3, machine to device, a transport message: [`MachineAnswer`].
 //!
 //! Each payload is JSON, and each message at most [`AttachMessage::MAX_LEN`]
@@ -65,12 +65,13 @@ pub struct MachineHello {
 
 /// Message 2: the device adds the machine to its account `account`, whose
 /// key is `account_pk`, hands it the keys a home needs, and asks it to
-/// pair the device's own key, `device_pk`. A device sends the agent secret
-/// `A`, which every machine takes.
+/// pair the device's own key, `device_pk`. A device sends [`Self::keys`],
+/// and refuses a machine whose hello doesn't ask for them.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DeviceReply {
     pub account: AccountNumber,
     pub account_pk: ed25519::PublicKey,
+    /// The agent secret `A`, which only devices before [`Self::keys`] sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_secret: Option<AgentSecret>,
     pub device_pk: ed25519::PublicKey,

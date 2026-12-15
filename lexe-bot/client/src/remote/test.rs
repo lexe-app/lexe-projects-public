@@ -49,7 +49,7 @@ use lexe_bot_core::{
     },
     keys::{
         AgentSecret, AuthSecret, BotSeed, HomeKey, InvalidRecoveryCode,
-        KdfParams, RecoveryCode, SealedSeed, SessionPsk,
+        KdfParams, MachineKeys, RecoveryCode, SealedSeed, SessionPsk,
     },
     log::{
         Body, Connection, ConnectionProvider as WireProvider,
@@ -244,6 +244,8 @@ struct Servers {
     machines: BTreeMap<String, MachineAttach>,
     /// The computers' answers, message 3, by their flow's id in hex.
     answers: BTreeMap<String, AttachMessage>,
+    /// The keys each computer was sent, by its flow's id in hex.
+    sent_keys: BTreeMap<String, MachineKeys>,
     host: Option<FakeHost>,
     /// lexe.cloud's key host, which the control plane offers.
     key_host: FakeKeyHost,
@@ -1636,7 +1638,7 @@ impl Servers {
             desktop: None,
             alarm: None,
             deleted: None,
-            has_key: false,
+            has_key: request.pk.is_some(),
         };
         self.homes.insert(home, request);
         Ok(json!(status))
@@ -1675,7 +1677,7 @@ impl Servers {
 
     /// Takes the device's reply to a flow's computer, which answers yes.
     /// 404 for a flow without a computer, or one replied to already; 400
-    /// for a reply without the agent secret, or with the machine's keys.
+    /// for a reply with the agent secret, or without the home's keys.
     fn reply_attach(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         bot_account(bearer)?;
         let AttachWrite { flow, message } = parse(body)?;
@@ -1684,10 +1686,11 @@ impl Servers {
             return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
         };
         let (reply, answering) = machine.read_reply(&message).unwrap();
-        if reply.agent_secret.is_none() || reply.keys.is_some() {
+        let (None, Some(keys)) = (reply.agent_secret, reply.keys) else {
             let msg = "Not the reply this computer takes";
             return Err(refused(400, BotErrorKind::Rejection, msg));
-        }
+        };
+        self.sent_keys.insert(flow.clone(), keys);
         self.answers.insert(flow, answering.answer(true));
         Ok(json!({}))
     }
