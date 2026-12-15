@@ -137,6 +137,7 @@ async fn ends_as_not_valid_when_the_backend_has_the_home() {
         kind: HomeKind::Machine,
         name: "Laptop".to_owned(),
         new: false,
+        pk: None,
     };
     platform.servers().homes.insert(laptop, put);
     client.dispatch(Intent::OpenAttach {
@@ -190,6 +191,7 @@ pub(super) fn computer(platform: &TestPlatform, home: HomeId) -> Secret {
     let hello = MachineHello {
         home,
         home_pk: *HomeKey::from_rng(rng).public_key(),
+        keys: false,
         name: NAME.to_owned(),
     };
     let (machine, message) =

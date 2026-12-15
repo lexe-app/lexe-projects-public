@@ -56,6 +56,12 @@ pub enum NotAdded {
     /// The flow ended at the mailbox before the machine answered.
     #[error("The link ran out. Run lexebot login again.")]
     Expired,
+    /// The device's reply held no agent secret.
+    #[error(
+        "That device sent no key this lexebot can use. Update lexebot, then \
+         run `lexebot login` again."
+    )]
+    NoAgentSecret,
     /// The log didn't name the home within [`RECORD_WAIT`].
     #[error(
         "Your device didn't finish adding this computer. Look at it for why, \
@@ -156,6 +162,7 @@ async fn handshake(
     let hello = MachineHello {
         home,
         home_pk: *home_key.public_key(),
+        keys: false,
         name: login.name.clone(),
     };
     let name = hello
@@ -170,6 +177,11 @@ async fn handshake(
     let (reply, answering) = machine
         .read_reply(&reply)
         .map_err(|e| anyhow!(e).context(NotAdded::Declined))?;
+    // Answering no ends the device's flow at once, with nothing added.
+    let Some(agent_secret) = reply.agent_secret else {
+        let _ = mailbox.answer(answering.answer(false)).await;
+        return Err(NotAdded::NoAgentSecret.into());
+    };
     let approved = person.approves(reply.account);
     let accept = matches!(approved, Ok(true));
     let answered = mailbox.answer(answering.answer(accept)).await;
@@ -189,7 +201,7 @@ async fn handshake(
         connect_url: None,
     };
     let kept = Kept {
-        secret: reply.agent_secret,
+        secret: agent_secret,
         home_key,
     };
     recorded(&config, &kept).await?;

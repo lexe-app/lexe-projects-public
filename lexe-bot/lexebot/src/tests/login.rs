@@ -78,6 +78,7 @@ async fn login_makes_a_home_and_logout_unmakes_it() {
         kind: HomeKind::Machine,
         name: "Test machine".to_owned(),
         new: false,
+        pk: None,
     };
     assert_eq!(backend.homes(), BTreeMap::from([(home, put)]));
 

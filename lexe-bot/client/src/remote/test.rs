@@ -1503,6 +1503,7 @@ impl Servers {
                 .deleted
                 .clone()
                 .filter(|_| put.kind == HomeKind::Cloud),
+            has_key: false,
         });
         let found = &self.accounts[&account];
         Ok(json!(BotAccount {
@@ -1635,6 +1636,7 @@ impl Servers {
             desktop: None,
             alarm: None,
             deleted: None,
+            has_key: false,
         };
         self.homes.insert(home, request);
         Ok(json!(status))
@@ -1672,7 +1674,8 @@ impl Servers {
     }
 
     /// Takes the device's reply to a flow's computer, which answers yes.
-    /// 404 for a flow without a computer, or one replied to already.
+    /// 404 for a flow without a computer, or one replied to already; 400
+    /// for a reply without the agent secret, or with the machine's keys.
     fn reply_attach(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         bot_account(bearer)?;
         let AttachWrite { flow, message } = parse(body)?;
@@ -1680,7 +1683,11 @@ impl Servers {
         let Some(machine) = self.machines.remove(&flow) else {
             return Err(refused(404, BotErrorKind::NotFound, "No such flow"));
         };
-        let (_, answering) = machine.read_reply(&message).unwrap();
+        let (reply, answering) = machine.read_reply(&message).unwrap();
+        if reply.agent_secret.is_none() || reply.keys.is_some() {
+            let msg = "Not the reply this computer takes";
+            return Err(refused(400, BotErrorKind::Rejection, msg));
+        }
         self.answers.insert(flow, answering.answer(true));
         Ok(json!({}))
     }
@@ -2199,6 +2206,7 @@ impl Servers {
             desktop: Some(state.into()),
             alarm: None,
             deleted: None,
+            has_key: false,
         };
         let placed = PlacedDesktop {
             instance_id: host.instance,
@@ -2270,6 +2278,7 @@ impl Servers {
             desktop: None,
             alarm: None,
             deleted: self.deleted.clone(),
+            has_key: false,
         }))
     }
 
@@ -6422,6 +6431,7 @@ fn machine_home(
         kind: HomeKind::Machine,
         name: name.to_owned(),
         new: false,
+        pk: None,
     };
     servers.homes.insert(home, put);
     home
@@ -6650,6 +6660,7 @@ async fn a_deleted_home_keeps_what_a_later_device_wrote() {
             kind: HomeKind::Machine,
             name: "Laptop".to_owned(),
             new: false,
+            pk: None,
         };
         servers.homes.insert(laptop, put);
     }
@@ -11791,6 +11802,7 @@ async fn opens_sessions_and_pairs() {
                 kind: HomeKind::Machine,
                 name: "Laptop".to_owned(),
                 new: false,
+                pk: None,
             },
         );
         for (home, paired, code) in
@@ -13205,6 +13217,7 @@ async fn reaches_only_the_homes_the_log_names() {
             kind: HomeKind::Machine,
             name: "Stranger".to_owned(),
             new: false,
+            pk: None,
         };
         servers.homes.insert(stranger, put);
         servers.lexebots.insert(

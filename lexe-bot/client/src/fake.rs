@@ -2330,6 +2330,7 @@ impl Ctx {
         let hello = MachineHello {
             home: self.lock().next_id(),
             home_pk: *HomeKey::from_rng(rng).public_key(),
+            keys: false,
             name: Self::COMPUTER_NAME.to_owned(),
         };
         let (_, message) =

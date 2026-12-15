@@ -773,6 +773,7 @@ mod helpers {
             kind: HomeKind::Machine,
             name: name.clone(),
             new: false,
+            pk: None,
         };
 
         let added = async {

@@ -81,8 +81,9 @@ impl Ctx {
             let reply = self.with_keys(|keys| DeviceReply {
                 account,
                 account_pk: *keys.account.public_key(),
-                agent_secret: keys.seed.derive_agent_secret(),
+                agent_secret: Some(keys.seed.derive_agent_secret()),
                 device_pk,
+                keys: None,
             })?;
             let (awaiting, message) =
                 device.reply(&reply).map_err(|_| Ended::Expired)?;
@@ -129,6 +130,7 @@ impl Ctx {
             kind: HomeKind::Machine,
             name: name.to_owned(),
             new: true,
+            pk: None,
         };
         let path = format!("/homes/{home}");
         self.bot
