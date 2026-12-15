@@ -55,10 +55,14 @@ attach: AttachState | null,
  */
 sync: SyncView, 
 /**
- * Whether deleting a chat erases it for good, from lexe.bot's server
- * and from each device and home, as lexe.bot said when this device last
- * read the log: a delete dialog says so, and that it can't be undone,
- * only while it does. False until the sync first reads the log.
+ * Whether deletes erase, as lexe.bot said when this device last read
+ * the log: false until the sync first reads it. Erasing, a deleted
+ * chat's records and a cleared memory's earlier versions are emptied
+ * in place, in lexe.bot's log and on every device and home, but for
+ * messages that a chat not deleted builds on; the files only they
+ * refer to are deleted. Otherwise a delete only hides. lexe.bot erases
+ * only while it refuses every app, web client and lexebot too old to
+ * read an emptied record.
  */
 erases: boolean, 
 /**

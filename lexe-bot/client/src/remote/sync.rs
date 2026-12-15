@@ -950,8 +950,8 @@ impl Ctx {
         }
     }
 
-    /// Keeps whether lexe.bot erases deleted chats, as the server `erases`
-    /// said, for the account's view.
+    /// Keeps whether lexe.bot erases deletes, as the server `erases` said,
+    /// for the account's view.
     fn note_erases(&self, erases: bool) {
         let was = self.read_account(|account| account.state.erases);
         if was.is_ok_and(|was| was != erases) {
