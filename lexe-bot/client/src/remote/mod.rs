@@ -76,6 +76,7 @@ mod blobs;
 mod cloud;
 mod credits;
 mod desktop;
+mod home_keys;
 mod http;
 mod outbox;
 mod payments;
@@ -162,6 +163,9 @@ struct Shared {
     following: BTreeMap<HomeId, Arc<()>>,
     /// What the server last said of the homes, once a read has.
     listed_homes: Option<Vec<HomeStatus>>,
+    /// The machine homes whose key this session sends lexe.bot, or sent, or
+    /// had refused.
+    keys_taken: BTreeSet<HomeId>,
     /// The homes' sessions, each a task that takes [`Command`]s.
     sessions: BTreeMap<HomeId, UnboundedSender<Command>>,
     /// Tells the outbox's keeper that the outbox changed.
@@ -1201,6 +1205,7 @@ impl Ctx {
             shared.failed_starts.clear();
             shared.following.clear();
             shared.listed_homes = None;
+            shared.keys_taken.clear();
             shared.outbox = None;
             shared.sync_retries = None;
             shared.uploads = None;

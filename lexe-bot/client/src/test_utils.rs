@@ -13,7 +13,8 @@ use tracing::{
 };
 
 /// Every field of every event and span that this thread logs, at every
-/// level, as text, while its [`Capture`] lives.
+/// level, as text, an event's line led by its level, while its [`Capture`]
+/// lives.
 #[derive(Clone, Default)]
 pub(crate) struct Logged(Arc<Mutex<String>>);
 
@@ -48,8 +49,9 @@ impl Logged {
         self.0.lock().unwrap().clone()
     }
 
-    fn take(&self, record: impl FnOnce(&mut dyn Visit)) {
+    fn take(&self, level: &str, record: impl FnOnce(&mut dyn Visit)) {
         let mut logged = self.0.lock().unwrap();
+        logged.push_str(level);
         record(&mut Line(&mut logged));
         logged.push('\n');
     }
@@ -67,18 +69,19 @@ impl Subscriber for Logged {
     }
 
     fn new_span(&self, span: &Attributes<'_>) -> Id {
-        self.take(|line| span.record(line));
+        self.take("", |line| span.record(line));
         Id::from_u64(1)
     }
 
     fn record(&self, _: &Id, values: &SpanRecord<'_>) {
-        self.take(|line| values.record(line));
+        self.take("", |line| values.record(line));
     }
 
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        self.take(|line| event.record(line));
+        let level = event.metadata().level().as_str();
+        self.take(level, |line| event.record(line));
     }
 
     fn enter(&self, _: &Id) {}

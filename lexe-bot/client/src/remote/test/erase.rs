@@ -576,7 +576,8 @@ async fn a_refused_purge_is_logged_by_its_kind_and_code() {
     let logged = logged.text();
     let warned = logged.lines().filter(|line| line.contains("a purge"));
     let said = format!(
-        " message=lexe.bot refused a purge kind=Some(Rejection) code={code}"
+        "WARN message=lexe.bot refused a purge kind=Some(Rejection) \
+         code={code}"
     );
     assert_eq!(warned.collect::<Vec<_>>(), [said]);
     assert!(!logged.contains("Husk 12"), "{logged}");
@@ -855,7 +856,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
     let logged = logged.text();
     let warned = logged.lines().filter(|line| line.contains("Can't erase"));
     let warned = warned.collect::<Vec<_>>();
-    assert_eq!(warned, [" message=Can't erase: a husk is too long"]);
+    assert_eq!(warned, ["WARN message=Can't erase: a husk is too long"]);
 }
 
 /// That `client` took its purge, let go, as landed once it landed late: it

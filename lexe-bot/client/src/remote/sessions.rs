@@ -300,6 +300,7 @@ impl Ctx {
                 async move { ctx.delete_home(home).await },
             ));
         }
+        self.send_owed_keys(&homes);
         // Only a home the log names is reached: the server's word adds none.
         let known = self.read_account(|account| {
             let model = &account.state.model;

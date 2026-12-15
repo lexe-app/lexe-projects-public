@@ -156,6 +156,7 @@ mod erase;
 mod files;
 mod first_sync;
 mod halted;
+mod home_keys;
 mod live_view;
 mod opened;
 mod passwords;
@@ -235,6 +236,13 @@ struct Servers {
     /// with a token lexe.bot doesn't have are, in order.
     unauthorized: Vec<String>,
     homes: BTreeMap<HomeId, PutHomeRequest>,
+    /// The machine homes' keys, as lexe.bot keeps them.
+    home_keys: BTreeMap<HomeId, ed25519::PublicKey>,
+    /// Each `PUT /v1/homes/{home}` that named a key, and when.
+    key_puts: Vec<(HomeId, PutHomeRequest, tokio::time::Instant)>,
+    /// Refuses the next `PUT /v1/homes/{home}`s that name a key, one each,
+    /// first to last, before anything else.
+    refuse_key_puts: Vec<(u16, ErrorResponse)>,
     /// Whose each home is, where an account told the server of it.
     owners: BTreeMap<HomeId, AccountNumber>,
     /// The attach mailbox's first messages, by their flow's id in hex, as
@@ -1505,7 +1513,7 @@ impl Servers {
                 .deleted
                 .clone()
                 .filter(|_| put.kind == HomeKind::Cloud),
-            has_key: false,
+            has_key: self.home_keys.contains_key(home),
         });
         let found = &self.accounts[&account];
         Ok(json!(BotAccount {
@@ -1625,9 +1633,22 @@ impl Servers {
         let account = bot_account(bearer)?;
         let home = path.trim_start_matches("/v1/homes/").parse().unwrap();
         let request = parse::<PutHomeRequest>(body)?;
+        if request.pk.is_some() {
+            let now = tokio::time::Instant::now();
+            self.key_puts.push((home, request.clone(), now));
+            if !self.refuse_key_puts.is_empty() {
+                return Err(self.refuse_key_puts.remove(0));
+            }
+        }
+        if let (Some(pk), false) = (request.pk, request.new) {
+            return self.put_key(account, home, pk);
+        }
         if request.new && self.homes.contains_key(&home) {
             let error = "The account has a home of this id";
             return Err(refused(409, BotErrorKind::Conflict, error));
+        }
+        if let Some(pk) = request.pk {
+            self.keep_key(home, request.kind, pk)?;
         }
         self.owners.insert(home, account);
         let status = HomeStatus {
@@ -1638,10 +1659,65 @@ impl Servers {
             desktop: None,
             alarm: None,
             deleted: None,
-            has_key: request.pk.is_some(),
+            has_key: self.home_keys.contains_key(&home),
         };
         self.homes.insert(home, request);
         Ok(json!(status))
+    }
+
+    /// Keeps `pk` alone as the key of machine home `home`, as lexe.bot does
+    /// for a request with a key that isn't `new`: the name stays, and for a
+    /// machine home the account lacks, it answers 404 and adds nothing.
+    fn put_key(
+        &mut self,
+        account: AccountNumber,
+        home: HomeId,
+        pk: ed25519::PublicKey,
+    ) -> Answer {
+        let owned = self.owners.get(&home).is_none_or(|a| *a == account);
+        let found = self
+            .homes
+            .get(&home)
+            .filter(|put| owned && put.kind == HomeKind::Machine);
+        let Some(put) = found.cloned() else {
+            let error = "The account has no such home";
+            return Err(refused(404, BotErrorKind::NotFound, error));
+        };
+        self.keep_key(home, put.kind, pk)?;
+        Ok(json!(HomeStatus {
+            home,
+            kind: put.kind,
+            name: put.name,
+            connected: self.lexebots.contains_key(&home),
+            desktop: None,
+            alarm: None,
+            deleted: None,
+            has_key: true,
+        }))
+    }
+
+    /// Keeps `pk` as the key of machine home `home`, as lexe.bot does: the
+    /// same key again changes nothing, and a home's key never changes, nor
+    /// is one key two homes'.
+    fn keep_key(
+        &mut self,
+        home: HomeId,
+        kind: HomeKind,
+        pk: ed25519::PublicKey,
+    ) -> Result<(), (u16, ErrorResponse)> {
+        if kind != HomeKind::Machine {
+            let error = "Only a machine home has a key of its own";
+            return Err(refused(400, BotErrorKind::Rejection, error));
+        }
+        let another = |(other, key): (&HomeId, &ed25519::PublicKey)| {
+            (*other == home) != (*key == pk)
+        };
+        if self.home_keys.iter().any(another) {
+            let error = "The home has another key, or the key another home";
+            return Err(refused(409, BotErrorKind::Conflict, error));
+        }
+        self.home_keys.insert(home, pk);
+        Ok(())
     }
 
     /// Forgets a machine home, as the backend does: the cloud home stays.
@@ -1658,6 +1734,7 @@ impl Servers {
         }
         if !self.keeps_deleted_homes {
             self.homes.remove(&home);
+            self.home_keys.remove(&home);
         }
         self.deleted_homes.push(home);
         Ok(json!({}))
