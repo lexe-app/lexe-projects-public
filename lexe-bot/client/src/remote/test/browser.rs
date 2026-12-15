@@ -6,7 +6,7 @@ use super::*;
 /// A browser's client, its platform and its updates.
 fn browser_client() -> (Client, Arc<TestPlatform>, Watch) {
     let platform = browser();
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let watch = Watch::new(&client);
     (client, platform, watch)
 }
@@ -19,7 +19,7 @@ fn reload(
 ) -> (Client, Watch) {
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let watch = Watch::new(&client);
     (client, watch)
 }
@@ -126,7 +126,7 @@ async fn a_start_with_the_choice_off_forgets_the_seed() {
         .unwrap();
     assert!(seed_kept(&platform).await);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("locked", locked(false)).await;
     assert!(!seed_kept(&platform).await);
@@ -198,7 +198,7 @@ async fn forgets_a_stale_seed() {
         .servers()
         .reset_account(number, *key.public_key(), AT);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let reset = forgotten(ErrorView::account_reset(Some(AT)));
     watch.until("forgotten", reset).await;
@@ -244,7 +244,7 @@ async fn a_tab_letting_go_keeps_the_seed() {
         last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Chosen,
     });
-    let second = Client::new(config(), tab);
+    let second = Client::new(config(), tab).unwrap();
     let mut second_watch = Watch::new(&second);
     let elsewhere = |w: &Watch| {
         matches!(w.session, Some(SessionView::OpenElsewhere { .. }))
@@ -272,7 +272,7 @@ async fn a_change_elsewhere_forgets_the_kept_seed() {
     change_password(&other, &mut other_watch, PASSWORD, new).await;
     assert!(seed_kept(&platform).await);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch
         .until("signed out", forgotten(ErrorView::password_changed()))

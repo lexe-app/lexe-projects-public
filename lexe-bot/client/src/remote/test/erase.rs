@@ -176,7 +176,7 @@ async fn restart(
         servers.hold_appends = true;
     }
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let watch = Watch::new(&client);
     servers_hold(platform, "the append again", |s| held(s) > before).await;
     (client, watch)
@@ -377,7 +377,7 @@ async fn a_device_fetches_the_husks_after_a_restart() {
     assert!(!holds_husks(&platform, &writer, &erased).await);
 
     drop((client, watch));
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     platform.servers().hold_log_reads = false;
     poll_until("the husks", async || {

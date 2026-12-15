@@ -98,7 +98,7 @@ async fn keeps_the_cloud_homes_report() {
     let restart = async |client: Client, watch: Watch| {
         drop(watch);
         drop(client);
-        let client = Client::new(config(), platform.clone());
+        let client = Client::new(config(), platform.clone()).unwrap();
         let mut watch = Watch::new(&client);
         watch.until("ready again", Watch::ready).await;
         watch.until("the settings", |w| w.settings.is_some()).await;

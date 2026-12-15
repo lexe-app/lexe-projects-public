@@ -1256,7 +1256,7 @@ impl Ctx {
                 issued_at: now,
                 lifetime_secs: AuthRequest::MAX_LIFETIME_SECS,
             });
-            SignedRequest::sign(&user_key, &payload)
+            SignedRequest::sign_for(&user_key, &payload, &self.cloud_site)
         })?;
         let response = self
             .cloud

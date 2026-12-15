@@ -153,7 +153,8 @@ pub struct AppClient {
 impl AppClient {
     /// A client of a dev stack, which runs lexe.bot's backend and
     /// lexe.cloud's at these URLs. It keeps what the device holds
-    /// in `data_dir`, and fails if it can't open it.
+    /// in `data_dir`, and fails if it can't open it, or if lexe.cloud's URL
+    /// names no site.
     #[uniffi::constructor]
     pub fn dev(
         backend_url: String,
@@ -496,7 +497,8 @@ impl AppClient {
             .map_err(|e| failed(e.to_string()))?;
         info!(data_dir, mac_keychain, "Opened what the device keeps");
         let backend_url = Some(config.backend_url.clone());
-        let client = Client::new(config, Arc::new(platform));
+        let client = Client::new(config, Arc::new(platform))
+            .map_err(|e| failed(format!("lexe.cloud's URL: {e}")))?;
         Ok(Self::with_client(client, backend_url))
     }
 

@@ -1351,6 +1351,7 @@ mod bench {
                 "Bench".to_owned(),
                 Software::this_build(Software::APP, "test"),
             )),
+            cloud_site: "cloud.test".parse().unwrap(),
             shared: Arc::default(),
         };
         let ctx = remote.ctx(client.inner());

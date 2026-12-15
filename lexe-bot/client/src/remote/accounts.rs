@@ -662,9 +662,9 @@ impl Ctx {
         }
     }
 
-    /// lexe.cloud's grant, signed by the lexe.cloud user of `keys`, that
-    /// lets lexe.bot's sponsor sign that user up: at sign-up, or to make the
-    /// cloud home a computer again.
+    /// lexe.cloud's grant, signed by the lexe.cloud user of `keys` for
+    /// lexe.cloud's site, that lets lexe.bot's sponsor sign that user up: at
+    /// sign-up, or to make the cloud home a computer again.
     pub(super) async fn cloud_grant(
         &self,
         keys: &Keys,
@@ -679,7 +679,11 @@ impl Ctx {
             issued_at: self.now_secs(),
             sponsor_pk: sponsor.sponsor_pk,
         });
-        Ok(CloudSignedRequest::sign(&user_key, &grant))
+        Ok(CloudSignedRequest::sign_for(
+            &user_key,
+            &grant,
+            &self.cloud_site,
+        ))
     }
 
     /// The account `keys` sign for, if the server has one.

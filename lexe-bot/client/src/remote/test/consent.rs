@@ -28,7 +28,7 @@ fn restart(
 ) -> (Client, Watch) {
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let watch = Watch::new(&client);
     (client, watch)
 }

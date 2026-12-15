@@ -88,3 +88,29 @@ fn history_read(w: &Watch) -> bool {
         .as_ref()
         .is_some_and(|h| !h.loading && h.error.is_none())
 }
+
+/// The sign-in to lexe.cloud, and the grant that sign-up hands lexe.bot,
+/// are signed for the site of lexe.cloud's URL, which the fake lexe.cloud
+/// answers to alone.
+#[tokio::test]
+async fn lexe_clouds_requests_name_the_site_of_its_url() {
+    let config = Config {
+        cloud_url: "http://Cloud.Test:8080".to_owned(),
+        ..config()
+    };
+    let (client, platform) = client_with(config);
+    let site = "cloud.test:8080".parse::<SiteName>().unwrap();
+    platform.servers().cloud_site = Some(site);
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    assert!(platform.servers().cloud_user.is_some());
+
+    let home = *platform.servers().homes.keys().next().unwrap();
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    provisioned(&platform, 1).await;
+    let urls = &platform.servers().urls;
+    let sign_in = "http://Cloud.Test:8080/api/v1/auth";
+    assert!(urls.iter().any(|url| url == sign_in), "{urls:?}");
+}

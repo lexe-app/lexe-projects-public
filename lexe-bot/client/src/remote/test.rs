@@ -42,6 +42,7 @@ use lexe_bot_core::{
         WalletStatus,
     },
     attach::{AttachMessage, MachineAttach},
+    deploy,
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
@@ -72,7 +73,8 @@ use lexe_cloud_core::{
     api::{
         AttestRequest, AuthResponse as CloudAuthResponse, Desktop,
         DesktopState, Placement, SignedPayload as CloudPayload,
-        SignedRequest as CloudSignedRequest, Tier, WakeFailure,
+        SignedRequest as CloudSignedRequest, SiteName, SiteNames, Tier,
+        WakeFailure,
     },
     hostd_api::{
         ContainerState, ContainerStatus, HostdErrorKind, ProvisionRequest,
@@ -430,6 +432,8 @@ struct Servers {
     deleted: Option<DeletedDesktop>,
     /// The lexe.cloud user that sign-up's grant named.
     cloud_user: Option<UserPk>,
+    /// The site lexe.cloud answers to, if not [`config`]'s.
+    cloud_site: Option<SiteName>,
     /// How many times the cloud home was made a computer, and a wake was
     /// refused as it had none.
     makes: u32,
@@ -611,6 +615,18 @@ fn sponsor_pk() -> UserPk {
 type Answer = Result<Value, (u16, ErrorResponse)>;
 
 impl Servers {
+    /// What lexe.cloud takes a signed request for: its site alone.
+    fn cloud_sites(&self) -> SiteNames {
+        let site = self
+            .cloud_site
+            .clone()
+            .unwrap_or_else(|| deploy::site_name(&config().cloud_url).unwrap());
+        SiteNames {
+            names: vec![site],
+            takes_unnamed: false,
+        }
+    }
+
     /// Answers `request`, made at `now` (unix seconds).
     fn handle(&mut self, request: &HttpRequest, now: u64) -> HttpResponse {
         let token = request.headers.iter().find_map(|(name, value)| {
@@ -960,7 +976,8 @@ impl Servers {
             self.untaken(email)?;
         }
         let cloud = signup.cloud.expect("A cloud home");
-        let grant = cloud.grant.verify(now).expect("A signed grant");
+        let grant = cloud.grant.verify_for(now, &self.cloud_sites());
+        let grant = grant.expect("A grant signed for lexe.cloud's site");
         let CloudPayload::SponsorGrant(grant) = grant else {
             panic!("Not a grant");
         };
@@ -1051,8 +1068,9 @@ impl Servers {
         self.reset_account(number, reset.pk, now);
         self.accounts.get_mut(&number).unwrap().recovery = Some(reset.recovery);
         let cloud = reset.cloud.expect("A cloud home");
+        let grant = cloud.grant.verify_for(now, &self.cloud_sites());
         let CloudPayload::SponsorGrant(grant) =
-            cloud.grant.verify(now).expect("A signed grant")
+            grant.expect("A grant signed for lexe.cloud's site")
         else {
             panic!("Not a grant");
         };
@@ -2208,7 +2226,8 @@ impl Servers {
             .parse::<HomeId>()
             .unwrap();
         let request = parse::<PutDesktopRequest>(body)?;
-        let grant = request.grant.verify(now).expect("A signed grant");
+        let grant = request.grant.verify_for(now, &self.cloud_sites());
+        let grant = grant.expect("A grant signed for lexe.cloud's site");
         let CloudPayload::SponsorGrant(grant) = grant else {
             panic!("Not a grant");
         };
@@ -2256,7 +2275,8 @@ impl Servers {
 
     fn cloud_auth(&mut self, body: &[u8], now: u64) -> Answer {
         let signed = parse::<CloudSignedRequest>(body)?;
-        let Ok(CloudPayload::Auth(_)) = signed.verify(now) else {
+        let sites = self.cloud_sites();
+        let Ok(CloudPayload::Auth(_)) = signed.verify_for(now, &sites) else {
             return Err(refused(400, BotErrorKind::BadSignedRequest, "auth"));
         };
         let token = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
@@ -3983,7 +4003,7 @@ fn client() -> (Client, Arc<TestPlatform>) {
 /// [`client`], of `config`.
 fn client_with(config: Config) -> (Client, Arc<TestPlatform>) {
     let platform = device();
-    (Client::new(config, platform.clone()), platform)
+    (Client::new(config, platform.clone()).unwrap(), platform)
 }
 
 /// A fresh device's platform, with servers of its own.
@@ -4200,7 +4220,7 @@ async fn sign_in_elsewhere_with(
     config: Config,
 ) -> (Client, Watch, Arc<TestPlatform>) {
     let platform = another_device(platform);
-    let client = Client::new(config, platform.clone());
+    let client = Client::new(config, platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
@@ -4294,7 +4314,7 @@ async fn signs_up_locks_and_signs_in() {
     // A restart keeps the account unlocked, where secrets are kept.
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready again", Watch::ready).await;
     watch.until("the models", |w| w.models.len() == 2).await;
@@ -4521,7 +4541,7 @@ async fn signs_out_once_the_device_is_clear() {
     drop(watch);
     drop(client);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready again", Watch::ready).await;
 }
@@ -5009,7 +5029,7 @@ async fn finishes_a_reset_whose_answer_was_lost() {
     let (_, number) =
         signed_up_with_email(&owner, &platform, &mut owner_watch).await;
     let device = another_device(&platform);
-    let client = Client::new(config(), device.clone());
+    let client = Client::new(config(), device.clone()).unwrap();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     client.dispatch(Intent::Lock);
@@ -5077,7 +5097,7 @@ async fn keeps_an_account_reset_by_another_client() {
         last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
-    let second = Client::new(config(), tab);
+    let second = Client::new(config(), tab).unwrap();
     let mut second_watch = Watch::new(&second);
     second_watch.until("ready", Watch::ready).await;
 
@@ -5302,7 +5322,7 @@ async fn stops_once_told_to_update() {
 
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready again", Watch::ready).await;
 }
@@ -5383,7 +5403,7 @@ async fn a_replica_kept_before_epochs_is_of_epoch_0() {
         let kept = stamp.map(|stamp| stamp.as_bytes().to_vec());
         platform.native.store("replica".into(), kept).await.unwrap();
         platform.servers().kill_bot(Down::Unanswered);
-        let client = Client::new(config(), platform.clone());
+        let client = Client::new(config(), platform.clone()).unwrap();
         let mut watch = Watch::new(&client);
         watch.until("ready", Watch::ready).await;
         let read = client.inner().read(|state| {
@@ -5423,7 +5443,7 @@ async fn an_empty_replica_takes_the_epoch_it_reads() {
 
     // Restarted with lexe.bot down, it has only the stamp to go by.
     platform.servers().kill_bot(Down::Unanswered);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready again", Watch::ready).await;
     assert_eq!(log_epoch(&client), Some(3));
@@ -6022,7 +6042,7 @@ async fn keeps_an_account_lexe_bot_lacks() {
 
     tokio::time::pause();
     let restart = || {
-        let client = Client::new(config(), platform.clone());
+        let client = Client::new(config(), platform.clone()).unwrap();
         let watch = Watch::new(&client);
         (client, watch)
     };
@@ -6063,7 +6083,7 @@ async fn asks_again_for_an_unknown_key_ever_more_rarely() {
     platform.servers().accounts.remove(&number);
 
     tokio::time::pause();
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let offline =
         |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
@@ -6313,7 +6333,7 @@ async fn a_restart_deletes_a_listed_home_once() {
     // load is held until a read of the homes has deleted the home again.
     platform.servers().hold_homes = true;
     let (asked, release) = platform.hold_load(Ctx::MADE_HOME);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let asked = tokio::time::timeout(WAIT, asked).await;
     asked.expect("No repair").unwrap();
@@ -7871,7 +7891,7 @@ async fn keeps_its_checks_of_the_hosts() {
     let restart = async |client: Client, watch: Watch| {
         drop(watch);
         drop(client);
-        let client = Client::new(config(), platform.clone());
+        let client = Client::new(config(), platform.clone()).unwrap();
         let mut watch = Watch::new(&client);
         watch.until("ready again", Watch::ready).await;
         watch.until("the settings", |w| w.settings.is_some()).await;
@@ -9375,7 +9395,7 @@ async fn keeps_an_unconfirmed_charge_across_a_restart() {
 
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch
         .until("unconfirmed again", |w| payment(w) == Some(&unconfirmed))
@@ -10138,7 +10158,7 @@ async fn makes_a_first_recovery_code() {
         .recovery = None;
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let none = |w: &Watch| match &w.session {
         Some(SessionView::Ready { account }) => account.no_recovery_code,
@@ -10239,7 +10259,7 @@ async fn reloaded(
 ) -> (Client, Watch) {
     drop(watch);
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     (client, watch)
@@ -11629,7 +11649,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         servers.hold_log_reads = true;
         servers.homes_reads = 0;
     }
-    let client = Client::new(config(), other.clone());
+    let client = Client::new(config(), other.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     client.dispatch(Intent::SignIn {
@@ -11992,7 +12012,7 @@ async fn stays_refused_across_a_restart() {
         servers.live.clear();
         servers.reverse_appends = false;
     }
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("refused again", refused).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -12047,7 +12067,7 @@ async fn reads_on_from_what_the_model_read() {
     };
     *platform.late_appends.lock().unwrap() = late;
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let id = chat.to_string();
     watch
@@ -12068,7 +12088,7 @@ async fn reads_a_refusal_a_later_build_kept() {
     let refused = serde_json::to_vec(&refused).unwrap();
     let native = &platform.native;
     native.store("refused".into(), Some(refused)).await.unwrap();
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let error = ErrorView::new(ErrorKind::Other, "Refused");
     let refused = SyncState::Refused { error };
@@ -12149,7 +12169,7 @@ async fn reads_the_sample_logs() {
 
         drop(watch);
         drop(client);
-        let client = Client::new(config(), platform.clone());
+        let client = Client::new(config(), platform.clone()).unwrap();
         let mut watch = Watch::new(&client);
         watch.until("ready again", Watch::ready).await;
         let read = sample_summary(&client, &sample).await;
@@ -12196,7 +12216,7 @@ async fn keeps_the_outbox_across_a_restart() {
     drop(client);
 
     platform.servers().refuse_appends = false;
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready", Watch::ready).await;
     watch.until("the chat", |w| w.chats.len() == 1).await;
@@ -12245,7 +12265,7 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
     native.store("replica".into(), Some(stamp)).await.unwrap();
     let reads_before = platform.servers().urls.len();
     platform.servers().refuse_appends = false;
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready", Watch::ready).await;
     log_holds(&platform, number, 3).await;
@@ -12309,7 +12329,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
         servers.logs.get_mut(&number).unwrap().pop();
         servers.live.clear();
     }
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let refused = |w: &Watch| match w.sync() {
         Some(SyncState::Refused { error }) =>
@@ -12344,7 +12364,7 @@ async fn a_dropped_unlock_keeps_nothing() {
         .unwrap();
     let last = native.last_log().await.unwrap();
     let (asked, release) = platform.hold_load("replica");
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let asked = tokio::time::timeout(WAIT, asked).await;
     asked.expect("No unlock").unwrap();
     drop(client);
@@ -12373,7 +12393,7 @@ async fn resets_a_device_it_cant_read() {
     let account = b"{\"a later\":\"layout\"}".to_vec();
     let native = &platform.native;
     native.store("account".into(), Some(account)).await.unwrap();
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("unreadable", unreadable).await;
 
@@ -12409,7 +12429,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
         last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("unreadable", unreadable).await;
 
@@ -12431,7 +12451,7 @@ async fn ignores_a_reset_while_it_loads() {
     drop(client);
 
     platform.tabs.blocking.store(true, Ordering::SeqCst);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let blocked = |w: &Watch| {
         matches!(
@@ -12549,7 +12569,7 @@ async fn a_restored_phone_is_another_device() {
     let device = DEVICE_SECRET.to_owned();
     platform.native.store_secret(device, None).await.unwrap();
     platform.servers().refuse_appends = false;
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready", Watch::ready).await;
     let new = client.inner().read(|state| {
@@ -12608,7 +12628,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
         platform.native.store_secret(secret, None).await.unwrap();
     }
     platform.servers().refuse_appends = false;
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let locked =
         |w: &Watch| matches!(w.session, Some(SessionView::Locked { .. }));
@@ -12870,7 +12890,7 @@ async fn holds_intents_while_starting() {
     sign_up(&client, &mut watch).await;
     drop(client);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     client.dispatch(Intent::Lock);
     let mut watch = Watch::new(&client);
     watch
@@ -12922,7 +12942,7 @@ async fn repairs_only_the_home_it_made() {
     drop(other_watch);
     drop(other);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("ready", Watch::ready).await;
     watch.until("the cloud home", shows(home)).await;
@@ -13006,7 +13026,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
-    let second = Client::new(config(), tab);
+    let second = Client::new(config(), tab).unwrap();
     let mut second_watch = Watch::new(&second);
     second_watch
         .until("open elsewhere", |w| {
@@ -13082,7 +13102,7 @@ async fn keeps_only_the_hash_of_a_replay() {
     drop(watch);
     drop(client);
 
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let live = |w: &Watch| matches!(w.sync(), Some(SyncState::Live));
     watch.until("live", live).await;
@@ -13123,7 +13143,7 @@ async fn keeps_only_the_hash_of_what_nobody_signed() {
     ));
 
     drop(client);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("one forged again", forged(1)).await;
 
@@ -13303,7 +13323,7 @@ async fn one_client_at_a_time() {
         last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
-    let second = Client::new(config(), tab);
+    let second = Client::new(config(), tab).unwrap();
     let mut second_watch = Watch::new(&second);
     let elsewhere = |w: &Watch| {
         matches!(w.session, Some(SessionView::OpenElsewhere { .. }))
@@ -13336,7 +13356,7 @@ async fn fails_to_start_on_what_it_cant_read() {
         .store_secret("device".to_owned(), garbage)
         .await
         .unwrap();
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let failed =
         |w: &Watch| matches!(w.session, Some(SessionView::Failed { .. }));

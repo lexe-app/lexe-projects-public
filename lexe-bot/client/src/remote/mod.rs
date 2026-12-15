@@ -35,11 +35,12 @@ use lexe_bot_core::{
         AuthRequest, AuthResponse, BotErrorKind, HomeStatus, ModelsResponse,
         SignedPayload, SignedRequest, WakeTimings,
     },
+    deploy::{self, NoSiteName},
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
     log::{HomeKind, model::Model},
 };
-use lexe_cloud_core::hostd_api::HostdErrorKind;
+use lexe_cloud_core::{api::SiteName, hostd_api::HostdErrorKind};
 use lexe_crypto::{
     ed25519,
     rng::{RngExt, SysRng},
@@ -87,18 +88,26 @@ mod verification;
 mod wallet;
 
 impl Client {
-    /// A client of `config`'s servers, on `platform`.
-    pub fn new(config: Config, platform: Arc<dyn Platform>) -> Self {
+    /// A client of `config`'s servers, on `platform`. Fails if
+    /// `config.cloud_url` names no site ([`deploy::site_name`]).
+    pub fn new(
+        config: Config,
+        platform: Arc<dyn Platform>,
+    ) -> Result<Self, NoSiteName> {
         let backend = Remote {
+            cloud_site: deploy::site_name(&config.cloud_url)?,
             config: Arc::new(config),
             shared: Arc::new(Mutex::new(Shared::default())),
         };
-        Self::with_backend(platform, Session::Starting, Box::new(backend))
+        let backend = Box::new(backend);
+        Ok(Self::with_backend(platform, Session::Starting, backend))
     }
 }
 
 struct Remote {
     config: Arc<Config>,
+    /// The name of the site at `config.cloud_url`.
+    cloud_site: SiteName,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -291,6 +300,9 @@ struct Ctx {
     shared: Arc<Mutex<Shared>>,
     bot: Http,
     cloud: Http,
+    /// The name of lexe.cloud's site, which each request signed for
+    /// lexe.cloud names.
+    cloud_site: SiteName,
     /// The unlocked account the task works for, if any.
     me: Option<Unlocked>,
 }
@@ -601,6 +613,7 @@ impl Remote {
                 Outdated(self.shared.clone()),
             ),
             cloud: Http::cloud(platform.clone(), format!("{cloud_url}/api/v1")),
+            cloud_site: self.cloud_site.clone(),
             platform,
             config: self.config.clone(),
             shared: self.shared.clone(),

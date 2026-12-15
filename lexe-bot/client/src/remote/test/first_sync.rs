@@ -98,7 +98,7 @@ impl Filled {
     /// nothing of the account yet, and the device.
     async fn sign_in(&self) -> (Client, Watch, Arc<TestPlatform>) {
         let device = another_device(&self.platform);
-        let client = Client::new(config(), device.clone());
+        let client = Client::new(config(), device.clone()).unwrap();
         let mut watch = Watch::new(&client);
         watch.until("start", Watch::started).await;
         client.dispatch(Intent::SignIn {
@@ -137,7 +137,7 @@ async fn restarted(
     device: &Arc<TestPlatform>,
 ) -> (Client, Watch) {
     drop((client, watch));
-    let client = Client::new(config(), device.clone());
+    let client = Client::new(config(), device.clone()).unwrap();
     let watch = Watch::new(&client);
     (client, watch)
 }
@@ -249,7 +249,7 @@ async fn a_replica_kept_before_the_mark_lists_its_chats_at_once() {
         .await
         .unwrap();
 
-    let client = Client::new(config(), device.clone());
+    let client = Client::new(config(), device.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("the kept chats", |w| w.chats.len() == 2).await;
     assert!(!live(&watch));

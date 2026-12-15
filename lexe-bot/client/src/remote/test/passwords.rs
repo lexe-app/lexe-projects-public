@@ -214,7 +214,7 @@ async fn a_change_the_device_cant_keep_went_through() {
 
     *platform.clearing.stores_failing.lock().unwrap() = None;
     drop((client, watch));
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch
         .until("signed out", forgotten(ErrorView::password_changed()))
@@ -418,7 +418,7 @@ async fn a_reset_between_two_changes() {
     change_password(&owner, &mut owner_watch, PASSWORD, NEW_PASSWORD).await;
 
     let device = another_device(&platform);
-    let client = Client::new(config(), device);
+    let client = Client::new(config(), device).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("start", Watch::started).await;
     client.ask_reset(EMAIL.to_owned()).await.unwrap();

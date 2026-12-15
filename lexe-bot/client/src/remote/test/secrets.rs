@@ -161,7 +161,7 @@ async fn moves_the_secrets_without_signing_out() {
     };
     let native = NativePlatform::open(Handle::current(), dir, None).unwrap();
     let platform = reopened(&device(), native);
-    let client = Client::new(config(), platform.clone());
+    let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     let id = identity(&client);
@@ -170,7 +170,8 @@ async fn moves_the_secrets_without_signing_out() {
     let keys = secrets.iter().map(|(key, _)| key.as_str());
     assert_eq!(keys.collect::<Vec<_>>(), [DEVICE_SECRET, "seed"]);
     let signed_in = async |native: NativePlatform| {
-        let client = Client::new(config(), reopened(&platform, native));
+        let client =
+            Client::new(config(), reopened(&platform, native)).unwrap();
         let mut watch = Watch::new(&client);
         watch.until("ready", Watch::ready).await;
         assert_eq!(identity(&client), id);
@@ -213,7 +214,7 @@ async fn moves_the_secrets_without_signing_out() {
     // keeps its account and its identity, signed in once the store reads.
     store.answer(0);
     let native = open(&store).await.unwrap();
-    let client = Client::new(config(), reopened(&platform, native));
+    let client = Client::new(config(), reopened(&platform, native)).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("unreadable", unreadable).await;
     drop(client);

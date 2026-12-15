@@ -74,16 +74,17 @@ impl Client {
     }
 
     /// A client of a dev stack: lexe.bot's backend and lexe.cloud's at these
-    /// URLs.
+    /// URLs. Throws if lexe.cloud's URL names no site.
     #[cfg(target_arch = "wasm32")]
     pub fn dev(
         backend_url: String,
         cloud_url: String,
         device_name: String,
-    ) -> Client {
+    ) -> Result<Client, JsError> {
         use lexe_bot_client::config::Config;
         let config = Config::dev(backend_url, cloud_url, device_name, web());
         Self::with_config(config)
+            .map_err(|e| JsError::new(&format!("lexe.cloud's URL: {e}")))
     }
 
     /// A client of an in-memory account, with a scripted agent, for building
@@ -128,18 +129,21 @@ impl Client {
     #[cfg(target_arch = "wasm32")]
     fn deployed(deployment: Deployment, device_name: String) -> Client {
         use lexe_bot_client::config::Config;
-        Self::with_config(Config::deployed(deployment, device_name, web()))
+        let config = Config::deployed(deployment, device_name, web());
+        Self::with_config(config).expect("Its lexe.cloud names its site")
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn with_config(config: lexe_bot_client::config::Config) -> Client {
+    fn with_config(
+        config: lexe_bot_client::config::Config,
+    ) -> Result<Client, lexe_bot_core::deploy::NoSiteName> {
         use std::sync::Arc;
 
         use lexe_bot_client::platform::web::WebPlatform;
         // `Client` takes an `Arc` on every target.
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(WebPlatform::new());
-        Self(client::Client::new(config, platform))
+        Ok(Self(client::Client::new(config, platform)?))
     }
 
     /// Does what the user asked: `intent` is an `Intent`. Throws if it isn't
