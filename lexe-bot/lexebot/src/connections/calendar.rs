@@ -1,9 +1,16 @@
 //! A calendar, as the agent's calendar tools see one at any provider.
 
-use std::fmt;
+use std::{
+    fmt,
+    num::{NonZeroU8, NonZeroU32},
+};
 
 use async_trait::async_trait;
-use jiff::{Timestamp, civil::Date};
+use jiff::{
+    Timestamp,
+    civil::{Date, Weekday},
+    tz::TimeZone,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Moment, Wrote, mail::Address};
@@ -88,8 +95,19 @@ pub struct Event {
     pub description: Option<String>,
     pub organizer: Option<Organizer>,
     pub attendees: Vec<Attendee>,
-    /// Whether it is an occurrence of a repeating event.
-    pub recurring: bool,
+    pub repeats: Repeats,
+}
+
+/// Whether an event repeats, and how its id reaches it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Repeats {
+    Once,
+    /// It is a repeating event's series, whose id reaches every occurrence.
+    Series,
+    /// It is one occurrence of the series whose id is `series`.
+    Occurrence {
+        series: String,
+    },
 }
 
 /// When an event starts or ends: a day, for an all-day event, whose end is
@@ -132,12 +150,85 @@ pub enum Response {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NewEvent {
     pub title: String,
-    pub start: EventTime,
-    pub end: EventTime,
+    pub span: Span,
     pub location: Option<String>,
     pub description: Option<String>,
     pub attendees: Vec<Address>,
 }
+
+/// When a new event is, and how it repeats, if it does: then this is its
+/// first occurrence, which is on its rule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Span {
+    /// Whole days, `first` to `last`, repeating by date.
+    Days {
+        first: Date,
+        last: Date,
+        repeat: Option<Recurrence>,
+    },
+    /// From `start` until `end`, repeating at the civil time `start` has in
+    /// the zone, which it keeps there when the clocks change. Its days and
+    /// its until-day are the zone's.
+    At {
+        start: Moment,
+        end: Moment,
+        repeat: Option<(Recurrence, Zone)>,
+    },
+}
+
+/// How a series repeats: on `pattern`'s days of every `interval`th day,
+/// week, month or year, from its first occurrence until `end`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Recurrence {
+    pub pattern: Pattern,
+    pub interval: NonZeroU32,
+    pub end: SeriesEnd,
+}
+
+/// The days a series falls on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Pattern {
+    Daily,
+    Weekly(Weekdays),
+    /// On the first occurrence's day of the month.
+    MonthlyOnDay,
+    /// On one weekday of a week of the month, as on its first Monday.
+    MonthlyOnWeekday {
+        week: Week,
+        day: Weekday,
+    },
+    /// On the first occurrence's date.
+    Yearly,
+}
+
+/// Which of a month's weekdays of one kind.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Week {
+    First,
+    Second,
+    Third,
+    Fourth,
+    Last,
+}
+
+/// Days of the week, at least one.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Weekdays(NonZeroU8);
+
+/// When a series ends.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SeriesEnd {
+    Never,
+    /// With its last occurrence on or before this day.
+    Until(Date),
+    /// After this many occurrences.
+    Count(NonZeroU32),
+}
+
+/// A time zone of the IANA database.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Zone(TimeZone);
 
 /// A change to an event: each field given replaces the event's.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -172,6 +263,86 @@ impl fmt::Display for EventTime {
             Self::Day(date) => write!(f, "{date}"),
             Self::At(at) => write!(f, "{at}"),
         }
+    }
+}
+
+impl Span {
+    pub fn start(&self) -> EventTime {
+        match self {
+            Self::Days { first, .. } => EventTime::Day(*first),
+            Self::At { start, .. } => EventTime::At(*start),
+        }
+    }
+
+    pub fn end(&self) -> EventTime {
+        match self {
+            Self::Days { last, .. } => EventTime::Day(*last),
+            Self::At { end, .. } => EventTime::At(*end),
+        }
+    }
+
+    /// Whether it is a series' first occurrence.
+    pub fn repeats(&self) -> bool {
+        match self {
+            Self::Days { repeat, .. } => repeat.is_some(),
+            Self::At { repeat, .. } => repeat.is_some(),
+        }
+    }
+}
+
+impl Week {
+    /// Which of the month's weekdays it is: from 1 for the first, -1 for the
+    /// last.
+    pub fn nth(self) -> i8 {
+        match self {
+            Self::First => 1,
+            Self::Second => 2,
+            Self::Third => 3,
+            Self::Fourth => 4,
+            Self::Last => -1,
+        }
+    }
+}
+
+impl Weekdays {
+    /// `days`, unless there are none.
+    pub fn new(days: impl IntoIterator<Item = Weekday>) -> Option<Self> {
+        let bit = |day: Weekday| 1 << day.to_monday_zero_offset();
+        let bits = days.into_iter().fold(0, |bits, day| bits | bit(day));
+        NonZeroU8::new(bits).map(Self)
+    }
+
+    pub fn contains(self, day: Weekday) -> bool {
+        self.0.get() & 1 << day.to_monday_zero_offset() != 0
+    }
+
+    /// Its days, Monday first.
+    pub fn iter(self) -> impl Iterator<Item = Weekday> {
+        let week = Weekday::Monday.cycle_forward().take(7);
+        week.filter(move |day| self.contains(*day))
+    }
+}
+
+impl Zone {
+    /// The zone `name` names, in any case, as Europe/Berlin.
+    pub fn get(name: &str) -> Option<Self> {
+        let zone = TimeZone::get(name).ok()?;
+        zone.iana_name().is_some().then_some(Self(zone))
+    }
+
+    /// Its name, as the database spells it.
+    pub fn name(&self) -> &str {
+        self.0.iana_name().expect("A zone of the database")
+    }
+
+    pub fn tz(&self) -> &TimeZone {
+        &self.0
+    }
+}
+
+impl fmt::Display for Zone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 

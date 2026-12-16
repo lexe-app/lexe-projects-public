@@ -366,7 +366,8 @@ fn microsoft_account(account: &GoogleAccount) -> MicrosoftAccount {
 }
 
 /// `event`, as Google has one, as Graph has it: its times in UTC, and a
-/// weekly `RRULE` with a `COUNT` as a numbered weekly series.
+/// weekly `RRULE` with a `COUNT` as a numbered weekly series on its start's
+/// day in UTC.
 fn graph_event(event: &Value) -> Value {
     let person = |address: &Value| {
         let email = json!({ "name": address, "address": address });
@@ -399,9 +400,21 @@ fn graph_event(event: &Value) -> Value {
     if let Some(rule) = event["recurrence"][0].as_str() {
         let count = rule.strip_prefix("RRULE:FREQ=WEEKLY;COUNT=").unwrap();
         let count = count.parse::<u32>().unwrap();
+        let start = event["start"]["dateTime"].as_str().unwrap();
+        let start = start.parse::<jiff::Timestamp>().unwrap();
+        let day = start.strftime("%A").to_string().to_lowercase();
         graph["recurrence"] = json!({
-            "pattern": { "type": "weekly", "interval": 1 },
-            "range": { "type": "numbered", "numberOfOccurrences": count },
+            "pattern": {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": [day],
+                "firstDayOfWeek": "monday",
+            },
+            "range": {
+                "type": "numbered",
+                "startDate": start.strftime("%Y-%m-%d").to_string(),
+                "numberOfOccurrences": count,
+            },
         });
     }
     graph
@@ -2065,7 +2078,430 @@ async fn a_repeating_event_lists_its_occurrences() {
         let start = world.as_listed("2026-11-23T09:00:00+01:00");
         assert_eq!(listed["events"][0]["start"], start);
         assert_eq!(listed["events"][0]["recurring"], json!(true));
+        assert_eq!(listed["events"][0]["series"], json!(weekly));
         assert!(listed["events"][1].get("recurring").is_none());
+    }
+}
+
+/// Each event's start that list_events gives from `from` to `to`, as a
+/// civil time in `zone`, such as `2027-03-08T09:00`.
+async fn starts(
+    world: &World,
+    from: &str,
+    to: &str,
+    zone: &str,
+) -> Vec<String> {
+    let window = json!({ "from": from, "to": to });
+    let listed = world.run("list_events", window).await.unwrap();
+    let events = listed["events"].as_array().unwrap().iter();
+    let starts = events.map(|event| {
+        let start = event["start"].as_str().unwrap();
+        let start = start.parse::<jiff::Timestamp>().unwrap();
+        start
+            .in_tz(zone)
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M")
+            .to_string()
+    });
+    starts.collect()
+}
+
+/// A weekly event at 9:00 in Los Angeles stays at 9:00 there when the
+/// clocks change, though its start is given in UTC, and each occurrence
+/// names its series, which the answer gave.
+#[tokio::test]
+async fn a_series_keeps_its_hour_when_the_clocks_change() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let input = json!({
+            "title": "Standup",
+            "start": "2027-03-08T17:00:00Z",
+            "end": "2027-03-08T17:15:00Z",
+            "repeat": {
+                "every": "week",
+                "count": 3,
+                "tz": "America/Los_Angeles",
+            },
+        });
+        let created = world.run("create_event", input).await.unwrap();
+        let created = &created["created"];
+        assert_eq!(created["recurring"], json!(true));
+        assert!(created.get("series").is_none());
+
+        let (from, to) = ("2027-03-01T00:00:00Z", "2027-04-01T00:00:00Z");
+        let la = "America/Los_Angeles";
+        let starts = starts(&world, from, to, la).await;
+        let expected =
+            ["2027-03-08T09:00", "2027-03-15T09:00", "2027-03-22T09:00"];
+        assert_eq!(starts, expected, "{provider:?}");
+        let listed = json!({ "from": from, "to": to });
+        let listed = world.run("list_events", listed).await.unwrap();
+        for event in listed["events"].as_array().unwrap() {
+            assert_eq!(event["series"], created["id"]);
+            assert_eq!(event["recurring"], json!(true));
+        }
+    }
+}
+
+/// A series on weekdays falls on its until-day, in its zone, though the
+/// occurrence there, late in the evening in Los Angeles, starts the next
+/// day in UTC.
+#[tokio::test]
+async fn a_series_falls_on_its_until_day_in_its_zone() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let input = json!({
+            "title": "Wind down",
+            "start": "2027-03-29T22:00:00-07:00",
+            "end": "2027-03-29T23:00:00-07:00",
+            "repeat": {
+                "every": "week",
+                "days": ["mon", "tue", "wed", "thu", "fri"],
+                "until": "2027-03-31",
+                "tz": "America/Los_Angeles",
+            },
+        });
+        world.run("create_event", input).await.unwrap();
+        let (from, to) = ("2027-03-28T00:00:00Z", "2027-04-10T00:00:00Z");
+        let starts = starts(&world, from, to, "America/Los_Angeles").await;
+        let expected =
+            ["2027-03-29T22:00", "2027-03-30T22:00", "2027-03-31T22:00"];
+        assert_eq!(starts, expected, "{provider:?}");
+    }
+}
+
+/// A series on the first Monday of each month, a number of times, keeps
+/// its hour in Berlin over its clock change.
+#[tokio::test]
+async fn a_series_falls_on_a_weekday_of_the_month() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let input = json!({
+            "title": "Review",
+            "start": "2027-02-01T10:00:00+01:00",
+            "end": "2027-02-01T11:00:00+01:00",
+            "repeat": {
+                "every": "month",
+                "week": "first",
+                "days": ["mon"],
+                "count": 3,
+                "tz": "Europe/Berlin",
+            },
+        });
+        world.run("create_event", input).await.unwrap();
+        let (from, to) = ("2027-01-01T00:00:00Z", "2027-07-01T00:00:00Z");
+        let starts = starts(&world, from, to, "Europe/Berlin").await;
+        let expected =
+            ["2027-02-01T10:00", "2027-03-01T10:00", "2027-04-05T10:00"];
+        assert_eq!(starts, expected, "{provider:?}");
+    }
+}
+
+/// An all-day series repeats by its dates, until its until-day.
+#[tokio::test]
+async fn an_all_day_series_repeats_by_date() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let input = json!({
+            "title": "Market",
+            "start": "2027-01-15",
+            "end": "2027-01-15",
+            "all_day": true,
+            "repeat": { "every": "week", "until": "2027-01-29" },
+        });
+        let created = world.run("create_event", input).await.unwrap();
+        assert_eq!(created["created"]["recurring"], json!(true));
+        let window = json!({
+            "from": "2027-01-01T00:00:00Z",
+            "to": "2027-03-01T00:00:00Z",
+        });
+        let listed = world.run("list_events", window).await.unwrap();
+        let days = listed["events"].as_array().unwrap().iter();
+        let days = days.map(|event| {
+            assert_eq!(event["all_day"], json!(true));
+            assert_eq!(event["start"], event["end"]);
+            event["start"].as_str().unwrap().to_owned()
+        });
+        let days = days.collect::<Vec<_>>();
+        assert_eq!(days, ["2027-01-15", "2027-01-22", "2027-01-29"]);
+
+        let input = json!({
+            "title": "Birthday",
+            "start": "2027-01-20",
+            "end": "2027-01-20",
+            "all_day": true,
+            "repeat": { "every": "year", "count": 2 },
+        });
+        world.run("create_event", input).await.unwrap();
+        let window = json!({
+            "from": "2027-12-01T00:00:00Z",
+            "to": "2030-01-01T00:00:00Z",
+        });
+        let listed = world.run("list_events", window).await.unwrap();
+        let [birthday] = &listed["events"].as_array().unwrap()[..] else {
+            panic!("{listed}")
+        };
+        assert_eq!(birthday["start"], json!("2028-01-20"));
+    }
+}
+
+/// A repeat that is unclear, or that the providers would read apart, is
+/// refused before any call, in words that say what to change.
+#[tokio::test]
+async fn a_repeat_that_means_nothing_is_refused() {
+    let la = "America/Los_Angeles";
+    // A Monday at 9:00 in Los Angeles.
+    let at = |repeat: Value| {
+        json!({
+            "title": "Standup",
+            "start": "2027-03-08T09:00:00-08:00",
+            "end": "2027-03-08T09:15:00-08:00",
+            "repeat": repeat,
+        })
+    };
+    let on = |start: &str, repeat: Value| {
+        let mut input = at(repeat);
+        input["start"] = json!(format!("{start}T09:00:00-08:00"));
+        input["end"] = json!(format!("{start}T09:15:00-08:00"));
+        input
+    };
+    let one_day = "`repeat.week` takes exactly one day in `repeat.days`, as \
+                   `week: \"first\"` with `days: [\"mon\"]` for the first \
+                   Monday";
+    let cases = [
+        (
+            at(
+                json!({ "every": "day", "until": "2027-04-01", "count": 3, "tz": la }),
+            ),
+            "`repeat` ends by `until` or by `count`, not both",
+        ),
+        (
+            at(json!({ "every": "day", "until": "2027-03-07", "tz": la })),
+            "`repeat.until`, 2027-03-07, is before the start's day, Monday \
+             2027-03-08 in America/Los_Angeles",
+        ),
+        (
+            at(
+                json!({ "every": "day", "until": "2027-03-31T00:00:00Z", "tz": la }),
+            ),
+            "`repeat.until`: \"2027-03-31T00:00:00Z\" isn't a date, such as \
+             2027-03-31",
+        ),
+        (
+            at(json!({ "every": "day", "interval": 0, "tz": la })),
+            "`repeat.interval` is a whole number, from 1",
+        ),
+        (
+            at(json!({ "every": "day", "interval": 1.5, "tz": la })),
+            "`repeat.interval` is a whole number, from 1",
+        ),
+        (
+            at(json!({ "every": "day", "count": 0, "tz": la })),
+            "`repeat.count` is a whole number, from 1",
+        ),
+        (
+            at(json!({ "every": "day", "tz": "Mars/Olympus" })),
+            "`repeat.tz`: \"Mars/Olympus\" isn't an IANA time zone, such as \
+             Europe/Berlin",
+        ),
+        (
+            at(json!({ "every": "day" })),
+            "An event at a time repeats in a time zone, whose clock it keeps: \
+             give it as `repeat.tz`, such as Europe/Berlin",
+        ),
+        (
+            json!({
+                "title": "Market",
+                "start": "2027-01-15",
+                "end": "2027-01-15",
+                "all_day": true,
+                "repeat": { "every": "week", "tz": la },
+            }),
+            "An all-day event repeats by its dates: leave out `repeat.tz`",
+        ),
+        (
+            at(json!({ "every": "day", "days": ["mon"], "tz": la })),
+            "A daily event falls on every day: leave out `repeat.days` and \
+             `repeat.week`",
+        ),
+        (
+            at(json!({ "every": "year", "week": "first", "tz": la })),
+            "A yearly event falls on its start's date: leave out \
+             `repeat.days` and `repeat.week`",
+        ),
+        (
+            at(json!({ "every": "week", "week": "first", "tz": la })),
+            "`repeat.week` is for `every: \"month\"`",
+        ),
+        (
+            at(json!({ "every": "week", "days": [], "tz": la })),
+            "`repeat.days` is empty: name the days it falls on, or leave it \
+             out for the start's",
+        ),
+        (
+            at(json!({ "every": "month", "week": "second", "tz": la })),
+            one_day,
+        ),
+        (
+            at(json!({
+                "every": "month",
+                "week": "second",
+                "days": ["mon", "tue"],
+                "tz": la,
+            })),
+            one_day,
+        ),
+        (
+            at(json!({ "every": "month", "days": ["mon"], "tz": la })),
+            "`repeat.days` with `every: \"month\"` needs `week`, as in the \
+             first Monday; without both, it falls on the start's day of the \
+             month",
+        ),
+        // A Tuesday.
+        (
+            on(
+                "2027-03-09",
+                json!({
+                    "every": "week",
+                    "days": ["mon", "wed"],
+                    "tz": la,
+                }),
+            ),
+            "`start`, Tuesday 2027-03-09 in America/Los_Angeles, isn't on one \
+             of `repeat.days`: make `start` its first occurrence",
+        ),
+        // A Tuesday in UTC, but a Monday in Los Angeles.
+        (
+            json!({
+                "title": "Standup",
+                "start": "2027-03-09T05:00:00Z",
+                "end": "2027-03-09T05:15:00Z",
+                "repeat": { "every": "week", "days": ["tue"], "tz": la },
+            }),
+            "`start`, Monday 2027-03-08 in America/Los_Angeles, isn't on one \
+             of `repeat.days`: make `start` its first occurrence",
+        ),
+        // The second Monday of its month.
+        (
+            on(
+                "2027-03-08",
+                json!({
+                    "every": "month",
+                    "week": "first",
+                    "days": ["mon"],
+                    "tz": la,
+                }),
+            ),
+            "`start`, Monday 2027-03-08 in America/Los_Angeles, isn't the \
+             first Monday of its month: make `start` its first occurrence",
+        ),
+        (
+            on("2027-03-31", json!({ "every": "month", "tz": la })),
+            "`start` is on day 31 of its month, which some months lack: \
+             start on a day up to the 28th, or repeat on a weekday of the \
+             month, as `week: \"last\"` with `days: [\"fri\"]`",
+        ),
+        (
+            on("2028-02-29", json!({ "every": "year", "tz": la })),
+            "`start` is on 29 February, which most years lack: start on \
+             another day",
+        ),
+    ];
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        for (input, why) in &cases {
+            let refused = world.run("create_event", input.clone()).await;
+            assert_eq!(refused, Err(why.to_string()), "{input}");
+        }
+        assert!(world.calls().is_empty(), "{:?}", world.calls());
+    }
+}
+
+/// A series that never ends, made with a guest, is found in a later chat
+/// from one of its occurrences, and deleted whole by its series' id. Each
+/// effect says it repeats.
+#[tokio::test]
+async fn a_series_is_deleted_by_an_occurrences_series() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let input = json!({
+            "account": "ada@example.com",
+            "title": "Standup",
+            "start": "2027-03-08T09:00:00-08:00",
+            "end": "2027-03-08T09:15:00-08:00",
+            "attendees": ["bob@example.com"],
+            "repeat": { "every": "day", "tz": "America/Los_Angeles" },
+        });
+        let created = effects(&approved(&world, "create_event", input).await);
+        let [(what, detail)] = &created[..] else {
+            panic!()
+        };
+        assert_eq!(what, "Created a repeating event with guests");
+        assert_eq!(detail["recurring"], json!(true));
+        let series = detail["id"].as_str().unwrap().to_owned();
+
+        let window = json!({
+            "from": "2027-06-01T00:00:00Z",
+            "to": "2027-06-02T00:00:00Z",
+        });
+        let listed = world.run("list_events", window.clone()).await.unwrap();
+        let [occurrence] = &listed["events"].as_array().unwrap()[..] else {
+            panic!("{listed}")
+        };
+        assert_eq!(occurrence["series"], json!(series));
+        assert_ne!(occurrence["id"], json!(series));
+
+        let delete = json!({ "id": occurrence["series"], "with_others": true });
+        let deleted = effects(&approved(&world, "delete_event", delete).await);
+        let [(what, detail)] = &deleted[..] else {
+            panic!()
+        };
+        assert_eq!(what, "Deleted a repeating event with guests");
+        assert_eq!(detail["recurring"], json!(true));
+        let listed = world.run("list_events", window).await.unwrap();
+        assert_eq!(listed["events"], json!([]));
+        assert!(!world.has_event(&series));
+        assert_eq!(world.told(), [series.clone(), series]);
+    }
+}
+
+/// A series' start or end isn't moved, and nothing is written; its title
+/// changes as any event's does.
+#[tokio::test]
+async fn a_series_isnt_moved() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let input = json!({
+            "title": "Standup",
+            "start": "2027-03-08T09:00:00-08:00",
+            "end": "2027-03-08T09:15:00-08:00",
+            "repeat": { "every": "week", "tz": "America/Los_Angeles" },
+        });
+        let created = world.run("create_event", input).await.unwrap();
+        let series = created["created"]["id"].clone();
+
+        let why = "Nothing was changed: a repeating event's series can't be \
+                   moved. Move one occurrence by its own id, or delete the \
+                   series and create it anew";
+        for (field, time) in [
+            ("start", "2027-03-08T10:00:00-08:00"),
+            ("end", "2027-03-08T10:00:00-08:00"),
+        ] {
+            let mut change = json!({ "id": series, "with_others": false });
+            change[field] = json!(time);
+            let refused = world.run("update_event", change).await;
+            assert_eq!(refused, Err(why.to_owned()));
+        }
+        let writes = world.calls().into_iter();
+        let writes = writes.filter(|call| !call.starts_with("GET"));
+        assert_eq!(writes.count(), 1, "{:?}", world.calls());
+
+        let rename =
+            json!({ "id": series, "with_others": false, "title": "Sync" });
+        let renamed = world.run("update_event", rename).await.unwrap();
+        let renamed = &renamed["changed"];
+        assert_eq!(renamed["title"], json!({ "untrusted": "Sync" }));
+        assert_eq!(renamed["recurring"], json!(true));
     }
 }
 

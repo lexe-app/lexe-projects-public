@@ -8,9 +8,10 @@
 //! and type, a calendar's name, an event's title, description, location
 //! and people) reaches the model only framed (`crate::untrusted`).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{num::NonZeroU32, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
+use jiff::civil::{Date, Weekday};
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, EntryKind, MAX_WRITE},
     tools::{self as agent_tools, Tool, ToolContext, ToolError, truncate},
@@ -32,7 +33,8 @@ use super::{
     Wrote,
     calendar::{
         Attendee, Calendar, Event, EventChange, EventQuery, EventTime,
-        NewEvent, Response,
+        NewEvent, Pattern, Recurrence, Repeats, Response, SeriesEnd, Span,
+        Week, Weekdays, Zone,
     },
     google::{calendar::GoogleCalendar, gmail::Gmail},
     mail::{
@@ -226,6 +228,43 @@ struct CreateInput {
     location: Option<String>,
     description: Option<String>,
     attendees: Option<Addresses>,
+    repeat: Option<RepeatInput>,
+}
+
+/// How a new event repeats, as a call gives it.
+#[derive(Deserialize)]
+struct RepeatInput {
+    every: Every,
+    /// A number, which models may send as a float.
+    interval: Option<f64>,
+    days: Option<Vec<Day>>,
+    week: Option<Week>,
+    until: Option<String>,
+    /// A number, which models may send as a float.
+    count: Option<f64>,
+    tz: Option<String>,
+}
+
+#[derive(Copy, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Every {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+/// A day of the week, as a call names it.
+#[derive(Copy, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Day {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +296,20 @@ struct DeleteInput {
 enum Addresses {
     One(String),
     Many(Vec<String>),
+}
+
+impl From<Day> for Weekday {
+    fn from(day: Day) -> Self {
+        match day {
+            Day::Mon => Self::Monday,
+            Day::Tue => Self::Tuesday,
+            Day::Wed => Self::Wednesday,
+            Day::Thu => Self::Thursday,
+            Day::Fri => Self::Friday,
+            Day::Sat => Self::Saturday,
+            Day::Sun => Self::Sunday,
+        }
+    }
 }
 
 impl Addresses {
@@ -1586,7 +1639,8 @@ impl Tool for ListEvents {
 
     fn description(&self) -> &str {
         "List the events of one of the user's calendars between two times, \
-         in start order, each occurrence of a repeating event on its own. \
+         in start order, each occurrence of a repeating event on its own, \
+         with its `series`. \
          Each comes with its title, times, place, description, organizer, \
          attendees and the user's own answer."
     }
@@ -1652,15 +1706,14 @@ impl CreateEvent {
             .map_err(|e| format!("`start`: {e}"))?;
         let end =
             EventTime::parse(&input.end).map_err(|e| format!("`end`: {e}"))?;
-        helpers::check_span(&start, &end, input.all_day)?;
+        let span = helpers::span(start, end, input.all_day, input.repeat)?;
         let attendees = helpers::addresses("attendees", input.attendees)?;
         let others = attendees
             .iter()
             .any(|a| !a.address().eq_ignore_ascii_case(&address));
         let event = NewEvent {
             title: input.title,
-            start,
-            end,
+            span,
             location: input.location,
             description: input.description,
             attendees,
@@ -1679,11 +1732,12 @@ impl CreateEvent {
         let given = helpers::given(event, id, &address);
         if others {
             let detail = helpers::change(&name, on, &given, id, "created");
+            let an = helpers::an_event(&given);
             let (done, maybe) = (
-                "Created an event with guests",
-                "May have created an event with guests",
+                format!("Created {an} with guests"),
+                format!("May have created {an} with guests"),
             );
-            helpers::effect(cx, &created, done, maybe, detail);
+            helpers::effect(cx, &created, &done, &maybe, detail);
         }
         match created {
             Wrote::Done(_) => {
@@ -1739,10 +1793,10 @@ impl Tool for CreateEvent {
     }
 
     fn description(&self) -> &str {
-        "Create an event in one of the user's calendars. With attendees \
-         besides the user, they are invited, and the user approves it on \
-         their device first, unless they turned that off. Returns the \
-         event."
+        "Create an event in one of the user's calendars, which may repeat. \
+         With attendees besides the user, they are invited, and the user \
+         approves it on their device first, unless they turned that off. \
+         Returns the event."
     }
 
     fn schema(&self) -> Value {
@@ -1762,6 +1816,7 @@ impl Tool for CreateEvent {
                 "location": { "type": "string" },
                 "description": { "type": "string" },
                 "attendees": helpers::attendees(),
+                "repeat": helpers::repeat(),
             },
             "required": ["title", "start", "end"],
         })
@@ -1836,6 +1891,15 @@ impl UpdateEvent {
             .event(on, &input.id)
             .await
             .map_err(helpers::failed(Grant::Calendar, &name))?;
+        // Moving a series would move its rule, and at Microsoft take it out
+        // of its zone.
+        let moves = change.start.is_some() || change.end.is_some();
+        if event.repeats == Repeats::Series && moves {
+            return Err("Nothing was changed: a repeating event's series \
+                        can't be moved. Move one occurrence by its own id, \
+                        or delete the series and create it anew"
+                .to_owned());
+        }
         let invites =
             change.attendees.iter().flatten().any(|attendee| {
                 !attendee.address().eq_ignore_ascii_case(&address)
@@ -1852,16 +1916,25 @@ impl UpdateEvent {
                 ..EventChange::default()
             };
             let (done, maybe, kind) = match change == answer {
-                true => (
-                    "Answered an invitation",
-                    "May have answered an invitation",
-                    "answered",
-                ),
-                false => (
-                    "Changed an event with guests",
-                    "May have changed an event with guests",
-                    "updated",
-                ),
+                true => {
+                    let to = match event.repeats {
+                        Repeats::Series => " to a repeating event",
+                        Repeats::Once | Repeats::Occurrence { .. } => "",
+                    };
+                    (
+                        format!("Answered an invitation{to}"),
+                        format!("May have answered an invitation{to}"),
+                        "answered",
+                    )
+                }
+                false => {
+                    let an = helpers::an_event(&event);
+                    (
+                        format!("Changed {an} with guests"),
+                        format!("May have changed {an} with guests"),
+                        "updated",
+                    )
+                }
             };
             // The event as the provider answered it, else as it was.
             let shown = match &changed {
@@ -1870,7 +1943,7 @@ impl UpdateEvent {
             };
             let id = Some(shown.id.as_str());
             let detail = helpers::change(&name, on, shown, id, kind);
-            helpers::effect(cx, &changed, done, maybe, detail);
+            helpers::effect(cx, &changed, &done, &maybe, detail);
         }
         match changed {
             Wrote::Done(changed) => {
@@ -1991,11 +2064,12 @@ impl DeleteEvent {
         if others {
             let id = Some(event.id.as_str());
             let detail = helpers::change(&name, on, &event, id, "deleted");
+            let an = helpers::an_event(&event);
             let (done, maybe) = (
-                "Deleted an event with guests",
-                "May have deleted an event with guests",
+                format!("Deleted {an} with guests"),
+                format!("May have deleted {an} with guests"),
             );
-            helpers::effect(cx, &deleted, done, maybe, detail);
+            helpers::effect(cx, &deleted, &done, &maybe, detail);
         }
         match deleted {
             Wrote::Done(()) | Wrote::Unread => {
@@ -2179,10 +2253,21 @@ mod frame {
         if !attendees.is_empty() {
             shown.insert("attendees".to_owned(), Value::Array(attendees));
         }
-        if event.recurring {
+        shown.extend(repeats(&event.repeats));
+        Value::Object(shown)
+    }
+
+    /// What an event shows of how it repeats: whether it does, and an
+    /// occurrence's series.
+    pub(super) fn repeats(repeats: &Repeats) -> Map<String, Value> {
+        let mut shown = Map::new();
+        if *repeats != Repeats::Once {
             shown.insert("recurring".to_owned(), json!(true));
         }
-        Value::Object(shown)
+        if let Repeats::Occurrence { series } = repeats {
+            shown.insert("series".to_owned(), json!(series));
+        }
+        shown
     }
 
     /// Someone on an event, `who`, framed, marked if the user (`own`).
@@ -2243,10 +2328,67 @@ mod helpers {
         })
     }
 
+    pub(super) fn repeat() -> Value {
+        let days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        json!({
+            "type": "object",
+            "description": "Repeats it from `start`, its first occurrence, \
+                            until `until` or `count` ends it, else forever.",
+            "properties": {
+                "every": {
+                    "type": "string",
+                    "enum": ["day", "week", "month", "year"],
+                    "description": "A month on the start's day of the \
+                                    month, unless `week`; a year on its \
+                                    date.",
+                },
+                "interval": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Every how many days, weeks, months or \
+                                    years; 1 if omitted.",
+                },
+                "days": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": days },
+                    "description": "For `week`, the days it falls on, the \
+                                    start's if omitted; for `month`, the \
+                                    one day `week` picks.",
+                },
+                "week": {
+                    "type": "string",
+                    "enum": ["first", "second", "third", "fourth", "last"],
+                    "description": "For `month`, with one day: as the \
+                                    first Monday.",
+                },
+                "until": {
+                    "type": "string",
+                    "description": "The last date it may fall on, such as \
+                                    2027-03-31.",
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "How many times it falls.",
+                },
+                "tz": {
+                    "type": "string",
+                    "description": "The IANA zone whose clock it keeps, \
+                                    such as Europe/Berlin: the user's, from \
+                                    their messages' notes. Required at a \
+                                    time, refused all day.",
+                },
+            },
+            "required": ["every"],
+        })
+    }
+
     pub(super) fn event() -> Value {
         json!({
             "type": "string",
-            "description": "The event's id, from list_events.",
+            "description": "The event's id, from list_events. An \
+                            occurrence's id reaches it alone, and its \
+                            `series` every occurrence, past ones included.",
         })
     }
 
@@ -2320,7 +2462,18 @@ mod helpers {
         if let Some(organizer) = &event.organizer {
             detail["organizer"] = json!(organizer.address);
         }
+        if let Value::Object(fields) = &mut detail {
+            fields.extend(frame::repeats(&event.repeats));
+        }
         detail
+    }
+
+    /// What an effect calls `event`: a repeating event, if it is a series.
+    pub(super) fn an_event(event: &Event) -> &'static str {
+        match event.repeats {
+            Repeats::Series => "a repeating event",
+            Repeats::Once | Repeats::Occurrence { .. } => "an event",
+        }
     }
 
     /// Records the effect of a write that reached others: `done` if it
@@ -2367,16 +2520,20 @@ mod helpers {
             name: attendee.name().map(str::to_owned),
             response: Response::NeedsAction,
         });
+        let repeats = match event.span.repeats() {
+            true => Repeats::Series,
+            false => Repeats::Once,
+        };
         Event {
             id: id.unwrap_or_default().to_owned(),
             title: event.title,
-            start: event.start,
-            end: event.end,
+            start: event.span.start(),
+            end: event.span.end(),
             location: event.location,
             description: event.description,
             organizer: None,
             attendees: attendees.collect(),
-            recurring: false,
+            repeats,
         }
     }
 
@@ -2585,29 +2742,200 @@ mod helpers {
         moment.map_err(|e| format!("`{field}`: {e}"))
     }
 
-    /// Refuses a `start` and an `end` that don't make an event, all day if
-    /// `all_day`.
-    pub(super) fn check_span(
-        start: &EventTime,
-        end: &EventTime,
+    /// The span that `start` and `end` make, all day if `all_day`,
+    /// repeating as `repeat` says; or why they make none.
+    pub(super) fn span(
+        start: EventTime,
+        end: EventTime,
         all_day: Option<bool>,
-    ) -> Result<(), String> {
-        let all_day = all_day.unwrap_or(false);
-        let why = match (start, end) {
-            (EventTime::Day(start), EventTime::Day(end)) if all_day =>
-                (start > end).then_some("`end` is before `start`"),
-            (EventTime::At(start), EventTime::At(end)) if !all_day =>
-                (start.at >= end.at).then_some("`end` must be after `start`"),
-            _ if all_day => Some(
-                "An all-day event's `start` and `end` are dates, such as \
-                 2026-11-20",
-            ),
-            _ => Some(
-                "`start` and `end` are RFC 3339 times with an offset, or \
-                 dates with `all_day`",
-            ),
+        repeat: Option<RepeatInput>,
+    ) -> Result<Span, String> {
+        match (start, end, all_day.unwrap_or(false)) {
+            (EventTime::Day(first), EventTime::Day(last), true) => {
+                if first > last {
+                    return Err("`end` is before `start`".to_owned());
+                }
+                let repeat = repeat.map(|repeat| match repeat.tz {
+                    Some(_) => Err("An all-day event repeats by its dates: \
+                                    leave out `repeat.tz`"
+                        .to_owned()),
+                    None => recurrence(repeat, first, None),
+                });
+                let repeat = repeat.transpose()?;
+                Ok(Span::Days {
+                    first,
+                    last,
+                    repeat,
+                })
+            }
+            (EventTime::At(start), EventTime::At(end), false) => {
+                if start.at >= end.at {
+                    return Err("`end` must be after `start`".to_owned());
+                }
+                let repeat = repeat.map(|repeat| {
+                    let zone = zone(repeat.tz.as_deref())?;
+                    let first = zone.tz().to_datetime(start.at).date();
+                    let rule = recurrence(repeat, first, Some(&zone))?;
+                    Ok::<_, String>((rule, zone))
+                });
+                let repeat = repeat.transpose()?;
+                Ok(Span::At { start, end, repeat })
+            }
+            (.., true) => Err("An all-day event's `start` and `end` are \
+                               dates, such as 2026-11-20"
+                .to_owned()),
+            _ => Err("`start` and `end` are RFC 3339 times with an offset, \
+                      or dates with `all_day`"
+                .to_owned()),
+        }
+    }
+
+    /// The zone that `tz` names, which a series at a time repeats in.
+    fn zone(tz: Option<&str>) -> Result<Zone, String> {
+        let Some(tz) = tz else {
+            return Err("An event at a time repeats in a time zone, whose \
+                        clock it keeps: give it as `repeat.tz`, such as \
+                        Europe/Berlin"
+                .to_owned());
         };
-        why.map_or(Ok(()), |why| Err(why.to_owned()))
+        Zone::get(tz).ok_or_else(|| {
+            format!(
+                "`repeat.tz`: {tz:?} isn't an IANA time zone, such as \
+                 Europe/Berlin"
+            )
+        })
+    }
+
+    /// The rule that `repeat` gives a series whose first occurrence, its
+    /// start, is on `first`, in `zone` if it is at a time; or why it is
+    /// refused. The start must be on the rule, as Google would keep one
+    /// that isn't, and Microsoft's pages don't say what it does. A day of
+    /// the month that some months or years lack is refused, as Google skips
+    /// them, and Microsoft may not.
+    fn recurrence(
+        repeat: RepeatInput,
+        first: Date,
+        zone: Option<&Zone>,
+    ) -> Result<Recurrence, String> {
+        let weekday = first.weekday();
+        let day = match zone {
+            Some(zone) => format!("{weekday:?} {first} in {zone}"),
+            None => format!("{weekday:?} {first}"),
+        };
+        let interval = repeat.interval.map(|n| whole("interval", n));
+        let interval = interval.transpose()?.unwrap_or(NonZeroU32::MIN);
+        let end = match (repeat.until, repeat.count) {
+            (Some(_), Some(_)) =>
+                return Err("`repeat` ends by `until` or by `count`, not \
+                            both"
+                    .to_owned()),
+            (Some(until), None) => {
+                let Ok(EventTime::Day(until)) = EventTime::parse(&until) else {
+                    return Err(format!(
+                        "`repeat.until`: {until:?} isn't a date, such as \
+                         2027-03-31"
+                    ));
+                };
+                if until < first {
+                    return Err(format!(
+                        "`repeat.until`, {until}, is before the start's \
+                         day, {day}"
+                    ));
+                }
+                SeriesEnd::Until(until)
+            }
+            (None, Some(count)) => SeriesEnd::Count(whole("count", count)?),
+            (None, None) => SeriesEnd::Never,
+        };
+
+        let one_day = "`repeat.week` takes exactly one day in \
+                       `repeat.days`, as `week: \"first\"` with `days: \
+                       [\"mon\"]` for the first Monday";
+        let days = repeat.days.map(|days| {
+            days.into_iter().map(Weekday::from).collect::<Vec<_>>()
+        });
+        let pattern = match (repeat.every, days, repeat.week) {
+            (Every::Day, None, None) => Pattern::Daily,
+            (Every::Week, days, None) => {
+                let days = Weekdays::new(days.unwrap_or_else(|| vec![weekday]));
+                Pattern::Weekly(days.ok_or(
+                    "`repeat.days` is empty: name the days it falls on, or \
+                     leave it out for the start's",
+                )?)
+            }
+            (Every::Month, None, None) => Pattern::MonthlyOnDay,
+            (Every::Year, None, None) => Pattern::Yearly,
+            (Every::Month, Some(days), Some(week)) => match days[..] {
+                [day] => Pattern::MonthlyOnWeekday { week, day },
+                _ => return Err(one_day.to_owned()),
+            },
+            (Every::Month, None, Some(_)) => return Err(one_day.to_owned()),
+            (Every::Month, Some(_), None) =>
+                return Err("`repeat.days` with `every: \"month\"` needs \
+                            `week`, as in the first Monday; without both, \
+                            it falls on the start's day of the month"
+                    .to_owned()),
+            (Every::Week, _, Some(_)) =>
+                return Err("`repeat.week` is for `every: \"month\"`".to_owned()),
+            (Every::Day, ..) =>
+                return Err("A daily event falls on every day: leave out \
+                            `repeat.days` and `repeat.week`"
+                    .to_owned()),
+            (Every::Year, ..) =>
+                return Err("A yearly event falls on its start's date: \
+                            leave out `repeat.days` and `repeat.week`"
+                    .to_owned()),
+        };
+
+        // The start is the first occurrence.
+        let refused = match pattern {
+            Pattern::Weekly(days) if !days.contains(weekday) => Some(format!(
+                "`start`, {day}, isn't on one of `repeat.days`: make \
+                 `start` its first occurrence"
+            )),
+            Pattern::MonthlyOnDay if first.day() > 28 => Some(format!(
+                "`start` is on day {} of its month, which some months \
+                 lack: start on a day up to the 28th, or repeat on a \
+                 weekday of the month, as `week: \"last\"` with `days: \
+                 [\"fri\"]`",
+                first.day()
+            )),
+            Pattern::MonthlyOnWeekday { week, day: on }
+                if first.nth_weekday_of_month(week.nth(), on).ok()
+                    != Some(first) =>
+            {
+                let week = format!("{week:?}").to_lowercase();
+                Some(format!(
+                    "`start`, {day}, isn't the {week} {on:?} of its month: \
+                     make `start` its first occurrence"
+                ))
+            }
+            Pattern::Yearly if (first.month(), first.day()) == (2, 29) => Some(
+                "`start` is on 29 February, which most years lack: start \
+                 on another day"
+                    .to_owned(),
+            ),
+            _ => None,
+        };
+        match refused {
+            Some(why) => Err(why),
+            None => Ok(Recurrence {
+                pattern,
+                interval,
+                end,
+            }),
+        }
+    }
+
+    /// `number`, `repeat`'s field `field`, if it is a whole number from 1
+    /// that Microsoft's Int32 holds.
+    fn whole(field: &str, number: f64) -> Result<NonZeroU32, String> {
+        let whole = number.fract() == 0.0
+            && (1.0..=f64::from(i32::MAX)).contains(&number);
+        let number = whole.then(|| NonZeroU32::new(number as u32)).flatten();
+        number.ok_or_else(|| {
+            format!("`repeat.{field}` is a whole number, from 1")
+        })
     }
 
     /// What a tool says of a failed call to the connection named `name` for

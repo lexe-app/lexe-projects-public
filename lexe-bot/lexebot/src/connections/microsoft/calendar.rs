@@ -13,7 +13,10 @@
 //!   `event-accept`, `event-tentativelyaccept`, `event-decline`
 //! - `DELETE …/events/{id}`: `event-delete`
 //!
-//! Each answers or takes an event: `resources/event`.
+//! Each answers or takes an event: `resources/event`. A series is written
+//! with civil times in the zone it repeats in, which Graph expands it in,
+//! and its `recurrence`: `resources/recurrencepattern` and
+//! `resources/recurrencerange`. Any other event is written in UTC.
 //!
 //! Graph tells an event's attendees of every change its organizer makes,
 //! and no call can stop it. An attendee's change or delete applies only to
@@ -23,7 +26,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use jiff::{ToSpan, civil, tz::TimeZone};
+use jiff::{
+    ToSpan,
+    civil::{self, Weekday},
+    tz::TimeZone,
+};
 use lexe_bot_core::log::{Connection, Grant};
 use reqwest::Method;
 use serde::Deserialize;
@@ -35,7 +42,8 @@ use crate::connections::{
     api::Api,
     calendar::{
         Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
-        EventTime, NewEvent, Organizer, Response,
+        EventTime, NewEvent, Organizer, Pattern, Recurrence, Repeats, Response,
+        SeriesEnd, Span, Zone,
     },
     mail::Address,
 };
@@ -79,6 +87,8 @@ struct GraphEvent {
     /// `singleInstance`, `occurrence`, `exception` or `seriesMaster`.
     #[serde(default, rename = "type")]
     kind: String,
+    /// The series', for one of its occurrences.
+    series_master_id: Option<String>,
 }
 
 /// A start or an end: a civil time in a zone, which the calls ask be UTC.
@@ -113,7 +123,8 @@ struct Status {
 impl OutlookCalendar {
     /// What is read of each event.
     const EVENT: &str = "id,subject,body,start,end,isAllDay,isOrganizer,\
-                         location,organizer,attendees,responseStatus,type";
+                         location,organizer,attendees,responseStatus,type,\
+                         seriesMasterId";
     /// How many events a page holds when they are checked for words, and
     /// how many pages are read.
     const PAGE: usize = 100;
@@ -296,10 +307,12 @@ impl OutlookCalendar {
                 })
             }),
             attendees: attendees.collect(),
-            recurring: matches!(
-                event.kind.as_str(),
-                "occurrence" | "exception"
-            ),
+            repeats: match (event.kind.as_str(), event.series_master_id) {
+                ("seriesMaster", _) => Repeats::Series,
+                ("occurrence" | "exception", Some(series)) =>
+                    Repeats::Occurrence { series },
+                _ => Repeats::Once,
+            },
         })
     }
 
@@ -385,12 +398,16 @@ impl Calendar for OutlookCalendar {
         let attendees = event.attendees.iter().map(Address::address);
         self.check_told(attendees, notify)?;
 
+        let (start, end, recurrence) = helpers::span(&event.span);
         let mut body = json!({
             "subject": event.title,
-            "start": helpers::when(&event.start, false),
-            "end": helpers::when(&event.end, true),
-            "isAllDay": matches!(event.start, EventTime::Day(_)),
+            "start": start,
+            "end": end,
+            "isAllDay": matches!(event.span, Span::Days { .. }),
         });
+        if let Some(recurrence) = recurrence {
+            body["recurrence"] = recurrence;
+        }
         if let Some(location) = &event.location {
             body["location"] = json!({ "displayName": location });
         }
@@ -536,6 +553,99 @@ mod helpers {
         json!({ "dateTime": at, "timeZone": "UTC" })
     }
 
+    /// `span`'s start and end, as Graph takes them, and its recurrence if it
+    /// repeats.
+    pub(super) fn span(span: &Span) -> (Value, Value, Option<Value>) {
+        match span {
+            Span::Days {
+                first,
+                repeat: Some(rule),
+                ..
+            } => (
+                when(&span.start(), false),
+                when(&span.end(), true),
+                Some(recurrence(rule, *first)),
+            ),
+            Span::At {
+                start,
+                end,
+                repeat: Some((rule, zone)),
+            } => {
+                let first = start.at.to_zoned(zone.tz().clone()).date();
+                let recurrence = recurrence(rule, first);
+                (zoned(start, zone), zoned(end, zone), Some(recurrence))
+            }
+            span => (when(&span.start(), false), when(&span.end(), true), None),
+        }
+    }
+
+    /// `at`, as a civil time in the zone a series repeats in.
+    fn zoned(at: &Moment, zone: &Zone) -> Value {
+        let at = zone.tz().to_datetime(at.at);
+        let at = at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        json!({ "dateTime": at, "timeZone": zone.name() })
+    }
+
+    /// `rule`, as Graph takes it, of a series whose first occurrence is on
+    /// `first`. Its weeks start on Monday, as at Google.
+    pub(super) fn recurrence(rule: &Recurrence, first: civil::Date) -> Value {
+        let interval = rule.interval.get();
+        let pattern = match rule.pattern {
+            Pattern::Daily => json!({ "type": "daily", "interval": interval }),
+            Pattern::Weekly(days) => json!({
+                "type": "weekly",
+                "interval": interval,
+                "daysOfWeek": days.iter().map(day).collect::<Vec<_>>(),
+                "firstDayOfWeek": "monday",
+            }),
+            Pattern::MonthlyOnDay => json!({
+                "type": "absoluteMonthly",
+                "interval": interval,
+                "dayOfMonth": first.day(),
+            }),
+            Pattern::MonthlyOnWeekday { week, day: weekday } => json!({
+                "type": "relativeMonthly",
+                "interval": interval,
+                "daysOfWeek": [day(weekday)],
+                "index": week,
+            }),
+            Pattern::Yearly => json!({
+                "type": "absoluteYearly",
+                "interval": interval,
+                "dayOfMonth": first.day(),
+                "month": first.month(),
+            }),
+        };
+        let start = first.to_string();
+        let range = match rule.end {
+            SeriesEnd::Never => json!({ "type": "noEnd", "startDate": start }),
+            SeriesEnd::Until(until) => json!({
+                "type": "endDate",
+                "startDate": start,
+                "endDate": until.to_string(),
+            }),
+            SeriesEnd::Count(count) => json!({
+                "type": "numbered",
+                "startDate": start,
+                "numberOfOccurrences": count.get(),
+            }),
+        };
+        json!({ "pattern": pattern, "range": range })
+    }
+
+    /// `day`, as Graph names it.
+    fn day(day: Weekday) -> &'static str {
+        match day {
+            Weekday::Monday => "monday",
+            Weekday::Tuesday => "tuesday",
+            Weekday::Wednesday => "wednesday",
+            Weekday::Thursday => "thursday",
+            Weekday::Friday => "friday",
+            Weekday::Saturday => "saturday",
+            Weekday::Sunday => "sunday",
+        }
+    }
+
     /// `text`, as an event's body.
     pub(super) fn text(text: &str) -> Value {
         json!({ "contentType": "text", "content": text })
@@ -563,6 +673,8 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use std::num::NonZeroU32;
+
     use jiff::{
         Timestamp,
         civil::{Date, date},
@@ -576,11 +688,14 @@ mod test {
     use reqwest::StatusCode;
 
     use super::*;
-    use crate::test_utils::{
-        connections::FakeConnections,
-        microsoft::{
-            FakeMicrosoft, GraphCall, GraphFailure, MicrosoftAccount,
-            calendar::Told,
+    use crate::{
+        connections::calendar::{Week, Weekdays},
+        test_utils::{
+            connections::FakeConnections,
+            microsoft::{
+                FakeMicrosoft, GraphCall, GraphFailure, MicrosoftAccount,
+                calendar::Told,
+            },
         },
     };
 
@@ -663,6 +778,20 @@ mod test {
             at: at(secs),
             offset: Offset::UTC,
         })
+    }
+
+    /// A span from `start` to `end` seconds after 2027-01-15T08:00:00Z, in
+    /// UTC, that doesn't repeat.
+    fn span(start: i64, end: i64) -> Span {
+        let at = |secs| Moment {
+            at: at(secs),
+            offset: Offset::UTC,
+        };
+        Span::At {
+            start: at(start),
+            end: at(end),
+            repeat: None,
+        }
     }
 
     /// An event of `subject` for an hour from `secs`, as Graph has one.
@@ -790,15 +919,18 @@ mod test {
         let events = world.calendar.events(&query).await.unwrap();
         let found = events
             .iter()
-            .map(|e| (e.title.as_str(), e.start, e.recurring))
+            .map(|e| (e.title.as_str(), e.start, e.repeats.clone()))
             .collect::<Vec<_>>();
         let holiday = EventTime::Day(date(2027, 1, 25));
+        let of_series = || Repeats::Occurrence {
+            series: series.clone(),
+        };
         assert_eq!(
             found,
             [
-                ("Standup", moment(WEEK), true),
-                ("Holiday", holiday, false),
-                ("Standup", moment(2 * WEEK), true),
+                ("Standup", moment(WEEK), of_series()),
+                ("Holiday", holiday, Repeats::Once),
+                ("Standup", moment(2 * WEEK), of_series()),
             ]
         );
         assert_eq!(events[0].id, format!("{series}.1"));
@@ -841,8 +973,7 @@ mod test {
         let bob = Address::parse("Bob <bob@example.com>").unwrap();
         let lunch = NewEvent {
             title: "Lunch".to_owned(),
-            start: moment(DAY),
-            end: moment(DAY + HOUR),
+            span: span(DAY, DAY + HOUR),
             location: Some("Café".to_owned()),
             description: Some("Pizza?".to_owned()),
             attendees: vec![bob],
@@ -881,8 +1012,11 @@ mod test {
 
         let trip = NewEvent {
             title: "Trip".to_owned(),
-            start: EventTime::Day(date(2027, 2, 1)),
-            end: EventTime::Day(date(2027, 2, 3)),
+            span: Span::Days {
+                first: date(2027, 2, 1),
+                last: date(2027, 2, 3),
+                repeat: None,
+            },
             location: None,
             description: None,
             attendees: Vec::new(),
@@ -1056,5 +1190,130 @@ mod test {
                    doesn't grant its calendar: the user must connect \
                    carol@outlook.com's calendar again, in Settings";
         assert_eq!(ungranted, Err(ApiError::Refused(why.to_owned())));
+    }
+
+    fn rule(pattern: Pattern, interval: u32, end: SeriesEnd) -> Recurrence {
+        let interval = NonZeroU32::new(interval).unwrap();
+        Recurrence {
+            pattern,
+            interval,
+            end,
+        }
+    }
+
+    /// A timed series is sent as civil times in its zone, with its
+    /// recurrence from its first day there; an all-day one at midnight in
+    /// UTC, as any all-day event.
+    #[test]
+    fn a_series_is_sent_in_its_zone() {
+        let la = Zone::get("America/Los_Angeles").unwrap();
+        let mon_wed = Weekdays::new([Weekday::Monday, Weekday::Wednesday]);
+        let weekly = rule(
+            Pattern::Weekly(mon_wed.unwrap()),
+            2,
+            SeriesEnd::Until(date(2027, 3, 31)),
+        );
+        // A Monday at 21:00 in Los Angeles, a Tuesday in UTC.
+        let span = Span::At {
+            start: Moment::parse("2027-03-09T05:00:00Z").unwrap(),
+            end: Moment::parse("2027-03-09T06:00:00Z").unwrap(),
+            repeat: Some((weekly.clone(), la)),
+        };
+        let (start, end, recurrence) = helpers::span(&span);
+        let zone = "America/Los_Angeles";
+        let in_la = |at: &str| json!({ "dateTime": at, "timeZone": zone });
+        assert_eq!(start, in_la("2027-03-08T21:00:00"));
+        assert_eq!(end, in_la("2027-03-08T22:00:00"));
+        let expected = json!({
+            "pattern": {
+                "type": "weekly",
+                "interval": 2,
+                "daysOfWeek": ["monday", "wednesday"],
+                "firstDayOfWeek": "monday",
+            },
+            "range": {
+                "type": "endDate",
+                "startDate": "2027-03-08",
+                "endDate": "2027-03-31",
+            },
+        });
+        assert_eq!(recurrence, Some(expected));
+
+        let span = Span::Days {
+            first: date(2027, 1, 15),
+            last: date(2027, 1, 16),
+            repeat: Some(weekly),
+        };
+        let (start, end, recurrence) = helpers::span(&span);
+        let midnight = |day: &str| {
+            let at = format!("{day}T00:00:00");
+            json!({ "dateTime": at, "timeZone": "UTC" })
+        };
+        assert_eq!(
+            (start, end),
+            (midnight("2027-01-15"), midnight("2027-01-17"))
+        );
+        let recurrence = recurrence.unwrap();
+        assert_eq!(recurrence["range"]["startDate"], "2027-01-15");
+    }
+
+    /// Each pattern and end is Graph's.
+    #[test]
+    fn a_rule_is_graphs_recurrence() {
+        let first = date(2027, 2, 1);
+        let three = SeriesEnd::Count(NonZeroU32::new(3).unwrap());
+        let first_monday = Pattern::MonthlyOnWeekday {
+            week: Week::First,
+            day: Weekday::Monday,
+        };
+        let numbered = json!({
+            "type": "numbered",
+            "startDate": "2027-02-01",
+            "numberOfOccurrences": 3,
+        });
+        let no_end = json!({ "type": "noEnd", "startDate": "2027-02-01" });
+        let cases = [
+            (
+                rule(Pattern::Daily, 1, SeriesEnd::Never),
+                json!({ "type": "daily", "interval": 1 }),
+                &no_end,
+            ),
+            (
+                rule(Pattern::MonthlyOnDay, 1, three),
+                json!({
+                    "type": "absoluteMonthly",
+                    "interval": 1,
+                    "dayOfMonth": 1,
+                }),
+                &numbered,
+            ),
+            (
+                rule(first_monday, 3, three),
+                json!({
+                    "type": "relativeMonthly",
+                    "interval": 3,
+                    "daysOfWeek": ["monday"],
+                    "index": "first",
+                }),
+                &numbered,
+            ),
+            (
+                rule(Pattern::Yearly, 1, SeriesEnd::Never),
+                json!({
+                    "type": "absoluteYearly",
+                    "interval": 1,
+                    "dayOfMonth": 1,
+                    "month": 2,
+                }),
+                &no_end,
+            ),
+        ];
+        for (rule, pattern, range) in cases {
+            let recurrence = helpers::recurrence(&rule, first);
+            assert_eq!(
+                recurrence,
+                json!({ "pattern": pattern, "range": range })
+            );
+        }
     }
 }

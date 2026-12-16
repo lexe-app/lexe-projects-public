@@ -2,14 +2,20 @@
 //! their events, as Graph has them, which a list of calendars, a calendar
 //! view, and an event's create, read, change, answer and delete reach as
 //! `lexebot` calls them, after the reference pages that
-//! `connections::microsoft::calendar` lists. A series repeats daily or
-//! weekly, a number of times, and a calendar view gives each occurrence,
-//! which is read only. A write takes times in UTC alone, as `lexebot`
-//! writes them, and an all-day event's at midnight, as Graph does. What
-//! Graph mails others of a write is kept, as [`Told`].
+//! `connections::microsoft::calendar` lists. A series repeats by the
+//! patterns `lexebot` writes, expanded at its start's civil time in its
+//! start's zone, so that it keeps its hour when the clocks change; a
+//! calendar view gives each occurrence, which is read only. A write takes
+//! civil times in UTC or in an IANA zone, and an all-day event's at
+//! midnight, as Graph does; every answer gives them in UTC, as `lexebot`
+//! asks. What Graph mails others of a write is kept, as [`Told`].
 
 use axum::{Extension, extract::Path};
-use jiff::{ToSpan, civil, tz::TimeZone};
+use jiff::{
+    Span, ToSpan, Zoned,
+    civil::{self, Date, Weekday},
+    tz::TimeZone,
+};
 
 use super::*;
 
@@ -22,11 +28,14 @@ const WRITABLE: &[&str] = &[
     "isAllDay",
     "location",
     "attendees",
+    "recurrence",
 ];
 /// Graph's form of a civil time.
 const CIVIL: &str = "%Y-%m-%dT%H:%M:%S.0000000";
 /// When Graph says an answer not yet given was given.
 const NEVER: &str = "0001-01-01T00:00:00Z";
+/// The most periods (days, weeks, months or years) of a series expanded.
+const PERIODS: i32 = 1000;
 
 /// An account's calendars.
 pub(super) struct FakeCalendars {
@@ -196,6 +205,7 @@ impl FakeCalendars {
             "location": { "displayName": "" },
             "attendees": [],
             "responseStatus": { "response": response, "time": NEVER },
+            "seriesMasterId": null,
         });
         let object = event.as_object_mut().expect("An event");
         for (name, value) in defaults.as_object().unwrap() {
@@ -319,7 +329,8 @@ async fn view(
     let mut found = found.collect::<Vec<_>>();
     drop(inner);
     found.sort_by_key(|event| helpers::at(&event["start"]));
-    let found = found.into_iter().map(|event| select(call, event, "event"));
+    let found = found.into_iter().map(helpers::in_utc);
+    let found = found.map(|event| select(call, event, "event"));
     let found = found.collect::<Result<Vec<_>, _>>()?;
     page(&fake, call, found)
 }
@@ -334,7 +345,7 @@ async fn event_get(
     let calendars = inner.calendars(&caller.key);
     let calendar = helpers::calendar(calendars, &params)?;
     let event = calendars.find(&calendar, &params["id"]);
-    let event = event.ok_or_else(not_found)?;
+    let event = helpers::in_utc(event.ok_or_else(not_found)?);
     Ok(Json(select(&caller.call, event, "event")?).into_response())
 }
 
@@ -362,6 +373,7 @@ async fn create(
         };
         calendars.told.push(told);
     }
+    let event = helpers::in_utc(event);
     Ok((StatusCode::CREATED, Json(event)).into_response())
 }
 
@@ -399,7 +411,7 @@ async fn patch(
             calendars.told.push(Told { what, event, to });
         }
     }
-    Ok(Json(after).into_response())
+    Ok(Json(helpers::in_utc(after)).into_response())
 }
 
 /// `event-delete`: an organizer's mails its attendees a cancellation.
@@ -511,20 +523,19 @@ mod helpers {
         let object = event.as_object_mut().unwrap();
         object.extend(change.clone());
 
-        // Each time is civil, in UTC, written as Graph writes it.
+        // Each time is civil, in UTC or in a zone, written as Graph writes
+        // it.
         let mut times = Vec::new();
         for edge in ["start", "end"] {
             let when = &mut event[edge];
-            let at = when["dateTime"].as_str();
-            let at = at.and_then(|at| at.parse::<civil::DateTime>().ok());
-            let (Some(at), true) = (at, when["timeZone"] == "UTC") else {
+            let (Some(at), Some(zoned)) = (civil(when), zoned(when)) else {
                 return Err(bad_request(&format!("Invalid {edge}")));
             };
             when["dateTime"] = json!(at.strftime(CIVIL).to_string());
-            times.push(at);
+            times.push((at, zoned));
         }
-        let (start, end) = (times[0], times[1]);
-        if end < start {
+        let [(start, first), (end, last)] = <[_; 2]>::try_from(times).unwrap();
+        if last < first {
             let why = "Your request can't be completed. The end time can't be \
                        before the start time.";
             let status = StatusCode::BAD_REQUEST;
@@ -539,6 +550,10 @@ mod helpers {
             return Err(graph_error(status, "ErrorInvalidRequest", why));
         }
 
+        if !event["recurrence"].is_null() {
+            check_recurrence(&event["recurrence"], first.date())?;
+        }
+
         let attendees = event["attendees"].as_array();
         let attendees = attendees.into_iter().flatten();
         let mut attendees = attendees.map(|a| &a["emailAddress"]["address"]);
@@ -550,47 +565,190 @@ mod helpers {
         Ok(event)
     }
 
-    /// `event`, or a series' occurrences: each a copy of it, moved on by
-    /// its pattern, whose id is the series', then a dot and its number.
+    /// Refuses `recurrence`, a series' whose first day is `first`, unless
+    /// it has what its pattern and its range need, of those the fake
+    /// repeats by.
+    fn check_recurrence(
+        recurrence: &Value,
+        first: Date,
+    ) -> Result<(), Response> {
+        let (pattern, range) = (&recurrence["pattern"], &recurrence["range"]);
+        let has = |names: &[&str]| names.iter().all(|n| !pattern[n].is_null());
+        let days = pattern["daysOfWeek"].as_array().map(Vec::len);
+        let fits = pattern["interval"].as_i64().is_some_and(|n| n > 0)
+            && match pattern["type"].as_str() {
+                Some("daily") => true,
+                Some("weekly") =>
+                    has(&["firstDayOfWeek"]) && days.is_some_and(|n| n > 0),
+                Some("absoluteMonthly") => has(&["dayOfMonth"]),
+                Some("relativeMonthly") => has(&["index"]) && days == Some(1),
+                Some("absoluteYearly") => has(&["dayOfMonth", "month"]),
+                _ => false,
+            };
+        if !fits {
+            return Err(bad_request("The fake doesn't repeat by this pattern"));
+        }
+        let start = range["startDate"].as_str();
+        if start.and_then(|day| day.parse::<Date>().ok()) != Some(first) {
+            let why = "The start date of the recurrence range must match the \
+                       start of the event.";
+            return Err(bad_request(why));
+        }
+        let ends = match range["type"].as_str() {
+            Some("noEnd") => true,
+            Some("endDate") => range["endDate"].as_str().is_some(),
+            Some("numbered") =>
+                range["numberOfOccurrences"].as_i64().is_some_and(|n| n > 0),
+            _ => false,
+        };
+        match ends {
+            true => Ok(()),
+            false => Err(bad_request("Invalid recurrence range")),
+        }
+    }
+
+    /// `event`, or a series' occurrences: each a copy of it on a day its
+    /// pattern falls on, at its start's civil time in its zone, whose id is
+    /// the series', then a dot and its number.
     pub(super) fn occurrences(event: &Value) -> Vec<Value> {
         if event["type"] != "seriesMaster" {
             return vec![event.clone()];
         }
-        let pattern = &event["recurrence"]["pattern"];
-        let interval = pattern["interval"].as_i64().unwrap_or(1);
-        let step = match pattern["type"].as_str() {
-            Some("daily") => interval,
-            Some("weekly") => 7 * interval,
-            _ => panic!("The fake repeats daily or weekly"),
-        };
-        let range = &event["recurrence"]["range"];
-        let count = range["numberOfOccurrences"].as_i64().expect("Numbered");
+        let recurrence = &event["recurrence"];
+        let range = &recurrence["range"];
+        let first = zoned(&event["start"]).unwrap();
+        let length = zoned(&event["end"]).unwrap().duration_since(&first);
+        let date = |name: &str| range[name].as_str()?.parse::<Date>().ok();
+        let days = days(&recurrence["pattern"], date("startDate").unwrap());
+        let last = date("endDate").filter(|_| range["type"] == "endDate");
+        let count = range["numberOfOccurrences"].as_u64();
+        let count = count.filter(|_| range["type"] == "numbered");
+        let days = days
+            .into_iter()
+            .take_while(|day| last.is_none_or(|last| *day <= last));
+        let days = days.take(count.map_or(usize::MAX, |n| n as usize));
+
         let series = event["id"].as_str().unwrap();
-        let occurrence = |number: i64| {
+        let occurrence = |(number, day): (usize, Date)| {
+            let zone = first.time_zone().clone();
+            let start = day.to_datetime(first.time()).to_zoned(zone).unwrap();
+            let end = start.checked_add(length).unwrap();
             let mut occurrence = event.clone();
             occurrence["id"] = json!(format!("{series}.{number}"));
             occurrence["type"] = json!("occurrence");
             occurrence["seriesMasterId"] = json!(series);
             occurrence["recurrence"] = Value::Null;
-            for edge in ["start", "end"] {
-                let at = event[edge]["dateTime"].as_str().unwrap();
-                let at = at.parse::<civil::DateTime>().unwrap();
-                let at = at.checked_add((number * step).days()).unwrap();
-                occurrence[edge]["dateTime"] =
-                    json!(at.strftime(CIVIL).to_string());
+            for (edge, at) in [("start", start), ("end", end)] {
+                let at = at.datetime().strftime(CIVIL).to_string();
+                occurrence[edge]["dateTime"] = json!(at);
             }
             occurrence
         };
-        (0..count).map(occurrence).collect()
+        days.enumerate().map(occurrence).collect()
     }
 
-    /// `when`, an event's start or end, which the fake has in UTC.
+    /// The days `pattern` falls on, from `first`, the series' first, in
+    /// order, over the first [`PERIODS`] of its periods.
+    fn days(pattern: &Value, first: Date) -> Vec<Date> {
+        let interval = pattern["interval"].as_i64().unwrap();
+        let interval = i32::try_from(interval).unwrap();
+        let day = |name: &str| match name {
+            "monday" => Weekday::Monday,
+            "tuesday" => Weekday::Tuesday,
+            "wednesday" => Weekday::Wednesday,
+            "thursday" => Weekday::Thursday,
+            "friday" => Weekday::Friday,
+            "saturday" => Weekday::Saturday,
+            "sunday" => Weekday::Sunday,
+            other => panic!("No day {other}"),
+        };
+        let weekdays = pattern["daysOfWeek"].as_array().into_iter().flatten();
+        let weekdays = weekdays.map(|name| day(name.as_str().unwrap()));
+        let mut weekdays = weekdays.collect::<Vec<_>>();
+        // Graph's weeks start on Sunday, unless the pattern says.
+        let week_start = pattern["firstDayOfWeek"].as_str();
+        let week_start = week_start.map_or(Weekday::Sunday, day);
+        weekdays.sort_by_key(|day| day.since(week_start));
+        let index = match pattern["index"].as_str() {
+            Some("second") => 2,
+            Some("third") => 3,
+            Some("fourth") => 4,
+            Some("last") => -1,
+            _ => 1,
+        };
+        let month_day = pattern["dayOfMonth"].as_i64().unwrap_or_default();
+        let month_day = i8::try_from(month_day).unwrap();
+        let month = pattern["month"].as_i64().unwrap_or_default();
+        let month = i8::try_from(month).unwrap();
+
+        let week = first.checked_sub(first.weekday().since(week_start).days());
+        let week = week.unwrap();
+        let (first_of_month, first_of_year) =
+            (first.first_of_month(), first.first_of_year());
+        let kind = pattern["type"].as_str().unwrap();
+        let mut days = Vec::new();
+        for period in 0..PERIODS {
+            // The period's first day, until one is past the last date.
+            let Some(n) = period.checked_mul(interval) else {
+                break;
+            };
+            let (from, span) = match kind {
+                "daily" => (first, Span::new().try_days(n)),
+                "weekly" => (week, Span::new().try_weeks(n)),
+                "absoluteMonthly" | "relativeMonthly" =>
+                    (first_of_month, Span::new().try_months(n)),
+                "absoluteYearly" => (first_of_year, Span::new().try_years(n)),
+                kind => panic!("The fake doesn't repeat {kind}"),
+            };
+            let start = span.and_then(|span| from.checked_add(span));
+            let Ok(start) = start else { break };
+
+            let found = match kind {
+                "weekly" => {
+                    let days = weekdays.iter().map(|day| day.since(week_start));
+                    days.map(|day| start.checked_add(day.days())).collect()
+                }
+                "absoluteMonthly" => vec![start.with().day(month_day).build()],
+                "relativeMonthly" =>
+                    vec![start.nth_weekday_of_month(index, weekdays[0])],
+                "absoluteYearly" => {
+                    let day = start.with().month(month).day(month_day);
+                    vec![day.build()]
+                }
+                _ => vec![Ok(start)],
+            };
+            // A day a month or a year lacks is skipped.
+            let found = found.into_iter().filter_map(Result::ok);
+            days.extend(found.filter(|day| *day >= first));
+        }
+        days
+    }
+
+    /// `when`, an event's start or end, as a civil time.
+    fn civil(when: &Value) -> Option<civil::DateTime> {
+        when["dateTime"].as_str()?.parse().ok()
+    }
+
+    /// `when`, an event's start or end, in its zone: UTC or an IANA one.
+    fn zoned(when: &Value) -> Option<Zoned> {
+        let zone = TimeZone::get(when["timeZone"].as_str()?).ok()?;
+        civil(when)?.to_zoned(zone).ok()
+    }
+
+    /// When `when`, an event's start or end, is.
     pub(super) fn at(when: &Value) -> Option<Timestamp> {
-        let at = when["dateTime"].as_str()?.parse::<civil::DateTime>().ok()?;
-        let utc = when["timeZone"] == "UTC";
-        utc.then(|| at.to_zoned(TimeZone::UTC).ok())
-            .flatten()
-            .map(|at| at.timestamp())
+        zoned(when).map(|at| at.timestamp())
+    }
+
+    /// `event` as Graph answers it, asked for its times in UTC.
+    pub(super) fn in_utc(mut event: Value) -> Value {
+        for edge in ["start", "end"] {
+            if let Some(at) = at(&event[edge]) {
+                let at = at.strftime(CIVIL).to_string();
+                event[edge] = json!({ "dateTime": at, "timeZone": "UTC" });
+            }
+        }
+        event
     }
 
     /// `text`, a query's time: with an offset, or else in UTC.

@@ -9,6 +9,9 @@
 //!   <https://developers.google.com/workspace/calendar/api/v3/reference/events/list>
 //! - `GET /calendar/v3/calendars/{calendar}/events/{id}`: <https://developers.google.com/workspace/calendar/api/v3/reference/events/get>
 //! - `POST /calendar/v3/calendars/{calendar}/events`: <https://developers.google.com/workspace/calendar/api/v3/reference/events/insert>
+//!   A repeating event's is its first occurrence, its times with the zone
+//!   it repeats in, and its RRULE, with no DTSTART:
+//!   <https://developers.google.com/workspace/calendar/api/guides/recurringevents>
 //! - `PATCH /calendar/v3/calendars/{calendar}/events/{id}`, which replaces
 //!   a list it is given whole:
 //!   <https://developers.google.com/workspace/calendar/api/v3/reference/events/patch>
@@ -22,7 +25,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use jiff::{ToSpan, civil::Date};
+use jiff::{
+    Timestamp, ToSpan,
+    civil::{Date, Weekday},
+};
 use lexe_bot_core::log::{Connection, Grant};
 use reqwest::Method;
 use serde::Deserialize;
@@ -34,7 +40,8 @@ use crate::connections::{
     api::Api,
     calendar::{
         Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
-        EventTime, NewEvent, Organizer, Response,
+        EventTime, NewEvent, Organizer, Pattern, Recurrence, Repeats, Response,
+        SeriesEnd, Span, Zone,
     },
     mail::Address,
 };
@@ -82,8 +89,11 @@ struct GoogleEvent {
     organizer: Option<Person>,
     #[serde(default)]
     attendees: Vec<GoogleAttendee>,
-    /// The repeating event's, for one of its occurrences.
+    /// The series', for one of its occurrences.
     recurring_event_id: Option<String>,
+    /// A series' rules.
+    #[serde(default)]
+    recurrence: Vec<String>,
 }
 
 /// A start or an end: a date, for an all-day event, whose end is the day
@@ -233,11 +243,15 @@ impl Calendar for GoogleCalendar {
         event: &NewEvent,
         notify: bool,
     ) -> Result<Wrote<Event>, ApiError> {
+        let (start, end, rule) = helpers::span(&event.span);
         let mut body = json!({
             "summary": event.title,
-            "start": helpers::when(&event.start, false),
-            "end": helpers::when(&event.end, true),
+            "start": start,
+            "end": end,
         });
+        if let Some(rule) = rule {
+            body["recurrence"] = json!([rule]);
+        }
         if let Some(location) = &event.location {
             body["location"] = json!(location);
         }
@@ -347,7 +361,11 @@ mod helpers {
                 })
             }),
             attendees: attendees.collect(),
-            recurring: event.recurring_event_id.is_some(),
+            repeats: match (event.recurring_event_id, event.recurrence.len()) {
+                (Some(series), _) => Repeats::Occurrence { series },
+                (None, 0) => Repeats::Once,
+                (None, _) => Repeats::Series,
+            },
         })
     }
 
@@ -394,6 +412,89 @@ mod helpers {
         }
     }
 
+    /// `span`'s start and end, as Google takes them, and its RRULE if it
+    /// repeats.
+    pub(super) fn span(span: &Span) -> (Value, Value, Option<String>) {
+        let rule = match span {
+            Span::Days { repeat, .. } =>
+                repeat.as_ref().map(|rule| rrule(rule, None)),
+            Span::At { repeat, .. } =>
+                repeat.as_ref().map(|(rule, zone)| rrule(rule, Some(zone))),
+        };
+        match span {
+            Span::At {
+                start,
+                end,
+                repeat: Some((_, zone)),
+            } => (zoned(start, zone), zoned(end, zone), rule),
+            span => (when(&span.start(), false), when(&span.end(), true), rule),
+        }
+    }
+
+    /// `at`, in the zone a series repeats in: with the zone's offset then,
+    /// and its name.
+    fn zoned(at: &Moment, zone: &Zone) -> Value {
+        let offset = zone.tz().to_offset(at.at);
+        let at = Moment { at: at.at, offset };
+        json!({ "dateTime": at.to_string(), "timeZone": zone.name() })
+    }
+
+    /// `rule`, as an RRULE, of a series whose times are in `zone`, or whose
+    /// dates are if `None`. Its weeks start on Monday, as at Microsoft.
+    pub(super) fn rrule(rule: &Recurrence, zone: Option<&Zone>) -> String {
+        let freq = match rule.pattern {
+            Pattern::Daily => "DAILY",
+            Pattern::Weekly(_) => "WEEKLY",
+            Pattern::MonthlyOnDay | Pattern::MonthlyOnWeekday { .. } =>
+                "MONTHLY",
+            Pattern::Yearly => "YEARLY",
+        };
+        let mut parts = vec![format!("FREQ={freq}")];
+        if rule.interval.get() > 1 {
+            parts.push(format!("INTERVAL={}", rule.interval));
+        }
+        match rule.pattern {
+            Pattern::Weekly(days) => {
+                let days = days.iter().map(day).collect::<Vec<_>>();
+                parts.push(format!("BYDAY={}", days.join(",")));
+                parts.push("WKST=MO".to_owned());
+            }
+            Pattern::MonthlyOnWeekday { week, day: weekday } =>
+                parts.push(format!("BYDAY={}{}", week.nth(), day(weekday))),
+            Pattern::Daily | Pattern::MonthlyOnDay | Pattern::Yearly => {}
+        }
+        match (rule.end, zone) {
+            (SeriesEnd::Never, _) => {}
+            (SeriesEnd::Until(until), None) =>
+                parts.push(format!("UNTIL={}", until.strftime("%Y%m%d"))),
+            // The end of the until-day in the zone, in UTC, so that the
+            // day's occurrences count. A day past what jiff knows ends the
+            // series as late as it can.
+            (SeriesEnd::Until(until), Some(zone)) => {
+                let last = until.at(23, 59, 59, 0).to_zoned(zone.tz().clone());
+                let last = last.map_or(Timestamp::MAX, |last| last.timestamp());
+                let last = last.strftime("%Y%m%dT%H%M%SZ");
+                parts.push(format!("UNTIL={last}"));
+            }
+            (SeriesEnd::Count(count), _) =>
+                parts.push(format!("COUNT={count}")),
+        }
+        format!("RRULE:{}", parts.join(";"))
+    }
+
+    /// `day`, as an RRULE names it.
+    fn day(day: Weekday) -> &'static str {
+        match day {
+            Weekday::Monday => "MO",
+            Weekday::Tuesday => "TU",
+            Weekday::Wednesday => "WE",
+            Weekday::Thursday => "TH",
+            Weekday::Friday => "FR",
+            Weekday::Saturday => "SA",
+            Weekday::Sunday => "SU",
+        }
+    }
+
     /// `address`, as an attendee to add.
     pub(super) fn attendee(address: &Address) -> Value {
         let mut attendee = json!({ "email": address.address() });
@@ -424,7 +525,21 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use std::num::NonZeroU32;
+
+    use jiff::civil::date;
+
     use super::*;
+    use crate::connections::calendar::{Week, Weekdays};
+
+    fn rule(pattern: Pattern, interval: u32, end: SeriesEnd) -> Recurrence {
+        let interval = NonZeroU32::new(interval).unwrap();
+        Recurrence {
+            pattern,
+            interval,
+            end,
+        }
+    }
 
     /// An all-day event's end is its last day here, and the day after at
     /// Google.
@@ -444,5 +559,119 @@ mod test {
         let at = Moment::parse("2026-11-20T09:00:00+01:00").unwrap();
         let timed = helpers::when(&EventTime::At(at), true);
         assert_eq!(timed, json!({ "dateTime": "2026-11-20T09:00:00+01:00" }));
+    }
+
+    /// A series' rule is an RRULE whose weeks start on Monday, and whose
+    /// until-day ends in the series' zone, in UTC, or is a date all day.
+    #[test]
+    fn a_series_rule_is_an_rrule() {
+        let la = Zone::get("america/los_angeles").unwrap();
+        let mon_wed = Weekdays::new([Weekday::Wednesday, Weekday::Monday]);
+        let mon_wed = Pattern::Weekly(mon_wed.unwrap());
+        let march = SeriesEnd::Until(date(2027, 3, 31));
+        let three = SeriesEnd::Count(NonZeroU32::new(3).unwrap());
+        let first_monday = Pattern::MonthlyOnWeekday {
+            week: Week::First,
+            day: Weekday::Monday,
+        };
+        let last_friday = Pattern::MonthlyOnWeekday {
+            week: Week::Last,
+            day: Weekday::Friday,
+        };
+        let cases = [
+            (
+                rule(mon_wed, 2, march),
+                Some(&la),
+                "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;WKST=MO;\
+                 UNTIL=20270401T065959Z",
+            ),
+            (
+                rule(mon_wed, 1, SeriesEnd::Until(date(2027, 1, 31))),
+                Some(&la),
+                "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;WKST=MO;UNTIL=20270201T075959Z",
+            ),
+            (
+                rule(mon_wed, 1, march),
+                None,
+                "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;WKST=MO;UNTIL=20270331",
+            ),
+            (
+                rule(first_monday, 1, three),
+                Some(&la),
+                "RRULE:FREQ=MONTHLY;BYDAY=1MO;COUNT=3",
+            ),
+            (
+                rule(last_friday, 3, SeriesEnd::Never),
+                Some(&la),
+                "RRULE:FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR",
+            ),
+            (
+                rule(Pattern::Daily, 1, SeriesEnd::Never),
+                Some(&la),
+                "RRULE:FREQ=DAILY",
+            ),
+            (
+                rule(Pattern::MonthlyOnDay, 1, three),
+                None,
+                "RRULE:FREQ=MONTHLY;COUNT=3",
+            ),
+            (
+                rule(Pattern::Yearly, 2, SeriesEnd::Never),
+                None,
+                "RRULE:FREQ=YEARLY;INTERVAL=2",
+            ),
+        ];
+        for (rule, zone, rrule) in cases {
+            assert_eq!(helpers::rrule(&rule, zone), rrule);
+        }
+    }
+
+    /// A timed series' times have its zone's name and offset; an all-day
+    /// series' are dates.
+    #[test]
+    fn a_series_is_sent_in_its_zone() {
+        let la = Zone::get("America/Los_Angeles").unwrap();
+        let daily = rule(Pattern::Daily, 1, SeriesEnd::Never);
+        let span = Span::At {
+            start: Moment::parse("2027-03-08T17:00:00Z").unwrap(),
+            end: Moment::parse("2027-03-08T17:15:00Z").unwrap(),
+            repeat: Some((daily.clone(), la)),
+        };
+        let (start, end, rule) = helpers::span(&span);
+        let zone = "America/Los_Angeles";
+        let in_la = |at: &str| json!({ "dateTime": at, "timeZone": zone });
+        assert_eq!(start, in_la("2027-03-08T09:00:00-08:00"));
+        assert_eq!(end, in_la("2027-03-08T09:15:00-08:00"));
+        assert_eq!(rule.as_deref(), Some("RRULE:FREQ=DAILY"));
+
+        let span = Span::Days {
+            first: date(2027, 1, 15),
+            last: date(2027, 1, 15),
+            repeat: Some(daily),
+        };
+        let (start, end, rule) = helpers::span(&span);
+        assert_eq!(start, json!({ "date": "2027-01-15" }));
+        assert_eq!(end, json!({ "date": "2027-01-16" }));
+        assert_eq!(rule.as_deref(), Some("RRULE:FREQ=DAILY"));
+    }
+
+    /// A series has its rules, and an occurrence its series' id.
+    #[test]
+    fn an_event_says_how_it_repeats() {
+        let read = |event: Value| {
+            let event = serde_json::from_value::<GoogleEvent>(event);
+            helpers::event(event.unwrap()).unwrap().repeats
+        };
+        let start = json!({ "dateTime": "2027-03-08T09:00:00-08:00" });
+        let event = json!({ "id": "e1", "start": start, "end": start });
+        assert_eq!(read(event.clone()), Repeats::Once);
+        let mut series = event.clone();
+        series["recurrence"] = json!(["RRULE:FREQ=DAILY"]);
+        assert_eq!(read(series), Repeats::Series);
+        let mut occurrence = event;
+        occurrence["id"] = json!("e1_20270308T170000Z");
+        occurrence["recurringEventId"] = json!("e1");
+        let series = "e1".to_owned();
+        assert_eq!(read(occurrence), Repeats::Occurrence { series });
     }
 }

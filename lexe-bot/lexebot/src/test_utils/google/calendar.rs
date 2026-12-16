@@ -1,11 +1,17 @@
 //! The fake's Calendar: in-memory calendars for each account, which a list
 //! of calendars and of events, and an event's insert, get, patch and
 //! delete reach as `lexebot` calls them, after the reference pages that
-//! `connections::google::calendar` lists. A repeating event repeats by a
-//! daily or weekly `RRULE` with a `COUNT`; its occurrences are read only.
+//! `connections::google::calendar` lists. A repeating event repeats by an
+//! `RRULE` such as `lexebot` writes, expanded at its start's civil time in
+//! its start's `timeZone`, or else its offset, so that it keeps its hour
+//! when the clocks change; its occurrences are read only.
 
 use axum::extract::{Path, RawQuery};
-use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
+use jiff::{
+    Span, Timestamp, ToSpan, Zoned,
+    civil::{self, Date, Weekday},
+    tz::TimeZone,
+};
 
 use super::*;
 use crate::connections::Moment;
@@ -19,6 +25,34 @@ const LIST: &[&str] = &[
     "calendar.calendarlist",
     "calendar",
 ];
+/// The most periods (days, weeks, months or years) of a series expanded.
+const PERIODS: i32 = 1000;
+
+/// An RRULE, as the fake reads one.
+struct Rule {
+    freq: Freq,
+    interval: i32,
+    /// BYDAY's days, each in its week of the month (1 for the first, -1 for
+    /// the last) or in every week (0).
+    by_day: Vec<(i8, Weekday)>,
+    until: Option<Until>,
+    count: Option<usize>,
+}
+
+#[derive(Copy, Clone)]
+enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+/// The last day, of a series of days, or moment, of one at a time, that an
+/// occurrence may start on.
+enum Until {
+    Day(Date),
+    At(Timestamp),
+}
 
 /// An account's calendars.
 #[derive(Default)]
@@ -331,6 +365,19 @@ async fn insert(
             let why = "Missing time.";
             return Err(api_error(StatusCode::BAD_REQUEST, "required", why));
         }
+        if !body["recurrence"].is_null() {
+            let timed = body["start"]["date"].is_null();
+            if timed && body["start"]["timeZone"].is_null() {
+                let why = "Missing time zone definition for start time.";
+                let status = StatusCode::BAD_REQUEST;
+                return Err(api_error(status, "required", why));
+            }
+            if Rule::of(&body).is_none() {
+                let why = "Invalid recurrence rule.";
+                let status = StatusCode::BAD_REQUEST;
+                return Err(api_error(status, "invalid", why));
+            }
+        }
         let event = fake.inserted(body);
         let id = event["id"].as_str().unwrap_or_default().to_owned();
         fake.notified.push((id, updates));
@@ -452,61 +499,226 @@ fn span(event: &Value) -> (Timestamp, Timestamp) {
 /// `event`'s occurrences, each with an id of its own, if it repeats; else
 /// `event` itself.
 fn occurrences(event: &Value) -> Vec<Value> {
-    let rule = event["recurrence"].as_array().and_then(|rules| {
-        rules
-            .iter()
-            .find_map(|rule| rule.as_str()?.strip_prefix("RRULE:"))
-    });
-    let Some(rule) = rule else {
+    if event["recurrence"].is_null() {
         return vec![event.clone()];
+    }
+    let rule = Rule::of(event).expect("A rule the fake reads");
+    let (start, end) = (&event["start"], &event["end"]);
+    let series = event["id"].as_str().unwrap_or_default();
+    let occurrence = |start: Value, end: Value, suffix: String| {
+        let mut occurrence = event.clone();
+        let object = occurrence.as_object_mut().unwrap();
+        object.remove("recurrence");
+        let id = format!("{series}_{suffix}");
+        object.insert("id".to_owned(), json!(id));
+        object.insert("recurringEventId".to_owned(), json!(series));
+        object.insert("start".to_owned(), start);
+        object.insert("end".to_owned(), end);
+        occurrence
     };
-    let part = |name: &str| {
-        rule.split(';')
-            .find_map(|part| part.strip_prefix(&format!("{name}=")))
-    };
-    let every = match part("FREQ") {
-        Some("DAILY") => 1,
-        Some("WEEKLY") => 7,
-        _ => panic!("The fake repeats daily or weekly: {rule}"),
-    };
-    let count = part("COUNT").and_then(|count| count.parse::<i64>().ok());
-    let count = count.expect("The fake repeats a COUNT of times");
-    let id = event["id"].as_str().unwrap_or_default();
-    (0..count)
-        .map(|n| {
-            let shift = every * n;
-            let mut occurrence = event.clone();
-            let object = occurrence.as_object_mut().unwrap();
-            object.remove("recurrence");
-            let start = shifted(&event["start"], shift);
-            let suffix = match start["date"].as_str() {
-                Some(date) => date.replace('-', ""),
-                None => {
-                    let at = Moment::parse(start["dateTime"].as_str().unwrap())
-                        .unwrap();
-                    at.at.strftime("%Y%m%dT%H%M%SZ").to_string()
-                }
+
+    // Each day the rule falls on, at the first's time in its zone.
+    let occurrences = match start["date"].as_str() {
+        Some(first) => {
+            let first = first.parse::<Date>().unwrap();
+            let last = end["date"].as_str().unwrap().parse::<Date>().unwrap();
+            let length = first.until(last).unwrap();
+            let until = |day: &Date| match rule.until {
+                Some(Until::Day(until)) => *day <= until,
+                _ => true,
             };
-            object.insert("id".to_owned(), json!(format!("{id}_{suffix}")));
-            object.insert("recurringEventId".to_owned(), json!(id));
-            object.insert("end".to_owned(), shifted(&event["end"], shift));
-            object.insert("start".to_owned(), start);
-            occurrence
-        })
-        .collect()
+            let days = rule.days(first).into_iter().take_while(until);
+            let days = days.map(|day| {
+                let end = day.checked_add(length).unwrap();
+                let suffix = day.strftime("%Y%m%d").to_string();
+                let (start, end) = (day.to_string(), end.to_string());
+                let (start, end) =
+                    (json!({ "date": start }), json!({ "date": end }));
+                occurrence(start, end, suffix)
+            });
+            days.collect::<Vec<_>>()
+        }
+        None => {
+            let first = zoned(start);
+            let length = zoned(end).duration_since(&first);
+            let zone = first.time_zone();
+            let at = |day: Date| {
+                let at = day.to_datetime(first.time());
+                at.to_zoned(zone.clone()).unwrap()
+            };
+            let until = |at: &Zoned| match rule.until {
+                Some(Until::At(until)) => at.timestamp() <= until,
+                _ => true,
+            };
+            let starts = rule.days(first.date()).into_iter().map(at);
+            let starts = starts.take_while(until);
+            let starts = starts.map(|at| {
+                let over = at.checked_add(length).unwrap();
+                let suffix =
+                    at.timestamp().strftime("%Y%m%dT%H%M%SZ").to_string();
+                occurrence(when(start, &at), when(end, &over), suffix)
+            });
+            starts.collect::<Vec<_>>()
+        }
+    };
+    let count = rule.count.unwrap_or(usize::MAX);
+    occurrences.into_iter().take(count).collect()
 }
 
-/// `when`, a start or an end, `days` later.
-fn shifted(when: &Value, days: i64) -> Value {
-    if let Some(date) = when["date"].as_str() {
-        let date = date.parse::<Date>().unwrap();
-        let date = date.checked_add(days.days()).unwrap();
-        return json!({ "date": date.to_string() });
-    }
+/// `when`, a start or an end with a `dateTime`, in the zone it names, or
+/// else at its offset.
+fn zoned(when: &Value) -> Zoned {
     let at = Moment::parse(when["dateTime"].as_str().unwrap()).unwrap();
-    let moved = Moment {
-        at: at.at.checked_add((days * 24).hours()).unwrap(),
-        offset: at.offset,
+    let zone = match when["timeZone"].as_str() {
+        Some(zone) => TimeZone::get(zone).unwrap(),
+        None => at.offset.to_time_zone(),
     };
-    json!({ "dateTime": moved.to_string() })
+    at.at.to_zoned(zone)
+}
+
+/// `when`, a series' start or end, moved to `at`, in its own zone.
+fn when(when: &Value, at: &Zoned) -> Value {
+    let moment = Moment {
+        at: at.timestamp(),
+        offset: at.offset(),
+    };
+    let mut moved = when.clone();
+    moved["dateTime"] = json!(moment.to_string());
+    moved
+}
+
+impl Rule {
+    /// The rule of `event`, if it has one the fake reads, whose UNTIL is a
+    /// date for an all-day event and a time in UTC for any other, as RFC
+    /// 5545 asks.
+    fn of(event: &Value) -> Option<Self> {
+        let rules = event["recurrence"].as_array()?;
+        let [rule] = &rules[..] else { return None };
+        let rule = rule.as_str()?.strip_prefix("RRULE:")?;
+        let all_day = event["start"]["date"].is_string();
+        let mut freq = None;
+        let mut parsed = Self {
+            freq: Freq::Daily,
+            interval: 1,
+            by_day: Vec::new(),
+            until: None,
+            count: None,
+        };
+        for part in rule.split(';') {
+            let (name, value) = part.split_once('=')?;
+            match name {
+                "FREQ" =>
+                    freq = Some(match value {
+                        "DAILY" => Freq::Daily,
+                        "WEEKLY" => Freq::Weekly,
+                        "MONTHLY" => Freq::Monthly,
+                        "YEARLY" => Freq::Yearly,
+                        _ => return None,
+                    }),
+                "INTERVAL" => parsed.interval = value.parse().ok()?,
+                "BYDAY" => {
+                    let days = value.split(',').map(by_day);
+                    parsed.by_day = days.collect::<Option<_>>()?;
+                }
+                "UNTIL" if all_day => {
+                    let day = Date::strptime("%Y%m%d", value).ok()?;
+                    parsed.until = Some(Until::Day(day));
+                }
+                "UNTIL" => {
+                    let at = civil::DateTime::strptime("%Y%m%dT%H%M%SZ", value);
+                    let at = at.ok()?.to_zoned(TimeZone::UTC).ok()?;
+                    parsed.until = Some(Until::At(at.timestamp()));
+                }
+                "COUNT" => parsed.count = Some(value.parse().ok()?),
+                // The default, which the fake's weeks start on.
+                "WKST" if value == "MO" => {}
+                _ => return None,
+            }
+        }
+        parsed.freq = freq?;
+        // BYDAY's days are a week's, or one a month's.
+        let by_day = match (parsed.freq, &parsed.by_day[..]) {
+            (_, []) => true,
+            (Freq::Weekly, days) => days.iter().all(|(nth, _)| *nth == 0),
+            (Freq::Monthly, [(nth, _)]) => *nth != 0,
+            _ => false,
+        };
+        let bounded = parsed.until.is_some() && parsed.count.is_some();
+        (parsed.interval > 0 && by_day && !bounded).then_some(parsed)
+    }
+
+    /// The days it falls on, from `first`, the series' first, in order,
+    /// over the first [`PERIODS`] of its periods.
+    fn days(&self, first: Date) -> Vec<Date> {
+        let weekdays = self.by_day.iter().map(|(_, day)| *day);
+        let mut weekdays = weekdays.collect::<Vec<_>>();
+        if weekdays.is_empty() {
+            weekdays.push(first.weekday());
+        }
+        weekdays.sort_by_key(|day| day.to_monday_zero_offset());
+        let monday = first.weekday().since(Weekday::Monday);
+        let monday = first.checked_sub(monday.days()).unwrap();
+        let (first_of_month, first_of_year) =
+            (first.first_of_month(), first.first_of_year());
+        let mut days = Vec::new();
+        for period in 0..PERIODS {
+            // The period's first day, until one is past the last date.
+            let Some(n) = period.checked_mul(self.interval) else {
+                break;
+            };
+            let (from, span) = match self.freq {
+                Freq::Daily => (first, Span::new().try_days(n)),
+                Freq::Weekly => (monday, Span::new().try_weeks(n)),
+                Freq::Monthly => (first_of_month, Span::new().try_months(n)),
+                Freq::Yearly => (first_of_year, Span::new().try_years(n)),
+            };
+            let start = span.and_then(|span| from.checked_add(span));
+            let Ok(start) = start else { break };
+
+            let found = match (self.freq, &self.by_day[..]) {
+                (Freq::Daily, _) => vec![Ok(start)],
+                (Freq::Weekly, _) => {
+                    let days =
+                        weekdays.iter().map(|day| day.since(Weekday::Monday));
+                    days.map(|day| start.checked_add(day.days())).collect()
+                }
+                (Freq::Monthly, []) =>
+                    vec![start.with().day(first.day()).build()],
+                (Freq::Monthly, by_day) => {
+                    let nth =
+                        |&(nth, day)| start.nth_weekday_of_month(nth, day);
+                    by_day.iter().map(nth).collect()
+                }
+                (Freq::Yearly, _) => {
+                    let day =
+                        start.with().month(first.month()).day(first.day());
+                    vec![day.build()]
+                }
+            };
+            // A day a month or a year lacks is skipped.
+            let found = found.into_iter().filter_map(Result::ok);
+            days.extend(found.filter(|day| *day >= first));
+        }
+        days
+    }
+}
+
+/// One of BYDAY's days, such as `MO`, `1MO` or `-1FR`.
+fn by_day(text: &str) -> Option<(i8, Weekday)> {
+    let (nth, day) = text.split_at_checked(text.len().checked_sub(2)?)?;
+    let nth = match nth {
+        "" => 0,
+        nth => nth.parse().ok()?,
+    };
+    let day = match day {
+        "MO" => Weekday::Monday,
+        "TU" => Weekday::Tuesday,
+        "WE" => Weekday::Wednesday,
+        "TH" => Weekday::Thursday,
+        "FR" => Weekday::Friday,
+        "SA" => Weekday::Saturday,
+        "SU" => Weekday::Sunday,
+        _ => return None,
+    };
+    Some((nth, day))
 }
