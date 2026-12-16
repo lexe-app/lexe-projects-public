@@ -1,8 +1,10 @@
 <script lang="ts">
 import { dispatch } from "../lib/views.svelte";
+import Icon from "../ui/Icon.svelte";
 import QrCode from "../ui/QrCode.svelte";
 import Spinner from "../ui/Spinner.svelte";
-import type { ConnectIntent, FlowPanel } from "./wallet";
+import FakeConnect from "./FakeConnect.svelte";
+import { type ConnectIntent, expiryLine, type FlowPanel } from "./wallet";
 import { walletTab } from "./walletTab";
 
 /**
@@ -18,6 +20,17 @@ let {
   onagain: (again: ConnectIntent | "paste") => void;
 } = $props();
 
+/** The time, kept while a flow waits, for how long it has left. */
+let now = $state(Date.now());
+$effect(() => {
+  if (panel.kind !== "open") return;
+  now = Date.now();
+  const timer = setInterval(() => {
+    now = Date.now();
+  }, 1000);
+  return () => clearInterval(timer);
+});
+
 function close() {
   walletTab.drop();
   dispatch({ kind: "dismiss_connect" });
@@ -32,13 +45,23 @@ function openPage(e: MouseEvent, link: string) {
 }
 </script>
 
-<div class="flow" aria-live="polite">
+<div class={["flow", panel.kind === "open" && "open"]} aria-live="polite">
   {#if panel.kind === "busy"}
     <p class="busy"><Spinner size={14} /> {panel.line}</p>
   {:else if panel.kind === "open"}
-    {@const { link, lines, open, page } = panel}
+    {@const { link, ask, grants, open, page } = panel}
+    <p class="ask">{ask}</p>
     {#if !page}<QrCode text={link} label="The connection's link" />{/if}
-    {#each lines as line (line)}<p>{line}</p>{/each}
+    <!-- Not read out as it counts down. -->
+    <p class="hint" aria-live="off">{expiryLine(panel, now)}</p>
+    <div class="grants">
+      <p class="ask">What you're approving</p>
+      <ul>
+        {#each grants as line (line)}
+          <li><Icon name="check" size={16} /> {line}</li>
+        {/each}
+      </ul>
+    </div>
     <div class="buttons">
       {#if page}
         <a class="button" href={link} onclick={(e) => openPage(e, link)}>
@@ -57,6 +80,7 @@ function openPage(e: MouseEvent, link: string) {
       {/if}
       <button type="button" class="ghost" onclick={close}>Cancel</button>
     </div>
+    <FakeConnect />
   {:else if panel.kind === "withheld"}
     <p>{panel.line}</p>
     <div class="buttons">
@@ -91,6 +115,51 @@ function openPage(e: MouseEvent, link: string) {
 
   .flow p {
     color: var(--text-strong);
+  }
+
+  .flow .hint {
+    color: var(--text-muted);
+  }
+
+  .open {
+    gap: var(--space-3);
+    align-items: center;
+  }
+
+  .ask {
+    font-weight: var(--fw-label);
+  }
+
+  .grants {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    width: 100%;
+    padding-top: var(--space-4);
+    padding-bottom: var(--space-2);
+    border-top: 1px solid var(--border);
+  }
+
+  .grants ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .grants li {
+    display: flex;
+    gap: var(--space-3);
+    color: var(--text-strong);
+  }
+
+  /* On its line's first row, if the line wraps. */
+  .grants li :global(svg) {
+    flex: none;
+    margin-top: 0.3rem;
+    color: var(--ok-text);
   }
 
   .busy {

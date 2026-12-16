@@ -48,15 +48,17 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/credits.dart'
     show
+        OpenFlow,
         connectAgain,
         disconnectNote,
+        expiryLine,
         offersConnect,
         openFlow,
         showsWallet,
         walletLines;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage, WalletCard;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/qr.dart' show QrCode;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
@@ -135,6 +137,26 @@ WalletView wallet(
 
 ConnectView flow(ConnectState state, [ConnectBy by = const LexeConnectBy()]) =>
     ConnectView(by: by, state: state);
+
+/// What approving a flow lets lexe.bot do, with a wallet it can charge.
+const charges = [
+  "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+  "You won't have to approve each payment",
+  "It can't charge more than the budget you set in the wallet",
+  "Nothing is charged when you approve",
+];
+
+/// An open flow's parts in order: what it asks, whether on the wallet's
+/// page, what approving lets lexe.bot do, and its button's label.
+List<Object>? said(OpenFlow? flow) => switch (flow) {
+  (:final ask, :final page, :final grants, :final open) => [
+    ask,
+    page,
+    grants,
+    open,
+  ],
+  null => null,
+};
 
 void main() {
   group("the wallet's words", () {
@@ -243,55 +265,58 @@ void main() {
       expect(disconnectNote(credits(renewsBy: null), now: now), isNull);
     });
 
-    test("asks to approve in the wallet's app until the flow ends", () {
-      final until = secs(DateTime(2026, 11, 14, 12, 10));
+    test("asks to scan the link with the wallet's app, saying what "
+        "approving lets lexe.bot do", () {
       const link = "nostr+walletauth://wallet.invalid?flow=1";
-      List<String> lines(ConnectBy by) =>
-          openFlow(by, link, until, now: now).lines;
-      const waiting = "Waiting for your approval until 12:10 PM.";
-      final lexe = openFlow(const LexeConnectBy(), link, until, now: now);
-      expect(lexe.lines, [
-        "Scan this with the Lexe app, or open it on this device, and "
-            "approve the connection there.",
-        waiting,
+      expect(said(openFlow(const LexeConnectBy(), link, offer())), [
+        "Scan with the Lexe app",
+        false,
+        charges,
+        "Open in Lexe",
       ]);
-      expect((lexe.qr, lexe.open), (true, "Open in Lexe"));
       const albyGo = NwcConnectBy(wallet: NwcWallet.albyGo);
-      expect(
-        lines(albyGo).first,
-        startsWith("Scan this with Alby Go, or open it"),
-      );
-      expect(openFlow(albyGo, link, until).open, "Open in wallet");
+      expect(said(openFlow(albyGo, link, offer())), [
+        "Scan with Alby Go",
+        false,
+        charges,
+        "Open in wallet",
+      ]);
       for (final by in const [
         NwcConnectBy(wallet: NwcWallet.other),
         NwcConnectBy(),
       ]) {
-        expect(lines(by).first, startsWith("Scan this with your wallet, "));
+        expect(openFlow(by, link, offer())?.ask, "Scan with your wallet");
       }
     });
 
+    test("says a Lexe wallet connects read only, where the offer does", () {
+      const link = "nostr+walletauth://wallet.invalid?flow=1";
+      final readOnly = offer(lexeReadOnly: true);
+      expect(openFlow(const LexeConnectBy(), link, readOnly)?.grants, [
+        "lexe.bot can see this wallet and its balance",
+        "It can't charge the wallet, as this is staging",
+      ]);
+      const albyGo = NwcConnectBy(wallet: NwcWallet.albyGo);
+      expect(openFlow(albyGo, link, readOnly)?.grants, charges);
+    });
+
     test("asks to approve on the wallet's page, where its link is one", () {
-      final until = secs(DateTime(2026, 11, 14, 12, 10));
       const link = "https://wallet.invalid/apps/new?flow=1";
       const coinos = NwcConnectBy(wallet: NwcWallet.coinos);
-      final onPage = openFlow(coinos, link, until, now: now);
-      expect(onPage.lines, [
-        "Approve the connection on Coinos's page.",
-        "Waiting for your approval until 12:10 PM.",
+      expect(said(openFlow(coinos, link, offer())), [
+        "Approve the connection on Coinos's page",
+        true,
+        charges,
+        "Open Coinos",
       ]);
-      expect((onPage.qr, onPage.open), (false, "Open Coinos"));
-      final yours = openFlow(const NwcConnectBy(), link, until);
-      expect(
-        yours.lines.first,
-        "Approve the connection on your wallet's page.",
-      );
-      expect(yours.open, "Open your wallet");
+      final yours = openFlow(const NwcConnectBy(), link, offer());
+      expect(yours?.ask, "Approve the connection on your wallet's page");
+      expect(yours?.open, "Open your wallet");
       // Lexe's link is a page too, which its app opens.
-      expect(openFlow(const LexeConnectBy(), link, until).qr, isTrue);
+      expect(openFlow(const LexeConnectBy(), link, offer())?.page, isFalse);
     });
 
     test("neither shows nor opens a web address that isn't plain", () {
-      final until = secs(DateTime(2026, 11, 14, 12, 10));
       for (final link in const [
         "https://coin.example@evil.example/x",
         r"https://coin.example\@evil.example/x",
@@ -302,14 +327,41 @@ void main() {
           NwcConnectBy(wallet: NwcWallet.coinos),
           LexeConnectBy(),
         ]) {
-          final flow = openFlow(by, link, until);
-          expect(flow.lines, [
-            "This connection's link isn't a plain web address, so this app "
-                "won't open it.",
-          ], reason: link);
-          expect((flow.qr, flow.open), (false, null), reason: link);
+          expect(openFlow(by, link, offer()), isNull, reason: link);
         }
       }
+    });
+
+    test("says when a flow expires: how long is left, and the time", () {
+      final end = DateTime(2026, 11, 14, 12, 10);
+      String at(Duration left, {bool page = false}) =>
+          expiryLine(secs(end), page: page, now: end.subtract(left));
+      const time = "(at 12:10 PM)";
+      expect(
+        at(const Duration(minutes: 10)),
+        "QR code expires in 10 minutes $time",
+      );
+      expect(
+        at(const Duration(minutes: 9)),
+        "QR code expires in 9 minutes $time",
+      );
+      expect(
+        at(const Duration(minutes: 1)),
+        "QR code expires in 1 minute $time",
+      );
+      expect(
+        at(const Duration(seconds: 59, milliseconds: 999)),
+        "QR code expires in less than a minute $time",
+      );
+      // The server says when it has ended, which may be a little later.
+      expect(
+        at(const Duration(seconds: -5)),
+        "QR code expires in less than a minute $time",
+      );
+      expect(
+        at(const Duration(minutes: 9), page: true),
+        "This request expires in 9 minutes $time",
+      );
     });
 
     test("tries the same connection again, but not a pasted one", () {
@@ -525,13 +577,8 @@ void main() {
       final open = OpenConnectState(link: link, expiresAt: expiresAt);
       var sent = await show(tester, credits(connect: flow(open)));
       expect(find.byType(QrCode), findsOneWidget);
-      for (final line in openFlow(
-        const LexeConnectBy(),
-        link,
-        expiresAt,
-      ).lines) {
-        expect(find.text(line), findsOneWidget);
-      }
+      expect(find.text("Scan with the Lexe app"), findsOneWidget);
+      expect(find.textContaining("QR code expires in "), findsOneWidget);
       await tap(tester, "Open in Lexe");
       expect(launcher.opened, [link]);
       await tap(tester, "Cancel");
@@ -543,10 +590,7 @@ void main() {
       final inApp = OpenConnectState(link: nwc, expiresAt: expiresAt);
       await show(tester, credits(connect: flow(inApp, albyGo)));
       expect(find.byType(QrCode), findsOneWidget);
-      expect(
-        find.text(openFlow(albyGo, nwc, expiresAt).lines.first),
-        findsOneWidget,
-      );
+      expect(find.text("Scan with Alby Go"), findsOneWidget);
       await tap(tester, "Open in wallet");
       expect(launcher.opened, [link, nwc]);
 
@@ -557,10 +601,12 @@ void main() {
       final onPage = OpenConnectState(link: page, expiresAt: expiresAt);
       await show(tester, credits(connect: flow(onPage, coinos)));
       expect(find.byType(QrCode), findsNothing);
-      for (final line in openFlow(coinos, page, expiresAt).lines) {
-        expect(find.text(line), findsOneWidget);
-      }
-      expect(find.textContaining("Scan this"), findsNothing);
+      expect(
+        find.text("Approve the connection on Coinos's page"),
+        findsOneWidget,
+      );
+      expect(find.textContaining("This request expires in "), findsOneWidget);
+      expect(find.textContaining("Scan with"), findsNothing);
       await tap(tester, "Open Coinos");
       expect(launcher.opened, [link, nwc, page]);
 
@@ -589,6 +635,90 @@ void main() {
       expect(find.text("My Lexe wallet"), findsOneWidget);
       expect(find.text("Close"), findsNothing);
       expect(find.text("Lexe"), findsNothing);
+    });
+
+    /// An open flow of Lexe's, with `left` until it expires.
+    ConnectView lexeFlow([Duration left = const Duration(minutes: 10)]) {
+      final expiresAt = secs(DateTime.now().add(left));
+      const link = "https://connect.invalid/lexe/test";
+      return flow(OpenConnectState(link: link, expiresAt: expiresAt));
+    }
+
+    testWidgets("says what approving lets lexe.bot do, under its countdown", (
+      tester,
+    ) async {
+      await show(tester, credits(connect: lexeFlow()));
+      double top(Finder finder) => tester.getTopLeft(finder).dy;
+      final tops = [
+        top(find.textContaining("QR code expires in")),
+        top(find.text("What you're approving")),
+        for (final line in charges) top(find.text(line)),
+        top(find.text("Open in Lexe")),
+      ];
+      expect(tops, [...tops]..sort());
+      // Centered, as a code to scan, but for what approving does.
+      final middle = tester.getCenter(find.byType(QrCode)).dx;
+      final buttons = find.ancestor(
+        of: find.text("Open in Lexe"),
+        matching: find.byType(Wrap),
+      );
+      expect(tester.getCenter(find.text("Scan with the Lexe app")).dx, middle);
+      expect(tester.getCenter(buttons.first).dx, middle);
+      expect(
+        tester.getTopLeft(find.text("What you're approving")).dx,
+        lessThan(tester.getTopLeft(find.byType(QrCode)).dx),
+      );
+      // Each with a check mark, which a screen reader leaves out.
+      expect(find.byIcon(LxIcons.check), findsNWidgets(charges.length));
+      final semantics = tester.ensureSemantics();
+      expect(
+        tester.getSemantics(find.text(charges.first)).label,
+        contains(["What you're approving", ...charges].join("\n")),
+      );
+      semantics.dispose();
+
+      // On staging, a Lexe wallet connects read only.
+      await show(tester, credits(connect: lexeFlow(), lexeReadOnly: true));
+      expect(
+        find.text("lexe.bot can see this wallet and its balance"),
+        findsOneWidget,
+      );
+      expect(
+        find.text("It can't charge the wallet, as this is staging"),
+        findsOneWidget,
+      );
+      expect(find.text(charges.first), findsNothing);
+    });
+
+    testWidgets("counts down to the flow's end, which a screen reader isn't "
+        "told of as it ticks", (tester) async {
+      final semantics = tester.ensureSemantics();
+      final countdown = find.textContaining("QR code expires in");
+      final time = r" \(at \d{1,2}:\d\d\s[AP]M\)$";
+      Future<String> at(Duration left) async {
+        await show(tester, credits(connect: lexeFlow(left)));
+        return tester.widget<Text>(countdown).data!;
+      }
+
+      final nine = await at(const Duration(minutes: 9, seconds: 20));
+      expect(nine, matches("^QR code expires in 9 minutes$time"));
+      expect(
+        await at(const Duration(minutes: 1, seconds: 15)),
+        matches("^QR code expires in 1 minute$time"),
+      );
+      expect(
+        await at(const Duration(seconds: 30)),
+        matches("^QR code expires in less than a minute$time"),
+      );
+
+      // The flow says itself as it changes, but its countdown apart.
+      final flow = tester.getSemantics(find.text("Scan with the Lexe app"));
+      expect(flow.getSemanticsData().flagsCollection.isLiveRegion, isTrue);
+      expect(flow.label, isNot(contains("expires")));
+      final line = tester.getSemantics(countdown);
+      expect(line.getSemanticsData().flagsCollection.isLiveRegion, isFalse);
+      expect(line.label, startsWith("QR code expires in"));
+      semantics.dispose();
     });
 
     testWidgets("says how a flow ended, and tries it again", (tester) async {

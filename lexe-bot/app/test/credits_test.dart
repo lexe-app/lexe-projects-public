@@ -1949,6 +1949,19 @@ void main() {
       expect(find.byType(QrCode), findsOneWidget);
       expect(find.text(r"41,234 sats ($25)"), findsOneWidget);
       expect(find.text("Pay this from any Lightning wallet."), findsOneWidget);
+      // Centered, as a code to scan, with its words and buttons.
+      final middle = tester.getCenter(find.byType(QrCode)).dx;
+      for (final finder in [
+        find.text(r"41,234 sats ($25)"),
+        find.textContaining("Expires in "),
+        find.ancestor(
+          of: find.text("Copy invoice"),
+          matching: find.byType(Wrap),
+        ),
+      ]) {
+        expect(tester.getCenter(finder.first).dx, middle);
+      }
+      expect(middle, 400);
 
       // It counts down by the second.
       String left() =>

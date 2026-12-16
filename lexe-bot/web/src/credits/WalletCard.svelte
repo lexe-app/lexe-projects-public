@@ -32,7 +32,7 @@ let {
 
 const id = $props.id();
 const wallet = $derived(credits.wallet);
-const panel = $derived(credits.connect && flowPanel(credits.connect));
+const panel = $derived(credits.connect && flowPanel(credits.connect, credits.offer));
 const note = $derived(disconnectNote(credits));
 /**
  * Whether the browser can hide a text field's characters: then the string's

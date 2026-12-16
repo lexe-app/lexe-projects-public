@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use lexe_bot_client::{
     client, credit,
     desktop_view::{self, DesktopViewEvent},
+    fake::ConnectEnd,
     files::FileRangeView,
     intent::{Intent, Secret},
     live_view::{self, LiveInput, LiveViewEvent},
@@ -156,6 +157,19 @@ impl Client {
             .map_err(|_| JsError::new("The intent isn't JSON"))?;
         let intent = serde_json::from_str::<Intent>(&String::from(json))?;
         self.0.dispatch(intent);
+        Ok(())
+    }
+
+    /// Ends the open flow that connects a wallet as `end` says, a
+    /// `FakeConnectEnd`, on the fake in its scenario `connect_waits` alone.
+    /// Throws if it isn't one.
+    #[wasm_bindgen(js_name = endConnect)]
+    pub fn end_connect(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "FakeConnectEnd")] end: &str,
+    ) -> Result<(), JsError> {
+        let end = serde_json::from_value::<ConnectEnd>(end.into())?;
+        self.0.end_connect(end);
         Ok(())
     }
 
@@ -761,6 +775,7 @@ mod test {
         declarations.visit::<Intent>();
         declarations.visit::<Update>();
         declarations.visit::<Config>();
+        declarations.visit::<ConnectEnd>();
         declarations.visit::<lexe_bot_client::fake::Scenario>();
         declarations.visit::<lexe_bot_client::qr::QrCode>();
         declarations.visit::<lexe_bot_client::view::ChatExportView>();

@@ -8,6 +8,7 @@ import type {
 import {
   connectHint,
   disconnectNote,
+  expiryLine,
   flowPanel,
   NWC_WALLETS,
   offersConnect,
@@ -131,71 +132,109 @@ describe("the wallet card", () => {
 });
 
 describe("a flow that connects a wallet", () => {
+  const CHARGES = [
+    "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+    "You won't have to approve each payment",
+    "It can't charge more than the budget you set in the wallet",
+    "Nothing is charged when you approve",
+  ];
+  const panelOf = (connect: ConnectView) => flowPanel(connect, credits().offer);
+
   it("says it's under way", () => {
     const by = { kind: "lexe" } as const;
-    expect(flowPanel({ by, state: { kind: "starting" } })).toEqual({
+    expect(panelOf({ by, state: { kind: "starting" } })).toEqual({
       kind: "busy",
       line: "Starting…",
     });
-    expect(flowPanel({ by, state: { kind: "completing" } })).toEqual({
+    expect(panelOf({ by, state: { kind: "completing" } })).toEqual({
       kind: "busy",
       line: "Finishing the connection…",
     });
-    expect(flowPanel({ by, state: { kind: "connected" } })).toBeNull();
+    expect(panelOf({ by, state: { kind: "connected" } })).toBeNull();
   });
 
   it("shows Lexe's link to scan or open in the app", () => {
     const link = "https://connect.invalid/lexe/1";
-    const panel = flowPanel(open({ kind: "lexe" }, link));
-    expect(panel).toMatchObject({
+    expect(panelOf(open({ kind: "lexe" }, link))).toEqual({
       kind: "open",
       link,
+      ask: "Scan with the Lexe app",
+      grants: CHARGES,
+      expires_at: NOV_15 * 1000,
       open: "Open in Lexe",
       page: false,
     });
-    const [scan, waiting] = panel?.kind === "open" ? panel.lines : [];
-    expect(scan).toBe(
-      "Scan this with the Lexe app, or open it on this device, and approve " +
-        "the connection there.",
-    );
-    expect(waiting).toMatch(
-      new RegExp(`^Waiting for your approval until ${TIME}\\.$`),
-    );
+  });
+
+  it("says a Lexe wallet connects read only, where the offer does", () => {
+    const readOnly = { ...credits().offer, lexe_read_only: true };
+    const grants = (by: ConnectView["by"]) =>
+      flowPanel(open(by, APP_LINK), readOnly);
+    expect(grants({ kind: "lexe" })).toMatchObject({
+      grants: [
+        "lexe.bot can see this wallet and its balance",
+        "It can't charge the wallet, as this is staging",
+      ],
+    });
+    expect(grants({ kind: "nwc", wallet: "alby_go" })).toMatchObject({
+      grants: CHARGES,
+    });
   });
 
   it("names the wallet whose app approves it", () => {
     const by = { kind: "nwc", wallet: "alby_go" } as const;
-    const panel = flowPanel(open(by, APP_LINK));
-    expect(panel).toMatchObject({ open: "Open in wallet", page: false });
-    expect(panel?.kind === "open" && panel.lines[0]).toBe(
-      "Scan this with Alby Go, or open it on this device, and approve the " +
-        "connection there.",
-    );
+    expect(panelOf(open(by, APP_LINK))).toMatchObject({
+      ask: "Scan with Alby Go",
+      open: "Open in wallet",
+      page: false,
+    });
     for (const wallet of ["other", null] as const) {
-      const other = flowPanel(open({ kind: "nwc", wallet }, APP_LINK));
-      expect(other?.kind === "open" && other.lines[0]).toMatch(
-        /^Scan this with your wallet, /,
-      );
+      expect(panelOf(open({ kind: "nwc", wallet }, APP_LINK))).toMatchObject({
+        ask: "Scan with your wallet",
+      });
     }
   });
 
   it("opens the page of a wallet that approves on it", () => {
     const by = { kind: "nwc", wallet: "coinos" } as const;
-    const panel = flowPanel(open(by, PAGE_LINK));
-    expect(panel).toMatchObject({
+    expect(panelOf(open(by, PAGE_LINK))).toMatchObject({
       kind: "open",
       link: PAGE_LINK,
+      ask: "Approve the connection on Coinos's page",
+      grants: CHARGES,
       open: "Open Coinos",
       page: true,
     });
-    const [approve, waiting] = panel?.kind === "open" ? panel.lines : [];
-    expect(approve).toBe("Approve the connection on Coinos's page.");
-    expect(waiting).toMatch(/^Waiting for your approval until /);
-    const unnamed = flowPanel(open({ kind: "nwc", wallet: null }, PAGE_LINK));
-    expect(unnamed).toMatchObject({
-      lines: ["Approve the connection on your wallet's page.", waiting],
+    const unnamed = open({ kind: "nwc", wallet: null }, PAGE_LINK);
+    expect(panelOf(unnamed)).toMatchObject({
+      ask: "Approve the connection on your wallet's page",
       open: "Open your wallet",
     });
+  });
+
+  it("says when it expires: how long is left, and the time", () => {
+    const panel = (page: boolean) => ({
+      kind: "open" as const,
+      link: "",
+      ask: "",
+      grants: [],
+      expires_at: now,
+      open: "",
+      page,
+    });
+    const at = (left: number, page = false) =>
+      expiryLine(panel(page), now - left);
+    const says = (words: string) =>
+      expect.stringMatching(new RegExp(`^${words} \\(at ${TIME}\\)$`));
+    expect(at(600_000)).toEqual(says("QR code expires in 10 minutes"));
+    expect(at(540_000)).toEqual(says("QR code expires in 9 minutes"));
+    expect(at(60_000)).toEqual(says("QR code expires in 1 minute"));
+    expect(at(59_999)).toEqual(says("QR code expires in less than a minute"));
+    // The server says when it has ended, which may be a little later.
+    expect(at(-5_000)).toEqual(says("QR code expires in less than a minute"));
+    expect(at(540_000, true)).toEqual(
+      says("This request expires in 9 minutes"),
+    );
   });
 
   it("withholds a web address that isn't plain, for any wallet", () => {
@@ -205,7 +244,7 @@ describe("a flow that connects a wallet", () => {
       "won't open it.";
     const coinos = { kind: "nwc", wallet: "coinos" } as const;
     for (const by of [{ kind: "lexe" } as const, coinos]) {
-      expect(flowPanel(open(by, link))).toEqual({ kind: "withheld", line });
+      expect(panelOf(open(by, link))).toEqual({ kind: "withheld", line });
     }
   });
 
@@ -213,7 +252,7 @@ describe("a flow that connects a wallet", () => {
     const by = { kind: "nwc", wallet: "zeus" } as const;
     const again = { kind: "connect_nwc", wallet: "zeus" };
     const rejected = { kind: "rejected", why: "Budget too high" } as const;
-    expect(flowPanel({ by, state: rejected })).toEqual({
+    expect(panelOf({ by, state: rejected })).toEqual({
       kind: "ended",
       lines: [
         "The wallet refused the connection.",
@@ -222,11 +261,11 @@ describe("a flow that connects a wallet", () => {
       again,
     });
     const silent = { kind: "rejected", why: null } as const;
-    expect(flowPanel({ by, state: silent })).toMatchObject({
+    expect(panelOf({ by, state: silent })).toMatchObject({
       lines: ["The wallet refused the connection."],
     });
     expect(
-      flowPanel({ by: { kind: "lexe" }, state: { kind: "expired" } }),
+      panelOf({ by: { kind: "lexe" }, state: { kind: "expired" } }),
     ).toEqual({
       kind: "ended",
       lines: ["The request ran out before it was approved."],
@@ -235,14 +274,14 @@ describe("a flow that connects a wallet", () => {
     const error = { kind: "other", message: "That isn't a connection string" };
     const failed = { kind: "failed", error } as ConnectView["state"];
     // A string isn't kept: its paste shows again.
-    expect(flowPanel({ by: { kind: "pasted" }, state: failed })).toEqual({
+    expect(panelOf({ by: { kind: "pasted" }, state: failed })).toEqual({
       kind: "ended",
       lines: ["That isn't a connection string"],
       again: "paste",
     });
     // Another page's flow, whose wallet this one doesn't know, just closes.
     const unknown = { kind: "nwc", wallet: null } as const;
-    expect(flowPanel({ by: unknown, state: failed })).toMatchObject({
+    expect(panelOf({ by: unknown, state: failed })).toMatchObject({
       again: null,
     });
   });

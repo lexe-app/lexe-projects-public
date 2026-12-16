@@ -21,8 +21,11 @@ describe("a wallet, on the fake", () => {
     const fake = await startFake(scenario);
     const credits = () => fake.views.credits as CreditsView;
     await until(() => expect(fake.views.credits).not.toBeNull());
-    const panel = () => credits().connect && flowPanel(credits().connect!);
-    /** The panel's lines, or its link, once open. */
+    const panel = () => {
+      const { connect, offer } = credits();
+      return connect && flowPanel(connect, offer);
+    };
+    /** The panel's lines once ended, or its link while open. */
     const lines = () => {
       const shown = panel();
       return shown && "lines" in shown ? shown.lines : [];
@@ -62,12 +65,14 @@ describe("a wallet, on the fake", () => {
   it("connects a wallet that approves on its page", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, credits, panel, lines, link, reach } =
-      await start("signed_in");
+    const { dispatch, credits, panel, link, reach } = await start("signed_in");
     dispatch({ kind: "connect_nwc", wallet: "coinos" });
     await reach("open");
-    expect(panel()).toMatchObject({ open: "Open Coinos", page: true });
-    expect(lines()[0]).toBe("Approve the connection on Coinos's page.");
+    expect(panel()).toMatchObject({
+      ask: "Approve the connection on Coinos's page",
+      open: "Open Coinos",
+      page: true,
+    });
     // Its page returns the user, approved, to the return page, whose query
     // finishes this flow.
     const flow = new URL(link()).searchParams.get("flow");
@@ -83,11 +88,13 @@ describe("a wallet, on the fake", () => {
   });
 
   it("says a wallet refused", { timeout: 30_000 }, async () => {
-    const { dispatch, panel, lines, reach } = await start("connect_rejected");
+    const { dispatch, panel, reach } = await start("connect_rejected");
     dispatch({ kind: "connect_nwc", wallet: "alby_go" });
     await reach("open");
-    expect(panel()).toMatchObject({ open: "Open in wallet" });
-    expect(lines()[0]).toMatch(/^Scan this with Alby Go, /);
+    expect(panel()).toMatchObject({
+      ask: "Scan with Alby Go",
+      open: "Open in wallet",
+    });
     await reach("rejected");
     expect(panel()).toMatchObject({
       kind: "ended",

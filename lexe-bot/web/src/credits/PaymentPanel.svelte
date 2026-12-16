@@ -107,22 +107,24 @@ $effect(() => {
       <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
     </div>
   {:else if status?.kind === "invoice" && payment}
-    <QrCode text={status.invoice} label="The Lightning invoice" />
-    <p>{invoiceAmount(payment, status.sats)}</p>
-    <p>Pay this from any Lightning wallet.</p>
-    <p class="hint">Expires in {timeLeft(status.expires_at, now)}</p>
-    <div class="buttons">
-      <button
-        type="button"
-        class="secondary sm"
-        onclick={() => copyWithToast(status.invoice, "Invoice copied")}
-      >
-        Copy invoice
-      </button>
-      <a class="button sm" href="lightning:{status.invoice}">
-        Open in wallet
-      </a>
-      <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
+    <div class="invoice">
+      <QrCode text={status.invoice} label="The Lightning invoice" />
+      <p>{invoiceAmount(payment, status.sats)}</p>
+      <p>Pay this from any Lightning wallet.</p>
+      <p class="hint">Expires in {timeLeft(status.expires_at, now)}</p>
+      <div class="buttons">
+        <button
+          type="button"
+          class="secondary sm"
+          onclick={() => copyWithToast(status.invoice, "Invoice copied")}
+        >
+          Copy invoice
+        </button>
+        <a class="button sm" href="lightning:{status.invoice}">
+          Open in wallet
+        </a>
+        <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
+      </div>
     </div>
   {:else if status?.kind === "paid" && payment}
     <p>{paidWords(payment)}</p>
@@ -171,6 +173,15 @@ $effect(() => {
     width: 100%;
   }
 
+  .invoice {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    align-items: center;
+    width: 100%;
+    text-align: center;
+  }
+
   .waiting {
     display: flex;
     flex-wrap: wrap;
@@ -190,5 +201,9 @@ $effect(() => {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+  }
+
+  .invoice .buttons {
+    justify-content: center;
   }
 </style>

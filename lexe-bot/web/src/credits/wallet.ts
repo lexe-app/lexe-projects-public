@@ -67,13 +67,16 @@ export type FlowPanel =
   /** Under way, with nothing to do. */
   | { kind: "busy"; line: string }
   /**
-   * Waiting for the user's approval: `link` as a QR code to scan, or a
-   * wallet's `page` to approve on, which `open` opens.
+   * Waiting for the user's approval, until `expires_at` (unix ms): `link`
+   * as a QR code to scan, or a wallet's `page` to approve on, which `open`
+   * opens, as `ask` says. `grants` says what approving lets lexe.bot do.
    */
   | {
       kind: "open";
       link: string;
-      lines: string[];
+      ask: string;
+      grants: string[];
+      expires_at: number;
       open: string;
       page: boolean;
     }
@@ -106,7 +109,10 @@ export function offersConnect({ wallet, can }: CreditsView): boolean {
 }
 
 /** The flow's panel, or null once connected, as the wallet then shows. */
-export function flowPanel({ by, state }: ConnectView): FlowPanel | null {
+export function flowPanel(
+  { by, state }: ConnectView,
+  offer: CreditsView["offer"],
+): FlowPanel | null {
   const ended = (lines: string[]): FlowPanel => ({
     kind: "ended",
     lines,
@@ -118,7 +124,7 @@ export function flowPanel({ by, state }: ConnectView): FlowPanel | null {
     case "completing":
       return { kind: "busy", line: "Finishing the connection…" };
     case "open":
-      return openFlow(by, state);
+      return openFlow(by, state, offer);
     case "connected":
       return null;
     case "rejected": {
@@ -135,7 +141,8 @@ export function flowPanel({ by, state }: ConnectView): FlowPanel | null {
 /** An open flow's panel: its words, and how its link opens. */
 function openFlow(
   by: ConnectBy,
-  { link, expires_at }: Extract<ConnectState, { kind: "open" }>,
+  { link, expires_at: expires_secs }: Extract<ConnectState, { kind: "open" }>,
+  { lexe_read_only }: CreditsView["offer"],
 ): FlowPanel {
   const web = /^https?:/i.test(link);
   if (web && !pageUrl(link)) {
@@ -144,7 +151,19 @@ function openFlow(
       "won't open it.";
     return { kind: "withheld", line };
   }
-  const waiting = `Waiting for your approval until ${time(expires_at * 1000)}.`;
+  const expires_at = expires_secs * 1000;
+  const grants =
+    by.kind === "lexe" && lexe_read_only
+      ? [
+          "lexe.bot can see this wallet and its balance",
+          "It can't charge the wallet, as this is staging",
+        ]
+      : [
+          "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+          "You won't have to approve each payment",
+          "It can't charge more than the budget you set in the wallet",
+          "Nothing is charged when you approve",
+        ];
   // A wallet with no name of its own is the user's.
   const wallet = by.kind === "nwc" && by.wallet !== "other" ? by.wallet : null;
   const name = NWC_WALLETS.find((w) => w.id === wallet)?.name ?? "your wallet";
@@ -154,22 +173,38 @@ function openFlow(
     return {
       kind: "open",
       link,
-      lines: [`Approve the connection on ${name}'s page.`, waiting],
+      ask: `Approve the connection on ${name}'s page`,
+      grants,
+      expires_at,
       open: `Open ${name}`,
       page: true,
     };
   }
   const app = by.kind === "lexe" ? "the Lexe app" : name;
-  const scan =
-    `Scan this with ${app}, or open it on this device, and approve the ` +
-    "connection there.";
   return {
     kind: "open",
     link,
-    lines: [scan, waiting],
+    ask: `Scan with ${app}`,
+    grants,
+    expires_at,
     open: by.kind === "lexe" ? "Open in Lexe" : "Open in wallet",
     page: false,
   };
+}
+
+/** When an open flow expires: `QR code expires in 9 minutes (at 3:12 PM)`. */
+export function expiryLine(
+  { page, expires_at }: Extract<FlowPanel, { kind: "open" }>,
+  now = Date.now(),
+): string {
+  const what = page ? "This request" : "QR code";
+  const left = expires_at - now;
+  const minutes = Math.round(left / 60_000);
+  const wait =
+    left < 60_000
+      ? "less than a minute"
+      : `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  return `${what} expires in ${wait} (at ${time(expires_at)})`;
 }
 
 /** What starts flow `by` again: its intent, or the paste. */

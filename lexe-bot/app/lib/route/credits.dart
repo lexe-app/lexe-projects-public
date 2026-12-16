@@ -78,6 +78,7 @@ import 'package:lexe_bot/credits.dart'
         entryLabel,
         entryWhen,
         expiredLine,
+        expiryLine,
         firstEntries,
         kindsNote,
         nwcName,
@@ -974,38 +975,65 @@ class _PaymentPanel extends StatelessWidget {
         ],
       ),
       InvoicePaymentState(:final invoice, :final sats, :final expiresAt) => (
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            QrCode(data: invoice),
-            const SizedBox(height: Space.s200),
-            Text(
-              "${satsWords(sats)} (${payment!.price})",
-              style: Fonts.fontUI.copyWith(
-                fontVariations: [Fonts.weightMedium],
+        // Centered across the card, as a code to scan.
+        SizedBox(
+          width: double.infinity,
+          child: Column(
+            children: [
+              QrCode(data: invoice),
+              const SizedBox(height: Space.s200),
+              Text(
+                "${satsWords(sats)} (${payment!.price})",
+                textAlign: TextAlign.center,
+                style: Fonts.fontUI.copyWith(
+                  fontVariations: [Fonts.weightMedium],
+                ),
               ),
-            ),
-            const SizedBox(height: Space.s100),
-            const Text("Pay this from any Lightning wallet."),
-            const SizedBox(height: Space.s100),
-            _Countdown(expiresAt: expiresAt),
-          ],
+              const SizedBox(height: Space.s100),
+              const Text(
+                "Pay this from any Lightning wallet.",
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: Space.s100),
+              _Countdown(
+                builder: (now) => Text(
+                  "Expires in ${timeLeft(expiresAt, now: now)}",
+                  textAlign: TextAlign.center,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgSecondary,
+                    fontFeatures: [Fonts.featTabularNumbers],
+                  ),
+                ),
+              ),
+              const SizedBox(height: Space.s200),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: Space.s200,
+                runSpacing: Space.s200,
+                children: [
+                  Builder(
+                    builder: (context) => _SmallButton(
+                      label: "Copy invoice",
+                      onPressed: () => unawaited(
+                        copyText(context, invoice, what: "Invoice"),
+                      ),
+                    ),
+                  ),
+                  FilledButton(
+                    onPressed: () => unawaited(openLink("lightning:$invoice")),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                    ),
+                    child: const Text("Open in wallet"),
+                  ),
+                  _SmallButton(label: "Close", onPressed: dismiss),
+                ],
+              ),
+            ],
+          ),
         ),
-        [
-          Builder(
-            builder: (context) => _SmallButton(
-              label: "Copy invoice",
-              onPressed: () =>
-                  unawaited(copyText(context, invoice, what: "Invoice")),
-            ),
-          ),
-          FilledButton(
-            onPressed: () => unawaited(openLink("lightning:$invoice")),
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-            child: const Text("Open in wallet"),
-          ),
-          _SmallButton(label: "Close", onPressed: dismiss),
-        ],
+        const <Widget>[],
       ),
       PaidPaymentState() => (
         Text(paidWords(payment!)),
@@ -1047,11 +1075,12 @@ class _PaymentPanel extends StatelessWidget {
   }
 }
 
-/// How long an invoice has left, counted down by the second.
+/// What `builder` makes of the time, built again each second, as for how
+/// long something has left.
 class _Countdown extends StatefulWidget {
-  const _Countdown({required this.expiresAt});
+  const _Countdown({required this.builder});
 
-  final int expiresAt;
+  final Widget Function(DateTime now) builder;
 
   @override
   State<_Countdown> createState() => _CountdownState();
@@ -1076,13 +1105,7 @@ class _CountdownState extends State<_Countdown> {
   }
 
   @override
-  Widget build(BuildContext context) => Text(
-    "Expires in ${timeLeft(this.widget.expiresAt)}",
-    style: Fonts.fontUI.copyWith(
-      color: LxPalette.of(context).fgSecondary,
-      fontFeatures: [Fonts.featTabularNumbers],
-    ),
-  );
+  Widget build(BuildContext context) => this.widget.builder(DateTime.now());
 }
 
 /// What the page says first: why the account can spend nothing, or what it
@@ -1463,6 +1486,7 @@ class _WalletCardState extends State<WalletCard> {
           if (flow != null)
             _Flow(
               connect: flow,
+              offer: credits.offer,
               dispatch: dispatch,
               onPasteAgain: pasted == null
                   ? null
@@ -1756,47 +1780,110 @@ class _PasteState extends State<_Paste> {
 class _Flow extends StatelessWidget {
   const _Flow({
     required this.connect,
+    required this.offer,
     required this.dispatch,
     required this.onPasteAgain,
   });
 
   final ConnectView connect;
+
+  /// The account's offer, which says whether a Lexe wallet connects read
+  /// only.
+  final OfferView offer;
+
   final ValueChanged<Intent> dispatch;
 
   /// Reopens the empty field of the wallet a failed string came from, if
   /// the card knows which.
   final VoidCallback? onPasteAgain;
 
-  /// An open flow's QR code, if it shows one, its words, and its buttons.
+  /// An open flow, centered: what it asks, its link as a QR code unless the
+  /// wallet approves on its page, and when it expires; then under a rule
+  /// what approving lets lexe.bot do, and its buttons. Or, for a link it
+  /// withholds, why, and "Cancel".
   (Widget, List<Widget>) open(
+    BuildContext context,
     String link,
     int expiresAt,
     VoidCallback dismiss,
   ) {
-    final (:lines, :qr, :open) = openFlow(this.connect.by, link, expiresAt);
-    return (
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: Space.s200,
-        children: [
-          if (qr) QrCode(data: link),
-          for (final line in lines)
-            Text(line, style: Fonts.fontUI.copyWith(height: 1.4)),
-        ],
-      ),
-      [
-        if (open != null)
-          FilledButton(
-            onPressed: () => unawaited(openLink(link)),
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
-            child: Text(open),
-          ),
-        TextButton(
-          onPressed: dismiss,
-          style: TextButton.styleFrom(minimumSize: const Size(0, 40)),
-          child: const Text("Cancel"),
+    final p = LxPalette.of(context);
+    final cancel = TextButton(
+      onPressed: dismiss,
+      style: TextButton.styleFrom(minimumSize: const Size(0, 40)),
+      child: const Text("Cancel"),
+    );
+    final flow = openFlow(this.connect.by, link, this.offer);
+    if (flow == null) {
+      return (
+        Text(
+          "This connection's link isn't a plain web address, so this app "
+          "won't open it.",
+          style: Fonts.fontUI.copyWith(height: 1.4),
         ),
-      ],
+        [cancel],
+      );
+    }
+    final (:ask, :page, :grants, :open) = flow;
+    final label = Fonts.fontUI.copyWith(fontVariations: [Fonts.weightMedium]);
+    return (
+      SizedBox(
+        width: double.infinity,
+        child: Column(
+          spacing: Space.s300,
+          children: [
+            Text(ask, textAlign: TextAlign.center, style: label),
+            if (!page) QrCode(data: link),
+            // Its own node, apart from the flow's, so that a screen reader
+            // isn't told each time it counts down.
+            Semantics(
+              container: true,
+              child: _Countdown(
+                builder: (now) => Text(
+                  expiryLine(expiresAt, page: page, now: now),
+                  textAlign: TextAlign.center,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgSecondary,
+                    fontSize: Fonts.size200,
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.only(
+                top: Space.s400,
+                bottom: Space.s200,
+              ),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: p.border)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.s200,
+                children: [
+                  Text("What you're approving", style: label),
+                  _Checks(lines: grants, spacing: Space.s200),
+                ],
+              ),
+            ),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: Space.s200,
+              runSpacing: Space.s200,
+              children: [
+                FilledButton(
+                  onPressed: () => unawaited(openLink(link)),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+                  child: Text(open),
+                ),
+                cancel,
+              ],
+            ),
+          ],
+        ),
+      ),
+      const <Widget>[],
     );
   }
 
@@ -1822,6 +1909,7 @@ class _Flow extends StatelessWidget {
     final (Widget said, List<Widget> buttons) = switch (this.connect.state) {
       StartingConnectState() => (busy("Starting…"), const <Widget>[]),
       OpenConnectState(:final link, :final expiresAt) => this.open(
+        context,
         link,
         expiresAt,
         dismiss,

@@ -516,53 +516,68 @@ Intent? connectAgain(ConnectBy by) => switch (by) {
   NwcConnectBy() || PastedConnectBy() => null,
 };
 
-/// An open flow's words, whether it shows its link as a QR code, and its
-/// button's label, if it offers to open the link. An NWC wallet whose link
-/// is a web page approves there, which no QR code reaches; any other flow's
-/// link is scanned or opened in the wallet's app. A web address that
-/// [pageLink] refuses may open another host than it reads as, so the flow
-/// offers it neither way.
-({List<String> lines, bool qr, String? open}) openFlow(
-  ConnectBy by,
-  String link,
-  int expiresAt, {
-  DateTime? now,
-}) {
+/// A flow waiting for the user's approval: what it asks, whether the wallet
+/// approves on its `page`, which no QR code reaches, rather than by its link
+/// as one to scan; what approving lets lexe.bot do, and the label of the
+/// button that opens the link.
+typedef OpenFlow = ({String ask, bool page, List<String> grants, String open});
+
+/// An open flow's words, or null for a web address that [pageLink] refuses,
+/// which may open another host than it reads as, so the flow offers it
+/// neither way. An NWC wallet whose link is a web page approves there; any
+/// other flow's link is scanned or opened in the wallet's app. A Lexe wallet
+/// connects read only where `offer` says.
+OpenFlow? openFlow(ConnectBy by, String link, OfferView offer) {
   final web = RegExp("^https?:", caseSensitive: false).hasMatch(link);
-  if (web && pageLink(link) == null) {
-    return (
-      lines: [
-        "This connection's link isn't a plain web address, so this app "
-            "won't open it.",
-      ],
-      qr: false,
-      open: null,
-    );
-  }
+  if (web && pageLink(link) == null) return null;
+  final grants = by is LexeConnectBy && offer.lexeReadOnly
+      ? const [
+          "lexe.bot can see this wallet and its balance",
+          "It can't charge the wallet, as this is staging",
+        ]
+      : const [
+          "lexe.bot can charge this wallet for your plan and any top-ups you "
+              "buy",
+          "You won't have to approve each payment",
+          "It can't charge more than the budget you set in the wallet",
+          "Nothing is charged when you approve",
+        ];
   final name = switch (by) {
     NwcConnectBy(wallet: final wallet?) when wallet != NwcWallet.other =>
       nwcName(wallet),
     _ => "your wallet",
   };
-  final until = date_format.formatWhen(expiresAt * 1000, now: now);
-  final waiting = "Waiting for your approval until $until.";
   if (by is NwcConnectBy && web) {
     return (
-      lines: ["Approve the connection on $name's page.", waiting],
-      qr: false,
+      ask: "Approve the connection on $name's page",
+      page: true,
+      grants: grants,
       open: "Open $name",
     );
   }
-  final app = by is NwcConnectBy ? name : "the Lexe app";
   return (
-    lines: [
-      "Scan this with $app, or open it on this device, and approve the "
-          "connection there.",
-      waiting,
-    ],
-    qr: true,
+    ask: "Scan with ${by is NwcConnectBy ? name : "the Lexe app"}",
+    page: false,
+    grants: grants,
     open: by is NwcConnectBy ? "Open in wallet" : "Open in Lexe",
   );
+}
+
+/// When an open flow expires, `expiresAt` in unix seconds, as of `now`:
+/// "QR code expires in 9 minutes (at 4:19 PM)", or "This request expires
+/// in …" for one approved on the wallet's `page`.
+String expiryLine(int expiresAt, {required bool page, DateTime? now}) {
+  final at = DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000);
+  final left = at.difference(now ?? DateTime.now());
+  final minutes = (left.inMilliseconds / 60000).round();
+  final wait = switch (minutes) {
+    _ when left < const Duration(minutes: 1) => "less than a minute",
+    1 => "1 minute",
+    _ => "$minutes minutes",
+  };
+  final what = page ? "This request" : "QR code";
+  final time = date_format.formatTimeOfDay(at.hour, at.minute);
+  return "$what expires in $wait (at $time)";
 }
 
 /// The connected wallet's lines under its name: what it is, unless its name

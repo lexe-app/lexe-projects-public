@@ -270,6 +270,10 @@ pub(crate) trait Backend: MaybeSendSync {
 
     /// Starts `effect`, spawning what waits.
     fn run(&self, inner: &Arc<Inner>, effect: Effect);
+
+    /// Ends the open flow that connects a wallet, which the fake alone does.
+    #[cfg(feature = "fake")]
+    fn end_connect(&self, _end: crate::fake::ConnectEnd) {}
 }
 
 /// Everything a client knows.
@@ -413,6 +417,14 @@ impl Client {
         });
         inner.backend.start(&inner);
         Self { inner }
+    }
+
+    /// Ends as `end` the open flow that connects a wallet, as its user
+    /// would: on the fake alone, in
+    /// [`Scenario::ConnectWaits`](crate::fake::Scenario::ConnectWaits).
+    #[cfg(feature = "fake")]
+    pub fn end_connect(&self, end: crate::fake::ConnectEnd) {
+        self.inner.backend.end_connect(end);
     }
 
     #[cfg(test)]

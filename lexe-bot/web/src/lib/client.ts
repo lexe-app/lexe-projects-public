@@ -17,6 +17,7 @@
 import type {
   Client,
   ErrorView,
+  FakeConnectEnd,
   FakeScenario,
   QrCode,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -95,6 +96,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   wallet_expired: "Signed in, with the wallet's connection expired",
   connect_rejected: "Signed in, where each wallet refuses its connection",
   connect_expires: "Signed in, where nobody approves a wallet's connection",
+  connect_waits:
+    "Signed in, with no plan, where a wallet's connection waits until you end it",
   wallet_charge_slow:
     "Signed in, with no plan, where the wallet pays a while after each charge",
   wallet_charge_fails:
@@ -157,6 +160,12 @@ export let topUpCreditWords: (cents: number) => string = () => "";
 /** `data`'s QR code, without its quiet zone; null past what one holds. */
 export let qrCode: (data: string) => QrCode | null = () => null;
 
+/**
+ * Ends the open flow that connects a wallet, as its user would: in the
+ * fake's scenario `connect_waits` alone, else null.
+ */
+export let endConnect: ((end: FakeConnectEnd) => void) | null = null;
+
 export async function makeClient(): Promise<Client> {
   const wasm = await import("../../wasm/lexe_bot_wasm.js");
   await wasm.default();
@@ -178,8 +187,14 @@ export async function makeClient(): Promise<Client> {
       return wasm.Client.staging(device);
     case "prod":
       return wasm.Client.prod(device);
-    case "fake":
-      return wasm.Client.fake(fakeScenario());
+    case "fake": {
+      const scenario = fakeScenario();
+      const client = wasm.Client.fake(scenario);
+      if (scenario === "connect_waits") {
+        endConnect = (end) => client.endConnect(end);
+      }
+      return client;
+    }
   }
 }
 

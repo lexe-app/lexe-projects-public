@@ -18,6 +18,7 @@ vi.mock("../lib/views.svelte", () => ({
 // A code of one dark module, for a QR code to draw.
 vi.mock("../lib/client", () => ({
   qrCode: () => ({ size: 1, dark: [true] }),
+  endConnect: null,
 }));
 
 const DEC_4 = Date.UTC(2026, 11, 4, 12) / 1000;
@@ -199,19 +200,33 @@ describe("the wallet card", () => {
   });
 
   it("shows Lexe's link as a QR code, to scan or open", () => {
+    vi.useFakeTimers({ now: DEC_4 * 1000 - 9.6 * 60_000 });
     const link = "https://connect.invalid/lexe/1";
     const open = { kind: "open", link, expires_at: DEC_4 } as const;
-    const { target, lines, control, click } = render(WalletCard, {
+    const { target, text, lines, control, click } = render(WalletCard, {
       credits: flow({ kind: "lexe" }, open),
     });
     expect(target.querySelector("svg[role=img]")).not.toBeNull();
     expect(lines()).toEqual([
-      "Scan this with the Lexe app, or open it on this device, and approve " +
-        "the connection there.",
+      "Scan with the Lexe app",
       expect.stringMatching(
-        /^Waiting for your approval until \d{1,2}:\d\d [AP]M\.$/,
+        /^QR code expires in 10 minutes \(at \d{1,2}:\d\d [AP]M\)$/,
       ),
+      "What you're approving",
     ]);
+    const grants = [...target.querySelectorAll("li")];
+    expect(grants.map((grant) => grant.textContent?.trim())).toEqual([
+      "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+      "You won't have to approve each payment",
+      "It can't charge more than the budget you set in the wallet",
+      "Nothing is charged when you approve",
+    ]);
+    // It counts down, which a screen reader isn't told each time.
+    vi.advanceTimersByTime(60_000);
+    flushSync();
+    expect(text()).toContain("QR code expires in 9 minutes");
+    const hint = target.querySelector(".hint");
+    expect(hint?.getAttribute("aria-live")).toBe("off");
     expect(control("Open in Lexe").getAttribute("href")).toBe(link);
     click("Cancel");
     expect(sent).toEqual([{ kind: "dismiss_connect" }]);
@@ -223,8 +238,9 @@ describe("the wallet card", () => {
     const { target, text, control } = render(WalletCard, {
       credits: flow({ kind: "nwc", wallet: "alby" }, state),
     });
-    expect(target.querySelector("svg")).toBeNull();
-    expect(text()).toContain("Approve the connection on Alby Hub's page.");
+    expect(target.querySelector("svg[role=img]")).toBeNull();
+    expect(text()).toContain("Approve the connection on Alby Hub's page");
+    expect(text()).toContain("This request expires in");
     const page = control("Open Alby Hub");
     expect(page.getAttribute("href")).toBe(link);
     // In a tab of its own, with no hold on this page.
