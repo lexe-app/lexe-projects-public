@@ -3,8 +3,8 @@ import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { entries, inView, keepPin } from "./sections";
 
 const homes = [
-  { id: "cloud", name: "Cloud" },
-  { id: "laptop", name: "Work laptop" },
+  { id: "cloud", kind: "cloud", name: "Cloud" },
+  { id: "laptop", kind: "machine", name: "Work laptop" },
 ] as HomeView[];
 
 describe("the nav's entries", () => {
@@ -37,6 +37,13 @@ describe("the nav's entries", () => {
       ["This device", undefined],
       ["Delete account", undefined],
     ]);
+  });
+
+  it("show a home's icon by its kind", () => {
+    const icons = entries(false, homes).flatMap((entry) =>
+      (entry.under ?? []).map((home) => home.icon),
+    );
+    expect(icons).toEqual(["cloud", "laptop"]);
   });
 
   it("go to each home by its id, which a rename keeps", () => {

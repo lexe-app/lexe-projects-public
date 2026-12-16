@@ -14,7 +14,7 @@ import {
   type Route,
 } from "../lib/router.svelte";
 import { connected, dispatch, views } from "../lib/views.svelte";
-import { cantReach, homeStatus, pairShown } from "../main/homes";
+import { cantReach, homeIcon, homeStatus, pairShown } from "../main/homes";
 import PairForm from "../main/PairForm.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
@@ -397,7 +397,7 @@ async function pair() {
 
       {#if notice}
         <div class="callout" role="note">
-          <Icon name={home.kind === "cloud" ? "cloud" : "laptop"} size={16} />
+          <Icon name={homeIcon(home)} size={16} />
           <p>
             {#if away}<span class="title">{away.label}</span>{/if}
             {notice}

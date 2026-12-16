@@ -2,6 +2,7 @@
 import { on } from "svelte/events";
 import { prefersReducedMotion } from "svelte/motion";
 import { views } from "../lib/views.svelte";
+import Icon from "../ui/Icon.svelte";
 import { type Entry, entries, inView, keepPin, type Pin } from "./sections";
 
 /**
@@ -115,7 +116,8 @@ function go(entry: Entry) {
     aria-current={entry.id === current ? "location" : undefined}
     onclick={() => go(entry)}
   >
-    {entry.label}
+    <Icon name={entry.icon} />
+    <span>{entry.label}</span>
   </button>
 {/snippet}
 
@@ -125,7 +127,7 @@ function go(entry: Entry) {
     top: var(--space-4);
     align-self: start;
     max-height: calc(100dvh - var(--space-8));
-    /* The words at the column's edge, their hover and mark past it. */
+    /* The icons at the column's edge, their hover and mark past it. */
     margin: var(--space-4) 0 0 calc(-1 * var(--space-3));
     overflow-y: auto;
   }
@@ -144,19 +146,29 @@ function go(entry: Entry) {
   }
 
   button {
-    display: block;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--space-2);
     width: 100%;
     height: 2rem;
     padding: 0 var(--space-3);
-    overflow: hidden;
     border: 0;
     border-radius: var(--radius);
     background: none;
     color: var(--text-2);
     font-weight: 400;
+  }
+
+  button :global(svg) {
+    color: var(--text-muted);
+  }
+
+  span {
+    overflow: hidden;
     line-height: 2rem;
-    text-align: left;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .under button {
@@ -173,6 +185,10 @@ function go(entry: Entry) {
     background: var(--surface-3);
     color: var(--text-strong);
     font-weight: var(--fw-label);
+  }
+
+  button:is(:hover, [aria-current]) :global(svg) {
+    color: inherit;
   }
 
   button:focus-visible {

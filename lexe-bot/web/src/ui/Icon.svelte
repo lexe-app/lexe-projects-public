@@ -9,6 +9,7 @@ const PATHS = {
     '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5v.01"/>',
   "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
   bookmark: '<path d="M6.5 3.5h11v17L12 16.5l-5.5 4Z"/>',
+  bot: '<rect x="4" y="8" width="16" height="12" rx="2.5"/><path d="M12 8V4.5M9 13v2M15 13v2"/>',
   branch:
     '<circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="7.5" r="2.5"/><path d="M6 8v8M18 10c0 4-4 5-10.5 6.5"/>',
   calendar:
@@ -33,6 +34,10 @@ const PATHS = {
     '<path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>',
   "folder-plus":
     '<path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v5M9.5 13.5h5"/>',
+  house:
+    '<path d="m3.5 11 8.5-7.5 8.5 7.5"/><path d="M5.5 9.5V19A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5"/>',
+  "id-card":
+    '<rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="8.5" cy="12" r="2"/><path d="M14.5 10h3M14.5 14h3"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2"/><path d="m16 7 3 3"/><path d="m18.5 4.5 2 2"/>',
   keyboard:
     '<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6.5 9.5h.01M10.5 9.5h.01M14.5 9.5h.01M18 9.5h.01M8.5 12.5h.01M12.5 12.5h.01M16 12.5h.01M7.5 15.5h9"/>',

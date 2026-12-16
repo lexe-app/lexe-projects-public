@@ -8,6 +8,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { outLabel, standing } from "../credits/out";
 import { day, sentence } from "../lib/format";
+import type { IconName } from "../ui/Icon.svelte";
 
 /** The steps a person counts. A wake waiting for a new host is at the first. */
 const WAKE_STEPS: WakeStep[] = [
@@ -24,6 +25,11 @@ const WAKE_LABELS: Record<WakeStep, string> = {
   provisioning: "Handing it your keys",
   starting: "Starting your computer",
 };
+
+/** The icon of `home`'s kind: the cloud, or a computer of the user's. */
+export function homeIcon(home: HomeView): IconName {
+  return home.kind === "cloud" ? "cloud" : "laptop";
+}
 
 export interface HomeStatus {
   label: string;

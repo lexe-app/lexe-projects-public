@@ -1,12 +1,19 @@
 /** The sections of Settings, as its nav lists them, and which is in view. */
 
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
+import { homeIcon } from "../main/homes";
+import type { IconName } from "../ui/Icon.svelte";
 
 /**
  * An entry of the nav: the id of the heading it focuses, or of a section
- * without one, its words, and Homes' entries for each home.
+ * without one, its icon and words, and Homes' entries for each home.
  */
-export type Entry = { id: string; label: string; under?: Entry[] };
+export type Entry = {
+  id: string;
+  icon: IconName;
+  label: string;
+  under?: Entry[];
+};
 
 /** The id of `home`'s name in Settings, for the nav's entry for it. */
 export function homeTitle(home: HomeView): string {
@@ -20,22 +27,26 @@ export function homeTitle(home: HomeView): string {
 export function entries(settings: boolean, homes: HomeView[]): Entry[] {
   const homeEntries = homes.map((home) => ({
     id: homeTitle(home),
+    icon: homeIcon(home),
     label: home.name,
   }));
+  const withSettings = (...list: Entry[]) => (settings ? list : []);
   return [
-    { id: "account-title", label: "Account" },
-    { id: "password-title", label: "Password" },
-    { id: "recovery-title", label: "Recovery code" },
-    ...(settings
-      ? [
-          { id: "about-title", label: "About you" },
-          { id: "agent-title", label: "Agent" },
-        ]
-      : []),
-    { id: "homes-title", label: "Homes", under: homeEntries },
-    ...(settings ? [{ id: "verification-title", label: "Verification" }] : []),
-    { id: "device-title", label: "This device" },
-    { id: "delete-account", label: "Delete account" },
+    { id: "account-title", icon: "id-card", label: "Account" },
+    { id: "password-title", icon: "lock", label: "Password" },
+    { id: "recovery-title", icon: "key", label: "Recovery code" },
+    ...withSettings(
+      { id: "about-title", icon: "user", label: "About you" },
+      { id: "agent-title", icon: "bot", label: "Agent" },
+    ),
+    { id: "homes-title", icon: "house", label: "Homes", under: homeEntries },
+    ...withSettings({
+      id: "verification-title",
+      icon: "shield-check",
+      label: "Verification",
+    }),
+    { id: "device-title", icon: "monitor", label: "This device" },
+    { id: "delete-account", icon: "trash", label: "Delete account" },
   ];
 }
 

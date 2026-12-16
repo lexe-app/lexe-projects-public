@@ -26,6 +26,7 @@ import HaltNotice from "../main/HaltNotice.svelte";
 import {
   cantReach,
   computerDeleted,
+  homeIcon,
   homeStatus,
   newChatLead,
   waitedFor,
@@ -372,7 +373,7 @@ $effect.pre(() => {
     {/if}
     {#if home}
       <span class="where" title="Where this chat runs">
-        <Icon name={home.kind === "cloud" ? "cloud" : "laptop"} size={14} />
+        <Icon name={homeIcon(home)} size={14} />
         {home.name}
       </span>
     {/if}

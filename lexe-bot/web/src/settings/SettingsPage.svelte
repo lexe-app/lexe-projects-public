@@ -21,6 +21,7 @@ import {
   computerDeleted,
   diskRow,
   headLine,
+  homeIcon,
   homeStatus,
   newComputer,
   removing,
@@ -484,7 +485,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
             {@const computer = computerDeleted(home) ?? newComputer(home)}
             <li class="home">
               <div class="home-head">
-                <Icon name={cloud ? "cloud" : "laptop"} size={20} />
+                <Icon name={homeIcon(home)} size={20} />
                 <div class="home-text">
                   <h3 id={homeTitle(home)} tabindex="-1">{home.name}</h3>
                   <p class="muted small">{headLine(home, views.credits)}</p>

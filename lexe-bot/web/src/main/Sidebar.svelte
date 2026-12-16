@@ -19,7 +19,7 @@ import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import ChatSearch from "./ChatSearch.svelte";
 import HaltNotice from "./HaltNotice.svelte";
-import { diskRow, homeStatus, pairShown } from "./homes";
+import { diskRow, homeIcon, homeStatus, pairShown } from "./homes";
 import PairForm from "./PairForm.svelte";
 import UpdateNotice from "./UpdateNotice.svelte";
 
@@ -208,7 +208,7 @@ function wake(home: HomeView, button: HTMLElement) {
           title={home.selected ? "New chats go here" : "Send new chats here"}
           onclick={() => dispatch({ kind: "select_home", home: home.id })}
         >
-          <Icon name={home.kind === "cloud" ? "cloud" : "laptop"} size={18} />
+          <Icon name={homeIcon(home)} size={18} />
           <span class="home-text">
             <span class="home-name">{home.name}</span>
             {#if status.detail}
