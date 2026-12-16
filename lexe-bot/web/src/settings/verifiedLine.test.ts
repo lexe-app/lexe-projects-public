@@ -291,6 +291,6 @@ describe("the verified line on a chat's page", () => {
     const { lines } = page(home("cloud", ASLEEP), null);
     const all = lines();
     const at = all.indexOf("✓ Verified by your browser 5 min ago");
-    expect(all[at - 1]).toMatch(/^lexe.bot has a computer of its own/);
+    expect(all[at - 1]).toMatch(/^Ask about anything\. /);
   });
 });

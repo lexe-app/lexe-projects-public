@@ -93,9 +93,9 @@ type Row =
 const rowKey = (row: Row) => ("block" in row ? row.block.key : row.key);
 
 const SUGGESTIONS = [
-  "Find this week's top science news",
-  "Plan a weekend in Lisbon and save it as a file",
-  "Remind me every Monday at 9 to water the plants",
+  "Help me understand my blood test results",
+  "What should I check before I sign a job offer?",
+  "Help me log my mood every night",
 ];
 
 /** The address names a chat that hasn't opened yet. */
@@ -545,16 +545,13 @@ $effect.pre(() => {
         <p class="muted">
           {#if deleted}
             {deleted}
+          {:else if at === "out"}
+            {credits.why_out_message}
+            <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
+              See your credit
+            </a>
           {:else}
             {newChatLead(home)}
-            {#if at === "out"}
-              {credits.why_out_message}
-              <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
-                See your credit
-              </a>
-            {:else if at === "ready" && home?.state.kind === "asleep"}
-              It's asleep now, and wakes as you start to write.
-            {/if}
           {/if}
         </p>
         {#if check}

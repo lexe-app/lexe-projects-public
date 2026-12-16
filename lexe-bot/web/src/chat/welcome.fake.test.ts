@@ -134,9 +134,7 @@ describe("a new chat's page, on the fake", () => {
     const { page, control, cloud } = await start("plan_used_up");
     expect(words(page().querySelector("h2"))).toBe("What should we do?");
     expect(words(page().querySelector(".welcome p"))).toBe(
-      "lexe.bot has a computer of its own, and only you can see what's on " +
-        "it. It can search the web, keep files, and work on a schedule. " +
-        "This week's allowance is used up. Add credits to go on now, or " +
+      "This week's allowance is used up. Add credits to go on now, or " +
         "wait for it to reset. See your credit",
     );
     expect(control("See your credit")?.getAttribute("href")).toBe("/credits");
@@ -147,19 +145,17 @@ describe("a new chat's page, on the fake", () => {
     );
   });
 
-  it("says a home that can run wakes as you write", {
+  it("says that what is said and kept is private", {
     timeout: 30_000,
   }, async () => {
     const { page } = await start("signed_in");
     expect(words(page().querySelector(".welcome p"))).toBe(
-      "lexe.bot has a computer of its own, and only you can see what's on " +
-        "it. It can search the web, keep files, and work on a schedule. " +
-        "It's asleep now, and wakes as you start to write.",
+      "Ask about anything. Only you can read your chats and files.",
     );
     expect(page().querySelector("textarea")).not.toBeNull();
   });
 
-  it("suggests what it can do, and sends one as it reads", {
+  it("suggests what to ask, and sends one as it reads", {
     timeout: 30_000,
   }, async () => {
     const { page, views } = await start("signed_in");
@@ -167,9 +163,9 @@ describe("a new chat's page, on the fake", () => {
       ...page().querySelectorAll<HTMLElement>(".suggestions button"),
     ];
     const said = [
-      "Find this week's top science news",
-      "Plan a weekend in Lisbon and save it as a file",
-      "Remind me every Monday at 9 to water the plants",
+      "Help me understand my blood test results",
+      "What should I check before I sign a job offer?",
+      "Help me log my mood every night",
     ];
     expect(chips.map(words)).toEqual(said);
     chips[2].click();

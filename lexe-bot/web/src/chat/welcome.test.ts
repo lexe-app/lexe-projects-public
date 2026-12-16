@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("a chat's page, until the credit is read", () => {
-  const WAKES = "It's asleep now, and wakes as you start to write.";
+  const LEAD = "Ask about anything. Only you can read your chats and files.";
   const busy = (target: HTMLElement) =>
     target.querySelector("[aria-busy=true]")?.textContent?.trim();
 
@@ -55,7 +55,7 @@ describe("a chat's page, until the credit is read", () => {
     views.credits = creditsView(null);
     flushSync();
     expect(busy(target)).toBeUndefined();
-    expect(text()).toContain(WAKES);
+    expect(text()).toContain(LEAD);
     expect(target.querySelector("textarea")).not.toBeNull();
   });
 
@@ -151,11 +151,9 @@ describe("the welcome on a computer", () => {
     state: { kind: "online", computer: "ready" },
   };
   const LEAD =
-    "lexe.bot works on Work laptop here, in the folders that computer " +
-    "shares with it. It can run programs there, keep files, and work on a " +
-    "schedule.";
+    "lexe.bot works here in the folders that Work laptop shares with it.";
 
-  it("says what lexe.bot does there, then any want of credit", () => {
+  it("says where lexe.bot works there, or any want of credit", () => {
     views.homes = [laptop];
     views.credits = creditsView(null);
     const { target } = render(ChatPage, {});
@@ -165,7 +163,7 @@ describe("the welcome on a computer", () => {
 
     views.credits = creditsView("used_up");
     flushSync();
-    expect(lead()).toBe(`${LEAD} Out: used_up. See your credit`);
+    expect(lead()).toBe("Out: used_up. See your credit");
   });
 });
 

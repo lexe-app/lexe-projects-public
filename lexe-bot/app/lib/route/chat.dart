@@ -632,9 +632,9 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
 
   /// What to ask, each sent as it reads when pressed, as on the web.
   static const suggestions = [
-    "Find this week's top science news",
-    "Plan a weekend in Lisbon and save it as a file",
-    "Remind me every Monday at 9 to water the plants",
+    "Help me understand my blood test results",
+    "What should I check before I sign a job offer?",
+    "Help me log my mood every night",
   ];
 
   /// The plan shows in the welcome's place.
@@ -699,13 +699,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           );
         } else {
           final out = credits.whyOutMessage;
-          final about =
+          // Out of credit, why takes the lead's place.
+          final lead =
               (home == null ? null : computerDeleted(home)) ??
-              [
-                newChatLead(home),
-                if (out == null && home?.state is AsleepHomeState)
-                  "It's asleep now, and wakes as you start to write.",
-              ].join(" ");
+              (out == null ? newChatLead(home) : null);
           final secondary = Fonts.fontUI.copyWith(
             color: p.fgSecondary,
             height: 1.4,
@@ -732,8 +729,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   ),
                 ),
               ),
-              const SizedBox(height: Space.s200),
-              Text(about, textAlign: TextAlign.center, style: secondary),
+              if (lead != null) ...[
+                const SizedBox(height: Space.s200),
+                Text(lead, textAlign: TextAlign.center, style: secondary),
+              ],
               if (free != null) ...[
                 const SizedBox(height: Space.s200),
                 Text(

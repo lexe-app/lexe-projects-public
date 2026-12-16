@@ -72,7 +72,7 @@ const wide = Size(1280, 800);
 const phone = Size(390, 844);
 
 const welcome = "What should we do?";
-const wakes = "It's asleep now, and wakes as you start to write.";
+const lead = "Ask about anything. Only you can read your chats and files.";
 
 const offer = OfferView(
   planPrice: r"$25",
@@ -561,7 +561,7 @@ void main() {
       expect(find.text(welcome), findsOneWidget);
       expect(find.text("Start your plan"), findsNothing);
       expect(find.byType(Composer), findsOneWidget);
-      expect(find.textContaining(wakes), findsOneWidget);
+      expect(find.text(lead), findsOneWidget);
       expect(announced, [welcome]);
     });
 
@@ -600,7 +600,7 @@ void main() {
       final credits = out(WhyOut.usedUp);
       await pumpPane(tester, credits);
       expect(find.text(welcome), findsOneWidget);
-      expect(find.textContaining(wakes), findsNothing);
+      expect(find.text(lead), findsNothing);
       expect(find.text(credits.whyOutMessage!), findsOneWidget);
       expect(
         find.widgetWithText(OutlinedButton, "See your credit"),
@@ -696,7 +696,7 @@ void main() {
       t.apply(CreditsUpdate(credits: active()));
       await tester.pump();
       expect(unread(), findsNothing);
-      expect(find.textContaining(wakes), findsOneWidget);
+      expect(find.text(lead), findsOneWidget);
       expect(find.byType(Composer), findsOneWidget);
     });
 

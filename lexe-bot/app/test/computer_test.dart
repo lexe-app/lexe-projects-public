@@ -32,7 +32,7 @@ import 'fixtures.dart' show TestStore;
 void main() {
   const deleted = r"^This home's computer was deleted on \w+ \d+(, \d{4})?\. ";
   const kept = r" Your chats are kept; its files are not\.$";
-  const lead = "lexe.bot has a computer of its own";
+  const lead = "Ask about anything. Only you can read your chats and files.";
 
   bool isCloud(HomeView home) => home.kind == HomeKind.cloud;
   HomeView cloud(ClientStore store) => store.homes.value.firstWhere(isCloud);
@@ -165,7 +165,7 @@ void main() {
     expect(find.text("Start your plan"), findsOneWidget);
     expect(find.text(sentence), findsOneWidget);
     expect(find.text("lexe.bot runs on a plan."), findsNothing);
-    expect(find.textContaining(lead), findsNothing);
+    expect(find.text(lead), findsNothing);
 
     // A chat, and a routine, wait for the new computer.
     expect(waiting(store), everyElement("Waiting for Cloud's new computer"));
@@ -196,7 +196,7 @@ void main() {
 
     await pump(tester, NewChatWelcome(store: store));
     expect(find.text(sentence), findsOneWidget);
-    expect(find.textContaining(lead), findsNothing);
+    expect(find.text(lead), findsNothing);
 
     expect(waiting(store), everyElement("Waiting for Cloud's new computer"));
     await routines(tester, store);
@@ -231,7 +231,7 @@ void main() {
     // The empty chat leads as for any home asleep, and a chat waits for it
     // by its name.
     await pump(tester, NewChatWelcome(store: store));
-    expect(find.textContaining(lead), findsOneWidget);
+    expect(find.text(lead), findsOneWidget);
     expect(find.textContaining("new computer"), findsNothing);
     expect(waiting(store), everyElement("Waiting for Cloud"));
   });

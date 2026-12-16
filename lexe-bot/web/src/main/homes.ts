@@ -252,16 +252,13 @@ export function wakeLabel(home: HomeView): string | null {
 }
 
 /**
- * What lexe.bot does on `home`, as a new chat's lead says it: on a cloud
- * home, or with no home, on a computer of its own.
+ * A new chat's lead: that what is said and kept is private, or on a home
+ * that is the user's own machine, where lexe.bot works.
  */
 export function newChatLead(home: HomeView | undefined): string {
   return home?.kind === "machine"
-    ? `lexe.bot works on ${home.name} here, in the folders that computer ` +
-        "shares with it. It can run programs there, keep files, and work on " +
-        "a schedule."
-    : "lexe.bot has a computer of its own, and only you can see what's on " +
-        "it. It can search the web, keep files, and work on a schedule.";
+    ? `lexe.bot works here in the folders that ${home.name} shares with it.`
+    : "Ask about anything. Only you can read your chats and files.";
 }
 
 /**

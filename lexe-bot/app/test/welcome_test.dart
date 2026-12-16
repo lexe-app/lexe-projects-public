@@ -7,9 +7,9 @@ import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'fixtures.dart';
 
 const suggestions = [
-  "Find this week's top science news",
-  "Plan a weekend in Lisbon and save it as a file",
-  "Remind me every Monday at 9 to water the plants",
+  "Help me understand my blood test results",
+  "What should I check before I sign a job offer?",
+  "Help me log my mood every night",
 ];
 
 /// The app in a wide window, signed in as `t`, at a new chat.
@@ -22,15 +22,12 @@ Future<void> pumpNewChat(WidgetTester tester, TestStore t) async {
 }
 
 void main() {
-  testWidgets("a new chat says what it can do, and sends a suggestion as it "
+  testWidgets("a new chat says it is private, and sends a suggestion as it "
       "reads", (tester) async {
     final t = TestStore()..signIn();
     await pumpNewChat(tester, t);
     expect(
-      find.textContaining(
-        "lexe.bot has a computer of its own, and only you can see what's on "
-        "it. It can search the web, keep files, and work on a schedule.",
-      ),
+      find.text("Ask about anything. Only you can read your chats and files."),
       findsOneWidget,
     );
     // The chips, top to bottom in this order.
@@ -55,9 +52,7 @@ void main() {
     await pumpNewChat(tester, t);
     expect(
       find.text(
-        "lexe.bot works on Work laptop here, in the folders that computer "
-        "shares with it. It can run programs there, keep files, and work on "
-        "a schedule.",
+        "lexe.bot works here in the folders that Work laptop shares with it.",
       ),
       findsOneWidget,
     );
