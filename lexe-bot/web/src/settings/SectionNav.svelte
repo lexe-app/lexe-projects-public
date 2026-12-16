@@ -1,0 +1,181 @@
+<script lang="ts">
+import { on } from "svelte/events";
+import { prefersReducedMotion } from "svelte/motion";
+import { views } from "../lib/views.svelte";
+import { type Entry, entries, inView, keepPin, type Pin } from "./sections";
+
+/**
+ * Settings' sections and homes, each a button that goes to it, with the one
+ * in view of `scroller`, the page's scrolling box, marked. The page shows it
+ * where it has the width.
+ */
+let { scroller }: { scroller: HTMLElement } = $props();
+
+let nav: HTMLElement;
+const list = $derived(entries(!!views.settings, views.homes));
+/** Each entry, Homes' own after it, in the page's order. */
+const flat = $derived(list.flatMap((entry) => [entry, ...(entry.under ?? [])]));
+/** The entry in view, as the page last stood. */
+let seen = $state<string>();
+/** The entry the user last went to, in view until they scroll. */
+let pin = $state<Pin | null>(null);
+const current = $derived(
+  pin && flat.some((entry) => entry.id === pin?.id) ? pin.id : seen,
+);
+
+/** The section that `id` heads, or the home it names. */
+function place(id: string) {
+  return document.getElementById(id)?.closest("section, li");
+}
+
+/** Notes the entry in view. */
+function measure() {
+  const top = scroller.getBoundingClientRect().top;
+  const tops = flat.map(
+    (entry) => (place(entry.id)?.getBoundingClientRect().top ?? Infinity) - top,
+  );
+  const view = {
+    scrolled: scroller.scrollTop,
+    height: scroller.clientHeight,
+    content: scroller.scrollHeight,
+  };
+  seen = flat[inView(tops, view)]?.id;
+}
+
+// As the entries change, with a home added or removed, or the sections that
+// come with the account's settings.
+$effect(measure);
+
+// As the page scrolls or changes size. A wheel or a touch is the user's own
+// scroll, even on the way to an entry, and so is one that ends elsewhere.
+$effect(() => {
+  const resized = new ResizeObserver(measure);
+  for (const box of [scroller, ...scroller.children]) resized.observe(box);
+  const offs = [
+    on(scroller, "scroll", () => {
+      if (pin) pin = keepPin(pin, scroller.scrollTop);
+      measure();
+    }),
+    on(scroller, "scrollend", () => {
+      if (!pin?.there) pin = null;
+    }),
+    on(scroller, "wheel", () => (pin = null), { passive: true }),
+    on(scroller, "touchmove", () => (pin = null), { passive: true }),
+  ];
+  return () => {
+    resized.disconnect();
+    for (const off of offs) off();
+  };
+});
+
+/**
+ * Scrolls `entry`'s place up level with the nav, or as far as it goes, and
+ * focuses its heading, for the keyboard and a screen reader to follow.
+ */
+function go(entry: Entry) {
+  const heading = document.getElementById(entry.id);
+  const target = place(entry.id);
+  if (!heading || !target) return;
+  const stuck = Number.parseFloat(getComputedStyle(nav).top) || 0;
+  const offset =
+    target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const most = scroller.scrollHeight - scroller.clientHeight;
+  const scrolled = Math.min(
+    Math.max(scroller.scrollTop + offset - stuck, 0),
+    most,
+  );
+  // There already, if it needs no scroll.
+  pin = keepPin({ id: entry.id, scrolled, there: false }, scroller.scrollTop);
+  const behavior = prefersReducedMotion.current ? "instant" : "smooth";
+  scroller.scrollTo({ top: scrolled, behavior });
+  heading.focus({ preventScroll: true });
+}
+</script>
+
+<nav aria-label="Settings sections" bind:this={nav}>
+  <ul>
+    {#each list as entry (entry.id)}
+      <li>
+        {@render button(entry)}
+        {#if entry.under?.length}
+          <ul class="under">
+            {#each entry.under as home (home.id)}
+              <li>{@render button(home)}</li>
+            {/each}
+          </ul>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+</nav>
+
+{#snippet button(entry: Entry)}
+  <button
+    type="button"
+    aria-current={entry.id === current ? "location" : undefined}
+    onclick={() => go(entry)}
+  >
+    {entry.label}
+  </button>
+{/snippet}
+
+<style>
+  nav {
+    position: sticky;
+    top: var(--space-4);
+    align-self: start;
+    max-height: calc(100dvh - var(--space-8));
+    /* The words at the column's edge, their hover and mark past it. */
+    margin: var(--space-4) 0 0 calc(-1 * var(--space-3));
+    overflow-y: auto;
+  }
+
+  ul {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .under {
+    margin-top: 2px;
+  }
+
+  button {
+    display: block;
+    width: 100%;
+    height: 2rem;
+    padding: 0 var(--space-3);
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: var(--text-2);
+    font-weight: 400;
+    line-height: 2rem;
+    text-align: left;
+    text-overflow: ellipsis;
+  }
+
+  .under button {
+    padding-left: var(--space-6);
+  }
+
+  button:hover {
+    background: var(--surface-2);
+    color: var(--text-strong);
+  }
+
+  /* As the sidebar's chats. */
+  button[aria-current] {
+    background: var(--surface-3);
+    color: var(--text-strong);
+    font-weight: var(--fw-label);
+  }
+
+  button:focus-visible {
+    outline-offset: -2px;
+  }
+</style>

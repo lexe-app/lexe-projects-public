@@ -429,7 +429,7 @@ const PAGES = {
     scenario: "signed_in",
     path: "/settings",
     show: async ({ page, shot }) => {
-      const entry = page.getByRole("button", { name: "Delete account" });
+      const entry = deleteButton(page);
       await entry.scrollIntoViewIfNeeded();
       await shot("entry");
     },
@@ -898,9 +898,16 @@ async function selectNumber(shown) {
   if (!/^\d+$/.test(copied)) throw new Error(`Copied "${copied}"`);
 }
 
+/** Settings' button that deletes the account, which its nav names too. */
+function deleteButton(page) {
+  return page
+    .getByRole("region", { name: "Delete account" })
+    .getByRole("button", { name: "Delete account" });
+}
+
 /** Opens the account's deletion from Settings, as `step` if any. */
 async function openDeletion({ page, shot }, step = "confirm") {
-  await page.getByRole("button", { name: "Delete account" }).click();
+  await deleteButton(page).click();
   await page.getByRole("dialog").getByText("What is deleted").waitFor();
   if (step) await shot(step);
 }

@@ -28,16 +28,24 @@ const account = (deletion: AccountView["deletion"] = null) =>
     model_consent: true,
   }) as AccountView;
 
+/** Clicks the button of Settings' last section, which the nav names too. */
+function deleteAccount(target: HTMLElement) {
+  target
+    .querySelector<HTMLElement>("section[aria-label='Delete account'] button")
+    ?.click();
+  flushSync();
+}
+
 describe("deleting the account, from Settings", () => {
   it("starts last in Settings, apart from the rest", () => {
-    const { target, click, text } = render(Main, {
+    const { target, text } = render(Main, {
       route: { page: "settings" },
       account: account(),
     });
     const last = target.querySelector(".sections")?.lastElementChild;
     expect(last?.textContent?.trim()).toBe("Delete account");
     expect(text()).not.toContain("Delete your account");
-    click("Delete account");
+    deleteAccount(target);
     expect(target.querySelector("dialog h2")?.textContent).toBe(
       "Delete your account",
     );
@@ -48,7 +56,7 @@ describe("deleting the account, from Settings", () => {
       route: { page: "settings" },
       account: account(),
     });
-    click("Delete account");
+    deleteAccount(target);
     set({
       account: account({ kind: "stretching" }),
       route: { page: "routines" },

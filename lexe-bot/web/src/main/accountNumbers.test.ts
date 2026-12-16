@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { flushSync } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountView, Client } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
@@ -36,7 +37,7 @@ function numbers(target: HTMLElement) {
 
 describe("an account number, signed in", () => {
   it("leaves the sidebar, Settings and the deletion bare", () => {
-    const { target, click } = render(Main, {
+    const { target } = render(Main, {
       route: { page: "settings" },
       account,
     });
@@ -45,7 +46,11 @@ describe("an account number, signed in", () => {
       shown: ["1234567894", "1234567894"],
       filed: ["1234567894"],
     });
-    click("Delete account");
+    // Settings' own button, which its nav's entry of that name goes to.
+    target
+      .querySelector<HTMLElement>("section[aria-label='Delete account'] button")
+      ?.click();
+    flushSync();
     expect(numbers(target).filed).toEqual(["1234567894", "1234567894"]);
   });
 
