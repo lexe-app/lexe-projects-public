@@ -318,6 +318,10 @@ pre,
   background-clip: text;
   color: transparent;
   animation: shimmer 1.6s linear infinite;
+  /* Only the box is painted, so it reaches past a line as tall as its font,
+   * as a button's is, for a "g"'s tail. The margins keep its place. */
+  margin-block: -0.25em;
+  padding-block: 0.25em;
 }
 
 /* --- Controls --- */
