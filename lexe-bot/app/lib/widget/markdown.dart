@@ -552,7 +552,7 @@ List<md.Inline> _trimBreaks(List<md.Inline> inlines) {
   return inlines.sublist(start, end + 1);
 }
 
-/// Opens `url` in the browser, or the mail app for `mailto`.
+/// Opens `url` in the app that takes it, as the browser or the mail app.
 Future<void> openLink(String url) async {
   final uri = Uri.tryParse(url);
   if (uri == null) return;

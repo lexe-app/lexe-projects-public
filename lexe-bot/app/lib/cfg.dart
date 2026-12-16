@@ -27,6 +27,10 @@ const String flavor =
     appFlavor ??
     String.fromEnvironment("LEXE_BOT_FLAVOR", defaultValue: "design");
 
+/// The Store ID of the flavor's product in the Microsoft Store, which only
+/// prod has.
+const String? microsoftStoreId = flavor == "prod" ? "9PD5WCV5SQ9G" : null;
+
 /// The offset of the dev stack that `dev` runs on.
 const int devOffset = int.fromEnvironment("LEXE_BOT_DEV_OFFSET");
 

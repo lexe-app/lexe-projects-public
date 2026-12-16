@@ -22,9 +22,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SignedOutSessionView,
         SignupPolicy,
         WorkingSessionView;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show TextInputFormatter;
+import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/connections.dart' show privacyPolicy, terms;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -2020,13 +2022,15 @@ class _FailedPageState extends State<FailedPage> {
 
 /// lexe.bot's servers no longer take this version of the app, so it does
 /// nothing until it is updated. With an updater, the page checks for the
-/// update, downloads it and restarts into it.
+/// update, downloads it and restarts into it. On Windows, in a flavor with a
+/// Microsoft Store product, a button opens the product's page in the Store.
 class UpdateRequiredPage extends StatelessWidget {
   const UpdateRequiredPage({
     super.key,
     required this.message,
     this.updater,
     required this.drafts,
+    this.microsoftStoreId = cfg.microsoftStoreId,
   });
 
   /// The servers' words.
@@ -2037,6 +2041,8 @@ class UpdateRequiredPage extends StatelessWidget {
   /// The drafts that the restart carries, read as it starts.
   final CarriedDrafts? Function() drafts;
 
+  final String? microsoftStoreId;
+
   @override
   Widget build(BuildContext context) {
     final updater = this.updater;
@@ -2045,6 +2051,15 @@ class UpdateRequiredPage extends StatelessWidget {
         icon: LxIcons.error,
         title: "Update lexe.bot",
         body: this.message,
+        buttons: [
+          if (this.microsoftStoreId case final id?
+              when defaultTargetPlatform == TargetPlatform.windows)
+            LxFilledButton(
+              label: const Text("Open the Microsoft Store"),
+              onTap: () =>
+                  unawaited(openLink("ms-windows-store://pdp/?productid=$id")),
+            ),
+        ],
       );
     }
 

@@ -1,6 +1,7 @@
 // The Mac app's updates: the page of an update that is ready, which waits
 // for a minute without input and for a running turn, the must-update page
-// that updates the app, and Sparkle's updater over its channel.
+// that updates the app, or on Windows opens the Microsoft Store, and
+// Sparkle's updater over its channel.
 
 import 'dart:io' show Directory, File;
 
@@ -25,6 +26,7 @@ import 'package:lexe_bot/app.dart' show LexeBotApp, UpdateGate;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
     show UpdateReadyPage, UpdateRequiredPage;
+import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/updater.dart'
     show
         FakeUpdater,
@@ -35,6 +37,8 @@ import 'package:lexe_bot/updater.dart'
         UpdateReady,
         Updater;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
+    show UrlLauncherPlatform;
 
 import 'fixtures.dart';
 
@@ -68,6 +72,9 @@ const String mustUpdate =
     "This version of lexe.bot is too old: update it to go on";
 
 const String ready = "Update ready";
+
+/// Prod's Store ID, as `cfg.microsoftStoreId` gives it in prod.
+const String prodStoreId = "9PD5WCV5SQ9G";
 
 void main() {
   group("an update that is ready", () {
@@ -255,6 +262,60 @@ void main() {
       expect(find.text(mustUpdate), findsOneWidget);
       expect(find.byType(FilledButton), findsNothing);
     });
+
+    /// The page without an updater, in a flavor whose Store product is
+    /// `storeId`, if it has one.
+    Future<void> pumpStorePage(WidgetTester tester, String? storeId) =>
+        tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: UpdateRequiredPage(
+              message: mustUpdate,
+              drafts: () => null,
+              microsoftStoreId: storeId,
+            ),
+          ),
+        );
+
+    testWidgets(
+      "opens prod's page in the Microsoft Store on Windows",
+      (tester) async {
+        final launcher = RecordingLauncher();
+        final was = UrlLauncherPlatform.instance;
+        UrlLauncherPlatform.instance = launcher;
+        addTearDown(() => UrlLauncherPlatform.instance = was);
+        await pumpStorePage(tester, prodStoreId);
+
+        await tester.tap(find.text("Open the Microsoft Store"));
+        await tester.pump();
+        expect(launcher.opened, [
+          "ms-windows-store://pdp/?productid=$prodStoreId",
+        ]);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
+    testWidgets(
+      "has no Store button on Windows without a Store product",
+      (tester) async {
+        await pumpStorePage(tester, null);
+        expect(find.text(mustUpdate), findsOneWidget);
+        expect(find.byType(FilledButton), findsNothing);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
+    testWidgets(
+      "has no Store button off Windows",
+      (tester) async {
+        await pumpStorePage(tester, prodStoreId);
+        expect(find.text(mustUpdate), findsOneWidget);
+        expect(find.byType(FilledButton), findsNothing);
+      },
+      variant: TargetPlatformVariant(
+        {...TargetPlatform.values}..remove(TargetPlatform.windows),
+      ),
+    );
   });
 
   group("Sparkle's updater", () {
