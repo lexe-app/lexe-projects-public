@@ -1,8 +1,8 @@
 // Settings: the account, what the user set about themselves, its password,
 // the homes, the recovery code, locking or signing out, and deleting the
-// account.
+// account, with a menu that goes to each section.
 
-import 'dart:async' show StreamSubscription;
+import 'dart:async' show StreamSubscription, unawaited;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
@@ -39,6 +39,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WaitingNotKeptReason,
         WorkingDepositView;
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show FocusSemanticEvent;
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart' show hasPrices, modelChoices;
@@ -77,6 +78,7 @@ import 'package:lexe_bot/widget/homes.dart'
         DiskRow,
         HomeTile,
         computerDeleted,
+        homeIcon,
         newComputer,
         offeredWake,
         removing,
@@ -114,7 +116,7 @@ Future<void> openSettings(
   ),
 );
 
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.store,
@@ -143,20 +145,41 @@ class SettingsPage extends StatelessWidget {
   final bool about;
 
   @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  /// The places the menu of sections goes to, each while it is built.
+  final Set<_PlaceState> places = {};
+
+  /// The places, in the page's order.
+  List<_PlaceState> get inOrder =>
+      [...this.places]..sort((a, b) => a.top.compareTo(b.top));
+
+  /// The page around `context`.
+  static _SettingsPageState of(BuildContext context) =>
+      context.findAncestorStateOfType<_SettingsPageState>()!;
+
+  @override
   Widget build(BuildContext context) {
-    final store = this.store;
+    final store = this.widget.store;
+    final inDialog = this.widget.inDialog;
     final p = LxPalette.of(context);
     return Scaffold(
-      backgroundColor: this.inDialog ? p.surface : p.background,
+      backgroundColor: inDialog ? p.surface : p.background,
       appBar: AppBar(
-        backgroundColor: this.inDialog ? p.surface : p.background,
+        backgroundColor: inDialog ? p.surface : p.background,
         title: const Text("Settings"),
         automaticallyImplyLeading: false,
         leading: IconButton(
           tooltip: "Close",
           onPressed: () => Navigator.of(context).pop(),
-          icon: Icon(this.inDialog ? LxIcons.close : LxIcons.back),
+          icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
         ),
+        actions: const [
+          _SectionsMenu(),
+          SizedBox(width: Space.s100),
+        ],
       ),
       body: ValueListenableBuilder(
         valueListenable: store.session,
@@ -166,12 +189,12 @@ class SettingsPage extends StatelessWidget {
           final account = session.account;
           return ScrollableSinglePageBody(
             // A dialog is as wide as its page may be.
-            useFullWidth: this.inDialog,
+            useFullWidth: inDialog,
             padding: EdgeInsets.zero,
             // So the disk's row is built to scroll to, however far down.
             lazy: false,
             body: [
-              const SectionLabel("ACCOUNT"),
+              const _Heading("Account", LxIcons.account),
               ListTile(
                 title: const Text("Account number"),
                 subtitle: AccountNumber(account.number),
@@ -196,15 +219,16 @@ class SettingsPage extends StatelessWidget {
                 builder: (context, settings, _) => settings == null
                     ? const SizedBox.shrink()
                     : AboutYou(
+                        heading: const _Heading("About you", LxIcons.person),
                         about: settings.about,
                         dispatch: store.dispatch,
                         deviceZone: app_rs.localTimeZone(),
-                        reveal: this.about,
+                        reveal: this.widget.about,
                       ),
               ),
-              const SectionLabel("AGENT"),
-              _AgentSettings(store: store, onChat: this.onChat),
-              const SectionLabel("PASSWORD"),
+              const _Heading("Agent", LxIcons.agent),
+              _AgentSettings(store: store, onChat: this.widget.onChat),
+              const _Heading("Password", LxIcons.lock),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.s400),
                 child: ChangePasswordForm(
@@ -212,7 +236,7 @@ class SettingsPage extends StatelessWidget {
                   changing: account.changingPassword,
                 ),
               ),
-              const SectionLabel("HOMES"),
+              const _Heading("Homes", LxIcons.home),
               ListenableBuilder(
                 listenable: Listenable.merge([
                   store.homes,
@@ -229,21 +253,26 @@ class SettingsPage extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            HomeTile(
-                              home: home,
-                              credits: store.readCredit,
-                              note: homeNote(home),
-                              dispatch: store.dispatch,
-                              onPair: () =>
-                                  showPairDialog(context, store, home.id),
-                              onCredits: () => openCredits(context, store),
-                              onUpdate: () =>
-                                  restartToUpdate(context, store, home.id),
+                            _Place(
+                              name: home.name,
+                              icon: homeIcon(home),
+                              home: true,
+                              child: HomeTile(
+                                home: home,
+                                credits: store.readCredit,
+                                note: homeNote(home),
+                                dispatch: store.dispatch,
+                                onPair: () =>
+                                    showPairDialog(context, store, home.id),
+                                onCredits: () => openCredits(context, store),
+                                onUpdate: () =>
+                                    restartToUpdate(context, store, home.id),
+                              ),
                             ),
                             if (home.disk case final disk?)
                               DiskRow(
                                 disk: disk,
-                                reveal: home.id == this.diskOf,
+                                reveal: home.id == this.widget.diskOf,
                               ),
                             HomeConnections(
                               home: home,
@@ -255,7 +284,7 @@ class SettingsPage extends StatelessWidget {
                                 on: store.settings.value?.memory ?? true,
                                 dispatch: store.dispatch,
                                 erases: erasesDeleted(session),
-                                reveal: home.id == this.memoryOf,
+                                reveal: home.id == this.widget.memoryOf,
                               ),
                             if (!removing(home))
                               HomeSecrets(
@@ -309,9 +338,9 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ),
-              const SectionLabel("APPEARANCE"),
+              const _Heading("Appearance", LxIcons.appearance),
               const _AppearanceSetting(),
-              const SectionLabel("SECURITY"),
+              const _Heading("Security", LxIcons.shield),
               RecoveryCodeSetting(store: store, account: account),
               ListTile(
                 leading: const Icon(LxIcons.shield),
@@ -338,16 +367,166 @@ class SettingsPage extends StatelessWidget {
               // app, so it stays here, last and apart from the rest, not
               // behind a menu.
               Divider(height: Space.s600, color: p.border),
-              ListTile(
-                leading: Icon(LxIcons.delete, color: p.error),
-                title: Text("Delete account", style: TextStyle(color: p.error)),
-                onTap: () => confirmDeleteAccount(context, store),
+              _Place(
+                name: "Delete account",
+                icon: LxIcons.delete,
+                child: ListTile(
+                  leading: Icon(LxIcons.delete, color: p.error),
+                  title: Text(
+                    "Delete account",
+                    style: TextStyle(color: p.error),
+                  ),
+                  onTap: () => confirmDeleteAccount(context, store),
+                ),
               ),
               const SizedBox(height: Space.s600),
             ],
           );
         },
       ),
+    );
+  }
+}
+
+/// The heading of the section `name`, which the menu of sections lists by
+/// `icon`.
+class _Heading extends StatelessWidget {
+  const _Heading(this.name, this.icon);
+
+  final String name;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => _Place(
+    name: this.name,
+    icon: this.icon,
+    child: Semantics(
+      header: true,
+      child: SectionLabel(this.name.toUpperCase()),
+    ),
+  );
+}
+
+/// Where the menu of sections goes: `child`, which it lists as `name` by
+/// `icon`.
+class _Place extends StatefulWidget {
+  const _Place({
+    required this.name,
+    required this.icon,
+    this.home = false,
+    required this.child,
+  });
+
+  final String name;
+  final IconData icon;
+
+  /// A home's tile, which the menu lists under Homes.
+  final bool home;
+
+  final Widget child;
+
+  @override
+  State<_Place> createState() => _PlaceState();
+}
+
+class _PlaceState extends State<_Place> {
+  /// The page's places, this one among them while it is built.
+  late final Set<_PlaceState> places;
+
+  /// Out of Tab's order: Tab goes on from here once the menu comes here.
+  final FocusNode focus = FocusNode(skipTraversal: true);
+
+  @override
+  void initState() {
+    super.initState();
+    this.places = _SettingsPageState.of(this.context).places..add(this);
+  }
+
+  @override
+  void dispose() {
+    this.places.remove(this);
+    this.focus.dispose();
+    super.dispose();
+  }
+
+  /// How far down the window it is.
+  double get top => (this.context.findRenderObject()! as RenderBox)
+      .localToGlobal(Offset.zero)
+      .dy;
+
+  /// Scrolls the page until this is at its top, or as far as the page
+  /// goes, smoothly unless the device asks for less motion, and moves the
+  /// focus here, for the keyboard and a screen reader to go on from here.
+  Future<void> go() async {
+    this.focus.requestFocus();
+    final still = MediaQuery.disableAnimationsOf(this.context);
+    await Scrollable.ensureVisible(
+      this.context,
+      duration: still ? Duration.zero : const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    );
+    // Once a frame has shown it there, where a screen reader can focus it.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!this.mounted) return;
+    this.context.findRenderObject()?.sendSemanticsEvent(
+      const FocusSemanticEvent(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    // A node of its own, which a screen reader can be sent to.
+    container: true,
+    child: Focus(
+      focusNode: this.focus,
+      // Not a node of its own, which would split that of a tile, which
+      // takes focus itself.
+      includeSemantics: false,
+      child: this.widget.child,
+    ),
+  );
+}
+
+/// The app bar's menu of the page's sections, each home under Homes, which
+/// goes to the one picked.
+class _SectionsMenu extends StatelessWidget {
+  const _SectionsMenu();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    const iconSize = 18.0;
+    return PopupMenuButton<_PlaceState>(
+      tooltip: "Sections",
+      icon: const Icon(LxIcons.menu),
+      position: PopupMenuPosition.under,
+      onSelected: (place) => unawaited(place.go()),
+      itemBuilder: (context) => [
+        for (final place in _SettingsPageState.of(context).inOrder)
+          PopupMenuItem(
+            value: place,
+            // A home's icon under its section's name.
+            padding: EdgeInsets.only(
+              left: place.widget.home
+                  ? Space.s300 + iconSize + Space.s300
+                  : Space.s300,
+              right: Space.s300,
+            ),
+            child: Row(
+              children: [
+                Icon(place.widget.icon, size: iconSize, color: p.fgSecondary),
+                const SizedBox(width: Space.s300),
+                Flexible(
+                  child: Text(
+                    place.widget.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

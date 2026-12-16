@@ -185,6 +185,10 @@ double? _wakeProgress(WakeStep step) => switch (step) {
   WakeStep.starting => 4 / 5,
 };
 
+/// A home's icon: a cloud for the cloud home, a laptop for a machine home.
+IconData homeIcon(HomeView home) =>
+    home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop;
+
 /// A dot for a home's state: green when online, red when failed, unreachable
 /// or halted.
 class HomeDot extends StatelessWidget {
@@ -324,11 +328,7 @@ class HomeTile extends StatelessWidget {
         onTap: home.selected
             ? null
             : () => this.dispatch(rs.SelectHomeIntent(home: home.id)),
-        leading: Icon(
-          home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop,
-          size: 20,
-          color: p.fgSecondary,
-        ),
+        leading: Icon(homeIcon(home), size: 20, color: p.fgSecondary),
         title: Row(
           children: [
             Flexible(child: Text(home.name, overflow: TextOverflow.ellipsis)),

@@ -360,7 +360,10 @@ final class Fonts {
 final class LxIcons {
   LxIcons._();
 
+  static const IconData account = Symbols.id_card_rounded;
   static const IconData add = Symbols.add_rounded;
+  static const IconData agent = Symbols.smart_toy_rounded;
+  static const IconData appearance = Symbols.contrast_rounded;
   static const IconData approve = Symbols.check_rounded;
   static const IconData arrowDown = Symbols.arrow_downward_rounded;
   static const IconData attach = Symbols.attach_file_rounded;
@@ -394,6 +397,7 @@ final class LxIcons {
   static const IconData folder = Symbols.folder_rounded;
   static const IconData image = Symbols.image_rounded;
   static const IconData fork = Symbols.call_split_rounded;
+  static const IconData home = Symbols.home_rounded;
   static const IconData key = Symbols.key_rounded;
   static const IconData keyboard = Symbols.keyboard_rounded;
   static const IconData laptop = Symbols.laptop_mac_rounded;
@@ -401,6 +405,7 @@ final class LxIcons {
   static const IconData logout = Symbols.logout_rounded;
   static const IconData mail = Symbols.mail_rounded;
   static const IconData memory = Symbols.bookmark_rounded;
+  static const IconData menu = Symbols.menu_rounded;
   static const IconData more = Symbols.more_horiz_rounded;
   static const IconData newFolder = Symbols.create_new_folder_rounded;
   static const IconData newChat = Symbols.edit_square_rounded;
