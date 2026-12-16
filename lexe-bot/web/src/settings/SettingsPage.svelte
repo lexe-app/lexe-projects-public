@@ -741,6 +741,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
+    /* A link's section stops where the nav's would, level with the nav. */
+    scroll-margin-top: var(--space-4);
   }
 
   dl {

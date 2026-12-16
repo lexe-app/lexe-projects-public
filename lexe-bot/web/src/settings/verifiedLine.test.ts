@@ -133,15 +133,19 @@ describe("the verified line's words", () => {
 describe("the verified line", () => {
   it("links to Settings' Verification, named without its mark", async () => {
     vi.useFakeTimers({ now, toFake: ["Date"] });
+    const section = document.createElement("section");
+    section.scrollIntoView = vi.fn();
     const title = document.createElement("h2");
     title.id = "verification-title";
     title.tabIndex = -1;
+    const focus = vi.spyOn(title, "focus");
+    section.append(title);
     const onnavigate = vi.fn();
     const { target } = render(VerifiedLine, {
       check: passed(now - 5 * MIN),
       onnavigate,
     });
-    document.body.append(title);
+    document.body.append(section);
     const link = target.querySelector("a")!;
     expect(words(link)).toBe("✓ Verified by your browser 5 min ago");
     expect(link.getAttribute("aria-label")).toBe(
@@ -156,6 +160,9 @@ describe("the verified line", () => {
     expect(location.pathname).toBe("/settings");
     expect(onnavigate).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(document.activeElement).toBe(title));
+    // The whole section comes to the top, and the focus leaves it there.
+    expect(section.scrollIntoView).toHaveBeenCalledOnce();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
   it("marks a failure as one", () => {

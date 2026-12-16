@@ -25,12 +25,17 @@ let {
 const failed = $derived(!!check.failed);
 const text = $derived(verifiedText(check, now, short));
 
-/** Follows the link, and focuses Settings' Verification. */
+/**
+ * Follows the link, and brings Settings' Verification to the top of the page,
+ * as its nav does. A focus alone would scroll only its heading into view.
+ */
 async function open(e: MouseEvent) {
   if (!followLink(e, "/settings")) return;
   onnavigate?.();
   await tick();
-  document.getElementById("verification-title")?.focus();
+  const heading = document.getElementById("verification-title");
+  heading?.closest("section")?.scrollIntoView();
+  heading?.focus({ preventScroll: true });
 }
 </script>
 
