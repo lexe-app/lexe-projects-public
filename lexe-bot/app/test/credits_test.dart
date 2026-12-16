@@ -82,6 +82,7 @@ import 'package:lexe_bot/credits.dart'
         entryAmount,
         entryLabel,
         entryWhen,
+        firstEntries,
         freeTimeEnding,
         freeTimeLine,
         kindsNote,
@@ -835,6 +836,66 @@ void main() {
       expect(find.text(usedUp), findsOneWidget);
       expect(find.text(worth), findsOneWidget);
       expect(find.textContaining("credits left"), findsNothing);
+    });
+
+    testWidgets("shows the history's first few entries, then the page read, "
+        "then reads the next", (tester) async {
+      final t = await openPage(tester, credits(plan: plan(PlanState.active)));
+      void read(int entries, {bool more = true, ErrorView? error}) => t.apply(
+        CreditHistoryUpdate(
+          history: CreditHistoryView(
+            entries: List.filled(entries, entry(CreditKind.compute)),
+            more: more,
+            loading: false,
+            error: error,
+          ),
+        ),
+      );
+      final rows = find.text("Cloud computer");
+      final loadMore = find.text("Load more");
+
+      read(6);
+      await tester.pump();
+      expect(rows, findsNWidgets(firstEntries));
+
+      // The first press shows what was read, reading nothing.
+      await tester.tap(loadMore);
+      await tester.pump();
+      expect(rows, findsNWidgets(6));
+      expect(t.dispatched, isEmpty);
+
+      // Later presses read the next page, which may fail.
+      await tester.tap(loadMore);
+      expect(t.dispatched, const [MoreCreditsIntent()]);
+      const offline = ErrorView(kind: ErrorKind.network, message: "Offline");
+      read(6, error: offline);
+      await tester.pump();
+      expect(find.text("Offline"), findsOneWidget);
+      expect(find.text("Try again"), findsOneWidget);
+
+      // "Refresh" keeps the list open.
+      await tester.tap(find.text("Refresh"));
+      read(6);
+      await tester.pump();
+      expect(rows, findsNWidgets(6));
+      expect(loadMore, findsOneWidget);
+    });
+
+    testWidgets("shows the history's whole first page without a button, if "
+        "that is all and it is short", (tester) async {
+      final t = await openPage(tester, credits(plan: plan(PlanState.active)));
+      t.apply(
+        CreditHistoryUpdate(
+          history: CreditHistoryView(
+            entries: List.filled(firstEntries, entry(CreditKind.compute)),
+            more: false,
+            loading: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text("Cloud computer"), findsNWidgets(firstEntries));
+      expect(find.text("Load more"), findsNothing);
     });
 
     test("says what the fake may spend, and where it comes from", () async {

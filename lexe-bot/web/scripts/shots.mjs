@@ -724,8 +724,9 @@ async function failTwice({ page, shot }) {
   await retry.waitFor();
   await shot("failed");
   await retry.click();
+  // The first shows the page's other entries; the second reads the next.
   const more = page.getByRole("button", { name: "Load more" });
-  await more.scrollIntoViewIfNeeded();
+  await more.click();
   await more.click();
   await retry.scrollIntoViewIfNeeded();
   await shot("more-failed");

@@ -78,6 +78,7 @@ import 'package:lexe_bot/credits.dart'
         entryLabel,
         entryWhen,
         expiredLine,
+        firstEntries,
         kindsNote,
         nwcName,
         offeredWallets,
@@ -133,6 +134,9 @@ class _CreditsPageState extends State<CreditsPage>
   /// page, or the first, as the page opens or on "Refresh".
   bool more = false;
 
+  /// Whether "Load more" was pressed, so that every entry read shows.
+  bool expanded = false;
+
   @override
   ClientStore get store => this.widget.store;
 
@@ -157,15 +161,18 @@ class _CreditsPageState extends State<CreditsPage>
     );
   }
 
-  /// The history: its heading with "Refresh", then its rows, or what stands
-  /// in their place, and "Load more" at their end; each a child of the
-  /// page's list.
+  /// The history: its heading with "Refresh", then its first few rows, or
+  /// what stands in their place, and "Load more" at their end, which shows
+  /// the rest read and then reads on; each a child of the page's list.
   List<Widget> history(CreditHistoryView? history) {
     final shown = HistoryShown.of(history);
     final loading = history?.loading ?? false;
     final error = history?.error;
     // The next page failed, which the button at the end reads again.
     final moreFailed = error != null && this.more;
+    // Entries were read that don't show yet.
+    final folded =
+        !this.expanded && (history?.entries.length ?? 0) > firstEntries;
     void refresh() => this.read(more: false);
     return [
       SectionLabel(
@@ -194,16 +201,20 @@ class _CreditsPageState extends State<CreditsPage>
             message: error.message,
             action: _SmallButton(label: "Try again", onPressed: refresh),
           ),
-        for (final entry in history.entries) _EntryRow(entry: entry),
+        for (final entry
+            in folded ? history.entries.take(firstEntries) : history.entries)
+          _EntryRow(entry: entry),
         if (moreFailed) _Callout(message: error.message),
-        if (history.more || moreFailed)
+        if (folded || history.more || moreFailed)
           Padding(
             padding: const EdgeInsets.all(Space.s400),
             child: Center(
               child: _SmallButton(
                 label: moreFailed ? "Try again" : "Load more",
                 busy: loading && this.more,
-                onPressed: () => this.read(more: true),
+                onPressed: folded
+                    ? () => this.setState(() => this.expanded = true)
+                    : () => this.read(more: true),
               ),
             ),
           ),
@@ -1954,7 +1965,7 @@ class _Skeleton extends StatelessWidget {
       label: "Loading the history",
       child: Column(
         children: [
-          for (var i = 0; i < 6; i++)
+          for (var i = 0; i < firstEntries; i++)
             Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: Space.s400,

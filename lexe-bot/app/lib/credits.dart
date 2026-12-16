@@ -699,6 +699,11 @@ bool checksOnReturn(CreditsView credits) =>
 
 // --- History --- //
 
+/// How many entries the history shows at first, so that the page stays short
+/// for someone who didn't come for it; "Load more" then shows the whole page
+/// that was read, and the next pages after that.
+const firstEntries = 4;
+
 /// What the history shows in place of its rows, if anything: the first page
 /// on its way, the first page failed, or no entries at all.
 enum HistoryShown {

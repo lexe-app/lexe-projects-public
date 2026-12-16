@@ -117,6 +117,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("72-credits");
     await t.scrollPageTo<CreditsPage>(find.text("Load more"));
     await h.shoot("73-credits-end");
+    // The first press shows the rest of the page read; the next reads on.
+    await h.tap(find.text("Load more"));
+    await t.scrollPageTo<CreditsPage>(find.text("Load more"));
     final rows = h.store.creditHistory.value!.entries.length;
     await h.tap(find.text("Load more"));
     await h.untilThat(
@@ -570,6 +573,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("74-credits-failed");
     await h.tap(find.text("Try again"));
     await h.until(find.text("Refresh"));
+    await t.scrollPageTo<CreditsPage>(find.text("Load more"));
+    await h.tap(find.text("Load more"));
     await t.scrollPageTo<CreditsPage>(find.text("Load more"));
     await h.tap(find.text("Load more"));
     await h.until(find.text("Try again"));

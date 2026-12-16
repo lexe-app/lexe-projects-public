@@ -1,5 +1,5 @@
 <script lang="ts">
-import { onMount, type Snippet } from "svelte";
+import { onMount, type Snippet, tick } from "svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -9,6 +9,7 @@ import {
   entryAmount,
   entryLabel,
   entryWhen,
+  FIRST_ENTRIES,
   historyState,
   kindsNote,
 } from "./history";
@@ -20,7 +21,8 @@ import { showsWallet } from "./wallet";
 /**
  * The account's credit: what it may spend, its plan and balance, and its
  * history, newest first, which the page reads as it shows, a page at a
- * time. Every amount is the core's words.
+ * time, showing its first few entries until asked for more. Every amount is
+ * the core's words.
  */
 let {
   menuButton,
@@ -30,12 +32,21 @@ let {
 } = $props();
 
 /** The rows a first page's placeholder shows. */
-const SKELETON_ROWS = [1, 2, 3, 4, 5, 6];
+const SKELETON_ROWS = Array.from({ length: FIRST_ENTRIES }, (_, i) => i);
 
 const history = $derived(views.creditHistory);
 /** As the history's first page said it, or the account since. */
 const credits = $derived(history?.credits ?? views.credits);
 const shown = $derived(historyState(history));
+/** Whether "Load more" was pressed, so that every entry read shows. */
+let expanded = $state(false);
+const entries = $derived(
+  expanded
+    ? (history?.entries ?? [])
+    : (history?.entries.slice(0, FIRST_ENTRIES) ?? []),
+);
+/** Entries were read that don't show yet. */
+const folded = $derived(entries.length < (history?.entries.length ?? 0));
 /**
  * The read asked for last, which shows busy while it runs: the first page,
  * as the page opens or on "Refresh", or the next.
@@ -63,6 +74,15 @@ function read(kind: "more" | "refresh", button: HTMLElement) {
   asked = kind;
   pressed = button;
   dispatch({ kind: kind === "more" ? "more_credits" : "refresh_credits" });
+}
+
+/** Shows the rest of what was read, or with nothing left, reads a page. */
+async function more(button: HTMLElement) {
+  if (!folded) return read("more", button);
+  expanded = true;
+  await tick();
+  // The button went, as there is no next page.
+  if (!button.isConnected) historyTitle?.focus();
 }
 </script>
 
@@ -149,7 +169,7 @@ function read(kind: "more" | "refresh", button: HTMLElement) {
           {@render failed()}
         {/if}
         <ul class="entries" aria-labelledby="history-title">
-          {#each history.entries as entry, i (i)}
+          {#each entries as entry, i (i)}
             {@const { amount, paid, under } = entryAmount(entry)}
             <li class="entry">
               <div class="what">
@@ -174,12 +194,12 @@ function read(kind: "more" | "refresh", button: HTMLElement) {
           </div>
         {/if}
         <!-- One button for both, so that focus stays on it. -->
-        {#if history.more || moreFailed}
+        {#if folded || history.more || moreFailed}
           <button
             type="button"
             class="secondary more"
             aria-disabled={!!busy}
-            onclick={(e) => read("more", e.currentTarget)}
+            onclick={(e) => more(e.currentTarget)}
           >
             {#if busy === "more"}<Spinner size={14} />{/if}
             {moreFailed ? "Try again" : "Load more"}
