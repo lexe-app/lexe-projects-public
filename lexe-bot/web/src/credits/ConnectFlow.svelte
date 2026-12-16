@@ -3,7 +3,7 @@ import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import QrCode from "../ui/QrCode.svelte";
 import Spinner from "../ui/Spinner.svelte";
-import FakeConnect from "./FakeConnect.svelte";
+import FakeWallet from "./FakeWallet.svelte";
 import { type ConnectIntent, expiryLine, type FlowPanel } from "./wallet";
 import { walletTab } from "./walletTab";
 
@@ -80,7 +80,7 @@ function openPage(e: MouseEvent, link: string) {
       {/if}
       <button type="button" class="ghost" onclick={close}>Cancel</button>
     </div>
-    <FakeConnect />
+    <FakeWallet waits="connection" />
   {:else if panel.kind === "withheld"}
     <p>{panel.line}</p>
     <div class="buttons">

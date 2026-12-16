@@ -18,7 +18,7 @@ vi.mock("../lib/views.svelte", () => ({
 // A code of one dark module, for a QR code to draw.
 vi.mock("../lib/client", () => ({
   qrCode: () => ({ size: 1, dark: [true] }),
-  endConnect: null,
+  endWallet: null,
 }));
 
 const DEC_4 = Date.UTC(2026, 11, 4, 12) / 1000;

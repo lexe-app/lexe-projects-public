@@ -5,6 +5,7 @@ import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
 import QrCode from "../ui/QrCode.svelte";
 import Spinner from "../ui/Spinner.svelte";
+import FakeWallet from "./FakeWallet.svelte";
 import {
   chargingLines,
   expiredLine,
@@ -94,6 +95,7 @@ $effect(() => {
     <p class="busy"><Spinner size={14} /> {charging}</p>
     {#if sats}<p>{sats}</p>{/if}
     <p class="hint">This updates when the wallet answers.</p>
+    <FakeWallet waits="charge" />
   {:else if status?.kind === "unconfirmed"}
     {#each unconfirmedLines(status.cant_check) as line (line)}<p>{line}</p>{/each}
     <div class="buttons">
@@ -125,6 +127,7 @@ $effect(() => {
         </a>
         <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
       </div>
+      <FakeWallet waits="invoice" />
     </div>
   {:else if status?.kind === "paid" && payment}
     <p>{paidWords(payment)}</p>

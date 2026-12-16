@@ -10,6 +10,7 @@ vi.mock("../lib/views.svelte", () => ({
   dispatch: (intent: unknown) => sent.push(intent),
 }));
 vi.mock("../lib/client", () => ({
+  endWallet: null,
   qrCode: () => ({ size: 1, dark: [true] }),
 }));
 const copied = vi.hoisted(() => [] as string[]);

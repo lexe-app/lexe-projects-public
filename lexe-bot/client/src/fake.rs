@@ -367,9 +367,10 @@ pub enum Scenario {
     /// Signed in, where nobody approves a wallet's connection, so that each
     /// flow expires a few seconds after it opens.
     ConnectExpires,
-    /// Signed in, with no plan, where each flow that connects a wallet stays
-    /// open, past its time too, until [`Client::end_connect`] ends it.
-    ConnectWaits,
+    /// Signed in, with no plan, where each flow that connects a wallet, each
+    /// charge of the wallet and each invoice stays open, past its time too,
+    /// until [`Client::end_wallet`] ends it.
+    WalletWaits,
     /// Signed in, with no plan and a Lexe wallet connected, which pays each
     /// charge a few seconds after it is asked.
     WalletChargeSlow,
@@ -502,7 +503,7 @@ impl Client {
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
             | Scenario::CheckoutExpires
-            | Scenario::ConnectWaits => {
+            | Scenario::WalletWaits => {
                 world.plan = None;
                 world.offer.plan_free_months = 1;
             }
@@ -698,14 +699,16 @@ impl Client {
     }
 }
 
-/// How the user of a wallet ends a flow that connects it.
+/// How a wallet or its user ends what waits on it: a flow that connects it,
+/// a charge, or an invoice.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "FakeConnectEnd"))]
+#[cfg_attr(feature = "ts", derive(TS), ts(rename = "FakeWalletEnd"))]
 #[serde(rename_all = "snake_case")]
-pub enum ConnectEnd {
+pub enum WalletEnd {
+    /// Approved, or paid.
     Approve,
     Refuse,
-    /// They leave it until its time is up.
+    /// Left until its time is up.
     Expire,
 }
 
@@ -747,8 +750,8 @@ struct World {
     history: Vec<CreditEntry>,
     plan: Option<PlanStatus>,
     wallet: Option<WalletStatus>,
-    /// How [`Client::end_connect`] ends the flow open now.
-    connect_end: Option<ConnectEnd>,
+    /// How [`Client::end_wallet`] ends what waits on a wallet now.
+    wallet_end: Option<WalletEnd>,
     /// What the server offers: [`OFFER`], unless it takes cards alone.
     offer: Offer,
     /// The credit history's pages, by their offset, whose first read
@@ -906,8 +909,8 @@ struct Ctx {
 }
 
 impl Backend for FakeBackend {
-    fn end_connect(&self, end: ConnectEnd) {
-        self.world.lock().unwrap().connect_end = Some(end);
+    fn end_wallet(&self, end: WalletEnd) {
+        self.world.lock().unwrap().wallet_end = Some(end);
     }
 
     fn start(&self, inner: &Arc<Inner>) {
@@ -1965,7 +1968,7 @@ impl Ctx {
             | Scenario::WalletExpired
             | Scenario::ConnectRejected
             | Scenario::ConnectExpires
-            | Scenario::ConnectWaits
+            | Scenario::WalletWaits
             | Scenario::WalletChargeSlow
             | Scenario::WalletChargeFails
             | Scenario::InvoicePaid
@@ -2119,7 +2122,7 @@ impl Ctx {
             | Scenario::WalletExpired
             | Scenario::ConnectRejected
             | Scenario::ConnectExpires
-            | Scenario::ConnectWaits
+            | Scenario::WalletWaits
             | Scenario::WalletChargeSlow
             | Scenario::WalletChargeFails
             | Scenario::InvoicePaid
@@ -2415,7 +2418,8 @@ impl Ctx {
     /// `purchase`. A card's page is paid, fails or closes a few seconds
     /// after it opens, as the scenario says, or else closes unpaid when it
     /// would; an invoice likewise. The wallet pays a charge at once, or
-    /// after a few seconds pays or refuses it, as the scenario says.
+    /// after a few seconds pays or refuses it, as the scenario says. In
+    /// [`Scenario::WalletWaits`], a charge or an invoice waits to be ended.
     async fn pay(&self, n: u64, purchase: Purchase) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
@@ -2428,6 +2432,8 @@ impl Ctx {
                 (Self::SETTLE_SECS, PaymentState::Paid),
             (PayMethod::Wallet, Scenario::WalletChargeFails) =>
                 (Self::SETTLE_SECS, PaymentState::Failed),
+            (PayMethod::Wallet, Scenario::WalletWaits) =>
+                (Self::INVOICE_SECS, PaymentState::Paid),
             (PayMethod::Wallet, _) => (0, PaymentState::Paid),
             (PayMethod::Invoice, Scenario::InvoicePaid) =>
                 (Self::SETTLE_SECS, PaymentState::Paid),
@@ -2461,7 +2467,7 @@ impl Ctx {
         // The wallet's renewal of a plan that owes nothing charges nothing,
         // so it is paid at once.
         let charge = method == PayMethod::Wallet;
-        let (settles_in, settled) = match charge && payment.cents == 0 {
+        let (settles_in, mut settled) = match charge && payment.cents == 0 {
             true => (0, PaymentState::Paid),
             false => (settles_in, settled),
         };
@@ -2469,7 +2475,27 @@ impl Ctx {
             client.update_account(|account| {
                 account.state.payment_read(n, payment.clone());
             });
-            self.platform.sleep(Duration::from_secs(settles_in)).await;
+            if self.scenario == Scenario::WalletWaits
+                && method != PayMethod::Card
+            {
+                let waits = |account: &mut Account| {
+                    matches!(
+                        account.state.payment_state(n),
+                        Some(
+                            view::PaymentState::Charging
+                                | view::PaymentState::Invoice { .. }
+                        )
+                    )
+                };
+                settled = match self.wallet_end(waits).await {
+                    Some(WalletEnd::Approve) => PaymentState::Paid,
+                    Some(WalletEnd::Refuse) => PaymentState::Failed,
+                    Some(WalletEnd::Expire) => PaymentState::Expired,
+                    None => return,
+                };
+            } else {
+                self.platform.sleep(Duration::from_secs(settles_in)).await;
+            }
             let mut shown = false;
             client.update_account(|account| {
                 shown = matches!(
@@ -2580,22 +2606,33 @@ impl Ctx {
             Some(wallet) => (WalletKind::Nwc, Self::nwc_name(Some(wallet))),
             None => (WalletKind::Lexe, "Lexe"),
         };
-        if self.scenario != Scenario::ConnectWaits {
+        if self.scenario != Scenario::WalletWaits {
             let settles = Duration::from_secs(Self::SETTLE_SECS);
             self.platform.sleep(settles).await;
             return self.settle_connect(n, wallet);
         }
 
-        // Waits for `Client::end_connect`, while the flow is shown.
-        self.lock().connect_end = None;
         let waits = |account: &mut Account| account.state.follows_connect(n);
-        while client.update_unseen(waits) == Some(true) {
-            let end = self.lock().connect_end.take();
-            if let Some(end) = end {
-                return self.end_connect(n, end, wallet);
+        if let Some(end) = self.wallet_end(waits).await {
+            self.end_connect(n, end, wallet);
+        }
+    }
+
+    /// Waits for [`Client::end_wallet`] to end what is shown now, for as
+    /// long as it `waits`.
+    async fn wallet_end(
+        &self,
+        waits: impl Fn(&mut Account) -> bool,
+    ) -> Option<WalletEnd> {
+        self.lock().wallet_end = None;
+        while self.client.upgrade()?.update_unseen(&waits) == Some(true) {
+            let end = self.lock().wallet_end.take();
+            if end.is_some() {
+                return end;
             }
             self.platform.sleep(Self::LATENCY).await;
         }
+        None
     }
 
     /// Completes flow `n`, a while later, as its wallet's page approved it.
@@ -2607,9 +2644,9 @@ impl Ctx {
     /// Ends flow `n`, which connects `wallet`, as the scenario says.
     fn settle_connect(&self, n: u64, wallet: (WalletKind, &str)) {
         let end = match self.scenario {
-            Scenario::ConnectRejected => ConnectEnd::Refuse,
-            Scenario::ConnectExpires => ConnectEnd::Expire,
-            _ => ConnectEnd::Approve,
+            Scenario::ConnectRejected => WalletEnd::Refuse,
+            Scenario::ConnectExpires => WalletEnd::Expire,
+            _ => WalletEnd::Approve,
         };
         self.end_connect(n, end, wallet);
     }
@@ -2619,18 +2656,18 @@ impl Ctx {
     fn end_connect(
         &self,
         n: u64,
-        end: ConnectEnd,
+        end: WalletEnd,
         (kind, name): (WalletKind, &str),
     ) {
         let Some(client) = self.client.upgrade() else {
             return;
         };
         let ended = match end {
-            ConnectEnd::Refuse => ConnectState::Rejected {
+            WalletEnd::Refuse => ConnectState::Rejected {
                 why: Some("The wallet has no budget for lexe.bot".to_owned()),
             },
-            ConnectEnd::Expire => ConnectState::Expired,
-            ConnectEnd::Approve => ConnectState::Connected,
+            WalletEnd::Expire => ConnectState::Expired,
+            WalletEnd::Approve => ConnectState::Connected,
         };
         let credits = (ended == ConnectState::Connected).then(|| {
             let mut world = self.lock();
@@ -4809,7 +4846,7 @@ impl World {
                 comeback: None,
             }),
             wallet: None,
-            connect_end: None,
+            wallet_end: None,
             offer: OFFER.clone(),
             failed_pages: BTreeSet::new(),
             payments: 0,
@@ -9026,7 +9063,7 @@ mod test {
             ("wallet_expired", Scenario::WalletExpired),
             ("connect_rejected", Scenario::ConnectRejected),
             ("connect_expires", Scenario::ConnectExpires),
-            ("connect_waits", Scenario::ConnectWaits),
+            ("wallet_waits", Scenario::WalletWaits),
             ("wallet_charge_slow", Scenario::WalletChargeSlow),
             ("wallet_charge_fails", Scenario::WalletChargeFails),
             ("invoice_paid", Scenario::InvoicePaid),
@@ -9487,7 +9524,7 @@ mod test {
             (Scenario::WalletExpired, true),
             (Scenario::ConnectRejected, true),
             (Scenario::ConnectExpires, true),
-            (Scenario::ConnectWaits, true),
+            (Scenario::WalletWaits, true),
             (Scenario::WalletChargeSlow, true),
             (Scenario::WalletChargeFails, true),
             (Scenario::NoCredit, false),
@@ -9604,7 +9641,7 @@ mod test {
         }
     }
 
-    /// In `connect_waits`, a flow stays open until it is ended, as asked.
+    /// In `wallet_waits`, a flow stays open until it is ended, as asked.
     #[tokio::test(start_paused = true)]
     async fn ends_a_waiting_flow_as_asked() {
         let state = |m: &Mirror| {
@@ -9613,30 +9650,30 @@ mod test {
         };
         let open =
             |m: &Mirror| matches!(state(m), Some(ConnectState::Open { .. }));
-        let client = client(Scenario::ConnectWaits);
+        let client = client(Scenario::WalletWaits);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
 
         // An end from before the flow opened isn't its own.
-        client.end_connect(ConnectEnd::Expire);
+        client.end_wallet(WalletEnd::Expire);
         client.dispatch(Intent::ConnectLexe);
         ui.until("the link", open).await;
         tokio::time::sleep(Duration::from_secs(2 * Ctx::FLOW_SECS)).await;
         assert!(open(&ui.mirror));
 
-        client.end_connect(ConnectEnd::Refuse);
+        client.end_wallet(WalletEnd::Refuse);
         ui.until("the refusal", |m| {
             matches!(state(m), Some(ConnectState::Rejected { .. }))
         })
         .await;
         client.dispatch(Intent::ConnectLexe);
         ui.until("the link again", open).await;
-        client.end_connect(ConnectEnd::Expire);
+        client.end_wallet(WalletEnd::Expire);
         ui.until("its expiry", |m| state(m) == Some(ConnectState::Expired))
             .await;
         client.dispatch(Intent::ConnectLexe);
         ui.until("the link once more", open).await;
-        client.end_connect(ConnectEnd::Approve);
+        client.end_wallet(WalletEnd::Approve);
         ui.until("the wallet", |m| {
             m.credits.as_ref().is_some_and(|c| c.wallet.is_some())
         })
@@ -9904,6 +9941,69 @@ mod test {
             let wallet_renews = failure.is_none().then_some(RenewsBy::Wallet);
             assert_eq!(renews_by, wallet_renews, "{scenario:?}");
         }
+    }
+
+    /// In `wallet_waits`, a charge and an invoice wait until they are ended,
+    /// as asked: the plan and a top-up, each from start to paid.
+    #[tokio::test(start_paused = true)]
+    async fn ends_a_waiting_payment_as_asked() {
+        let state = |m: &Mirror| payment(m).map(|p| p.state.clone());
+        let charging = |m: &Mirror| state(m) == Some(PaymentState::Charging);
+        let invoice =
+            |m: &Mirror| matches!(state(m), Some(PaymentState::Invoice { .. }));
+        let paid =
+            |m: &Mirror| matches!(state(m), Some(PaymentState::Paid { .. }));
+        let later = || tokio::time::sleep(Duration::from_secs(24 * 60 * 60));
+        let client = client(Scenario::WalletWaits);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        client.dispatch(Intent::ConnectLexe);
+        ui.until("the link", |m| {
+            let connect = m.credits.as_ref().unwrap().connect.as_ref();
+            connect
+                .is_some_and(|c| matches!(c.state, ConnectState::Open { .. }))
+        })
+        .await;
+        client.end_wallet(WalletEnd::Approve);
+        ui.until("the wallet", |m| {
+            m.credits.as_ref().unwrap().wallet.is_some()
+        })
+        .await;
+
+        // The plan, charged to the wallet: refused, then paid.
+        let plan = Intent::PlanCheckout {
+            method: PayMethod::Wallet,
+        };
+        client.dispatch(plan.clone());
+        ui.until("the charge", charging).await;
+        later().await;
+        assert!(charging(&ui.mirror));
+        client.end_wallet(WalletEnd::Refuse);
+        ui.until("the refusal", |m| {
+            matches!(state(m), Some(PaymentState::Failed { .. }))
+        })
+        .await;
+        client.dispatch(plan);
+        ui.until("the charge again", charging).await;
+        client.end_wallet(WalletEnd::Approve);
+        ui.until("the plan", paid).await;
+
+        // A top-up by invoice: expired, then paid.
+        let top_up = Intent::TopUp {
+            cents: 2_500,
+            method: PayMethod::Invoice,
+        };
+        client.dispatch(top_up.clone());
+        ui.until("the invoice", invoice).await;
+        later().await;
+        assert!(invoice(&ui.mirror));
+        client.end_wallet(WalletEnd::Expire);
+        ui.until("its expiry", |m| state(m) == Some(PaymentState::Expired))
+            .await;
+        client.dispatch(top_up);
+        ui.until("the invoice again", invoice).await;
+        client.end_wallet(WalletEnd::Approve);
+        ui.until("the top-up", paid).await;
     }
 
     /// A top-up by invoice shows the invoice, which is paid or expires a few
