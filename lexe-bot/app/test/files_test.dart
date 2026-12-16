@@ -32,7 +32,7 @@ import 'package:lexe_bot/files.dart'
     show filesNotice, safeFileName, safePdfName;
 import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
 import 'package:lexe_bot/transfers.dart' show SavedTransfer;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
@@ -801,9 +801,8 @@ void main() {
     });
   });
 
-  testWidgets("the system's back goes up, closes a file, then leaves", (
-    tester,
-  ) async {
+  /// Opens the Files page over another, as a phone does, in folder "notes".
+  Future<void> openNotes(WidgetTester tester) async {
     final store = await start(tester, "connections_none");
     tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;
@@ -824,6 +823,22 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await untilShown(tester, find.text("archive.zip"));
     await tapAndList(tester, "notes", "summary.md");
+  }
+
+  testWidgets("an X leaves the page from any folder", (tester) async {
+    await openNotes(tester);
+    expect(find.byIcon(LxIcons.back), findsNothing);
+
+    await tester.tap(find.byIcon(LxIcons.close));
+    await tester.pumpAndSettle();
+    expect(find.byType(FilesPage), findsNothing);
+    expect(find.text("Open Files"), findsOneWidget);
+  });
+
+  testWidgets("the system's back goes up, closes a file, then leaves", (
+    tester,
+  ) async {
+    await openNotes(tester);
     await tester.tap(find.text("summary.md"));
     await tester.pump();
     await untilShown(tester, find.text("Summary"));

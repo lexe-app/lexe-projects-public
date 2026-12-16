@@ -94,7 +94,7 @@ class FilesPage extends StatefulWidget {
 
   final ClientStore store;
 
-  /// Shown in a dialog, which closes, rather than a page, which goes back.
+  /// Shown in a dialog, rather than as a page.
   final bool inDialog;
   final PickFiles pickFiles;
 
@@ -437,7 +437,9 @@ class _FilesPageState extends State<FilesPage> {
               leading: IconButton(
                 tooltip: "Close",
                 onPressed: () => Navigator.of(context).pop(),
-                icon: Icon(this.widget.inDialog ? LxIcons.close : LxIcons.back),
+                // As a page too: it leaves from any folder, where a page's
+                // usual arrow would read as the way up.
+                icon: const Icon(LxIcons.close),
               ),
               actions: [
                 if (changeable) ...[
