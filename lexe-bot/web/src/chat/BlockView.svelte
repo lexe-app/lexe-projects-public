@@ -21,6 +21,7 @@ import { confirmPastEffects } from "./past";
 import QuestionCard from "./QuestionCard.svelte";
 import Reply from "./Reply.svelte";
 import { NO_ANSWER } from "./run";
+import Thought from "./Thought.svelte";
 import ToolCall from "./ToolCall.svelte";
 import ToolInput from "./ToolInput.svelte";
 import UserMessage from "./UserMessage.svelte";
@@ -110,14 +111,11 @@ function goOn() {
           Thought
         {/if}
       {/snippet}
-      <div class="aside">
-        <Markdown
-          blocks={content.markdown}
-          streaming={content.streaming}
-          breaks
-          key={block.key}
-        />
-      </div>
+      <Thought
+        blocks={content.markdown}
+        streaming={content.streaming}
+        key={block.key}
+      />
     </Disclosure>
     <!-- A turn that shows only a thought has its versions under it. -->
     {#if content.branches}<Branches {chat} branches={content.branches} />{/if}

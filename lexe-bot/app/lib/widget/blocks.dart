@@ -78,6 +78,7 @@ import 'package:lexe_bot/widget/cards.dart' show OrderCard, ProductsCard;
 import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
+        FadedEdges,
         LineWrap,
         ReadableWidth,
         Spinner,
@@ -1662,14 +1663,17 @@ class _Reasoning extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(left: BorderSide(color: p.border, width: 2)),
         ),
-        child: MessageSelection(
-          actions: const [],
-          child: PacedMarkdown(
-            blocks: this.reasoning.markdown,
-            streaming: this.reasoning.streaming,
-            color: p.fgSecondary,
-            breaks: true,
-            blockKey: _blockKeyOf(context),
+        child: _ThoughtScroll(
+          streaming: this.reasoning.streaming,
+          child: MessageSelection(
+            actions: const [],
+            child: PacedMarkdown(
+              blocks: this.reasoning.markdown,
+              streaming: this.reasoning.streaming,
+              color: p.fgSecondary,
+              breaks: true,
+              blockKey: _blockKeyOf(context),
+            ),
           ),
         ),
       ),
@@ -1685,6 +1689,69 @@ class _Reasoning extends StatelessWidget {
       ],
     );
   }
+}
+
+/// An opened thought's text, `child`, which scrolls on its own once it is too
+/// tall. While the agent still thinks, it follows the text's end, from its
+/// opening and until the user scrolls up, as the chat follows its own.
+class _ThoughtScroll extends StatefulWidget {
+  const _ThoughtScroll({required this.streaming, required this.child});
+
+  final bool streaming;
+  final Widget child;
+
+  @override
+  State<_ThoughtScroll> createState() => _ThoughtScrollState();
+}
+
+class _ThoughtScrollState extends State<_ThoughtScroll> {
+  final ScrollController controller = ScrollController();
+
+  /// Whether it is at its text's end, as of the last scroll, and so follows it.
+  late bool stuck = this.widget.streaming;
+
+  /// How near its text's end it still follows it.
+  static const double threshold = 32.0;
+
+  @override
+  void dispose() {
+    this.controller.dispose();
+    super.dispose();
+  }
+
+  bool onScroll(ScrollUpdateNotification notification) {
+    if (notification.depth != 0) return false;
+    this.stuck = notification.metrics.extentAfter <= threshold;
+    return false;
+  }
+
+  /// Follows the text as it grows, but never takes it from under a finger.
+  bool onGrown(ScrollMetricsNotification notification) {
+    if (notification.depth != 0 || !this.stuck) return false;
+    final position = this.controller.position;
+    if (position.extentAfter > 0.0 && !position.isScrollingNotifier.value) {
+      position.jumpTo(position.maxScrollExtent);
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(maxHeight: 320),
+    child: NotificationListener<ScrollUpdateNotification>(
+      onNotification: this.onScroll,
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: this.onGrown,
+        child: FadedEdges(
+          axis: Axis.vertical,
+          child: SingleChildScrollView(
+            controller: this.controller,
+            child: this.widget.child,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The arguments of a call, as indented JSON if they are JSON.

@@ -1070,7 +1070,7 @@ class ButtonChild extends StatelessWidget {
 
 /// Content that scrolls sideways when it is wider than the space there is,
 /// with its cut edges faded to show that there is more.
-class SidewaysScroll extends StatefulWidget {
+class SidewaysScroll extends StatelessWidget {
   const SidewaysScroll({
     super.key,
     this.padding,
@@ -1080,32 +1080,66 @@ class SidewaysScroll extends StatefulWidget {
 
   final EdgeInsets? padding;
 
-  /// Told whether the content is cut, being wider than the space there is,
+  /// As [FadedEdges.onCut].
+  final ValueChanged<bool>? onCut;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => FadedEdges(
+    axis: Axis.horizontal,
+    onCut: this.onCut,
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: this.padding,
+      child: this.child,
+    ),
+  );
+}
+
+/// The scroll view `child`, which scrolls along `axis`, with each edge that
+/// cuts its content off faded to show that there is more.
+class FadedEdges extends StatefulWidget {
+  const FadedEdges({
+    super.key,
+    required this.axis,
+    this.onCut,
+    required this.child,
+  });
+
+  final Axis axis;
+
+  /// Told whether the content is cut, being longer than the space there is,
   /// each time either is laid out anew, and as the content scrolls.
   final ValueChanged<bool>? onCut;
 
   final Widget child;
 
   @override
-  State<SidewaysScroll> createState() => _SidewaysScrollState();
+  State<FadedEdges> createState() => _FadedEdgesState();
 }
 
-class _SidewaysScrollState extends State<SidewaysScroll> {
-  /// Whether content is cut off at each edge.
-  bool cutLeft = false;
-  bool cutRight = false;
+class _FadedEdgesState extends State<FadedEdges> {
+  /// Whether content is cut off at the start, its left or top, and at the end.
+  bool cutStart = false;
+  bool cutEnd = false;
 
-  /// The width of a cut edge's fade.
+  /// The length of a cut edge's fade.
   static const double fade = 32.0;
 
-  bool onMetrics(ScrollMetrics metrics) {
-    final cutLeft = metrics.extentBefore > 0.5;
-    final cutRight = metrics.extentAfter > 0.5;
-    this.widget.onCut?.call(cutLeft || cutRight);
-    if (cutLeft != this.cutLeft || cutRight != this.cutRight) {
+  /// Keeps the child's state, such as a drag of it, as the fade comes and goes.
+  final GlobalKey childKey = GlobalKey();
+
+  /// Takes the metrics of `child`, at `depth` 0, and of no view inside it.
+  bool onMetrics(ScrollMetrics metrics, int depth) {
+    if (depth != 0) return false;
+    final cutStart = metrics.extentBefore > 0.5;
+    final cutEnd = metrics.extentAfter > 0.5;
+    this.widget.onCut?.call(cutStart || cutEnd);
+    if (cutStart != this.cutStart || cutEnd != this.cutEnd) {
       this.setState(() {
-        this.cutLeft = cutLeft;
-        this.cutRight = cutRight;
+        this.cutStart = cutStart;
+        this.cutEnd = cutEnd;
       });
     }
     return false;
@@ -1115,32 +1149,34 @@ class _SidewaysScrollState extends State<SidewaysScroll> {
   Widget build(BuildContext context) {
     const opaque = Color(0xff000000);
     const clear = Color(0x00000000);
-    final scroll = SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: this.widget.padding,
-      child: this.widget.child,
-    );
+    final upright = this.widget.axis == Axis.vertical;
+    final child = KeyedSubtree(key: this.childKey, child: this.widget.child);
     return NotificationListener<ScrollMetricsNotification>(
-      onNotification: (notification) => this.onMetrics(notification.metrics),
+      onNotification: (n) => this.onMetrics(n.metrics, n.depth),
       child: NotificationListener<ScrollUpdateNotification>(
-        onNotification: (notification) => this.onMetrics(notification.metrics),
-        child: !this.cutLeft && !this.cutRight
-            ? scroll
+        onNotification: (n) => this.onMetrics(n.metrics, n.depth),
+        child: !this.cutStart && !this.cutEnd
+            ? child
             : ShaderMask(
                 blendMode: BlendMode.dstIn,
                 shaderCallback: (bounds) {
-                  final stop = (fade / bounds.width).clamp(0.0, 0.5);
+                  final length = upright ? bounds.height : bounds.width;
+                  final stop = (fade / length).clamp(0.0, 0.5);
                   return LinearGradient(
+                    begin: upright ? Alignment.topCenter : Alignment.centerLeft,
+                    end: upright
+                        ? Alignment.bottomCenter
+                        : Alignment.centerRight,
                     colors: [
-                      this.cutLeft ? clear : opaque,
+                      this.cutStart ? clear : opaque,
                       opaque,
                       opaque,
-                      this.cutRight ? clear : opaque,
+                      this.cutEnd ? clear : opaque,
                     ],
                     stops: [0.0, stop, 1.0 - stop, 1.0],
                   ).createShader(bounds);
                 },
-                child: scroll,
+                child: child,
               ),
       ),
     );
