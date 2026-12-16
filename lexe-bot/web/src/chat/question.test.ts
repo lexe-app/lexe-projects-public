@@ -65,6 +65,15 @@ describe("a question's card", () => {
     ]);
   });
 
+  it("says that an option is a reply, until it is answered", () => {
+    const { target, set } = card();
+    const lead = () => target.querySelector("legend + p")?.textContent;
+    expect(lead()).toBe("Reply with:");
+
+    set({ status: { kind: "answered", picked: 0 } });
+    expect(lead()).toBeUndefined();
+  });
+
   it("sends an option's text once, and its buttons die at the tap", () => {
     const { click, buttons } = card();
     click("Medium");

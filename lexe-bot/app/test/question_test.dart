@@ -86,6 +86,20 @@ void main() {
     );
   });
 
+  testWidgets("says that an option is a reply, until it is answered", (
+    tester,
+  ) async {
+    await pumpCard(tester);
+    final lead = find.text("Reply with:");
+    expect(
+      tester.getTopLeft(button("Small")).dy,
+      greaterThan(tester.getBottomLeft(lead).dy),
+    );
+
+    await pumpCard(tester, state: const AnsweredQuestionState(picked: 0));
+    expect(lead, findsNothing);
+  });
+
   testWidgets("sends an option's text once, and its buttons die at the tap", (
     tester,
   ) async {

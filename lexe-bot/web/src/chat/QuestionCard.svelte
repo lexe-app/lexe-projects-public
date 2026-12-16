@@ -5,9 +5,10 @@ import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 
 /**
- * The agent asks the user to choose: the question, `children` if any, and a
- * button per option, which sends the option's text as the user's message.
- * Once a message follows, its option, if it is one, stays marked.
+ * The agent asks the user to choose: the question, `children` if any, and,
+ * under "Reply with:", a button per option, which sends the option's text as
+ * the user's message. Once a message follows, its option, if it is one, stays
+ * marked.
  */
 let {
   chat,
@@ -46,6 +47,7 @@ function pick(option: string) {
   <fieldset>
     <legend>{question}</legend>
     {@render children?.()}
+    {#if !answered}<p class="muted small">Reply with:</p>{/if}
     {#each options as option, index (index)}
       <button
         type="button"

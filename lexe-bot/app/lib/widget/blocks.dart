@@ -2940,9 +2940,9 @@ class HandOverCard extends StatelessWidget {
   );
 }
 
-/// The card of `ask`: `action`, if any, and a button per option, which sends
-/// the option's text as the user's message. Once a message follows, its
-/// option, if it is one, stays marked.
+/// The card of `ask`: `action`, if any, and, under "Reply with:", a button per
+/// option, which sends the option's text as the user's message. Once a message
+/// follows, its option, if it is one, stays marked.
 class _AskCard extends StatefulWidget {
   const _AskCard({
     required this.ask,
@@ -3044,6 +3044,17 @@ class _AskCardState extends State<_AskCard> {
               Padding(
                 padding: const EdgeInsets.only(top: Space.s300),
                 child: action,
+              ),
+            if (!answered)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s300),
+                child: Text(
+                  "Reply with:",
+                  style: Fonts.fontUI.copyWith(
+                    fontSize: Fonts.size200,
+                    color: p.fgSecondary,
+                  ),
+                ),
               ),
             for (final (index, text) in ask.options.indexed)
               Padding(
