@@ -41,6 +41,13 @@ function settings(deposit: DepositView): SettingsView {
       confirm: { title: "", body: "", action: "" },
     },
     memory: true,
+    about: {
+      name: null,
+      max_name_chars: 60,
+      tz: null,
+      name_changed: null,
+      tz_changed: null,
+    },
     deposit,
     earlier_deposits: [],
     verification: verificationView(),

@@ -19,6 +19,7 @@ describe("the nav's entries", () => {
       ["Account", undefined],
       ["Password", undefined],
       ["Recovery code", undefined],
+      ["About you", undefined],
       ["Agent", undefined],
       ["Homes", ["Cloud", "Work laptop"]],
       ["Verification", undefined],
@@ -27,7 +28,7 @@ describe("the nav's entries", () => {
     ]);
   });
 
-  it("are without Agent and Verification until the settings come", () => {
+  it("are without About you, Agent and Verification until the settings come", () => {
     expect(labels(false, [])).toEqual([
       ["Account", undefined],
       ["Password", undefined],

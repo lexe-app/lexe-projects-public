@@ -71,6 +71,7 @@ const PATHS = {
   trash:
     '<path d="M4 7h16M10 11v6M14 11v6M9 7V4.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5V7M6 7l.9 12.1a1 1 0 0 0 1 .9h8.2a1 1 0 0 0 1-.9L18 7"/>',
   upload: '<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   zap: '<path d="M13 3 5 13.5h6L10 21l8-10.5h-6Z"/>',
 } as const;

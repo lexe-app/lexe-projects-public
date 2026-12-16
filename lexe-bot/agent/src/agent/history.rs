@@ -12,7 +12,7 @@
 
 use lexe_bot_core::{
     ids::NodeId,
-    log::{BlobRef, Gate, Node, Part, Payload, Prompt},
+    log::{BlobRef, Gate, Node, Part, Payload, Prompt, RecordRef},
 };
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
@@ -346,6 +346,22 @@ pub(super) fn time_zone(items: &[Item]) -> Option<String> {
         Payload::User { tz, .. } => tz.clone(),
         _ => None,
     })
+}
+
+/// The request that made the path's latest user message, if one did.
+pub(super) fn message(items: &[Item]) -> Option<RecordRef> {
+    items.iter().rev().find_map(|item| match &item.payload {
+        Payload::User { from, .. } => Some(*from),
+        _ => None,
+    })?
+}
+
+/// Whether the path has a user message after its first `len` items.
+pub(super) fn wrote_since(items: &[Item], len: usize) -> bool {
+    let after = items.get(len..).unwrap_or_default();
+    after
+        .iter()
+        .any(|item| matches!(item.payload, Payload::User { .. }))
 }
 
 /// The model's responses since the user's last message.

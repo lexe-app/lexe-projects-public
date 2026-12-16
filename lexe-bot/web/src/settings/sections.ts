@@ -14,8 +14,8 @@ export function homeTitle(home: HomeView): string {
 }
 
 /**
- * The nav's entries, in the page's order. Agent and Verification show once
- * the account's `settings` have come.
+ * The nav's entries, in the page's order. About you, Agent and Verification
+ * show once the account's `settings` have come.
  */
 export function entries(settings: boolean, homes: HomeView[]): Entry[] {
   const homeEntries = homes.map((home) => ({
@@ -26,7 +26,12 @@ export function entries(settings: boolean, homes: HomeView[]): Entry[] {
     { id: "account-title", label: "Account" },
     { id: "password-title", label: "Password" },
     { id: "recovery-title", label: "Recovery code" },
-    ...(settings ? [{ id: "agent-title", label: "Agent" }] : []),
+    ...(settings
+      ? [
+          { id: "about-title", label: "About you" },
+          { id: "agent-title", label: "Agent" },
+        ]
+      : []),
     { id: "homes-title", label: "Homes", under: homeEntries },
     ...(settings ? [{ id: "verification-title", label: "Verification" }] : []),
     { id: "device-title", label: "This device" },

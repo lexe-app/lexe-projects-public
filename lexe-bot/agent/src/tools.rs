@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_core::{
     ids::NodeId,
-    log::{BlobRef, Gate, GateReason, Mode},
+    log::{BlobRef, Gate, GateReason, Mode, RecordRef},
     session::DeltaField,
 };
 use serde::de::DeserializeOwned;
@@ -119,6 +119,9 @@ pub struct ToolContext<'a> {
     chat: Option<NodeId>,
     unattended: bool,
     time_zone: Option<String>,
+    /// The time zone the call set, for the turn's later calls.
+    set_time_zone: Option<Option<String>>,
+    message: Option<RecordRef>,
     bound: Option<Value>,
     /// Set in the environment of the programs the call runs.
     env: Vec<(String, String)>,
@@ -127,6 +130,15 @@ pub struct ToolContext<'a> {
     effects: Vec<(String, Value)>,
     /// What the call gives back after its text, in order.
     blobs: Vec<BlobRef>,
+}
+
+/// What a call leaves for the harness once it ran
+/// ([`ToolContext::into_parts`]).
+pub(crate) struct Parts {
+    pub effects: Vec<(String, Value)>,
+    pub blobs: Vec<BlobRef>,
+    /// [`ToolContext::set_time_zone`]'s.
+    pub time_zone: Option<Option<String>>,
 }
 
 /// Why a call failed.
@@ -154,6 +166,8 @@ impl<'a> ToolContext<'a> {
             chat: None,
             unattended: false,
             time_zone: None,
+            set_time_zone: None,
+            message: None,
             bound: None,
             env: Vec::new(),
             effects: Vec::new(),
@@ -197,9 +211,28 @@ impl<'a> ToolContext<'a> {
     }
 
     /// The user's IANA time zone: that of their latest message in the
-    /// call's chat that gives one.
+    /// call's chat that gives one, unless an earlier call of the turn set
+    /// another since ([`Self::set_time_zone`]).
     pub fn time_zone(&self) -> Option<&str> {
         self.time_zone.as_deref()
+    }
+
+    /// Has the turn's later calls take `time_zone` as the user's, until
+    /// the user's next message, as a tool that changes it does.
+    pub fn set_time_zone(&mut self, time_zone: Option<String>) {
+        self.set_time_zone = Some(time_zone);
+    }
+
+    /// The context of a call in a chat whose user's latest message request
+    /// `message` made.
+    pub fn with_message(self, message: Option<RecordRef>) -> Self {
+        Self { message, ..self }
+    }
+
+    /// The request that made the user's latest message in the call's chat,
+    /// if one did.
+    pub fn message(&self) -> Option<RecordRef> {
+        self.message
     }
 
     /// What the call's approval bound, as [`Tool::bind`] read it: `None` for
@@ -263,9 +296,14 @@ impl<'a> ToolContext<'a> {
         &self.effects
     }
 
-    /// The effects the call recorded and the blobs it gave, in order.
-    pub(crate) fn into_parts(self) -> (Vec<(String, Value)>, Vec<BlobRef>) {
-        (self.effects, self.blobs)
+    /// The effects the call recorded and the blobs it gave, in order, and
+    /// the time zone it set, if it set one.
+    pub(crate) fn into_parts(self) -> Parts {
+        Parts {
+            effects: self.effects,
+            blobs: self.blobs,
+            time_zone: self.set_time_zone,
+        }
     }
 }
 

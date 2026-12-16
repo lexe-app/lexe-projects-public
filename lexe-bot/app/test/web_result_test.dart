@@ -67,6 +67,7 @@ Future<void> show(
                 onEdit: (_) {},
                 onCredits: () {},
                 onMemory: () {},
+                onAbout: () {},
                 onFile: (_) {},
                 onBrowser: ({required control}) {},
               ),

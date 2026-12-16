@@ -126,6 +126,7 @@ void main() {
       mode: ApprovalMode.ask,
       send: sendAsk,
       memory: true,
+      about: aboutNothing,
       deposit: deposit,
       earlierDeposits: const [],
       verification: unverified,

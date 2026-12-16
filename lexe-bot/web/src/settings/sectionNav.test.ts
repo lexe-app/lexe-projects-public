@@ -39,6 +39,13 @@ const settings = {
     confirm: { title: "", body: "", action: "" },
   },
   memory: true,
+  about: {
+    name: null,
+    max_name_chars: 60,
+    tz: null,
+    name_changed: null,
+    tz_changed: null,
+  },
   deposit: { kind: "not_kept", reason: { kind: "never_opened" } },
   earlier_deposits: [],
   verification: verificationView(),
@@ -84,7 +91,7 @@ function page() {
 }
 
 describe("Settings' nav", () => {
-  it("lists the sections, Agent and Verification once they come", () => {
+  it("lists the sections, About you, Agent and Verification once they come", () => {
     views.homes = [home("cloud", "Cloud")];
     const { entries } = page();
     expect(entries()).toEqual([
@@ -103,6 +110,7 @@ describe("Settings' nav", () => {
       "Account",
       "Password",
       "Recovery code",
+      "About you",
       "Agent",
       "Homes",
       "  Cloud",

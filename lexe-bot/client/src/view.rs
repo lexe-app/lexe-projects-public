@@ -443,6 +443,9 @@ pub struct SettingsView {
     /// change it. Off, each home's memory stays as it is, and the user may
     /// still edit or clear it.
     pub memory: bool,
+    /// What the user set about themselves, which every home's agent goes
+    /// by.
+    pub about: AboutView,
     /// The copy of the cloud home's key that lets lexe.cloud wake it with
     /// nobody present, on the key host lexe.cloud's key service offers now.
     pub deposit: DepositView,
@@ -452,6 +455,27 @@ pub struct SettingsView {
     /// What this device checked of the hosts that the cloud home's key
     /// goes to.
     pub verification: VerificationView,
+}
+
+/// What the user set about themselves, which every home's agent goes by,
+/// in every chat: the account's, which `set_about` changes, and the agent
+/// too, with its `set_about_user` tool.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct AboutView {
+    /// What the agent calls the user, on one line; `None` for nothing.
+    pub name: Option<String>,
+    /// The most characters `name` may hold: `set_about` refuses a longer
+    /// one.
+    pub max_name_chars: u32,
+    /// The IANA time zone the agent goes by; `None` for that of the device
+    /// the user writes from.
+    pub tz: Option<String>,
+    /// Who last changed the name, and when; `None` until someone does.
+    pub name_changed: Option<ChangeView>,
+    /// Who last changed the time zone, and when; `None` until someone does.
+    pub tz_changed: Option<ChangeView>,
 }
 
 /// The cloud home's key with lexe.cloud's key service, tagged by its `kind`.
@@ -1833,26 +1857,26 @@ pub struct MemoryView {
     /// longer text.
     pub max_len: u32,
     /// Who changed it last, and when; `None` until someone does.
-    pub changed: Option<MemoryChange>,
+    pub changed: Option<ChangeView>,
 }
 
-/// A change of a home's memory.
+/// A change of a home's memory, or of what the user set about themselves.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
-pub struct MemoryChange {
-    pub by: MemoryAuthor,
+pub struct ChangeView {
+    pub by: ChangeAuthor,
     /// In unix milliseconds, by its writer's clock.
     pub at: u64,
 }
 
-/// Who changed a home's memory.
+/// Who made a [`ChangeView`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-pub enum MemoryAuthor {
-    /// The home's agent, with its tools.
+pub enum ChangeAuthor {
+    /// A home's agent, with its tools.
     Agent,
     /// The user, on a device: this one or another.
     User,

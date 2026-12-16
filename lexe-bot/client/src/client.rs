@@ -1776,6 +1776,13 @@ impl Account {
                     state.write(now, Body::Memory(memory), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
+            // As a memory, written here, so that it holds at once.
+            Intent::SetAbout { field } => {
+                let about = state.new_about(field)?;
+                let record =
+                    state.write(now, Body::About(about), &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
             Intent::SaveRoutine {
                 id,
                 home,

@@ -124,6 +124,21 @@ impl ToolTitle {
                 ("Forgot:", arg("old")),
             "edit_memory" =>
                 (words("Changing its memory", "Changed its memory"), None),
+            "set_about_user" if has("name") && has("time_zone") =>
+                (words("Changing your details", "Changed your details"), None),
+            // An empty zone goes back to the device's.
+            "set_about_user" if has("time_zone") => (
+                words("Setting your time zone:", "Set your time zone:"),
+                arg("time_zone").map(|tz| match clipped(tz).is_empty() {
+                    true => "same as your device",
+                    false => tz,
+                }),
+            ),
+            "set_about_user"
+                if arg("name").is_some_and(|name| clipped(name).is_empty()) =>
+                (words("Clearing your name", "Cleared your name"), None),
+            "set_about_user" =>
+                (words("Setting your name:", "Set your name:"), arg("name")),
             "list_connections" => (
                 words("Checking your connections", "Checked your connections"),
                 None,
@@ -492,6 +507,8 @@ mod test {
     browser_upload path: Uploading | Uploaded
     remember note: Remembering: | Remembered:
     edit_memory -: Changing its memory | Changed its memory
+    set_about_user name: Setting your name: | Set your name:
+    set_about_user time_zone: Setting your time zone: | Set your time zone:
     list_connections -: Checking your connections | Checked your connections
     disconnect_account account: Disconnecting | Disconnected
     search_mail text: Searching your mail | Searched your mail
@@ -699,7 +716,8 @@ mod test {
 
     /// A page read or opened, or a site called with a secret, shows its
     /// host, or its address unless it has one; a read of the browser's page
-    /// without words to find, that it reads; an `edit_memory` that leaves
+    /// without words to find, that it reads; a `set_about_user` that clears
+    /// a field, or sets both, that it does; an `edit_memory` that leaves
     /// nothing new, what it forgot.
     #[test]
     fn a_title_reads_some_arguments_closer() {
@@ -751,6 +769,19 @@ mod test {
         for url in given {
             assert_eq!(read(url), host(url), "{url}");
         }
+
+        let about = |input: &str| shown("set_about_user", input, done);
+        let set = |action: &str, detail: Option<&str>| {
+            (action.to_owned(), detail.map(str::to_owned))
+        };
+        let device = set("Set your time zone:", Some("same as your device"));
+        assert_eq!(about(r#"{"time_zone":" "}"#), device);
+        assert_eq!(about(r#"{"name":""}"#), set("Cleared your name", None));
+        let both = set("Changed your details", None);
+        assert_eq!(about(r#"{"name":"Robert","time_zone":""}"#), both);
+        let input = r#"{"name":""}"#;
+        let (action, _) = shown("set_about_user", input, ToolStatus::Running);
+        assert_eq!(action, "Clearing your name");
 
         let forgot = ("Forgot:".to_owned(), Some("Likes tea".to_owned()));
         for new in [r#","new":" ""#, ""] {

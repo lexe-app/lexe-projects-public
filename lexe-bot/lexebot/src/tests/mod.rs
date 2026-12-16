@@ -1,6 +1,7 @@
 //! `lexebot` end to end: a home against the fake backend, driving the agent
 //! crate's scripted harness and in-memory computer.
 
+mod about;
 mod approvals;
 mod attach;
 mod attachments;

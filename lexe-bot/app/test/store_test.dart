@@ -235,6 +235,7 @@ void main() {
               mode: ApprovalMode.ask,
               send: sendAsk,
               memory: true,
+              about: aboutNothing,
               deposit: CheckingDepositView(),
               earlierDeposits: [],
               verification: unverified,

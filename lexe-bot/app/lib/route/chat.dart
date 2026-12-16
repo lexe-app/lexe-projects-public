@@ -144,6 +144,13 @@ class _ChatPaneState extends State<ChatPane> {
                               store.dispatch(rs.OpenChatIntent(chat: chat)),
                           memoryOf: chat.home,
                         ),
+                        onAbout: () => openSettings(
+                          context,
+                          store,
+                          onChat: (chat) =>
+                              store.dispatch(rs.OpenChatIntent(chat: chat)),
+                          about: true,
+                        ),
                         onFile: (path) => openFilesPage(
                           context,
                           store,

@@ -1,0 +1,84 @@
+{
+  "epoch": 0,
+  "seq": 10,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "45c424d92ddcc5f003cf3a19f50bd5ebbf2fe0835b72eff23432f2c92adb7a9e",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    },
+    {
+      "home": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "home_kind": "machine",
+      "name": "Old laptop",
+      "pk": "5526f742941711b3bc530ba44ff6f6dab0f0ab71af832f41a7fe3b9fdaed9c60",
+      "retired": true
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "about": {
+    "about": {
+      "name": "Robert",
+      "tz": "America/New_York",
+      "unknown_field": "kept"
+    },
+    "name_changed": {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "at": 1800000540000
+    },
+    "tz_changed": {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "at": 1800000360000
+    }
+  },
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 1
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 1
+    },
+    {
+      "writer": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 6
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 1
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 8,
+      "why": "home_retired"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

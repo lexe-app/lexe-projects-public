@@ -23,8 +23,8 @@ use crate::{
     ids::{BlobHash, ConnectionId, RoutineId},
     keys::{AgentSecret, HomeKey},
     log::{
-        BlobRef, Connection, ConnectionProvider, ConnectionState, Deposit,
-        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
+        About, BlobRef, Connection, ConnectionProvider, ConnectionState,
+        Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
         MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload, Prompt,
         Record, Request, Routine, Schedule, SecretUse, Settings, Usage,
         UserSecret, WalletBudget,
@@ -57,6 +57,7 @@ pub(super) fn logs() -> Vec<Log> {
         runs_by_hand(),
         secrets(),
         erasing(),
+        about(),
     ]
 }
 
@@ -2316,6 +2317,68 @@ fn erasing() -> Log {
     log
 }
 
+fn about() -> Log {
+    let mut log = Log::new(
+        "about",
+        "What the user set about themselves, from a device or any home, the \
+         latest winning, with the record that last changed each field's \
+         value.",
+        0x0c,
+    );
+    let cloud = log.cloud(cloud_home());
+    let mac = log.machine(machine_home(), 0x2c);
+    let old = log.machine(old_home(), 0x3c);
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let body = home(machine_home(), HomeKind::Machine, "Laptop", mac, false);
+    log.write(d1(), body, "And a machine home.");
+    let body = home(old_home(), HomeKind::Machine, "Old laptop", old, true);
+    log.write(d1(), body, "And a retired one.");
+    let tz = Some("America/New_York");
+    log.write(
+        d1(),
+        about_body(None, None),
+        "One of neither changes neither.",
+    );
+    log.write(
+        d1(),
+        about_body(Some("Robert"), None),
+        "A device sets the name.",
+    );
+    log.write(
+        cloud_home(),
+        about_body(Some("Robert"), tz),
+        "A home copies it and sets the time zone.",
+    );
+    log.write(
+        machine_home(),
+        about_body(None, tz),
+        "Another home clears the name and keeps the time zone.",
+    );
+    log.reject(
+        old_home(),
+        about_body(Some("Ana"), None),
+        Rejection::HomeRetired,
+        "A retired home's is rejected.",
+    );
+    log.edited(
+        d2(),
+        about_body(Some("Robert"), tz),
+        |json| json["body"]["unknown_field"] = json!("kept"),
+        Expect::Applied,
+        "Another device sets the name again, with a field no release knows.",
+    );
+    log.edited(
+        d1(),
+        about_body(Some("Robert"), tz),
+        |json| json["body"]["unknown_field"] = json!("kept"),
+        Expect::Applied,
+        "A copy that repeats both changes neither.",
+    );
+    log
+}
+
 fn d1() -> WriterId {
     device(0xd1)
 }
@@ -2414,6 +2477,14 @@ fn memory_body(home: HomeId, text: &str) -> Body {
     Body::Memory(Memory {
         home,
         text: text.to_owned(),
+        rest: Map::new(),
+    })
+}
+
+fn about_body(name: Option<&str>, tz: Option<&str>) -> Body {
+    Body::About(About {
+        name: name.map(str::to_owned),
+        tz: tz.map(str::to_owned),
         rest: Map::new(),
     })
 }

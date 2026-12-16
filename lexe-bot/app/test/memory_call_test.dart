@@ -1,6 +1,7 @@
 // A call in a chat that changed its home, once it ends: a memory tool's
-// links to what the home remembers, which opens Settings at its block, and
-// a write's to the file it wrote, which opens Files at it.
+// links to what the home remembers, which opens Settings at its block, a
+// write's to the file it wrote, which opens Files at it, and
+// `set_about_user`'s to what the user set about themselves.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -38,11 +39,13 @@ ToolCallBlockContent call(
   watch: false,
 );
 
-/// Shows `call` as a chat does, whose links call `onMemory` and `onFile`.
+/// Shows `call` as a chat does, whose links call `onMemory`, `onAbout` and
+/// `onFile`.
 Future<void> pumpCall(
   WidgetTester tester,
   ToolCallBlockContent call, {
   VoidCallback? onMemory,
+  VoidCallback? onAbout,
   ValueChanged<String>? onFile,
 }) async {
   final t = TestStore()..signIn();
@@ -68,6 +71,7 @@ Future<void> pumpCall(
                 onEdit: (_) {},
                 onCredits: () {},
                 onMemory: onMemory ?? () {},
+                onAbout: onAbout ?? () {},
                 onFile: onFile ?? (_) {},
                 onBrowser: ({required control}) {},
               ),
@@ -138,6 +142,50 @@ void main() {
           .descendant(of: block, matching: find.byType(TextField))
           .hitTestable(),
       findsOne,
+    );
+  });
+
+  testWidgets("a call to set_about_user that ended, done or refused, links "
+      "to About you; a running one, not yet", (tester) async {
+    for (final status in [ToolStatus.done, ToolStatus.failed]) {
+      var opened = 0;
+      await pumpCall(
+        tester,
+        call("set_about_user", status),
+        onAbout: () => opened++,
+      );
+      await tester.tap(find.text("About you"));
+      expect(opened, 1);
+    }
+    await pumpCall(tester, call("set_about_user", ToolStatus.running));
+    expect(find.text("About you"), findsNothing);
+  });
+
+  testWidgets("its link opens Settings at About you", (tester) async {
+    tester.view.physicalSize =
+        const Size(1280, 820) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    final t = TestStore()..signIn();
+    t.openChat([
+      userBlock("u", "Call me Robert"),
+      Block(key: "c", at: 3, content: call("set_about_user")),
+    ]);
+    await tester.pumpWidget(
+      AppearanceScope(
+        appearance: Appearance(ThemeMode.system),
+        child: MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: ChatPane(store: t.store)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text("About you"));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SettingsPage>(find.byType(SettingsPage)).about,
+      isTrue,
     );
   });
 

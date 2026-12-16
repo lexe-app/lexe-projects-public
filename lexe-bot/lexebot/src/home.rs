@@ -23,6 +23,7 @@ use lexe_bot_core::{
 use tokio::sync::{mpsc, watch};
 
 use crate::{
+    about,
     agent::Agent,
     agent_memory,
     backend::Backend,
@@ -280,7 +281,11 @@ impl Home {
         let rules = Rules::of(self);
         Turn {
             path,
-            prompt: agent_memory::prompt(model, self.id(), prompt),
+            prompt: agent_memory::prompt(
+                model,
+                self.id(),
+                &about::prompt(model, prompt),
+            ),
             model: rules.turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),

@@ -1,7 +1,7 @@
 // What a home's agent remembers, under the home in Settings.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show HomeView, Intent, MemoryAuthor, SetMemoryIntent;
+    show ChangeAuthor, HomeView, Intent, SetMemoryIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/memory.dart'
     show changedLine, memoryCount, memoryIntro;
@@ -178,7 +178,7 @@ class _HomeMemoryState extends State<HomeMemory> {
                   const SizedBox(width: Space.s200),
                   Expanded(
                     child: Text(
-                      changedUnder == MemoryAuthor.agent
+                      changedUnder == ChangeAuthor.agent
                           ? "Your agent changed this while you were editing."
                           : "This changed on another device while you were "
                                 "editing.",

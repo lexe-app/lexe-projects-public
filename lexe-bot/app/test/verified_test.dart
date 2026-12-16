@@ -48,6 +48,7 @@ SettingsUpdate settings(HostCheckView check) => SettingsUpdate(
     mode: ApprovalMode.ask,
     send: sendAsk,
     memory: true,
+    about: aboutNothing,
     deposit: const CheckingDepositView(),
     earlierDeposits: const [],
     verification: verification(cloudHome: check),

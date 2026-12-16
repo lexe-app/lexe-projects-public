@@ -40,6 +40,10 @@
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
+//! - A message with "call me" in it gets a call to `set_about_user` that sets
+//!   the name to what follows, up to a comma, a stop or the line's end, and one
+//!   with "time zone" one that sets the time zone to the word after it. The
+//!   account starts with neither set.
 //! - A message with "choose" in it gets a question of a shirt's size, an
 //!   `ask_user` call that ends the turn; a message that is just one of the
 //!   sizes gets a short reply.
@@ -107,7 +111,7 @@ use lexe_bot_core::{
     },
     keys::{AttachSecret, HomeKey, RecoveryCode},
     log::{
-        BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
+        About, BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
         Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
         Memory, Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
         Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
@@ -134,7 +138,7 @@ use lexe_cloud_core::{
 use lexe_crypto::{ed25519, rng::SysRng};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
@@ -3733,6 +3737,8 @@ impl Ctx {
             self.say(home, chat, script::MATH_REPLY).await
         } else if words.contains("ponder") {
             self.ponder(home, chat).await
+        } else if let Some(input) = script::about_user(text) {
+            self.set_about_user(home, chat, input).await
         } else if words.contains("remember") {
             self.remember(home, chat, text).await
         } else if words.contains("picture") {
@@ -4144,6 +4150,39 @@ impl Ctx {
         self.write(home, Body::Memory(Memory { home, text, rest }));
         self.tool_result(home, chat, &call, &output, false).await?;
         self.say(home, chat, script::REMEMBERED_REPLY).await
+    }
+
+    /// Sets what `input` gives of the user's name and time zone with a call
+    /// to `set_about_user`, keeping the other.
+    async fn set_about_user(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        input: Value,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let call = self
+            .tool_call(home, chat, "set_about_user", &input.to_string(), None)
+            .await?;
+        let field = |key: &str| {
+            let value = input.get(key)?.as_str()?.trim();
+            Some((!value.is_empty()).then(|| value.to_owned()))
+        };
+        let latest = self.with_model(home, |model| {
+            model.about().map(|entry| entry.about.clone())
+        });
+        let latest = latest.unwrap_or_default();
+        let about = About {
+            name: field("name").unwrap_or_else(|| latest.name.clone()),
+            tz: field("time_zone").unwrap_or_else(|| latest.tz.clone()),
+            ..latest
+        };
+        let name = about.name.as_deref().unwrap_or("none");
+        let tz = about.tz.as_deref().unwrap_or("same as their device");
+        let output =
+            format!("Saved. As they now are:\nName: {name}\nTime zone: {tz}");
+        self.write(home, Body::About(about));
+        self.tool_result(home, chat, &call, &output, false).await?;
+        self.say(home, chat, script::ABOUT_SET_REPLY).await
     }
 
     /// Asks which size of shirt the user wants, which ends the turn.
@@ -6119,7 +6158,7 @@ mod script {
         ids::ModelId,
         log::Grant,
     };
-    use serde_json::{Value, json};
+    use serde_json::{Map, Value, json};
 
     use super::EMAIL;
     use crate::view::ModelView;
@@ -6467,6 +6506,35 @@ mod script {
 
     pub(super) const REMEMBERED_REPLY: &str = "Noted in my memory for our \
                                                next chats.";
+
+    pub(super) const ABOUT_SET_REPLY: &str = "Done. I'll go by that in every \
+                                              chat.";
+
+    /// The input of a `set_about_user` call that `text` asks for, if any:
+    /// what follows "call me", up to a comma, a stop or the line's end, as
+    /// the name, and the word after "time zone" as the zone, each only if it
+    /// is there.
+    pub(super) fn about_user(text: &str) -> Option<Value> {
+        let after = |key: &str| {
+            let at = text.to_lowercase().find(key)? + key.len();
+            text.get(at..)
+        };
+        let name = after("call me ").and_then(|rest| {
+            let name = rest.split(['\n', ',', '.', '!', '?']).next()?.trim();
+            (!name.is_empty()).then_some(name)
+        });
+        let tz = after("time zone ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(|tz| tz.trim_end_matches(['.', '!', '?', ',']));
+        let mut input = Map::new();
+        if let Some(name) = name {
+            input.insert("name".to_owned(), json!(name));
+        }
+        if let Some(tz) = tz {
+            input.insert("time_zone".to_owned(), json!(tz));
+        }
+        (!input.is_empty()).then(|| Value::Object(input))
+    }
 
     /// Why `remember` refuses while the settings turn memory off.
     pub(super) const MEMORY_OFF: &str = "Memory is turned off in the \
@@ -7295,16 +7363,16 @@ mod test {
         update::Update,
         view::{
             AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
-            ChatSummary, ChatView, ConnectBy, ConnectState, ConnectableView,
-            CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
-            DeletionState, DepositView, DrawnFrom, ErrorView, HomeUpdate,
-            HomeView, MemoryAuthor, MissedView, ModelView, NotKeptReason,
-            NwcWallet, OfferState, OrderStage, OrderView, PayMethod,
-            PaymentState, PaymentView, PictureView, PlanAction, PlanRenewal,
-            PlanState, PortalView, ProductView, RenewsBy, RoutineView, RunView,
-            SandboxView, ScheduleView, SearchView, SendMode, SendView,
-            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
-            WalletKind, WalletStanding, WhyOut,
+            ChangeAuthor, ChangeView, ChatSummary, ChatView, ConnectBy,
+            ConnectState, ConnectableView, CreditEntryView, CreditHistoryView,
+            CreditKind, CreditsView, DeletionState, DepositView, DrawnFrom,
+            ErrorView, HomeUpdate, HomeView, MissedView, ModelView,
+            NotKeptReason, NwcWallet, OfferState, OrderStage, OrderView,
+            PayMethod, PaymentState, PaymentView, PictureView, PlanAction,
+            PlanRenewal, PlanState, PortalView, ProductView, RenewsBy,
+            RoutineView, RunView, SandboxView, ScheduleView, SearchView,
+            SendMode, SendView, SessionView, SettingsView, ToolStatus,
+            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -11269,7 +11337,7 @@ mod test {
         };
         let by = |m: &Mirror| cloud(m).memory.changed.map(|change| change.by);
         assert_eq!(cloud(&ui.mirror).memory.text, script::CLOUD_MEMORY);
-        assert_eq!(by(&ui.mirror), Some(MemoryAuthor::Agent));
+        assert_eq!(by(&ui.mirror), Some(ChangeAuthor::Agent));
 
         let send = |text: &str| Intent::Send {
             chat: None,
@@ -11285,14 +11353,14 @@ mod test {
         let memory = script::CLOUD_MEMORY;
         let kept = format!("{memory}\nPlease remember I like tea");
         assert_eq!(cloud(&ui.mirror).memory.text, kept);
-        assert_eq!(by(&ui.mirror), Some(MemoryAuthor::Agent));
+        assert_eq!(by(&ui.mirror), Some(ChangeAuthor::Agent));
 
         let home = cloud(&ui.mirror).id;
         let text = "Likes coffee".to_owned();
         client.dispatch(Intent::SetMemory { home, text });
         let mirror = Mirror::snapshot(&client);
         assert_eq!(cloud(&mirror).memory.text, "Likes coffee");
-        assert_eq!(by(&mirror), Some(MemoryAuthor::User));
+        assert_eq!(by(&mirror), Some(ChangeAuthor::User));
 
         client.dispatch(Intent::SetSettings {
             model: None,
@@ -11306,6 +11374,53 @@ mod test {
         })
         .await;
         assert_eq!(cloud(&ui.mirror).memory.text, "Likes coffee");
+    }
+
+    /// The account starts with neither a name nor a time zone set. A
+    /// message with "call me" in it sets the name as the agent's, and one
+    /// with "time zone" the zone, each keeping the other; the user's change
+    /// of one shows at once, and keeps the other.
+    #[tokio::test(start_paused = true)]
+    async fn keeps_what_the_user_set_about_themselves() {
+        use crate::intent::AboutField;
+
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let about = |m: &Mirror| m.settings.clone().unwrap().about;
+        let by = |change: Option<ChangeView>| change.map(|change| change.by);
+        let start = about(&ui.mirror);
+        assert_eq!((start.name, start.tz), (None, None));
+
+        let send = |text: &str| Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        };
+        client.dispatch(send("Please call me Robert."));
+        ui.until("named", |m| about(m).name.as_deref() == Some("Robert"))
+            .await;
+        client.dispatch(send("Call me Robert Lee, time zone Asia/Tokyo"));
+        ui.until("both", |m| about(m).name.as_deref() == Some("Robert Lee"))
+            .await;
+        assert_eq!(about(&ui.mirror).tz.as_deref(), Some("Asia/Tokyo"));
+        client.dispatch(send("Go by the time zone America/New_York"));
+        let new_york = Some("America/New_York".to_owned());
+        ui.until("zoned", |m| about(m).tz == new_york).await;
+        let set = about(&ui.mirror);
+        assert_eq!(set.name.as_deref(), Some("Robert Lee"));
+        assert_eq!(by(set.name_changed), Some(ChangeAuthor::Agent));
+        assert_eq!(by(set.tz_changed), Some(ChangeAuthor::Agent));
+
+        let name = "Rob".to_owned();
+        client.dispatch(Intent::SetAbout {
+            field: AboutField::Name { name },
+        });
+        let mine = about(&Mirror::snapshot(&client));
+        assert_eq!((mine.name.as_deref(), mine.tz), (Some("Rob"), new_york));
+        assert_eq!(by(mine.name_changed), Some(ChangeAuthor::User));
+        assert_eq!(by(mine.tz_changed), Some(ChangeAuthor::Agent));
     }
 
     /// A message with "loop" in it gets a turn that stops at its bound,
@@ -11364,6 +11479,7 @@ mod test {
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask),
             memory: false,
+            about: settings.about,
             deposit: DepositView::NotKept {
                 reason: NotKeptReason::Waiting,
             },

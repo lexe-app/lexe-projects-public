@@ -581,6 +581,34 @@ pub fn local_time_zone() -> Option<String> {
     iana_time_zone::get_timezone().ok()
 }
 
+/// The IANA time zones a user may pick, such as `Europe/Berlin`, sorted:
+/// those under a continent or an ocean, and `UTC`.
+#[uniffi::export]
+pub fn time_zones() -> Vec<String> {
+    const REGIONS: [&str; 10] = [
+        "Africa",
+        "America",
+        "Antarctica",
+        "Arctic",
+        "Asia",
+        "Atlantic",
+        "Australia",
+        "Europe",
+        "Indian",
+        "Pacific",
+    ];
+    let picked = |zone: &&str| match zone.split_once('/') {
+        Some((region, _)) => REGIONS.contains(&region),
+        None => *zone == "UTC",
+    };
+    let mut zones = jiff_tzdb::available()
+        .filter(picked)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    zones.sort_unstable();
+    zones
+}
+
 /// Starts Rust's logs at the levels that `rust_log` names, as `RUST_LOG`
 /// does; at `info` if it names none. A later call, as after a hot restart,
 /// changes nothing.
@@ -603,6 +631,21 @@ mod test {
     use tokio::time::timeout;
 
     use super::*;
+
+    /// The zones a user may pick come sorted, without those of no continent
+    /// or ocean but `UTC`.
+    #[test]
+    fn time_zones_are_those_a_user_may_pick() {
+        let zones = time_zones();
+        assert!(zones.is_sorted());
+        let has = |zone: &str| zones.iter().any(|z| z == zone);
+        for zone in ["America/Argentina/Buenos_Aires", "Europe/Berlin", "UTC"] {
+            assert!(has(zone), "{zone}");
+        }
+        for zone in ["US/Eastern", "Etc/GMT+5", "EST5EDT"] {
+            assert!(!has(zone), "{zone}");
+        }
+    }
 
     /// `close` ends a pending `next_updates`, and every later one, even with
     /// updates ready; then nothing holds the client once the app lets go of

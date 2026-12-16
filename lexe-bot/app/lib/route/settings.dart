@@ -1,8 +1,10 @@
-// Settings: the account, its password, the homes, the recovery code,
-// locking or signing out, and deleting the account.
+// Settings: the account, what the user set about themselves, its password,
+// the homes, the recovery code, locking or signing out, and deleting the
+// account.
 
 import 'dart:async' show StreamSubscription;
 
+import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -49,6 +51,7 @@ import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/verification.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/about.dart' show AboutYou;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show
@@ -88,15 +91,16 @@ import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
 
 /// Opens settings: a page on a phone, a dialog on a wide screen, scrolled to
-/// the disk of the home `diskOf` or to what the home `memoryOf` remembers if
-/// given. A link to a chat from the routines closes it too, then calls
-/// `onChat`.
+/// the disk of the home `diskOf`, to what the home `memoryOf` remembers, or
+/// with `about` to what the user set about themselves, if given. A link to
+/// a chat from the routines closes it too, then calls `onChat`.
 Future<void> openSettings(
   BuildContext context,
   ClientStore store, {
   required ValueChanged<String> onChat,
   String? diskOf,
   String? memoryOf,
+  bool about = false,
 }) => openPage(
   context,
   (inDialog) => SettingsPage(
@@ -105,6 +109,7 @@ Future<void> openSettings(
     inDialog: inDialog,
     diskOf: diskOf,
     memoryOf: memoryOf,
+    about: about,
   ),
 );
 
@@ -116,6 +121,7 @@ class SettingsPage extends StatelessWidget {
     this.inDialog = false,
     this.diskOf,
     this.memoryOf,
+    this.about = false,
   });
 
   final ClientStore store;
@@ -131,6 +137,9 @@ class SettingsPage extends StatelessWidget {
 
   /// The home whose memory it opens scrolled to.
   final String? memoryOf;
+
+  /// Opens scrolled to what the user set about themselves.
+  final bool about;
 
   @override
   Widget build(BuildContext context) {
@@ -180,6 +189,17 @@ class SettingsPage extends StatelessWidget {
                 title: const Text("Credits"),
                 trailing: CreditsLabel(credits: store.credits),
                 onTap: () => openCredits(context, store),
+              ),
+              ValueListenableBuilder(
+                valueListenable: store.settings,
+                builder: (context, settings, _) => settings == null
+                    ? const SizedBox.shrink()
+                    : AboutYou(
+                        about: settings.about,
+                        dispatch: store.dispatch,
+                        deviceZone: app_rs.localTimeZone(),
+                        reveal: this.about,
+                      ),
               ),
               const SectionLabel("AGENT"),
               _AgentSettings(store: store, onChat: this.onChat),

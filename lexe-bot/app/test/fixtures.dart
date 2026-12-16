@@ -6,6 +6,7 @@ import 'dart:typed_data' show Uint8List;
 import 'package:app_rs_dart/ffi/app_rs.dart' show ChatExport;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AboutView,
         AccountView,
         AllowanceView,
         AsleepHomeState,
@@ -289,6 +290,9 @@ const VerificationView unverified = VerificationView(
   verifyUrl: "https://lexe.cloud.test/verify",
   logUrl: "https://lexe.cloud.test/transparency",
 );
+
+/// What the user set about themselves, before they set anything.
+const AboutView aboutNothing = AboutView(maxNameChars: 60);
 
 /// The send setting, off, without its words.
 const SendView sendAsk = SendView(

@@ -46,6 +46,13 @@ const neverOpened: SettingsView = {
     confirm: { title: "", body: "", action: "" },
   },
   memory: true,
+  about: {
+    name: null,
+    max_name_chars: 60,
+    tz: null,
+    name_changed: null,
+    tz_changed: null,
+  },
   deposit: { kind: "not_kept", reason: { kind: "never_opened" } },
   earlier_deposits: [],
   verification: verificationView(),

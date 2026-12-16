@@ -395,6 +395,13 @@ pub enum Intent {
         home: String,
         text: String,
     },
+    /// Sets `field` of what the user set about themselves, and keeps the
+    /// other as it is, so that two devices that each change one don't undo
+    /// each other. It holds at once, wakes nothing, and every home's next
+    /// message follows it. A name over `about.max_name_chars` is refused.
+    SetAbout {
+        field: AboutField,
+    },
     /// Asks `home` to create a routine, or to change routine `id`, which
     /// stays on its home. Its `name` is kept as one line of at most 60
     /// characters, and none if nothing is left. With `auto`, its runs go
@@ -483,6 +490,19 @@ pub enum Intent {
     DismissSecretChange {
         home: String,
     },
+}
+
+/// One of what the user set about themselves, as `set_about` sets it,
+/// tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AboutField {
+    /// What the agent calls the user, kept as one line; empty for nothing.
+    Name { name: String },
+    /// The IANA time zone the agent goes by; `None` for the device's.
+    Tz { tz: Option<String> },
 }
 
 /// A secret of the user's: a password, a recovery code, a code mailed to

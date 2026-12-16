@@ -1838,6 +1838,120 @@ async fn a_call_knows_whether_anybody_attends() {
     }
 }
 
+/// A tool that sets the user's time zone for the turn's later calls, as
+/// its input's `set` says, or else says the zone and the request of the
+/// user's latest message, by its `n`.
+struct Zone;
+
+#[async_trait]
+impl Tool for Zone {
+    fn name(&self) -> &str {
+        "zone"
+    }
+
+    fn description(&self) -> &str {
+        "Sets or says the user's time zone"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        if let Some(set) = input.get("set") {
+            cx.set_time_zone(set.as_str().map(str::to_owned));
+            return Ok("Set".to_owned());
+        }
+        let zone = cx.time_zone().unwrap_or("none");
+        let message =
+            cx.message().map_or("none".to_owned(), |m| m.n.to_string());
+        Ok(format!("{zone} {message}"))
+    }
+}
+
+/// A call takes the user's time zone as an earlier call of its turn set
+/// it, until the user's next message, whose zone it takes then.
+#[tokio::test]
+async fn a_call_takes_the_zone_an_earlier_call_set() {
+    let set = r#"{"set":"America/New_York"}"#;
+    let first = [
+        ("z1", "zone", "{}"),
+        ("z2", "zone", set),
+        ("z3", "zone", "{}"),
+        ("c1", "shell", &*shell("echo a")),
+    ];
+    let replies = [
+        Reply::calls("", &first),
+        Reply::calls("", &[("z4", "zone", "{}")]),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let mut tools = tools::builtin();
+    tools.push(Arc::new(Zone));
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    let handle = Arc::new(Mutex::new(None::<TurnHandle>));
+    let steerer = handle.clone();
+    computer.on_exec(move |exec| {
+        let tokyo = Steer {
+            tz: Some("Asia/Tokyo".to_owned()),
+            ..steer()
+        };
+        let handle = steerer.lock().unwrap();
+        assert!(handle.as_ref().unwrap().steer(tokyo));
+        ExecOutput {
+            stdout: exec.argv[2].clone().into_bytes(),
+            stderr: Vec::new(),
+            status: ExitStatus::Code(0),
+        }
+    });
+    let keep = |turn_handle| {
+        *handle.lock().unwrap() = Some(turn_handle);
+        async {}
+    };
+    let mut asked = asked("Go");
+    if let Payload::User { tz, from, .. } = &mut asked[0].payload {
+        *tz = Some("Europe/Berlin".to_owned());
+        *from = Some(RecordRef {
+            writer: WriterId::from_array([0xd0; 16]),
+            n: 3,
+        });
+    }
+    let turn = turn(&harness, asked, Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, keep).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let said =
+        payloads(&sink)
+            .into_iter()
+            .filter_map(|payload| match payload {
+                Payload::ToolResult { call, output, .. }
+                    if call.starts_with('z') =>
+                    match &output[..] {
+                        [Part::Text { text }] => Some(text.clone()),
+                        _ => None,
+                    },
+                _ => None,
+            });
+    assert_eq!(
+        said.collect::<Vec<_>>(),
+        [
+            "Europe/Berlin 3",
+            "Set",
+            "America/New_York 3",
+            "Asia/Tokyo 7"
+        ]
+    );
+}
+
 /// A tool that gives a blob back, then succeeds or fails as its input says.
 struct Gives;
 

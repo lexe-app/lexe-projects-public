@@ -22,6 +22,10 @@
 //!   waits for the turn to end.
 //! - A message of more files than one may carry is refused at once too, so that
 //!   the home neither places its files nor names them to the model.
+//! - A user node keeps a time zone: for a message a person sends, the one the
+//!   user set about themselves, else its request's; for a routine's run, its
+//!   request's, else the user's. So the harness and the tools that read the
+//!   user's zone follow the user's setting without knowing of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,16 +34,16 @@ use lexe_bot_agent::harness::{Approval, Steer, Turn};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        self, Body, Gate, MAX_ATTACHMENTS, Node, Outcome, Payload, Prompt,
-        RecordRef, Request,
+        self, Body, Gate, MAX_ATTACHMENTS, MAX_ZONE_LEN, Node, Outcome,
+        Payload, Prompt, RecordRef, Request,
         model::{Model, PendingRequest},
     },
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
-    agent_memory, folders::Folders, home::Home, log::HeadMove, tap::Tap, time,
-    title, user_secrets,
+    about, agent_memory, folders::Folders, home::Home, log::HeadMove, tap::Tap,
+    time, title, user_secrets,
 };
 
 /// What a chat's lane may need besides the model.
@@ -186,7 +190,11 @@ impl TurnPlan {
 
         Turn {
             path,
-            prompt: agent_memory::prompt(model, rules.home, prompt),
+            prompt: agent_memory::prompt(
+                model,
+                rules.home,
+                &about::prompt(model, prompt),
+            ),
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
@@ -343,6 +351,15 @@ pub fn plan(
     }
 }
 
+/// `tz`, a request's or the user's setting's time zone, if the home takes
+/// it: an IANA name `jiff` knows, of at most [`MAX_ZONE_LEN`] bytes. It is
+/// a device's or an agent's text, so it is never part of a path, a command
+/// or a log line.
+pub fn zone(tz: Option<&str>) -> Option<String> {
+    let tz = tz.filter(|tz| tz.len() <= MAX_ZONE_LEN)?;
+    TimeZone::get(tz).is_ok().then(|| tz.to_owned())
+}
+
 /// The answer to `chat`'s first request that a running turn doesn't hold
 /// up: a `rename`, a `set_model` or one of a kind the home doesn't know; or
 /// a message of more files than one may carry, which it refuses.
@@ -416,7 +433,7 @@ pub fn steers(
                     attachments: attachments.clone(),
                     author: pending.re.writer,
                     from: Some(pending.re),
-                    tz: helpers::zone(tz.as_deref()),
+                    tz: helpers::message_zone(model, pending, tz.as_deref()),
                 };
                 steers.push((pending.re, steer));
             }
@@ -581,7 +598,7 @@ fn prepare(
             tz,
             ..
         } => {
-            let tz = helpers::zone(tz.as_deref());
+            let tz = helpers::message_zone(model, opener, tz.as_deref());
             let mut bodies = Vec::new();
             if model.chat(&chat).is_none() {
                 let chosen = wanted
@@ -607,7 +624,7 @@ fn prepare(
             attachments,
             tz,
         } if !written && open_call => {
-            let tz = helpers::zone(tz.as_deref());
+            let tz = helpers::message_zone(model, opener, tz.as_deref());
             message = Some(steer(text, attachments, tz, rng));
             Vec::new()
         }
@@ -616,7 +633,7 @@ fn prepare(
             attachments,
             tz,
         } if !written => {
-            let tz = helpers::zone(tz.as_deref());
+            let tz = helpers::message_zone(model, opener, tz.as_deref());
             vec![user(head, text, attachments, tz, rng)]
         }
         Request::Edit {
@@ -634,7 +651,7 @@ fn prepare(
                     re: None,
                 });
             }
-            let tz = helpers::zone(tz.as_deref());
+            let tz = helpers::message_zone(model, opener, tz.as_deref());
             bodies.push(user(parent, text, attachments, tz, rng));
             bodies
         }
@@ -657,16 +674,21 @@ fn prepare(
 mod helpers {
     use super::*;
 
-    /// The most bytes of a time zone the home takes. IANA's longest name
-    /// has 32.
-    const MAX_ZONE_LEN: usize = 64;
-
-    /// `tz`, a request's time zone, if the home takes it: an IANA name
-    /// `jiff` knows, of at most [`MAX_ZONE_LEN`] bytes. It is the device's
-    /// text, so it is never part of a path, a command or a log line.
-    pub(super) fn zone(tz: Option<&str>) -> Option<String> {
-        let tz = tz.filter(|tz| tz.len() <= MAX_ZONE_LEN)?;
-        TimeZone::get(tz).is_ok().then(|| tz.to_owned())
+    /// The time zone of the user node that `pending`, with `tz`, writes,
+    /// which the home takes ([`zone`]): for a message a person sends, the
+    /// user's setting's, else the request's; for a routine's run, the
+    /// request's, which is its routine's, else the setting's.
+    pub(super) fn message_zone(
+        model: &Model,
+        pending: &PendingRequest,
+        tz: Option<&str>,
+    ) -> Option<String> {
+        let sent = zone(tz);
+        let set = || about::zone(model);
+        match pending.run {
+            Some(_) => sent.or_else(set),
+            None => set().or(sent),
+        }
     }
 
     /// Why answering gated call `call` with `allow` and `sig` doesn't open

@@ -52,7 +52,7 @@ use lexe_bot_core::{
         KdfParams, MachineKeys, RecoveryCode, SealedSeed, SessionPsk,
     },
     log::{
-        Body, Connection, ConnectionProvider as WireProvider,
+        About, Body, Connection, ConnectionProvider as WireProvider,
         ConnectionState as WireConnectionState, Deposit, Gate,
         Grant as WireGrant, HeldDeposit, Home, HomeKind, MAX_MEMORY_LEN,
         Memory, Node, Outcome, Payload, Prompt, REPLICA_VERSION, Record,
@@ -123,7 +123,7 @@ use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
     credit,
-    intent::{Intent, Secret},
+    intent::{AboutField, Intent, Secret},
     platform::{
         BoxFuture, DEVICE_SECRET, HttpRequest, HttpResponse, Kept, KeptData,
         Lease, Method, Platform, PlatformError, SeedKept, Socket,
@@ -132,16 +132,17 @@ use crate::{
     update::Update,
     verification::HostCheckView,
     view::{
-        AccountDeletion, ApprovalMode, Block, BlockContent, ChatSummary,
-        CodeTask, ComputerView, ConnectBy, ConnectState, ConnectView,
-        ConnectableView, ConnectionProvider, ConnectionState, CreditKind,
-        DeletionState, DepositView, EmailChange, ErrorKind, ErrorView, Grant,
-        HomeConnectView, HomeState, LinkPurpose, MemoryAuthor, MissedView,
-        NextComputer, NotKeptReason, NwcWallet, PairingState, PayMethod,
-        PaymentState, PlanAction, PlanRenewal, PortalView, RecoveryChange,
-        RenewalView, RenewsBy, RunView, ScheduleView, SendMode, SessionStep,
-        SessionTask, SessionView, SignupPolicy, SyncState, TurnOutcome,
-        WaitingView, WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
+        AccountDeletion, ApprovalMode, Block, BlockContent, ChangeAuthor,
+        ChangeView, ChatSummary, CodeTask, ComputerView, ConnectBy,
+        ConnectState, ConnectView, ConnectableView, ConnectionProvider,
+        ConnectionState, CreditKind, DeletionState, DepositView, EmailChange,
+        ErrorKind, ErrorView, Grant, HomeConnectView, HomeState, LinkPurpose,
+        MissedView, NextComputer, NotKeptReason, NwcWallet, PairingState,
+        PayMethod, PaymentState, PlanAction, PlanRenewal, PortalView,
+        RecoveryChange, RenewalView, RenewsBy, RunView, ScheduleView, SendMode,
+        SessionStep, SessionTask, SessionView, SignupPolicy, SyncState,
+        TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
+        WalletView, WhyOut,
     },
 };
 
@@ -6787,7 +6788,7 @@ async fn sets_a_homes_memory_without_waking_it() {
     };
     client.dispatch(set("Likes tea"));
     watch
-        .until("the user's", |w| by(w) == Some(MemoryAuthor::User))
+        .until("the user's", |w| by(w) == Some(ChangeAuthor::User))
         .await;
     assert_eq!(memory(&watch).text, "Likes tea");
     let tea = |s: &Servers| logged(s).as_deref() == Some("Likes tea");
@@ -6801,13 +6802,13 @@ async fn sets_a_homes_memory_without_waking_it() {
     });
     writer.write(&mut platform.servers(), home.into(), body);
     watch
-        .until("the agent's", |w| by(w) == Some(MemoryAuthor::Agent))
+        .until("the agent's", |w| by(w) == Some(ChangeAuthor::Agent))
         .await;
     assert_eq!(memory(&watch).text, text);
 
     client.dispatch(set(""));
     watch
-        .until("cleared", |w| by(w) == Some(MemoryAuthor::User))
+        .until("cleared", |w| by(w) == Some(ChangeAuthor::User))
         .await;
     assert_eq!(memory(&watch).text, "");
     let cleared = |s: &Servers| logged(s).as_deref() == Some("");
@@ -6876,6 +6877,74 @@ async fn turns_memory_off_and_on() {
         written.is_object() && written.get("memory").is_none()
     };
     servers_hold(&platform, "on", on).await;
+    assert_eq!(platform.servers().wakes, 0);
+}
+
+// --- About you --- //
+
+/// What the user set about themselves holds at once, while the log holds
+/// the record back and every home sleeps: each field set keeps the other,
+/// and shows who changed it. A home's record shows as the agent's, and a
+/// name too long is refused.
+#[tokio::test]
+async fn sets_about_the_user_while_the_log_holds_it() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let about = |w: &Watch| w.settings.as_ref().map(|s| s.about.clone());
+    let by = |change: Option<ChangeView>| change.map(|change| change.by);
+    watch.until("the settings", |w| about(w).is_some()).await;
+    let shown = about(&watch).unwrap();
+    assert_eq!((shown.name, shown.tz), (None, None));
+    assert_eq!(shown.max_name_chars, 60);
+
+    platform.servers().hold_appends = true;
+    let set = |field| Intent::SetAbout { field };
+    client.dispatch(set(AboutField::Name {
+        name: " Robert\n".to_owned(),
+    }));
+    let tz = Some("America/New_York".to_owned());
+    client.dispatch(set(AboutField::Tz { tz: tz.clone() }));
+    watch
+        .until("both", |w| about(w).is_some_and(|a| a.tz == tz))
+        .await;
+    let shown = about(&watch).unwrap();
+    assert_eq!(shown.name.as_deref(), Some("Robert"));
+    assert_eq!(by(shown.name_changed), Some(ChangeAuthor::User));
+    assert_eq!(by(shown.tz_changed), Some(ChangeAuthor::User));
+    assert_eq!(writer.read(&platform.servers()).about(), None);
+
+    platform.servers().hold_appends = false;
+    let logged = |s: &Servers| writer.read(s).about().map(|e| e.about.clone());
+    let both = About {
+        name: Some("Robert".to_owned()),
+        tz: tz.clone(),
+        rest: Map::new(),
+    };
+    servers_hold(&platform, "both", |s| logged(s).as_ref() == Some(&both))
+        .await;
+
+    // A home's agent clears the name, and the zone stays the user's.
+    let cleared = About {
+        name: None,
+        ..both.clone()
+    };
+    writer.write(&mut platform.servers(), home.into(), Body::About(cleared));
+    watch
+        .until("the agent's", |w| {
+            about(w).is_some_and(|a| a.name.is_none())
+        })
+        .await;
+    let shown = about(&watch).unwrap();
+    assert_eq!(by(shown.name_changed), Some(ChangeAuthor::Agent));
+    assert_eq!(by(shown.tz_changed), Some(ChangeAuthor::User));
+
+    let long = "a".repeat(61);
+    client.dispatch(set(AboutField::Name { name: long }));
+    watch.until("the refusal", |w| !w.errors.is_empty()).await;
+    let messages = watch.errors.iter().map(|e| e.message.as_str());
+    let messages = messages.collect::<Vec<_>>();
+    assert_eq!(messages, ["Too long: 61 of 60 characters"]);
     assert_eq!(platform.servers().wakes, 0);
 }
 

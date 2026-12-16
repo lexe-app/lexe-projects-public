@@ -34,6 +34,7 @@ use secrecy::ExposeSecret;
 use tokio::{net::UnixDatagram, sync::watch, task::JoinHandle};
 
 use crate::{
+    about,
     agent::{Site, Wiring},
     agent_memory,
     backend::{
@@ -834,6 +835,7 @@ impl Running {
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
+            .chain(about::tools(log.clone(), id))
             .chain(web::tools(search, cloud))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))

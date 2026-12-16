@@ -7,6 +7,7 @@ import { now } from "../lib/clock.svelte";
 import { plural, waited, when } from "../lib/format";
 import { filesPath, followLink } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
+import { ABOUT_TITLE } from "../settings/about";
 import { memoryBlock } from "../settings/memory";
 import Icon, { type IconName } from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -17,6 +18,7 @@ import MessageFiles from "./MessageFiles.svelte";
 import { tooWide } from "./markdown";
 import ToolInput from "./ToolInput.svelte";
 import {
+  ABOUT_TOOL,
   failureText,
   MEMORY_TOOLS,
   outputText,
@@ -77,6 +79,7 @@ const ICONS: Record<string, IconName> = {
   write_file: "file",
   remember: "bookmark",
   edit_memory: "bookmark",
+  set_about_user: "user",
   web_search: "search",
   read_page: "file",
   browser_open: "file",
@@ -166,6 +169,12 @@ const memoryHome = $derived(
     : null,
 );
 
+/** Whether a finished call changed what the user set about themselves. */
+const aboutChanged = $derived(
+  content.name === ABOUT_TOOL &&
+    (content.status === "done" || content.status === "failed"),
+);
+
 /** Watches whether `code`, the output's, has a line too long for its box. */
 function watchWidth(code: Element) {
   const observer = new ResizeObserver(() => (wide = tooWide(code)));
@@ -178,6 +187,13 @@ async function showMemory(e: MouseEvent, home: string) {
   if (!followLink(e, "/settings")) return;
   await tick();
   document.getElementById(memoryBlock(home))?.focus();
+}
+
+/** Follows the link to Settings, and focuses its About you there. */
+async function showAbout(e: MouseEvent) {
+  if (!followLink(e, "/settings")) return;
+  await tick();
+  document.getElementById(ABOUT_TITLE)?.focus();
 }
 </script>
 
@@ -309,6 +325,11 @@ async function showMemory(e: MouseEvent, home: string) {
     {@const home = memoryHome}
     <a class="open" href="/settings" onclick={(e) => showMemory(e, home)}>
       <Icon name="bookmark" size={14} /> What it remembers
+    </a>
+  {/if}
+  {#if aboutChanged}
+    <a class="open" href="/settings" onclick={showAbout}>
+      <Icon name="user" size={14} /> About you
     </a>
   {/if}
   {#if content.branches}<Branches {chat} branches={content.branches} />{/if}

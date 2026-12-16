@@ -823,6 +823,7 @@ BlockActions actions(TestStore t, {List<String>? sent, List<bool>? opened}) =>
       onEdit: (_) {},
       onCredits: () {},
       onMemory: () {},
+      onAbout: () {},
       onFile: (_) {},
       onBrowser: ({required control}) => opened?.add(control),
     );

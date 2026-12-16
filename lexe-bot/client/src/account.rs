@@ -23,19 +23,21 @@ use lexe_bot_core::{
     },
     keys::AttachSecret,
     log::{
-        BlobRef, Body, ConnectionProvider as LogProvider, Deposit, Home,
+        About, BlobRef, Body, ConnectionProvider as LogProvider, Deposit, Home,
         HomeKind as LogHomeKind, Lossless, MAX_ATTACHMENTS, MAX_MEMORY_LEN,
         Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
         Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
         erase::Owed,
         model::{
-            Accepted, Chat, Model, NotApplied, PendingRequest, Rejection, Skip,
+            AboutEntry, Accepted, Change, Chat, Model, NotApplied,
+            PendingRequest, Rejection, Skip,
         },
     },
     session::{
         ComputerState, ConnectionsState, DeltaField, DiskUse, Run, RunState,
         SandboxState, ToClient, ToHome,
     },
+    text,
     version::Software,
 };
 use lexe_byte_array::ByteArray;
@@ -49,7 +51,7 @@ use crate::{
     connections::ConnectFlow,
     credit,
     files::Files,
-    intent::Secret,
+    intent::{AboutField, Secret},
     keys::Keys,
     live_output::LiveOutput,
     live_view::{LiveCalls, LiveView},
@@ -59,13 +61,13 @@ use crate::{
     update::Update,
     verification::Verification,
     view::{
-        AllowanceView, ApprovalMode, AttachState, AttachmentView, CanView,
-        ChatSummary, ChatView, ComebackView, ComputerView, ConnectBy,
-        ConnectState, ConnectView, CreditEntryView, CreditHistoryView,
-        CreditKind, CreditsView, DeletionState, DeletionView, DepositView,
-        DiskView, DrawnFrom, EarlierDepositView, ErrorKind, ErrorView,
-        HaltView, HomeKind, HomeState, HomeUpdate, HomeView, MemoryAuthor,
-        MemoryChange, MemoryView, MissedView, ModelView, NextComputer,
+        AboutView, AllowanceView, ApprovalMode, AttachState, AttachmentView,
+        CanView, ChangeAuthor, ChangeView, ChatSummary, ChatView, ComebackView,
+        ComputerView, ConnectBy, ConnectState, ConnectView, CreditEntryView,
+        CreditHistoryView, CreditKind, CreditsView, DeletionState,
+        DeletionView, DepositView, DiskView, DrawnFrom, EarlierDepositView,
+        ErrorKind, ErrorView, HaltView, HomeKind, HomeState, HomeUpdate,
+        HomeView, MemoryView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PaymentPurpose, PaymentState,
         PaymentView, PeriodView, PlanAction, PlanRenewal, PlanState, PlanView,
         PortalView, RenewsBy, RoutineRef, RoutineView, RunView, SandboxView,
@@ -669,6 +671,7 @@ pub(crate) fn describe(body: &Body) -> String {
         },
         Body::Delete { .. } => "the deletion",
         Body::Settings(_) => "the settings",
+        Body::About(_) => "your name and time zone",
         Body::Home(_) => "the home",
         _ => "the record",
     };
@@ -2518,6 +2521,56 @@ impl AccountState {
         })
     }
 
+    /// What the user set about themselves, with this device's changes that
+    /// the log doesn't have yet, read as the model will read them; `None`
+    /// until someone writes it.
+    pub fn about(&self) -> Option<AboutEntry> {
+        let mine = self.outbox.iter().filter_map(|mine| {
+            let record = &mine.record;
+            match &record.body {
+                Body::About(about) => Some((about, record.writer, record.at)),
+                _ => None,
+            }
+        });
+        mine.fold(
+            self.model.about().cloned(),
+            |before, (about, writer, at)| {
+                let about = about.clone();
+                Some(AboutEntry::then(before.as_ref(), about, writer, at))
+            },
+        )
+    }
+
+    /// The `about` record that sets `field`, keeping the other, and what
+    /// this version doesn't know, as the latest has them, unless the name
+    /// is longer than one may be or the zone can't be one.
+    pub fn new_about(&self, field: AboutField) -> Result<About, ErrorView> {
+        let latest = self.about().map(|entry| entry.about).unwrap_or_default();
+        let about = match field {
+            AboutField::Name { name } => {
+                let name = text::label(&name, usize::MAX);
+                let len =
+                    name.as_deref().map_or(0, |name| name.chars().count());
+                let max = About::MAX_NAME_CHARS;
+                if len > max {
+                    let message =
+                        format!("Too long: {len} of {max} characters");
+                    return Err(ErrorView::new(ErrorKind::Other, message));
+                }
+                About { name, ..latest }
+            }
+            AboutField::Tz { tz } => {
+                let about = About { tz, ..latest };
+                if about.tz.is_some() && about.zone().is_none() {
+                    let message = "Not a time zone";
+                    return Err(ErrorView::new(ErrorKind::Other, message));
+                }
+                about
+            }
+        };
+        Ok(about)
+    }
+
     /// The deposits, with this device's records that the log doesn't have
     /// yet: as in the model, the latest per key host, in the order written.
     pub fn deposits(&self) -> Vec<&Deposit> {
@@ -3064,6 +3117,7 @@ impl AccountState {
             mode: helpers::approval_mode(mode),
             send: SendView::new(helpers::send_mode(send)),
             memory: settings.is_none_or(|s| s.memory),
+            about: self.about_view(),
             deposit,
             earlier_deposits,
             verification: self.verification_view(),
@@ -3340,13 +3394,36 @@ impl AccountState {
         }
     }
 
+    /// What the user set about themselves, as this device has it. A home's
+    /// agent writes what every device shows, so it shows the name as a
+    /// label, and a zone only if it may be one.
+    fn about_view(&self) -> AboutView {
+        let entry = self.about().unwrap_or_default();
+        let changed = |change: Option<Change>| {
+            let Change { writer, at } = change?;
+            let home = HomeId::from_array(writer.to_array());
+            let by = match self.model.home(&home) {
+                Some(_) => ChangeAuthor::Agent,
+                None => ChangeAuthor::User,
+            };
+            Some(ChangeView { by, at })
+        };
+        AboutView {
+            name: entry.about.shown_name(),
+            max_name_chars: About::MAX_NAME_CHARS as u32,
+            tz: entry.about.zone().map(str::to_owned),
+            name_changed: changed(entry.name_changed),
+            tz_changed: changed(entry.tz_changed),
+        }
+    }
+
     /// `home`'s memory, as this device has it.
     fn memory_view(&self, home: &HomeId) -> MemoryView {
         let memory = self.memory(home);
-        let changed = memory.map(|(_, writer, at)| MemoryChange {
+        let changed = memory.map(|(_, writer, at)| ChangeView {
             by: match writer == WriterId::from(*home) {
-                true => MemoryAuthor::Agent,
-                false => MemoryAuthor::User,
+                true => ChangeAuthor::Agent,
+                false => ChangeAuthor::User,
             },
             at,
         });

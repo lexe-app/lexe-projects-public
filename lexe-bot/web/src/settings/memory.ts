@@ -1,6 +1,6 @@
 /** What a home's agent remembers, as Settings shows it. */
 
-import type { HomeView, MemoryChange } from "../../wasm/lexe_bot_wasm.js";
+import type { ChangeView, HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { when } from "../lib/format";
 import type { ConfirmOptions } from "../ui/confirm";
 
@@ -22,7 +22,14 @@ export function memoryCount(
   text: string,
   max: number,
 ): { line: string; over: boolean } | null {
-  const len = memoryLen(text);
+  return count(memoryLen(text), max);
+}
+
+/** A length `len` of at most `max`, as {@link memoryCount} says it. */
+export function count(
+  len: number,
+  max: number,
+): { line: string; over: boolean } | null {
   if (len < max * 0.8) return null;
   const line = `${len.toLocaleString("en")} of ${max.toLocaleString("en")}`;
   const over = len - max;
@@ -33,7 +40,7 @@ export function memoryCount(
 
 /** Who changed a memory last, and when: `Changed by your agent at 9:14 AM`. */
 export function changedLine(
-  changed: MemoryChange | null,
+  changed: ChangeView | null,
   now = Date.now(),
 ): string | null {
   if (!changed) return null;

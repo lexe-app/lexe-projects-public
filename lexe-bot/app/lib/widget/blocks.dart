@@ -61,6 +61,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show NumberFormat;
+import 'package:lexe_bot/about.dart' show aboutTool;
 import 'package:lexe_bot/connections.dart'
     show continueWith, offerLine, offerTitle, providersOf, startsAgain;
 import 'package:lexe_bot/date_format.dart' as date_format;
@@ -110,6 +111,7 @@ class BlockActions {
     required this.onEdit,
     required this.onCredits,
     required this.onMemory,
+    required this.onAbout,
     required this.onFile,
     required this.onBrowser,
   });
@@ -155,6 +157,9 @@ class BlockActions {
 
   /// Opens Settings at what the open chat's home remembers.
   final VoidCallback onMemory;
+
+  /// Opens Settings at what the user set about themselves.
+  final VoidCallback onAbout;
 
   /// Opens Files at the file at a path on the open chat's home.
   final ValueChanged<String> onFile;
@@ -1785,6 +1790,7 @@ class ToolCallCard extends StatelessWidget {
     "write_file": LxIcons.file,
     "remember": LxIcons.memory,
     "edit_memory": LxIcons.memory,
+    "set_about_user": LxIcons.person,
     "web_search": LxIcons.search,
     "read_page": LxIcons.file,
     "browser_open": LxIcons.file,
@@ -1932,9 +1938,10 @@ class ToolCallCard extends StatelessWidget {
       ),
     );
     final versions = branches != null && branches.count > 1 ? branches : null;
-    final memory =
-        memoryTools.contains(call.name) &&
-        (call.status == ToolStatus.done || call.status == ToolStatus.failed);
+    final ended =
+        call.status == ToolStatus.done || call.status == ToolStatus.failed;
+    final memory = memoryTools.contains(call.name) && ended;
+    final about = call.name == aboutTool && ended;
     final written = writtenFile(call.name, call.status, call.input);
     // The header's "Browser" opens the same view, so a call offers it only
     // while it works.
@@ -1943,6 +1950,7 @@ class ToolCallCard extends StatelessWidget {
     final watch = call.watch && working;
     if (versions == null &&
         !memory &&
+        !about &&
         written == null &&
         !watch &&
         files.isEmpty) {
@@ -1968,6 +1976,12 @@ class ToolCallCard extends StatelessWidget {
             icon: LxIcons.memory,
             label: "What it remembers",
             onPressed: this.actions.onMemory,
+          ),
+        if (about)
+          _CardLink(
+            icon: LxIcons.person,
+            label: "About you",
+            onPressed: this.actions.onAbout,
           ),
         if (watch)
           _CardLink(

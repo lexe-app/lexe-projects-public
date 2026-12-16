@@ -183,6 +183,7 @@ void main() {
           mode: ApprovalMode.ask,
           send: sendAsk,
           memory: true,
+          about: aboutNothing,
           deposit: CheckingDepositView(),
           earlierDeposits: [],
           verification: unverified,
@@ -200,11 +201,9 @@ void main() {
       ),
     );
     const chosen = "Default (DeepSeek V4.1 Flash)";
-    await tester.scrollUntilVisible(
-      find.text(chosen),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
+    // At the top, so the open menu has room for its caption above it.
+    await tester.ensureVisible(find.text(chosen));
+    await tester.pumpAndSettle();
     expect(find.text("1x"), findsNothing);
 
     await tester.tap(find.text(chosen));

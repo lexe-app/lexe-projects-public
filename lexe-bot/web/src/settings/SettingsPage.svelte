@@ -35,6 +35,7 @@ import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
 import Spinner from "../ui/Spinner.svelte";
+import AboutYou from "./AboutYou.svelte";
 import { depositLines, depositWake } from "./deposit";
 import EmailDialog from "./EmailDialog.svelte";
 import HomeMemory from "./HomeMemory.svelte";
@@ -382,6 +383,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
         {@const settings = views.settings}
         {@const toWake = depositWake(settings, views.homes, views.credits)}
         {@const deposit = depositLines(settings, toWake)}
+        <AboutYou about={settings.about} />
+
         <section aria-labelledby="agent-title">
           <h2 id="agent-title" tabindex="-1">Agent</h2>
           <div class="field">

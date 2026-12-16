@@ -29,6 +29,9 @@
 //! - A home's `memory` is a device's or that home's: another home's is
 //!   rejected, as is one for a home unknown or retired. A text longer than
 //!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
+//! - The `about` record is any device's or home's, and the latest wins. The
+//!   model notes, for each of its fields, the record that last changed its
+//!   value ([`AboutEntry`]): one that repeats a value changes neither.
 //! - A connection's `disconnected` state is final: a later record for it is
 //!   rejected.
 //! - A home's key never changes: a `home` record that names another for a known
@@ -105,9 +108,10 @@ use crate::{
         WriterId,
     },
     log::{
-        Body, Connection, ConnectionState, Deposit, Home, MAX_MEMORY_LEN,
-        Memory, Node, Payload, Prompt, Record, RecordRef, Request, Routine,
-        RoutineRun, Settings, SignedRecord, UserSecret, erase::Owed,
+        About, Body, Connection, ConnectionState, Deposit, Home,
+        MAX_MEMORY_LEN, Memory, Node, Payload, Prompt, Record, RecordRef,
+        Request, Routine, RoutineRun, Settings, SignedRecord, UserSecret,
+        erase::Owed,
     },
 };
 
@@ -138,6 +142,7 @@ pub struct Model {
     last_runs: BTreeMap<RoutineId, u64>,
     prompts: BTreeMap<HomeId, Prompt>,
     memories: BTreeMap<HomeId, MemoryEntry>,
+    about: Option<AboutEntry>,
     connections: BTreeMap<ConnectionId, Connection>,
     /// The sequence number of the record that last wrote each connection
     /// connected, as only a flow does.
@@ -213,6 +218,26 @@ pub struct MemoryEntry {
     /// The record's, its text cut to [`MAX_MEMORY_LEN`].
     pub memory: Memory,
     /// A device, or the home.
+    pub writer: WriterId,
+    /// When it was written, in unix milliseconds by its writer's clock.
+    pub at: u64,
+}
+
+/// What the user set about themselves, as the latest `about` record leaves
+/// it, with who last changed the value of each of its fields.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AboutEntry {
+    pub about: About,
+    /// `None` until a record changes the name.
+    pub name_changed: Option<Change>,
+    /// `None` until a record changes the time zone.
+    pub tz_changed: Option<Change>,
+}
+
+/// A record's change of a value.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Change {
+    /// A device, or a home.
     pub writer: WriterId,
     /// When it was written, in unix milliseconds by its writer's clock.
     pub at: u64,
@@ -434,6 +459,7 @@ impl Model {
             last_runs: BTreeMap::new(),
             prompts: BTreeMap::new(),
             memories: BTreeMap::new(),
+            about: None,
             connections: BTreeMap::new(),
             connected_at: BTreeMap::new(),
             lifetimes: BTreeMap::new(),
@@ -715,6 +741,12 @@ impl Model {
                 let at = record.at;
                 let entry = MemoryEntry { memory, writer, at };
                 self.memories.insert(home, entry);
+                None
+            }
+            Body::About(about) => {
+                let before = self.about.as_ref();
+                let at = record.at;
+                self.about = Some(AboutEntry::then(before, about, writer, at));
                 None
             }
             Body::Connection { connection, re } => {
@@ -1340,6 +1372,11 @@ impl Model {
         self.memories.values()
     }
 
+    /// What the user set about themselves, unless nobody wrote it.
+    pub fn about(&self) -> Option<&AboutEntry> {
+        self.about.as_ref()
+    }
+
     /// A connection as its latest record says, disconnected or not.
     pub fn connection(&self, id: &ConnectionId) -> Option<&Connection> {
         self.connections.get(id)
@@ -1498,6 +1535,31 @@ impl Model {
             .filter_map(|(blob, refs)| Some((*blob, *refs.last()?)))
             .collect();
         Owed { seqs, blobs }
+    }
+}
+
+impl AboutEntry {
+    /// The entry once `about`, written by `writer` at `at`, follows
+    /// `before`: of each field, the change is its, if it changes the value,
+    /// and otherwise as it was. So a device that copies an outbox's record
+    /// over the model's reads it as the model will.
+    pub fn then(
+        before: Option<&Self>,
+        about: About,
+        writer: WriterId,
+        at: u64,
+    ) -> Self {
+        let before = before.cloned().unwrap_or_default();
+        let change = Some(Change { writer, at });
+        let changed = |same: bool, was| if same { was } else { change };
+        Self {
+            name_changed: changed(
+                about.name == before.about.name,
+                before.name_changed,
+            ),
+            tz_changed: changed(about.tz == before.about.tz, before.tz_changed),
+            about,
+        }
     }
 }
 
@@ -1967,10 +2029,11 @@ mod test {
         let pending = model.pending.values().collect::<Vec<_>>();
         let writers = model.writers().collect::<Vec<_>>();
         format!(
-            "{:?}\n{:?}\n{chats:#?}\n{nodes:?}\n{pending:#?}\n{:?}\n{:?}\n\
-             {:?}\n{:?}\n{writers:?}",
+            "{:?}\n{:?}\n{:?}\n{chats:#?}\n{nodes:?}\n{pending:#?}\n{:?}\n\
+             {:?}\n{:?}\n{:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
             model.settings(),
+            model.about(),
             model.routines().collect::<Vec<_>>(),
             model.last_runs,
             model.prompts,
@@ -2358,6 +2421,79 @@ mod test {
         log.ok(device(), memory_body(home(), ""));
         assert_eq!(text(&log.model, home()), Some(String::new()));
         assert_eq!(log.model.memories().count(), 1);
+    }
+
+    /// The `about` record of `name` and `tz`.
+    fn about_body(name: Option<&str>, tz: Option<&str>) -> Body {
+        Body::About(About {
+            name: name.map(str::to_owned),
+            tz: tz.map(str::to_owned),
+            rest: Map::new(),
+        })
+    }
+
+    /// The `about` record is any device's or home's, and the latest wins,
+    /// but a retired home's. Each field's change is the record's that last
+    /// changed its value: one that repeats a value changes neither.
+    #[test]
+    fn about_s_writers_and_changes() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        assert_eq!(log.model.about(), None);
+        let changed = |writer| Some(Change { writer, at: 0 });
+
+        // A record of neither changes neither.
+        log.ok(device(), about_body(None, None));
+        let entry = log.model.about().unwrap();
+        assert_eq!((entry.name_changed, entry.tz_changed), (None, None));
+
+        log.ok(device(), about_body(Some("Robert"), None));
+        let entry = log.model.about().unwrap();
+        assert_eq!(entry.about.name.as_deref(), Some("Robert"));
+        assert_eq!(entry.name_changed, changed(device()));
+        assert_eq!(entry.tz_changed, None);
+
+        // A home copies the name and changes the zone; another clears the
+        // name and keeps the zone.
+        let tz = Some("America/New_York");
+        log.ok(home(), about_body(Some("Robert"), tz));
+        let entry = log.model.about().unwrap();
+        assert_eq!(entry.name_changed, changed(device()));
+        assert_eq!(entry.tz_changed, changed(home().into()));
+        log.ok(other_home(), about_body(None, tz));
+        let entry = log.model.about().unwrap();
+        assert_eq!(
+            entry.about,
+            About {
+                name: None,
+                tz: tz.map(str::to_owned),
+                rest: Map::new(),
+            }
+        );
+        assert_eq!(entry.name_changed, changed(other_home().into()));
+        assert_eq!(entry.tz_changed, changed(home().into()));
+
+        log.ok(device(), home_body(other_home(), true));
+        let retired = about_body(Some("Ana"), None);
+        let rejection = log.rejects(other_home(), retired);
+        assert_eq!(rejection, Rejection::HomeRetired);
+        assert_eq!(log.model.about().unwrap().about.name, None);
+    }
+
+    /// A change's time is its record's.
+    #[test]
+    fn about_changes_are_timed() {
+        let about = |name: &str| About {
+            name: Some(name.to_owned()),
+            ..About::default()
+        };
+        let first = AboutEntry::then(None, about("Robert"), device(), 10);
+        let same =
+            AboutEntry::then(Some(&first), about("Robert"), device(), 20);
+        let at = |entry: &AboutEntry| entry.name_changed.map(|c| c.at);
+        assert_eq!((at(&first), at(&same)), (Some(10), Some(10)));
+        let next = AboutEntry::then(Some(&same), about("Rob"), device(), 30);
+        assert_eq!(at(&next), Some(30));
     }
 
     /// Connection `id` of `home`, in `state`, answering `re`.

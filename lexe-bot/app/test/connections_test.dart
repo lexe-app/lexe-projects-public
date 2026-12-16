@@ -153,6 +153,7 @@ BlockActions actionsOf(ClientStore store) => BlockActions(
   onEdit: (_) {},
   onCredits: () {},
   onMemory: () {},
+  onAbout: () {},
   onFile: (_) {},
   onBrowser: ({required control}) {},
 );

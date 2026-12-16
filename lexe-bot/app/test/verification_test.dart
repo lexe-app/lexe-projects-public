@@ -40,7 +40,7 @@ import 'package:lexe_bot/route/verification.dart'
         verificationLinks;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
-import 'fixtures.dart' show TestStore, sendAsk, unverified;
+import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
 
 final now = DateTime(2026, 12, 8, 12);
 final at = DateTime(2026, 12, 8, 9, 14).millisecondsSinceEpoch;
@@ -165,6 +165,7 @@ void main() {
           mode: ApprovalMode.ask,
           send: sendAsk,
           memory: true,
+          about: aboutNothing,
           deposit: const CheckingDepositView(),
           earlierDeposits: const [],
           verification: view,

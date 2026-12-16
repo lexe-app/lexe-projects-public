@@ -1728,6 +1728,7 @@ mod helpers {
             Body::Routine { .. } => "routine",
             Body::Prompt(_) => "prompt",
             Body::Memory(_) => "memory",
+            Body::About(_) => "about",
             Body::Connection { .. } => "connection",
             Body::Deposit(_) => "deposit",
             Body::Secret(_) => "secret",

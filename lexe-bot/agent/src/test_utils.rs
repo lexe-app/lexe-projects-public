@@ -277,7 +277,7 @@ impl ScriptedHarness {
                     attachments: steer.attachments.clone(),
                     author: steer.author,
                     from: steer.from,
-                    tz: None,
+                    tz: steer.tz,
                 };
                 out.finish(steer.node, payload, None).await?;
                 if !steer.attachments.is_empty() {

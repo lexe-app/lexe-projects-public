@@ -4,7 +4,7 @@
 import 'dart:convert' show utf8;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show HomeKind, HomeView, MemoryAuthor, MemoryChange;
+    show ChangeAuthor, ChangeView, HomeKind, HomeView;
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lexe_bot/date_format.dart' as date_format;
 
@@ -18,8 +18,11 @@ String memoryIntro(HomeView home) {
 /// How much of a memory of at most `max` bytes `text` takes, from 80% of it
 /// on: "7,412 of 8,000", or past it "8,123 of 8,000, 123 over"; else null.
 /// Bytes in UTF-8, as the core measures a memory.
-({String line, bool over})? memoryCount(String text, int max) {
-  final len = utf8.encode(text).length;
+({String line, bool over})? memoryCount(String text, int max) =>
+    count(utf8.encode(text).length, max);
+
+/// A length `len` of at most `max`, as [memoryCount] says it.
+({String line, bool over})? count(int len, int max) {
   if (len < max * 0.8) return null;
   final number = NumberFormat.decimalPattern("en");
   final line = "${number.format(len)} of ${number.format(max)}";
@@ -30,11 +33,11 @@ String memoryIntro(HomeView home) {
 }
 
 /// Who changed a memory last, and when: "Changed by your agent at 9:14 AM".
-String? changedLine(MemoryChange? changed, {DateTime? now}) {
+String? changedLine(ChangeView? changed, {DateTime? now}) {
   if (changed == null) return null;
   final by = switch (changed.by) {
-    MemoryAuthor.agent => "your agent",
-    MemoryAuthor.user => "you",
+    ChangeAuthor.agent => "your agent",
+    ChangeAuthor.user => "you",
   };
   return "Changed by $by at ${date_format.formatWhen(changed.at, now: now)}";
 }

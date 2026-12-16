@@ -98,6 +98,7 @@ SettingsView settings({ApprovalMode mode = ApprovalMode.ask}) => SettingsView(
   mode: mode,
   send: sendAsk,
   memory: true,
+  about: aboutNothing,
   deposit: const CheckingDepositView(),
   earlierDeposits: const [],
   verification: unverified,

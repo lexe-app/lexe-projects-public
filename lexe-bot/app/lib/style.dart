@@ -408,6 +408,7 @@ final class LxIcons {
   static const IconData routines = Symbols.event_repeat_rounded;
   static const IconData openElsewhere = Symbols.select_window_rounded;
   static const IconData pending = Symbols.schedule_rounded;
+  static const IconData person = Symbols.person_rounded;
   static const IconData pointer = Symbols.arrow_selector_tool_rounded;
   static const IconData reasoning = Symbols.lightbulb_rounded;
   static const IconData regenerate = Symbols.refresh_rounded;

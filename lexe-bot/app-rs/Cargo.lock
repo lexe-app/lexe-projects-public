@@ -1658,6 +1658,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+
+[[package]]
 name = "js-sys"
 version = "0.3.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1698,6 +1704,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "iana-time-zone",
+ "jiff-tzdb",
  "lexe-bot-client",
  "lexe-bot-core",
  "lexe-sha256",

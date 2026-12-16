@@ -82,6 +82,9 @@ tracing-subscriber = { workspace = true, features = ["registry", "std"] }
 
 # The device's time zone, which a routine's schedule names.
 iana-time-zone = "0.1"
+# The names of the IANA time zones, which Settings lets the user pick from.
+# Only the names are read, not the zones' rules.
+jiff-tzdb = "0.1"
 # Exactly the version that the client derives with, and that
 # `../app-rs-codegen`'s uniffi-dart generates the Dart side with.
 uniffi = { version = "=0.31.2", default-features = false }

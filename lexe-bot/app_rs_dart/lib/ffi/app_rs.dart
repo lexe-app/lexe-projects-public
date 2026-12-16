@@ -1962,6 +1962,14 @@ Future<List<String>> nextLogs() {
   );
 }
 
+List<String> timeZones() {
+  return rustCallWithLifter(
+    (status) => uniffi_lexe_bot_app_rs_fn_func_time_zones(status),
+    FfiConverterSequenceString.lift,
+    null,
+  );
+}
+
 @Native<Pointer<Void> Function(Pointer<Void>, Pointer<RustCallStatus>)>(
   assetId: _uniffiAssetId,
 )
@@ -2304,6 +2312,11 @@ external int uniffi_lexe_bot_app_rs_fn_func_max_attachments(
 
 @Native<Pointer<Void> Function()>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_func_next_logs();
+
+@Native<RustBuffer Function(Pointer<RustCallStatus>)>(assetId: _uniffiAssetId)
+external RustBuffer uniffi_lexe_bot_app_rs_fn_func_time_zones(
+  Pointer<RustCallStatus> uniffiStatus,
+);
 
 @Native<RustBuffer Function(Uint64, Pointer<RustCallStatus>)>(
   assetId: _uniffiAssetId,
@@ -2685,6 +2698,9 @@ external int uniffi_lexe_bot_app_rs_checksum_func_max_attachments();
 external int uniffi_lexe_bot_app_rs_checksum_func_next_logs();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_func_time_zones();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
@@ -2804,6 +2820,9 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_func_next_logs() != 46456) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_func_time_zones() != 10413) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset() != 63486) {

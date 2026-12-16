@@ -53,6 +53,9 @@ function oneLine(text: string): string {
 /** The tools that change a home's memory. */
 export const MEMORY_TOOLS = new Set(["remember", "edit_memory"]);
 
+/** The tool that changes what the user set about themselves. */
+export const ABOUT_TOOL = "set_about_user";
+
 /** The text a tool gave back, its files left out. */
 export function outputText(output: readonly OutputPart[]): string {
   return output

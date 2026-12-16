@@ -36,11 +36,11 @@ const PREFACE: &str = "What you have kept about this user from earlier \
 
 /// When to change the memory, for the system prompt.
 const GUIDELINES: &[&str] = &[
-    "Keep in your memory what will matter in later chats: who the user is, \
-     their lasting preferences, their ongoing work, where things are on \
-     this computer. Never keep secrets, passwords, keys or payment details, \
-     nor what only this chat needs. When the user asks you to forget \
-     something, remove it.",
+    "Keep in your memory what will matter in later chats: the user's \
+     lasting preferences, their ongoing work, where things are on this \
+     computer. Never keep secrets, passwords, keys or payment details, nor \
+     what only this chat needs. When the user asks you to forget something, \
+     remove it.",
     "When you change your memory, say so in one short line.",
 ];
 

@@ -24,7 +24,7 @@ use crate::{
     keys::BotSeed,
     log::{
         Body, RecordRef, RoutineRun,
-        model::{Chat, DropCause, Model, Rejection, StrayAnswer},
+        model::{Change, Chat, DropCause, Model, Rejection, StrayAnswer},
     },
     seal::LogKey,
 };
@@ -62,6 +62,11 @@ struct Summary {
     /// while there are none, as in the samples from before it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     memories: Vec<MemorySummary>,
+    /// The latest `about` record, and the record that last changed each of
+    /// its fields. Absent while there is none, as in the samples from
+    /// before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<AboutSummary>,
     chats: Vec<ChatSummary>,
     pending: Vec<PendingSummary>,
     routines: Vec<RoutineSummary>,
@@ -92,6 +97,19 @@ struct HomePrompt {
 #[derive(Serialize)]
 struct MemorySummary {
     memory: Value,
+    writer: WriterId,
+    at: u64,
+}
+
+#[derive(Serialize)]
+struct AboutSummary {
+    about: Value,
+    name_changed: Option<ChangeSummary>,
+    tz_changed: Option<ChangeSummary>,
+}
+
+#[derive(Serialize)]
+struct ChangeSummary {
     writer: WriterId,
     at: u64,
 }
@@ -292,6 +310,11 @@ impl Sample {
                     at: entry.at,
                 })
                 .collect(),
+            about: model.about().map(|entry| AboutSummary {
+                about: helpers::json(&entry.about),
+                name_changed: entry.name_changed.map(ChangeSummary::of),
+                tz_changed: entry.tz_changed.map(ChangeSummary::of),
+            }),
             chats: chats.into_iter().map(|c| helpers::chat(model, c)).collect(),
             pending,
             routines: routines
@@ -408,6 +431,13 @@ impl Sample {
             .collect::<Vec<_>>();
         unread.sort_by_key(|note| note.seq);
         unread
+    }
+}
+
+impl ChangeSummary {
+    fn of(change: Change) -> Self {
+        let Change { writer, at } = change;
+        Self { writer, at }
     }
 }
 
@@ -696,7 +726,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 16] = [
+        pub(super) const RECORDS: [&str; 17] = [
             "home",
             "settings",
             "request",
@@ -708,6 +738,7 @@ mod test {
             "routine",
             "prompt",
             "memory",
+            "about",
             "connection",
             "deposit",
             "secret",
@@ -751,6 +782,7 @@ mod test {
                 Body::Routine { .. } => "routine",
                 Body::Prompt(_) => "prompt",
                 Body::Memory(_) => "memory",
+                Body::About(_) => "about",
                 Body::Connection { .. } => "connection",
                 Body::Deposit(_) => "deposit",
                 Body::Secret(_) => "secret",

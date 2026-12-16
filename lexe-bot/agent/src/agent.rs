@@ -57,7 +57,7 @@ use crate::{
         TurnSink,
     },
     provider::{Event, Message, Provider, ProviderError, Request, Stop},
-    tools::{self, Tool, ToolContext, ToolError},
+    tools::{self, Parts, Tool, ToolContext, ToolError},
 };
 
 mod compact;
@@ -309,6 +309,7 @@ impl Harness for AgentHarness {
             sections: turn.sections,
             chat: helpers::chat(&turn.path),
             items,
+            time_zone_set: None,
             call_items: Vec::new(),
             seen: Seen::new(),
             computer,
@@ -365,6 +366,9 @@ struct Run<'a> {
     chat: Option<NodeId>,
     /// The path so far, with what the turn has stored.
     items: Vec<Item>,
+    /// The user's time zone as a call last set it, and how many items the
+    /// path had then.
+    time_zone_set: Option<(usize, Option<String>)>,
     /// The items begun for the last response's calls as it streamed, by
     /// the call's place, until each is stored.
     call_items: Vec<Option<NodeId>>,
@@ -683,11 +687,13 @@ impl Run<'_> {
         }
 
         let item = self.out.begin();
-        let (outcome, (effects, blobs)) = {
+        let time_zone = self.time_zone();
+        let (outcome, parts) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
                 .with_chat(self.chat)
                 .with_unattended(self.unattended)
-                .with_time_zone(history::time_zone(&self.items));
+                .with_time_zone(time_zone)
+                .with_message(history::message(&self.items));
             if let Some(bound) = bound {
                 cx = cx.with_bound(bound);
             }
@@ -699,6 +705,14 @@ impl Run<'_> {
             };
             (outcome, cx.into_parts())
         };
+        let Parts {
+            effects,
+            blobs,
+            time_zone,
+        } = parts;
+        if let Some(time_zone) = time_zone {
+            self.time_zone_set = Some((self.items.len(), time_zone));
+        }
         let (text, ended) = match outcome {
             None => {
                 self.result(Some(item), call, reason::STOPPED, Ended::Halted)
@@ -731,6 +745,17 @@ impl Run<'_> {
             .await?;
         self.effects(effects).await?;
         Ok(None)
+    }
+
+    /// The user's time zone for a call now: as an earlier call set it,
+    /// unless the user wrote since, else as their latest message gives it.
+    fn time_zone(&self) -> Option<String> {
+        if let Some((len, time_zone)) = &self.time_zone_set
+            && !history::wrote_since(&self.items, *len)
+        {
+            return time_zone.clone();
+        }
+        history::time_zone(&self.items)
     }
 
     /// Stores `effects`, a call's, after its result, in order.

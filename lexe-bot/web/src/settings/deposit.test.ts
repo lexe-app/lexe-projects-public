@@ -24,6 +24,13 @@ function settings(deposit: DepositView, earlier: number[] = []): SettingsView {
       confirm: { title: "", body: "", action: "" },
     },
     memory: true,
+    about: {
+      name: null,
+      max_name_chars: 60,
+      tz: null,
+      name_changed: null,
+      tz_changed: null,
+    },
     deposit,
     earlier_deposits: earlier.map((expires_at) => ({ expires_at })),
     verification: verificationView(),

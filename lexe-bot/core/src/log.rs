@@ -58,6 +58,7 @@ use crate::{
         BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
         WriterId,
     },
+    text,
 };
 
 pub mod erase;
@@ -75,6 +76,10 @@ pub const REPLICA_VERSION: u32 = 1;
 /// text is cut to this, at a character's edge, and a writer that checks
 /// writes none longer.
 pub const MAX_MEMORY_LEN: usize = 8_000;
+
+/// The most bytes of a time zone that a home takes, from a request or the
+/// [`About`] record. IANA's longest name has 32.
+pub const MAX_ZONE_LEN: usize = 64;
 
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,6 +184,9 @@ pub enum Body {
     /// that home about the user, which a new chat there starts with. The
     /// latest for a home wins.
     Memory(Memory),
+    /// From a device or any home: what the user set about themselves,
+    /// which every home's agent goes by. The latest wins.
+    About(About),
     /// From the connection's home: a connection as it is now. The latest
     /// for an id wins, and a disconnected one is final.
     Connection {
@@ -844,6 +852,25 @@ pub struct Memory {
     pub rest: Map<String, Value>,
 }
 
+/// What the user set about themselves in Settings, or had their agent set:
+/// the account's, which every home's agent goes by, and code may read. Its
+/// writer copies the latest it has and changes its own field. A reader
+/// doesn't trust either field, as one home's agent writes what every
+/// other's reads ([`Self::shown_name`], [`Self::zone`]).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    /// What the agent calls the user; `None` for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The IANA time zone the agent goes by; `None` for that of the device
+    /// the user writes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz: Option<String>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
 /// A value that a copy writes back as it was read. It holds `T` as this
 /// version reads it, and the JSON it was read from if `T` would write back
 /// something else, as for a kind or a field this version doesn't know.
@@ -874,6 +901,28 @@ impl Settings {
 
     fn is_memory_default(memory: &bool) -> bool {
         *memory
+    }
+}
+
+impl About {
+    /// The most characters of a name.
+    pub const MAX_NAME_CHARS: usize = 60;
+
+    /// The name as a reader takes it: one line of at most
+    /// [`Self::MAX_NAME_CHARS`], as [`text::label`] makes it. `None` if
+    /// nothing is left.
+    pub fn shown_name(&self) -> Option<String> {
+        text::label(self.name.as_deref()?, Self::MAX_NAME_CHARS)
+    }
+
+    /// The time zone, if it may be an IANA name: at most [`MAX_ZONE_LEN`]
+    /// bytes of ASCII letters, digits and `/_+-`. A home also checks that
+    /// its database knows it.
+    pub fn zone(&self) -> Option<&str> {
+        let tz = self.tz.as_deref()?;
+        let allowed = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
+        let fits = !tz.is_empty() && tz.len() <= MAX_ZONE_LEN;
+        (fits && tz.chars().all(allowed)).then_some(tz)
     }
 }
 
@@ -1513,6 +1562,20 @@ mod test {
                 }),
             ),
             (
+                Body::About(About {
+                    name: Some("Robert".to_owned()),
+                    tz: Some("America/New_York".to_owned()),
+                    rest: Map::new(),
+                }),
+                json!({
+                    "kind": "about",
+                    "name": "Robert",
+                    "tz": "America/New_York",
+                }),
+            ),
+            // With neither set, both fields are absent.
+            (Body::About(About::default()), json!({ "kind": "about" })),
+            (
                 Body::Connection {
                     connection: connection(),
                     re: Some(re()),
@@ -1984,6 +2047,13 @@ mod test {
         });
         copy::<Body>(&later);
 
+        let later = json!({
+            "kind": "about",
+            "name": "Robert",
+            "color": "teal",
+        });
+        copy::<Body>(&later);
+
         let mut later = Value::Object(routine_json());
         later["schedule"] = json!({ "kind": "sunrise", "lat": 52 });
         later["color"] = json!("teal");
@@ -2105,6 +2175,54 @@ mod test {
         let json = serde_json::to_value(steps).unwrap();
         let read = serde_json::from_value::<Older>(json).unwrap();
         assert_eq!(read, Older::Unknown);
+    }
+
+    /// A reader from before `about` counts the record as a kind it doesn't
+    /// know, and skips it.
+    #[test]
+    fn an_older_reader_skips_about() {
+        /// [`Body`] before `about`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Memory(Memory),
+            #[serde(other)]
+            Unknown,
+        }
+        let about = Body::About(About {
+            name: Some("Robert".to_owned()),
+            tz: None,
+            rest: Map::new(),
+        });
+        let json = serde_json::to_value(about).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, Older::Unknown);
+    }
+
+    /// A reader takes a name as a label, and a time zone only if it may be
+    /// an IANA name.
+    #[test]
+    fn about_readers_clean_what_they_read() {
+        let about = |name: &str, tz: &str| About {
+            name: Some(name.to_owned()),
+            tz: Some(tz.to_owned()),
+            rest: Map::new(),
+        };
+        let read = about(" Ro\u{202E}bert\n ", "America/Port-au-Prince");
+        assert_eq!(read.shown_name().as_deref(), Some("Robert"));
+        assert_eq!(read.zone(), Some("America/Port-au-Prince"));
+        assert_eq!(about("x", "Etc/GMT+5").zone(), Some("Etc/GMT+5"));
+
+        let long = "a".repeat(About::MAX_NAME_CHARS + 5);
+        let cut = "a".repeat(About::MAX_NAME_CHARS);
+        assert_eq!(about(&long, "UTC").shown_name(), Some(cut));
+        assert_eq!(about(" \u{200B} ", "UTC").shown_name(), None);
+        let long_zone = format!("Europe/{}", "a".repeat(MAX_ZONE_LEN));
+        for tz in ["", "Europe/Berlin\u{202E}", "Europe Berlin", &long_zone] {
+            assert_eq!(about("x", tz).zone(), None, "{tz:?}");
+        }
+        assert_eq!(About::default().shown_name(), None);
+        assert_eq!(About::default().zone(), None);
     }
 
     /// An older writer's records, which lack a field added since, parse

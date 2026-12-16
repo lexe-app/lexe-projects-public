@@ -68,6 +68,7 @@ Future<void> pumpCall(
                 onEdit: (_) {},
                 onCredits: () {},
                 onMemory: () {},
+                onAbout: () {},
                 onFile: (_) {},
                 onBrowser: ({required control}) {},
               ),

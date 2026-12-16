@@ -6,8 +6,9 @@
 //! devices write there for it, once and in the log's order (`lanes`,
 //! `plan`). It runs the harness's turns, with the files the user attaches
 //! put on its computer (`uploads`), writing what they make back into the
-//! log, and keeps the routines (`schedule`) and the agent's memory of the
-//! user (`agent_memory`). It gives the agent its skills, the methods it
+//! log, and keeps the routines (`schedule`), the agent's memory of the
+//! user (`agent_memory`), and what the user set about themselves
+//! (`about`). It gives the agent its skills, the methods it
 //! reads before a task they cover (`skills`). It streams the turns to the
 //! clients that watch them, through the backend's relay (`relay`) or a
 //! machine's local socket (`local`), in agent sessions (`hub`). Every model
@@ -22,6 +23,7 @@
 //! and a cloud home's mark of how far it read the log, on its computer
 //! (`mark`).
 
+mod about;
 pub mod agent;
 mod agent_memory;
 mod backend;

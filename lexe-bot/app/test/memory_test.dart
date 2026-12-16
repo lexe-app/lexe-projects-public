@@ -8,11 +8,11 @@
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ChangeAuthor,
+        ChangeView,
         HomeView,
         HomesUpdate,
         Intent,
-        MemoryAuthor,
-        MemoryChange,
         MemoryView,
         SendIntent,
         SetMemoryIntent,
@@ -467,14 +467,14 @@ void main() {
     final before = DateTime(2026, 11, 12, 9, 14).millisecondsSinceEpoch;
     expect(
       changedLine(
-        MemoryChange(by: MemoryAuthor.agent, at: morning),
+        ChangeView(by: ChangeAuthor.agent, at: morning),
         now: now,
       ),
       matches(RegExp(r"^Changed by your agent at 9:14\sAM$")),
     );
     expect(
       changedLine(
-        MemoryChange(by: MemoryAuthor.user, at: before),
+        ChangeView(by: ChangeAuthor.user, at: before),
         now: now,
       ),
       matches(RegExp(r"^Changed by you at Nov 12, 9:14\sAM$")),

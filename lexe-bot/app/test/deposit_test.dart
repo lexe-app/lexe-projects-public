@@ -41,13 +41,15 @@ import 'package:lexe_bot/route/settings.dart' show SettingsPage, depositLines;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'fake.dart';
-import 'fixtures.dart' show TestStore, cloudIn, sendAsk, unverified;
+import 'fixtures.dart'
+    show TestStore, aboutNothing, cloudIn, sendAsk, unverified;
 
 SettingsView settings(DepositView deposit, [List<int> earlier = const []]) =>
     SettingsView(
       mode: ApprovalMode.ask,
       send: sendAsk,
       memory: true,
+      about: aboutNothing,
       deposit: deposit,
       earlierDeposits: [
         for (final expiresAt in earlier)
