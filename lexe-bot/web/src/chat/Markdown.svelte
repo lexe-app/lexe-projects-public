@@ -1,7 +1,8 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
+import { onDestroy, untrack } from "svelte";
 import type { MdBlock } from "../../wasm/lexe_bot_wasm.js";
-import { renderMarkdown } from "./markdown";
+import { expanded } from "./expanded.svelte";
+import { CodeWraps, renderMarkdown } from "./markdown";
 import { Pacer } from "./pace";
 
 /**
@@ -14,23 +15,50 @@ let {
   blocks,
   streaming = false,
   breaks = false,
+  key,
 }: {
   blocks: readonly MdBlock[];
   streaming?: boolean;
   breaks?: boolean;
+  /**
+   * The key of the chat block it draws, under which its code blocks keep
+   * whether they wrap as the block scrolls out of the list and back. Without
+   * one, they keep it only while shown.
+   */
+  key?: string;
 } = $props();
+
+/** Whether each code block wraps, by its place, without a `key`. */
+const shown = new Map<string, boolean>();
+/**
+ * Its code blocks' Wrap buttons. With a `key`, whether each wraps lives in
+ * `expanded`, read untracked, so that a press redraws nothing.
+ */
+const wraps = new CodeWraps({
+  get: (place) =>
+    key === undefined
+      ? shown.get(place)
+      : untrack(() => expanded.get(`${key}-wrap-${place}`)),
+  set: (place, on) => {
+    if (key === undefined) shown.set(place, on);
+    else expanded.set(`${key}-wrap-${place}`, on);
+  },
+});
 
 /** Draws the markdown, paced while it streams: see `./pace`. */
 const pacer = new Pacer<Parameters<typeof renderMarkdown>>((args) =>
   renderMarkdown(...args),
 );
-onDestroy(() => pacer.stop());
+onDestroy(() => {
+  pacer.stop();
+  wraps.stop();
+});
 </script>
 
 <div
   class="md"
   {@attach (element) => {
-    pacer.update([element, blocks, streaming, breaks], streaming);
+    pacer.update([element, blocks, streaming, breaks, wraps], streaming);
   }}
 ></div>
 
@@ -248,13 +276,27 @@ onDestroy(() => pacer.stop());
     font-weight: var(--fw-label);
   }
 
-  .md :global(.code-bar .copy) {
+  .md :global(.code-bar button) {
     height: 1.75rem;
     color: var(--text-muted);
   }
 
-  .md :global(.code-bar .copy:hover) {
+  .md :global(.code-bar button:hover) {
     color: var(--text-strong);
+  }
+
+  /* Beside Copy, at the bar's end. */
+  .md :global(.code-bar .wrap) {
+    margin-left: auto;
+  }
+
+  .md :global(.code-bar .wrap[aria-pressed="true"]) {
+    background: var(--surface-3);
+    color: var(--text-strong);
+  }
+
+  .md :global(.code-bar .wrap[hidden]) {
+    display: none;
   }
 
   .md :global(pre) {
@@ -264,6 +306,23 @@ onDestroy(() => pacer.stop());
     font-size: 0.8125rem;
     line-height: 1.6;
     tab-size: 4;
+  }
+
+  /* As wide as its longest line, or the box if wider, for `tooWide` in
+   * `./markdown` to see that change. */
+  .md :global(pre > code) {
+    display: block;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  /* Its words break anywhere, as all of `.md`'s do. */
+  .md :global(pre.wrap) {
+    white-space: pre-wrap;
+  }
+
+  .md :global(pre.wrap > code) {
+    width: auto;
   }
 
   .md :global(pre:focus-visible) {

@@ -427,6 +427,7 @@ final class LxIcons {
   static const IconData visibility = Symbols.visibility_rounded;
   static const IconData visibilityOff = Symbols.visibility_off_rounded;
   static const IconData warning = Symbols.warning_rounded;
+  static const IconData wrap = Symbols.wrap_text_rounded;
 }
 
 /// Screen widths at which the layout changes.

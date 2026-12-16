@@ -78,10 +78,11 @@ import 'package:lexe_bot/widget/cards.dart' show OrderCard, ProductsCard;
 import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
+        LineWrap,
         ReadableWidth,
-        SidewaysScroll,
         Spinner,
         Waited,
+        WrappableLines,
         copyText,
         isDesktop,
         smallButton,
@@ -1009,6 +1010,7 @@ class AssistantMessage extends StatelessWidget {
           blocks: this.reply.markdown,
           streaming: streaming,
           breaks: true,
+          blockKey: this.blockKey,
         ),
       ),
     );
@@ -1274,17 +1276,17 @@ class BranchSwitcher extends StatelessWidget {
 
 // --- The agent's work --- //
 
+/// The key of the block `context` is in, if it is in a [BlockView].
+String? _blockKeyOf(BuildContext context) =>
+    context.findAncestorWidgetOfExactType<BlockView>()?.block.value.key;
+
 /// Whether a part of a block is open: closed until the user opens it. In a
 /// [BlockView], whether the user opened or closed it is kept in the list's
 /// [PageStorage] by the block's key and the widget's type, so that it
 /// outlives its widgets, as when the block scrolls out of the list and back.
 /// Two of a type in one block would share it.
 mixin _KeptOpen<T extends StatefulWidget> on State<T> {
-  late final String? _blockKey = this.context
-      .findAncestorWidgetOfExactType<BlockView>()
-      ?.block
-      .value
-      .key;
+  late final String? _blockKey = _blockKeyOf(this.context);
 
   late bool open =
       this._storage?.readState(this.context, identifier: this._storageId)
@@ -1434,6 +1436,7 @@ class _Reasoning extends StatelessWidget {
             streaming: this.reasoning.streaming,
             color: p.fgSecondary,
             breaks: true,
+            blockKey: _blockKeyOf(context),
           ),
         ),
       ),
@@ -1956,7 +1959,9 @@ class _WebResult extends StatelessWidget {
 }
 
 /// Monospace text under a small label, selectable, with copy; or `child` in
-/// the text's place, which copies as `text`.
+/// the text's place, which copies as `text`. The text's lines keep their
+/// length, as output's columns line up, and a long one scrolls sideways
+/// until the user wraps them, which a [BlockView] keeps as [_KeptOpen] does.
 class _MonoPanel extends StatelessWidget {
   const _MonoPanel({required this.label, required this.text, this.child});
 
@@ -1966,6 +1971,30 @@ class _MonoPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final child = this.child;
+    if (child != null) return this.panel(context, null, child);
+    final p = LxPalette.of(context);
+    final blockKey = _blockKeyOf(context);
+    return WrappableLines(
+      storageId: blockKey == null ? null : (_MonoPanel, blockKey, this.label),
+      padding: const EdgeInsets.only(right: Space.s300),
+      builder: this.panel,
+      child: MessageSelection(
+        actions: const [],
+        child: Text(
+          this.text,
+          style: Fonts.fontMono.copyWith(
+            color: p.foreground,
+            fontSize: Fonts.size100,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The panel, with `lines` under its label, and the switch that wraps
+  /// them, if it shows.
+  Widget panel(BuildContext context, LineWrap? wrap, Widget lines) {
     final p = LxPalette.of(context);
     return Container(
       decoration: BoxDecoration(
@@ -1987,6 +2016,22 @@ class _MonoPanel extends StatelessWidget {
                   ),
                 ),
               ),
+              if (wrap != null)
+                IconButton(
+                  tooltip: "Wrap long lines",
+                  isSelected: wrap.wrapped,
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 14,
+                  // It stands out while it is on.
+                  color: wrap.wrapped ? p.foreground : p.fgTertiary,
+                  style: IconButton.styleFrom(
+                    backgroundColor: wrap.wrapped
+                        ? p.foreground.withValues(alpha: 0.07)
+                        : null,
+                  ),
+                  onPressed: wrap.toggle,
+                  icon: const Icon(LxIcons.wrap),
+                ),
               IconButton(
                 tooltip: "Copy",
                 visualDensity: VisualDensity.compact,
@@ -1997,27 +2042,9 @@ class _MonoPanel extends StatelessWidget {
               ),
             ],
           ),
-          // Lines keep their length, as output's columns line up, and a
-          // long one scrolls sideways.
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 320),
-            child: SingleChildScrollView(
-              child:
-                  this.child ??
-                  SidewaysScroll(
-                    padding: const EdgeInsets.only(right: Space.s300),
-                    child: MessageSelection(
-                      actions: const [],
-                      child: Text(
-                        this.text,
-                        style: Fonts.fontMono.copyWith(
-                          color: p.foreground,
-                          fontSize: Fonts.size100,
-                        ),
-                      ),
-                    ),
-                  ),
-            ),
+            child: SingleChildScrollView(child: lines),
           ),
         ],
       ),
@@ -2795,6 +2822,7 @@ class _Summary extends StatelessWidget {
             blocks: this.summary.markdown,
             color: p.fgSecondary,
             breaks: true,
+            blockKey: _blockKeyOf(context),
           ),
         ),
       ),

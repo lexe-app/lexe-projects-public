@@ -93,7 +93,14 @@ function goOn() {
       {/if}
     </div>
   {:else if content.kind === "assistant"}
-    <Reply {chat} {content} {running} {endsTurn} {effectsAfter} />
+    <Reply
+      key={block.key}
+      {chat}
+      {content}
+      {running}
+      {endsTurn}
+      {effectsAfter}
+    />
   {:else if content.kind === "reasoning"}
     <Disclosure key={block.key}>
       {#snippet summary()}
@@ -108,6 +115,7 @@ function goOn() {
           blocks={content.markdown}
           streaming={content.streaming}
           breaks
+          key={block.key}
         />
       </div>
     </Disclosure>
@@ -142,7 +150,9 @@ function goOn() {
       {#snippet summary()}
         Earlier messages, summarized
       {/snippet}
-      <div class="aside"><Markdown blocks={content.markdown} breaks /></div>
+      <div class="aside">
+        <Markdown blocks={content.markdown} breaks key={block.key} />
+      </div>
     </Disclosure>
   {:else if content.kind === "effect"}
     <Disclosure key={block.key}>

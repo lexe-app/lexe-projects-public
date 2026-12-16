@@ -62,13 +62,15 @@ const rendered = new WeakMap<Element, string[]>();
  * stays plain, to be coloured once, when the block is done, but its
  * formulas, each closed, are drawn at once. With `breaks`, as in a chat, a
  * line break in a paragraph's source is drawn as one; without, as in a
- * file, it is a space, as CommonMark has it.
+ * file, it is a space, as CommonMark has it. Without `wraps`, no code
+ * block offers to wrap its lines.
  */
 export function renderMarkdown(
   container: HTMLElement,
   blocks: readonly MdBlock[],
   streaming = false,
   breaks = false,
+  wraps?: CodeWraps,
 ): void {
   const before = rendered.get(container) ?? [];
   const after = blocks.map((block) => JSON.stringify(block));
@@ -80,12 +82,19 @@ export function renderMarkdown(
     const node = renderBlock(doc, blocks[i], 0, breaks);
     if (!streaming || i < after.length - 1) colourCode(node);
     drawMath(node);
+    wraps?.add(node, i);
     const old = container.children[i];
-    if (old) old.replaceWith(node);
-    else container.append(node);
+    if (old) {
+      wraps?.remove(old);
+      old.replaceWith(node);
+    } else {
+      container.append(node);
+    }
   }
   while (container.children.length > after.length) {
-    container.lastElementChild?.remove();
+    const dropped = container.lastElementChild!;
+    wraps?.remove(dropped);
+    dropped.remove();
   }
   rendered.set(container, after);
 }
@@ -334,7 +343,10 @@ function drawMath(node: Element): void {
   });
 }
 
-/** Code in a box, with its language and a copy button above it. */
+/**
+ * Code in a box, with its language, and Wrap and Copy buttons, above it. Wrap
+ * shows once `CodeWraps` sets it up.
+ */
 function codeBlock(doc: Document, lang: string | null, text: string): Element {
   const box = doc.createElement("div");
   box.className = "code-block";
@@ -342,13 +354,20 @@ function codeBlock(doc: Document, lang: string | null, text: string): Element {
   bar.className = "code-bar";
   const label = doc.createElement("span");
   label.textContent = typeof lang === "string" && lang ? lang : "text";
+  const wrap = doc.createElement("button");
+  wrap.type = "button";
+  wrap.className = "ghost sm wrap";
+  wrap.textContent = "Wrap";
+  wrap.setAttribute("aria-label", "Wrap long lines");
+  wrap.setAttribute("aria-pressed", "false");
+  wrap.hidden = true;
   const copy = doc.createElement("button");
   copy.type = "button";
   copy.className = "ghost sm copy";
   copy.textContent = "Copy";
   copy.setAttribute("aria-label", "Copy code");
   copy.addEventListener("click", () => copyCode(copy, String(text)));
-  bar.append(label, copy);
+  bar.append(label, wrap, copy);
 
   // Focusable, so that the keyboard can scroll its long lines.
   const pre = doc.createElement("pre");
@@ -362,9 +381,105 @@ function codeBlock(doc: Document, lang: string | null, text: string): Element {
   ) {
     toColour.set(code, { lang, text: code.textContent });
   }
+  wrapButtons.set(code, wrap);
   pre.append(code);
   box.append(bar, pre);
   return box;
+}
+
+// --- Wrapping a code block's lines --- //
+
+/** Each code block's code: the block's Wrap button. */
+const wrapButtons = new WeakMap<Element, HTMLButtonElement>();
+
+/**
+ * Which code blocks wrap their lines, by each one's place in the markdown,
+ * the same each time it is drawn: `2.0` for the first in the third block.
+ */
+export interface Wrapped {
+  get(place: string): boolean | undefined;
+  set(place: string, on: boolean): void;
+}
+
+/**
+ * The Wrap buttons of a markdown's code blocks. A press wraps its block's
+ * long lines, or lets them scroll again, which `wrapped` keeps, so that the
+ * block wraps as it did when it is drawn again, as it streams, or anew. A
+ * button shows only while a line is too long for its block, or they wrap.
+ */
+export class CodeWraps {
+  /** Sees each block's code change size: see `tooWide`. */
+  readonly #observer = new ResizeObserver((entries) => {
+    for (const { target } of entries) fitWrap(target);
+  });
+
+  constructor(private readonly wrapped: Wrapped = new Map()) {}
+
+  /** Sets up the buttons in `node`, newly drawn as the markdown's block `i`. */
+  add(node: Element, i: number): void {
+    codesIn(node).forEach((code, n) => {
+      const place = `${i}.${n}`;
+      setWrap(code, this.wrapped.get(place) ?? false);
+      wrapButtons.get(code)?.addEventListener("click", () => {
+        const on = !code.parentElement?.classList.contains("wrap");
+        setWrap(code, on);
+        this.wrapped.set(place, on);
+        fitWrap(code);
+      });
+      this.#observer.observe(code);
+    });
+  }
+
+  /** Stops watching the code in `node`, which the markdown drops. */
+  remove(node: Element): void {
+    for (const code of codesIn(node)) this.#observer.unobserve(code);
+  }
+
+  /** Stops watching all, for a markdown no longer shown. */
+  stop(): void {
+    this.#observer.disconnect();
+  }
+}
+
+/** The code of each code block in `node`, in order. */
+function codesIn(node: Element): Element[] {
+  return [...node.querySelectorAll("code")].filter((code) =>
+    wrapButtons.has(code),
+  );
+}
+
+/**
+ * Wraps the long lines of `code`'s block, or lets them scroll, as `on`
+ * says. While they wrap, its button shows; else `fitWrap` shows it.
+ */
+function setWrap(code: Element, on: boolean): void {
+  code.parentElement?.classList.toggle("wrap", on);
+  const button = wrapButtons.get(code);
+  if (!button) return;
+  button.setAttribute("aria-pressed", String(on));
+  button.hidden = !on;
+}
+
+/**
+ * Shows the Wrap button of `code`'s block while a line is too long for the
+ * block, or while they wrap: as wrapped, none is.
+ */
+function fitWrap(code: Element): void {
+  const button = wrapButtons.get(code);
+  if (!button) return;
+  const wraps = code.parentElement?.classList.contains("wrap");
+  button.hidden = !wraps && !tooWide(code);
+}
+
+/**
+ * Whether a line of `code` is too long for the `pre` it is in. The code is
+ * as wide as its longest line, or as the `pre` if that is wider, so that an
+ * observer of its size sees a line become, or stop being, too long: as the
+ * `pre` changes size, as text comes, and as a font loads.
+ */
+export function tooWide(code: Element): boolean {
+  const pre = code.parentElement;
+  return !!pre && pre.scrollWidth > pre.clientWidth;
 }
 
 async function copyCode(button: HTMLButtonElement, text: string) {

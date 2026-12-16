@@ -1071,9 +1071,19 @@ class ButtonChild extends StatelessWidget {
 /// Content that scrolls sideways when it is wider than the space there is,
 /// with its cut edges faded to show that there is more.
 class SidewaysScroll extends StatefulWidget {
-  const SidewaysScroll({super.key, this.padding, required this.child});
+  const SidewaysScroll({
+    super.key,
+    this.padding,
+    this.onCut,
+    required this.child,
+  });
 
   final EdgeInsets? padding;
+
+  /// Told whether the content is cut, being wider than the space there is,
+  /// each time either is laid out anew, and as the content scrolls.
+  final ValueChanged<bool>? onCut;
+
   final Widget child;
 
   @override
@@ -1091,6 +1101,7 @@ class _SidewaysScrollState extends State<SidewaysScroll> {
   bool onMetrics(ScrollMetrics metrics) {
     final cutLeft = metrics.extentBefore > 0.5;
     final cutRight = metrics.extentAfter > 0.5;
+    this.widget.onCut?.call(cutLeft || cutRight);
     if (cutLeft != this.cutLeft || cutRight != this.cutRight) {
       this.setState(() {
         this.cutLeft = cutLeft;
@@ -1133,5 +1144,86 @@ class _SidewaysScrollState extends State<SidewaysScroll> {
               ),
       ),
     );
+  }
+}
+
+/// The switch that wraps lines: whether they wrap, and what switches it.
+typedef LineWrap = ({bool wrapped, VoidCallback toggle});
+
+/// Lines that scroll sideways where one is too long, as in a
+/// [SidewaysScroll], or wrap, as the user switches. [builder] lays them out
+/// with the switch, which it gets only while a line is too long for the
+/// space there is, or while they wrap. Wrapped, a word too long for a line,
+/// as a path may be, breaks inside.
+class WrappableLines extends StatefulWidget {
+  const WrappableLines({
+    super.key,
+    this.storageId,
+    this.padding,
+    required this.builder,
+    required this.child,
+  });
+
+  /// Its identifier in the [PageStorage] above, where it keeps whether its
+  /// lines wrap, so that this outlives it, as when a list builds it anew;
+  /// or null to keep it only while it shows.
+  final Object? storageId;
+
+  final EdgeInsets? padding;
+
+  /// The lines, laid out with their switch, if it shows.
+  final Widget Function(BuildContext context, LineWrap? wrap, Widget lines)
+  builder;
+
+  /// The lines.
+  final Widget child;
+
+  @override
+  State<WrappableLines> createState() => _WrappableLinesState();
+}
+
+class _WrappableLinesState extends State<WrappableLines> {
+  /// The storage that keeps whether the lines wrap, if any does.
+  PageStorageBucket? get storage =>
+      this.widget.storageId == null ? null : PageStorage.maybeOf(this.context);
+
+  late bool wrapped =
+      this.storage?.readState(this.context, identifier: this.widget.storageId)
+          as bool? ??
+      false;
+
+  /// Whether a line was too long for the space there is, as last laid out
+  /// unwrapped.
+  bool cut = false;
+
+  void onCut(bool cut) {
+    if (cut != this.cut) this.setState(() => this.cut = cut);
+  }
+
+  void toggle() {
+    this.setState(() => this.wrapped = !this.wrapped);
+    this.storage?.writeState(
+      this.context,
+      this.wrapped,
+      identifier: this.widget.storageId,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = this.wrapped
+        ? Padding(
+            padding: this.widget.padding ?? EdgeInsets.zero,
+            child: this.widget.child,
+          )
+        : SidewaysScroll(
+            padding: this.widget.padding,
+            onCut: this.onCut,
+            child: this.widget.child,
+          );
+    final wrap = this.cut || this.wrapped
+        ? (wrapped: this.wrapped, toggle: this.toggle)
+        : null;
+    return this.widget.builder(context, wrap, lines);
   }
 }

@@ -1,10 +1,12 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AssistantBlockContent,
         AttachmentView,
         Block,
         BlocksUpdate,
         ChatUpdate,
         ChatView,
+        CodeMdBlock,
         PendingSendBlockContent,
         RunView,
         ShowBranchIntent,
@@ -17,11 +19,13 @@ import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
-import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/style.dart' show LxIcons, LxTheme, Space;
 import 'package:lexe_bot/widget/block_list.dart'
     show BlockListView, BlockListViewState;
 import 'package:lexe_bot/widget/blocks.dart'
     show AssistantMessage, BlockActions, FileChip, ToolCallCard;
+import 'package:lexe_bot/widget/components.dart' show SidewaysScroll;
+import 'package:lexe_bot/widget/markdown.dart' show CodeBlock;
 
 import 'fixtures.dart';
 
@@ -442,6 +446,86 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text(listing, skipOffstage: false), findsOne);
+  });
+
+  testWidgets("keeps lines the user wrapped wrapped as they scroll away and "
+      "back", (tester) async {
+    final long = "echo ${"wrap " * 60}";
+    final t = await pumpList(
+      tester,
+      blocks: [
+        userBlock("u0", "What's in my notes?"),
+        Block(
+          key: "call",
+          content: ToolCallBlockContent(
+            node: "n-call",
+            name: "shell",
+            title: const ToolTitle(action: "Ran", detail: "ls ~/notes"),
+            input: '{"command": "ls ~/notes"}',
+            status: ToolStatus.done,
+            output: [TextOutputPart(text: long)],
+            watch: false,
+          ),
+        ),
+        Block(
+          key: "reply",
+          at: 2,
+          content: AssistantBlockContent(
+            node: "n-reply",
+            markdown: [
+              CodeMdBlock(lang: "sh", text: "ls"),
+              CodeMdBlock(lang: "sh", text: long),
+            ],
+            streaming: false,
+            model: "deepseek-v4.1-flash",
+          ),
+        ),
+      ],
+    );
+    final wrapCode = find.widgetWithText(TextButton, "Wrap");
+    final wrapOutput = find.widgetWithIcon(IconButton, LxIcons.wrap);
+
+    /// Whether the `i`th text `text` scrolls sideways, rather than wrapping.
+    bool scrolls(String text, [int i = 0]) => find
+        .ancestor(
+          of: find.text(text, findRichText: true, skipOffstage: false).at(i),
+          matching: find.byType(SidewaysScroll),
+        )
+        .evaluate()
+        .isNotEmpty;
+
+    await tester.tap(find.byType(ToolCallCard));
+    await tester.pumpAndSettle();
+    await tester.tap(wrapOutput);
+    await tester.tap(wrapCode);
+    await tester.pumpAndSettle();
+    expect([scrolls(long), scrolls(long, 1)], [false, false]);
+
+    // The next turns take them out of the list's built rows.
+    final next = [for (var i = 1; i < 30; i++) userBlock("u$i", "Message $i")];
+    t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [...t.store.blocks.keys, for (final block in next) block.key],
+        blocks: next,
+      ),
+    );
+    await settle(tester);
+    expect(find.byType(CodeBlock, skipOffstage: false), findsNothing);
+    expect(find.byType(ToolCallCard, skipOffstage: false), findsNothing);
+
+    await tester.dragUntilVisible(
+      find.byType(ToolCallCard),
+      find.byType(BlockListView),
+      const Offset(0, 300),
+    );
+    await tester.pumpAndSettle();
+    // The output and the long code block, but not the short one.
+    expect(
+      [scrolls(long), scrolls(long, 1), scrolls("ls")],
+      [false, false, true],
+    );
+    expect(tester.widget<IconButton>(wrapOutput).isSelected, isTrue);
   });
 
   group("a search hit's message", () {

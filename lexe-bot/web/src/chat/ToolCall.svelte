@@ -14,6 +14,7 @@ import Branches from "./Branches.svelte";
 import Disclosure from "./Disclosure.svelte";
 import { expanded } from "./expanded.svelte";
 import MessageFiles from "./MessageFiles.svelte";
+import { tooWide } from "./markdown";
 import ToolInput from "./ToolInput.svelte";
 import {
   failureText,
@@ -31,7 +32,8 @@ import { openLiveView } from "./watch";
  * is, how the user answered it, why it failed and the files it gave back;
  * then, opened, its arguments and output: a finished web call's as what it
  * found. Long output shows its first lines until "Show all", and a long
- * search its first results.
+ * search its first results. Output with a line too long for it has "Wrap",
+ * which wraps its long lines, or lets them scroll again.
  */
 let {
   key,
@@ -135,6 +137,10 @@ const answered = $derived.by(() => {
   return `${answer.allow ? "Allowed" : "Denied"}${by}${at}`;
 });
 const showAll = $derived(expanded.get(allKey) ?? false);
+const wrapKey = $derived(`${key}-wrap`);
+const wrapped = $derived(expanded.get(wrapKey) ?? false);
+/** A line of the output, as shown, is too long for its box. */
+let wide = $state(false);
 /** What "Show all" shows: a search's results, or else the lines. */
 const hidden = $derived(
   found.length ? plural(found.length, "result") : plural(lines.length, "line"),
@@ -159,6 +165,13 @@ const memoryHome = $derived(
     ? (views.chat?.home ?? null)
     : null,
 );
+
+/** Watches whether `code`, the output's, has a line too long for its box. */
+function watchWidth(code: Element) {
+  const observer = new ResizeObserver(() => (wide = tooWide(code)));
+  observer.observe(code);
+  return () => observer.disconnect();
+}
 
 /** Follows the link to Settings, and focuses `home`'s memory there. */
 async function showMemory(e: MouseEvent, home: string) {
@@ -233,20 +246,37 @@ async function showMemory(e: MouseEvent, home: string) {
         <!-- Focusable, so that the keyboard can scroll long lines. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: as above. -->
-        <pre class={["output", web && "wrap"]} tabindex="0"><code
+        <pre class={["output", (web || wrapped) && "wrap"]} tabindex="0"><code
+            {@attach watchWidth}
             >{cut && !showAll
               ? lines.slice(0, SHORT_LINES).join("\n")
               : lines.join("\n")}</code
           ></pre>
       {/if}
-      {#if cut}
-        <button
-          type="button"
-          class="ghost sm more"
-          onclick={() => expanded.set(allKey, !showAll)}
-        >
-          {showAll ? "Show less" : `Show all ${hidden}`}
-        </button>
+      <!-- Under the output, so that neither covers it. -->
+      {#if cut || wide || wrapped}
+        <div class="more">
+          {#if cut}
+            <button
+              type="button"
+              class="ghost sm"
+              onclick={() => expanded.set(allKey, !showAll)}
+            >
+              {showAll ? "Show less" : `Show all ${hidden}`}
+            </button>
+          {/if}
+          {#if wide || wrapped}
+            <button
+              type="button"
+              class="ghost sm"
+              aria-label="Wrap long lines"
+              aria-pressed={wrapped}
+              onclick={() => expanded.set(wrapKey, !wrapped)}
+            >
+              Wrap
+            </button>
+          {/if}
+        </div>
       {/if}
       <!-- With neither who nor when, the row's mark says it all. -->
       {#if answer?.at || answer?.by}
@@ -385,6 +415,14 @@ async function showMemory(e: MouseEvent, home: string) {
     font-size: inherit;
   }
 
+  /* As wide as its longest line, or the box if wider, for `tooWide` in
+   * `./markdown` to see that change. */
+  .output code {
+    display: block;
+    width: max-content;
+    min-width: 100%;
+  }
+
   .input {
     color: var(--text-2);
   }
@@ -417,14 +455,27 @@ async function showMemory(e: MouseEvent, home: string) {
     --edge: rgb(0 0 0 / 0.8);
   }
 
-  /* A read page's text is prose, so its lines wrap. */
+  /* A read page's text is prose, so its lines wrap, as do those the user
+   * wraps: with none to scroll to, no shadows. */
   .wrap {
+    background: var(--surface-2);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
+  .wrap code {
+    width: auto;
+  }
+
   .more {
-    margin: 0 var(--space-2) var(--space-2);
+    display: flex;
+    gap: var(--space-1);
+    margin: var(--space-1) var(--space-2) var(--space-2);
+  }
+
+  .more [aria-pressed="true"] {
+    background: var(--surface-3);
+    color: var(--text-strong);
   }
 
   .found,

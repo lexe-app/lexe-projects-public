@@ -26,6 +26,7 @@ const reply = (
 
 const show = (model: string) =>
   render(Reply, {
+    key: "k",
     chat: "c1",
     content: reply(model),
     running: false,
@@ -96,6 +97,7 @@ describe("a line the model wrote", () => {
 
   it("is a line of its own in a reply", () => {
     const { target } = render(Reply, {
+      key: "k",
       chat: "c1",
       content: { ...reply("m"), markdown: counted },
       running: false,
@@ -158,6 +160,7 @@ describe("reporting a reply", () => {
       { content: { ...reply("m"), streaming: true }, endsTurn: true },
     ].map(({ content, endsTurn }) =>
       render(Reply, {
+        key: "k",
         chat: "c1",
         content,
         running: false,
@@ -200,6 +203,7 @@ describe("reporting a reply", () => {
       { kind: "paragraph", inlines: [{ kind: "text", text: "Sail at noon." }] },
     ];
     const shown = render(Reply, {
+      key: "k",
       chat: "c1",
       content: { ...reply("glm-5.3"), markdown },
       running: false,

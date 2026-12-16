@@ -11,7 +11,8 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:lexe_bot/pace.dart' show FrameClock, PaceClock, Pacer;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxCodeColors, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/components.dart' show SidewaysScroll, copyText;
+import 'package:lexe_bot/widget/components.dart'
+    show SidewaysScroll, WrappableLines, copyText;
 import 'package:lexe_bot/widget/highlight.dart' show highlight;
 import 'package:lexe_bot/widget/math.dart' show drawnMath, mathText;
 import 'package:url_launcher/url_launcher.dart' as url_launcher;
@@ -25,6 +26,7 @@ class Markdown extends StatefulWidget {
     this.color,
     this.streaming = false,
     this.breaks = false,
+    this.blockKey,
   });
 
   final List<md.MdBlock> blocks;
@@ -39,6 +41,12 @@ class Markdown extends StatefulWidget {
   /// Whether a line break in a paragraph's source draws as one, as a chat
   /// sets, rather than as a space, as CommonMark has it for a file.
   final bool breaks;
+
+  /// The key of the chat's block it is in, by which its code blocks keep
+  /// whether they wrap in the list's [PageStorage], so that it outlives them
+  /// as the block scrolls out of the list and back; or null to keep it only
+  /// while they show.
+  final String? blockKey;
 
   @override
   State<Markdown> createState() => _MarkdownState();
@@ -80,7 +88,11 @@ class _MarkdownState extends State<Markdown> {
           : _BlockSpacing(
               first: i == 0,
               block: blocks[i],
-              child: _block(blocks[i], i == growing ? style.plain : style),
+              child: _block(
+                blocks[i],
+                i == growing ? style.plain : style,
+                "$i",
+              ),
             );
     });
     this.built = blocks;
@@ -103,6 +115,7 @@ class PacedMarkdown extends StatefulWidget {
     required this.streaming,
     this.color,
     this.breaks = false,
+    this.blockKey,
     this.clock,
   });
 
@@ -116,6 +129,9 @@ class PacedMarkdown extends StatefulWidget {
 
   /// The text's color, if not the foreground's.
   final Color? color;
+
+  /// As [Markdown.blockKey].
+  final String? blockKey;
 
   /// The pacer's clock: a [FrameClock], unless a test gives its own.
   final PaceClock? clock;
@@ -142,6 +158,7 @@ class _PacedMarkdownState extends State<PacedMarkdown> {
     color: paced.color,
     streaming: paced.streaming,
     breaks: paced.breaks,
+    blockKey: paced.blockKey,
   );
 
   @override
@@ -262,52 +279,71 @@ class _BlockSpacing extends StatelessWidget {
   }
 }
 
-Widget _block(md.MdBlock block, MarkdownStyle style) => switch (block) {
-  md.ParagraphMdBlock(:final inlines) => _Inlines(
-    inlines: inlines,
-    style: style.body,
-    markdown: style,
-  ),
-  md.HeadingMdBlock(:final level, :final inlines) => Semantics(
-    header: true,
-    child: _Inlines(
-      inlines: inlines,
-      style: style.heading(level),
-      markdown: style,
-    ),
-  ),
-  md.QuoteMdBlock(:final blocks) => _Quote(blocks: blocks, style: style),
-  md.ListMdBlock(:final start, :final items) => _List(
-    start: start,
-    items: items,
-    style: style,
-  ),
-  md.CodeMdBlock(:final lang, :final text) => CodeBlock(
-    lang: lang,
-    text: text,
-    colors: style.codeColors,
-  ),
-  md.TableMdBlock(:final align, :final head, :final rows) => _Table(
-    align: align,
-    head: head,
-    rows: rows,
-    style: style,
-  ),
-  md.RuleMdBlock() => Padding(
-    padding: const EdgeInsets.symmetric(vertical: Space.s200),
-    child: Divider(color: style.palette.border),
-  ),
-  md.FootnotesMdBlock(:final notes) => _Footnotes(notes: notes, style: style),
-};
+/// `block`, at `path` in its markdown, as `2.0.1` for the second block of the
+/// first item of the list that is the third block.
+Widget _block(md.MdBlock block, MarkdownStyle style, String path) =>
+    switch (block) {
+      md.ParagraphMdBlock(:final inlines) => _Inlines(
+        inlines: inlines,
+        style: style.body,
+        markdown: style,
+      ),
+      md.HeadingMdBlock(:final level, :final inlines) => Semantics(
+        header: true,
+        child: _Inlines(
+          inlines: inlines,
+          style: style.heading(level),
+          markdown: style,
+        ),
+      ),
+      md.QuoteMdBlock(:final blocks) => _Quote(
+        blocks: blocks,
+        style: style,
+        path: path,
+      ),
+      md.ListMdBlock(:final start, :final items) => _List(
+        start: start,
+        items: items,
+        style: style,
+        path: path,
+      ),
+      md.CodeMdBlock(:final lang, :final text) => CodeBlock(
+        lang: lang,
+        text: text,
+        path: path,
+        colors: style.codeColors,
+      ),
+      md.TableMdBlock(:final align, :final head, :final rows) => _Table(
+        align: align,
+        head: head,
+        rows: rows,
+        style: style,
+      ),
+      md.RuleMdBlock() => Padding(
+        padding: const EdgeInsets.symmetric(vertical: Space.s200),
+        child: Divider(color: style.palette.border),
+      ),
+      md.FootnotesMdBlock(:final notes) => _Footnotes(
+        notes: notes,
+        style: style,
+        path: path,
+      ),
+    };
 
-/// Blocks inside a quote or a list item, spaced as at the top level.
-Widget _blocks(List<md.MdBlock> blocks, MarkdownStyle style) => Column(
-  crossAxisAlignment: CrossAxisAlignment.stretch,
-  children: [
-    for (final (i, block) in blocks.indexed)
-      _BlockSpacing(first: i == 0, block: block, child: _block(block, style)),
-  ],
-);
+/// Blocks inside a quote or a list item at `path`, spaced as at the top
+/// level.
+Widget _blocks(List<md.MdBlock> blocks, MarkdownStyle style, String path) =>
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, block) in blocks.indexed)
+          _BlockSpacing(
+            first: i == 0,
+            block: block,
+            child: _block(block, style, "$path.$i"),
+          ),
+      ],
+    );
 
 /// A run of inlines, as one selectable paragraph. Owns its links' tap
 /// recognizers.
@@ -559,10 +595,13 @@ String? pageLink(String url) {
 }
 
 class _Quote extends StatelessWidget {
-  const _Quote({required this.blocks, required this.style});
+  const _Quote({required this.blocks, required this.style, required this.path});
 
   final List<md.MdBlock> blocks;
   final MarkdownStyle style;
+
+  /// As `_block`'s.
+  final String path;
 
   @override
   Widget build(BuildContext context) {
@@ -579,7 +618,7 @@ class _Quote extends StatelessWidget {
       decoration: BoxDecoration(
         border: Border(left: BorderSide(color: p.border, width: 3)),
       ),
-      child: _blocks(this.blocks, quoted),
+      child: _blocks(this.blocks, quoted, this.path),
     );
   }
 }
@@ -589,6 +628,7 @@ class _List extends StatelessWidget {
     required this.start,
     required this.items,
     required this.style,
+    required this.path,
     this.keys,
   });
 
@@ -596,6 +636,9 @@ class _List extends StatelessWidget {
   final int? start;
   final List<md.ListItem> items;
   final MarkdownStyle style;
+
+  /// As `_block`'s.
+  final String path;
 
   /// The items' keys, if they have them.
   final List<Key>? keys;
@@ -642,7 +685,9 @@ class _List extends StatelessWidget {
                     child: marker(i, item),
                   ),
                 ),
-                Expanded(child: _blocks(item.blocks, this.style)),
+                Expanded(
+                  child: _blocks(item.blocks, this.style, "${this.path}.$i"),
+                ),
               ],
             ),
           ),
@@ -654,10 +699,17 @@ class _List extends StatelessWidget {
 /// The footnotes' notes, as a numbered list under a thin rule, in smaller,
 /// quieter text.
 class _Footnotes extends StatelessWidget {
-  const _Footnotes({required this.notes, required this.style});
+  const _Footnotes({
+    required this.notes,
+    required this.style,
+    required this.path,
+  });
 
   final List<List<md.MdBlock>> notes;
   final MarkdownStyle style;
+
+  /// As `_block`'s.
+  final String path;
 
   @override
   Widget build(BuildContext context) {
@@ -682,6 +734,7 @@ class _Footnotes extends StatelessWidget {
         start: 1,
         items: [for (final note in this.notes) md.ListItem(blocks: note)],
         style: quiet,
+        path: this.path,
         keys: [
           for (var number = 1; number <= this.notes.length; number++)
             markdown.note(number),
@@ -691,19 +744,26 @@ class _Footnotes extends StatelessWidget {
   }
 }
 
-/// A code block: its language, a copy button, and the code, which scrolls
-/// sideways rather than wrapping, faded where it is cut. The code is in
-/// colour where its language is known.
+/// A code block: its language, Wrap and Copy buttons, and the code, which
+/// scrolls sideways, faded where it is cut, until Wrap wraps it. Wrap shows
+/// only while a line is cut, or they wrap, which the block keeps as
+/// [Markdown.blockKey] says. The code is in colour where its language is
+/// known.
 class CodeBlock extends StatelessWidget {
   const CodeBlock({
     super.key,
     required this.lang,
     required this.text,
+    required this.path,
     this.colors,
   });
 
   final String? lang;
   final String text;
+
+  /// Where it is in its markdown, as `_block`'s, by which it keeps whether
+  /// it wraps.
+  final String path;
 
   /// The tokens' colours, or null to show the code plain.
   final LxCodeColors? colors;
@@ -716,56 +776,71 @@ class CodeBlock extends StatelessWidget {
         : this.text;
     final colors = this.colors;
     final tokens = colors == null ? null : highlight(this.lang, code, colors);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: p.sunken,
-        borderRadius: BorderRadius.circular(LxRadius.r300),
-        border: Border.all(color: p.border),
+    final blockKey = context
+        .findAncestorWidgetOfExactType<Markdown>()
+        ?.blockKey;
+    // Wrap stands out while it is on.
+    ButtonStyle buttonStyle({bool on = false}) => TextButton.styleFrom(
+      foregroundColor: on ? p.foreground : p.fgSecondary,
+      backgroundColor: on ? p.foreground.withValues(alpha: 0.07) : null,
+      visualDensity: VisualDensity.compact,
+      textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size100),
+    );
+    return WrappableLines(
+      storageId: blockKey == null ? null : (CodeBlock, blockKey, this.path),
+      padding: const EdgeInsets.fromLTRB(Space.s300, 0, Space.s300, Space.s300),
+      builder: (context, wrap, lines) => DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.sunken,
+          borderRadius: BorderRadius.circular(LxRadius.r300),
+          border: Border.all(color: p.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Space.s300, 2, 2, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      this.lang ?? "",
+                      style: Fonts.fontUI.copyWith(
+                        color: p.fgSecondary,
+                        fontSize: Fonts.size100,
+                      ),
+                    ),
+                  ),
+                  if (wrap != null)
+                    SelectionContainer.disabled(
+                      child: TextButton.icon(
+                        onPressed: wrap.toggle,
+                        style: buttonStyle(on: wrap.wrapped),
+                        icon: const Icon(LxIcons.wrap, size: 14),
+                        label: Semantics(
+                          selected: wrap.wrapped,
+                          child: const Text("Wrap"),
+                        ),
+                      ),
+                    ),
+                  SelectionContainer.disabled(
+                    child: TextButton.icon(
+                      onPressed: () => copyText(context, code, what: "Code"),
+                      style: buttonStyle(),
+                      icon: const Icon(LxIcons.copy, size: 14),
+                      label: const Text("Copy"),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            lines,
+          ],
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(Space.s300, 2, 2, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    this.lang ?? "",
-                    style: Fonts.fontUI.copyWith(
-                      color: p.fgSecondary,
-                      fontSize: Fonts.size100,
-                    ),
-                  ),
-                ),
-                SelectionContainer.disabled(
-                  child: TextButton.icon(
-                    onPressed: () => copyText(context, code, what: "Code"),
-                    style: TextButton.styleFrom(
-                      foregroundColor: p.fgSecondary,
-                      visualDensity: VisualDensity.compact,
-                      textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size100),
-                    ),
-                    icon: const Icon(LxIcons.copy, size: 14),
-                    label: const Text("Copy"),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          SidewaysScroll(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s300,
-              0,
-              Space.s300,
-              Space.s300,
-            ),
-            child: Text.rich(
-              tokens ?? TextSpan(text: code),
-              style: Fonts.fontMono.copyWith(color: p.foreground),
-            ),
-          ),
-        ],
+      child: Text.rich(
+        tokens ?? TextSpan(text: code),
+        style: Fonts.fontMono.copyWith(color: p.foreground),
       ),
     );
   }

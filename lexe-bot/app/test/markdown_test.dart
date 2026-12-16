@@ -39,7 +39,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
     show UrlLauncherPlatform;
 
 import 'fake_clock.dart' show FakeClock;
-import 'fixtures.dart' show RecordingLauncher;
+import 'fixtures.dart' show RecordingLauncher, copies;
 
 Future<void> pumpMarkdown(
   WidgetTester tester,
@@ -997,6 +997,151 @@ void main() {
     ], width: 360);
     await tester.pump();
     expect(find.byType(ShaderMask), findsNothing);
+  });
+
+  group("a code block's Wrap", () {
+    const long =
+        "curl -fsSL https://lexe.example/install.sh | sh -s -- --home cloud";
+
+    /// The `i`th code block's button labelled `label`.
+    Finder buttonOf(String label, [int i = 0]) => find.descendant(
+      of: find.byType(CodeBlock).at(i),
+      matching: find.widgetWithText(TextButton, label),
+    );
+
+    /// The code `text`, as drawn.
+    Finder codeOf(String text) => find.text(text, findRichText: true);
+
+    /// Whether the code `text` scrolls sideways, rather than wrapping.
+    bool scrolls(WidgetTester tester, String text) => find
+        .ancestor(of: codeOf(text), matching: find.byType(SidewaysScroll))
+        .evaluate()
+        .isNotEmpty;
+
+    testWidgets("shows, before Copy, only where a line is cut", (tester) async {
+      await pumpMarkdown(tester, const [
+        CodeMdBlock(lang: "sh", text: "ls ~/notes\n"),
+        CodeMdBlock(lang: "sh", text: "$long\n"),
+      ], width: 400);
+      await tester.pumpAndSettle();
+      expect(buttonOf("Wrap"), findsNothing);
+      expect(buttonOf("Wrap", 1), findsOneWidget);
+      expect(
+        tester.getTopRight(buttonOf("Wrap", 1)).dx,
+        lessThanOrEqualTo(tester.getTopLeft(buttonOf("Copy", 1)).dx),
+      );
+    });
+
+    testWidgets("wraps its block's lines, then lets them scroll again", (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      await pumpMarkdown(tester, const [
+        CodeMdBlock(lang: "sh", text: long),
+        CodeMdBlock(lang: "sh", text: "echo $long"),
+      ], width: 400);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(buttonOf("Wrap")),
+        isSemantics(isSelected: false),
+      );
+
+      await tester.tap(buttonOf("Wrap"));
+      await tester.pumpAndSettle();
+      expect(scrolls(tester, long), isFalse);
+      expect(tester.getSize(codeOf(long)).width, lessThanOrEqualTo(400));
+      // No line is cut now, and the button stays, on.
+      expect(
+        tester.getSemantics(buttonOf("Wrap")),
+        isSemantics(isSelected: true),
+      );
+      // The other block is as it was.
+      expect(scrolls(tester, "echo $long"), isTrue);
+
+      await tester.tap(buttonOf("Wrap"));
+      await tester.pumpAndSettle();
+      expect(scrolls(tester, long), isTrue);
+      expect(
+        tester.getSemantics(buttonOf("Wrap")),
+        isSemantics(isSelected: false),
+      );
+      semantics.dispose();
+    });
+
+    testWidgets("breaks a word too long for a line", (tester) async {
+      final word = "a" * 300;
+      await pumpMarkdown(tester, [CodeMdBlock(lang: null, text: word)]);
+      await tester.pumpAndSettle();
+      final line = tester.getSize(codeOf(word)).height;
+
+      await tester.tap(buttonOf("Wrap"));
+      await tester.pumpAndSettle();
+      final wrapped = tester.getSize(codeOf(word));
+      expect(wrapped.width, lessThanOrEqualTo(800));
+      expect(wrapped.height, greaterThanOrEqualTo(3 * line));
+    });
+
+    testWidgets("copies and selects a wrapped block's code as written", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      SelectedContent? selected;
+      final word = "a" * 300;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: SelectionArea(
+              onSelectionChanged: (content) => selected = content,
+              child: Markdown(blocks: [CodeMdBlock(lang: null, text: word)]),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf("Wrap"));
+      await tester.pumpAndSettle();
+
+      await tester.tap(buttonOf("Copy"));
+      await tester.pumpAndSettle();
+      expect(copied, [word]);
+
+      final code = tester.getRect(codeOf(word));
+      final gesture = await tester.startGesture(
+        code.topLeft,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await gesture.moveTo(code.bottomRight - const Offset(1, 1));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(selected?.plainText, word);
+    });
+
+    testWidgets("stays wrapped as its reply streams", (tester) async {
+      await pumpMarkdown(
+        tester,
+        const [CodeMdBlock(lang: "sh", text: long)],
+        width: 400,
+        streaming: true,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf("Wrap"));
+      await tester.pumpAndSettle();
+
+      await pumpMarkdown(
+        tester,
+        const [CodeMdBlock(lang: "sh", text: "$long\nls")],
+        width: 400,
+        streaming: true,
+      );
+      await pumpMarkdown(tester, const [
+        CodeMdBlock(lang: "sh", text: "$long\nls"),
+      ], width: 400);
+      await tester.pumpAndSettle();
+      expect(scrolls(tester, "$long\nls"), isFalse);
+      expect(buttonOf("Wrap"), findsOneWidget);
+    });
   });
 
   testWidgets("renders rules", (tester) async {

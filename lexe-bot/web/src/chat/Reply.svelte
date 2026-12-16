@@ -16,12 +16,15 @@ import { REPORT } from "./report";
  * it; while it streams, only its versions.
  */
 let {
+  key,
   chat,
   content,
   running,
   endsTurn,
   effectsAfter,
 }: {
+  /** The chat block's key: see `Markdown`'s. */
+  key: string;
   chat: string;
   content: Extract<BlockContent, { kind: "assistant" }>;
   /** A turn runs, which Regenerate waits for. */
@@ -56,6 +59,7 @@ async function fork() {
       blocks={content.markdown}
       streaming={content.streaming}
       breaks
+      {key}
     />
   {/if}
   {#if content.streaming}
