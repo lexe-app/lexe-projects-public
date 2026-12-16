@@ -323,17 +323,16 @@ describe("the connected wallet", () => {
   });
 
   it("says what a connection lets lexe.bot do, as the offer says", () => {
-    const lead =
+    const hint =
       "A connected wallet lets lexe.bot charge it: for the plan's months " +
-      "once you pay for the plan with it, and for the top-ups you ask for. ";
-    const nwc = "; an NWC wallet charges up to the budget you set in it.";
-    expect(connectHint(credits())).toBe(
-      `${lead}A Lexe wallet can't limit a connection yet${nwc}`,
-    );
+      "once you pay for the plan with it, and for the top-ups you ask for. " +
+      "You can limit this with a budget in your wallet. Most wallets count " +
+      "Lightning fees toward it, so leave a little room.";
+    expect(connectHint(credits())).toBe(hint);
     const offer = { ...credits().offer, lexe_read_only: true };
     expect(connectHint(credits({ offer }))).toBe(
-      `${lead}A Lexe wallet connects read only here, so staging can't ` +
-        `charge it${nwc}`,
+      `${hint} A Lexe wallet connects read only here, so staging can't ` +
+        "charge it.",
     );
   });
 

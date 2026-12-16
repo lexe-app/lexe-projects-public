@@ -458,12 +458,15 @@ String nwcName(NwcWallet wallet) => switch (wallet) {
 
 /// Under the wallets to connect: what a connection lets lexe.bot do.
 String connectHint(OfferView offer) {
-  final lexe = offer.lexeReadOnly
-      ? "A Lexe wallet connects read only here, so staging can't charge it"
-      : "A Lexe wallet can't limit a connection yet";
-  return "A connected wallet lets lexe.bot charge it: for the plan's months "
+  const hint =
+      "A connected wallet lets lexe.bot charge it: for the plan's months "
       "once you pay for the plan with it, and for the top-ups you ask for. "
-      "$lexe; an NWC wallet charges up to the budget you set in it.";
+      "You can limit this with a budget in your wallet. Most wallets count "
+      "Lightning fees toward it, so leave a little room.";
+  return offer.lexeReadOnly
+      ? "$hint A Lexe wallet connects read only here, so staging can't "
+            "charge it."
+      : hint;
 }
 
 /// What a connect flow asks for again: the same connection, unless the flow

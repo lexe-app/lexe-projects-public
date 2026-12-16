@@ -97,8 +97,8 @@ describe("the wallet card", () => {
       "Connect a Lightning wallet to pay for the plan and top-ups in bitcoin.",
       "A connected wallet lets lexe.bot charge it: for the plan's months " +
         "once you pay for the plan with it, and for the top-ups you ask for. " +
-        "A Lexe wallet can't limit a connection yet; an NWC wallet charges " +
-        "up to the budget you set in it.",
+        "You can limit this with a budget in your wallet. Most wallets count " +
+        "Lightning fees toward it, so leave a little room.",
     ]);
     expect(text()).toMatch(/^Bitcoin wallet /);
     expect(text()).not.toContain("Paste a connection string");
@@ -398,8 +398,9 @@ describe("the wallet card", () => {
     expect(lines()).toContain(
       "A connected wallet lets lexe.bot charge it: for the plan's months " +
         "once you pay for the plan with it, and for the top-ups you ask for. " +
-        "A Lexe wallet connects read only here, so staging can't charge it; " +
-        "an NWC wallet charges up to the budget you set in it.",
+        "You can limit this with a budget in your wallet. Most wallets count " +
+        "Lightning fees toward it, so leave a little room. A Lexe " +
+        "wallet connects read only here, so staging can't charge it.",
     );
     click("Lexe");
     expect(sent).toEqual([{ kind: "connect_lexe" }]);

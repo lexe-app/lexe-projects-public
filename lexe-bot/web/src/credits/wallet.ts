@@ -238,14 +238,15 @@ export function walletLines(wallet: WalletView, now = Date.now()): string[] {
 
 /** Under the wallets to connect: what a connection lets lexe.bot do. */
 export function connectHint({ offer }: CreditsView): string {
-  const lexe = offer.lexe_read_only
-    ? "A Lexe wallet connects read only here, so staging can't charge it"
-    : "A Lexe wallet can't limit a connection yet";
-  return (
+  const hint =
     "A connected wallet lets lexe.bot charge it: for the plan's months " +
     "once you pay for the plan with it, and for the top-ups you ask for. " +
-    `${lexe}; an NWC wallet charges up to the budget you set in it.`
-  );
+    "You can limit this with a budget in your wallet. Most wallets count " +
+    "Lightning fees toward it, so leave a little room.";
+  return offer.lexe_read_only
+    ? `${hint} A Lexe wallet connects read only here, so staging can't ` +
+        "charge it."
+    : hint;
 }
 
 /** Beside "Disconnect", while the wallet renews the plan: what follows. */

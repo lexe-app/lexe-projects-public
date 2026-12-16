@@ -368,8 +368,8 @@ void main() {
         find.text(
           "A connected wallet lets lexe.bot charge it: for the plan's months "
           "once you pay for the plan with it, and for the top-ups you ask "
-          "for. A Lexe wallet can't limit a connection yet; an NWC wallet "
-          "charges up to the budget you set in it.",
+          "for. You can limit this with a budget in your wallet. Most wallets "
+          "count Lightning fees toward it, so leave a little room.",
         ),
         findsOneWidget,
       );
@@ -435,8 +435,9 @@ void main() {
         find.text(
           "A connected wallet lets lexe.bot charge it: for the plan's months "
           "once you pay for the plan with it, and for the top-ups you ask "
-          "for. A Lexe wallet connects read only here, so staging can't "
-          "charge it; an NWC wallet charges up to the budget you set in it.",
+          "for. You can limit this with a budget in your wallet. Most wallets "
+          "count Lightning fees toward it, so leave a little room. A "
+          "Lexe wallet connects read only here, so staging can't charge it.",
         ),
         findsOneWidget,
       );
