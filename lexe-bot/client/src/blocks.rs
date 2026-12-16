@@ -352,6 +352,12 @@ impl Renderer<'_> {
                 && let Some(slot) = branches_mut(&mut turn[i].content)
             {
                 *slot = Some(versions);
+                // They show on the call's own line.
+                if let BlockContent::ToolCall { repeats, .. } =
+                    &mut turn[i].content
+                {
+                    *repeats = None;
+                }
             }
         }
     }
@@ -546,9 +552,18 @@ impl Renderer<'_> {
             false => status,
         };
         let output = result
-            .map(|(output, _)| output.iter().filter_map(output_part).collect())
+            .map(|(output, _)| {
+                output.iter().filter_map(output_part).collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         let title = self.title(node.id, name, input, titled);
+        let branches = self.own_branches(node);
+        // A call with versions or an answer shows them on its own line.
+        let quiet = status == ToolStatus::Done
+            && approval.is_none()
+            && branches.is_none()
+            && output.iter().all(|p| matches!(p, OutputPart::Text { .. }));
+        let repeats = quiet.then(|| repeats(name, input, &title));
         self.push(
             node.id.to_string(),
             Some(node.at),
@@ -556,13 +571,14 @@ impl Renderer<'_> {
                 node: node.id.to_string(),
                 name: Some(name.to_owned()),
                 title,
+                repeats,
                 input: input.to_owned(),
                 status,
                 exit_code,
                 working_since: None,
                 output,
                 watch: self.cloud && LiveView::shows_tool(name),
-                branches: self.own_branches(node),
+                branches,
             },
         );
 
@@ -998,6 +1014,7 @@ fn live_block(
                 node: node.clone(),
                 name,
                 title,
+                repeats: None,
                 input: live.tool_input.clone(),
                 status,
                 exit_code: None,
@@ -1057,6 +1074,20 @@ fn running(block: &Block) -> bool {
             ..
         }
     )
+}
+
+/// What a finished call of tool `name` with arguments `input`, titled
+/// `title`, shares with the next if they did the same thing: the title's
+/// action, and for a command the whole command, not the title's cut one.
+fn repeats(name: &str, input: &str, title: &ToolTitle) -> String {
+    let action = &title.action;
+    if name != "shell" {
+        return action.clone();
+    }
+    let args = serde_json::from_str::<serde_json::Value>(input).ok();
+    let command = args.as_ref().and_then(|args| args.get("command")?.as_str());
+    // An action is on one line, so no other tool's is the same.
+    format!("{action}\n{}", command.unwrap_or_default())
 }
 
 /// The approval of tool call `node` in `rest`, the path after it: whether it
@@ -3307,6 +3338,200 @@ pub(crate) mod test {
         assert_eq!(titles, [running.clone(), running]);
     }
 
+    /// Writes call `n` of tool `name` with arguments `input`, and as node
+    /// `n + 1` its result of `output`, unless none.
+    fn called(
+        log: &mut Log,
+        n: u8,
+        (name, input): (&str, &str),
+        output: Option<(Vec<Part>, bool)>,
+    ) {
+        let call = Payload::ToolCall {
+            call: format!("call_{n}"),
+            name: name.to_owned(),
+            input: input.to_owned(),
+            gate: None,
+            reason: None,
+        };
+        log.node(id(n), call, None);
+        let Some((output, is_error)) = output else {
+            return;
+        };
+        let result = Payload::ToolResult {
+            call: format!("call_{n}"),
+            output,
+            is_error,
+        };
+        log.node(id(n + 1), result, None);
+    }
+
+    /// A result of text alone.
+    fn said(text: &str) -> Option<(Vec<Part>, bool)> {
+        let text = text.to_owned();
+        Some((vec![Part::Text { text }], false))
+    }
+
+    /// What each call shares with the next if they did the same thing.
+    fn repeated(log: &mut Log) -> Vec<Option<String>> {
+        log.blocks()
+            .into_iter()
+            .filter_map(|block| match block.content {
+                BlockContent::ToolCall { repeats, .. } => Some(repeats),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Calls did the same thing if their titles' actions are the same,
+    /// whatever they acted on, and whichever tool made them; commands only
+    /// if they are the same command, though their titles cut both alike.
+    #[test]
+    fn calls_that_did_the_same_thing_repeat() {
+        let long = |end: &str| format!("echo {}{end}", "a".repeat(250));
+        let (one, two) = (long("1"), long("2"));
+        let command = |command: &str| {
+            serde_json::json!({ "command": command }).to_string()
+        };
+        let calls = [
+            ("create_event", r#"{"title":"Standup"}"#.to_owned()),
+            ("create_event", r#"{"title":"Lunch"}"#.to_owned()),
+            ("read", r#"{"path":"notes.md"}"#.to_owned()),
+            ("read_page", r#"{"url":"https://example.com"}"#.to_owned()),
+            ("shell", command("npm test")),
+            ("shell", command("npm test")),
+            ("shell", command("git status")),
+            ("shell", command(&one)),
+            ("shell", command(&two)),
+        ];
+        let mut log = started();
+        for ((name, input), n) in calls.iter().zip((3..).step_by(2)) {
+            called(&mut log, n, (name, input), said("Done"));
+        }
+
+        let titles = log
+            .blocks()
+            .into_iter()
+            .filter_map(|block| match block.content {
+                BlockContent::ToolCall { title, .. } => Some(title),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(titles[7], titles[8]);
+        let repeats = [
+            "Added an event".to_owned(),
+            "Added an event".to_owned(),
+            "Read".to_owned(),
+            "Read".to_owned(),
+            "Ran\nnpm test".to_owned(),
+            "Ran\nnpm test".to_owned(),
+            "Ran\ngit status".to_owned(),
+            format!("Ran\n{one}"),
+            format!("Ran\n{two}"),
+        ];
+        assert_eq!(repeated(&mut log), repeats.map(Some));
+    }
+
+    /// Only a call that finished well repeats: done, with text alone or
+    /// nothing, and not asked first. One that failed, gave back a file, was
+    /// denied or allowed, runs or waits shows its own line.
+    #[test]
+    fn only_a_call_that_finished_well_repeats() {
+        let read = ("read", r#"{"path":"notes.md"}"#);
+        let asked = |n: u8| Payload::ToolCall {
+            call: format!("call_{n}"),
+            name: read.0.to_owned(),
+            input: read.1.to_owned(),
+            gate: Some(Gate::Approval),
+            reason: None,
+        };
+        let answer = |n: u8, allow| Payload::Approval {
+            call: id(n),
+            allow,
+            sig: None,
+        };
+        let file = Part::Blob {
+            blob: picture_blob(1, "image/png", 10),
+        };
+        let mut log = started();
+        called(&mut log, 3, read, said("Notes"));
+        called(&mut log, 5, read, Some((Vec::new(), false)));
+        called(&mut log, 7, read, Some((Vec::new(), true)));
+        called(&mut log, 9, read, Some((vec![file], false)));
+        log.node(id(11), asked(11), None);
+        log.node(id(12), answer(11, false), None);
+        log.node(id(13), asked(13), None);
+        log.node(id(14), answer(13, true), None);
+        let result = Payload::ToolResult {
+            call: "call_13".to_owned(),
+            output: said("Notes").unwrap().0,
+            is_error: false,
+        };
+        log.node(id(15), result, None);
+        called(&mut log, 16, read, None);
+        log.node(id(17), asked(17), None);
+
+        let statuses = log
+            .blocks()
+            .into_iter()
+            .filter_map(|block| match block.content {
+                BlockContent::ToolCall { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let shown = [
+            ToolStatus::Done,
+            ToolStatus::Done,
+            ToolStatus::Failed,
+            ToolStatus::Done,
+            ToolStatus::Denied,
+            ToolStatus::Done,
+            ToolStatus::Running,
+            ToolStatus::Waiting,
+        ];
+        assert_eq!(statuses, shown);
+        let read = Some("Read".to_owned());
+        let repeats = [read.clone(), read, None, None, None, None, None, None];
+        assert_eq!(repeated(&mut log), repeats);
+    }
+
+    /// A call that shows versions shows its own line: its own, as one of
+    /// two calls after the same result, or its turn's, as the last call of
+    /// a turn with no reply.
+    #[test]
+    fn a_call_with_versions_shows_its_own_line() {
+        let node = |n: u8| id(n).to_string();
+        let read = ("read", r#"{"path":"notes.md"}"#);
+        let calls = |log: &mut Log| {
+            let blocks = log.blocks().into_iter();
+            blocks
+                .filter(|b| matches!(b.content, BlockContent::ToolCall { .. }))
+                .map(|block| block.key)
+                .collect::<Vec<_>>()
+        };
+        let mut log = started();
+        called(&mut log, 3, read, said("Notes"));
+        called(&mut log, 5, read, said("Notes"));
+        show_head(&mut log, id(4));
+        called(&mut log, 7, read, said("Notes"));
+        assert_eq!(calls(&mut log), [node(3), node(7)]);
+        assert_eq!(repeated(&mut log), [Some("Read".to_owned()), None]);
+
+        let mut log = started();
+        let sent = ask_turn(&mut log, message("Look"));
+        log.user(id(3), "Look", sent);
+        called(&mut log, 4, read, said("Notes"));
+        called(&mut log, 6, read, said("Notes"));
+        ack(&mut log, sent, Outcome::Done);
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(3) });
+        show_head(&mut log, id(3));
+        log.assistant(id(8), "Found it", "");
+        ack(&mut log, again, Outcome::Done);
+        show_head(&mut log, id(7));
+        assert_eq!(calls(&mut log), [node(4), node(6)]);
+        assert_eq!(versions(&mut log), [(node(6), of(0, 2, None, Some(8)))]);
+        assert_eq!(repeated(&mut log), [Some("Read".to_owned()), None]);
+    }
+
     /// A session speaks only for its own home's chats, and what it streams
     /// stays streaming until the log has its node: after the run ends, for
     /// a while, then it goes.
@@ -3901,6 +4126,7 @@ pub(crate) mod test {
                 node: id(4).to_string(),
                 name: name.map(str::to_owned),
                 title: ToolTitle::of(name, input, ToolStatus::Writing, None),
+                repeats: None,
                 input: input.to_owned(),
                 status: ToolStatus::Writing,
                 exit_code: None,

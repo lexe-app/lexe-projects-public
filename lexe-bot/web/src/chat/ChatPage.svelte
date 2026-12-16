@@ -1,10 +1,6 @@
 <script lang="ts">
 import { type Snippet, untrack } from "svelte";
-import type {
-  Block,
-  HomeView,
-  HostCheckView,
-} from "../../wasm/lexe_bot_wasm.js";
+import type { HomeView, HostCheckView } from "../../wasm/lexe_bot_wasm.js";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { paidWords } from "../credits/payment";
@@ -16,6 +12,9 @@ import {
   effectsAfter,
   endsTurn,
   foldApprovals,
+  foldRepeats,
+  type Line,
+  type Stack,
   tryAgainFrom,
   versionPlace,
 } from "../lib/blocks";
@@ -45,6 +44,7 @@ import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import RenameField from "./RenameField.svelte";
 import { chatMarker } from "./run";
+import StackView from "./StackView.svelte";
 import { switched } from "./switched";
 import VirtualList from "./VirtualList.svelte";
 import { openLiveView } from "./watch";
@@ -80,13 +80,17 @@ interface Status {
 }
 
 /**
- * A row of the list: a block, at its index in the blocks, what the agent is
- * doing after them, or the cloud home's verified line before them.
+ * A row of the list: a block, at its index in the blocks, calls in a row
+ * that did the same thing, what the agent is doing after them, or the cloud
+ * home's verified line before them.
  */
 type Row =
-  | { key: string; block: Block; at: number }
+  | Line
+  | Stack
   | { key: "status"; status: Status }
   | { key: "verified"; check: HostCheckView };
+
+const rowKey = (row: Row) => ("block" in row ? row.block.key : row.key);
 
 const SUGGESTIONS = [
   "Find this week's top science news",
@@ -205,11 +209,7 @@ const status = $derived.by((): Status | null => {
 });
 
 const rows = $derived.by((): Row[] => {
-  const rows: Row[] = blocks.map((block, at) => ({
-    key: block.key,
-    block,
-    at,
-  }));
+  const rows: Row[] = foldRepeats(blocks);
   if (check) rows.unshift({ key: "verified", check });
   if (status) rows.push({ key: "status", status });
   return rows;
@@ -303,11 +303,25 @@ $effect.pre(() => {
 
 // Which blocks are open or collapsed is the open chat's alone. Each update of
 // the chat replaces its view, as when a turn starts, so this follows its id.
+// Before the jump below, which may open a stack.
 const chatId = $derived(chat?.id);
-$effect(() => {
+$effect.pre(() => {
   void chatId;
   expanded.clear();
   switched.to = null;
+});
+
+// A jump to a block inside a stack goes to the stack, opened.
+$effect.pre(() => {
+  const to = jump;
+  if (!to) return;
+  const stack = rows.find(
+    (row): row is Stack =>
+      "lines" in row && row.lines.some(({ block }) => block.key === to.key),
+  );
+  if (!stack) return;
+  expanded.set(stack.key, true);
+  jump = { ...to, key: stack.key };
 });
 
 // After a switch of versions, the message they hang from shows at the top of
@@ -422,10 +436,27 @@ $effect.pre(() => {
   <div class="body">
     {#if chat}
       {#key chat.id}
+        {#snippet line({ block, at }: Line)}
+          <BlockView
+            {block}
+            chat={chat.id}
+            {running}
+            halted={chat.run === "halted"}
+            endsTurn={endsTurn(blocks, at)}
+            effectsAfter={() => effectsAfter(blocks, at)}
+            answer={block.content.kind === "tool_call"
+              ? folded.answers.get(block.content.node)
+              : undefined}
+            turnMessage={block.content.kind === "turn_end"
+              ? tryAgainFrom(blocks, at)
+              : null}
+            oncontinue={at === blocks.length - 1 ? sendContinue : null}
+          />
+        {/snippet}
         <VirtualList
           bind:this={list}
           items={rows}
-          key={(row) => row.key}
+          key={rowKey}
           label="Messages"
           bind:atEnd
           bind:jump={
@@ -435,22 +466,9 @@ $effect.pre(() => {
         >
           {#snippet row(row)}
             {#if "block" in row}
-              {@const at = row.at}
-              <BlockView
-                block={row.block}
-                chat={chat.id}
-                {running}
-                halted={chat.run === "halted"}
-                endsTurn={endsTurn(blocks, at)}
-                effectsAfter={() => effectsAfter(blocks, at)}
-                answer={row.block.content.kind === "tool_call"
-                  ? folded.answers.get(row.block.content.node)
-                  : undefined}
-                turnMessage={row.block.content.kind === "turn_end"
-                  ? tryAgainFrom(blocks, at)
-                  : null}
-                oncontinue={at === blocks.length - 1 ? sendContinue : null}
-              />
+              {@render line(row)}
+            {:else if "lines" in row}
+              <StackView stack={row} {line} />
             {:else if "check" in row}
               <p class="verified-row"><VerifiedLine check={row.check} /></p>
             {:else}

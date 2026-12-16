@@ -229,6 +229,7 @@ class BlockView extends StatelessWidget {
     required this.actions,
     required this.last,
     this.editing = false,
+    this.stacked = false,
   });
 
   final ValueListenable<Block> block;
@@ -240,6 +241,9 @@ class BlockView extends StatelessWidget {
   /// The user message is being edited.
   final bool editing;
 
+  /// A line of a [StackView], which sets it out.
+  final bool stacked;
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: this.block,
@@ -248,14 +252,10 @@ class BlockView extends StatelessWidget {
       // answer.
       ApprovalBlockContent(state: AnsweredApprovalState()) =>
         const SizedBox.shrink(),
-      _ => Padding(
+      _ when this.stacked => this.content(block),
+      _ => _BlockRow(
         padding: _padding(block.content),
-        child: ReadableWidth(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.s400),
-            child: this.content(block),
-          ),
-        ),
+        child: this.content(block),
       ),
     },
   );
@@ -367,6 +367,193 @@ EdgeInsets _padding(BlockContent content) => switch (content) {
   ),
   _ => const EdgeInsets.symmetric(vertical: Space.s200),
 };
+
+/// A row of the chat's list, `padding` around it, in the chat's width.
+class _BlockRow extends StatelessWidget {
+  const _BlockRow({required this.padding, required this.child});
+
+  final EdgeInsets padding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: this.padding,
+    child: ReadableWidth(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+        child: this.child,
+      ),
+    ),
+  );
+}
+
+// --- Calls in a row that did the same thing --- //
+
+/// A row of a chat's list, as its blocks from `start` to before `end`: one
+/// block, or three or more calls in a row that did the same thing, with the
+/// thoughts between them, which a [StackView] shows as one line.
+typedef BlockRow = ({int start, int end});
+
+/// The fewest calls in a row that fold into a stack.
+const fewestRepeats = 3;
+
+/// The rows of a chat whose blocks show `contents`, in order: each block
+/// alone, but each run of calls that share their `repeats`, with the
+/// thoughts between them, as one row if it has [fewestRepeats] calls. Any
+/// other block ends a run.
+List<BlockRow> foldRepeats(List<BlockContent> contents) {
+  final rows = <BlockRow>[];
+  for (var at = 0; at < contents.length;) {
+    final end = _runEnd(contents, at);
+    final calls = contents.getRange(at, end).where((c) => _repeats(c) != null);
+    if (calls.length >= fewestRepeats) {
+      rows.add((start: at, end: end));
+    } else {
+      // Each call after the first would start a shorter run.
+      rows.addAll([for (var i = at; i < end; i++) (start: i, end: i + 1)]);
+    }
+    at = end;
+  }
+  return rows;
+}
+
+/// Where the run that starts at `start` ends: after its last call, as a
+/// thought after it isn't of it. A block that starts none ends its own.
+int _runEnd(List<BlockContent> contents, int start) {
+  final same = _repeats(contents[start]);
+  if (same == null) return start + 1;
+  var end = start + 1;
+  for (var i = end; i < contents.length; i++) {
+    if (contents[i] is ReasoningBlockContent) continue;
+    if (_repeats(contents[i]) != same) break;
+    end = i + 1;
+  }
+  return end;
+}
+
+/// What a call shares with others that did the same thing, if it may fold.
+String? _repeats(BlockContent content) => switch (content) {
+  ToolCallBlockContent(:final repeats) => repeats,
+  _ => null,
+};
+
+/// Calls in a row that did the same thing, closed until the user opens it:
+/// how many, what they did, and what each did it to, once each, in a call's
+/// box; then, opened, each line under it as it shows outside a stack, the
+/// thoughts between them too.
+class StackView extends StatelessWidget {
+  const StackView({
+    super.key,
+    required this.stackKey,
+    required this.lines,
+    required this.actions,
+  });
+
+  /// Its first call's key, with `-stack`, by which it keeps whether it is
+  /// open as the run grows.
+  final String stackKey;
+
+  final List<ValueListenable<Block>> lines;
+  final BlockActions actions;
+
+  /// Opens stack `key` in the list's `storage`, as it next builds.
+  static void open(
+    BuildContext context,
+    PageStorageBucket storage,
+    String key,
+  ) => storage.writeState(context, true, identifier: (_Disclosure, key));
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge(this.lines),
+    builder: (context, _) {
+      final p = LxPalette.of(context);
+      final calls = [
+        for (final line in this.lines)
+          if (line.value.content case final ToolCallBlockContent call) call,
+      ];
+      final action = calls.first.title.action;
+      final detail = {for (final call in calls) ?call.title.detail};
+      return _BlockRow(
+        padding: const EdgeInsets.symmetric(vertical: Space.s200),
+        child: _Disclosure(
+          boxed: true,
+          label: "$action, ${calls.length} times",
+          header: Row(
+            children: [
+              _Count(count: calls.length),
+              const SizedBox(width: Space.s200),
+              Expanded(
+                child: _ToolTitleLine(
+                  title: ToolTitle(
+                    action: action,
+                    detail: detail.isEmpty ? null : detail.join(", "),
+                  ),
+                  waits: false,
+                ),
+              ),
+            ],
+          ),
+          child: Container(
+            margin: const EdgeInsets.only(top: Space.s200, left: Space.s200),
+            padding: const EdgeInsets.only(left: Space.s400),
+            decoration: BoxDecoration(
+              border: Border(left: BorderSide(color: p.border, width: 2)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: Space.s200,
+              children: [
+                for (final line in this.lines)
+                  BlockView(
+                    key: ValueKey(line.value.key),
+                    block: line,
+                    actions: this.actions,
+                    last: false,
+                    stacked: true,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// A stack's count, in a call's icon's place, on a filled square as wide for
+/// one or two digits, which grows for more.
+class _Count extends StatelessWidget {
+  const _Count({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      height: Space.s450,
+      constraints: const BoxConstraints(minWidth: Space.s500),
+      padding: const EdgeInsets.symmetric(horizontal: Space.s100),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: p.fgSecondary,
+        borderRadius: BorderRadius.circular(LxRadius.r200),
+      ),
+      child: Text(
+        "${this.count}",
+        maxLines: 1,
+        style: Fonts.fontUI.copyWith(
+          color: p.background,
+          fontSize: Fonts.size100,
+          fontVariations: [Fonts.weightSemiBold],
+          fontFeatures: const [FontFeature.tabularFigures()],
+          height: 1.0,
+        ),
+      ),
+    );
+  }
+}
 
 // --- Messages --- //
 
@@ -1276,22 +1463,37 @@ class BranchSwitcher extends StatelessWidget {
 
 // --- The agent's work --- //
 
-/// The key of the block `context` is in, if it is in a [BlockView].
-String? _blockKeyOf(BuildContext context) =>
-    context.findAncestorWidgetOfExactType<BlockView>()?.block.value.key;
+/// The key of the block or stack `context` is in, if it is in a [BlockView]
+/// or a [StackView]: the nearest, as a stack's lines are blocks.
+String? _blockKeyOf(BuildContext context) {
+  String? key;
+  context.visitAncestorElements((element) {
+    key = switch (element.widget) {
+      BlockView(:final block) => block.value.key,
+      StackView(:final stackKey) => stackKey,
+      _ => null,
+    };
+    return key == null;
+  });
+  return key;
+}
 
 /// Whether a part of a block is open: closed until the user opens it. In a
-/// [BlockView], whether the user opened or closed it is kept in the list's
+/// [BlockView] or a [StackView], whether it is open is kept in the list's
 /// [PageStorage] by the block's key and the widget's type, so that it
-/// outlives its widgets, as when the block scrolls out of the list and back.
-/// Two of a type in one block would share it.
+/// outlives its widgets, as when the block scrolls out of the list and back,
+/// and read from there as it builds, so that the list can open it. Two of a
+/// type in one block would share it.
 mixin _KeptOpen<T extends StatefulWidget> on State<T> {
   late final String? _blockKey = _blockKeyOf(this.context);
 
-  late bool open =
+  /// Whether it is open, while the list keeps it nowhere.
+  bool _open = false;
+
+  bool get open =>
       this._storage?.readState(this.context, identifier: this._storageId)
           as bool? ??
-      false;
+      this._open;
 
   /// The list's storage, unless it is outside a block.
   PageStorageBucket? get _storage =>
@@ -1302,55 +1504,86 @@ mixin _KeptOpen<T extends StatefulWidget> on State<T> {
   Object get _storageId => (T, this._blockKey);
 
   void toggle() {
-    this.setState(() => this.open = !this.open);
-    this._storage?.writeState(
-      this.context,
-      this.open,
-      identifier: this._storageId,
-    );
+    final open = !this.open;
+    this.setState(() => this._open = open);
+    this._storage?.writeState(this.context, open, identifier: this._storageId);
   }
+}
+
+/// Sent up the tree as the user presses a header to open or close what is
+/// under it, from the header's `context`, so that the chat's list holds the
+/// header still as its block resizes.
+class DisclosureToggled extends Notification {
+  const DisclosureToggled(this.context);
+
+  final BuildContext context;
 }
 
 /// A header that opens and closes what is under it, kept as [_KeptOpen]
 /// says.
 class _Disclosure extends StatefulWidget {
-  const _Disclosure({required this.header, required this.child});
+  const _Disclosure({
+    required this.header,
+    required this.child,
+    this.boxed = false,
+    this.label,
+  });
 
   final Widget header;
   final Widget child;
+
+  /// The header is in a call's box, and what it opens under the box.
+  final bool boxed;
+
+  /// What a screen reader says of the header, in place of its words, with
+  /// whether it is open.
+  final String? label;
 
   @override
   State<_Disclosure> createState() => _DisclosureState();
 }
 
 class _DisclosureState extends State<_Disclosure> with _KeptOpen {
+  void press() {
+    DisclosureToggled(this.context).dispatch(this.context);
+    this.toggle();
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
+    final label = this.widget.label;
+    Widget header = InkWell(
+      borderRadius: BorderRadius.circular(LxRadius.r200),
+      onTap: this.press,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Space.s100),
+        child: Row(
+          children: [
+            Expanded(child: this.widget.header),
+            AnimatedRotation(
+              turns: this.open ? 0.5 : 0.0,
+              duration: const Duration(milliseconds: 150),
+              child: Icon(LxIcons.chevronDown, size: 18, color: p.fgTertiary),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (label != null) {
+      header = Semantics(
+        label: label,
+        button: true,
+        expanded: this.open,
+        onTap: this.press,
+        excludeSemantics: true,
+        child: header,
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(LxRadius.r200),
-          onTap: this.toggle,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.s100),
-            child: Row(
-              children: [
-                Expanded(child: this.widget.header),
-                AnimatedRotation(
-                  turns: this.open ? 0.5 : 0.0,
-                  duration: const Duration(milliseconds: 150),
-                  child: Icon(
-                    LxIcons.chevronDown,
-                    size: 18,
-                    color: p.fgTertiary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        if (this.widget.boxed) _CallBox(child: header) else header,
         AnimatedSize(
           duration: const Duration(milliseconds: 150),
           alignment: Alignment.topCenter,
@@ -1556,88 +1789,77 @@ class ToolCallCard extends StatelessWidget {
 
     final branches = call.branches;
     final approval = this.actions.blocks.approvalOf(call.node);
-    final card = DecoratedBox(
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(LxRadius.r300),
-        border: Border.all(color: p.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: Space.s300,
-          vertical: Space.s200,
-        ),
-        child: _Disclosure(
-          header: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  SizedBox.square(dimension: 18, child: Center(child: lead)),
-                  const SizedBox(width: Space.s200),
-                  Expanded(
-                    child: _ToolTitleLine(
-                      title: call.title,
-                      waits: call.status == ToolStatus.waiting,
-                    ),
+    final card = _CallBox(
+      child: _Disclosure(
+        header: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                SizedBox.square(dimension: 18, child: Center(child: lead)),
+                const SizedBox(width: Space.s200),
+                Expanded(
+                  child: _ToolTitleLine(
+                    title: call.title,
+                    waits: call.status == ToolStatus.waiting,
                   ),
-                  Waited(
-                    label: status,
-                    since: call.workingSince,
-                    builder: (text) => Padding(
-                      padding: const EdgeInsets.only(left: Space.s200),
-                      child: Text(
-                        text,
-                        style: Fonts.fontUI.copyWith(
-                          color: color,
-                          fontSize: Fonts.size100,
-                        ),
+                ),
+                Waited(
+                  label: status,
+                  since: call.workingSince,
+                  builder: (text) => Padding(
+                    padding: const EdgeInsets.only(left: Space.s200),
+                    child: Text(
+                      text,
+                      style: Fonts.fontUI.copyWith(
+                        color: color,
+                        fontSize: Fonts.size100,
                       ),
                     ),
                   ),
-                  _ApprovalMark(
-                    approval: approval,
-                    denied: call.status == ToolStatus.denied,
-                  ),
-                ],
-              ),
-              if (failure != null)
-                Padding(
-                  padding: const EdgeInsets.only(
-                    left: 18 + Space.s200,
-                    top: Space.s100,
-                  ),
-                  child: Text(
-                    failure,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Fonts.fontUI.copyWith(
-                      color: p.fgTertiary,
-                      fontSize: Fonts.size100,
-                    ),
-                  ),
                 ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.only(top: Space.s200),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _MonoPanel(label: "Input", text: _prettyJson(call.input)),
-                if (web != null) ...[
-                  const SizedBox(height: Space.s200),
-                  _WebResult(result: web),
-                ] else if (text.isNotEmpty) ...[
-                  const SizedBox(height: Space.s200),
-                  _MonoPanel(
-                    label: "Output",
-                    text: failureText(call.name, call.status, text),
-                  ),
-                ],
-                if (approval != null) _ApprovalNote(approval: approval),
+                _ApprovalMark(
+                  approval: approval,
+                  denied: call.status == ToolStatus.denied,
+                ),
               ],
             ),
+            if (failure != null)
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: 18 + Space.s200,
+                  top: Space.s100,
+                ),
+                child: Text(
+                  failure,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgTertiary,
+                    fontSize: Fonts.size100,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.only(top: Space.s200),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _MonoPanel(label: "Input", text: _prettyJson(call.input)),
+              if (web != null) ...[
+                const SizedBox(height: Space.s200),
+                _WebResult(result: web),
+              ] else if (text.isNotEmpty) ...[
+                const SizedBox(height: Space.s200),
+                _MonoPanel(
+                  label: "Output",
+                  text: failureText(call.name, call.status, text),
+                ),
+              ],
+              if (approval != null) _ApprovalNote(approval: approval),
+            ],
           ),
         ),
       ),
@@ -1690,6 +1912,32 @@ class ToolCallCard extends StatelessWidget {
         if (versions != null)
           BranchSwitcher(branches: versions, actions: this.actions),
       ],
+    );
+  }
+}
+
+/// A call's card, or a stack's header: a box on the chat's background.
+class _CallBox extends StatelessWidget {
+  const _CallBox({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s300,
+          vertical: Space.s200,
+        ),
+        child: this.child,
+      ),
     );
   }
 }

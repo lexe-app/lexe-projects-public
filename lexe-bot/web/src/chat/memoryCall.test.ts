@@ -39,6 +39,7 @@ function link(name: string, status: ToolStatus) {
     node: "n",
     name,
     title: { action: name, detail: null },
+    repeats: null,
     input: "{}",
     status,
     exit_code: null,

@@ -2,12 +2,22 @@
 
 import 'dart:collection' show SplayTreeMap;
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show Block, ToolCallBlockContent;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:lexe_bot/store.dart' show BlockJump, BlockList;
 import 'package:lexe_bot/style.dart' show LxColors, LxIcons, LxPalette, Space;
-import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
+import 'package:lexe_bot/widget/blocks.dart'
+    show
+        BlockActions,
+        BlockRow,
+        BlockView,
+        DisclosureToggled,
+        StackView,
+        foldRepeats;
 
 /// The open chat's blocks. While the user is at the bottom, the list follows
 /// the last block as it streams; once they scroll up, it holds still.
@@ -21,6 +31,9 @@ import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
 /// It can also go to a block, as a search hit opens its message, or a switch
 /// of versions shows the message they hang from: see
 /// [BlockListViewState.goTo].
+///
+/// Three or more calls in a row that did the same thing show as one row, a
+/// [StackView], and so do the thoughts between them.
 class BlockListView extends StatefulWidget {
   const BlockListView({
     super.key,
@@ -54,10 +67,14 @@ class BlockListViewState extends State<BlockListView>
   final ScrollAnchor anchor = ScrollAnchor();
   final ValueNotifier<bool> scrolledUp = ValueNotifier(false);
 
+  /// The rows, which change with the blocks.
+  late _Rows _rows = _Rows(this.widget.blocks);
+
   /// What the open chat's blocks keep by key, such as which the user opened.
   PageStorageBucket storage = PageStorageBucket();
 
-  /// Each key's index in the reversed list, for the keys of [indexedKeys].
+  /// Each row's index in the reversed list, by its key, for the keys of
+  /// [indexedKeys].
   Map<String, int> indexes = const {};
   List<String> indexedKeys = const [];
 
@@ -90,6 +107,10 @@ class BlockListViewState extends State<BlockListView>
   @override
   void didUpdateWidget(BlockListView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.blocks != this.widget.blocks) {
+      this._rows.dispose();
+      this._rows = _Rows(this.widget.blocks);
+    }
     if (oldWidget.jump != this.widget.jump) {
       oldWidget.jump?.removeListener(this.onJump);
       this.widget.jump?.addListener(this.onJump);
@@ -106,6 +127,7 @@ class BlockListViewState extends State<BlockListView>
   @override
   void dispose() {
     this.widget.jump?.removeListener(this.onJump);
+    this._rows.dispose();
     this.controller.dispose();
     this.scrolledUp.dispose();
     this.mark.dispose();
@@ -149,7 +171,9 @@ class BlockListViewState extends State<BlockListView>
       final jump = this.widget.jump!;
       final (:key, :mark, chat: _) = jump.value!;
       jump.value = null;
-      if (this.indexes.containsKey(key)) return this.goTo(key, mark: mark);
+      // A block in a stack is gone to in the stack, which opens.
+      final row = this._rows.rowOf(key);
+      if (row != null) return this.goTo(row, mark: mark, open: row != key);
     }
     if (this.hiddenToWait) this.setState(() => this.hidden = false);
   }
@@ -167,9 +191,10 @@ class BlockListViewState extends State<BlockListView>
   /// it out there, until the block is among them; then it moves to the
   /// block. While it looks, the list is hidden, so the moves don't show; a
   /// block already laid out takes one move, and hides nothing. After
-  /// [maxJumpMoves] moves, the list stays where the last left it.
-  void goTo(String key, {bool mark = true}) {
-    final jump = _Jump(key, mark: mark);
+  /// [maxJumpMoves] moves, the list stays where the last left it. A stack to
+  /// `open` opens once there, downward.
+  void goTo(String key, {bool mark = true, bool open = false}) {
+    final jump = _Jump(key, mark: mark, open: open);
     this._jump = jump;
     this._move(jump);
   }
@@ -183,7 +208,7 @@ class BlockListViewState extends State<BlockListView>
 
     // A block can go meanwhile, as after an edit.
     final index = this.indexes[jump.key];
-    if (index == null) return this._end(null);
+    if (index == null) return this._end();
 
     for (final span in this.anchor._laidOut(this.indexes)) {
       jump.seen[span.index] = span;
@@ -192,9 +217,7 @@ class BlockListViewState extends State<BlockListView>
     final to = (box == null ? this._guess(index, jump.seen) : _topOf(box))
         .clamp(position.minScrollExtent, position.maxScrollExtent);
     final there = box != null && (to - position.pixels).abs() < 0.5;
-    if (there || jump.moves == maxJumpMoves) {
-      return this._end(jump.mark ? jump.key : null);
-    }
+    if (there || jump.moves == maxJumpMoves) return this._end(jump);
 
     if (box == null && !this.hidden) this.setState(() => this.hidden = true);
     jump.moves++;
@@ -202,9 +225,16 @@ class BlockListViewState extends State<BlockListView>
     _afterFrame(() => this._move(jump));
   }
 
-  /// Ends the jump, showing the list, and marks block `key` if given.
-  void _end(String? key) {
+  /// Ends the jump, showing the list, there unless `jump` is null: it marks
+  /// the block there if the jump asks to, and opens a stack to open, holding
+  /// its top still.
+  void _end([_Jump? jump]) {
     this._jump = null;
+    if (jump != null && jump.open) {
+      StackView.open(this.context, this.storage, jump.key);
+      this.anchor.hold(jump.key);
+    }
+    final key = jump != null && jump.mark ? jump.key : null;
     this.setState(() {
       this.hidden = false;
       if (key != null) this.marked = key;
@@ -273,11 +303,39 @@ class BlockListViewState extends State<BlockListView>
     return false;
   }
 
+  /// Holds the block whose header the user pressed still by its top, as it
+  /// opens or closes what is under the header.
+  bool onToggled(DisclosureToggled toggled) {
+    final row = toggled.context.findAncestorWidgetOfExactType<_AnchorProbe>();
+    if (row != null) this.anchor.hold(row.blockKey);
+    return true;
+  }
+
+  /// Row `row`'s widget: a block, or a stack of them.
+  Widget rowView(BlockRow row, {required bool last}) {
+    final blocks = this.widget.blocks;
+    final keys = this._rows.blockKeys;
+    final key = keys[row.start];
+    if (row.end - row.start == 1) {
+      return BlockView(
+        block: blocks[key],
+        actions: this.widget.actions,
+        last: last,
+        editing: key == this.widget.editing,
+      );
+    }
+    return StackView(
+      stackKey: _Rows.stackKey(key),
+      lines: [for (final key in keys.sublist(row.start, row.end)) blocks[key]],
+      actions: this.widget.actions,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: this.widget.blocks,
+    listenable: this._rows,
     builder: (context, _) {
-      final keys = this.widget.blocks.keys;
+      final keys = this._rows.keys;
       if (!identical(keys, this.indexedKeys)) {
         this.indexedKeys = keys;
         this.indexes = {for (final (i, key) in keys.reversed.indexed) key: i};
@@ -299,36 +357,38 @@ class BlockListViewState extends State<BlockListView>
             children: [
               NotificationListener<ScrollNotification>(
                 onNotification: this.onScroll,
-                child: PageStorage(
-                  bucket: this.storage,
-                  child: ListView.builder(
-                    controller: this.controller,
-                    reverse: true,
-                    physics: physics,
-                    padding: const EdgeInsets.symmetric(vertical: Space.s400),
-                    itemCount: keys.length + (head == null ? 0 : 1),
-                    findChildIndexCallback: (key) =>
-                        this.indexes[(key as ValueKey<String>).value],
-                    itemBuilder: (context, i) {
-                      if (i == keys.length) return head!;
-                      final key = keys[keys.length - 1 - i];
-                      return _AnchorProbe(
-                        key: ValueKey(key),
-                        blockKey: key,
-                        anchor: this.anchor,
-                        child: _Mark(
-                          strength: key == this.marked
-                              ? this.mark
-                              : kAlwaysDismissedAnimation,
-                          child: BlockView(
-                            block: this.widget.blocks[key],
-                            actions: this.widget.actions,
-                            last: i == 0,
-                            editing: key == this.widget.editing,
+                child: NotificationListener<DisclosureToggled>(
+                  onNotification: this.onToggled,
+                  child: PageStorage(
+                    bucket: this.storage,
+                    child: ListView.builder(
+                      controller: this.controller,
+                      reverse: true,
+                      physics: physics,
+                      padding: const EdgeInsets.symmetric(vertical: Space.s400),
+                      itemCount: keys.length + (head == null ? 0 : 1),
+                      findChildIndexCallback: (key) =>
+                          this.indexes[(key as ValueKey<String>).value],
+                      itemBuilder: (context, i) {
+                        if (i == keys.length) return head!;
+                        final at = keys.length - 1 - i;
+                        final key = keys[at];
+                        return _AnchorProbe(
+                          key: ValueKey(key),
+                          blockKey: key,
+                          anchor: this.anchor,
+                          child: _Mark(
+                            strength: key == this.marked
+                                ? this.mark
+                                : kAlwaysDismissedAnimation,
+                            child: this.rowView(
+                              this._rows.ranges[at],
+                              last: i == 0,
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
@@ -354,14 +414,93 @@ class BlockListViewState extends State<BlockListView>
   );
 }
 
+/// The list's rows, oldest first, as [foldRepeats] groups the blocks:
+/// regrouped as the blocks change, or as a call comes to repeat another or
+/// stops, telling its listeners only if that changed them.
+class _Rows extends ChangeNotifier {
+  _Rows(this.blocks) {
+    this.blocks.addListener(this._regroup);
+    this._regroup();
+  }
+
+  final BlockList blocks;
+
+  /// The blocks' keys, as last grouped.
+  List<String> blockKeys = const [];
+
+  /// Each row, by its blocks in [blockKeys].
+  List<BlockRow> ranges = const [];
+
+  /// Each row's key: its block's, or its stack's.
+  List<String> keys = const [];
+
+  /// The calls' blocks, each of which regroups the rows as it changes.
+  List<ValueListenable<Block>> _calls = const [];
+
+  /// The key of a stack whose first call is `key`.
+  static String stackKey(String key) => "$key-stack";
+
+  /// The key of the row that shows block `key`, if one does.
+  String? rowOf(String key) {
+    final at = this.blockKeys.indexOf(key);
+    for (final (i, row) in this.ranges.indexed) {
+      if (row.start <= at && at < row.end) return this.keys[i];
+    }
+    return null;
+  }
+
+  void _regroup() {
+    final blockKeys = this.blocks.keys;
+    final keysChanged = !identical(blockKeys, this.blockKeys);
+    if (keysChanged) {
+      for (final call in this._calls) {
+        call.removeListener(this._regroup);
+      }
+      this._calls = [
+        for (final key in blockKeys)
+          if (this.blocks[key].value.content is ToolCallBlockContent)
+            this.blocks[key],
+      ];
+      for (final call in this._calls) {
+        call.addListener(this._regroup);
+      }
+    }
+    final ranges = foldRepeats([
+      for (final key in blockKeys) this.blocks[key].value.content,
+    ]);
+    if (!keysChanged && listEquals(ranges, this.ranges)) return;
+    this.blockKeys = blockKeys;
+    this.ranges = ranges;
+    this.keys = List.unmodifiable([
+      for (final row in ranges)
+        row.end - row.start == 1
+            ? blockKeys[row.start]
+            : stackKey(blockKeys[row.start]),
+    ]);
+    this.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    this.blocks.removeListener(this._regroup);
+    for (final call in this._calls) {
+      call.removeListener(this._regroup);
+    }
+    super.dispose();
+  }
+}
+
 /// A jump under way to block `key`.
 class _Jump {
-  _Jump(this.key, {required this.mark});
+  _Jump(this.key, {required this.mark, required this.open});
 
   final String key;
 
   /// Whether the block shows marked once the list is there.
   final bool mark;
+
+  /// Whether it is a stack that opens once the list is there.
+  final bool open;
 
   /// Where each block laid out on the way was, by index. A frame drops the
   /// blocks out of view, so this keeps what each frame laid out.
@@ -397,15 +536,40 @@ class _ToBottomButton extends StatelessWidget {
 typedef _Span = ({int index, double start, double end});
 
 /// The block that holds still while the user is scrolled up, the lowest that
-/// starts in view, and its offset in the list.
+/// starts in view, and its offset in the list. One whose header the user
+/// pressed holds still by its top instead, even at the bottom.
 class ScrollAnchor {
   final Set<_RenderAnchorProbe> _probes = {};
   RenderBox? _box;
   double _offset = 0.0;
 
+  /// The probe of [_box] if it holds still by its top, [_offset] then that
+  /// of its top.
+  _RenderAnchorProbe? _held;
+
+  /// Whether a block holds still by its top.
+  bool get holds => this._held != null;
+
+  /// Holds block `key`, if it is laid out, still by its top until the list
+  /// scrolls or picks again: as what is under a header the user pressed
+  /// opens or closes, the list would else move the header with the block's
+  /// top, as it grows upward.
+  void hold(String key) {
+    for (final probe in this._probes) {
+      final item = probe.item;
+      final offset = item == null ? null : _layoutOffset(item);
+      if (probe.blockKey != key || offset == null) continue;
+      this._box = item;
+      this._offset = offset + probe.height;
+      this._held = probe;
+      return;
+    }
+  }
+
   /// Picks the block to hold still, for the list at `pixels`.
   void pick(double pixels) {
     this._box = null;
+    this._held = null;
     var best = double.infinity;
     for (final probe in this._probes) {
       final item = probe.item;
@@ -421,8 +585,9 @@ class ScrollAnchor {
   /// its new offset.
   double takeShift() {
     final box = this._box;
-    final offset = box == null || !box.attached ? null : _layoutOffset(box);
+    var offset = box == null || !box.attached ? null : _layoutOffset(box);
     if (offset == null) return 0.0;
+    offset += this._held?.height ?? 0.0;
     final shift = offset - this._offset;
     this._offset = offset;
     return shift;
@@ -487,8 +652,9 @@ class AnchoredScrollPhysics extends ScrollPhysics {
       isScrolling: isScrolling,
       velocity: velocity,
     );
-    // At the bottom, the list follows the last block.
-    if (oldPosition.pixels <= 0.5) return pixels;
+    // At the bottom, the list follows the last block, unless a block holds
+    // still by its top.
+    if (oldPosition.pixels <= 0.5 && !this.anchor.holds) return pixels;
     final shift = this.anchor.takeShift();
     if (shift == 0.0) return pixels;
     return (newPosition.pixels + shift).clamp(
@@ -528,6 +694,10 @@ class _RenderAnchorProbe extends RenderProxyBox {
   String blockKey;
   final ScrollAnchor anchor;
 
+  /// Its height as last laid out, which the anchor reads as the list lays
+  /// out, when only the list may read its items' sizes.
+  double height = 0.0;
+
   /// The list's child that contains this probe, whose layout offset the list
   /// sets.
   RenderBox? get item {
@@ -537,6 +707,12 @@ class _RenderAnchorProbe extends RenderProxyBox {
       node = node.parent;
     }
     return null;
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    this.height = this.size.height;
   }
 
   @override

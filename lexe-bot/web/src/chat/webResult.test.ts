@@ -37,6 +37,7 @@ function show(name: string, call: Fixture, status: ToolStatus = "done") {
     node: "n",
     name,
     title: { action: name, detail: null },
+    repeats: null,
     input: JSON.stringify(input),
     status,
     exit_code: null,

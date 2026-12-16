@@ -17,6 +17,7 @@ function row(title: ToolTitle, status: ToolStatus = "done") {
     node: "n",
     name: "shell",
     title,
+    repeats: null,
     input: JSON.stringify({ command: "<b>ls</b>" }),
     status,
     exit_code: null,

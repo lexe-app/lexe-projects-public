@@ -6,6 +6,7 @@ import {
   effectsAfter,
   endsTurn,
   foldApprovals,
+  foldRepeats,
   NO_BLOCKS,
   openChat,
   tryAgainFrom,
@@ -204,6 +205,7 @@ describe("foldApprovals", () => {
       node,
       name: "write_file",
       title: { action: "Wrote", detail: null },
+      repeats: null,
       input: "{}",
       status: "done",
       exit_code: null,
@@ -262,5 +264,133 @@ describe("foldApprovals", () => {
     const folded = foldApprovals(items);
     expect(folded.items).toBe(items);
     expect(folded.answers.size).toBe(0);
+  });
+});
+
+describe("foldRepeats", () => {
+  type Call = Extract<Block["content"], { kind: "tool_call" }>;
+  /** A call that added an event, or that `repeats` something else. */
+  const call = (
+    key: string,
+    change: Partial<Call> = {},
+    repeats: string | null = "Added an event",
+  ): Block => ({
+    key,
+    at: 1,
+    content: {
+      kind: "tool_call",
+      node: key,
+      name: "create_event",
+      title: { action: "Added an event", detail: key },
+      repeats,
+      input: "{}",
+      status: "done",
+      exit_code: null,
+      working_since: null,
+      output: [],
+      watch: false,
+      branches: null,
+      ...change,
+    },
+  });
+  const thought = (key: string): Block => ({
+    key,
+    at: 1,
+    content: {
+      kind: "reasoning",
+      node: key,
+      markdown: [],
+      streaming: false,
+      branches: null,
+    },
+  });
+  const reply = (key: string): Block => ({
+    key,
+    at: 1,
+    content: {
+      kind: "assistant",
+      node: key,
+      markdown: [],
+      streaming: false,
+      model: "",
+      branches: null,
+    },
+  });
+  const effect = (key: string): Block => ({
+    key,
+    at: 1,
+    content: { kind: "effect", node: key, what: "Paid", detail: "{}" },
+  });
+  /** Each row of `items`: a line's key, or a stack's lines' keys. */
+  const rows = (items: Block[]) =>
+    foldRepeats(items).map((row) =>
+      "lines" in row ? row.lines.map((line) => line.block.key) : row.block.key,
+    );
+
+  it("leaves two calls that did the same thing, and folds three", () => {
+    expect(rows([call("a"), call("b")])).toEqual(["a", "b"]);
+    expect(rows([call("a"), call("b"), call("c")])).toEqual([["a", "b", "c"]]);
+  });
+
+  it("ends a run at a call that did another thing, or any other block", () => {
+    const file = {
+      kind: "file" as const,
+      file: { hash: "h", name: "a.png", media_type: "image/png", size: 1 },
+    };
+    const ends = [
+      call("x", {}, "Read"),
+      call("x", { status: "failed" }, null),
+      call("x", { output: [file] }, null),
+      call("x", { status: "running" }, null),
+      reply("x"),
+      user("x"),
+      effect("x"),
+    ];
+    for (const end of ends) {
+      const items = [call("a"), call("b"), end, call("c"), call("d")];
+      expect(rows([...items, call("e")])).toEqual([
+        "a",
+        "b",
+        "x",
+        ["c", "d", "e"],
+      ]);
+    }
+  });
+
+  it("takes in the thoughts between a run's calls, and no others", () => {
+    const items = [
+      thought("t1"),
+      call("a"),
+      thought("t2"),
+      call("b"),
+      thought("t3"),
+      call("c"),
+      thought("t4"),
+    ];
+    expect(rows(items)).toEqual(["t1", ["a", "t2", "b", "t3", "c"], "t4"]);
+    // Nor do they count to three.
+    const two = [call("a"), thought("t1"), thought("t2"), call("b")];
+    expect(rows(two)).toEqual(["a", "t1", "t2", "b"]);
+  });
+
+  it("keys a stack by its first call, which keeps its key as it grows", () => {
+    const run = [reply("r"), call("a"), call("b"), call("c")];
+    const stack = (items: Block[]) => foldRepeats(items)[1];
+    expect(stack(run)).toMatchObject({ key: "a-stack" });
+    expect(stack([...run, call("w", { status: "running" }, null)])).toEqual(
+      stack(run),
+    );
+    expect(stack([...run, thought("t"), call("d")])).toMatchObject({
+      key: "a-stack",
+    });
+  });
+
+  it("gives each line its index in the blocks", () => {
+    const items = [user("u"), call("a"), thought("t"), call("b"), call("c")];
+    const [first, stack] = foldRepeats(items);
+    expect(first).toEqual({ block: items[0], at: 0 });
+    expect("lines" in stack && stack.lines.map((line) => line.at)).toEqual([
+      1, 2, 3, 4,
+    ]);
   });
 });

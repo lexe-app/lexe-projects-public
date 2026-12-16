@@ -1,0 +1,280 @@
+// Three or more calls in a row that did the same thing, as the core says of
+// each, show as one line, a stack, with the thoughts between them: closed
+// until the user opens it, kept by its first call's key as the run grows.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AttachmentView,
+        Block,
+        BlocksUpdate,
+        EffectBlockContent,
+        FileOutputPart,
+        OutputPart,
+        ParagraphMdBlock,
+        ReasoningBlockContent,
+        TextInline,
+        TextOutputPart,
+        ToolCallBlockContent,
+        ToolStatus,
+        ToolTitle;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/widget/blocks.dart' show ToolCallCard, foldRepeats;
+
+import 'block_list_test.dart' show atTop, landAt, markOf, pumpList, tops;
+import 'fixtures.dart';
+
+/// Call `key`, which took `action` to `detail`, in `status`, giving back
+/// `output`. As the core says, only one that finished well, with text alone,
+/// may fold with others that did the same.
+Block call(
+  String key,
+  String detail, {
+  String action = "Added an event",
+  ToolStatus status = ToolStatus.done,
+  List<OutputPart> output = const [TextOutputPart(text: "Added.")],
+}) {
+  final quiet =
+      status == ToolStatus.done &&
+      output.every((part) => part is TextOutputPart);
+  return Block(
+    key: key,
+    at: 2,
+    content: ToolCallBlockContent(
+      node: "n-$key",
+      name: "create_event",
+      title: ToolTitle(action: action, detail: detail),
+      repeats: quiet ? action : null,
+      input: '{"title": "$detail"}',
+      status: status,
+      output: output,
+      watch: false,
+    ),
+  );
+}
+
+/// A thought, `key`.
+Block thought(String key) => Block(
+  key: key,
+  at: 2,
+  content: ReasoningBlockContent(
+    node: "n-$key",
+    markdown: [
+      ParagraphMdBlock(inlines: [TextInline(text: "Which day?")]),
+    ],
+    streaming: false,
+  ),
+);
+
+/// Each row of `blocks`, as its blocks' keys.
+List<List<String>> rowsOf(List<Block> blocks) => [
+  for (final row in foldRepeats([for (final block in blocks) block.content]))
+    [for (final block in blocks.sublist(row.start, row.end)) block.key],
+];
+
+/// A run of four calls, the third after a thought, under a message.
+final run = [
+  userBlock("u0", "Plan my week."),
+  call("a", "Standup"),
+  call("b", "Standup"),
+  thought("t"),
+  call("c", "Lunch"),
+  call("d", "Standup"),
+];
+
+final stack = find.byKey(const ValueKey("a-stack"));
+
+void main() {
+  group("foldRepeats", () {
+    test("leaves two calls that did the same thing, and folds three", () {
+      final [a, b, c] = [for (final key in "abc".split("")) call(key, key)];
+      expect(rowsOf([a, b]), [
+        ["a"],
+        ["b"],
+      ]);
+      expect(rowsOf([a, b, c]), [
+        ["a", "b", "c"],
+      ]);
+    });
+
+    for (final (what, end) in [
+      ("a different action", call("x", "Lunch", action: "Moved an event")),
+      ("a failure", call("x", "Lunch", status: ToolStatus.failed)),
+      (
+        "a file",
+        call(
+          "x",
+          "Lunch",
+          output: const [
+            FileOutputPart(
+              file: AttachmentView(
+                hash: "h",
+                name: "lunch.ics",
+                mediaType: "text/calendar",
+                size: 300,
+              ),
+            ),
+          ],
+        ),
+      ),
+      ("a reply", replyBlock("x", "Done.")),
+      (
+        "an effect",
+        const Block(
+          key: "x",
+          at: 2,
+          content: EffectBlockContent(
+            node: "n-x",
+            what: "Sent an email",
+            detail: "{}",
+          ),
+        ),
+      ),
+    ]) {
+      test("ends a run at $what", () {
+        final calls = [for (final key in "abcdef".split("")) call(key, key)];
+        expect(rowsOf([...calls.sublist(0, 3), end, ...calls.sublist(3)]), [
+          ["a", "b", "c"],
+          ["x"],
+          ["d", "e", "f"],
+        ]);
+        expect(rowsOf([...calls.sublist(0, 2), end, calls[2]]), [
+          ["a"],
+          ["b"],
+          ["x"],
+          ["c"],
+        ]);
+      });
+    }
+
+    test("takes in the thoughts between a run's calls, not those before or "
+        "after, and counts only its calls", () {
+      expect(
+        rowsOf([
+          thought("t0"),
+          call("a", "a"),
+          thought("t1"),
+          call("b", "b"),
+          call("c", "c"),
+          thought("t2"),
+        ]),
+        [
+          ["t0"],
+          ["a", "t1", "b", "c"],
+          ["t2"],
+        ],
+      );
+      expect(rowsOf([call("a", "a"), thought("t"), call("b", "b")]), [
+        ["a"],
+        ["t"],
+        ["b"],
+      ]);
+    });
+  });
+
+  group("a stack", () {
+    testWidgets("shows a run as one line, closed: how many, what they did "
+        "and what each did it to, once each", (tester) async {
+      await pumpList(tester, blocks: run);
+      expect(find.descendant(of: stack, matching: find.text("4")), findsOne);
+      expect(
+        find.text("Added an event  Standup, Lunch", findRichText: true),
+        findsOne,
+      );
+      expect(find.byType(ToolCallCard), findsNothing);
+    });
+
+    testWidgets("says how many times, and whether it is open, to a screen "
+        "reader", (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpList(tester, blocks: run);
+      final header = find.bySemanticsLabel("Added an event, 4 times");
+      expect(
+        tester.getSemantics(header),
+        isSemantics(
+          isButton: true,
+          hasExpandedState: true,
+          isExpanded: false,
+          hasTapAction: true,
+        ),
+      );
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(header),
+        isSemantics(hasExpandedState: true, isExpanded: true),
+      );
+      semantics.dispose();
+    });
+
+    testWidgets("opens to show each line as it shows outside a stack, the "
+        "thought too, each opening as it does there", (tester) async {
+      await pumpList(tester, blocks: run);
+      await tester.tap(find.text("4"));
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallCard), findsNWidgets(4));
+      expect(find.text("Reasoning"), findsOne);
+
+      expect(find.text("Added."), findsNothing);
+      await tester.tap(find.byType(ToolCallCard).at(2));
+      await tester.pumpAndSettle();
+      expect(find.text("Added."), findsOne);
+    });
+
+    testWidgets("keeps its key, and stays open, as the run grows", (
+      tester,
+    ) async {
+      final t = await pumpList(tester, blocks: run);
+      await tester.tap(find.text("4"));
+      await tester.pumpAndSettle();
+
+      t.apply(
+        BlocksUpdate(
+          chat: "a",
+          keys: [...t.store.blocks.keys, "e"],
+          blocks: [call("e", "Lunch")],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: stack, matching: find.text("5")), findsOne);
+      expect(find.byType(ToolCallCard), findsNWidgets(5));
+    });
+
+    testWidgets("holds its line still as it opens and closes at the list's "
+        "end", (tester) async {
+      await pumpList(
+        tester,
+        blocks: [
+          for (var i = 0; i < 30; i++) userBlock("u$i", "Message $i"),
+          ...run.sublist(1),
+        ],
+      );
+      final (top, _) = tops(tester, "a-stack");
+      // It opens, then closes.
+      for (var press = 0; press < 2; press++) {
+        await tester.tap(find.text("4"));
+        for (var frame = 0; frame < 12; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tops(tester, "a-stack").$1, closeTo(top, 0.5));
+        }
+      }
+    });
+
+    testWidgets("opens as a search hit goes to a block in it", (tester) async {
+      final t = await pumpList(
+        tester,
+        blocks: [
+          for (var i = 0; i < 30; i++) userBlock("u$i", "Message $i"),
+          ...run.sublist(1),
+          for (var i = 30; i < 60; i++) userBlock("u$i", "Message $i"),
+        ],
+      );
+      t.store.openChat("a", at: "c");
+      await landAt(tester, "a-stack", was: "u59");
+      expect(markOf(tester, "a-stack"), 1.0);
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallCard), findsNWidgets(4));
+      expect(atTop(tester, "a-stack"), isTrue);
+    });
+  });
+}

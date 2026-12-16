@@ -60,6 +60,11 @@ const PADDING = 24;
 
 let scroller: HTMLElement;
 let sizer: HTMLElement;
+/**
+ * Watches the item a toggle was pressed in, while the list keeps its top in
+ * place as it opens or closes, until the virtualizer has measured it.
+ */
+let held: ResizeObserver | null = null;
 /** Bumped as the virtualizer changes, to rerender. */
 let version = $state(0);
 
@@ -91,7 +96,7 @@ function options(): VirtualizerOptions<HTMLElement, HTMLElement> {
     paddingStart: PADDING,
     paddingEnd: PADDING,
     scrollPaddingStart: PADDING,
-    anchorTo: "end",
+    anchorTo: held ? "start" : "end",
     scrollEndThreshold: END_THRESHOLD,
     onChange,
   };
@@ -185,6 +190,38 @@ function takeJump(): boolean {
 }
 
 /**
+ * Keeps the item in which a toggle was pressed where it is as it opens or
+ * closes what is under the toggle. At its end, the list keeps its end in
+ * place as an item resizes, which would push the toggle up out of view; so
+ * it anchors at its start until the virtualizer, whose observer was made
+ * first and so is told first, has measured the item.
+ */
+function hold(event: MouseEvent) {
+  const toggle = (event.target as Element).closest("[aria-expanded]");
+  const item = toggle?.closest("li[data-index]");
+  if (!item || !scroller.contains(item)) return;
+  held?.disconnect();
+  held = new ResizeObserver(release);
+  held.observe(item);
+  virtualizer.setOptions(options());
+}
+
+// The list itself is not for clicking, so this listens here, not in the
+// markup.
+$effect(() => {
+  scroller.addEventListener("click", hold);
+  return () => scroller.removeEventListener("click", hold);
+});
+
+/** Lets the list keep its end in place again, if it is at it. */
+function release() {
+  held?.disconnect();
+  held = null;
+  virtualizer.setOptions(options());
+  stuck = virtualizer.isAtEnd(END_THRESHOLD);
+}
+
+/**
  * Chrome can report a scroll a frame late, once the list is taken down and
  * `scroller` unset, so this reads the element the event came to.
  */
@@ -213,6 +250,7 @@ $effect(() => {
   observer.observe(scroller);
   return () => {
     observer.disconnect();
+    held?.disconnect();
     clearTimeout(unmark);
   };
 });

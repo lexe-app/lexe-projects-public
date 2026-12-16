@@ -1262,6 +1262,14 @@ pub enum BlockContent {
         name: Option<String>,
         /// What it does, in words for the user.
         title: ToolTitle,
+        /// What this call shares with the next if they did the same thing,
+        /// so that a UI shows three or more of them in a row as one line,
+        /// with any thoughts between them: none for a call that shows its
+        /// own line always. A call that finished well, with text alone, no
+        /// versions and no answer to an approval, has its title's action,
+        /// and a command the whole command too, as two commands may have
+        /// nothing in common.
+        repeats: Option<String>,
         /// The call's arguments, as JSON text.
         input: String,
         status: ToolStatus,

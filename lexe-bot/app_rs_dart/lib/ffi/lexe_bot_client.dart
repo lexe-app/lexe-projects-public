@@ -17723,6 +17723,7 @@ class ToolCallBlockContent extends BlockContent {
   final String node;
   final String? name;
   final ToolTitle title;
+  final String? repeats;
   final String input;
   final ToolStatus status;
   final int? exitCode;
@@ -17734,6 +17735,7 @@ class ToolCallBlockContent extends BlockContent {
     required this.node,
     this.name,
     required this.title,
+    this.repeats,
     required this.input,
     required this.status,
     this.exitCode,
@@ -17746,6 +17748,7 @@ class ToolCallBlockContent extends BlockContent {
     String this.node,
     String? this.name,
     ToolTitle this.title,
+    String? this.repeats,
     String this.input,
     ToolStatus this.status,
     int? this.exitCode,
@@ -17771,6 +17774,11 @@ class ToolCallBlockContent extends BlockContent {
     );
     final title = title_lifted.value;
     new_offset += title_lifted.bytesRead;
+    final repeats_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final repeats = repeats_lifted.value;
+    new_offset += repeats_lifted.bytesRead;
     final input_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -17811,6 +17819,7 @@ class ToolCallBlockContent extends BlockContent {
         node,
         name,
         title,
+        repeats,
         input,
         status,
         exitCode,
@@ -17835,6 +17844,7 @@ class ToolCallBlockContent extends BlockContent {
     return FfiConverterString.allocationSize(node) +
         FfiConverterOptionalString.allocationSize(name) +
         FfiConverterToolTitle.allocationSize(title) +
+        FfiConverterOptionalString.allocationSize(repeats) +
         FfiConverterString.allocationSize(input) +
         4 +
         FfiConverterOptionalInt32.allocationSize(exitCode) +
@@ -17859,6 +17869,10 @@ class ToolCallBlockContent extends BlockContent {
     );
     new_offset += FfiConverterToolTitle.write(
       title,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      repeats,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterString.write(
@@ -17901,6 +17915,7 @@ class ToolCallBlockContent extends BlockContent {
           node == other.node &&
           name == other.name &&
           title == other.title &&
+          repeats == other.repeats &&
           input == other.input &&
           status == other.status &&
           exitCode == other.exitCode &&
@@ -17913,6 +17928,7 @@ class ToolCallBlockContent extends BlockContent {
     node,
     name,
     title,
+    repeats,
     input,
     status,
     exitCode,

@@ -31,6 +31,7 @@ function card(
     node: "n",
     name,
     title: { action: "Ran", detail: "cat notes.txt" },
+    repeats: null,
     input: JSON.stringify({ command: "cat notes.txt" }),
     status,
     exit_code,

@@ -603,6 +603,7 @@ describe("a browser call's card", () => {
       node: "n",
       name,
       title: { action: name, detail: null },
+      repeats: null,
       input: "{}",
       status,
       exit_code: null,

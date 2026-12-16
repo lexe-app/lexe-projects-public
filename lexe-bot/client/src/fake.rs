@@ -4805,7 +4805,7 @@ impl World {
             }),
         );
 
-        // A trip plan, in markdown.
+        // A trip plan, in markdown, after a search for each thing to know.
         let mut seed = Seeder::new(&mut world, cloud, at);
         seed.new_chat(
             other,
@@ -4813,6 +4813,11 @@ impl World {
                               food and walking.",
             "Three days in Lisbon",
         );
+        for (query, title, url) in script::LISBON_SEARCHES {
+            let input = json!({ "query": query }).to_string();
+            let search = seed.tool_call("web_search", &input, None, None);
+            seed.tool_result(&search, &script::found(title, url), false);
+        }
         seed.assistant(Some(script::LISBON_REASONING), script::LISBON);
         seed.ack(Outcome::Done);
         let memory = Memory {
@@ -6825,6 +6830,36 @@ and a plan at $20 a month for \(n\) months costs $20n in all:
 $$\sum_{k=1}^{n} 20 = 20n, \quad \int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}, \quad \sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}, \quad \prod_{p} \frac{1}{1 - p^{-s}} = \zeta(s)$$
 
 In colour, \(\textcolor{red}{x + y}\) is drawn without it, and with a link, \(\href{https://a.example}{x}\) shows as written.";
+
+    /// What the agent searches the web for before it plans the trip, each
+    /// with the page it finds: its title and address.
+    pub(super) const LISBON_SEARCHES: [(&str, &str, &str); 3] = [
+        (
+            "Lisbon weather in March",
+            "Lisbon in March: weather and what to pack",
+            "https://example.com/lisbon/march",
+        ),
+        (
+            "where to eat in Alfama",
+            "Where to eat in Alfama",
+            "https://example.com/lisbon/alfama",
+        ),
+        (
+            "walks in Lisbon",
+            "Five walks through Lisbon",
+            "https://example.com/lisbon/walks",
+        ),
+    ];
+
+    /// A web search's result of the page at `url` titled `title`, framed as
+    /// `lexebot` frames what comes from outside.
+    pub(super) fn found(title: &str, url: &str) -> String {
+        let page = json!({
+            "title": { "untrusted": title },
+            "url": { "untrusted": url },
+        });
+        json!({ "results": [page] }).to_string()
+    }
 
     pub(super) const LISBON_REASONING: &str = "March in Lisbon: mild, some \
                                               rain. Group the days by \

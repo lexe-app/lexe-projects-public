@@ -144,3 +144,67 @@ export function foldApprovals(items: readonly Block[]): {
   });
   return { items: folded, answers };
 }
+
+/** A block, at its index in the blocks it is of. */
+export interface Line {
+  block: Block;
+  at: number;
+}
+
+/**
+ * Three or more calls in a row that did the same thing, with the thoughts
+ * between them, which show as one line until it is opened. Its key is its
+ * first call's, with `-stack`, so that it keeps it as the run grows.
+ */
+export interface Stack {
+  key: string;
+  lines: Line[];
+}
+
+/** The fewest calls in a row that fold into a stack. */
+export const FEWEST_REPEATS = 3;
+
+/**
+ * `items` as lines, but with each run of calls that share their `repeats`,
+ * and the thoughts between them, as one stack if it has
+ * `FEWEST_REPEATS` calls. Any other block ends a run.
+ */
+export function foldRepeats(items: readonly Block[]): (Line | Stack)[] {
+  const rows: (Line | Stack)[] = [];
+  for (let at = 0; at < items.length; ) {
+    const end = runEnd(items, at);
+    const lines = items
+      .slice(at, end)
+      .map((block, i) => ({ block, at: at + i }));
+    const calls = lines.filter(({ block }) => repeats(block) !== null);
+    if (calls.length >= FEWEST_REPEATS) {
+      rows.push({ key: `${items[at].key}-stack`, lines });
+    } else {
+      // Each call after the first would start a shorter run.
+      rows.push(...lines);
+    }
+    at = end;
+  }
+  return rows;
+}
+
+/**
+ * Where the run that starts at `start` ends: after its last call, as a
+ * thought after it isn't of it. A block that starts none ends its own.
+ */
+function runEnd(items: readonly Block[], start: number): number {
+  const same = repeats(items[start]);
+  if (same === null) return start + 1;
+  let end = start + 1;
+  for (let i = end; i < items.length; i++) {
+    if (items[i].content.kind === "reasoning") continue;
+    if (repeats(items[i]) !== same) break;
+    end = i + 1;
+  }
+  return end;
+}
+
+/** What a call shares with others that did the same thing, if it may fold. */
+function repeats({ content }: Block): string | null {
+  return content.kind === "tool_call" ? content.repeats : null;
+}

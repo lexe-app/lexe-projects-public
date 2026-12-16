@@ -120,6 +120,7 @@ export function generateBlocks(count: number, seed = 1): Block[] {
           node: `t${node}`,
           name: "shell",
           title: { action: "Ran", detail: `ls -la ~/notes/${i}` },
+          repeats: null,
           input: JSON.stringify({ command: `ls -la ~/notes/${i}` }),
           status: "done",
           exit_code: null,
