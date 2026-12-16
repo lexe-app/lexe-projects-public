@@ -8,8 +8,8 @@ import 'package:flutter/cupertino.dart' show CupertinoScrollBehavior;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
