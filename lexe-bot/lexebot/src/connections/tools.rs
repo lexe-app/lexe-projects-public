@@ -11,7 +11,10 @@
 use std::{num::NonZeroU32, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use jiff::civil::{Date, Weekday};
+use jiff::{
+    SignedDuration, Timestamp, ToSpan,
+    civil::{self, Date, Weekday},
+};
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, EntryKind, MAX_WRITE},
     tools::{self as agent_tools, Tool, ToolContext, ToolError, truncate},
@@ -224,6 +227,7 @@ struct CreateInput {
     title: String,
     start: String,
     end: String,
+    tz: Option<String>,
     all_day: Option<bool>,
     location: Option<String>,
     description: Option<String>,
@@ -242,6 +246,7 @@ struct RepeatInput {
     until: Option<String>,
     /// A number, which models may send as a float.
     count: Option<f64>,
+    /// The event's zone, as calls gave it before `tz`.
     tz: Option<String>,
 }
 
@@ -276,10 +281,34 @@ struct UpdateInput {
     title: Option<String>,
     start: Option<String>,
     end: Option<String>,
+    tz: Option<String>,
+    repeat: Option<RepeatInput>,
     location: Option<String>,
     description: Option<String>,
     attendees: Option<Addresses>,
     response: Option<Response>,
+}
+
+/// An event's start or end, as a call gives it.
+#[derive(Copy, Clone)]
+enum Given {
+    /// A date, of an all-day event.
+    Day(Date),
+    /// A time of day alone, on the date the event has.
+    Time(civil::Time),
+    /// A date and a time of day, in the event's zone.
+    Local(civil::DateTime),
+    /// A moment at an offset, as calls gave them before `tz`, which must be
+    /// the zone's offset then.
+    Offset(Moment),
+}
+
+/// What a call moves an event by: its times, its zone and its rule.
+struct Moves {
+    start: Option<Given>,
+    end: Option<Given>,
+    tz: Option<Zone>,
+    repeat: Option<RepeatInput>,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +349,27 @@ impl Addresses {
             Some(Self::One(one)) => vec![one],
             Some(Self::Many(many)) => many,
         }
+    }
+}
+
+impl Given {
+    /// `text`, field `field`'s.
+    fn parse(field: &str, text: &str) -> Result<Self, String> {
+        if let Ok(at) = Moment::parse(text) {
+            return Ok(Self::Offset(at));
+        }
+        let parsed = match text.len() {
+            10 => text.parse().map(Self::Day).ok(),
+            ..=8 => text.parse().map(Self::Time).ok(),
+            _ => text.parse().map(Self::Local).ok(),
+        };
+        parsed.ok_or_else(|| {
+            format!(
+                "`{field}`: {text:?} isn't a local time, such as \
+                 2026-12-21T09:00, a time alone, such as 21:00, or a date, \
+                 such as 2026-12-21"
+            )
+        })
     }
 }
 
@@ -1641,8 +1691,9 @@ impl Tool for ListEvents {
         "List the events of one of the user's calendars between two times, \
          in start order, each occurrence of a repeating event on its own, \
          with its `series`. \
-         Each comes with its title, times, place, description, organizer, \
-         attendees and the user's own answer."
+         Each comes with its title, its times in its own time zone, named \
+         as `tz`, its place, description, organizer, attendees and the \
+         user's own answer."
     }
 
     fn schema(&self) -> Value {
@@ -1702,11 +1753,17 @@ impl CreateEvent {
         let input = helpers::input::<CreateInput>(input)?;
         let (Reached { name, address }, calendar) =
             self.0.calendar(input.account.as_deref())?;
-        let start = EventTime::parse(&input.start)
-            .map_err(|e| format!("`start`: {e}"))?;
-        let end =
-            EventTime::parse(&input.end).map_err(|e| format!("`end`: {e}"))?;
-        let span = helpers::span(start, end, input.all_day, input.repeat)?;
+        let start = Given::parse("start", &input.start)?;
+        let end = Given::parse("end", &input.end)?;
+        let user = cx.time_zone().and_then(Zone::get);
+        let span = helpers::span(
+            start,
+            end,
+            input.all_day,
+            input.tz.as_deref(),
+            user,
+            input.repeat,
+        )?;
         let attendees = helpers::addresses("attendees", input.attendees)?;
         let others = attendees
             .iter()
@@ -1806,8 +1863,25 @@ impl Tool for CreateEvent {
                 "account": helpers::account(),
                 "calendar": helpers::calendar(),
                 "title": { "type": "string" },
-                "start": helpers::start(),
-                "end": helpers::end(),
+                "start": {
+                    "type": "string",
+                    "description": "Its local time in `tz`, without an \
+                                    offset, such as 2026-12-21T09:00; for \
+                                    an all-day event, a date.",
+                },
+                "end": {
+                    "type": "string",
+                    "description": "Its local end time in `tz`; for an \
+                                    all-day event, its last day.",
+                },
+                "tz": {
+                    "type": "string",
+                    "description": "The IANA time zone of `start` and \
+                                    `end`, which the event keeps, such as \
+                                    America/New_York: the user's, from \
+                                    their messages' notes, if omitted. Not \
+                                    for an all-day event.",
+                },
                 "all_day": {
                     "type": "boolean",
                     "description": "Whether it lasts whole days, given as \
@@ -1816,7 +1890,10 @@ impl Tool for CreateEvent {
                 "location": { "type": "string" },
                 "description": { "type": "string" },
                 "attendees": helpers::attendees(),
-                "repeat": helpers::repeat(),
+                "repeat": helpers::repeat(
+                    "Repeats it from `start`, its first occurrence, until \
+                     `until` or `count` ends it, else forever."
+                ),
             },
             "required": ["title", "start", "end"],
         })
@@ -1864,41 +1941,45 @@ impl UpdateEvent {
         let input = helpers::input::<UpdateInput>(input)?;
         let (Reached { name, address }, calendar) =
             self.0.calendar(input.account.as_deref())?;
-        let time = |field: &str, text: Option<String>| {
-            let time = text.map(|text| EventTime::parse(&text)).transpose();
-            time.map_err(|e| format!("`{field}`: {e}"))
+        let given = |field: &str, text: Option<String>| {
+            text.map(|text| Given::parse(field, &text)).transpose()
+        };
+        let moves = Moves {
+            start: given("start", input.start)?,
+            end: given("end", input.end)?,
+            tz: helpers::tz(input.tz.as_deref(), input.repeat.as_ref())?,
+            repeat: input.repeat,
         };
         let attendees = input
             .attendees
             .map(|attendees| helpers::addresses("attendees", Some(attendees)))
             .transpose()?;
-        let change = EventChange {
+        let mut change = EventChange {
             title: input.title,
-            start: time("start", input.start)?,
-            end: time("end", input.end)?,
+            span: None,
             location: input.location,
             description: input.description,
             attendees,
             response: input.response,
         };
-        if change == EventChange::default() {
+        let moved = moves.start.is_some()
+            || moves.end.is_some()
+            || moves.tz.is_some()
+            || moves.repeat.is_some();
+        if change == EventChange::default() && !moved {
             return Err("Nothing to change: give a field to change".to_owned());
         }
 
-        // Who the change tells, from the event as the provider has it.
+        // Who the change tells, and where it moves to, from the event as
+        // the provider has it.
         let on = input.calendar.as_deref();
         let event = calendar
             .event(on, &input.id)
             .await
             .map_err(helpers::failed(Grant::Calendar, &name))?;
-        // Moving a series would move its rule, and at Microsoft take it out
-        // of its zone.
-        let moves = change.start.is_some() || change.end.is_some();
-        if event.repeats == Repeats::Series && moves {
-            return Err("Nothing was changed: a repeating event's series \
-                        can't be moved. Move one occurrence by its own id, \
-                        or delete the series and create it anew"
-                .to_owned());
+        if moved {
+            let user = cx.time_zone().and_then(Zone::get);
+            change.span = Some(helpers::moved(&event, moves, user.as_ref())?);
         }
         let invites =
             change.attendees.iter().flatten().any(|attendee| {
@@ -1945,23 +2026,34 @@ impl UpdateEvent {
             let detail = helpers::change(&name, on, shown, id, kind);
             helpers::effect(cx, &changed, &done, &maybe, detail);
         }
-        match changed {
-            Wrote::Done(changed) => {
+        // Moving a series may undo its occurrences' own changes.
+        let series_moved = event.repeats == Repeats::Series && moved;
+        let mut answer = match changed {
+            Wrote::Done(mut changed) => {
+                // The zone the event is now in, if the answer doesn't say.
+                let zone = change.span.as_ref().and_then(Span::zone);
+                let timed = matches!(changed.start, EventTime::At(_));
+                if changed.zone.is_none() && timed {
+                    changed.zone = zone.or(event.zone.as_ref()).cloned();
+                }
                 let changed = frame::event(&changed);
-                Ok(json!({ "account": name, "changed": changed }).to_string())
+                json!({ "account": name, "changed": changed })
             }
-            Wrote::Unread => Ok(helpers::unread(
+            Wrote::Unread => helpers::unread(
                 &name,
                 "The event was changed, but the answer couldn't be read",
-            )
-            .to_string()),
+            ),
             Wrote::Unanswered => {
                 let told = if others { ", and the others told" } else { "" };
                 let may = format!("the change may have been made{told}");
                 let look = "look at the event with list_events";
-                Err(helpers::unanswered(&may, look))
+                return Err(helpers::unanswered(&may, look));
             }
+        };
+        if series_moved {
+            answer["occurrences"] = json!(helpers::SERIES_MOVED);
         }
+        Ok(answer.to_string())
     }
 }
 
@@ -1990,8 +2082,35 @@ impl Tool for UpdateEvent {
                 "id": helpers::event(),
                 "with_others": helpers::with_others(),
                 "title": { "type": "string" },
-                "start": helpers::start(),
-                "end": helpers::end(),
+                "start": {
+                    "type": "string",
+                    "description": "A local time, such as \
+                                    2026-12-21T21:00, or a time alone, \
+                                    such as 21:00, which keeps the date; \
+                                    for an all-day event, a date. Alone, \
+                                    it keeps the event's length. A series \
+                                    takes a time alone.",
+                },
+                "end": {
+                    "type": "string",
+                    "description": "As `start`; alone, the start stays.",
+                },
+                "tz": {
+                    "type": "string",
+                    "description": "The IANA time zone of `start` and \
+                                    `end`, which the event is then kept \
+                                    in; the event's own if omitted. Alone, \
+                                    the event keeps its clock time in it. \
+                                    A user's \"9pm\" may mean the event's \
+                                    zone or the user's: the call says when \
+                                    to ask which.",
+                },
+                "repeat": helpers::repeat(
+                    "Replaces how a series or a single event repeats, from \
+                     the first day on or after its present one that the \
+                     rule falls on. Not for an occurrence: give its \
+                     `series`."
+                ),
                 "location": { "type": "string" },
                 "description": { "type": "string" },
                 "attendees": {
@@ -2224,9 +2343,19 @@ mod frame {
         let mut shown = Map::new();
         shown.insert("id".to_owned(), json!(event.id));
         shown.insert("title".to_owned(), untrusted::short(&event.title));
-        shown.insert("start".to_owned(), json!(event.start.to_string()));
-        shown.insert("end".to_owned(), json!(event.end.to_string()));
+        // Its times in its own zone, if known.
+        let in_zone = |time: EventTime| match (time, &event.zone) {
+            (EventTime::At(at), Some(zone)) =>
+                EventTime::At(zone.moment(at.at)),
+            (time, _) => time,
+        };
+        let (start, end) = (in_zone(event.start), in_zone(event.end));
+        shown.insert("start".to_owned(), json!(start.to_string()));
+        shown.insert("end".to_owned(), json!(end.to_string()));
         let all_day = matches!(event.start, EventTime::Day(_));
+        if let (Some(zone), false) = (&event.zone, all_day) {
+            shown.insert("tz".to_owned(), json!(zone.name()));
+        }
         shown.insert("all_day".to_owned(), json!(all_day));
         if let Some(location) = &event.location {
             shown.insert("location".to_owned(), untrusted::short(location));
@@ -2304,22 +2433,6 @@ mod helpers {
         })
     }
 
-    pub(super) fn start() -> Value {
-        json!({
-            "type": "string",
-            "description": "An RFC 3339 time with an offset, or for an \
-                            all-day event a date, such as 2026-11-20.",
-        })
-    }
-
-    pub(super) fn end() -> Value {
-        json!({
-            "type": "string",
-            "description": "An RFC 3339 time with an offset, or for an \
-                            all-day event its last day.",
-        })
-    }
-
     pub(super) fn attendees() -> Value {
         json!({
             "type": "array",
@@ -2328,12 +2441,12 @@ mod helpers {
         })
     }
 
-    pub(super) fn repeat() -> Value {
+    /// How an event repeats, as `description` says.
+    pub(super) fn repeat(description: &str) -> Value {
         let days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
         json!({
             "type": "object",
-            "description": "Repeats it from `start`, its first occurrence, \
-                            until `until` or `count` ends it, else forever.",
+            "description": description,
             "properties": {
                 "every": {
                     "type": "string",
@@ -2370,13 +2483,6 @@ mod helpers {
                     "type": "integer",
                     "minimum": 1,
                     "description": "How many times it falls.",
-                },
-                "tz": {
-                    "type": "string",
-                    "description": "The IANA zone whose clock it keeps, \
-                                    such as Europe/Berlin: the user's, from \
-                                    their messages' notes. Required at a \
-                                    time, refused all day.",
                 },
             },
             "required": ["every"],
@@ -2520,15 +2626,16 @@ mod helpers {
             name: attendee.name().map(str::to_owned),
             response: Response::NeedsAction,
         });
-        let repeats = match event.span.repeats() {
-            true => Repeats::Series,
-            false => Repeats::Once,
+        let repeats = match event.span.repeat() {
+            Some(_) => Repeats::Series,
+            None => Repeats::Once,
         };
         Event {
             id: id.unwrap_or_default().to_owned(),
             title: event.title,
             start: event.span.start(),
             end: event.span.end(),
+            zone: event.span.zone().cloned(),
             location: event.location,
             description: event.description,
             organizer: None,
@@ -2742,88 +2849,435 @@ mod helpers {
         moment.map_err(|e| format!("`{field}`: {e}"))
     }
 
-    /// The span that `start` and `end` make, all day if `all_day`,
-    /// repeating as `repeat` says; or why they make none.
+    /// What an update's answer says of a series moved.
+    pub(super) const SERIES_MOVED: &str = "Moving a series may undo \
+        what was done to single occurrences of it: those changed on their \
+        own may now be as the series is, and those cancelled may be back. \
+        Look with list_events, and tell the user";
+
+    /// The span that `start` and `end` make, all day if `all_day`, in the
+    /// zone `tz` names, else the user's, `user`, repeating as `repeat`
+    /// says; or why they make none.
     pub(super) fn span(
-        start: EventTime,
-        end: EventTime,
+        start: Given,
+        end: Given,
         all_day: Option<bool>,
+        tz: Option<&str>,
+        user: Option<Zone>,
         repeat: Option<RepeatInput>,
     ) -> Result<Span, String> {
         match (start, end, all_day.unwrap_or(false)) {
-            (EventTime::Day(first), EventTime::Day(last), true) => {
+            (Given::Day(first), Given::Day(last), true) => {
+                if repeat.as_ref().is_some_and(|repeat| repeat.tz.is_some()) {
+                    return Err("An all-day event repeats by its dates: \
+                                leave out `repeat.tz`"
+                        .to_owned());
+                }
+                if tz.is_some() {
+                    return Err(NO_ZONE.to_owned());
+                }
                 if first > last {
                     return Err("`end` is before `start`".to_owned());
                 }
-                let repeat = repeat.map(|repeat| match repeat.tz {
-                    Some(_) => Err("An all-day event repeats by its dates: \
-                                    leave out `repeat.tz`"
-                        .to_owned()),
-                    None => recurrence(repeat, first, None),
+                let repeat = repeat.map(|repeat| {
+                    let rule = recurrence(repeat, first, None, false)?;
+                    Ok::<_, String>(rule.0)
                 });
-                let repeat = repeat.transpose()?;
                 Ok(Span::Days {
                     first,
                     last,
-                    repeat,
+                    repeat: repeat.transpose()?,
                 })
-            }
-            (EventTime::At(start), EventTime::At(end), false) => {
-                if start.at >= end.at {
-                    return Err("`end` must be after `start`".to_owned());
-                }
-                let repeat = repeat.map(|repeat| {
-                    let zone = zone(repeat.tz.as_deref())?;
-                    let first = zone.tz().to_datetime(start.at).date();
-                    let rule = recurrence(repeat, first, Some(&zone))?;
-                    Ok::<_, String>((rule, zone))
-                });
-                let repeat = repeat.transpose()?;
-                Ok(Span::At { start, end, repeat })
             }
             (.., true) => Err("An all-day event's `start` and `end` are \
                                dates, such as 2026-11-20"
                 .to_owned()),
-            _ => Err("`start` and `end` are RFC 3339 times with an offset, \
-                      or dates with `all_day`"
-                .to_owned()),
+            (Given::Day(_), _, false) | (_, Given::Day(_), false) =>
+                Err("`start` and `end` are local times, such as \
+                     2026-12-21T09:00, or dates with `all_day`"
+                    .to_owned()),
+            (start, end, false) => {
+                let zone = self::tz(tz, repeat.as_ref())?.or(user);
+                let Some(zone) = zone else {
+                    return Err("An event at a time is in a time zone, \
+                                whose clock it keeps: give it as `tz`, such \
+                                as Europe/Berlin"
+                        .to_owned());
+                };
+                let start = instant("start", start, None, &zone)?;
+                let end = instant("end", end, None, &zone)?;
+                if start >= end {
+                    return Err("`end` must be after `start`".to_owned());
+                }
+                let first = zone.tz().to_datetime(start).date();
+                let repeat = repeat.map(|repeat| {
+                    let rule = recurrence(repeat, first, Some(&zone), false)?;
+                    Ok::<_, String>(rule.0)
+                });
+                Ok(Span::At {
+                    start,
+                    end,
+                    zone,
+                    repeat: repeat.transpose()?,
+                })
+            }
         }
     }
 
-    /// The zone that `tz` names, which a series at a time repeats in.
-    fn zone(tz: Option<&str>) -> Result<Zone, String> {
-        let Some(tz) = tz else {
-            return Err("An event at a time repeats in a time zone, whose \
-                        clock it keeps: give it as `repeat.tz`, such as \
-                        Europe/Berlin"
-                .to_owned());
+    /// Why an all-day event takes no zone.
+    const NO_ZONE: &str = "An all-day event has no time zone: leave out `tz`";
+
+    /// The zone a call names: `tz`, or `repeat.tz`, as calls gave it before
+    /// `tz`; or why it names none.
+    pub(super) fn tz(
+        tz: Option<&str>,
+        repeat: Option<&RepeatInput>,
+    ) -> Result<Option<Zone>, String> {
+        let zone = |field: &str, tz: &str| {
+            Zone::get(tz).ok_or_else(|| {
+                format!(
+                    "`{field}`: {tz:?} isn't an IANA time zone, such as \
+                     Europe/Berlin"
+                )
+            })
         };
-        Zone::get(tz).ok_or_else(|| {
-            format!(
-                "`repeat.tz`: {tz:?} isn't an IANA time zone, such as \
-                 Europe/Berlin"
-            )
+        let old = repeat.and_then(|repeat| repeat.tz.as_deref());
+        let old = old.map(|old| zone("repeat.tz", old)).transpose()?;
+        let tz = tz.map(|tz| zone("tz", tz)).transpose()?;
+        match (tz, old) {
+            (Some(tz), Some(old)) if tz != old =>
+                Err("`tz` and `repeat.tz` differ: give the zone as `tz` \
+                     alone"
+                    .to_owned()),
+            (tz, old) => Ok(tz.or(old)),
+        }
+    }
+
+    /// When `given`, field `field`'s time, is in `zone`, a time alone on
+    /// `day`; or why it is refused. A moment at an offset must be at the
+    /// zone's offset then.
+    fn instant(
+        field: &str,
+        given: Given,
+        day: Option<Date>,
+        zone: &Zone,
+    ) -> Result<Timestamp, String> {
+        let local = match (given, day) {
+            (Given::Local(local), _) => local,
+            (Given::Time(time), Some(day)) => day.to_datetime(time),
+            (Given::Time(_), None) =>
+                return Err(format!(
+                    "`{field}` is a local time with its date, such as \
+                     2026-12-21T09:00"
+                )),
+            (Given::Day(_), _) =>
+                return Err(format!(
+                    "`{field}` is a time, such as 2026-12-21T09:00, not a \
+                     date"
+                )),
+            (Given::Offset(at), _) => {
+                let there = at.at.to_zoned(zone.tz().clone());
+                if there.offset() == at.offset {
+                    return Ok(at.at);
+                }
+                let offset = there.strftime("%:z");
+                let local = at.at.to_zoned(at.offset.to_time_zone());
+                let local = local.strftime("%Y-%m-%dT%H:%M");
+                return Err(format!(
+                    "`{field}`, {at}, isn't at {zone}'s offset then, \
+                     {offset}: give the local time without an offset, such \
+                     as {local}, and its zone as `tz`"
+                ));
+            }
+        };
+        let at = local.to_zoned(zone.tz().clone());
+        at.map(|at| at.timestamp())
+            .map_err(|e| format!("`{field}`: {e}"))
+    }
+
+    /// The span `event` has once moved as `moves` says, for a user in
+    /// `user`'s zone, if known; or why it is refused.
+    pub(super) fn moved(
+        event: &Event,
+        moves: Moves,
+        user: Option<&Zone>,
+    ) -> Result<Span, String> {
+        let Moves {
+            start,
+            end,
+            tz,
+            repeat,
+        } = moves;
+        if let (Repeats::Occurrence { series }, Some(_)) =
+            (&event.repeats, &repeat)
+        {
+            return Err(format!(
+                "Nothing was changed: `repeat` changes how a whole series \
+                 repeats, and this is one occurrence of one: give its \
+                 `series`, {series}, as `id`"
+            ));
+        }
+        let was_all_day = matches!(event.start, EventTime::Day(_));
+        let mut given = [start, end].into_iter().flatten();
+        if event.repeats == Repeats::Series {
+            if was_all_day && given.next().is_some() {
+                return Err("Nothing was changed: this series lasts whole \
+                            days, so it has no times to move: give `repeat` \
+                            to change the days it falls on"
+                    .to_owned());
+            }
+            if given.any(|given| !matches!(given, Given::Time(_))) {
+                return Err("Nothing was changed: a series' `start` and \
+                            `end` are times alone, such as 21:00, which \
+                            move every occurrence: give `repeat` to change \
+                            the days it falls on"
+                    .to_owned());
+            }
+        }
+
+        let day = |given: Option<Given>| matches!(given, Some(Given::Day(_)));
+        let all_day = match (start, end) {
+            (None, None) => was_all_day,
+            (Some(Given::Day(_)) | None, Some(Given::Day(_)) | None) => true,
+            _ if day(start) || day(end) =>
+                return Err("`start` and `end` are both dates, of an all-day \
+                            event, or both times"
+                    .to_owned()),
+            _ => false,
+        };
+        if all_day != was_all_day && (start.is_none() || end.is_none()) {
+            let to = match all_day {
+                true => "make this event last whole days",
+                false => "put this all-day event at a time",
+            };
+            return Err(format!(
+                "Nothing was changed: to {to}, give both `start` and `end`"
+            ));
+        }
+        let moves = Moves {
+            start,
+            end,
+            tz,
+            repeat,
+        };
+        match all_day {
+            true => moved_days(event, moves),
+            false => moved_times(event, moves, user),
+        }
+    }
+
+    /// [`moved`]'s span of an event moved to whole days.
+    fn moved_days(event: &Event, moves: Moves) -> Result<Span, String> {
+        if moves.tz.is_some() {
+            return Err(NO_ZONE.to_owned());
+        }
+        let day = |given: Option<Given>| match given {
+            Some(Given::Day(day)) => Some(day),
+            _ => None,
+        };
+        let days = match (event.start, event.end) {
+            (EventTime::Day(first), EventTime::Day(last)) =>
+                Some((first, last)),
+            _ => None,
+        };
+        let (first, last) = match (day(moves.start), day(moves.end), days) {
+            (Some(first), Some(last), _) => (first, last),
+            // A start alone keeps the event's length.
+            (Some(first), None, Some((was, last))) => {
+                let last =
+                    first.checked_add(was.until(last).unwrap_or_default());
+                (first, last.map_err(|e| format!("`start`: {e}"))?)
+            }
+            (None, Some(last), Some((first, _))) => (first, last),
+            (None, None, Some(days)) => days,
+            _ => return Err("Give both `start` and `end`, as dates".to_owned()),
+        };
+        if first > last {
+            return Err("`end` is before `start`".to_owned());
+        }
+        let Some(repeat) = moves.repeat else {
+            return Ok(Span::Days {
+                first,
+                last,
+                repeat: None,
+            });
+        };
+        let (rule, from) = recurrence(repeat, first, None, true)?;
+        let shift = first.until(from).unwrap_or_default();
+        let last =
+            last.checked_add(shift).map_err(|e| format!("`end`: {e}"))?;
+        Ok(Span::Days {
+            first: from,
+            last,
+            repeat: Some(rule),
         })
     }
 
+    /// [`moved`]'s span of an event moved to times, in the zone `tz` names,
+    /// else its own; a time given without `tz` is refused if the user's
+    /// clock, in `user`'s zone, differs from the event's.
+    fn moved_times(
+        event: &Event,
+        moves: Moves,
+        user: Option<&Zone>,
+    ) -> Result<Span, String> {
+        let Moves {
+            start,
+            end,
+            tz,
+            repeat,
+        } = moves;
+        let Some(zone) = tz.clone().or_else(|| event.zone.clone()) else {
+            return Err("Nothing was changed: this event's time zone isn't \
+                        known: give `tz`, the IANA zone of its times, such \
+                        as Europe/Berlin"
+                .to_owned());
+        };
+
+        // The event's times as it shows them, in its zone, else in `zone`:
+        // a time alone keeps their date, and a zone alone their clock.
+        let shown = event.zone.as_ref().unwrap_or(&zone);
+        let civil = |time: EventTime| match time {
+            EventTime::Day(day) => day.to_datetime(civil::Time::midnight()),
+            EventTime::At(at) => shown.tz().to_datetime(at.at),
+        };
+        let (was_start, was_end) = (civil(event.start), civil(event.end));
+        let rezoned = event.zone.as_ref() != Some(&zone);
+        let kept = |field: &str, time: EventTime, civil: civil::DateTime| {
+            if let (EventTime::At(at), false) = (time, rezoned) {
+                return Ok(at.at);
+            }
+            instant(field, Given::Local(civil), None, &zone)
+        };
+        let mut start_at = match start {
+            Some(given) =>
+                instant("start", given, Some(was_start.date()), &zone)?,
+            None => kept("start", event.start, was_start)?,
+        };
+        let mut end_at = match end {
+            // A time alone on the end's day, else the first after the start.
+            Some(Given::Time(time)) => {
+                let end = Given::Time(time);
+                let at = instant("end", end, Some(was_end.date()), &zone)?;
+                match at > start_at {
+                    true => at,
+                    false => after(start_at, time, &zone)?,
+                }
+            }
+            Some(given) => instant("end", given, None, &zone)?,
+            // A start alone keeps the event's length.
+            None if start.is_some() => {
+                let length = match (event.start, event.end) {
+                    (EventTime::At(start), EventTime::At(end)) =>
+                        start.at.duration_until(end.at),
+                    _ => SignedDuration::ZERO,
+                };
+                let end_at = start_at.checked_add(length);
+                end_at.map_err(|e| format!("`start`: {e}"))?
+            }
+            None => kept("end", event.end, was_end)?,
+        };
+        if start_at >= end_at {
+            return Err("`end` must be after `start`".to_owned());
+        }
+
+        // A local time may be the user's clock: refused if it isn't the
+        // event's, now or, for a series, half a year on.
+        let local = [start, end].into_iter().flatten();
+        let mut local =
+            local.filter(|given| !matches!(given, Given::Offset(_)));
+        let repeats = event.repeats == Repeats::Series || repeat.is_some();
+        if let (None, Some(user), true) = (&tz, user, local.next().is_some()) {
+            let differs = |at: Timestamp| {
+                zone.tz().to_offset(at) != user.tz().to_offset(at)
+            };
+            let later =
+                start_at.checked_add(SignedDuration::from_hours(183 * 24));
+            if differs(start_at) || (repeats && later.is_ok_and(differs)) {
+                return Err(format!(
+                    "Nothing was changed: this event is in {zone}, and the \
+                     user is in {user}. Ask which they mean, then give it as \
+                     `tz`."
+                ));
+            }
+        }
+
+        // A new rule starts on the first day on or after the start's that
+        // it falls on, at the same clock times.
+        let repeat = match repeat {
+            None => None,
+            Some(repeat) => {
+                let (start, end) = (
+                    zone.tz().to_datetime(start_at),
+                    zone.tz().to_datetime(end_at),
+                );
+                let (rule, first) =
+                    recurrence(repeat, start.date(), Some(&zone), true)?;
+                let shift = start.date().until(first).unwrap_or_default();
+                let shifted = |field: &str, at: civil::DateTime| {
+                    let at = at
+                        .checked_add(shift)
+                        .map_err(|e| format!("`{field}`: {e}"))?;
+                    instant(field, Given::Local(at), None, &zone)
+                };
+                start_at = shifted("start", start)?;
+                end_at = shifted("end", end)?;
+                Some(rule)
+            }
+        };
+        Ok(Span::At {
+            start: start_at,
+            end: end_at,
+            zone,
+            repeat,
+        })
+    }
+
+    /// The first `time` in `zone` after `at`.
+    fn after(
+        at: Timestamp,
+        time: civil::Time,
+        zone: &Zone,
+    ) -> Result<Timestamp, String> {
+        let day = zone.tz().to_datetime(at).date();
+        let days = day.series(1.day()).take(3);
+        let found = days.filter_map(|day| {
+            let found = day.to_datetime(time).to_zoned(zone.tz().clone());
+            found.ok().map(|found| found.timestamp())
+        });
+        let mut found = found.filter(|found| *found > at);
+        found
+            .next()
+            .ok_or_else(|| "`end` must be after `start`".to_owned())
+    }
+
     /// The rule that `repeat` gives a series whose first occurrence, its
-    /// start, is on `first`, in `zone` if it is at a time; or why it is
-    /// refused. The start must be on the rule, as Google would keep one
+    /// start, is on `from`, or if `moved` on the first day from it that the
+    /// rule falls on, in `zone` if it is at a time; and that day; or why it
+    /// is refused. The start must be on the rule, as Google would keep one
     /// that isn't, and Microsoft's pages don't say what it does. A day of
     /// the month that some months or years lack is refused, as Google skips
     /// them, and Microsoft may not.
     fn recurrence(
         repeat: RepeatInput,
-        first: Date,
+        from: Date,
         zone: Option<&Zone>,
-    ) -> Result<Recurrence, String> {
+        moved: bool,
+    ) -> Result<(Recurrence, Date), String> {
+        let interval = repeat.interval.map(|n| whole("interval", n));
+        let interval = interval.transpose()?.unwrap_or(NonZeroU32::MIN);
+        let pattern = pattern(repeat.every, repeat.days, repeat.week, from)?;
+        let first = match moved {
+            true => pattern.first_from(from).ok_or_else(|| {
+                format!("`repeat` falls on no day from {from}")
+            })?,
+            false => from,
+        };
         let weekday = first.weekday();
         let day = match zone {
             Some(zone) => format!("{weekday:?} {first} in {zone}"),
             None => format!("{weekday:?} {first}"),
         };
-        let interval = repeat.interval.map(|n| whole("interval", n));
-        let interval = interval.transpose()?.unwrap_or(NonZeroU32::MIN);
         let end = match (repeat.until, repeat.count) {
             (Some(_), Some(_)) =>
                 return Err("`repeat` ends by `until` or by `count`, not \
@@ -2846,45 +3300,6 @@ mod helpers {
             }
             (None, Some(count)) => SeriesEnd::Count(whole("count", count)?),
             (None, None) => SeriesEnd::Never,
-        };
-
-        let one_day = "`repeat.week` takes exactly one day in \
-                       `repeat.days`, as `week: \"first\"` with `days: \
-                       [\"mon\"]` for the first Monday";
-        let days = repeat.days.map(|days| {
-            days.into_iter().map(Weekday::from).collect::<Vec<_>>()
-        });
-        let pattern = match (repeat.every, days, repeat.week) {
-            (Every::Day, None, None) => Pattern::Daily,
-            (Every::Week, days, None) => {
-                let days = Weekdays::new(days.unwrap_or_else(|| vec![weekday]));
-                Pattern::Weekly(days.ok_or(
-                    "`repeat.days` is empty: name the days it falls on, or \
-                     leave it out for the start's",
-                )?)
-            }
-            (Every::Month, None, None) => Pattern::MonthlyOnDay,
-            (Every::Year, None, None) => Pattern::Yearly,
-            (Every::Month, Some(days), Some(week)) => match days[..] {
-                [day] => Pattern::MonthlyOnWeekday { week, day },
-                _ => return Err(one_day.to_owned()),
-            },
-            (Every::Month, None, Some(_)) => return Err(one_day.to_owned()),
-            (Every::Month, Some(_), None) =>
-                return Err("`repeat.days` with `every: \"month\"` needs \
-                            `week`, as in the first Monday; without both, \
-                            it falls on the start's day of the month"
-                    .to_owned()),
-            (Every::Week, _, Some(_)) =>
-                return Err("`repeat.week` is for `every: \"month\"`".to_owned()),
-            (Every::Day, ..) =>
-                return Err("A daily event falls on every day: leave out \
-                            `repeat.days` and `repeat.week`"
-                    .to_owned()),
-            (Every::Year, ..) =>
-                return Err("A yearly event falls on its start's date: \
-                            leave out `repeat.days` and `repeat.week`"
-                    .to_owned()),
         };
 
         // The start is the first occurrence.
@@ -2919,12 +3334,65 @@ mod helpers {
         };
         match refused {
             Some(why) => Err(why),
-            None => Ok(Recurrence {
-                pattern,
-                interval,
-                end,
-            }),
+            None => Ok((
+                Recurrence {
+                    pattern,
+                    interval,
+                    end,
+                },
+                first,
+            )),
         }
+    }
+
+    /// The days that `every`, `days` and `week` give a series falls on, of
+    /// one that starts on `from`.
+    fn pattern(
+        every: Every,
+        days: Option<Vec<Day>>,
+        week: Option<Week>,
+        from: Date,
+    ) -> Result<Pattern, String> {
+        let weekday = from.weekday();
+        let one_day = "`repeat.week` takes exactly one day in \
+                       `repeat.days`, as `week: \"first\"` with `days: \
+                       [\"mon\"]` for the first Monday";
+        let days = days.map(|days| {
+            days.into_iter().map(Weekday::from).collect::<Vec<_>>()
+        });
+        let pattern = match (every, days, week) {
+            (Every::Day, None, None) => Pattern::Daily,
+            (Every::Week, days, None) => {
+                let days = Weekdays::new(days.unwrap_or_else(|| vec![weekday]));
+                Pattern::Weekly(days.ok_or(
+                    "`repeat.days` is empty: name the days it falls on, or \
+                     leave it out for the start's",
+                )?)
+            }
+            (Every::Month, None, None) => Pattern::MonthlyOnDay,
+            (Every::Year, None, None) => Pattern::Yearly,
+            (Every::Month, Some(days), Some(week)) => match days[..] {
+                [day] => Pattern::MonthlyOnWeekday { week, day },
+                _ => return Err(one_day.to_owned()),
+            },
+            (Every::Month, None, Some(_)) => return Err(one_day.to_owned()),
+            (Every::Month, Some(_), None) =>
+                return Err("`repeat.days` with `every: \"month\"` needs \
+                            `week`, as in the first Monday; without both, \
+                            it falls on the start's day of the month"
+                    .to_owned()),
+            (Every::Week, _, Some(_)) =>
+                return Err("`repeat.week` is for `every: \"month\"`".to_owned()),
+            (Every::Day, ..) =>
+                return Err("A daily event falls on every day: leave out \
+                            `repeat.days` and `repeat.week`"
+                    .to_owned()),
+            (Every::Year, ..) =>
+                return Err("A yearly event falls on its start's date: \
+                            leave out `repeat.days` and `repeat.week`"
+                    .to_owned()),
+        };
+        Ok(pattern)
     }
 
     /// `number`, `repeat`'s field `field`, if it is a whole number from 1

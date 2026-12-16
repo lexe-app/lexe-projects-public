@@ -6,9 +6,12 @@
 //! patterns `lexebot` writes, expanded at its start's civil time in its
 //! start's zone, so that it keeps its hour when the clocks change; a
 //! calendar view gives each occurrence, which is read only. A write takes
-//! civil times in UTC or in an IANA zone, and an all-day event's at
-//! midnight, as Graph does; every answer gives them in UTC, as `lexebot`
-//! asks. What Graph mails others of a write is kept, as [`Told`].
+//! civil times in UTC, in an IANA zone or in a Windows zone that CLDR maps,
+//! and an all-day event's at midnight, as Graph does; every answer gives
+//! them in UTC, as `lexebot` asks, and the zone a start was last written in
+//! as `originalStartTimeZone`. A series' `recurrenceTimeZone`, if it has
+//! one, must be its start's, the one the fake repeats it in. What Graph
+//! mails others of a write is kept, as [`Told`].
 
 use axum::{Extension, extract::Path};
 use jiff::{
@@ -18,6 +21,7 @@ use jiff::{
 };
 
 use super::*;
+use crate::connections::microsoft::zones;
 
 /// What may be written of an event.
 const WRITABLE: &[&str] = &[
@@ -172,8 +176,8 @@ impl FakeCalendars {
     }
 
     /// Puts `event` in `calendar`, as Graph keeps one: with an id and a
-    /// type, the account as its organizer unless it names another, and
-    /// each answer, returning its id.
+    /// type, the account as its organizer unless it names another, the
+    /// zones of its start and end, and each answer, returning its id.
     fn add_event(&mut self, calendar: &str, mut event: Value) -> String {
         let id = new_id("AAMkAGEvT");
         let own = |who: &Value| {
@@ -206,6 +210,9 @@ impl FakeCalendars {
             "attendees": [],
             "responseStatus": { "response": response, "time": NEVER },
             "seriesMasterId": null,
+            "recurrence": null,
+            "originalStartTimeZone": event["start"]["timeZone"],
+            "originalEndTimeZone": event["end"]["timeZone"],
         });
         let object = event.as_object_mut().expect("An event");
         for (name, value) in defaults.as_object().unwrap() {
@@ -522,6 +529,13 @@ mod helpers {
         }
         let object = event.as_object_mut().unwrap();
         object.extend(change.clone());
+        for edge in ["Start", "End"] {
+            let zone = &change.get(&edge.to_lowercase());
+            let zone = zone.map(|when| when["timeZone"].clone());
+            if let Some(zone) = zone {
+                object.insert(format!("original{edge}TimeZone"), zone);
+            }
+        }
 
         // Each time is civil, in UTC or in a zone, written as Graph writes
         // it.
@@ -551,7 +565,7 @@ mod helpers {
         }
 
         if !event["recurrence"].is_null() {
-            check_recurrence(&event["recurrence"], first.date())?;
+            check_recurrence(&event["recurrence"], &first)?;
         }
 
         let attendees = event["attendees"].as_array();
@@ -565,12 +579,12 @@ mod helpers {
         Ok(event)
     }
 
-    /// Refuses `recurrence`, a series' whose first day is `first`, unless
-    /// it has what its pattern and its range need, of those the fake
-    /// repeats by.
+    /// Refuses `recurrence`, a series' whose first occurrence starts at
+    /// `first`, unless it has what its pattern and its range need, of those
+    /// the fake repeats by, in `first`'s zone.
     fn check_recurrence(
         recurrence: &Value,
-        first: Date,
+        first: &Zoned,
     ) -> Result<(), Response> {
         let (pattern, range) = (&recurrence["pattern"], &recurrence["range"]);
         let has = |names: &[&str]| names.iter().all(|n| !pattern[n].is_null());
@@ -588,8 +602,17 @@ mod helpers {
         if !fits {
             return Err(bad_request("The fake doesn't repeat by this pattern"));
         }
+        let zone = &range["recurrenceTimeZone"];
+        if !zone.is_null()
+            && zone.as_str().and_then(time_zone).as_ref()
+                != Some(first.time_zone())
+        {
+            let why = "The fake repeats a series in its start's zone";
+            return Err(bad_request(why));
+        }
         let start = range["startDate"].as_str();
-        if start.and_then(|day| day.parse::<Date>().ok()) != Some(first) {
+        if start.and_then(|day| day.parse::<Date>().ok()) != Some(first.date())
+        {
             let why = "The start date of the recurrence range must match the \
                        start of the event.";
             return Err(bad_request(why));
@@ -729,9 +752,15 @@ mod helpers {
         when["dateTime"].as_str()?.parse().ok()
     }
 
-    /// `when`, an event's start or end, in its zone: UTC or an IANA one.
+    /// The zone Graph names `name`: UTC, an IANA zone, or a Windows one.
+    fn time_zone(name: &str) -> Option<TimeZone> {
+        let name = zones::iana(name).unwrap_or(name);
+        TimeZone::get(name).ok()
+    }
+
+    /// `when`, an event's start or end, in its zone.
     fn zoned(when: &Value) -> Option<Zoned> {
-        let zone = TimeZone::get(when["timeZone"].as_str()?).ok()?;
+        let zone = time_zone(when["timeZone"].as_str()?)?;
         civil(when)?.to_zoned(zone).ok()
     }
 

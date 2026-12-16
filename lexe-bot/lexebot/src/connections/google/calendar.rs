@@ -3,14 +3,18 @@
 //!
 //! - `GET /calendar/v3/users/me/calendarList`: <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list>
 //!   <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList>
+//! - `GET /calendar/v3/users/me/calendarList/{calendar}`, for a calendar's
+//!   zone, which a list of events has, but not an event:
+//!   <https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/get>
 //! - `GET /calendar/v3/calendars/{calendar}/events`, with `singleEvents` and
 //!   `orderBy=startTime`, which expand a repeating event into its
 //!   occurrences, in start order:
 //!   <https://developers.google.com/workspace/calendar/api/v3/reference/events/list>
 //! - `GET /calendar/v3/calendars/{calendar}/events/{id}`: <https://developers.google.com/workspace/calendar/api/v3/reference/events/get>
 //! - `POST /calendar/v3/calendars/{calendar}/events`: <https://developers.google.com/workspace/calendar/api/v3/reference/events/insert>
-//!   A repeating event's is its first occurrence, its times with the zone
-//!   it repeats in, and its RRULE, with no DTSTART:
+//!   An event at a time is written with its zone, which a repeating one
+//!   is expanded in; a repeating one is its first occurrence and its RRULE,
+//!   with no DTSTART:
 //!   <https://developers.google.com/workspace/calendar/api/guides/recurringevents>
 //! - `PATCH /calendar/v3/calendars/{calendar}/events/{id}`, which replaces
 //!   a list it is given whole:
@@ -19,15 +23,19 @@
 //!
 //! Each answers or takes an Event:
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events>
-//! A write's `sendUpdates` is `all` when it tells the attendees, else
-//! `none`.
+//! An event's zone is its start's `timeZone`, else its calendar's. A
+//! write's `sendUpdates` is `all` when it tells the attendees, else `none`.
+//!
+//! A series moved keeps the days its rule falls on: its rule's lines name
+//! times, which move with it (see `helpers::moved`).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use jiff::{
-    Timestamp, ToSpan,
-    civil::{Date, Weekday},
+    Timestamp, ToSpan, Zoned,
+    civil::{self, Date, Weekday},
+    tz::TimeZone,
 };
 use lexe_bot_core::log::{Connection, Grant};
 use reqwest::Method;
@@ -53,9 +61,12 @@ pub struct GoogleCalendar {
 
 /// A page of a list.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Page<T> {
     #[serde(default = "Vec::new")]
     items: Vec<T>,
+    /// A list of events': their calendar's zone.
+    time_zone: Option<String>,
 }
 
 /// A calendar in the account's list.
@@ -71,6 +82,7 @@ struct ListEntry {
     primary: bool,
     #[serde(default)]
     access_role: String,
+    time_zone: Option<String>,
 }
 
 /// An event, as Google has it.
@@ -97,12 +109,14 @@ struct GoogleEvent {
 }
 
 /// A start or an end: a date, for an all-day event, whose end is the day
-/// after its last; else a date and time.
+/// after its last; else a date and time, and the zone it is in, if Google
+/// has one.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct When {
     date: Option<String>,
     date_time: Option<String>,
+    time_zone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -137,14 +151,23 @@ impl GoogleCalendar {
         Ok(Self { api })
     }
 
-    /// Event `id`, as Google has it, all of it: for a change of its lists,
-    /// which keeps what this doesn't know of them.
+    /// Event `id`, as Google has it, all of it: for a change of its lists
+    /// or its rule, which keeps what this doesn't know of them.
     async fn raw(
         &self,
         calendar: Option<&str>,
         id: &str,
     ) -> Result<Value, ApiError> {
         self.api.get(&helpers::path(calendar, &[id]), &[]).await
+    }
+
+    /// The zone of `calendar`, the account's main one if `None`, if Google
+    /// says.
+    async fn zone(&self, calendar: Option<&str>) -> Option<String> {
+        let calendar = calendar.unwrap_or("primary");
+        let path = ["calendar", "v3", "users", "me", "calendarList", calendar];
+        let entry = self.api.get::<ListEntry>(&path, &[]).await;
+        entry.ok()?.time_zone
     }
 
     /// The attendees `change` leaves the event with, which has `current`,
@@ -225,7 +248,9 @@ impl Calendar for GoogleCalendar {
         }
         let path = helpers::path(query.calendar.as_deref(), &[]);
         let page = self.api.get::<Page<GoogleEvent>>(&path, &params).await?;
-        page.items.into_iter().map(helpers::event).collect()
+        let zone = page.time_zone.as_deref();
+        let events = page.items.into_iter();
+        events.map(|event| helpers::event(event, zone)).collect()
     }
 
     async fn event(
@@ -234,7 +259,15 @@ impl Calendar for GoogleCalendar {
         id: &str,
     ) -> Result<Event, ApiError> {
         let path = helpers::path(calendar, &[id]);
-        helpers::event(self.api.get(&path, &[]).await?)
+        let event = self.api.get::<GoogleEvent>(&path, &[]).await?;
+        // An event's own zone, else its calendar's, which only a list of
+        // events gives with it.
+        let timed = event.start.date.is_none();
+        let zone = match timed && event.start.time_zone.is_none() {
+            true => self.zone(calendar).await,
+            false => None,
+        };
+        helpers::event(event, zone.as_deref())
     }
 
     async fn create(
@@ -279,20 +312,39 @@ impl Calendar for GoogleCalendar {
         if let Some(title) = &change.title {
             body.insert("summary".to_owned(), json!(title));
         }
-        if let Some(start) = &change.start {
-            body.insert("start".to_owned(), helpers::when(start, false));
-        }
-        if let Some(end) = &change.end {
-            body.insert("end".to_owned(), helpers::when(end, true));
-        }
         if let Some(location) = &change.location {
             body.insert("location".to_owned(), json!(location));
         }
         if let Some(description) = &change.description {
             body.insert("description".to_owned(), json!(description));
         }
-        if change.attendees.is_some() || change.response.is_some() {
-            let current = self.raw(calendar, id).await?;
+        let lists = change.attendees.is_some() || change.response.is_some();
+        let current = match change.span.is_some() || lists {
+            true => self.raw(calendar, id).await?,
+            false => Value::Null,
+        };
+        if let Some(span) = &change.span {
+            let (start, end, rule) = helpers::span(span);
+            body.insert("start".to_owned(), start);
+            body.insert("end".to_owned(), end);
+            let lines = current["recurrence"].as_array().into_iter().flatten();
+            let lines = lines.filter_map(Value::as_str).collect::<Vec<_>>();
+            let rules = match (rule, span) {
+                (Some(rule), _) => Some(vec![rule]),
+                // A series at a time keeps its rule, moved with it.
+                (None, Span::At { start, zone, .. }) if !lines.is_empty() => {
+                    let from = helpers::first(&current["start"])?;
+                    let to = start.to_zoned(zone.tz().clone());
+                    let moved = helpers::moved(&lines, &from, &to);
+                    Some(moved.map_err(ApiError::Refused)?)
+                }
+                (None, _) => None,
+            };
+            if let Some(rules) = rules {
+                body.insert("recurrence".to_owned(), json!(rules));
+            }
+        }
+        if lists {
             let current = current["attendees"].as_array().cloned();
             let attendees =
                 self.attendees(&current.unwrap_or_default(), change)?;
@@ -338,19 +390,32 @@ mod helpers {
         ("sendUpdates", if notify { "all" } else { "none" })
     }
 
-    /// `event`, in the tools' terms.
-    pub(super) fn event(event: GoogleEvent) -> Result<Event, ApiError> {
+    /// `event`, in the tools' terms, of a calendar in `calendar_zone`, if
+    /// known.
+    pub(super) fn event(
+        event: GoogleEvent,
+        calendar_zone: Option<&str>,
+    ) -> Result<Event, ApiError> {
         let attendees = event.attendees.into_iter().map(|attendee| Attendee {
             address: attendee.email,
             name: attendee.display_name,
             response: response(attendee.response_status.as_deref()),
             own: attendee.own,
         });
+        let start = time(&event.start, false)?;
+        let zone = match start {
+            EventTime::Day(_) => None,
+            EventTime::At(_) => {
+                let zone = event.start.time_zone.as_deref();
+                zone.or(calendar_zone).and_then(Zone::get)
+            }
+        };
         Ok(Event {
             id: event.id,
             title: event.summary,
-            start: time(&event.start, false)?,
+            start,
             end: time(&event.end, true)?,
+            zone,
             location: event.location,
             description: event.description,
             organizer: event.organizer.and_then(|person| {
@@ -372,7 +437,7 @@ mod helpers {
     /// `wrote`, with the event Google answered read as the tools' own; an
     /// event this can't read is unread.
     pub(super) fn written(wrote: Wrote<GoogleEvent>) -> Wrote<Event> {
-        match wrote.map(event) {
+        match wrote.map(|written| event(written, None)) {
             Wrote::Done(Ok(event)) => Wrote::Done(event),
             // It happened, in an answer this can't read.
             Wrote::Done(Err(_)) | Wrote::Unread => Wrote::Unread,
@@ -398,45 +463,174 @@ mod helpers {
         Ok(EventTime::At(Moment::parse(at).map_err(|_| malformed())?))
     }
 
-    /// `time`, an event's start, or its end if `end`, as Google takes it.
-    pub(super) fn when(time: &EventTime, end: bool) -> Value {
-        match time {
-            EventTime::Day(date) => {
-                let date = match end {
-                    true => date.checked_add(1.day()).unwrap_or(*date),
-                    false => *date,
-                };
-                json!({ "date": date.to_string() })
-            }
-            EventTime::At(at) => json!({ "dateTime": at.to_string() }),
-        }
+    /// `date`, an all-day event's first day, or its last if `end`, as
+    /// Google takes it.
+    pub(super) fn date(date: Date, end: bool) -> Value {
+        let date = match end {
+            true => date.checked_add(1.day()).unwrap_or(date),
+            false => date,
+        };
+        json!({ "date": date.to_string() })
     }
 
     /// `span`'s start and end, as Google takes them, and its RRULE if it
     /// repeats.
     pub(super) fn span(span: &Span) -> (Value, Value, Option<String>) {
-        let rule = match span {
-            Span::Days { repeat, .. } =>
-                repeat.as_ref().map(|rule| rrule(rule, None)),
-            Span::At { repeat, .. } =>
-                repeat.as_ref().map(|(rule, zone)| rrule(rule, Some(zone))),
-        };
         match span {
+            Span::Days {
+                first,
+                last,
+                repeat,
+            } => {
+                let rule = repeat.as_ref().map(|rule| rrule(rule, None));
+                (date(*first, false), date(*last, true), rule)
+            }
             Span::At {
                 start,
                 end,
-                repeat: Some((_, zone)),
-            } => (zoned(start, zone), zoned(end, zone), rule),
-            span => (when(&span.start(), false), when(&span.end(), true), rule),
+                zone,
+                repeat,
+            } => {
+                let rule = repeat.as_ref().map(|rule| rrule(rule, Some(zone)));
+                (zoned(*start, zone), zoned(*end, zone), rule)
+            }
         }
     }
 
-    /// `at`, in the zone a series repeats in: with the zone's offset then,
-    /// and its name.
-    fn zoned(at: &Moment, zone: &Zone) -> Value {
-        let offset = zone.tz().to_offset(at.at);
-        let at = Moment { at: at.at, offset };
+    /// `at`, in the zone the event is in: with the zone's offset then, and
+    /// its name.
+    fn zoned(at: Timestamp, zone: &Zone) -> Value {
+        let at = zone.moment(at);
         json!({ "dateTime": at.to_string(), "timeZone": zone.name() })
+    }
+
+    /// `when`, a series' start as Google has it, in the zone it repeats
+    /// in, else at its offset.
+    pub(super) fn first(when: &Value) -> Result<Zoned, ApiError> {
+        let malformed = || {
+            let why = "Google's series has a malformed start";
+            ApiError::Refused(why.to_owned())
+        };
+        let at = when["dateTime"].as_str().ok_or_else(malformed)?;
+        let at = Moment::parse(at).map_err(|_| malformed())?;
+        let zone = when["timeZone"].as_str().map(TimeZone::get);
+        let zone = zone.transpose().map_err(|_| malformed())?;
+        Ok(at.at.to_zoned(zone.unwrap_or(at.offset.to_time_zone())))
+    }
+
+    /// `lines`, the rule of a series whose first occurrence starts at
+    /// `from`, for the series moved to start at `to`, each in the zone it
+    /// repeats in, so that it falls on the days it did: a UTC `UNTIL`
+    /// becomes the end of the last of them where it now repeats, and each
+    /// `EXDATE` its occurrence's new time. A line this can't read, or whose
+    /// meaning it can't keep, as an `RDATE`'s, is refused, saying why.
+    pub(super) fn moved(
+        lines: &[&str],
+        from: &Zoned,
+        to: &Zoned,
+    ) -> Result<Vec<String>, String> {
+        let moved = lines.iter().map(|line| {
+            moved_line(line, from, to).ok_or_else(|| {
+                format!(
+                    "Nothing was changed: lexebot can't move this series \
+                     without changing the days it falls on, as its rule has \
+                     the line {line:?}. The user can move it in Google \
+                     Calendar"
+                )
+            })
+        });
+        moved.collect()
+    }
+
+    /// `line`, moved as [`moved`] says, if this can keep its meaning.
+    fn moved_line(line: &str, from: &Zoned, to: &Zoned) -> Option<String> {
+        let (name, value) = line.split_once(':')?;
+        let (kind, params) = match name.split_once(';') {
+            Some((kind, params)) => (kind, Some(params)),
+            None => (name, None),
+        };
+        match (kind, params) {
+            ("RRULE", None) => {
+                let parts = value.split(';').map(|part| {
+                    let (name, value) = part.split_once('=')?;
+                    match name {
+                        "FREQ" => matches!(
+                            value,
+                            "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY"
+                        )
+                        .then(|| part.to_owned()),
+                        "UNTIL" => {
+                            let until = moved_until(value, from, to)?;
+                            Some(format!("UNTIL={until}"))
+                        }
+                        // Parts of days, which stay.
+                        "COUNT" | "INTERVAL" | "BYDAY" | "BYMONTHDAY"
+                        | "BYYEARDAY" | "BYWEEKNO" | "BYMONTH" | "BYSETPOS"
+                        | "WKST" => Some(part.to_owned()),
+                        // BYHOUR, BYMINUTE and BYSECOND name times.
+                        _ => None,
+                    }
+                });
+                let parts = parts.collect::<Option<Vec<_>>>()?;
+                Some(format!("RRULE:{}", parts.join(";")))
+            }
+            ("EXDATE", params) => {
+                let mut zone = None;
+                for param in params.into_iter().flat_map(|p| p.split(';')) {
+                    match param.split_once('=')? {
+                        // Dates, which stay.
+                        ("VALUE", "DATE") => return Some(line.to_owned()),
+                        ("VALUE", "DATE-TIME") => {}
+                        ("TZID", tz) => zone = Some(TimeZone::get(tz).ok()?),
+                        _ => return None,
+                    }
+                }
+                let excluded = value.split(',').map(|value| {
+                    let (value, zone) = match value.strip_suffix('Z') {
+                        Some(value) => (value, TimeZone::UTC),
+                        None => (value, zone.clone()?),
+                    };
+                    let at = civil::DateTime::strptime("%Y%m%dT%H%M%S", value);
+                    let at = at.ok()?.to_zoned(zone).ok()?.timestamp();
+                    // It must be an occurrence's, which moves.
+                    let day = at.to_zoned(from.time_zone().clone()).date();
+                    (on(day, from)? == at).then_some(())?;
+                    Some(utc(on(day, to)?))
+                });
+                let excluded = excluded.collect::<Option<Vec<_>>>()?;
+                Some(format!("EXDATE:{}", excluded.join(",")))
+            }
+            _ => None,
+        }
+    }
+
+    /// `until`, an `UNTIL`, moved as [`moved`] says, if this reads it: a
+    /// date bounds days alone, so it stays.
+    fn moved_until(until: &str, from: &Zoned, to: &Zoned) -> Option<String> {
+        if Date::strptime("%Y%m%d", until).is_ok() {
+            return Some(until.to_owned());
+        }
+        let until = civil::DateTime::strptime("%Y%m%dT%H%M%SZ", until).ok()?;
+        let until = until.to_zoned(TimeZone::UTC).ok()?.timestamp();
+        // The last day whose occurrence at the old time is by then.
+        let mut last = until.to_zoned(from.time_zone().clone()).date();
+        if on(last, from)? > until {
+            last = last.yesterday().ok()?;
+        }
+        let end = last.at(23, 59, 59, 0).to_zoned(to.time_zone().clone());
+        Some(utc(end.ok()?.timestamp()))
+    }
+
+    /// When the occurrence on `day` of a series whose first starts at
+    /// `first` starts.
+    fn on(day: Date, first: &Zoned) -> Option<Timestamp> {
+        let at = day.to_datetime(first.time());
+        Some(at.to_zoned(first.time_zone().clone()).ok()?.timestamp())
+    }
+
+    /// `at`, as an RRULE's UTC time.
+    fn utc(at: Timestamp) -> String {
+        at.strftime("%Y%m%dT%H%M%SZ").to_string()
     }
 
     /// `rule`, as an RRULE, of a series whose times are in `zone`, or whose
@@ -541,24 +735,47 @@ mod test {
         }
     }
 
+    fn read(event: Value, calendar_zone: Option<&str>) -> Event {
+        let event = serde_json::from_value::<GoogleEvent>(event).unwrap();
+        helpers::event(event, calendar_zone).unwrap()
+    }
+
     /// An all-day event's end is its last day here, and the day after at
-    /// Google.
+    /// Google; it has no zone.
     #[test]
     fn an_all_day_end_is_its_last_day() {
-        let day = EventTime::Day(jiff::civil::date(2026, 11, 20));
-        assert_eq!(helpers::when(&day, false), json!({ "date": "2026-11-20" }));
-        assert_eq!(helpers::when(&day, true), json!({ "date": "2026-11-21" }));
-        let event = serde_json::from_value::<GoogleEvent>(json!({
+        let day = date(2026, 11, 20);
+        assert_eq!(helpers::date(day, false), json!({ "date": "2026-11-20" }));
+        assert_eq!(helpers::date(day, true), json!({ "date": "2026-11-21" }));
+        let event = json!({
             "id": "e1",
             "start": { "date": "2026-11-20" },
             "end": { "date": "2026-11-21" },
-        }))
-        .unwrap();
-        let event = helpers::event(event).unwrap();
-        assert_eq!((event.start, event.end), (day, day));
-        let at = Moment::parse("2026-11-20T09:00:00+01:00").unwrap();
-        let timed = helpers::when(&EventTime::At(at), true);
-        assert_eq!(timed, json!({ "dateTime": "2026-11-20T09:00:00+01:00" }));
+        });
+        let event = read(event, Some("Europe/Berlin"));
+        let day = EventTime::Day(day);
+        assert_eq!((event.start, event.end, event.zone), (day, day, None));
+    }
+
+    /// An event at a time is in its start's zone, else its calendar's, if
+    /// either is one.
+    #[test]
+    fn an_event_is_in_its_own_zone_else_its_calendars() {
+        let at = |zone: Option<&str>| {
+            let mut start = json!({ "dateTime": "2026-11-20T09:00:00Z" });
+            if let Some(zone) = zone {
+                start["timeZone"] = json!(zone);
+            }
+            json!({ "id": "e1", "start": start, "end": start })
+        };
+        let zone = |event, calendar| read(event, calendar).zone;
+        let la = Zone::get("America/Los_Angeles");
+        let berlin = Zone::get("Europe/Berlin");
+        let own = Some("America/Los_Angeles");
+        assert_eq!(zone(at(own), Some("Europe/Berlin")), la);
+        assert_eq!(zone(at(None), Some("Europe/Berlin")), berlin);
+        assert_eq!(zone(at(Some("Mars/Olympus")), None), None);
+        assert_eq!(zone(at(None), None), None);
     }
 
     /// A series' rule is an RRULE whose weeks start on Monday, and whose
@@ -626,16 +843,18 @@ mod test {
         }
     }
 
-    /// A timed series' times have its zone's name and offset; an all-day
-    /// series' are dates.
+    /// An event at a time is sent with its zone's name and offset, a
+    /// series' rule beside it; an all-day series' times are dates.
     #[test]
     fn a_series_is_sent_in_its_zone() {
         let la = Zone::get("America/Los_Angeles").unwrap();
         let daily = rule(Pattern::Daily, 1, SeriesEnd::Never);
+        let at = |at: &str| at.parse::<Timestamp>().unwrap();
         let span = Span::At {
-            start: Moment::parse("2027-03-08T17:00:00Z").unwrap(),
-            end: Moment::parse("2027-03-08T17:15:00Z").unwrap(),
-            repeat: Some((daily.clone(), la)),
+            start: at("2027-03-08T17:00:00Z"),
+            end: at("2027-03-08T17:15:00Z"),
+            zone: la,
+            repeat: Some(daily.clone()),
         };
         let (start, end, rule) = helpers::span(&span);
         let zone = "America/Los_Angeles";
@@ -658,10 +877,7 @@ mod test {
     /// A series has its rules, and an occurrence its series' id.
     #[test]
     fn an_event_says_how_it_repeats() {
-        let read = |event: Value| {
-            let event = serde_json::from_value::<GoogleEvent>(event);
-            helpers::event(event.unwrap()).unwrap().repeats
-        };
+        let read = |event: Value| read(event, None).repeats;
         let start = json!({ "dateTime": "2027-03-08T09:00:00-08:00" });
         let event = json!({ "id": "e1", "start": start, "end": start });
         assert_eq!(read(event.clone()), Repeats::Once);
@@ -673,5 +889,90 @@ mod test {
         occurrence["recurringEventId"] = json!("e1");
         let series = "e1".to_owned();
         assert_eq!(read(occurrence), Repeats::Occurrence { series });
+    }
+
+    /// A series in Los Angeles at 9:00 on Mondays, moved to `to`.
+    fn moved(lines: &[&str], to: &str) -> Result<Vec<String>, String> {
+        let from = "2027-03-08T09:00:00-08:00[America/Los_Angeles]";
+        let from = from.parse::<Zoned>().unwrap();
+        let to = to.parse::<Zoned>().unwrap();
+        helpers::moved(lines, &from, &to)
+    }
+
+    /// A moved series' UTC `UNTIL` ends the last day it fell on, where it
+    /// now repeats, so that it gains and loses no last occurrence; its
+    /// days and its count stay.
+    #[test]
+    fn a_moved_series_keeps_its_until() {
+        let ten = "2027-03-08T10:00:00-08:00[America/Los_Angeles]";
+        // The last Monday's 9:00, so that 10:00 that day would be past it.
+        let until = "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270329T160000Z";
+        let ends = "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270330T065959Z";
+        assert_eq!(moved(&[until], ten), Ok(vec![ends.to_owned()]));
+        // Before the last Monday's 9:00, so that day isn't its, though
+        // 8:00 that day would be.
+        let early = "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270329T150000Z";
+        let eight = "2027-03-08T08:00:00-08:00[America/Los_Angeles]";
+        let ends = "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270329T065959Z";
+        assert_eq!(moved(&[early], eight), Ok(vec![ends.to_owned()]));
+        // In New York, the same days end three hours sooner.
+        let ny = "2027-03-08T09:00:00-05:00[America/New_York]";
+        let ends = "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270330T035959Z";
+        assert_eq!(moved(&[until], ny), Ok(vec![ends.to_owned()]));
+
+        let kept = [
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=8;COUNT=5",
+            "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;WKST=SU;UNTIL=20270329",
+        ];
+        let kept = kept.map(str::to_owned).to_vec();
+        let lines = kept.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(moved(&lines, ten), Ok(kept.clone()));
+    }
+
+    /// An `EXDATE` of an occurrence moves with it; one of a date stays.
+    #[test]
+    fn a_moved_series_keeps_its_exceptions() {
+        let ten = "2027-03-08T10:00:00-08:00[America/Los_Angeles]";
+        let lines = [
+            "RRULE:FREQ=WEEKLY",
+            "EXDATE;TZID=America/Los_Angeles:20270315T090000,20270322T090000",
+            "EXDATE:20270329T160000Z",
+            "EXDATE;VALUE=DATE:20270405",
+        ];
+        let expected = [
+            "RRULE:FREQ=WEEKLY",
+            "EXDATE:20270315T170000Z,20270322T170000Z",
+            "EXDATE:20270329T170000Z",
+            "EXDATE;VALUE=DATE:20270405",
+        ];
+        assert_eq!(
+            moved(&lines, ten),
+            Ok(expected.map(str::to_owned).to_vec())
+        );
+    }
+
+    /// A line whose meaning a move would change, or that this can't read,
+    /// is refused, naming it.
+    #[test]
+    fn a_rule_that_cant_move_is_refused() {
+        let ten = "2027-03-08T10:00:00-08:00[America/Los_Angeles]";
+        let lines = [
+            "RRULE:FREQ=WEEKLY;BYHOUR=9",
+            "RRULE:FREQ=HOURLY",
+            "RRULE:FREQ=WEEKLY;X-NAME=1",
+            "RRULE:FREQ=WEEKLY;UNTIL=20270329T090000",
+            "RDATE;TZID=America/Los_Angeles:20270310T090000",
+            "EXRULE:FREQ=WEEKLY;BYDAY=TU",
+            // At no occurrence's time.
+            "EXDATE:20270315T180000Z",
+            "EXDATE;TZID=Mars/Olympus:20270315T090000",
+            "X-WR-RULE:FREQ=WEEKLY",
+        ];
+        for line in lines {
+            let why = moved(&["RRULE:FREQ=WEEKLY", line], ten).unwrap_err();
+            let named = format!("as its rule has the line {line:?}");
+            assert!(why.contains(&named), "{why}");
+            assert!(why.starts_with("Nothing was changed"), "{why}");
+        }
     }
 }

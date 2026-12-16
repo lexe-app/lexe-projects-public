@@ -27,6 +27,7 @@ use super::{
 pub mod calendar;
 pub mod onedrive;
 pub mod outlook;
+pub mod zones;
 
 mod api;
 

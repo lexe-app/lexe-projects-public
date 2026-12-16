@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use jiff::{
-    Timestamp,
+    Timestamp, ToSpan,
     civil::{Date, Weekday},
     tz::TimeZone,
 };
@@ -91,6 +91,9 @@ pub struct Event {
     pub title: String,
     pub start: EventTime,
     pub end: EventTime,
+    /// The zone it is in, if it is at a time and the provider's zone is
+    /// known.
+    pub zone: Option<Zone>,
     pub location: Option<String>,
     pub description: Option<String>,
     pub organizer: Option<Organizer>,
@@ -156,7 +159,7 @@ pub struct NewEvent {
     pub attendees: Vec<Address>,
 }
 
-/// When a new event is, and how it repeats, if it does: then this is its
+/// When an event is, and how it repeats, if it does: then this is its
 /// first occurrence, which is on its rule.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Span {
@@ -166,13 +169,14 @@ pub enum Span {
         last: Date,
         repeat: Option<Recurrence>,
     },
-    /// From `start` until `end`, repeating at the civil time `start` has in
-    /// the zone, which it keeps there when the clocks change. Its days and
-    /// its until-day are the zone's.
+    /// From `start` until `end`, in `zone`, which it keeps: it repeats at
+    /// the civil time `start` has there, which it keeps when the clocks
+    /// change. Its days and its until-day are the zone's.
     At {
-        start: Moment,
-        end: Moment,
-        repeat: Option<(Recurrence, Zone)>,
+        start: Timestamp,
+        end: Timestamp,
+        zone: Zone,
+        repeat: Option<Recurrence>,
     },
 }
 
@@ -234,8 +238,10 @@ pub struct Zone(TimeZone);
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EventChange {
     pub title: Option<String>,
-    pub start: Option<EventTime>,
-    pub end: Option<EventTime>,
+    /// When it is. Its `repeat` replaces the event's rule; without one, a
+    /// single event stays one, and a series keeps its rule, moved with it
+    /// to its new first day and time.
+    pub span: Option<Span>,
     pub location: Option<String>,
     pub description: Option<String>,
     /// Everyone invited besides the account.
@@ -270,22 +276,61 @@ impl Span {
     pub fn start(&self) -> EventTime {
         match self {
             Self::Days { first, .. } => EventTime::Day(*first),
-            Self::At { start, .. } => EventTime::At(*start),
+            Self::At { start, zone, .. } => EventTime::At(zone.moment(*start)),
         }
     }
 
     pub fn end(&self) -> EventTime {
         match self {
             Self::Days { last, .. } => EventTime::Day(*last),
-            Self::At { end, .. } => EventTime::At(*end),
+            Self::At { end, zone, .. } => EventTime::At(zone.moment(*end)),
         }
     }
 
-    /// Whether it is a series' first occurrence.
-    pub fn repeats(&self) -> bool {
+    pub fn zone(&self) -> Option<&Zone> {
         match self {
-            Self::Days { repeat, .. } => repeat.is_some(),
-            Self::At { repeat, .. } => repeat.is_some(),
+            Self::Days { .. } => None,
+            Self::At { zone, .. } => Some(zone),
+        }
+    }
+
+    /// Its rule, if it is a series' first occurrence.
+    pub fn repeat(&self) -> Option<&Recurrence> {
+        match self {
+            Self::Days { repeat, .. } | Self::At { repeat, .. } =>
+                repeat.as_ref(),
+        }
+    }
+
+    /// The day it starts on, in its zone if it is at a time.
+    pub fn first_day(&self) -> Date {
+        match self {
+            Self::Days { first, .. } => *first,
+            Self::At { start, zone, .. } =>
+                zone.tz().to_datetime(*start).date(),
+        }
+    }
+}
+
+impl Pattern {
+    /// The first day from `day` that it falls on: `day` itself if it
+    /// falls on its first occurrence's day of the month or date; `None`
+    /// past the last date.
+    pub fn first_from(self, day: Date) -> Option<Date> {
+        match self {
+            Self::Daily | Self::MonthlyOnDay | Self::Yearly => Some(day),
+            Self::Weekly(days) => {
+                let mut week = day.series(1.day()).take(7);
+                week.find(|day| days.contains(day.weekday()))
+            }
+            // This month's, else the next's, as every month has one.
+            Self::MonthlyOnWeekday { week, day: weekday } => {
+                let months = day.first_of_month().series(1.month()).take(2);
+                let found = months.map(|month| {
+                    month.nth_weekday_of_month(week.nth(), weekday).ok()
+                });
+                found.flatten().find(|found| *found >= day)
+            }
         }
     }
 }
@@ -330,6 +375,10 @@ impl Zone {
         zone.iana_name().is_some().then_some(Self(zone))
     }
 
+    pub fn utc() -> Self {
+        Self(TimeZone::UTC)
+    }
+
     /// Its name, as the database spells it.
     pub fn name(&self) -> &str {
         self.0.iana_name().expect("A zone of the database")
@@ -337,6 +386,12 @@ impl Zone {
 
     pub fn tz(&self) -> &TimeZone {
         &self.0
+    }
+
+    /// `at`, told at the zone's offset then.
+    pub fn moment(&self, at: Timestamp) -> Moment {
+        let offset = self.0.to_offset(at);
+        Moment { at, offset }
     }
 }
 

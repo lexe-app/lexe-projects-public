@@ -1,10 +1,12 @@
 //! The fake's Calendar: in-memory calendars for each account, which a list
 //! of calendars and of events, and an event's insert, get, patch and
 //! delete reach as `lexebot` calls them, after the reference pages that
-//! `connections::google::calendar` lists. A repeating event repeats by an
-//! `RRULE` such as `lexebot` writes, expanded at its start's civil time in
-//! its start's `timeZone`, or else its offset, so that it keeps its hour
-//! when the clocks change; its occurrences are read only.
+//! `connections::google::calendar` lists. Each of an account's calendars is
+//! in its zone, UTC unless set. A repeating event repeats by an `RRULE`
+//! such as `lexebot` writes, less its `EXDATE`s, expanded at its start's
+//! civil time in its start's `timeZone`, or else its offset, so that it
+//! keeps its hour when the clocks change; its occurrences are read only. A
+//! rule the fake can't read is kept, with no occurrences.
 
 use axum::extract::{Path, RawQuery};
 use jiff::{
@@ -28,7 +30,7 @@ const LIST: &[&str] = &[
 /// The most periods (days, weeks, months or years) of a series expanded.
 const PERIODS: i32 = 1000;
 
-/// An RRULE, as the fake reads one.
+/// An RRULE, and its EXDATEs, as the fake reads them.
 struct Rule {
     freq: Freq,
     interval: i32,
@@ -37,6 +39,8 @@ struct Rule {
     by_day: Vec<(i8, Weekday)>,
     until: Option<Until>,
     count: Option<usize>,
+    /// The starts of the occurrences it doesn't have.
+    except: Vec<Until>,
 }
 
 #[derive(Copy, Clone)]
@@ -47,8 +51,9 @@ enum Freq {
     Yearly,
 }
 
-/// The last day, of a series of days, or moment, of one at a time, that an
-/// occurrence may start on.
+/// A day, of a series of days, or a moment, of one at a time: the last that
+/// an occurrence may start on, or one that it doesn't.
+#[derive(PartialEq)]
 enum Until {
     Day(Date),
     At(Timestamp),
@@ -64,6 +69,8 @@ pub struct FakeCalendar {
     calendars: Vec<(String, String, String)>,
     /// Each calendar's events, by its id, as Google has them.
     events: BTreeMap<String, Vec<Value>>,
+    /// The calendars' zone, UTC if `None`.
+    zone: Option<String>,
     /// Each write's event id and `sendUpdates`.
     notified: Vec<(String, String)>,
 }
@@ -118,6 +125,13 @@ impl FakeGoogle {
             .cloned()
     }
 
+    /// Puts `account`'s calendars in `zone`.
+    pub fn set_zone(&self, account: &GoogleAccount, zone: &str) {
+        let mut inner = self.state.inner.lock().unwrap();
+        let fake = FakeCalendar::of(&mut inner, &account.subject);
+        fake.zone = Some(zone.to_owned());
+    }
+
     /// Each write's event id and `sendUpdates`, of `account`'s calendars.
     pub fn notified(&self, account: &GoogleAccount) -> Vec<(String, String)> {
         let inner = self.state.inner.lock().unwrap();
@@ -148,6 +162,26 @@ impl FakeCalendar {
         };
         let found = self.calendars.iter().find(|(id, ..)| id == calendar);
         found.map(|(id, ..)| id.clone())
+    }
+
+    /// The calendars' zone.
+    fn zone(&self) -> &str {
+        self.zone.as_deref().unwrap_or("UTC")
+    }
+
+    /// Calendar `id`, as the list of calendars has it.
+    fn entry(&self, id: &str) -> Option<Value> {
+        let found = self.calendars.iter().find(|(found, ..)| found == id);
+        found.map(|(id, name, role)| {
+            json!({
+                "kind": "calendar#calendarListEntry",
+                "id": id,
+                "summary": name,
+                "primary": *id == self.address,
+                "accessRole": role,
+                "timeZone": self.zone(),
+            })
+        })
     }
 
     /// Whether the account may change `calendar`'s events.
@@ -202,6 +236,10 @@ pub(super) fn routes() -> Router<Arc<Fake>> {
             "/google/calendar/v3/users/{user}/calendarList",
             get(calendar_list),
         )
+        .route(
+            "/google/calendar/v3/users/{user}/calendarList/{calendar}",
+            get(calendar_entry),
+        )
         .route(events, get(list).post(insert))
         .route(
             &format!("{events}/{{id}}"),
@@ -235,21 +273,30 @@ async fn calendar_list(
 ) -> Response {
     let call = "GET calendarList".to_owned();
     let items = calendars(&fake, &headers, call, LIST, |fake| {
-        let items = fake.calendars.iter().map(|(id, name, role)| {
-            json!({
-                "kind": "calendar#calendarListEntry",
-                "id": id,
-                "summary": name,
-                "primary": *id == fake.address,
-                "accessRole": role,
-            })
-        });
-        Ok(items.collect::<Vec<_>>())
+        let items = fake.calendars.iter().map(|(id, ..)| fake.entry(id));
+        Ok(items.flatten().collect::<Vec<_>>())
     });
     match items {
         Ok(items) =>
             Json(json!({ "kind": "calendar#calendarList", "items": items }))
                 .into_response(),
+        Err(response) => response,
+    }
+}
+
+/// `calendarList.get`.
+async fn calendar_entry(
+    State(fake): State<Arc<Fake>>,
+    Path((_user, calendar)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let call = format!("GET calendarList/{calendar}");
+    let entry = calendars(&fake, &headers, call, LIST, |fake| {
+        let id = fake.id(&calendar).ok_or_else(not_found)?;
+        fake.entry(&id).ok_or_else(not_found)
+    });
+    match entry {
+        Ok(entry) => Json(entry).into_response(),
         Err(response) => response,
     }
 }
@@ -317,11 +364,15 @@ async fn list(
             .collect::<Vec<_>>();
         items.sort_by_key(|event| span(event).0);
         items.truncate(max);
-        Ok(items)
+        Ok((items, fake.zone().to_owned()))
     });
     match items {
-        Ok(items) => Json(json!({ "kind": "calendar#events", "items": items }))
-            .into_response(),
+        Ok((items, zone)) => Json(json!({
+            "kind": "calendar#events",
+            "timeZone": zone,
+            "items": items,
+        }))
+        .into_response(),
         Err(response) => response,
     }
 }
@@ -365,19 +416,7 @@ async fn insert(
             let why = "Missing time.";
             return Err(api_error(StatusCode::BAD_REQUEST, "required", why));
         }
-        if !body["recurrence"].is_null() {
-            let timed = body["start"]["date"].is_null();
-            if timed && body["start"]["timeZone"].is_null() {
-                let why = "Missing time zone definition for start time.";
-                let status = StatusCode::BAD_REQUEST;
-                return Err(api_error(status, "required", why));
-            }
-            if Rule::of(&body).is_none() {
-                let why = "Invalid recurrence rule.";
-                let status = StatusCode::BAD_REQUEST;
-                return Err(api_error(status, "invalid", why));
-            }
-        }
+        check_series(&body)?;
         let event = fake.inserted(body);
         let id = event["id"].as_str().unwrap_or_default().to_owned();
         fake.notified.push((id, updates));
@@ -420,11 +459,16 @@ async fn patch(
                 why,
             ));
         }
-        if let (Some(event), Some(body)) =
-            (event.as_object_mut(), body.as_object())
+        let mut patched = event.clone();
+        if let (Some(patched), Some(body)) =
+            (patched.as_object_mut(), body.as_object())
         {
-            event.extend(body.clone());
+            patched.extend(body.clone());
         }
+        if body.get("recurrence").is_some() {
+            check_series(&patched)?;
+        }
+        *event = patched;
         mark(&address, event);
         let event = event.clone();
         fake.notified.push((id.clone(), updates));
@@ -462,6 +506,24 @@ async fn delete(
     }
 }
 
+/// Refuses `event`, a write's, if it repeats by a rule the fake can't read,
+/// or at a time with no zone.
+fn check_series(event: &Value) -> Result<(), Response> {
+    if event["recurrence"].is_null() {
+        return Ok(());
+    }
+    let timed = event["start"]["date"].is_null();
+    if timed && event["start"]["timeZone"].is_null() {
+        let why = "Missing time zone definition for start time.";
+        return Err(api_error(StatusCode::BAD_REQUEST, "required", why));
+    }
+    if Rule::of(event).is_none() {
+        let why = "Invalid recurrence rule.";
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid", why));
+    }
+    Ok(())
+}
+
 /// The id of `calendar`, a path's, if the account may change its events.
 fn writable(fake: &FakeCalendar, calendar: &str) -> Result<String, Response> {
     let calendar = fake.id(calendar).ok_or_else(not_found)?;
@@ -496,13 +558,15 @@ fn span(event: &Value) -> (Timestamp, Timestamp) {
     (at(&event["start"]), at(&event["end"]))
 }
 
-/// `event`'s occurrences, each with an id of its own, if it repeats; else
-/// `event` itself.
+/// `event`'s occurrences, each with an id of its own, if it repeats, none
+/// if by a rule the fake can't read; else `event` itself.
 fn occurrences(event: &Value) -> Vec<Value> {
     if event["recurrence"].is_null() {
         return vec![event.clone()];
     }
-    let rule = Rule::of(event).expect("A rule the fake reads");
+    let Some(rule) = Rule::of(event) else {
+        return Vec::new();
+    };
     let (start, end) = (&event["start"], &event["end"]);
     let series = event["id"].as_str().unwrap_or_default();
     let occurrence = |start: Value, end: Value, suffix: String| {
@@ -561,8 +625,18 @@ fn occurrences(event: &Value) -> Vec<Value> {
             starts.collect::<Vec<_>>()
         }
     };
+    // COUNT counts those an EXDATE takes out.
     let count = rule.count.unwrap_or(usize::MAX);
-    occurrences.into_iter().take(count).collect()
+    let occurrences = occurrences.into_iter().take(count);
+    let kept = |occurrence: &Value| {
+        let start = &occurrence["start"];
+        let start = match start["date"].as_str() {
+            Some(day) => Until::Day(day.parse().unwrap()),
+            None => Until::At(zoned(start).timestamp()),
+        };
+        !rule.except.contains(&start)
+    };
+    occurrences.filter(kept).collect()
 }
 
 /// `when`, a start or an end with a `dateTime`, in the zone it names, or
@@ -590,11 +664,18 @@ fn when(when: &Value, at: &Zoned) -> Value {
 impl Rule {
     /// The rule of `event`, if it has one the fake reads, whose UNTIL is a
     /// date for an all-day event and a time in UTC for any other, as RFC
-    /// 5545 asks.
+    /// 5545 asks: one RRULE, and any EXDATEs.
     fn of(event: &Value) -> Option<Self> {
-        let rules = event["recurrence"].as_array()?;
+        let lines = event["recurrence"].as_array()?;
+        let lines = lines
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?;
+        let (rules, exdates) = lines
+            .into_iter()
+            .partition::<Vec<_>, _>(|line| line.starts_with("RRULE:"));
         let [rule] = &rules[..] else { return None };
-        let rule = rule.as_str()?.strip_prefix("RRULE:")?;
+        let rule = rule.strip_prefix("RRULE:")?;
         let all_day = event["start"]["date"].is_string();
         let mut freq = None;
         let mut parsed = Self {
@@ -603,7 +684,11 @@ impl Rule {
             by_day: Vec::new(),
             until: None,
             count: None,
+            except: Vec::new(),
         };
+        for line in exdates {
+            parsed.except.extend(exdate(line)?);
+        }
         for part in rule.split(';') {
             let (name, value) = part.split_once('=')?;
             match name {
@@ -701,6 +786,29 @@ impl Rule {
         }
         days
     }
+}
+
+/// The days or moments of `line`, an EXDATE: in UTC, in a TZID's zone, or
+/// days.
+fn exdate(line: &str) -> Option<Vec<Until>> {
+    let (name, values) = line.split_once(':')?;
+    let values = values.split(',');
+    let (zone, format) = match name {
+        "EXDATE" => (TimeZone::UTC, "%Y%m%dT%H%M%SZ"),
+        "EXDATE;VALUE=DATE" => {
+            let days = values.map(|day| Date::strptime("%Y%m%d", day).ok());
+            return days.map(|day| day.map(Until::Day)).collect();
+        }
+        name => {
+            let zone = TimeZone::get(name.strip_prefix("EXDATE;TZID=")?);
+            (zone.ok()?, "%Y%m%dT%H%M%S")
+        }
+    };
+    let at = |value| {
+        let at = civil::DateTime::strptime(format, value).ok()?;
+        Some(Until::At(at.to_zoned(zone.clone()).ok()?.timestamp()))
+    };
+    values.map(at).collect()
 }
 
 /// One of BYDAY's days, such as `MO`, `1MO` or `-1FR`.

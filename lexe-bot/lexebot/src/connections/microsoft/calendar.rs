@@ -13,10 +13,16 @@
 //!   `event-accept`, `event-tentativelyaccept`, `event-decline`
 //! - `DELETE …/events/{id}`: `event-delete`
 //!
-//! Each answers or takes an event: `resources/event`. A series is written
-//! with civil times in the zone it repeats in, which Graph expands it in,
-//! and its `recurrence`: `resources/recurrencepattern` and
-//! `resources/recurrencerange`. Any other event is written in UTC.
+//! Each answers or takes an event: `resources/event`. The calls ask for
+//! times in UTC, so an event's zone is its `originalStartTimeZone`, often a
+//! Windows zone, which [`zones`] maps. An event at a time is written with
+//! civil times in its zone, named as a Windows zone where one maps, as
+//! Graph's pages promise those but not every IANA zone
+//! (`resources/datetimetimezone`); an all-day event at midnight in UTC. A
+//! series is written with its start, its end and its `recurrence`
+//! together, which Graph expands in its `recurrenceTimeZone`:
+//! `resources/recurrencepattern` and `resources/recurrencerange`. A series
+//! moved keeps its pattern and its range's dates, which are days.
 //!
 //! Graph tells an event's attendees of every change its organizer makes,
 //! and no call can stop it. An attendee's change or delete applies only to
@@ -27,16 +33,18 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use jiff::{
-    ToSpan,
+    Timestamp, ToSpan,
     civil::{self, Weekday},
-    tz::TimeZone,
 };
 use lexe_bot_core::log::{Connection, Grant};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::api::{self, Graph, ItemBody, Page, Recipient};
+use super::{
+    api::{self, Graph, ItemBody, Page, Recipient},
+    zones,
+};
 use crate::connections::{
     ApiError, ConnectionSource, Moment, Wrote,
     api::Api,
@@ -89,6 +97,10 @@ struct GraphEvent {
     kind: String,
     /// The series', for one of its occurrences.
     series_master_id: Option<String>,
+    /// The zone its start was written in, by Windows' name or IANA's.
+    original_start_time_zone: Option<String>,
+    /// A series' pattern and range.
+    recurrence: Option<Value>,
 }
 
 /// A start or an end: a civil time in a zone, which the calls ask be UTC.
@@ -124,7 +136,7 @@ impl OutlookCalendar {
     /// What is read of each event.
     const EVENT: &str = "id,subject,body,start,end,isAllDay,isOrganizer,\
                          location,organizer,attendees,responseStatus,type,\
-                         seriesMasterId";
+                         seriesMasterId,originalStartTimeZone,recurrence";
     /// How many events a page holds when they are checked for words, and
     /// how many pages are read.
     const PAGE: usize = 100;
@@ -158,18 +170,29 @@ impl OutlookCalendar {
         &self,
         current: &GraphEvent,
         change: &EventChange,
-    ) -> Map<String, Value> {
+    ) -> Result<Map<String, Value>, ApiError> {
         let mut body = Map::new();
         if let Some(title) = &change.title {
             body.insert("subject".to_owned(), json!(title));
         }
-        if let Some(start) = &change.start {
-            body.insert("start".to_owned(), helpers::when(start, false));
-            let all_day = matches!(start, EventTime::Day(_));
+        if let Some(span) = &change.span {
+            let (start, end, recurrence) = helpers::span(span);
+            body.insert("start".to_owned(), start);
+            body.insert("end".to_owned(), end);
+            let all_day = matches!(span, Span::Days { .. });
             body.insert("isAllDay".to_owned(), json!(all_day));
-        }
-        if let Some(end) = &change.end {
-            body.insert("end".to_owned(), helpers::when(end, true));
+            // A series keeps its rule, moved with it.
+            let recurrence = match (recurrence, current.kind.as_str()) {
+                (Some(recurrence), _) => Some(recurrence),
+                (None, "seriesMaster") => {
+                    let kept = current.recurrence.as_ref();
+                    Some(helpers::moved(kept, span)?)
+                }
+                (None, _) => None,
+            };
+            if let Some(recurrence) = recurrence {
+                body.insert("recurrence".to_owned(), recurrence);
+            }
         }
         if let Some(location) = &change.location {
             let location = json!({ "displayName": location });
@@ -194,7 +217,7 @@ impl OutlookCalendar {
                 });
             body.insert("attendees".to_owned(), named.collect());
         }
-        body
+        Ok(body)
     }
 
     /// Refuses a change to `event` that adds `named`, or its delete, if
@@ -293,11 +316,13 @@ impl OutlookCalendar {
         let location = event.location.and_then(|place| place.display_name);
         let description = event.body.as_ref().map(ItemBody::text);
         let all_day = event.is_all_day;
+        let zone = event.original_start_time_zone.as_deref();
         Ok(Event {
             id: event.id,
             title: event.subject.unwrap_or_default(),
             start: helpers::time(event.start.as_ref(), all_day, false)?,
             end: helpers::time(event.end.as_ref(), all_day, true)?,
+            zone: zone.filter(|_| !all_day).and_then(helpers::zone),
             location: location.filter(|place| !place.is_empty()),
             description: description.filter(|text| !text.trim().is_empty()),
             organizer: event.organizer.and_then(|organizer| {
@@ -432,7 +457,7 @@ impl Calendar for OutlookCalendar {
         notify: bool,
     ) -> Result<Wrote<Event>, ApiError> {
         let current = self.graph_event(calendar, id).await?;
-        let body = self.change(&current, change);
+        let body = self.change(&current, change)?;
 
         // An answer is an attendee's alone, and their other changes would
         // tell nobody.
@@ -525,31 +550,39 @@ mod helpers {
             return date.map(EventTime::Day).map_err(|_| malformed());
         }
         let zone = match when.time_zone.eq_ignore_ascii_case("UTC") {
-            true => TimeZone::UTC,
-            false => TimeZone::get(&when.time_zone).map_err(|_| malformed())?,
+            true => Zone::utc(),
+            false => zone(&when.time_zone).ok_or_else(malformed)?,
         };
-        let at = at.to_zoned(zone).map_err(|_| malformed())?;
+        let at = at.to_zoned(zone.tz().clone()).map_err(|_| malformed())?;
         Ok(EventTime::At(Moment {
             at: at.timestamp(),
             offset: at.offset(),
         }))
     }
 
-    /// `time`, an event's start, or its end if `end`, as Graph takes it, in
-    /// UTC.
-    pub(super) fn when(time: &EventTime, end: bool) -> Value {
-        let at = match time {
-            // Graph's all-day end is the midnight after the last day.
-            EventTime::Day(date) => {
-                let date = match end {
-                    true => date.checked_add(1.day()).unwrap_or(*date),
-                    false => *date,
-                };
-                date.strftime("%Y-%m-%dT00:00:00").to_string()
-            }
-            EventTime::At(at) =>
-                at.at.strftime("%Y-%m-%dT%H:%M:%S").to_string(),
+    /// The zone Graph names `name`: a Windows zone, as CLDR maps it, or an
+    /// IANA one.
+    pub(super) fn zone(name: &str) -> Option<Zone> {
+        match name {
+            "tzone://Microsoft/Utc" => Some(Zone::utc()),
+            name => Zone::get(zones::iana(name).unwrap_or(name)),
+        }
+    }
+
+    /// `zone`'s name as Graph takes it: its Windows zone's, where CLDR maps
+    /// one, else its own.
+    pub(super) fn zone_name(zone: &Zone) -> &str {
+        zones::windows(zone.name()).unwrap_or(zone.name())
+    }
+
+    /// `date`, an all-day event's first day, or its last if `end`, as
+    /// Graph takes it: at midnight in UTC, an end the midnight after.
+    pub(super) fn midnight(date: civil::Date, end: bool) -> Value {
+        let date = match end {
+            true => date.checked_add(1.day()).unwrap_or(date),
+            false => date,
         };
+        let at = date.strftime("%Y-%m-%dT00:00:00").to_string();
         json!({ "dateTime": at, "timeZone": "UTC" })
     }
 
@@ -559,31 +592,59 @@ mod helpers {
         match span {
             Span::Days {
                 first,
-                repeat: Some(rule),
-                ..
-            } => (
-                when(&span.start(), false),
-                when(&span.end(), true),
-                Some(recurrence(rule, *first)),
-            ),
+                last,
+                repeat,
+            } => {
+                let recurrence = repeat.as_ref();
+                let recurrence =
+                    recurrence.map(|r| self::recurrence(r, *first));
+                (midnight(*first, false), midnight(*last, true), recurrence)
+            }
             Span::At {
                 start,
                 end,
-                repeat: Some((rule, zone)),
+                zone,
+                repeat,
             } => {
-                let first = start.at.to_zoned(zone.tz().clone()).date();
-                let recurrence = recurrence(rule, first);
-                (zoned(start, zone), zoned(end, zone), Some(recurrence))
+                let recurrence = repeat.as_ref().map(|rule| {
+                    let first = span.first_day();
+                    in_zone(recurrence(rule, first), zone)
+                });
+                (zoned(*start, zone), zoned(*end, zone), recurrence)
             }
-            span => (when(&span.start(), false), when(&span.end(), true), None),
         }
     }
 
-    /// `at`, as a civil time in the zone a series repeats in.
-    fn zoned(at: &Moment, zone: &Zone) -> Value {
-        let at = zone.tz().to_datetime(at.at);
+    /// `at`, as a civil time in `zone`.
+    fn zoned(at: Timestamp, zone: &Zone) -> Value {
+        let at = zone.tz().to_datetime(at);
         let at = at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
-        json!({ "dateTime": at, "timeZone": zone.name() })
+        json!({ "dateTime": at, "timeZone": zone_name(zone) })
+    }
+
+    /// `recurrence`, whose range's dates are in `zone`.
+    fn in_zone(mut recurrence: Value, zone: &Zone) -> Value {
+        recurrence["range"]["recurrenceTimeZone"] = json!(zone_name(zone));
+        recurrence
+    }
+
+    /// `kept`, a series' recurrence as Graph has it, for the series moved to
+    /// `span`: its pattern and its range's dates stay, from `span`'s first
+    /// day, in its zone.
+    pub(super) fn moved(
+        kept: Option<&Value>,
+        span: &Span,
+    ) -> Result<Value, ApiError> {
+        let Some(mut kept) = kept.filter(|kept| kept.is_object()).cloned()
+        else {
+            let why = "Microsoft's series has no recurrence";
+            return Err(ApiError::Refused(why.to_owned()));
+        };
+        kept["range"]["startDate"] = json!(span.first_day().to_string());
+        Ok(match span.zone() {
+            Some(zone) => in_zone(kept, zone),
+            None => kept,
+        })
     }
 
     /// `rule`, as Graph takes it, of a series whose first occurrence is on
@@ -783,13 +844,10 @@ mod test {
     /// A span from `start` to `end` seconds after 2027-01-15T08:00:00Z, in
     /// UTC, that doesn't repeat.
     fn span(start: i64, end: i64) -> Span {
-        let at = |secs| Moment {
-            at: at(secs),
-            offset: Offset::UTC,
-        };
         Span::At {
             start: at(start),
             end: at(end),
+            zone: Zone::utc(),
             repeat: None,
         }
     }
@@ -1201,9 +1259,9 @@ mod test {
         }
     }
 
-    /// A timed series is sent as civil times in its zone, with its
-    /// recurrence from its first day there; an all-day one at midnight in
-    /// UTC, as any all-day event.
+    /// A timed series is sent as civil times in its zone, named as Windows
+    /// names it, with its recurrence from its first day there; an all-day
+    /// one at midnight in UTC, as any all-day event.
     #[test]
     fn a_series_is_sent_in_its_zone() {
         let la = Zone::get("America/Los_Angeles").unwrap();
@@ -1215,12 +1273,13 @@ mod test {
         );
         // A Monday at 21:00 in Los Angeles, a Tuesday in UTC.
         let span = Span::At {
-            start: Moment::parse("2027-03-09T05:00:00Z").unwrap(),
-            end: Moment::parse("2027-03-09T06:00:00Z").unwrap(),
-            repeat: Some((weekly.clone(), la)),
+            start: "2027-03-09T05:00:00Z".parse().unwrap(),
+            end: "2027-03-09T06:00:00Z".parse().unwrap(),
+            zone: la,
+            repeat: Some(weekly.clone()),
         };
         let (start, end, recurrence) = helpers::span(&span);
-        let zone = "America/Los_Angeles";
+        let zone = "Pacific Standard Time";
         let in_la = |at: &str| json!({ "dateTime": at, "timeZone": zone });
         assert_eq!(start, in_la("2027-03-08T21:00:00"));
         assert_eq!(end, in_la("2027-03-08T22:00:00"));
@@ -1235,9 +1294,33 @@ mod test {
                 "type": "endDate",
                 "startDate": "2027-03-08",
                 "endDate": "2027-03-31",
+                "recurrenceTimeZone": zone,
             },
         });
         assert_eq!(recurrence, Some(expected));
+
+        // A zone by its modern name, which CLDR spells otherwise, is sent by
+        // its Windows name; one that CLDR doesn't map, by its IANA name.
+        let sent = |zone: &str| {
+            let span = Span::At {
+                start: "2027-03-09T05:00:00Z".parse().unwrap(),
+                end: "2027-03-09T06:00:00Z".parse().unwrap(),
+                zone: Zone::get(zone).unwrap(),
+                repeat: None,
+            };
+            let (start, _, recurrence) = helpers::span(&span);
+            (start, recurrence)
+        };
+        let in_kolkata = json!({
+            "dateTime": "2027-03-09T10:30:00",
+            "timeZone": "India Standard Time",
+        });
+        assert_eq!(sent("Asia/Kolkata"), (in_kolkata, None));
+        let in_troll = json!({
+            "dateTime": "2027-03-09T05:00:00",
+            "timeZone": "Antarctica/Troll",
+        });
+        assert_eq!(sent("Antarctica/Troll"), (in_troll, None));
 
         let span = Span::Days {
             first: date(2027, 1, 15),
@@ -1255,6 +1338,116 @@ mod test {
         );
         let recurrence = recurrence.unwrap();
         assert_eq!(recurrence["range"]["startDate"], "2027-01-15");
+    }
+
+    /// An event is in the zone its start was written in, which Graph names
+    /// by Windows' name or IANA's, though it gives the times in UTC; an
+    /// event in a zone the tools don't know has none, and one all day none
+    /// either.
+    #[tokio::test]
+    async fn an_event_is_in_its_original_zone() {
+        let world = World::new().await;
+        let cases = [
+            ("Pacific Standard Time", Some("America/Los_Angeles")),
+            ("India Standard Time", Some("Asia/Kolkata")),
+            ("Europe/Paris", Some("Europe/Paris")),
+            ("UTC", Some("Etc/UTC")),
+            ("tzone://Microsoft/Utc", Some("UTC")),
+            ("tzone://Microsoft/Custom", None),
+        ];
+        for (name, zone) in cases {
+            let mut event = graph_event("Call", 0);
+            event["originalStartTimeZone"] = json!(name);
+            let id = world.microsoft.add_event(&carol(), None, event);
+            let event = world.calendar.event(None, &id).await.unwrap();
+            let zone = zone.map(|zone| Zone::get(zone).unwrap());
+            assert_eq!(event.zone, zone, "{name}");
+            assert_eq!(event.start, moment(0), "{name}");
+        }
+        let holiday = all_day("Holiday", date(2027, 1, 25), date(2027, 1, 25));
+        let holiday = world.microsoft.add_event(&carol(), None, holiday);
+        let holiday = world.calendar.event(None, &holiday).await.unwrap();
+        assert_eq!(holiday.zone, None);
+    }
+
+    /// A series moved keeps its pattern and its range, which starts on its
+    /// new first day, in its new zone; a new rule replaces them.
+    #[tokio::test]
+    async fn a_moved_series_keeps_its_recurrence() {
+        let world = World::new().await;
+        // Mondays at 9:00 in Los Angeles, 17:00 in UTC, from 2027-03-01.
+        let mut standup = json!({
+            "subject": "Standup",
+            "start": {
+                "dateTime": "2027-03-01T09:00:00",
+                "timeZone": "Pacific Standard Time",
+            },
+            "end": {
+                "dateTime": "2027-03-01T09:15:00",
+                "timeZone": "Pacific Standard Time",
+            },
+        });
+        standup["recurrence"] = json!({
+            "pattern": {
+                "type": "weekly",
+                "interval": 1,
+                "daysOfWeek": ["monday"],
+                "firstDayOfWeek": "sunday",
+            },
+            "range": {
+                "type": "endDate",
+                "startDate": "2027-03-01",
+                "endDate": "2027-03-29",
+            },
+        });
+        let id = world.microsoft.add_event(&carol(), None, standup);
+
+        // To 10:00 in New York.
+        let ny = Zone::get("America/New_York").unwrap();
+        let moved = EventChange {
+            span: Some(Span::At {
+                start: "2027-03-01T15:00:00Z".parse().unwrap(),
+                end: "2027-03-01T15:15:00Z".parse().unwrap(),
+                zone: ny.clone(),
+                repeat: None,
+            }),
+            ..EventChange::default()
+        };
+        let Wrote::Done(moved) = world.update(&id, moved, false).await.unwrap()
+        else {
+            panic!("Not moved");
+        };
+        assert_eq!(moved.zone, Some(ny));
+        let kept = world.microsoft.event(&carol(), &id).unwrap();
+        let eastern = "Eastern Standard Time";
+        let start = json!({
+            "dateTime": "2027-03-01T10:00:00.0000000",
+            "timeZone": eastern,
+        });
+        assert_eq!(kept["start"], start);
+        assert_eq!(kept["originalStartTimeZone"], eastern);
+        let recurrence = &kept["recurrence"];
+        assert_eq!(recurrence["pattern"]["daysOfWeek"], json!(["monday"]));
+        assert_eq!(recurrence["pattern"]["firstDayOfWeek"], "sunday");
+        let range = json!({
+            "type": "endDate",
+            "startDate": "2027-03-01",
+            "endDate": "2027-03-29",
+            "recurrenceTimeZone": eastern,
+        });
+        assert_eq!(recurrence["range"], range);
+
+        // A series without its recurrence isn't moved.
+        let mut broken = graph_event("Broken", 0);
+        broken["type"] = json!("seriesMaster");
+        let broken = world.microsoft.add_event(&carol(), None, broken);
+        let change = EventChange {
+            span: Some(span(HOUR, 2 * HOUR)),
+            ..EventChange::default()
+        };
+        let why = "Microsoft's series has no recurrence";
+        let refused = world.update(&broken, change, false).await;
+        assert_eq!(refused, Err(ApiError::Refused(why.to_owned())));
     }
 
     /// Each pattern and end is Graph's.

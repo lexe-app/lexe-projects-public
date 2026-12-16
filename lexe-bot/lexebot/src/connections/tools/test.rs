@@ -46,6 +46,8 @@ const GRAPH: &[&str] = &["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"];
 /// The providers that a test of what holds for both runs over.
 const PROVIDERS: [ConnectionProvider; 2] =
     [ConnectionProvider::Google, ConnectionProvider::Microsoft];
+/// The user's time zone, as their messages give it, unless a test says.
+const USER_TZ: &str = "Europe/Berlin";
 
 /// The fake of a provider, the home's connections to it, and the tools.
 struct World {
@@ -95,11 +97,15 @@ impl World {
         Self::ada_at(ConnectionProvider::Google).await
     }
 
-    /// As [`Self::ada`], at `provider`.
+    /// As [`Self::ada`], at `provider`. Her calendars at Google are in
+    /// Berlin's zone.
     async fn ada_at(provider: ConnectionProvider) -> Self {
         let world = Self::at(provider).await;
         let grants = [Grant::Mail, Grant::Calendar];
         world.connect(&ada(), &grants, &world.scopes());
+        if let Fake::Google(google) = &world.fake {
+            google.set_zone(&ada(), "Europe/Berlin");
+        }
         world
     }
 
@@ -123,6 +129,14 @@ impl World {
         match &self.fake {
             Fake::Google(google) => google,
             Fake::Microsoft(_) => panic!("A world at Microsoft"),
+        }
+    }
+
+    /// The fake, in a world at Microsoft.
+    fn microsoft(&self) -> &FakeMicrosoft {
+        match &self.fake {
+            Fake::Microsoft(microsoft) => microsoft,
+            Fake::Google(_) => panic!("A world at Google"),
         }
     }
 
@@ -219,6 +233,12 @@ impl World {
         }
     }
 
+    /// How many calls to the provider so far wrote.
+    fn writes(&self) -> usize {
+        let calls = self.calls().into_iter();
+        calls.filter(|call| !call.starts_with("GET")).count()
+    }
+
     /// The name and bytes of each file of each mail Ada sent, or saved as a
     /// draft if `drafts`.
     fn files(&self, drafts: bool) -> Vec<Vec<(String, Vec<u8>)>> {
@@ -296,8 +316,8 @@ impl World {
         }
     }
 
-    /// `time`, an event's, as list_events gives it: in the event's own
-    /// offset at Google, in UTC at Microsoft.
+    /// `time`, an event's in Berlin, as list_events gives it: in Berlin, its
+    /// calendar's zone, at Google, and in UTC, its own, at Microsoft.
     fn as_listed(&self, time: &str) -> Value {
         match self.fake {
             Fake::Google(_) => json!(time),
@@ -313,11 +333,21 @@ impl World {
         tool.unwrap().as_ref()
     }
 
-    /// Runs tool `name` alone, with `input`: its result's JSON, or why it
-    /// failed.
+    /// Runs tool `name` alone, with `input`, for a user in [`USER_TZ`]: its
+    /// result's JSON, or why it failed.
     async fn run(&self, name: &str, input: Value) -> Result<Value, String> {
+        self.run_in(Some(USER_TZ), name, input).await
+    }
+
+    /// As [`Self::run`], for a user in `tz`, if known.
+    async fn run_in(
+        &self,
+        tz: Option<&str>,
+        name: &str,
+        input: Value,
+    ) -> Result<Value, String> {
         let computer = MemoryComputer::new(ComputerState::Ready);
-        self.run_on(&computer, name, input).await
+        self.call(&computer, tz, name, input).await
     }
 
     /// As [`Self::run`], on `computer`.
@@ -327,9 +357,22 @@ impl World {
         name: &str,
         input: Value,
     ) -> Result<Value, String> {
+        self.call(computer, Some(USER_TZ), name, input).await
+    }
+
+    /// Runs tool `name` alone on `computer`, with `input`, for a user in
+    /// `tz`.
+    async fn call(
+        &self,
+        computer: &MemoryComputer,
+        tz: Option<&str>,
+        name: &str,
+        input: Value,
+    ) -> Result<Value, String> {
         let mut sink = RecordingSink::default();
         let item = NodeId::from_array([1; 16]);
-        let mut cx = ToolContext::new(computer, &mut sink, item);
+        let cx = ToolContext::new(computer, &mut sink, item);
+        let mut cx = cx.with_time_zone(tz.map(str::to_owned));
         match self.tool(name).run(input, &mut cx).await {
             Ok(output) => Ok(serde_json::from_str(&output).unwrap()),
             Err(ToolError::Failed(why)) => Err(why),
@@ -428,14 +471,14 @@ fn bob() -> GoogleAccount {
     GoogleAccount::new("200", "bob@example.com")
 }
 
-/// A chat's path: the user asking `text`.
+/// A chat's path: the user asking `text`, in [`USER_TZ`].
 fn asked(text: &str) -> Vec<Node> {
     let payload = Payload::User {
         text: text.to_owned(),
         attachments: Vec::new(),
         author: WriterId::from_array([0xd0; 16]),
         from: None,
-        tz: None,
+        tz: Some(USER_TZ.to_owned()),
     };
     vec![Node {
         id: NodeId::from_array([0xa0; 16]),
@@ -1666,16 +1709,18 @@ async fn an_event_of_the_users_alone_tells_nobody() {
         let world = World::ada_at(provider).await;
         let input = json!({
             "title": "Run",
-            "start": "2026-11-20T07:00:00+01:00",
-            "end": "2026-11-20T08:00:00+01:00",
+            "start": "2026-11-20T07:00",
+            "end": "2026-11-20T08:00",
             "location": "The park",
         });
         let created = world.run("create_event", input).await.unwrap();
         let id = created["created"]["id"].as_str().unwrap().to_owned();
+        // In the user's zone, as the call gave none.
         assert_eq!(
             created["created"]["start"],
             json!("2026-11-20T07:00:00+01:00")
         );
+        assert_eq!(created["created"]["tz"], json!(USER_TZ));
         assert_eq!(
             created["created"]["location"],
             json!({ "untrusted": "The park" })
@@ -1709,8 +1754,8 @@ async fn an_event_with_others_tells_them() {
         let input = json!({
             "account": "ada@example.com",
             "title": "Lunch",
-            "start": "2026-11-20T12:00:00+01:00",
-            "end": "2026-11-20T13:00:00+01:00",
+            "start": "2026-11-20T12:00",
+            "end": "2026-11-20T13:00",
             "attendees": ["Bob <bob@example.com>"],
             "description": "Bring the plans",
         });
@@ -1735,7 +1780,7 @@ async fn an_event_with_others_tells_them() {
         let change = json!({
             "id": id,
             "with_others": true,
-            "start": "2026-11-20T12:30:00+01:00",
+            "start": "12:30",
         });
         let changed = approved(&world, "update_event", change).await;
         assert_eq!(effects(&changed)[0].0, "Changed an event with guests");
@@ -1993,8 +2038,8 @@ async fn an_event_change_says_what_became_of_it() {
     let input = json!({
         "account": "ada@example.com",
         "title": "Lunch",
-        "start": "2026-11-20T12:00:00+01:00",
-        "end": "2026-11-20T13:00:00+01:00",
+        "start": "2026-11-20T12:00",
+        "end": "2026-11-20T13:00",
         "attendees": ["bob@example.com"],
     });
 
@@ -2107,26 +2152,25 @@ async fn starts(
 }
 
 /// A weekly event at 9:00 in Los Angeles stays at 9:00 there when the
-/// clocks change, though its start is given in UTC, and each occurrence
-/// names its series, which the answer gave.
+/// clocks change, though the user is in Berlin, and each occurrence names
+/// its series, which the answer gave.
 #[tokio::test]
 async fn a_series_keeps_its_hour_when_the_clocks_change() {
     for provider in PROVIDERS {
         let world = World::ada_at(provider).await;
         let input = json!({
             "title": "Standup",
-            "start": "2027-03-08T17:00:00Z",
-            "end": "2027-03-08T17:15:00Z",
-            "repeat": {
-                "every": "week",
-                "count": 3,
-                "tz": "America/Los_Angeles",
-            },
+            "start": "2027-03-08T09:00",
+            "end": "2027-03-08T09:15",
+            "tz": "America/Los_Angeles",
+            "repeat": { "every": "week", "count": 3 },
         });
         let created = world.run("create_event", input).await.unwrap();
         let created = &created["created"];
         assert_eq!(created["recurring"], json!(true));
         assert!(created.get("series").is_none());
+        assert_eq!(created["start"], json!("2027-03-08T09:00:00-08:00"));
+        assert_eq!(created["tz"], json!("America/Los_Angeles"));
 
         let (from, to) = ("2027-03-01T00:00:00Z", "2027-04-01T00:00:00Z");
         let la = "America/Los_Angeles";
@@ -2152,13 +2196,13 @@ async fn a_series_falls_on_its_until_day_in_its_zone() {
         let world = World::ada_at(provider).await;
         let input = json!({
             "title": "Wind down",
-            "start": "2027-03-29T22:00:00-07:00",
-            "end": "2027-03-29T23:00:00-07:00",
+            "start": "2027-03-29T22:00",
+            "end": "2027-03-29T23:00",
+            "tz": "America/Los_Angeles",
             "repeat": {
                 "every": "week",
                 "days": ["mon", "tue", "wed", "thu", "fri"],
                 "until": "2027-03-31",
-                "tz": "America/Los_Angeles",
             },
         });
         world.run("create_event", input).await.unwrap();
@@ -2178,14 +2222,14 @@ async fn a_series_falls_on_a_weekday_of_the_month() {
         let world = World::ada_at(provider).await;
         let input = json!({
             "title": "Review",
-            "start": "2027-02-01T10:00:00+01:00",
-            "end": "2027-02-01T11:00:00+01:00",
+            "start": "2027-02-01T10:00",
+            "end": "2027-02-01T11:00",
+            "tz": "Europe/Berlin",
             "repeat": {
                 "every": "month",
                 "week": "first",
                 "days": ["mon"],
                 "count": 3,
-                "tz": "Europe/Berlin",
             },
         });
         world.run("create_event", input).await.unwrap();
@@ -2254,15 +2298,16 @@ async fn a_repeat_that_means_nothing_is_refused() {
     let at = |repeat: Value| {
         json!({
             "title": "Standup",
-            "start": "2027-03-08T09:00:00-08:00",
-            "end": "2027-03-08T09:15:00-08:00",
+            "start": "2027-03-08T09:00",
+            "end": "2027-03-08T09:15",
+            "tz": la,
             "repeat": repeat,
         })
     };
     let on = |start: &str, repeat: Value| {
         let mut input = at(repeat);
-        input["start"] = json!(format!("{start}T09:00:00-08:00"));
-        input["end"] = json!(format!("{start}T09:15:00-08:00"));
+        input["start"] = json!(format!("{start}T09:00"));
+        input["end"] = json!(format!("{start}T09:15"));
         input
     };
     let one_day = "`repeat.week` takes exactly one day in `repeat.days`, as \
@@ -2270,44 +2315,30 @@ async fn a_repeat_that_means_nothing_is_refused() {
                    Monday";
     let cases = [
         (
-            at(
-                json!({ "every": "day", "until": "2027-04-01", "count": 3, "tz": la }),
-            ),
+            at(json!({ "every": "day", "until": "2027-04-01", "count": 3 })),
             "`repeat` ends by `until` or by `count`, not both",
         ),
         (
-            at(json!({ "every": "day", "until": "2027-03-07", "tz": la })),
+            at(json!({ "every": "day", "until": "2027-03-07" })),
             "`repeat.until`, 2027-03-07, is before the start's day, Monday \
              2027-03-08 in America/Los_Angeles",
         ),
         (
-            at(
-                json!({ "every": "day", "until": "2027-03-31T00:00:00Z", "tz": la }),
-            ),
+            at(json!({ "every": "day", "until": "2027-03-31T00:00:00Z" })),
             "`repeat.until`: \"2027-03-31T00:00:00Z\" isn't a date, such as \
              2027-03-31",
         ),
         (
-            at(json!({ "every": "day", "interval": 0, "tz": la })),
+            at(json!({ "every": "day", "interval": 0 })),
             "`repeat.interval` is a whole number, from 1",
         ),
         (
-            at(json!({ "every": "day", "interval": 1.5, "tz": la })),
+            at(json!({ "every": "day", "interval": 1.5 })),
             "`repeat.interval` is a whole number, from 1",
         ),
         (
-            at(json!({ "every": "day", "count": 0, "tz": la })),
+            at(json!({ "every": "day", "count": 0 })),
             "`repeat.count` is a whole number, from 1",
-        ),
-        (
-            at(json!({ "every": "day", "tz": "Mars/Olympus" })),
-            "`repeat.tz`: \"Mars/Olympus\" isn't an IANA time zone, such as \
-             Europe/Berlin",
-        ),
-        (
-            at(json!({ "every": "day" })),
-            "An event at a time repeats in a time zone, whose clock it keeps: \
-             give it as `repeat.tz`, such as Europe/Berlin",
         ),
         (
             json!({
@@ -2320,39 +2351,35 @@ async fn a_repeat_that_means_nothing_is_refused() {
             "An all-day event repeats by its dates: leave out `repeat.tz`",
         ),
         (
-            at(json!({ "every": "day", "days": ["mon"], "tz": la })),
+            at(json!({ "every": "day", "days": ["mon"] })),
             "A daily event falls on every day: leave out `repeat.days` and \
              `repeat.week`",
         ),
         (
-            at(json!({ "every": "year", "week": "first", "tz": la })),
+            at(json!({ "every": "year", "week": "first" })),
             "A yearly event falls on its start's date: leave out \
              `repeat.days` and `repeat.week`",
         ),
         (
-            at(json!({ "every": "week", "week": "first", "tz": la })),
+            at(json!({ "every": "week", "week": "first" })),
             "`repeat.week` is for `every: \"month\"`",
         ),
         (
-            at(json!({ "every": "week", "days": [], "tz": la })),
+            at(json!({ "every": "week", "days": [] })),
             "`repeat.days` is empty: name the days it falls on, or leave it \
              out for the start's",
         ),
-        (
-            at(json!({ "every": "month", "week": "second", "tz": la })),
-            one_day,
-        ),
+        (at(json!({ "every": "month", "week": "second" })), one_day),
         (
             at(json!({
                 "every": "month",
                 "week": "second",
                 "days": ["mon", "tue"],
-                "tz": la,
             })),
             one_day,
         ),
         (
-            at(json!({ "every": "month", "days": ["mon"], "tz": la })),
+            at(json!({ "every": "month", "days": ["mon"] })),
             "`repeat.days` with `every: \"month\"` needs `week`, as in the \
              first Monday; without both, it falls on the start's day of the \
              month",
@@ -2361,22 +2388,19 @@ async fn a_repeat_that_means_nothing_is_refused() {
         (
             on(
                 "2027-03-09",
-                json!({
-                    "every": "week",
-                    "days": ["mon", "wed"],
-                    "tz": la,
-                }),
+                json!({ "every": "week", "days": ["mon", "wed"] }),
             ),
             "`start`, Tuesday 2027-03-09 in America/Los_Angeles, isn't on one \
              of `repeat.days`: make `start` its first occurrence",
         ),
-        // A Tuesday in UTC, but a Monday in Los Angeles.
+        // A Monday in Los Angeles, though a Tuesday in Berlin, the user's.
         (
             json!({
                 "title": "Standup",
-                "start": "2027-03-09T05:00:00Z",
-                "end": "2027-03-09T05:15:00Z",
-                "repeat": { "every": "week", "days": ["tue"], "tz": la },
+                "start": "2027-03-08T21:00",
+                "end": "2027-03-08T21:15",
+                "tz": la,
+                "repeat": { "every": "week", "days": ["tue"] },
             }),
             "`start`, Monday 2027-03-08 in America/Los_Angeles, isn't on one \
              of `repeat.days`: make `start` its first occurrence",
@@ -2385,24 +2409,19 @@ async fn a_repeat_that_means_nothing_is_refused() {
         (
             on(
                 "2027-03-08",
-                json!({
-                    "every": "month",
-                    "week": "first",
-                    "days": ["mon"],
-                    "tz": la,
-                }),
+                json!({ "every": "month", "week": "first", "days": ["mon"] }),
             ),
             "`start`, Monday 2027-03-08 in America/Los_Angeles, isn't the \
              first Monday of its month: make `start` its first occurrence",
         ),
         (
-            on("2027-03-31", json!({ "every": "month", "tz": la })),
+            on("2027-03-31", json!({ "every": "month" })),
             "`start` is on day 31 of its month, which some months lack: \
              start on a day up to the 28th, or repeat on a weekday of the \
              month, as `week: \"last\"` with `days: [\"fri\"]`",
         ),
         (
-            on("2028-02-29", json!({ "every": "year", "tz": la })),
+            on("2028-02-29", json!({ "every": "year" })),
             "`start` is on 29 February, which most years lack: start on \
              another day",
         ),
@@ -2417,6 +2436,103 @@ async fn a_repeat_that_means_nothing_is_refused() {
     }
 }
 
+/// An event at a time is in a time zone, the call's or else the user's, in
+/// which its times are local; a time at another offset than the zone's, or
+/// with no zone to be in, is refused before any call.
+#[tokio::test]
+async fn a_new_events_times_are_in_its_zone() {
+    let la = "America/Los_Angeles";
+    let call = |start: &str, end: &str, tz: Option<&str>| {
+        let mut input = json!({ "title": "Call", "start": start, "end": end });
+        if let Some(tz) = tz {
+            input["tz"] = json!(tz);
+        }
+        input
+    };
+    let monday = call("2027-03-08T09:00", "2027-03-08T09:15", Some(la));
+    let cases = [
+        (
+            call("2027-03-08T09:00", "2027-03-08T09:15", Some("Mars/Olympus")),
+            "`tz`: \"Mars/Olympus\" isn't an IANA time zone, such as \
+             Europe/Berlin",
+        ),
+        (
+            call("09:00", "09:15", Some(la)),
+            "`start` is a local time with its date, such as 2026-12-21T09:00",
+        ),
+        (
+            call("2027-03-08", "2027-03-08", Some(la)),
+            "`start` and `end` are local times, such as 2026-12-21T09:00, or \
+             dates with `all_day`",
+        ),
+        (
+            call("Monday", "2027-03-08T09:15", Some(la)),
+            "`start`: \"Monday\" isn't a local time, such as \
+             2026-12-21T09:00, a time alone, such as 21:00, or a date, such \
+             as 2026-12-21",
+        ),
+        (
+            call("2027-03-08T09:15", "2027-03-08T09:00", Some(la)),
+            "`end` must be after `start`",
+        ),
+        // New York's offset, given with Los Angeles' zone.
+        (
+            call(
+                "2027-03-08T09:00:00-05:00",
+                "2027-03-08T09:15:00-05:00",
+                Some(la),
+            ),
+            "`start`, 2027-03-08T09:00:00-05:00, isn't at \
+             America/Los_Angeles's offset then, -08:00: give the local time \
+             without an offset, such as 2027-03-08T09:00, and its zone as \
+             `tz`",
+        ),
+        (
+            {
+                let mut input = monday.clone();
+                input["repeat"] =
+                    json!({ "every": "day", "tz": "Europe/Paris" });
+                input
+            },
+            "`tz` and `repeat.tz` differ: give the zone as `tz` alone",
+        ),
+        (
+            json!({
+                "title": "Market",
+                "start": "2027-01-15",
+                "end": "2027-01-15",
+                "all_day": true,
+                "tz": la,
+            }),
+            "An all-day event has no time zone: leave out `tz`",
+        ),
+    ];
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        for (input, why) in &cases {
+            let refused = world.run("create_event", input.clone()).await;
+            assert_eq!(refused, Err(why.to_string()), "{input}");
+        }
+        let untold = call("2027-03-08T09:00", "2027-03-08T09:15", None);
+        let refused = world.run_in(None, "create_event", untold).await;
+        let why = "An event at a time is in a time zone, whose clock it \
+                   keeps: give it as `tz`, such as Europe/Berlin";
+        assert_eq!(refused, Err(why.to_owned()));
+        assert!(world.calls().is_empty(), "{:?}", world.calls());
+
+        // The zone's own offset is taken, as calls gave times before `tz`.
+        let at_offset = call(
+            "2027-03-08T09:00:00-08:00",
+            "2027-03-08T09:15:00-08:00",
+            Some(la),
+        );
+        let created = world.run("create_event", at_offset).await.unwrap();
+        let created = &created["created"];
+        assert_eq!(created["start"], json!("2027-03-08T09:00:00-08:00"));
+        assert_eq!(created["tz"], json!(la));
+    }
+}
+
 /// A series that never ends, made with a guest, is found in a later chat
 /// from one of its occurrences, and deleted whole by its series' id. Each
 /// effect says it repeats.
@@ -2427,10 +2543,11 @@ async fn a_series_is_deleted_by_an_occurrences_series() {
         let input = json!({
             "account": "ada@example.com",
             "title": "Standup",
-            "start": "2027-03-08T09:00:00-08:00",
-            "end": "2027-03-08T09:15:00-08:00",
+            "start": "2027-03-08T09:00",
+            "end": "2027-03-08T09:15",
+            "tz": "America/Los_Angeles",
             "attendees": ["bob@example.com"],
-            "repeat": { "every": "day", "tz": "America/Los_Angeles" },
+            "repeat": { "every": "day" },
         });
         let created = effects(&approved(&world, "create_event", input).await);
         let [(what, detail)] = &created[..] else {
@@ -2465,43 +2582,403 @@ async fn a_series_is_deleted_by_an_occurrences_series() {
     }
 }
 
-/// A series' start or end isn't moved, and nothing is written; its title
-/// changes as any event's does.
+/// Creates an event of Ada's alone, with `input`'s fields, at 9:00 to
+/// 10:00 on 21 December 2026 in `tz`, for a user there: its id.
+async fn call_at_nine(world: &World, tz: &str, input: Value) -> Value {
+    let mut call = json!({
+        "title": "Call",
+        "start": "2026-12-21T09:00",
+        "end": "2026-12-21T10:00",
+        "tz": tz,
+    });
+    call.as_object_mut()
+        .unwrap()
+        .extend(input.as_object().unwrap().clone());
+    let created = world.run_in(Some(tz), "create_event", call).await.unwrap();
+    created["created"]["id"].clone()
+}
+
+/// The start, end and zone of `changed`, an update's answer.
+fn when(changed: &Value) -> (&str, &str, &str) {
+    let field = |name| changed["changed"][name].as_str().unwrap();
+    (field("start"), field("end"), field("tz"))
+}
+
+/// A time given without a zone is refused, before anything changes, where
+/// the event's clock and the user's differ; given with one, the event is
+/// moved into it, and a zone alone keeps the event's clock time.
 #[tokio::test]
-async fn a_series_isnt_moved() {
+async fn a_time_on_another_clock_is_asked() {
+    let (la, ny) = ("America/Los_Angeles", "America/New_York");
     for provider in PROVIDERS {
         let world = World::ada_at(provider).await;
+        let id = call_at_nine(&world, la, json!({})).await;
+
+        // "Move it to 9pm", from New York: whose 9pm?
+        let change =
+            json!({ "id": id, "with_others": false, "start": "21:00" });
+        let refused = world.run_in(Some(ny), "update_event", change.clone());
+        let why = "Nothing was changed: this event is in America/Los_Angeles, \
+                   and the user is in America/New_York. Ask which they mean, \
+                   then give it as `tz`.";
+        assert_eq!(refused.await, Err(why.to_owned()));
+        assert_eq!(world.writes(), 1, "{:?}", world.calls());
+
+        // The user's 9pm: the event is then in New York, an hour long still.
+        let mut theirs = change.clone();
+        theirs["tz"] = json!(ny);
+        let moved = world.run_in(Some(ny), "update_event", theirs).await;
+        let moved = moved.unwrap();
+        let expected =
+            ("2026-12-21T21:00:00-05:00", "2026-12-21T22:00:00-05:00", ny);
+        assert_eq!(when(&moved), expected, "{provider:?}");
+        assert!(moved.get("occurrences").is_none());
+
+        // A zone alone: 21:00 in Los Angeles.
+        let back = json!({ "id": id, "with_others": false, "tz": la });
+        let moved = world.run_in(Some(ny), "update_event", back).await;
+        let expected =
+            ("2026-12-21T21:00:00-08:00", "2026-12-21T22:00:00-08:00", la);
+        assert_eq!(when(&moved.unwrap()), expected, "{provider:?}");
+
+        // Listed in its own zone.
+        let window = json!({
+            "from": "2026-12-21T00:00:00Z",
+            "to": "2026-12-23T00:00:00Z",
+        });
+        let listed = world.run_in(Some(ny), "list_events", window).await;
+        let listed = &listed.unwrap()["events"][0];
+        let start = &listed["start"];
+        assert_eq!(start, &json!("2026-12-21T21:00:00-08:00"));
+        assert_eq!(listed["tz"], json!(la));
+
+        // An end alone keeps the start; a time before it is the next day's.
+        let end = json!({ "id": id, "with_others": false, "end": "01:00" });
+        let moved = world.run_in(Some(la), "update_event", end).await;
+        let expected =
+            ("2026-12-21T21:00:00-08:00", "2026-12-22T01:00:00-08:00", la);
+        assert_eq!(when(&moved.unwrap()), expected, "{provider:?}");
+    }
+}
+
+/// The clocks are compared, not the zones' names: Paris' keeps Berlin's,
+/// the user's, and Phoenix's Denver's in winter alone, so a series there,
+/// whose summer comes, is asked.
+#[tokio::test]
+async fn the_same_clock_is_not_asked() {
+    let denver = "America/Denver";
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let ten = |id: &Value| {
+            json!({
+                "id": id,
+                "with_others": false,
+                "start": "10:00",
+            })
+        };
+
+        let paris = "Europe/Paris";
+        let id = call_at_nine(&world, paris, json!({})).await;
+        let moved = world.run("update_event", ten(&id)).await;
+        let expected = (
+            "2026-12-21T10:00:00+01:00",
+            "2026-12-21T11:00:00+01:00",
+            paris,
+        );
+        assert_eq!(when(&moved.unwrap()), expected, "{provider:?}");
+
+        let phoenix = "America/Phoenix";
+        let id = call_at_nine(&world, phoenix, json!({})).await;
+        let moved = world.run_in(Some(denver), "update_event", ten(&id)).await;
+        assert_eq!(when(&moved.unwrap()).2, phoenix);
+        let weekly = json!({ "repeat": { "every": "week", "count": 3 } });
+        let series = call_at_nine(&world, phoenix, weekly).await;
+        let refused = world
+            .run_in(Some(denver), "update_event", ten(&series))
+            .await;
+        let why = "Nothing was changed: this event is in America/Phoenix, and \
+                   the user is in America/Denver. Ask which they mean, then \
+                   give it as `tz`.";
+        assert_eq!(refused, Err(why.to_owned()));
+    }
+}
+
+/// A series is moved whole by a time alone: each occurrence keeps the new
+/// hour over the clocks' change, and the until-day still ends it, later or
+/// earlier in the day. A new rule moves its first day to the first on or
+/// after its present one that the rule falls on. Each answer says what a
+/// move may undo.
+#[tokio::test]
+async fn a_series_is_moved_with_its_rule() {
+    let la = "America/Los_Angeles";
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        // Mondays at 9:00 in Los Angeles, whose clocks change on 14 March.
         let input = json!({
             "title": "Standup",
-            "start": "2027-03-08T09:00:00-08:00",
-            "end": "2027-03-08T09:15:00-08:00",
-            "repeat": { "every": "week", "tz": "America/Los_Angeles" },
+            "start": "2027-03-01T09:00",
+            "end": "2027-03-01T09:15",
+            "tz": la,
+            "repeat": { "every": "week", "until": "2027-03-22" },
         });
-        let created = world.run("create_event", input).await.unwrap();
-        let series = created["created"]["id"].clone();
+        let created = world.run_in(Some(la), "create_event", input).await;
+        let series = created.unwrap()["created"]["id"].clone();
+        let (from, to) = ("2027-02-01T00:00:00Z", "2027-05-01T00:00:00Z");
+        let mondays = |time: &str| {
+            let days = ["2027-03-01", "2027-03-08", "2027-03-15", "2027-03-22"];
+            days.map(|day| format!("{day}T{time}"))
+        };
 
-        let why = "Nothing was changed: a repeating event's series can't be \
-                   moved. Move one occurrence by its own id, or delete the \
-                   series and create it anew";
-        for (field, time) in [
-            ("start", "2027-03-08T10:00:00-08:00"),
-            ("end", "2027-03-08T10:00:00-08:00"),
-        ] {
-            let mut change = json!({ "id": series, "with_others": false });
-            change[field] = json!(time);
-            let refused = world.run("update_event", change).await;
-            assert_eq!(refused, Err(why.to_owned()));
+        for (time, end) in [("10:00", "10:15"), ("08:00", "08:15")] {
+            let change =
+                json!({ "id": series, "with_others": false, "start": time });
+            let moved = world.run_in(Some(la), "update_event", change).await;
+            let moved = moved.unwrap();
+            let expected = (
+                format!("2027-03-01T{time}:00-08:00"),
+                format!("2027-03-01T{end}:00-08:00"),
+            );
+            let (start, end, _) = when(&moved);
+            assert_eq!((start.to_owned(), end.to_owned()), expected);
+            assert_eq!(moved["occurrences"], json!(helpers::SERIES_MOVED));
+            let starts = starts(&world, from, to, la).await;
+            assert_eq!(starts, mondays(time), "{provider:?} at {time}");
         }
-        let writes = world.calls().into_iter();
-        let writes = writes.filter(|call| !call.starts_with("GET"));
-        assert_eq!(writes.count(), 1, "{:?}", world.calls());
+
+        // To Tuesdays, from the next.
+        let tuesdays = json!({
+            "id": series,
+            "with_others": false,
+            "repeat": {
+                "every": "week",
+                "days": ["tue"],
+                "until": "2027-03-23",
+            },
+        });
+        let moved = world.run_in(Some(la), "update_event", tuesdays).await;
+        let moved = moved.unwrap();
+        assert_eq!(when(&moved).0, "2027-03-02T08:00:00-08:00");
+        assert_eq!(moved["occurrences"], json!(helpers::SERIES_MOVED));
+        let starts = starts(&world, from, to, la).await;
+        let expected = [
+            "2027-03-02T08:00",
+            "2027-03-09T08:00",
+            "2027-03-16T08:00",
+            "2027-03-23T08:00",
+        ];
+        assert_eq!(starts, expected, "{provider:?}");
+    }
+}
+
+/// A series' times are times alone, which move every occurrence, and its
+/// days change by `repeat` alone; an occurrence takes no `repeat`. Each is
+/// refused before anything changes, and a series' title changes as any
+/// event's does.
+#[tokio::test]
+async fn a_series_moves_whole_or_not_at_all() {
+    let la = "America/Los_Angeles";
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let weekly = json!({ "repeat": { "every": "week", "count": 3 } });
+        let series = call_at_nine(&world, la, weekly).await;
+        let window = json!({
+            "from": "2026-12-28T00:00:00Z",
+            "to": "2026-12-29T00:00:00Z",
+        });
+        let listed = world.run("list_events", window).await.unwrap();
+        let occurrence = listed["events"][0]["id"].clone();
+
+        let dated = "Nothing was changed: a series' `start` and `end` are \
+                     times alone, such as 21:00, which move every \
+                     occurrence: give `repeat` to change the days it falls on";
+        let one = format!(
+            "Nothing was changed: `repeat` changes how a whole series \
+             repeats, and this is one occurrence of one: give its `series`, \
+             {}, as `id`",
+            series.as_str().unwrap()
+        );
+        let cases = [
+            (json!({ "id": series, "start": "2026-12-22T09:00" }), dated),
+            (
+                json!({ "id": series, "end": "2026-12-21T11:00:00-08:00" }),
+                dated,
+            ),
+            (
+                json!({ "id": occurrence, "repeat": { "every": "day" } }),
+                one.as_str(),
+            ),
+        ];
+        for (mut change, why) in cases {
+            change["with_others"] = json!(false);
+            let refused = world.run_in(Some(la), "update_event", change).await;
+            assert_eq!(refused, Err(why.to_owned()), "{provider:?}");
+        }
+        assert_eq!(world.writes(), 1, "{:?}", world.calls());
 
         let rename =
             json!({ "id": series, "with_others": false, "title": "Sync" });
         let renamed = world.run("update_event", rename).await.unwrap();
+        assert!(renamed.get("occurrences").is_none());
         let renamed = &renamed["changed"];
         assert_eq!(renamed["title"], json!({ "untrusted": "Sync" }));
         assert_eq!(renamed["recurring"], json!(true));
+        assert_eq!(renamed["tz"], json!(la));
+    }
+}
+
+/// A Google series moved keeps its EXDATEs, at the new time, and one whose
+/// rule has a line lexebot can't move is refused, before anything changes.
+#[tokio::test]
+async fn a_google_series_moves_its_rule_or_is_refused() {
+    let la = "America/Los_Angeles";
+    let world = World::ada().await;
+    let weekly = |lines: &[&str]| {
+        let mut standup = event(
+            "Standup",
+            "2027-03-01T09:00:00-08:00",
+            "2027-03-01T09:15:00-08:00",
+            &[],
+        );
+        standup["start"]["timeZone"] = json!(la);
+        standup["end"]["timeZone"] = json!(la);
+        standup["recurrence"] = json!(lines);
+        world.add_event(standup)
+    };
+    let ten =
+        |id: &str| json!({ "id": id, "with_others": false, "start": "10:00" });
+
+    let skipping = weekly(&[
+        "RRULE:FREQ=WEEKLY;COUNT=4",
+        "EXDATE;TZID=America/Los_Angeles:20270308T090000",
+    ]);
+    let (from, to) = ("2027-02-01T00:00:00Z", "2027-05-01T00:00:00Z");
+    let expected = ["2027-03-01T09:00", "2027-03-15T09:00", "2027-03-22T09:00"];
+    assert_eq!(starts(&world, from, to, la).await, expected);
+    world
+        .run_in(Some(la), "update_event", ten(&skipping))
+        .await
+        .unwrap();
+    let expected = ["2027-03-01T10:00", "2027-03-15T10:00", "2027-03-22T10:00"];
+    assert_eq!(starts(&world, from, to, la).await, expected);
+    let stored = world.google().event(&ada(), None, &skipping).unwrap();
+    let lines = json!(["RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE:20270308T180000Z"]);
+    assert_eq!(stored["recurrence"], lines);
+
+    let writes = world.writes();
+    let rdate = "RDATE;TZID=America/Los_Angeles:20270303T090000";
+    let odd = weekly(&["RRULE:FREQ=WEEKLY;BYDAY=MO", rdate]);
+    let refused = world.run_in(Some(la), "update_event", ten(&odd)).await;
+    let why = format!(
+        "Nothing was changed: lexebot can't move this series without \
+         changing the days it falls on, as its rule has the line {rdate:?}. \
+         The user can move it in Google Calendar"
+    );
+    assert_eq!(refused, Err(why));
+    assert_eq!(world.writes(), writes);
+}
+
+/// An Outlook event in a Windows zone is read in the IANA zone CLDR maps it
+/// to, and written back in it; a new one is written in its zone's Windows
+/// name.
+#[tokio::test]
+async fn an_outlook_event_is_in_its_windows_zone() {
+    let la = "America/Los_Angeles";
+    let world = World::ada_at(ConnectionProvider::Microsoft).await;
+    let account = microsoft_account(&ada());
+    let pacific = |at: &str| {
+        json!({
+            "dateTime": at,
+            "timeZone": "Pacific Standard Time",
+        })
+    };
+    let call = json!({
+        "subject": "Call",
+        "start": pacific("2026-12-21T09:00:00"),
+        "end": pacific("2026-12-21T10:00:00"),
+    });
+    let id = world.microsoft().add_event(&account, None, call);
+    let window = json!({
+        "from": "2026-12-21T00:00:00Z",
+        "to": "2026-12-23T00:00:00Z",
+    });
+    let listed = world.run("list_events", window).await.unwrap();
+    let listed = &listed["events"][0];
+    assert_eq!(listed["start"], json!("2026-12-21T09:00:00-08:00"));
+    assert_eq!(listed["tz"], json!(la));
+
+    let later = json!({ "id": id, "with_others": false, "start": "11:00" });
+    world.run_in(Some(la), "update_event", later).await.unwrap();
+    let stored = world.microsoft().event(&account, &id).unwrap();
+    let start = pacific("2026-12-21T11:00:00.0000000");
+    assert_eq!(stored["start"], start);
+    assert_eq!(
+        stored["originalStartTimeZone"],
+        json!("Pacific Standard Time")
+    );
+
+    let paris = call_at_nine(&world, "Europe/Paris", json!({})).await;
+    let stored = world.microsoft().event(&account, paris.as_str().unwrap());
+    let stored = stored.unwrap();
+    assert_eq!(stored["start"]["timeZone"], json!("Romance Standard Time"));
+}
+
+/// A call asked before `tz`, as one waiting for its approval may be, still
+/// means what it did, or is refused before anything changes: a time at an
+/// offset is taken at the zone's offset alone, `repeat.tz` is the zone, and
+/// a series' start isn't a date.
+#[tokio::test]
+async fn an_older_call_means_what_it_did() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let lunch = |start: &str, end: &str| {
+            json!({
+                "account": "ada@example.com",
+                "title": "Lunch",
+                "start": start,
+                "end": end,
+                "attendees": ["bob@example.com"],
+            })
+        };
+        let in_berlin =
+            lunch("2026-11-20T12:00:00+01:00", "2026-11-20T13:00:00+01:00");
+        let created = approved(&world, "create_event", in_berlin).await;
+        let (created, is_error) = result(&created);
+        assert!(!is_error, "{created}");
+        let created = serde_json::from_str::<Value>(&created).unwrap();
+        let created = &created["created"];
+        assert_eq!(created["start"], json!("2026-11-20T12:00:00+01:00"));
+        assert_eq!(created["tz"], json!(USER_TZ));
+
+        let writes = world.writes();
+        let in_utc = lunch("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+        let refused = approved(&world, "create_event", in_utc).await;
+        let (why, is_error) = result(&refused);
+        assert!(
+            is_error && why.contains("isn't at Europe/Berlin's"),
+            "{why}"
+        );
+        assert_eq!(world.writes(), writes);
+
+        let standup = json!({
+            "title": "Standup",
+            "start": "2027-03-08T09:00:00-08:00",
+            "end": "2027-03-08T09:15:00-08:00",
+            "repeat": {
+                "every": "week",
+                "count": 3,
+                "tz": "America/Los_Angeles",
+            },
+        });
+        let created = world.run("create_event", standup).await.unwrap();
+        let created = &created["created"];
+        assert_eq!(created["tz"], json!("America/Los_Angeles"));
+        let moved = json!({
+            "id": created["id"],
+            "with_others": false,
+            "start": "2027-03-08T10:00:00-08:00",
+        });
+        let refused = world.run("update_event", moved).await.unwrap_err();
+        assert!(refused.contains("are times alone"), "{refused}");
     }
 }
 
