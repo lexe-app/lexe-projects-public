@@ -135,8 +135,6 @@ describe("a flow that connects a wallet", () => {
   const NWC_CHARGES = [
     "lexe.bot can charge this wallet for your plan and any top-ups you buy",
     "You won't have to approve each payment",
-    "You can limit it with a budget in the wallet. Most wallets count fees " +
-      "toward it, so leave a little room",
     "Nothing is charged when you approve",
   ];
   const panelOf = (connect: ConnectView) => flowPanel(connect, credits().offer);

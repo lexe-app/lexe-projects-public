@@ -69,7 +69,6 @@ import 'package:lexe_bot/credits.dart'
         SummaryOut,
         allowanceLine,
         allowed,
-        budgetHint,
         centsOf,
         connectAgain,
         connectHint,
@@ -1737,7 +1736,7 @@ class _PasteState extends State<_Paste> {
       children: [
         const SizedBox(height: Space.s300),
         if (pasteHint(this.widget.wallet) case final hint?)
-          Text("$hint $budgetHint", style: small),
+          Text(hint, style: small),
         const SizedBox(height: Space.s200),
         SizedBox(
           width: 360,

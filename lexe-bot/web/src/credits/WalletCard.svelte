@@ -4,7 +4,6 @@ import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch } from "../lib/views.svelte";
 import ConnectFlow from "./ConnectFlow.svelte";
 import {
-  BUDGET_HINT,
   type ConnectIntent,
   connectHint,
   disconnectNote,
@@ -150,10 +149,7 @@ function again(intent: ConnectIntent | "paste") {
       {#if pasting}
         {@const wallet = pasting}
         <form class="paste" onsubmit={(e) => paste(e, wallet)}>
-          <p class="hint">
-            {wallet.flow === "paste" && wallet.hint}
-            {BUDGET_HINT}
-          </p>
+          <p class="hint">{wallet.flow === "paste" && wallet.hint}</p>
           <div class="field">
             <label for="{id}-uri">Connection string</label>
             <!-- Hidden as typed, and kept from autofill and password managers. -->

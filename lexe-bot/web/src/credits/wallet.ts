@@ -181,12 +181,13 @@ function openFlow(
   };
 }
 
-/** What approving lets lexe.bot do with an NWC wallet. */
+/**
+ * What approving lets lexe.bot do with an NWC wallet. It says nothing of the
+ * wallet's own features, such as a budget, as those aren't ours to promise.
+ */
 const NWC_GRANTS = [
   "lexe.bot can charge this wallet for your plan and any top-ups you buy",
   "You won't have to approve each payment",
-  "You can limit it with a budget in the wallet. Most wallets count fees " +
-    "toward it, so leave a little room",
   "Nothing is charged when you approve",
 ];
 
@@ -294,12 +295,6 @@ export function connectHint({ offer }: CreditsView): string | null {
     ? "A Lexe wallet connects read only here, so staging can't charge it."
     : null;
 }
-
-/**
- * Under how to make a connection string: most wallets count a payment's fees
- * toward its budget.
- */
-export const BUDGET_HINT = "If you set a budget, leave a little room for fees.";
 
 /** Beside "Disconnect", while the wallet renews the plan: what follows. */
 export function disconnectNote(

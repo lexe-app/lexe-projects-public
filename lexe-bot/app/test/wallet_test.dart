@@ -150,8 +150,6 @@ const lexeCharges = [
 const nwcCharges = [
   "lexe.bot can charge this wallet for your plan and any top-ups you buy",
   "You won't have to approve each payment",
-  "You can limit it with a budget in the wallet. Most wallets count fees "
-      "toward it, so leave a little room",
   "Nothing is charged when you approve",
 ];
 
@@ -461,8 +459,7 @@ void main() {
       };
       for (final MapEntry(key: label, value: hint) in hints.entries) {
         await tap(tester, label);
-        const budget = "If you set a budget, leave a little room for fees.";
-        expect(find.text("$hint $budget"), findsOneWidget, reason: label);
+        expect(find.text(hint), findsOneWidget, reason: label);
         expect(find.byType(TextField), findsOneWidget, reason: label);
         for (final other in hints.keys) {
           expect(

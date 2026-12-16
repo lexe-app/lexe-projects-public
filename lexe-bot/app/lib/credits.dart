@@ -485,10 +485,6 @@ String? pasteHint(NwcWallet wallet) => switch (wallet) {
   NwcWallet.alby || NwcWallet.albyGo || NwcWallet.coinos => null,
 };
 
-/// Under how to make a connection string: most wallets count a payment's fees
-/// toward its budget.
-const String budgetHint = "If you set a budget, leave a little room for fees.";
-
 /// An NWC wallet's name, as lexe-router's picker says it.
 String nwcName(NwcWallet wallet) => switch (wallet) {
   NwcWallet.alby => "Alby Hub",
@@ -512,12 +508,11 @@ Intent? connectAgain(ConnectBy by) => switch (by) {
   NwcConnectBy() || PastedConnectBy() => null,
 };
 
-/// What approving lets lexe.bot do with an NWC wallet.
+/// What approving lets lexe.bot do with an NWC wallet. It says nothing of the
+/// wallet's own features, such as a budget, as those aren't ours to promise.
 const List<String> _nwcGrants = [
   "lexe.bot can charge this wallet for your plan and any top-ups you buy",
   "You won't have to approve each payment",
-  "You can limit it with a budget in the wallet. Most wallets count fees "
-      "toward it, so leave a little room",
   "Nothing is charged when you approve",
 ];
 

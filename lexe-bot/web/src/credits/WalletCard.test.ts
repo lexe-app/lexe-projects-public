@@ -9,7 +9,6 @@ import type {
 import { render } from "../test/mount.svelte";
 import { turns } from "../test/turns";
 import WalletCard from "./WalletCard.svelte";
-import { BUDGET_HINT } from "./wallet";
 import { handBack, walletTab } from "./walletTab";
 
 const sent = vi.hoisted(() => [] as unknown[]);
@@ -128,7 +127,7 @@ describe("the wallet card", () => {
     const { lines, text, click } = render(WalletCard, { credits: credits() });
     const pasteLines = (name: string, hint: string) => {
       click(name);
-      expect(lines()).toContain(`${hint} ${BUDGET_HINT}`);
+      expect(lines()).toContain(hint);
       expect(lines()).toContain(
         "A connection string lets lexe.bot spend from the wallet. It goes " +
           "to lexe.bot and is not kept on this device.",
@@ -358,8 +357,7 @@ describe("the wallet card", () => {
     set({ credits: credits() });
     expect(lines()).toContain(
       "In Zeus, open Tools → Nostr Wallet Connect service, create a " +
-        "connection and copy it. If you set a budget, leave a little room for " +
-        "fees.",
+        "connection and copy it.",
     );
     expect(target.querySelector("input")?.value).toBe("");
   });
