@@ -33,6 +33,12 @@ export function parseArgs(input: string): Record<string, unknown> | null {
   return record(parse(input));
 }
 
+/** Whether `input` has something to show: not blank, nor an empty object. */
+export function hasInput(input: string): boolean {
+  const args = parseArgs(input);
+  return args ? Object.keys(args).length > 0 : input.trim() !== "";
+}
+
 /**
  * An argument's value as a card shows it: text as it is, a list of texts
  * one to a line, and anything else as JSON.

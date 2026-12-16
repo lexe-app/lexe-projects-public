@@ -12,7 +12,7 @@ import 'package:lexe_bot/pace.dart' show FrameClock, PaceClock, Pacer;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxCodeColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show SidewaysScroll, WrappableLines, copyText;
+    show SidewaysScroll, WrapButton, WrappableLines, copyText;
 import 'package:lexe_bot/widget/highlight.dart' show highlight;
 import 'package:lexe_bot/widget/math.dart' show drawnMath, mathText;
 import 'package:url_launcher/url_launcher.dart' as url_launcher;
@@ -745,9 +745,9 @@ class _Footnotes extends StatelessWidget {
 }
 
 /// A code block: its language, Wrap and Copy buttons, and the code, which
-/// scrolls sideways, faded where it is cut, until Wrap wraps it. Wrap shows
-/// only while a line is cut, or they wrap, which the block keeps as
-/// [Markdown.blockKey] says. The code is in colour where its language is
+/// scrolls sideways, faded where it is cut, until Wrap wraps it. Wrap, an
+/// icon, shows only while a line is cut, or they wrap, which the block keeps
+/// as [Markdown.blockKey] says. The code is in colour where its language is
 /// known.
 class CodeBlock extends StatelessWidget {
   const CodeBlock({
@@ -779,13 +779,6 @@ class CodeBlock extends StatelessWidget {
     final blockKey = context
         .findAncestorWidgetOfExactType<Markdown>()
         ?.blockKey;
-    // Wrap stands out while it is on.
-    ButtonStyle buttonStyle({bool on = false}) => TextButton.styleFrom(
-      foregroundColor: on ? p.foreground : p.fgSecondary,
-      backgroundColor: on ? p.foreground.withValues(alpha: 0.07) : null,
-      visualDensity: VisualDensity.compact,
-      textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size100),
-    );
     return WrappableLines(
       storageId: blockKey == null ? null : (CodeBlock, blockKey, this.path),
       padding: const EdgeInsets.fromLTRB(Space.s300, 0, Space.s300, Space.s300),
@@ -813,20 +806,18 @@ class CodeBlock extends StatelessWidget {
                   ),
                   if (wrap != null)
                     SelectionContainer.disabled(
-                      child: TextButton.icon(
-                        onPressed: wrap.toggle,
-                        style: buttonStyle(on: wrap.wrapped),
-                        icon: const Icon(LxIcons.wrap, size: 14),
-                        label: Semantics(
-                          selected: wrap.wrapped,
-                          child: const Text("Wrap"),
-                        ),
-                      ),
+                      child: WrapButton(wrap: wrap, color: p.fgSecondary),
                     ),
                   SelectionContainer.disabled(
                     child: TextButton.icon(
                       onPressed: () => copyText(context, code, what: "Code"),
-                      style: buttonStyle(),
+                      style: TextButton.styleFrom(
+                        foregroundColor: p.fgSecondary,
+                        visualDensity: VisualDensity.compact,
+                        textStyle: Fonts.fontUI.copyWith(
+                          fontSize: Fonts.size100,
+                        ),
+                      ),
                       icon: const Icon(LxIcons.copy, size: 14),
                       label: const Text("Copy"),
                     ),

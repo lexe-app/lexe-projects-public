@@ -1,7 +1,8 @@
 // Small widgets that the screens share.
 
 import 'dart:async' show Timer, unawaited;
-import 'dart:math' show max;
+import 'dart:math' show max, min;
+import 'dart:ui' as ui show Gradient;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as rs;
 import 'package:flutter/cupertino.dart' show CupertinoScrollBehavior;
@@ -1070,7 +1071,7 @@ class ButtonChild extends StatelessWidget {
 }
 
 /// Content that scrolls sideways when it is wider than the space there is,
-/// with its cut edges faded to show that there is more.
+/// with its cut edges faded, over a faint shadow, to show that there is more.
 class SidewaysScroll extends StatelessWidget {
   const SidewaysScroll({
     super.key,
@@ -1099,7 +1100,9 @@ class SidewaysScroll extends StatelessWidget {
 }
 
 /// The scroll view `child`, which scrolls along `axis`, with each edge that
-/// cuts its content off faded to show that there is more.
+/// cuts its content off faded to show that there is more. Sideways, as on
+/// the web, a fade comes in over its first [FadedEdgesState.fade] of scroll,
+/// over a faint shadow.
 class FadedEdges extends StatefulWidget {
   const FadedEdges({
     super.key,
@@ -1117,26 +1120,46 @@ class FadedEdges extends StatefulWidget {
   final Widget child;
 
   @override
-  State<FadedEdges> createState() => _FadedEdgesState();
+  State<FadedEdges> createState() => FadedEdgesState();
 }
 
-class _FadedEdgesState extends State<FadedEdges> {
-  /// Whether content is cut off at the start, its left or top, and at the end.
-  bool cutStart = false;
-  bool cutEnd = false;
+class FadedEdgesState extends State<FadedEdges> {
+  /// How far content is cut off at the start, its left or top, and at the
+  /// end: 0 with nothing past the edge, 1 with something; sideways, rising
+  /// to 1 as [fade] of it is.
+  double cutStart = 0.0;
+  double cutEnd = 0.0;
 
-  /// The length of a cut edge's fade.
+  /// The length of a cut edge's fade, and of the scroll over which it comes.
   static const double fade = 32.0;
+
+  /// How far a shadow under a fade reaches in.
+  static const double shadowLength = 16.0;
 
   /// Keeps the child's state, such as a drag of it, as the fade comes and goes.
   final GlobalKey childKey = GlobalKey();
 
+  /// Whether it scrolls sideways, rather than up and down.
+  bool get sideways => this.widget.axis == Axis.horizontal;
+
   /// Takes the metrics of `child`, at `depth` 0, and of no view inside it.
   bool onMetrics(ScrollMetrics metrics, int depth) {
     if (depth != 0) return false;
-    final cutStart = metrics.extentBefore > 0.5;
-    final cutEnd = metrics.extentAfter > 0.5;
-    this.widget.onCut?.call(cutStart || cutEnd);
+    final before = metrics.extentBefore;
+    final after = metrics.extentAfter;
+    final cut = before > 0.5 || after > 0.5;
+    this.widget.onCut?.call(cut);
+    // Sideways, a fade comes in over its first [fade] of scroll, or whole at
+    // either end of a shorter scroll.
+    final ramp = min(fade, before + after);
+    double cutOf(double extent) {
+      if (!cut) return 0.0;
+      if (!this.sideways) return extent > 0.5 ? 1.0 : 0.0;
+      return (extent / ramp).clamp(0.0, 1.0);
+    }
+
+    final cutStart = cutOf(before);
+    final cutEnd = cutOf(after);
     if (cutStart != this.cutStart || cutEnd != this.cutEnd) {
       this.setState(() {
         this.cutStart = cutStart;
@@ -1149,43 +1172,122 @@ class _FadedEdgesState extends State<FadedEdges> {
   @override
   Widget build(BuildContext context) {
     const opaque = Color(0xff000000);
-    const clear = Color(0x00000000);
     final upright = this.widget.axis == Axis.vertical;
     final child = KeyedSubtree(key: this.childKey, child: this.widget.child);
+    final faded = this.cutStart == 0.0 && this.cutEnd == 0.0
+        ? child
+        : ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (bounds) {
+              final length = upright ? bounds.height : bounds.width;
+              final stop = (fade / length).clamp(0.0, 0.5);
+              return LinearGradient(
+                begin: upright ? Alignment.topCenter : Alignment.centerLeft,
+                end: upright ? Alignment.bottomCenter : Alignment.centerRight,
+                colors: [
+                  opaque.withValues(alpha: 1.0 - this.cutStart),
+                  opaque,
+                  opaque,
+                  opaque.withValues(alpha: 1.0 - this.cutEnd),
+                ],
+                stops: [0.0, stop, 1.0 - stop, 1.0],
+              ).createShader(bounds);
+            },
+            child: child,
+          );
+    // As the web's: barely there.
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final shadow = dark ? const Color(0x4d000000) : const Color(0x0d0d1011);
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (n) => this.onMetrics(n.metrics, n.depth),
       child: NotificationListener<ScrollUpdateNotification>(
         onNotification: (n) => this.onMetrics(n.metrics, n.depth),
-        child: !this.cutStart && !this.cutEnd
-            ? child
-            : ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (bounds) {
-                  final length = upright ? bounds.height : bounds.width;
-                  final stop = (fade / length).clamp(0.0, 0.5);
-                  return LinearGradient(
-                    begin: upright ? Alignment.topCenter : Alignment.centerLeft,
-                    end: upright
-                        ? Alignment.bottomCenter
-                        : Alignment.centerRight,
-                    colors: [
-                      this.cutStart ? clear : opaque,
-                      opaque,
-                      opaque,
-                      this.cutEnd ? clear : opaque,
-                    ],
-                    stops: [0.0, stop, 1.0 - stop, 1.0],
-                  ).createShader(bounds);
-                },
-                child: child,
+        child: !this.sideways
+            ? faded
+            : CustomPaint(
+                painter: _EdgeShadows(
+                  color: shadow,
+                  start: this.cutStart,
+                  end: this.cutEnd,
+                ),
+                child: faded,
               ),
       ),
     );
   }
 }
 
+/// A shadow at each cut side of a sideways [FadedEdges],
+/// [FadedEdgesState.shadowLength] wide, of `color` as much as the side is
+/// cut: `start` and `end`, from 0 to 1.
+class _EdgeShadows extends CustomPainter {
+  const _EdgeShadows({
+    required this.color,
+    required this.start,
+    required this.end,
+  });
+
+  final Color color;
+  final double start;
+  final double end;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const reach = FadedEdgesState.shadowLength;
+    // From the side at `x`, inward to `inward`.
+    void side(double cut, double x, double inward) {
+      if (cut <= 0.0) return;
+      final shade = this.color.withValues(alpha: this.color.a * cut);
+      canvas.drawRect(
+        Rect.fromPoints(Offset(x, 0), Offset(inward, size.height)),
+        Paint()
+          ..shader = ui.Gradient.linear(Offset(x, 0), Offset(inward, 0), [
+            shade,
+            shade.withValues(alpha: 0.0),
+          ]),
+      );
+    }
+
+    side(this.start, 0.0, reach);
+    side(this.end, size.width, size.width - reach);
+  }
+
+  @override
+  bool shouldRepaint(_EdgeShadows old) =>
+      old.color != this.color || old.start != this.start || old.end != this.end;
+}
+
 /// The switch that wraps lines: whether they wrap, and what switches it.
 typedef LineWrap = ({bool wrapped, VoidCallback toggle});
+
+/// The button of a [LineWrap], an icon named "Wrap long lines": quiet, in
+/// `color`, until hovered or on. As tall as a compact bar's buttons.
+class WrapButton extends StatelessWidget {
+  const WrapButton({super.key, required this.wrap, required this.color});
+
+  final LineWrap wrap;
+
+  /// Its icon's color while off.
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final on = this.wrap.wrapped;
+    return IconButton(
+      tooltip: "Wrap long lines",
+      isSelected: on,
+      visualDensity: VisualDensity.compact,
+      iconSize: 14,
+      color: on ? p.foreground : this.color,
+      style: IconButton.styleFrom(
+        backgroundColor: on ? p.foreground.withValues(alpha: 0.07) : null,
+      ),
+      onPressed: this.wrap.toggle,
+      icon: const Icon(LxIcons.wrap),
+    );
+  }
+}
 
 /// Lines that scroll sideways where one is too long, as in a
 /// [SidewaysScroll], or wrap, as the user switches. [builder] lays them out

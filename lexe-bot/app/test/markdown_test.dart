@@ -30,7 +30,8 @@ import 'package:flutter_math_fork/flutter_math.dart' show Math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/pace.dart' show paceFloor, paceHold;
 import 'package:lexe_bot/style.dart' show Fonts, LxCodeColors, LxTheme;
-import 'package:lexe_bot/widget/components.dart' show SidewaysScroll;
+import 'package:lexe_bot/widget/components.dart'
+    show FadedEdges, FadedEdgesState, SidewaysScroll;
 import 'package:lexe_bot/widget/highlight.dart' show maxColoured;
 import 'package:lexe_bot/widget/markdown.dart'
     show CodeBlock, Markdown, PacedMarkdown, markdownText;
@@ -999,14 +1000,44 @@ void main() {
     expect(find.byType(ShaderMask), findsNothing);
   });
 
+  testWidgets("fades only a side with more to scroll to", (tester) async {
+    await pumpMarkdown(tester, [
+      CodeMdBlock(lang: "sh", text: "echo ${"wide " * 40}\n"),
+    ], width: 360);
+    await tester.pump();
+    final fade = tester.state<FadedEdgesState>(find.byType(FadedEdges));
+    final position = sideways(tester);
+    (double, double) cuts() => (fade.cutStart, fade.cutEnd);
+    expect(cuts(), (0.0, 1.0));
+
+    position.jumpTo(position.maxScrollExtent / 2);
+    await tester.pump();
+    expect(cuts(), (1.0, 1.0));
+
+    // Within a fade's length of the end, the end's fade is on its way out.
+    position.jumpTo(position.maxScrollExtent - FadedEdgesState.fade / 2);
+    await tester.pump();
+    expect(cuts(), (1.0, 0.5));
+
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(cuts(), (1.0, 0.0));
+  });
+
   group("a code block's Wrap", () {
     const long =
         "curl -fsSL https://lexe.example/install.sh | sh -s -- --home cloud";
 
-    /// The `i`th code block's button labelled `label`.
-    Finder buttonOf(String label, [int i = 0]) => find.descendant(
+    /// The `i`th code block's Wrap.
+    Finder wrapOf([int i = 0]) => find.descendant(
       of: find.byType(CodeBlock).at(i),
-      matching: find.widgetWithText(TextButton, label),
+      matching: find.byTooltip("Wrap long lines"),
+    );
+
+    /// The `i`th code block's Copy.
+    Finder copyOf([int i = 0]) => find.descendant(
+      of: find.byType(CodeBlock).at(i),
+      matching: find.widgetWithText(TextButton, "Copy"),
     );
 
     /// The code `text`, as drawn.
@@ -1018,18 +1049,26 @@ void main() {
         .evaluate()
         .isNotEmpty;
 
-    testWidgets("shows, before Copy, only where a line is cut", (tester) async {
+    testWidgets("shows, as an icon before Copy, only where a line is cut", (
+      tester,
+    ) async {
       await pumpMarkdown(tester, const [
         CodeMdBlock(lang: "sh", text: "ls ~/notes\n"),
         CodeMdBlock(lang: "sh", text: "$long\n"),
       ], width: 400);
       await tester.pumpAndSettle();
-      expect(buttonOf("Wrap"), findsNothing);
-      expect(buttonOf("Wrap", 1), findsOneWidget);
+      expect(wrapOf(), findsNothing);
+      expect(wrapOf(1), findsOneWidget);
       expect(
-        tester.getTopRight(buttonOf("Wrap", 1)).dx,
-        lessThanOrEqualTo(tester.getTopLeft(buttonOf("Copy", 1)).dx),
+        find.descendant(of: wrapOf(1), matching: find.byType(Text)),
+        findsNothing,
       );
+      // In the bar, level with Copy, and no taller.
+      final wrap = tester.getRect(wrapOf(1));
+      final copy = tester.getRect(copyOf(1));
+      expect(wrap.right, lessThanOrEqualTo(copy.left));
+      expect(wrap.center.dy, moreOrLessEquals(copy.center.dy));
+      expect(wrap.height, lessThanOrEqualTo(copy.height));
     });
 
     testWidgets("wraps its block's lines, then lets them scroll again", (
@@ -1041,30 +1080,21 @@ void main() {
         CodeMdBlock(lang: "sh", text: "echo $long"),
       ], width: 400);
       await tester.pumpAndSettle();
-      expect(
-        tester.getSemantics(buttonOf("Wrap")),
-        isSemantics(isSelected: false),
-      );
+      expect(tester.getSemantics(wrapOf()), isSemantics(isSelected: false));
 
-      await tester.tap(buttonOf("Wrap"));
+      await tester.tap(wrapOf());
       await tester.pumpAndSettle();
       expect(scrolls(tester, long), isFalse);
       expect(tester.getSize(codeOf(long)).width, lessThanOrEqualTo(400));
       // No line is cut now, and the button stays, on.
-      expect(
-        tester.getSemantics(buttonOf("Wrap")),
-        isSemantics(isSelected: true),
-      );
+      expect(tester.getSemantics(wrapOf()), isSemantics(isSelected: true));
       // The other block is as it was.
       expect(scrolls(tester, "echo $long"), isTrue);
 
-      await tester.tap(buttonOf("Wrap"));
+      await tester.tap(wrapOf());
       await tester.pumpAndSettle();
       expect(scrolls(tester, long), isTrue);
-      expect(
-        tester.getSemantics(buttonOf("Wrap")),
-        isSemantics(isSelected: false),
-      );
+      expect(tester.getSemantics(wrapOf()), isSemantics(isSelected: false));
       semantics.dispose();
     });
 
@@ -1074,7 +1104,7 @@ void main() {
       await tester.pumpAndSettle();
       final line = tester.getSize(codeOf(word)).height;
 
-      await tester.tap(buttonOf("Wrap"));
+      await tester.tap(wrapOf());
       await tester.pumpAndSettle();
       final wrapped = tester.getSize(codeOf(word));
       expect(wrapped.width, lessThanOrEqualTo(800));
@@ -1099,10 +1129,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(buttonOf("Wrap"));
+      await tester.tap(wrapOf());
       await tester.pumpAndSettle();
 
-      await tester.tap(buttonOf("Copy"));
+      await tester.tap(copyOf());
       await tester.pumpAndSettle();
       expect(copied, [word]);
 
@@ -1126,7 +1156,7 @@ void main() {
         streaming: true,
       );
       await tester.pumpAndSettle();
-      await tester.tap(buttonOf("Wrap"));
+      await tester.tap(wrapOf());
       await tester.pumpAndSettle();
 
       await pumpMarkdown(
@@ -1140,7 +1170,7 @@ void main() {
       ], width: 400);
       await tester.pumpAndSettle();
       expect(scrolls(tester, "$long\nls"), isFalse);
-      expect(buttonOf("Wrap"), findsOneWidget);
+      expect(wrapOf(), findsOneWidget);
     });
   });
 

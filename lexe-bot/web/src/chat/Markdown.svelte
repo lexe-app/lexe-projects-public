@@ -197,7 +197,8 @@ onDestroy(() => {
   }
 
   .md :global(:not(pre) > code),
-  .md :global(.math:not(.drawn)) {
+  .md :global(.math:not(.display, .drawn)),
+  .md :global(.math.display:not(.drawn) > span) {
     padding: 0.1em 0.35em;
     border-radius: var(--radius-sm);
     background: var(--surface-2);
@@ -205,47 +206,66 @@ onDestroy(() => {
     font-size: 0.85em;
   }
 
-  /* Centred, scrolling sideways if wider than the message. Scrollbars may
-   * show only while scrolling, so a shadow marks each side that has more.
-   * Covers in the colour behind the message, `--md-bg`, scroll with the
-   * formula and hide the shadow at either end. WebKit's content area, which
-   * the covers fill, can be a fraction of a pixel shorter than the box, so
-   * the shadows stop a pixel short of its bottom. */
+  /* On a line of its own, scrolling sideways if wider than the message: see
+   * `.sideways`. Its colour is the one behind the message, `--md-bg`, or
+   * else the page's, as a table's is. */
   .md :global(.math.display) {
-    --cover: var(--md-bg, var(--bg));
-    --edge: rgb(13 16 17 / 0.16);
+    --sideways-bg: var(--md-bg, var(--bg));
     display: block;
-    width: fit-content;
-    max-width: 100%;
-    margin: var(--space-2) auto;
-    overflow-x: auto;
+    margin: var(--space-2) 0;
     overflow-y: hidden;
-    background:
-      linear-gradient(to right, var(--cover) 50%, transparent) left top /
-        2rem 100% no-repeat local,
-      linear-gradient(to left, var(--cover) 50%, transparent) right top /
-        2rem 100% no-repeat local,
-      linear-gradient(to right, var(--edge), transparent) left top / 1rem
-        calc(100% - 1px) no-repeat scroll,
-      linear-gradient(to left, var(--edge), transparent) right top / 1rem
-        calc(100% - 1px) no-repeat scroll,
-      var(--cover);
   }
 
-  :global(:root[data-theme="dark"]) .md :global(.math.display) {
-    --edge: rgb(0 0 0 / 0.8);
-  }
-
-  /* As written, on one line. */
+  /* As written, on one line, centred. */
   .md :global(.math.display:not(.drawn)) {
-    --cover: var(--surface-2);
+    --sideways-bg: var(--surface-2);
+    border-radius: var(--radius-sm);
+  }
+
+  .md :global(.math.display:not(.drawn) > span) {
+    display: block;
+    width: max-content;
+    margin: 0 auto;
     white-space: nowrap;
+  }
+
+  /* While it scrolls, as some side is cut, its background is the box's, so
+   * as not to fade with the text. */
+  @supports (animation-timeline: scroll()) {
+    .md :global(.math.display:not(.drawn)) {
+      --scrolls: min(1, var(--cut-left) + var(--cut-right));
+      background-color: color-mix(
+        in srgb,
+        var(--sideways-bg) calc(var(--scrolls) * 100%),
+        transparent
+      );
+    }
+
+    .md :global(.math.display:not(.drawn) > span) {
+      background: color-mix(
+        in srgb,
+        var(--sideways-bg) calc((1 - var(--scrolls)) * 100%),
+        transparent
+      );
+    }
+  }
+
+  /* Without the fade, its background is the box's, for the covers there, so
+   * the box is as wide as the formula, or the message if narrower. */
+  @supports not (animation-timeline: scroll()) {
+    .md :global(.math.display:not(.drawn)) {
+      width: fit-content;
+      max-width: 100%;
+      margin-inline: auto;
+    }
+
+    .md :global(.math.display:not(.drawn) > span) {
+      background: none;
+    }
   }
 
   /* KaTeX centres it. */
   .md :global(.math.display.drawn) {
-    width: auto;
-    margin: var(--space-2) 0;
     padding: 0.2em 0;
   }
 
@@ -253,7 +273,10 @@ onDestroy(() => {
     outline-offset: -2px;
   }
 
+  /* As wide as the formula, or the box if wider, to span all that scrolls. */
   .md :global(.math .katex-display) {
+    width: max-content;
+    min-width: 100%;
     margin: 0;
   }
 
@@ -285,8 +308,9 @@ onDestroy(() => {
     color: var(--text-strong);
   }
 
-  /* Beside Copy, at the bar's end. */
+  /* An icon, beside Copy, at the bar's end. */
   .md :global(.code-bar .wrap) {
+    width: 1.75rem;
     margin-left: auto;
   }
 
@@ -299,21 +323,23 @@ onDestroy(() => {
     display: none;
   }
 
+  /* Scrolls sideways: see `.sideways`. */
   .md :global(pre) {
+    --sideways-bg: var(--surface-2);
     margin: 0;
-    padding: var(--space-3) var(--space-4);
-    overflow-x: auto;
+    padding: var(--space-3) 0;
     font-size: 0.8125rem;
     line-height: 1.6;
     tab-size: 4;
   }
 
   /* As wide as its longest line, or the box if wider, for `tooWide` in
-   * `./markdown` to see that change. */
+   * `./markdown` to see that change, and to span all that scrolls. */
   .md :global(pre > code) {
     display: block;
     width: max-content;
     min-width: 100%;
+    padding: 0 var(--space-4);
   }
 
   /* Its words break anywhere, as all of `.md`'s do. */
@@ -359,8 +385,9 @@ onDestroy(() => {
     color: var(--text-2);
   }
 
+  /* Wide tables scroll sideways: see `.sideways`. */
   .md :global(.table-scroll) {
-    overflow-x: auto;
+    --sideways-bg: var(--md-bg, var(--bg));
     border: 1px solid var(--border);
     border-radius: var(--radius);
   }

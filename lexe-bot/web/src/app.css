@@ -324,6 +324,130 @@ pre,
   padding-block: 0.25em;
 }
 
+/* How far a `.sideways` box is scrolled, from 0 to 1, and how far each side
+ * is cut: 0 with nothing past it, rising to 1 over its first 2rem. */
+@property --scrolled {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --cut-left {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --cut-right {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+/* A box whose content scrolls sideways where it is too wide. Scrollbars may
+ * show only while scrolling, so on each side that has more, the content
+ * fades out over 2rem, over a faint shadow; neither shows at either end, nor
+ * while all fits. The box, its scrollbar and its border stay as they are.
+ * Each kind of box says its own colour, `--sideways-bg`, for a browser
+ * without the fade, below.
+ *
+ * Its content is its one child, which spans all that scrolls, so the box
+ * has no padding across. */
+.sideways {
+  --edge: rgb(13 16 17 / 0.05);
+  overflow-x: auto;
+}
+
+:root[data-theme="dark"] .sideways {
+  --edge: rgb(0 0 0 / 0.3);
+}
+
+/* The fade follows the scroll by scroll-driven animations, which Chrome 115,
+ * Safari 26 and Firefox 159 have. A duration in time stretches over the
+ * scroll, as `1ms` does here, and as reduced motion's does. */
+@supports (animation-timeline: scroll()) {
+  .sideways {
+    --scrolled: 0;
+    --cut-left: 0;
+    --cut-right: 0;
+    container-type: inline-size;
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(
+          in srgb,
+          var(--edge) calc(var(--cut-left) * 100%),
+          transparent
+        ),
+        transparent
+      ),
+      linear-gradient(
+        to left,
+        color-mix(
+          in srgb,
+          var(--edge) calc(var(--cut-right) * 100%),
+          transparent
+        ),
+        transparent
+      );
+    background-position:
+      left top,
+      right top;
+    background-size: 1rem 100%;
+    background-repeat: no-repeat;
+    animation:
+      1ms linear both sideways-scrolled,
+      1ms linear both sideways-cut-left,
+      1ms linear both sideways-cut-right;
+    animation-timeline: scroll(self x);
+    animation-range:
+      normal,
+      0 min(2rem, 100%),
+      max(0%, 100% - 2rem) 100%;
+  }
+
+  /* The mask is the box's width (`100cqi`), and as far past each side as
+   * that side's fade is from showing whole, so that a side with nothing past
+   * it has none. It moves with the scroll, as `--scrolled` of the room it
+   * has (`100%`), and back by what it is wider than the box, to stay in
+   * place. It masks only while the box scrolls, so that nothing clips the
+   * content otherwise. */
+  .sideways > * {
+    --lead: calc((1 - var(--cut-left)) * 2rem);
+    --trail: calc((1 - var(--cut-right)) * 2rem);
+    mask-size: calc(100cqi + var(--lead) + var(--trail)) 100%;
+    mask-position: calc(
+        var(--scrolled) *
+        (100% + var(--lead) + var(--trail)) -
+        var(--lead)
+      )
+      0;
+    mask-repeat: no-repeat;
+    animation: 1ms linear both sideways-mask;
+    animation-timeline: scroll(nearest x);
+  }
+}
+
+/* Without them, a side that has more has the shadow alone: covers in the
+ * box's colour scroll with the content and hide the shadow at either end.
+ * WebKit's content area, which the covers fill, can be a fraction of a
+ * pixel shorter than the box, so the shadows stop a pixel short of its
+ * bottom. */
+@supports not (animation-timeline: scroll()) {
+  .sideways {
+    background:
+      linear-gradient(to right, var(--sideways-bg) 50%, transparent) left top /
+      2rem 100% no-repeat local,
+      linear-gradient(to left, var(--sideways-bg) 50%, transparent) right top /
+      2rem 100% no-repeat local,
+      linear-gradient(to right, var(--edge), transparent) left top / 1rem
+      calc(100% - 1px) no-repeat scroll,
+      linear-gradient(to left, var(--edge), transparent) right top / 1rem
+      calc(100% - 1px) no-repeat scroll,
+      var(--sideways-bg);
+  }
+}
+
 /* --- Controls --- */
 
 button,
@@ -699,6 +823,40 @@ dialog::backdrop {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes sideways-scrolled {
+  to {
+    --scrolled: 1;
+  }
+}
+
+@keyframes sideways-cut-left {
+  to {
+    --cut-left: 1;
+  }
+}
+
+@keyframes sideways-cut-right {
+  from {
+    --cut-right: 1;
+  }
+  to {
+    --cut-right: 0;
+  }
+}
+
+@keyframes sideways-mask {
+  from,
+  to {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 2rem,
+      #000 calc(100% - 2rem),
+      transparent
+    );
   }
 }
 

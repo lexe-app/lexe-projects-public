@@ -483,8 +483,15 @@ void main() {
         ),
       ],
     );
-    final wrapCode = find.widgetWithText(TextButton, "Wrap");
-    final wrapOutput = find.widgetWithIcon(IconButton, LxIcons.wrap);
+    final wrap = find.widgetWithIcon(IconButton, LxIcons.wrap);
+    final wrapCode = find.descendant(
+      of: find.byType(CodeBlock),
+      matching: wrap,
+    );
+    final wrapOutput = find.descendant(
+      of: find.byType(ToolCallCard),
+      matching: wrap,
+    );
 
     /// Whether the `i`th text `text` scrolls sideways, rather than wrapping.
     bool scrolls(String text, [int i = 0]) => find

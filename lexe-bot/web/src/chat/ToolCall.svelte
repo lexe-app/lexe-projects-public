@@ -16,11 +16,12 @@ import Branches from "./Branches.svelte";
 import Disclosure from "./Disclosure.svelte";
 import { expanded } from "./expanded.svelte";
 import MessageFiles from "./MessageFiles.svelte";
-import { tooWide } from "./markdown";
+import { tooWide, WRAP_LABEL } from "./markdown";
 import ToolInput from "./ToolInput.svelte";
 import {
   ABOUT_TOOL,
   failureText,
+  hasInput,
   MEMORY_TOOLS,
   outputText,
   SHORT_LINES,
@@ -35,8 +36,9 @@ import { openLiveView } from "./watch";
  * is, how the user answered it, why it failed and the files it gave back;
  * then, opened, its arguments and output: a finished web call's as what it
  * found. Long output shows its first lines until "Show all", and a long
- * search its first results. Output with a line too long for it has "Wrap",
- * which wraps its long lines, or lets them scroll again.
+ * search its first results. Output with a line too long for it has Wrap,
+ * at the end of the bar above it, which wraps its long lines, or lets them
+ * scroll again.
  */
 let {
   key,
@@ -145,6 +147,17 @@ const wrapKey = $derived(`${key}-wrap`);
 const wrapped = $derived(expanded.get(wrapKey) ?? false);
 /** A line of the output, as shown, is too long for its box. */
 let wide = $state(false);
+/** Whether the output offers Wrap: while a line is too long, or they wrap. */
+const offersWrap = $derived(lines.length > 0 && (wide || wrapped));
+/**
+ * Whether the input shows: a call with none, as one that lists what it has,
+ * shows none.
+ */
+const shownInput = $derived(hasInput(content.input));
+/** Whether the card has nothing to show, as such a call's before its output. */
+const empty = $derived(
+  !shownInput && !web && !lines.length && !answer?.at && !answer?.by,
+);
 /** What "Show all" shows: a search's results, or else the lines. */
 const hidden = $derived(
   found.length ? plural(found.length, "result") : plural(lines.length, "line"),
@@ -237,43 +250,61 @@ async function showAbout(e: MouseEvent) {
         </span>
       {/if}
     {/snippet}
-    <div class="card">
-      <div class="input"><ToolInput input={content.input} /></div>
-      <!-- What came from outside is text, and links as a reply's links do. -->
-      {#if web?.kind === "search"}
-        <ul class="found">
-          {#each cut && !showAll ? found.slice(0, SHORT_RESULTS) : found as page}
-            <li>
-              <span class="title">{@render link(page.title, page.href)}</span>
-              <span class="site">{page.site}</span>
-              {#if page.text}<span class="text">{page.text}</span>{/if}
-            </li>
-          {:else}
-            <li class="site">No results</li>
-          {/each}
-        </ul>
-      {:else if web?.kind === "page"}
-        <div class="page">
-          {#if web.title}<p class="title">{web.title}</p>{/if}
-          <p>{@render link(web.url, web.href)}</p>
-          {#if web.lines}<p class="note">Lines {web.lines}</p>{/if}
-        </div>
-      {/if}
-      {#if lines.length}
-        <!-- Focusable, so that the keyboard can scroll long lines. -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: as above. -->
-        <pre class={["output", (web || wrapped) && "wrap"]} tabindex="0"><code
-            {@attach watchWidth}
-            >{cut && !showAll
-              ? lines.slice(0, SHORT_LINES).join("\n")
-              : lines.join("\n")}</code
-          ></pre>
-      {/if}
-      <!-- Under the output, so that neither covers it. -->
-      {#if cut || wide || wrapped}
-        <div class="more">
-          {#if cut}
+    {#if !empty}
+      <div class="card">
+        <!-- The bar above the output shows only with something to hold. -->
+        {#if shownInput || offersWrap}
+          <div class={["bar", !shownInput && "slim"]}>
+            {#if shownInput}
+              <div class="input"><ToolInput input={content.input} /></div>
+            {/if}
+            {#if offersWrap}
+              <button
+                type="button"
+                class="ghost icon sm wrap"
+                aria-label={WRAP_LABEL}
+                title={WRAP_LABEL}
+                aria-pressed={wrapped}
+                onclick={() => expanded.set(wrapKey, !wrapped)}
+              >
+                <Icon name="wrap-text" />
+              </button>
+            {/if}
+          </div>
+        {/if}
+        <!-- What came from outside is text, and links as a reply's links do. -->
+        {#if web?.kind === "search"}
+          <ul class="found">
+            {#each cut && !showAll ? found.slice(0, SHORT_RESULTS) : found as page}
+              <li>
+                <span class="title">{@render link(page.title, page.href)}</span>
+                <span class="site">{page.site}</span>
+                {#if page.text}<span class="text">{page.text}</span>{/if}
+              </li>
+            {:else}
+              <li class="site">No results</li>
+            {/each}
+          </ul>
+        {:else if web?.kind === "page"}
+          <div class="page">
+            {#if web.title}<p class="title">{web.title}</p>{/if}
+            <p>{@render link(web.url, web.href)}</p>
+            {#if web.lines}<p class="note">Lines {web.lines}</p>{/if}
+          </div>
+        {/if}
+        {#if lines.length}
+          <!-- Focusable, so that the keyboard can scroll long lines. -->
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: as above. -->
+          <pre class={["output sideways", (web || wrapped) && "wrap"]} tabindex="0"><code
+              {@attach watchWidth}
+              >{cut && !showAll
+                ? lines.slice(0, SHORT_LINES).join("\n")
+                : lines.join("\n")}</code
+            ></pre>
+        {/if}
+        {#if cut}
+          <div class="more">
             <button
               type="button"
               class="ghost sm"
@@ -281,28 +312,17 @@ async function showAbout(e: MouseEvent) {
             >
               {showAll ? "Show less" : `Show all ${hidden}`}
             </button>
-          {/if}
-          {#if wide || wrapped}
-            <button
-              type="button"
-              class="ghost sm"
-              aria-label="Wrap long lines"
-              aria-pressed={wrapped}
-              onclick={() => expanded.set(wrapKey, !wrapped)}
-            >
-              Wrap
-            </button>
-          {/if}
-        </div>
-      {/if}
-      <!-- With neither who nor when, the row's mark says it all. -->
-      {#if answer?.at || answer?.by}
-        <p class="answered">
-          <Icon name={answer.allow ? "shield-check" : "shield-x"} size={14} />
-          {answered}
-        </p>
-      {/if}
-    </div>
+          </div>
+        {/if}
+        <!-- With neither who nor when, the row's mark says it all. -->
+        {#if answer?.at || answer?.by}
+          <p class="answered">
+            <Icon name={answer.allow ? "shield-check" : "shield-x"} size={14} />
+            {answered}
+          </p>
+        {/if}
+      </div>
+    {/if}
   </Disclosure>
   {#if files.length}
     <div class="files"><MessageFiles {files} align="start" /></div>
@@ -425,10 +445,14 @@ async function showAbout(e: MouseEvent) {
     background: var(--surface-2);
   }
 
+  /* Each part is ruled off from the one above it. */
+  .card > :first-child {
+    border-top: 0;
+  }
+
   pre {
     margin: 0;
     padding: var(--space-3) var(--space-4);
-    overflow-x: auto;
     font-size: 0.8125rem;
     line-height: 1.55;
   }
@@ -437,15 +461,15 @@ async function showAbout(e: MouseEvent) {
     font-size: inherit;
   }
 
-  /* As wide as its longest line, or the box if wider, for `tooWide` in
-   * `./markdown` to see that change. */
-  .output code {
-    display: block;
-    width: max-content;
-    min-width: 100%;
+  /* The input, and at its end Wrap, level with its first line. */
+  .bar {
+    display: flex;
+    align-items: flex-start;
   }
 
   .input {
+    flex: 1;
+    min-width: 0;
     color: var(--text-2);
   }
 
@@ -453,39 +477,55 @@ async function showAbout(e: MouseEvent) {
     padding: var(--space-3) var(--space-4);
   }
 
-  /* Lines too long for the box scroll sideways. Scrollbars may show only
-   * while scrolling, so a shadow marks each side that has more. Covers that
-   * scroll with the text hide the shadow at either end. */
-  .output {
-    --edge: rgb(13 16 17 / 0.16);
-    max-height: 32rem;
-    border-top: 1px solid var(--border);
-    background:
-      linear-gradient(to right, var(--surface-2) 50%, transparent) left / 2rem
-        100% no-repeat local,
-      linear-gradient(to left, var(--surface-2) 50%, transparent) right / 2rem
-        100% no-repeat local,
-      linear-gradient(to right, var(--edge), transparent) left / 1rem 100%
-        no-repeat scroll,
-      linear-gradient(to left, var(--edge), transparent) right / 1rem 100%
-        no-repeat scroll,
-      var(--surface-2);
+  /* Quiet until hovered or on. */
+  .bar .wrap {
+    flex: none;
+    width: 1.75rem;
+    height: 1.75rem;
+    margin: var(--space-2) var(--space-1) 0 auto;
+    color: var(--text-muted);
+  }
+
+  .bar .wrap:hover,
+  .bar .wrap[aria-pressed="true"] {
     color: var(--text-strong);
   }
 
-  :global(:root[data-theme="dark"]) .output {
-    --edge: rgb(0 0 0 / 0.8);
+  .bar .wrap[aria-pressed="true"] {
+    background: var(--surface-3);
+  }
+
+  /* With no input, a bar as slim as a code block's. */
+  .bar.slim .wrap {
+    margin-block: var(--space-1);
+  }
+
+  /* Lines too long for the box scroll sideways: see `.sideways`. */
+  .output {
+    --sideways-bg: var(--surface-2);
+    max-height: 32rem;
+    padding-inline: 0;
+    border-top: 1px solid var(--border);
+    color: var(--text-strong);
+  }
+
+  /* As wide as its longest line, or the box if wider, for `tooWide` in
+   * `./markdown` to see that change, and to span all that scrolls. */
+  .output code {
+    display: block;
+    width: max-content;
+    min-width: 100%;
+    padding: 0 var(--space-4);
   }
 
   /* A read page's text is prose, so its lines wrap, as do those the user
-   * wraps: with none to scroll to, no shadows. */
-  .wrap {
-    background: var(--surface-2);
+   * wraps. */
+  .output.wrap {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
-  .wrap code {
+  .output.wrap code {
     width: auto;
   }
 
@@ -493,11 +533,6 @@ async function showAbout(e: MouseEvent) {
     display: flex;
     gap: var(--space-1);
     margin: var(--space-1) var(--space-2) var(--space-2);
-  }
-
-  .more [aria-pressed="true"] {
-    background: var(--surface-3);
-    color: var(--text-strong);
   }
 
   .found,

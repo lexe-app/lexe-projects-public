@@ -44,7 +44,7 @@ const ALLOWED: Record<string, string[]> = {
   LI: ["class", "tabindex"],
   INPUT: ["type", "disabled", "checked"],
   SPAN: ["class", "tabindex"],
-  BUTTON: ["type", "class", "aria-label", "aria-pressed", "hidden"],
+  BUTTON: ["type", "class", "title", "aria-label", "aria-pressed", "hidden"],
   PRE: ["tabindex", "class"],
   CODE: [],
   TABLE: [],
@@ -60,6 +60,19 @@ const ALLOWED: Record<string, string[]> = {
   A: ["href", "target", "rel", "aria-label"],
   BR: [],
   SUP: ["class"],
+  // A button's icon.
+  svg: [
+    "aria-hidden",
+    "width",
+    "height",
+    "viewBox",
+    "fill",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+  ],
+  path: ["d"],
 };
 
 /**
@@ -131,6 +144,13 @@ describe("renderMarkdown", () => {
     expect(cells).toEqual(["align-left", "align-center", "align-right", ""]);
     expect(root.querySelector("th")?.textContent).toBe("A");
     expect(root.querySelector("hr")).not.toBeNull();
+    // The code and the table scroll sideways, each its one child.
+    const sideways = [...root.querySelectorAll(".sideways")];
+    expect(sideways.map((box) => box.firstElementChild?.tagName)).toEqual([
+      "CODE",
+      "TABLE",
+    ]);
+    expect(sideways.every((box) => box.children.length === 1)).toBe(true);
     expectInert(root);
   });
 
@@ -175,7 +195,10 @@ describe("renderMarkdown", () => {
     expect(p.querySelector("span.math:not(.display)")?.textContent).toBe(
       "e^{i\\pi}",
     );
-    expect(p.querySelector("span.math.display")?.textContent).toBe("x^2");
+    // Display math scrolls sideways, its source its one child.
+    const display = p.querySelector("span.math.display.sideways");
+    expect(display?.children).toHaveLength(1);
+    expect(display?.firstElementChild?.textContent).toBe("x^2");
     expect(p.querySelector("em")?.textContent).toBe("em");
     expect(p.querySelector("strong")?.textContent).toBe("strong");
     expect(p.querySelector("del")?.textContent).toBe("del");
@@ -649,9 +672,10 @@ describe("math", () => {
     const [inline, display] = root.querySelectorAll(".math");
     expect(inline.className).toBe("math drawn");
     expect(inline.querySelector(".katex-display")).toBeNull();
-    expect(display.className).toBe("math display drawn");
+    expect(display.className).toBe("math display sideways drawn");
     expect(display.getAttribute("tabindex")).toBe("0");
-    expect(display.querySelector(".katex-display")).not.toBeNull();
+    expect(display.children).toHaveLength(1);
+    expect(display.firstElementChild?.className).toBe("katex-display");
     const tex = [...root.querySelectorAll("math annotation")].map(
       (annotation) => annotation.textContent,
     );

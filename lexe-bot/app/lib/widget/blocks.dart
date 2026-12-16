@@ -84,6 +84,7 @@ import 'package:lexe_bot/widget/components.dart'
         ReadableWidth,
         Spinner,
         Waited,
+        WrapButton,
         WrappableLines,
         copyText,
         isDesktop,
@@ -2345,22 +2346,7 @@ class _MonoPanel extends StatelessWidget {
                   ),
                 ),
               ),
-              if (wrap != null)
-                IconButton(
-                  tooltip: "Wrap long lines",
-                  isSelected: wrap.wrapped,
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 14,
-                  // It stands out while it is on.
-                  color: wrap.wrapped ? p.foreground : p.fgTertiary,
-                  style: IconButton.styleFrom(
-                    backgroundColor: wrap.wrapped
-                        ? p.foreground.withValues(alpha: 0.07)
-                        : null,
-                  ),
-                  onPressed: wrap.toggle,
-                  icon: const Icon(LxIcons.wrap),
-                ),
+              if (wrap != null) WrapButton(wrap: wrap, color: p.fgTertiary),
               IconButton(
                 tooltip: "Copy",
                 visualDensity: VisualDensity.compact,

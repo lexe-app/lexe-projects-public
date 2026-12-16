@@ -15,6 +15,7 @@ import type {
   ListItem,
   MdBlock,
 } from "../../wasm/lexe_bot_wasm.js";
+import { iconElement } from "../ui/icons";
 
 const WEB_SCHEMES = new Set(["http:", "https:"]);
 const SAFE_SCHEMES = new Set([...WEB_SCHEMES, "mailto:"]);
@@ -356,11 +357,12 @@ function codeBlock(doc: Document, lang: string | null, text: string): Element {
   label.textContent = typeof lang === "string" && lang ? lang : "text";
   const wrap = doc.createElement("button");
   wrap.type = "button";
-  wrap.className = "ghost sm wrap";
-  wrap.textContent = "Wrap";
-  wrap.setAttribute("aria-label", "Wrap long lines");
+  wrap.className = "ghost icon sm wrap";
+  wrap.title = WRAP_LABEL;
+  wrap.setAttribute("aria-label", WRAP_LABEL);
   wrap.setAttribute("aria-pressed", "false");
   wrap.hidden = true;
+  wrap.append(iconElement(doc, "wrap-text"));
   const copy = doc.createElement("button");
   copy.type = "button";
   copy.className = "ghost sm copy";
@@ -371,6 +373,7 @@ function codeBlock(doc: Document, lang: string | null, text: string): Element {
 
   // Focusable, so that the keyboard can scroll its long lines.
   const pre = doc.createElement("pre");
+  pre.className = "sideways";
   pre.tabIndex = 0;
   const code = doc.createElement("code");
   code.textContent = String(text);
@@ -388,6 +391,9 @@ function codeBlock(doc: Document, lang: string | null, text: string): Element {
 }
 
 // --- Wrapping a code block's lines --- //
+
+/** The name of a Wrap button, a code block's or a tool call's. */
+export const WRAP_LABEL = "Wrap long lines";
 
 /** Each code block's code: the block's Wrap button. */
 const wrapButtons = new WeakMap<Element, HTMLButtonElement>();
@@ -508,7 +514,7 @@ function table(
 ): Element {
   // Wide tables scroll inside their own box.
   const scroll = doc.createElement("div");
-  scroll.className = "table-scroll";
+  scroll.className = "table-scroll sideways";
   scroll.tabIndex = 0;
   const element = doc.createElement("table");
   const row = (cells: Inline[][], tag: "th" | "td") => {
@@ -589,12 +595,21 @@ function renderInline(
     }
     case "math": {
       const display = inline.display === true;
+      const tex = String(inline.text);
       const math = doc.createElement("span");
-      math.className = display ? "math display" : "math";
-      math.textContent = String(inline.text);
-      // Focusable, so that the keyboard can scroll a wide one.
-      if (display) math.tabIndex = 0;
-      formulas.set(math, { tex: math.textContent, display });
+      if (display) {
+        // Focusable, so that the keyboard can scroll a wide one. Its source
+        // is the box's one child until it is drawn: see `.sideways`.
+        math.className = "math display sideways";
+        math.tabIndex = 0;
+        const source = doc.createElement("span");
+        source.textContent = tex;
+        math.append(source);
+      } else {
+        math.className = "math";
+        math.textContent = tex;
+      }
+      formulas.set(math, { tex, display });
       return math;
     }
     case "emphasis":
