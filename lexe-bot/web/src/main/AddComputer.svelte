@@ -123,7 +123,7 @@ function done() {
         {:else if attach.kind === "declined"}
           The computer said no. Nothing was added.
         {:else if attach.kind === "expired"}
-          This link isn't valid or has run out. Run <code>{login}</code> again
+          This link is invalid or has expired. Run <code>{login}</code> again
           on the computer.
         {:else}
           {attach.error.message}

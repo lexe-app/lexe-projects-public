@@ -205,7 +205,7 @@ class _AddComputerPageState extends State<AddComputerPage> {
           DeclinedAttachState() => "The computer said no. Nothing was added.",
           FailedAttachState(:final error) => error.message,
           _ =>
-            "This link isn't valid or has run out. Run ${commands.login} "
+            "This link is invalid or has expired. Run ${commands.login} "
                 "again on the computer.",
         }),
         gap,

@@ -94,7 +94,7 @@ void main() {
     await tester.pump();
     expect(
       find.text(
-        "This link isn't valid or has run out. Run $login again on the "
+        "This link is invalid or has expired. Run $login again on the "
         "computer.",
       ),
       findsOneWidget,

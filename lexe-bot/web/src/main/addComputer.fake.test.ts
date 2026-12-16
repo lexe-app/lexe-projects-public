@@ -54,7 +54,7 @@ describe("adding a computer, on the fake", () => {
     fill("input", "https://lexe.bot/add#not-a-secret");
     submit();
     await shows(
-      `This link isn't valid or has run out. Run ${login} again on the ` +
+      `This link is invalid or has expired. Run ${login} again on the ` +
         "computer.",
     );
   });

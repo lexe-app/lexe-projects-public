@@ -57,7 +57,7 @@ pub enum NotAdded {
     #[error("Nothing was added.")]
     Declined,
     /// The flow ended at the mailbox before the machine answered.
-    #[error("The link ran out. Run lexebot login again.")]
+    #[error("The link has expired. Run lexebot login again.")]
     Expired,
     /// The device's reply held no keys for the home, as an app older than
     /// this lexebot sends.
