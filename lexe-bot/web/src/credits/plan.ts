@@ -27,9 +27,23 @@ export interface PlanAction {
   confirm?: string;
 }
 
+/** What the plan is and costs, for an account to start it. */
+export interface PlanOffer {
+  /** What is paid now: `$25`. */
+  price: string;
+  /** What `price` pays for: `a month`, or the first months. */
+  covers: string;
+  /** What is paid after that, and how it ends. */
+  after: string;
+  /** What the plan includes, a line each. */
+  includes: string[];
+}
+
 export interface PlanBlock {
   /** Its sentences, in order. */
   lines: string[];
+  /** The plan on offer, if the account has none to renew or come back to. */
+  offer: PlanOffer | null;
   /**
    * Its buttons: the renewal's control, then by card, or Stripe's portal,
    * then from the wallet.
@@ -44,29 +58,44 @@ export interface PlanBlock {
 export function planBlock(credits: CreditsView, now = Date.now()): PlanBlock {
   // `can.plan` is `start` for a plan this version can't read, too.
   if (credits.plan?.state === "unknown") {
-    return { lines: ["Update lexe.bot to see the plan."], actions: [] };
+    const lines = ["Update lexe.bot to see the plan."];
+    return { lines, offer: null, actions: [] };
   }
   const date = (at: number) => day(at * 1000, { now });
+  const starts = !credits.plan || credits.plan.state === "broken";
   return {
     lines: planLines(credits, date),
+    offer: starts ? planOffer(credits.offer) : null,
     actions: planActions(credits, date),
   };
 }
 
-/** Where the plan stands, or what it would be. */
+/** The plan to start, from `offer`. */
+function planOffer(offer: OfferView): PlanOffer {
+  const { plan_price: price, plan_free_months: free } = offer;
+  const cancel = "Cancel any time.";
+  return {
+    price,
+    covers: free === 0 ? "a month" : `for your first ${months(free)} months`,
+    after: free === 0 ? cancel : `Then ${price} a month. ${cancel}`,
+    includes: [
+      "Your own cloud computer, storage included",
+      `${offer.allowance} to use each week`,
+    ],
+  };
+}
+
+/** Where the plan stands, if the account has had one. */
 function planLines(
   { plan, offer }: CreditsView,
   date: (at: number) => string,
 ): string[] {
   const first = firstMonths(offer);
-  const pitch =
-    `${offer.plan_price} a month: your cloud computer, its storage, and a ` +
-    `weekly allowance of use.${first}`;
-  if (!plan) return [pitch];
+  if (!plan) return [];
   const ended = `The plan ended on ${date(plan.paid_until)}.`;
   switch (plan.state) {
     case "broken":
-      return [ended, pitch];
+      return [ended];
     case "lapsed": {
       const back = plan.comeback;
       if (!back) return [ended];
@@ -98,8 +127,12 @@ function planLines(
  */
 function firstMonths({ plan_free_months: free }: OfferView): string {
   if (free === 0) return "";
-  const months = free === 1 ? "two" : `${free + 1}`;
-  return ` Your first ${months} months for the price of one.`;
+  return ` Your first ${months(free)} months for the price of one.`;
+}
+
+/** How many months a first payment buys with `free` free ones, in words. */
+function months(free: number): string {
+  return free === 1 ? "two" : `${free + 1}`;
 }
 
 /**

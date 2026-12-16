@@ -129,13 +129,12 @@ describe("the plan, for a home whose computer was deleted", () => {
   it("says so under either heading, in the lead's place", () => {
     views.homes = [gone];
     views.credits = creditsView("broken");
-    const { target, text } = render(ChatPage, {});
+    const { target } = render(ChatPage, {});
     const lead = () => [
       target.querySelector("h2")?.textContent?.trim(),
       target.querySelector("h2 + p")?.textContent,
     ];
     expect(lead()).toEqual(["Start your plan", computerDeleted(gone)]);
-    expect(text()).not.toContain("lexe.bot runs on a plan.");
 
     views.credits = creditsView("lapsed");
     flushSync();

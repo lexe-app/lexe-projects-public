@@ -200,6 +200,41 @@ void main() {
       expect(t.dispatched, isEmpty);
     }, variant: ios);
 
+    testWidgets("shows the plan's price a month and what it includes, but "
+        "nothing of months free or of cancelling", (tester) async {
+      inStore(tester, "USA");
+      final free = CreditsView(
+        balanceMicro: noPlan.balanceMicro,
+        balance: noPlan.balance,
+        spendable: noPlan.spendable,
+        outOfCredit: true,
+        whyOut: noPlan.whyOut,
+        whyOutMessage: noPlan.whyOutMessage,
+        can: noPlan.can,
+        offer: OfferView(
+          planPrice: offer.planPrice,
+          allowance: offer.allowance,
+          topUpMinCents: offer.topUpMinCents,
+          topUpMin: offer.topUpMin,
+          topUpDefaultCents: offer.topUpDefaultCents,
+          topUpDefault: offer.topUpDefault,
+          topUpMaxCents: offer.topUpMaxCents,
+          topUpMax: offer.topUpMax,
+          lexeReadOnly: offer.lexeReadOnly,
+          planFreeMonths: 1,
+        ),
+      );
+      await openPage(tester, free);
+      expect(find.text(r"$25.00 a month", findRichText: true), findsOneWidget);
+      expect(
+        find.text("Your own cloud computer, storage included"),
+        findsOneWidget,
+      );
+      expect(find.text("5,000 credits to use each week"), findsOneWidget);
+      expect(find.textContaining("months"), findsNothing);
+      expect(find.textContaining("Cancel"), findsNothing);
+    }, variant: ios);
+
     testWidgets("links to its own flavor's web", (tester) async {
       inStore(tester, "USA");
       const staging = RemoteServer("https://staging.lexe.bot", staging: true);
@@ -299,6 +334,7 @@ void main() {
       expect(buttons(tester, within: find.byType(PlanPrompt)), [
         "Open app.lexe.bot",
       ]);
+      expect(find.text("Pay with Bitcoin instead"), findsNothing);
       await tester.tap(find.text("Open app.lexe.bot"));
       expect(launcher.opened, ["https://app.lexe.bot/credits"]);
       expect(t.dispatched.whereType<PlanCheckoutIntent>(), isEmpty);
@@ -313,7 +349,7 @@ void main() {
       expect(find.text("Start your plan"), findsOneWidget);
       expect(find.text(planElsewhere), findsOneWidget);
       expect(find.text("Start the plan"), findsNothing);
-      expect(find.text("Pay with Bitcoin"), findsNothing);
+      expect(find.text("Pay with Bitcoin instead"), findsNothing);
     }, variant: ios);
 
     testWidgets("leads to the credit page once out of credit, which says "
@@ -380,7 +416,7 @@ void main() {
       expect(buttons(tester, within: find.byType(PlanPrompt)), [
         "Start the plan",
         "Start the plan from wallet",
-        "Pay with Bitcoin",
+        "Pay with Bitcoin instead",
       ]);
       expect(asked(), 0);
     }, variant: others);

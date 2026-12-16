@@ -1,8 +1,9 @@
 <script lang="ts">
 import { untrack } from "svelte";
-import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
+import type { CreditsView, PayMethod } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch, views } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
+import Icon from "../ui/Icon.svelte";
 import PaymentPanel from "./PaymentPanel.svelte";
 import { pay, paymentFor } from "./payment";
 import { allowanceLine, type PlanAction, planBlock } from "./plan";
@@ -14,10 +15,13 @@ import { allowanceLine, type PlanAction, planBlock } from "./plan";
 let {
   credits,
   labelledby,
+  by,
 }: {
   credits: CreditsView;
   /** The id of a heading outside that names the card, which then has none. */
   labelledby?: string;
+  /** Offers only to pay by this, rather than each way there is. */
+  by?: PayMethod;
 } = $props();
 
 const block = $derived(planBlock(credits));
@@ -45,9 +49,10 @@ $effect(() => {
 const resumeRefused = $derived(refused && credits.plan?.renewal !== "renews");
 // Refused, the way to renew is a checkout, not the renewal's control.
 const actions = $derived(
-  resumeRefused
-    ? block.actions.filter(({ intent }) => intent.kind !== "set_renewal")
-    : block.actions,
+  block.actions.filter(({ intent }) => {
+    if (intent.kind === "set_renewal") return !resumeRefused;
+    return !by || (intent.kind === "plan_checkout" && intent.method === by);
+  }),
 );
 
 async function act({ label, intent, confirm }: PlanAction) {
@@ -68,6 +73,18 @@ async function act({ label, intent, confirm }: PlanAction) {
 <section class="card plan" aria-labelledby={labelledby ?? "plan-title"}>
   {#if !labelledby}<h2 id="plan-title" class="label">Plan</h2>{/if}
   {#each block.lines as line (line)}<p>{line}</p>{/each}
+  {#if block.offer}
+    {@const { price, covers, after, includes } = block.offer}
+    <div class="offer">
+      <p class="price"><strong>{price}</strong> {covers}</p>
+      <p class="after">{after}</p>
+      <ul>
+        {#each includes as line (line)}
+          <li><Icon name="check" size={16} /> {line}</li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
   {#if resumeRefused}
     <p class="callout warn" role="alert">
       Nothing can renew the plan now. To keep it, set up a way to pay below.
@@ -76,10 +93,14 @@ async function act({ label, intent, confirm }: PlanAction) {
   {#if payment || credits.portal}
     <PaymentPanel {payment} portal={credits.portal} />
   {:else}
-    {#each actions as action (action.label)}
+    {#each actions as action, i (action.label)}
       {@const { label, note } = action}
-      <div class="action">
-        <button type="button" class="secondary" onclick={() => act(action)}>
+      <div class={["action", block.offer && "wide"]}>
+        <button
+          type="button"
+          class={{ secondary: !block.offer || i > 0 }}
+          onclick={() => act(action)}
+        >
           {label}
         </button>
         {#if note}<p class="hint">{note}</p>{/if}
@@ -111,6 +132,56 @@ async function act({ label, intent, confirm }: PlanAction) {
 
   .plan .hint {
     color: var(--text-muted);
+  }
+
+  .offer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .price {
+    font-size: var(--fs-lg);
+  }
+
+  .price strong {
+    margin-right: var(--space-1);
+    font-size: 2.5rem;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+
+  .plan .after {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .offer ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin: var(--space-4) 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--border);
+    list-style: none;
+  }
+
+  .offer li {
+    display: flex;
+    gap: var(--space-3);
+    color: var(--text-strong);
+  }
+
+  /* On its line's first row, if the line wraps. */
+  .offer li :global(svg) {
+    flex: none;
+    margin-top: 0.3rem;
+    color: var(--ok-text);
+  }
+
+  .action.wide button {
+    width: 100%;
   }
 
   .action {

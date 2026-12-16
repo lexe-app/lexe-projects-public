@@ -12,7 +12,6 @@ import {
   type PayIntent,
   paidWords,
   pay,
-  readyHint,
   retry,
   startingLine,
   timeLeft,
@@ -39,7 +38,7 @@ const link = $derived(
     ? "Manage on Stripe"
     : payment.price === null
       ? "Add the card on Stripe"
-      : "Pay on Stripe",
+      : "Continue on Stripe",
 );
 const dismiss = () => dispatch({ kind: "dismiss_payment" });
 
@@ -57,27 +56,39 @@ $effect(() => {
   {#if status?.kind === "starting"}
     <p class="busy"><Spinner size={14} /> {startingLine(payment)}</p>
   {:else if status?.kind === "ready"}
-    <!-- Opened in the click's tab already, unless that was blocked. -->
-    <a class="button" href={status.url} target="_blank" rel="noopener noreferrer">
-      {link}
-    </a>
     {#if payment}
-      <p class="hint">{readyHint(payment)}</p>
+      <!-- Opened in the click's tab already, unless that was blocked. -->
+      <a
+        class="button wide"
+        href={status.url}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {link}
+      </a>
+      <div class="waiting">
+        <p class="busy"><Spinner size={14} /> Waiting for Stripe…</p>
+        <div class="buttons">
+          <button
+            type="button"
+            class="secondary sm"
+            onclick={() => dispatch({ kind: "check_payment" })}
+          >
+            Check for updates
+          </button>
+          <button type="button" class="ghost sm" onclick={dismiss}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    {:else}
+      <a class="button" href={status.url} target="_blank" rel="noopener noreferrer">
+        {link}
+      </a>
+      <div class="buttons">
+        <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
+      </div>
     {/if}
-    <div class="buttons">
-      {#if payment}
-        <button
-          type="button"
-          class="secondary sm"
-          onclick={() => dispatch({ kind: "check_payment" })}
-        >
-          Check now
-        </button>
-      {/if}
-      <button type="button" class="ghost sm" onclick={dismiss}>
-        {payment ? "Cancel" : "Close"}
-      </button>
-    </div>
   {:else if status?.kind === "charging" && payment}
     {@const [charging, sats] = chargingLines(payment)}
     <p class="busy"><Spinner size={14} /> {charging}</p>
@@ -154,6 +165,25 @@ $effect(() => {
     gap: var(--space-2);
     align-items: center;
     color: var(--text-2);
+  }
+
+  .wide {
+    width: 100%;
+  }
+
+  .waiting {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+    width: 100%;
+    margin-top: var(--space-1);
+  }
+
+  /* The words on the left, and what may be done on the right. */
+  .waiting p {
+    margin-right: auto;
+    font-size: var(--fs-sm);
   }
 
   .buttons {

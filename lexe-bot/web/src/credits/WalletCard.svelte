@@ -21,7 +21,14 @@ import { walletTab } from "./walletTab";
  * one connected, and the ways to connect one, or a flow connecting one in
  * their place. Shown while wallets are on here, or one is connected.
  */
-let { credits }: { credits: CreditsView } = $props();
+let {
+  credits,
+  labelledby,
+}: {
+  credits: CreditsView;
+  /** The id of a heading outside that names the card, which then has none. */
+  labelledby?: string;
+} = $props();
 
 const id = $props.id();
 const wallet = $derived(credits.wallet);
@@ -84,8 +91,10 @@ function again(intent: ConnectIntent | "paste") {
 }
 </script>
 
-<section class="card wallet" aria-labelledby="{id}-title">
-  <h2 id="{id}-title" class="label">Bitcoin wallet</h2>
+<section class="card wallet" aria-labelledby={labelledby ?? `${id}-title`}>
+  {#if !labelledby}
+    <h2 id="{id}-title" class="label">Bitcoin wallet</h2>
+  {/if}
   {#if wallet}
     <div class="connected">
       <p class="name">{wallet.name}</p>

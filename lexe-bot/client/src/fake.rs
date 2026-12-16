@@ -498,7 +498,10 @@ impl Client {
             Scenario::PlanNone
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
-            | Scenario::CheckoutExpires => world.plan = None,
+            | Scenario::CheckoutExpires => {
+                world.plan = None;
+                world.offer.plan_free_months = 1;
+            }
             Scenario::WalletChargeSlow | Scenario::WalletChargeFails => {
                 world.plan = None;
                 world.connect_wallet(now);
@@ -5499,7 +5502,12 @@ impl World {
             matches!(plan.state, PlanState::Active | PlanState::Lapsed)
         });
         let from = plan.as_ref().map_or(now, |plan| plan.paid_until);
-        let months = u64::from(settled.periods) * Self::MONTH_SECS;
+        // A first payment's free months follow those it pays for.
+        let free = match settled.cents {
+            0 => 0,
+            _ => std::mem::take(&mut self.offer.plan_free_months),
+        };
+        let months = u64::from(settled.periods + free) * Self::MONTH_SECS;
         let comeback = plan.as_ref().and_then(|plan| plan.comeback);
         let to = comeback.map_or(from + months, |comeback| comeback.paid_until);
         let active = plan.filter(|plan| plan.state == PlanState::Active);
@@ -9660,13 +9668,17 @@ mod test {
     }
 
     /// A checkout opens a page that resolves to nothing, and once it is
-    /// paid, the plan runs and its card renews it. A top-up after it buys
-    /// its credits. Each shows at the top of the open history.
+    /// paid, the plan runs and its card renews it: for two months, as the
+    /// offer's month free follows the first, which the offer then has no
+    /// more. A top-up after it buys its credits. Each shows at the top of
+    /// the open history.
     #[tokio::test(start_paused = true)]
     async fn pays_for_the_plan_then_a_top_up() {
         let client = client(Scenario::CheckoutPaid);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
+        let offer = &ui.mirror.credits.as_ref().unwrap().offer;
+        assert_eq!(offer.plan_free_months, 1);
         client.dispatch(Intent::OpenCredits);
         let newest = |kind| {
             move |m: &Mirror| {
@@ -9713,6 +9725,11 @@ mod test {
             [PayMethod::Card, PayMethod::Invoice]
         );
         ui.until("the payment", newest(CreditKind::Payment)).await;
+        // Its months run from when it was paid.
+        let paid_at = ui.mirror.credit_history.as_ref().unwrap().entries[0].at;
+        let plan = credits.plan.as_ref().unwrap();
+        assert_eq!(plan.paid_until, paid_at + 2 * World::MONTH_SECS);
+        assert_eq!(credits.offer.plan_free_months, 0);
 
         client.dispatch(Intent::DismissPayment);
         client.dispatch(Intent::TopUp {

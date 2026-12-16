@@ -1,14 +1,18 @@
 <script lang="ts">
 import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
-import { followLink } from "../lib/router.svelte";
+import { dispatch } from "../lib/views.svelte";
 import FollowStripe from "./FollowStripe.svelte";
 import PlanCard from "./PlanCard.svelte";
+import { onStripe } from "./stripe";
+import WalletCard from "./WalletCard.svelte";
 import { offersConnect } from "./wallet";
+import { walletTab } from "./walletTab";
 
 /**
  * A new chat's page, while the account can't run without its plan: the
  * plan, as the credit page shows it, in place of the welcome and the
- * composer, which would take a message nothing could answer.
+ * composer, which would take a message nothing could answer. To pay in
+ * bitcoin, a wallet is connected in the plan's place, then pays for it.
  */
 let {
   credits,
@@ -23,6 +27,21 @@ let {
 } = $props();
 
 const id = $props.id();
+/** The user asked to pay in bitcoin. */
+let bitcoin = $state(false);
+const connects = $derived(offersConnect(credits));
+/** A wallet may pay, once connected if `connects`. */
+const byWallet = $derived(
+  bitcoin && (connects || credits.can.plan_by.includes("wallet")),
+);
+
+/** Shows the other way to pay, ending a wallet's flow left for the card. */
+function switchWay() {
+  bitcoin = !byWallet;
+  if (bitcoin || !credits.connect) return;
+  walletTab.drop();
+  dispatch({ kind: "dismiss_connect" });
+}
 </script>
 
 <div class="plan-welcome credit-cards">
@@ -31,15 +50,22 @@ const id = $props.id();
   </h2>
   {#if deleted}
     <p class="muted">{deleted}</p>
-  {:else if need === "start"}
-    <p class="muted">lexe.bot runs on a plan.</p>
   {/if}
   <FollowStripe {credits} />
-  <PlanCard {credits} labelledby="{id}-title" />
-  {#if offersConnect(credits)}
-    <a class="quiet" href="/credits" onclick={(e) => followLink(e, "/credits")}>
-      Pay with Bitcoin
-    </a>
+  {#if byWallet && connects}
+    <WalletCard {credits} labelledby="{id}-title" />
+  {:else}
+    <PlanCard
+      {credits}
+      labelledby="{id}-title"
+      by={byWallet ? "wallet" : undefined}
+    />
+  {/if}
+  <!-- One button, so that focus stays on it as the cards change. -->
+  {#if byWallet || (connects && !onStripe(credits))}
+    <button type="button" class="quiet" onclick={switchWay}>
+      {byWallet ? "Pay by card instead" : "Pay with Bitcoin instead"}
+    </button>
   {/if}
 </div>
 
@@ -57,11 +83,19 @@ const id = $props.id();
 
   .quiet {
     align-self: flex-start;
+    height: auto;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    background: none;
     color: var(--text-muted);
-    font-size: var(--fs-sm);
+    font-weight: inherit;
+    line-height: var(--lh-body);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .quiet:hover {
+    background: none;
     color: var(--text);
   }
 </style>

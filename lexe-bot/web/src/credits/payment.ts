@@ -61,13 +61,6 @@ export function paymentFor(
   return payment?.purpose === purpose ? payment : null;
 }
 
-/** What the open page's hint says comes next: a payment, or a method saved. */
-export function readyHint(payment: PaymentView): string {
-  return payment.price === null
-    ? "This updates when your payment method is saved."
-    : "This updates when the payment is done.";
-}
-
 /** What shows while `payment` starts: Stripe's page opening, or else. */
 export function startingLine(payment: PaymentView | null): string {
   const stripe = !payment || payment.method === "card";

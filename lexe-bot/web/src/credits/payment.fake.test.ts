@@ -42,16 +42,13 @@ describe("paying on Stripe's page, on the fake", () => {
   }
 
   it("pays for the plan, then a top-up", { timeout: 30_000 }, async () => {
-    const { pay, paidWords, readyHint, dispatch, credits, reach, opened } =
+    const { pay, paidWords, dispatch, credits, reach, opened } =
       await start("checkout_paid");
     pay({ kind: "plan_checkout", method: "card" });
     await reach("starting");
     expect(credits().payment?.price).toBeNull();
     await reach("ready");
     expect(opened).toEqual(["https://checkout.invalid/pay/1"]);
-    expect(readyHint(credits().payment as PaymentView)).toBe(
-      "This updates when the payment is done.",
-    );
     await reach("paid");
     const paid = credits().payment as PaymentView;
     expect(paidWords(paid)).toMatch(/^Paid\. The plan is paid until \w+ \d+/);
@@ -108,15 +105,11 @@ describe("paying on Stripe's page, on the fake", () => {
   });
 
   it("saves a card alone, with no price", { timeout: 30_000 }, async () => {
-    const { pay, paidWords, readyHint, credits, reach } =
-      await start("plan_comped");
+    const { pay, paidWords, credits, reach } = await start("plan_comped");
     pay({ kind: "plan_checkout", method: "card" });
     await reach("ready");
     const payment = credits().payment as PaymentView;
     expect(payment.price).toBeNull();
-    expect(readyHint(payment)).toBe(
-      "This updates when your payment method is saved.",
-    );
     const paid = { kind: "paid", paid_until: null } as const;
     expect(paidWords({ ...payment, state: paid })).toBe(
       "Payment method saved.",

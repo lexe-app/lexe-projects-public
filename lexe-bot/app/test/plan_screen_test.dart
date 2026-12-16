@@ -10,38 +10,52 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatView,
         CheckPaymentIntent,
         ComebackView,
+        ConnectView,
         CreditsUpdate,
         CreditsView,
+        DismissConnectIntent,
+        DismissPaymentIntent,
         ErrorKind,
         ErrorView,
         FailedHomeState,
         FocusIntent,
         HomeState,
         HomesUpdate,
+        LexeConnectBy,
         NextComputer,
         NoComputerHomeState,
         NoCreditTurnOutcome,
         OfferView,
         OfflineSyncState,
         PayMethod,
+        PaymentPurpose,
+        PaymentState,
+        PaymentView,
         PlanAction,
         PlanCheckoutIntent,
         PlanState,
         PlanView,
+        ReadyPaymentState,
         ReadySessionView,
+        ReadyWalletStanding,
         RunView,
         SessionUpdate,
+        StartingConnectState,
+        StartingPaymentState,
         SyncView,
         TurnEndBlockContent,
+        WalletKind,
+        WalletView,
         WhyOut;
 import 'package:flutter/material.dart' hide Intent;
-import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
-import 'package:lexe_bot/route/credits.dart' show CreditsPage;
+import 'package:lexe_bot/route/credits.dart'
+    show CreditsPage, PlanPrompt, WalletCard;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
 import 'package:lexe_bot/widget/blocks.dart' show CreditCallout;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
@@ -52,6 +66,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'fake.dart';
 import 'fixtures.dart'
     show RecordingLauncher, TestStore, cloudIn, replyBlock, userBlock;
+import 'pay_on_web_test.dart' show buttons;
 
 const wide = Size(1280, 800);
 const phone = Size(390, 844);
@@ -72,9 +87,24 @@ const offer = OfferView(
   planFreeMonths: 0,
 );
 
+/// A Lexe wallet, connected and ready.
+const lexeWallet = WalletView(
+  kind: WalletKind.lexe,
+  name: "My Lexe wallet",
+  connectedAt: 1794700800,
+  standing: ReadyWalletStanding(),
+);
+
 /// An account out of credit for `why`, which may connect a wallet if
-/// `wallets`.
-CreditsView out(WhyOut why, {bool wallets = false}) => CreditsView(
+/// `wallets`, and pay from `wallet` if connected, with `connect`'s flow and
+/// `payment` under way if given.
+CreditsView out(
+  WhyOut why, {
+  bool wallets = false,
+  WalletView? wallet,
+  ConnectView? connect,
+  PaymentView? payment,
+}) => CreditsView(
   balanceMicro: 0,
   balance: "0 credits",
   spendable: "0 credits",
@@ -102,13 +132,20 @@ CreditsView out(WhyOut why, {bool wallets = false}) => CreditsView(
     ),
     _ => null,
   },
+  wallet: wallet,
+  connect: connect,
+  payment: payment,
   can: CanView(
     plan: switch (why) {
       WhyOut.lapsed => PlanAction.comeBack,
       WhyOut.usedUp => PlanAction.manage,
       _ => PlanAction.start,
     },
-    planBy: why == WhyOut.usedUp ? const [] : const [PayMethod.card],
+    planBy: switch (why) {
+      WhyOut.usedUp => const [],
+      _ when wallet != null => const [PayMethod.card, PayMethod.wallet],
+      _ => const [PayMethod.card],
+    },
     topUpBy: why == WhyOut.usedUp ? const [PayMethod.card] : const [],
     connectWallet: wallets,
   ),
@@ -221,15 +258,16 @@ void main() {
           tester.getSemantics(find.text("Start your plan")),
           matchesSemantics(label: "Start your plan", isHeader: true),
         );
-        expect(find.text("lexe.bot runs on a plan."), findsOneWidget);
-        expect(find.textContaining(r"$25 a month: "), findsOneWidget);
+        expect(find.text("lexe.bot runs on a plan."), findsNothing);
+        expect(find.text(r"$25 a month", findRichText: true), findsOneWidget);
+        expect(find.text("Cancel any time."), findsOneWidget);
         expect(find.text(welcome), findsNothing);
         expect(find.byType(Composer), findsNothing);
 
         // Arriving focuses nothing, so it sends no wake.
         expect(t.dispatched.whereType<FocusIntent>(), isEmpty);
 
-        await tester.tap(find.widgetWithText(OutlinedButton, "Start the plan"));
+        await tester.tap(find.widgetWithText(FilledButton, "Start the plan"));
         expect(
           t.dispatched.last,
           const PlanCheckoutIntent(method: PayMethod.card),
@@ -276,25 +314,156 @@ void main() {
       );
     });
 
-    testWidgets("offers Bitcoin on the credit page while it may connect a "
-        "wallet", (tester) async {
-      await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
-      await tester.tap(find.text("Pay with Bitcoin"));
-      await tester.pumpAndSettle();
-      expect(find.byType(CreditsPage), findsOneWidget);
+    testWidgets("pays with Bitcoin in the card's place, and by card again, "
+        "with focus kept on the one button", (tester) async {
+      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      FocusNode focusOf(String label) =>
+          Focus.of(tester.element(find.text(label)));
+      final link = focusOf("Pay with Bitcoin instead")..requestFocus();
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.byType(WalletCard), findsOneWidget);
+      expect(find.text("Lexe"), findsOneWidget);
+      expect(find.text("Start the plan"), findsNothing);
+      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.byType(CreditsPage), findsNothing);
+      expect(focusOf("Pay by card instead"), same(link));
+      expect(link.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.byType(WalletCard), findsNothing);
+      expect(
+        find.widgetWithText(FilledButton, "Start the plan"),
+        findsOneWidget,
+      );
+      expect(focusOf("Pay with Bitcoin instead"), same(link));
+      expect(link.hasPrimaryFocus, isTrue);
+      // No connection's flow was under way to end.
+      expect(t.dispatched.whereType<DismissConnectIntent>(), isEmpty);
+    });
+
+    testWidgets("by card again, ends a connection's flow left under way", (
+      tester,
+    ) async {
+      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      await tester.tap(find.text("Pay with Bitcoin instead"));
+      await tester.pump();
+      const starting = ConnectView(
+        by: LexeConnectBy(),
+        state: StartingConnectState(),
+      );
+      t.apply(
+        CreditsUpdate(
+          credits: out(WhyOut.noPlan, wallets: true, connect: starting),
+        ),
+      );
+      await tester.pump();
+      expect(find.text("Starting…"), findsOneWidget);
+
+      await tester.tap(find.text("Pay by card instead"));
+      await tester.pump();
+      expect(t.dispatched.last, const DismissConnectIntent());
+      expect(find.text("Starting…"), findsNothing);
+    });
+
+    testWidgets("pays from a wallet alone once it is connected", (
+      tester,
+    ) async {
+      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      await tester.tap(find.text("Pay with Bitcoin instead"));
+      await tester.pump();
+      t.apply(
+        CreditsUpdate(
+          credits: out(WhyOut.noPlan, wallets: true, wallet: lexeWallet),
+        ),
+      );
+      await tester.pump();
+      final prompt = find.byType(PlanPrompt);
+      expect(buttons(tester, within: prompt), [
+        "Start the plan from wallet",
+        "Pay by card instead",
+      ]);
+      await tester.tap(
+        find.widgetWithText(FilledButton, "Start the plan from wallet"),
+      );
+      expect(
+        t.dispatched.last,
+        const PlanCheckoutIntent(method: PayMethod.wallet),
+      );
+
+      // By card again, each way there is, and no way back, as the wallet
+      // shows there.
+      await tester.tap(find.text("Pay by card instead"));
+      await tester.pump();
+      expect(buttons(tester, within: prompt), [
+        "Start the plan",
+        "Start the plan from wallet",
+      ]);
+    });
+
+    testWidgets("hides the way to Bitcoin while Stripe's page is coming or "
+        "open", (tester) async {
+      const link = "Pay with Bitcoin instead";
+      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      expect(find.text(link), findsOneWidget);
+      for (final PaymentState state in [
+        const StartingPaymentState(),
+        const ReadyPaymentState(url: "https://pay", expiresAt: 0),
+      ]) {
+        final paying = PaymentView(
+          purpose: PaymentPurpose.plan,
+          method: PayMethod.card,
+          price: r"$25",
+          months: 1,
+          state: state,
+        );
+        t.apply(
+          CreditsUpdate(
+            credits: out(WhyOut.noPlan, wallets: true, payment: paying),
+          ),
+        );
+        await tester.pump();
+        expect(find.text(link), findsNothing, reason: "$state");
+      }
+      expect(find.text("Waiting for Stripe…"), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(TextButton, "Cancel"));
+      expect(t.dispatched.last, const DismissPaymentIntent());
+      t.apply(CreditsUpdate(credits: out(WhyOut.noPlan, wallets: true)));
+      await tester.pump();
+      expect(find.text(link), findsOneWidget);
     });
 
     testWidgets("offers no Bitcoin where wallets are off", (tester) async {
       await pumpPane(tester, out(WhyOut.noPlan));
-      expect(find.text("Pay with Bitcoin"), findsNothing);
+      expect(find.text("Pay with Bitcoin instead"), findsNothing);
     });
 
-    testWidgets("a lapsed plan asks to come back", (tester) async {
-      await pumpPane(tester, out(WhyOut.lapsed));
+    testWidgets("a lapsed plan asks to come back, by card or Bitcoin", (
+      tester,
+    ) async {
+      final t = await pumpPane(tester, out(WhyOut.lapsed, wallets: true));
       expect(find.text("Your plan has lapsed"), findsOneWidget);
-      expect(find.text("lexe.bot runs on a plan."), findsNothing);
+      expect(find.text("Cancel any time."), findsNothing);
       expect(find.widgetWithText(OutlinedButton, r"Pay $50"), findsOneWidget);
       expect(find.byType(Composer), findsNothing);
+
+      await tester.tap(find.text("Pay with Bitcoin instead"));
+      await tester.pump();
+      expect(find.byType(WalletCard), findsOneWidget);
+      t.apply(
+        CreditsUpdate(
+          credits: out(WhyOut.lapsed, wallets: true, wallet: lexeWallet),
+        ),
+      );
+      await tester.pump();
+      expect(buttons(tester, within: find.byType(PlanPrompt)), [
+        r"Pay $50 from wallet",
+        "Pay by card instead",
+      ]);
     });
 
     testWidgets("a phone shows the plan in the chats' place, and on a new "
@@ -407,8 +576,12 @@ void main() {
       }))!;
       await pumpStore(tester, store);
       expect(find.text("Start your plan"), findsOneWidget);
+      expect(
+        find.text(r"$25 for your first two months", findRichText: true),
+        findsOneWidget,
+      );
 
-      await tester.tap(find.widgetWithText(OutlinedButton, "Start the plan"));
+      await tester.tap(find.widgetWithText(FilledButton, "Start the plan"));
       await tester.runAsync(() => until(() => launcher.opened.isNotEmpty));
       expect(launcher.opened.single, startsWith("https://checkout.invalid/"));
       await tester.runAsync(
@@ -652,5 +825,77 @@ void main() {
       expect(status("Asleep"), findsOne);
       expect(tileButtons(tester), ["Wake now"]);
     });
+  });
+
+  group("the plan's look", () {
+    final paying = out(
+      WhyOut.noPlan,
+      wallets: true,
+      payment: const PaymentView(
+        purpose: PaymentPurpose.plan,
+        method: PayMethod.card,
+        price: r"$25",
+        months: 1,
+        state: ReadyPaymentState(url: "https://pay", expiresAt: 0),
+      ),
+    );
+    for (final (size, sizeName) in [
+      (const Size(320, 568), "phone"),
+      (wide, "wide"),
+    ]) {
+      for (final scale in [1.0, 2.0]) {
+        for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+          testWidgets("fits the offer, the wait and the wallets: $sizeName, "
+              "text x$scale, ${mode.name}", (tester) async {
+            tester.view.physicalSize = size * tester.view.devicePixelRatio;
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            final semantics = tester.ensureSemantics();
+            final t = TestStore()..signIn();
+            t.store.credits.value = out(WhyOut.noPlan, wallets: true);
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: mode == ThemeMode.dark
+                    ? LxTheme.dark()
+                    : LxTheme.light(),
+                home: Scaffold(
+                  // Wide, as a new chat shows it; on a phone, as the chats.
+                  body: size == wide
+                      ? ChatPane(store: t.store)
+                      : ListView(
+                          padding: const EdgeInsets.all(Space.s400),
+                          children: [PlanPrompt(store: t.store)],
+                        ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(find.text("Start your plan"), findsOneWidget);
+            await expectLater(
+              tester,
+              meetsGuideline(labeledTapTargetGuideline),
+            );
+
+            t.apply(CreditsUpdate(credits: paying));
+            await tester.pump();
+            expect(find.text("Waiting for Stripe…"), findsOneWidget);
+
+            t.apply(CreditsUpdate(credits: out(WhyOut.noPlan, wallets: true)));
+            await tester.pump();
+            final bitcoin = find.text("Pay with Bitcoin instead");
+            await tester.ensureVisible(bitcoin);
+            await tester.pump();
+            await tester.tap(bitcoin);
+            await tester.pump();
+            expect(find.byType(WalletCard), findsOneWidget);
+            expect(tester.takeException(), isNull);
+            semantics.dispose();
+          });
+        }
+      }
+    }
   });
 }

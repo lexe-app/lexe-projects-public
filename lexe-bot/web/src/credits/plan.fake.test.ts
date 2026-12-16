@@ -22,7 +22,7 @@ describe("the plan block on the fake", () => {
   const renews = [new RegExp(`^Renews on ${date}$`), terms];
   const cases: [FakeScenario, RegExp[], string[]][] = [
     ["signed_in", renews, manage],
-    ["plan_none", [/^\$25 a month: your cloud computer/], ["Start the plan"]],
+    ["plan_none", [], ["Start the plan"]],
     ["plan_used_up", renews, manage],
     [
       "plan_lapsed",
@@ -48,7 +48,32 @@ describe("the plan block on the fake", () => {
     it(scenario, { timeout: 30_000 }, async () => {
       const block = planBlock(await credits(scenario));
       expect(block.lines).toEqual(lines.map((l) => expect.stringMatching(l)));
+      // Only a plan to start is offered.
+      expect(block.offer !== null).toBe(scenario === "plan_none");
       expect(block.actions.map((a) => a.label)).toEqual(labels);
+    });
+  }
+
+  // A first payment buys two months, where the plan is to start.
+  const starts: FakeScenario[] = [
+    "plan_none",
+    "checkout_paid",
+    "checkout_fails",
+    "checkout_expires",
+  ];
+  for (const scenario of starts) {
+    it(`offers two months for one in ${scenario}`, {
+      timeout: 30_000,
+    }, async () => {
+      expect(planBlock(await credits(scenario)).offer).toEqual({
+        price: "$25",
+        covers: "for your first two months",
+        after: "Then $25 a month. Cancel any time.",
+        includes: [
+          "Your own cloud computer, storage included",
+          "5,000 credits to use each week",
+        ],
+      });
     });
   }
 

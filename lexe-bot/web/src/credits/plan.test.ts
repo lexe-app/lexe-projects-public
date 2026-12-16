@@ -63,31 +63,40 @@ function plan(change: Partial<PlanView>): PlanView {
 }
 
 const block = (c: CreditsView) => planBlock(c, now);
-const pitch =
-  "$25 a month: your cloud computer, its storage, and a weekly allowance " +
-  "of use.";
+/** The plan to start, from an offer with no month free. */
+const offer = {
+  price: "$25",
+  covers: "a month",
+  after: "Cancel any time.",
+  includes: [
+    "Your own cloud computer, storage included",
+    "5,000 credits to use each week",
+  ],
+};
 /** An active plan's terms, from the offer. */
 const terms = "$25 a month, with 5,000 credits each week.";
 
 describe("planBlock", () => {
+  const start = {
+    label: "Start the plan",
+    intent: { kind: "plan_checkout", method: "card" },
+  };
+
   it("offers the plan to an account without one", () => {
     expect(block(credits(null, "start"))).toEqual({
-      lines: [pitch],
-      actions: [
-        {
-          label: "Start the plan",
-          intent: { kind: "plan_checkout", method: "card" },
-        },
-      ],
+      lines: [],
+      offer,
+      actions: [start],
     });
   });
 
   it("says when a broken plan ended, then offers it", () => {
     const broken = plan({ state: "broken", renews_by: null });
-    expect(block(credits(broken, "start")).lines).toEqual([
-      "The plan ended on Dec 4.",
-      pitch,
-    ]);
+    expect(block(credits(broken, "start"))).toEqual({
+      lines: ["The plan ended on Dec 4."],
+      offer,
+      actions: [start],
+    });
   });
 
   it("says when an active plan renews, or is paid or free until", () => {
@@ -97,17 +106,20 @@ describe("planBlock", () => {
     };
     expect(block(credits(plan({}), "manage"))).toEqual({
       lines: ["Renews on Dec 4", terms],
+      offer: null,
       actions: [manage],
     });
     const cancelled = plan({ renews_by: null });
     expect(block(credits(cancelled, "manage"))).toEqual({
       lines: ["Paid until Dec 4", terms],
+      offer: null,
       actions: [manage],
     });
     // A plan Lexe gave is free, not paid.
     const comped = plan({ renews_by: null, method: "comp" });
     expect(block(credits(comped, "add_card"))).toEqual({
       lines: ["Free until Dec 4", terms],
+      offer: null,
       actions: [
         {
           label: "Add a card",
@@ -128,6 +140,7 @@ describe("planBlock", () => {
     const ends = plan({ renewal: "ends", renews_by: null });
     expect(block(credits(ends, "manage"))).toEqual({
       lines: ["Ends on Dec 4", terms],
+      offer: null,
       actions: [
         {
           label: "Resume renewal",
@@ -152,6 +165,7 @@ describe("planBlock", () => {
           "until Jan 3, 2027.",
         "Pay by Nov 20 to keep your computer and its files.",
       ],
+      offer: null,
       actions: [
         {
           label: "Pay $50",
@@ -161,15 +175,20 @@ describe("planBlock", () => {
     });
   });
 
-  it("says a first payment's months free after the price", () => {
+  it("says a first payment's months free with the price", () => {
     const offering = (free: number, c: CreditsView): CreditsView => ({
       ...c,
       offer: { ...c.offer, plan_free_months: free },
     });
+    expect(block(offering(1, credits(null, "start"))).offer).toEqual({
+      ...offer,
+      covers: "for your first two months",
+      after: "Then $25 a month. Cancel any time.",
+    });
+    expect(block(offering(2, credits(null, "start"))).offer).toMatchObject({
+      covers: "for your first 3 months",
+    });
     const two = " Your first two months for the price of one.";
-    expect(block(offering(1, credits(null, "start"))).lines).toEqual([
-      pitch + two,
-    ]);
     const comped = plan({ renews_by: null, method: "comp" });
     expect(block(offering(2, credits(comped, "add_card"))).lines).toEqual([
       "Free until Dec 4",
@@ -191,6 +210,7 @@ describe("planBlock", () => {
     const unknown = plan({ state: "unknown" });
     expect(block(credits(unknown, "start"))).toEqual({
       lines: ["Update lexe.bot to see the plan."],
+      offer: null,
       actions: [],
     });
   });

@@ -63,6 +63,7 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/credits.dart'
     show
         HistoryShown,
+        PlanOffer,
         Summary,
         SummaryLeft,
         SummaryOut,
@@ -81,6 +82,7 @@ import 'package:lexe_bot/credits.dart'
         nwcName,
         offeredWallets,
         offersConnect,
+        onStripe,
         onWebLine,
         openFlow,
         paidWords,
@@ -93,7 +95,6 @@ import 'package:lexe_bot/credits.dart'
         startingDollars,
         stripeLink,
         stripeUrl,
-        stripeWait,
         timeLeft,
         topUpLabel,
         walletLines;
@@ -334,9 +335,9 @@ mixin _PaysOnStripe<T extends StatefulWidget> on State<T> {
 }
 
 /// The plan, where an account that can't run for want of one would write:
-/// what it must do, the plan's card as the credit page shows it, and the
-/// way to the credit page to pay with Bitcoin. Nothing while the account
-/// has a plan, or its credit is unread.
+/// what it must do, and the plan's card as the credit page shows it. To pay
+/// in bitcoin, a wallet is connected in the card's place, then pays for the
+/// plan. Nothing while the account has a plan, or its credit is unread.
 class PlanPrompt extends StatefulWidget {
   const PlanPrompt({super.key, required this.store, this.centered = false});
 
@@ -357,6 +358,17 @@ class _PlanPromptState extends State<PlanPrompt>
   @override
   CreditsView? get credits => this.store.readCredit;
 
+  /// The user asked to pay in bitcoin.
+  bool bitcoin = false;
+
+  /// Shows the other way to pay than the one shown, by wallet if `byWallet`,
+  /// ending a connection's flow left for the card.
+  void switchWay(CreditsView credits, {required bool byWallet}) {
+    this.setState(() => this.bitcoin = !byWallet);
+    if (this.bitcoin || credits.connect == null) return;
+    this.store.dispatch(const DismissConnectIntent());
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -371,9 +383,12 @@ class _PlanPromptState extends State<PlanPrompt>
         final cloud = this.store.homes.value
             .where((home) => home.kind == HomeKind.cloud)
             .firstOrNull;
-        final lead =
-            (cloud == null ? null : computerDeleted(cloud)) ??
-            (action == PlanAction.start ? "lexe.bot runs on a plan." : null);
+        final lead = cloud == null ? null : computerDeleted(cloud);
+        final connects = offersConnect(credits);
+        // A wallet may pay, once connected if `connects`.
+        final byWallet =
+            this.bitcoin &&
+            (connects || credits.can.planBy.contains(PayMethod.wallet));
         return Column(
           crossAxisAlignment: centered
               ? CrossAxisAlignment.center
@@ -409,21 +424,27 @@ class _PlanPromptState extends State<PlanPrompt>
                 borderRadius: BorderRadius.circular(LxRadius.r300),
                 border: Border.all(color: p.border),
               ),
-              child: _Plan(
-                credits: credits,
-                pay: this.pay,
-                dispatch: this.store.dispatch,
-                paymentPanel: this.paymentPanel,
-                resumeRefused: this.store.resumeRefused,
-                web: this.store.server.web,
-              ),
+              child: byWallet && connects
+                  ? WalletCard(credits: credits, dispatch: this.store.dispatch)
+                  : _Plan(
+                      credits: credits,
+                      pay: this.pay,
+                      dispatch: this.store.dispatch,
+                      paymentPanel: this.paymentPanel,
+                      resumeRefused: this.store.resumeRefused,
+                      web: this.store.server.web,
+                      by: byWallet ? PayMethod.wallet : null,
+                    ),
             ),
-            if (offersConnect(credits)) ...[
+            // One button, so that focus stays on it as the cards change.
+            if (byWallet || (connects && !onStripe(credits))) ...[
               const SizedBox(height: Space.s200),
               TextButton(
-                onPressed: () => openCredits(context, this.store),
+                onPressed: () => this.switchWay(credits, byWallet: byWallet),
                 style: TextButton.styleFrom(foregroundColor: p.fgSecondary),
-                child: const Text("Pay with Bitcoin"),
+                child: Text(
+                  byWallet ? "Pay by card instead" : "Pay with Bitcoin instead",
+                ),
               ),
             ],
           ],
@@ -443,6 +464,7 @@ class _Plan extends StatefulWidget {
     required this.paymentPanel,
     required this.resumeRefused,
     required this.web,
+    this.by,
   });
 
   final CreditsView credits;
@@ -455,6 +477,9 @@ class _Plan extends StatefulWidget {
 
   /// The web app's origin, where the plan is bought if not here.
   final String web;
+
+  /// Offers only to pay by this, rather than each way there is.
+  final PayMethod? by;
 
   @override
   State<_Plan> createState() => _PlanState();
@@ -511,13 +536,19 @@ class _PlanState extends State<_Plan> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final credits = this.widget.credits;
-    final (:lines, buttons: offered, :onWeb) = planBlock(credits);
+    final (:lines, :offer, buttons: offered, :onWeb) = planBlock(credits);
     // Refused, the way to renew is a payment, not the renewal's control,
     // until the plan renews.
     final refused = this.refused && credits.plan?.renewal != PlanRenewal.renews;
+    final by = this.widget.by;
     final buttons = [
       for (final button in offered)
-        if (!refused || button.intent is! SetRenewalIntent) button,
+        if (switch (button.intent) {
+          SetRenewalIntent() => !refused,
+          PlanCheckoutIntent(:final method) => by == null || method == by,
+          _ => by == null,
+        })
+          button,
     ];
     final payment = paymentFor(credits, PaymentPurpose.plan);
     final plan = credits.plan;
@@ -532,6 +563,7 @@ class _PlanState extends State<_Plan> {
               padding: const EdgeInsets.only(bottom: Space.s200),
               child: Text(line, style: Fonts.fontUI.copyWith(height: 1.4)),
             ),
+          if (offer != null) _Offer(offer: offer),
           if (refused)
             const Padding(
               padding: EdgeInsets.only(bottom: Space.s200),
@@ -546,20 +578,46 @@ class _PlanState extends State<_Plan> {
           if (payment != null || credits.portal != null)
             this.widget.paymentPanel(payment, credits.portal)
           else ...[
-            Wrap(
-              spacing: Space.s200,
-              runSpacing: Space.s200,
-              children: [
-                for (final (:label, :intent, note: _) in buttons)
-                  OutlinedButton(
-                    onPressed: () => this.tap(context, intent),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 40),
+            // The offer's buttons go across the card, the first filled.
+            if (offer != null)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Space.s200,
+                children: [
+                  for (final (i, (:label, :intent, note: _)) in buttons.indexed)
+                    if (i == 0)
+                      FilledButton(
+                        onPressed: () => this.tap(context, intent),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                        ),
+                        child: Text(label),
+                      )
+                    else
+                      OutlinedButton(
+                        onPressed: () => this.tap(context, intent),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                        ),
+                        child: Text(label),
+                      ),
+                ],
+              )
+            else
+              Wrap(
+                spacing: Space.s200,
+                runSpacing: Space.s200,
+                children: [
+                  for (final (:label, :intent, note: _) in buttons)
+                    OutlinedButton(
+                      onPressed: () => this.tap(context, intent),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 40),
+                      ),
+                      child: Text(label),
                     ),
-                    child: Text(label),
-                  ),
-              ],
-            ),
+                ],
+              ),
             for (final (label: _, intent: _, :note) in buttons)
               if (note != null)
                 Padding(
@@ -582,6 +640,100 @@ class _PlanState extends State<_Plan> {
           if (allowance != null) _Allowance(allowance: allowance),
         ],
       ),
+    );
+  }
+}
+
+/// The plan on offer: its price, large, with what that covers beside it,
+/// what is paid after, then under a rule what the plan includes.
+class _Offer extends StatelessWidget {
+  const _Offer({required this.offer});
+
+  final PlanOffer offer;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final (:price, :covers, :after, :includes) = this.offer;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s400),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // One text, so that a screen reader says it as one: "$25 a month".
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: price,
+                  style: const TextStyle(
+                    fontSize: Fonts.size800,
+                    height: 1.15,
+                    letterSpacing: -1.0,
+                    fontVariations: [Fonts.weightSemiBold],
+                  ),
+                ),
+                TextSpan(text: " $covers"),
+              ],
+            ),
+            style: Fonts.fontUI.copyWith(
+              color: p.foreground,
+              fontSize: Fonts.size400,
+            ),
+          ),
+          if (after != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s100),
+              child: Text(
+                after,
+                style: Fonts.fontUI.copyWith(
+                  color: p.fgSecondary,
+                  fontSize: Fonts.size200,
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: Space.s400),
+            child: Divider(height: 1, thickness: 1, color: p.border),
+          ),
+          _Checks(lines: includes, spacing: Space.s300),
+        ],
+      ),
+    );
+  }
+}
+
+/// Lines, each with a check mark that a screen reader leaves out.
+class _Checks extends StatelessWidget {
+  const _Checks({required this.lines, required this.spacing});
+
+  final List<String> lines;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final line = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    // A check mark is centered on its line's first row, should it wrap.
+    final row =
+        MediaQuery.textScalerOf(context).scale(line.fontSize!) * line.height!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: this.spacing,
+      children: [
+        for (final text in this.lines)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: row,
+                child: Icon(LxIcons.check, size: 18, color: p.success),
+              ),
+              const SizedBox(width: Space.s300),
+              Expanded(child: Text(text, style: line)),
+            ],
+          ),
+      ],
     );
   }
 }
@@ -679,9 +831,9 @@ class _PaymentPanel extends StatelessWidget {
     final p = LxPalette.of(context);
     final payment = this.payment;
     void dismiss() => this.dispatch(const DismissPaymentIntent());
-    final close = _SmallButton(
-      label: payment == null ? "Close" : "Cancel",
-      onPressed: dismiss,
+    final small = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
     );
     final orAgain = [
       if (this.again case final again?)
@@ -700,36 +852,61 @@ class _PaymentPanel extends StatelessWidget {
         ),
         const <Widget>[],
       ),
-      ReadyPaymentState(:final url) || ReadyPortalView(:final url) => (
+      // The link across, then the wait on one side, and what may be done
+      // about it on the other, or on the next line where there is no room.
+      ReadyPaymentState(:final url) => (
         Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Space.s300,
           children: [
             FilledButton(
               onPressed: () => unawaited(openLink(url)),
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+              style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
               child: Text(stripeLink(payment)),
             ),
-            if (payment != null)
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s200),
-                child: Text(
-                  stripeWait(payment),
-                  style: Fonts.fontUI.copyWith(
-                    color: p.fgSecondary,
-                    fontSize: Fonts.size200,
-                  ),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: Space.s200,
+              runSpacing: Space.s200,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Spinner(),
+                    const SizedBox(width: Space.s200),
+                    Flexible(child: Text("Waiting for Stripe…", style: small)),
+                  ],
                 ),
-              ),
+                Wrap(
+                  spacing: Space.s200,
+                  runSpacing: Space.s200,
+                  children: [
+                    _SmallButton(
+                      label: "Check for updates",
+                      onPressed: () =>
+                          this.dispatch(const CheckPaymentIntent()),
+                    ),
+                    _SmallButton(
+                      label: "Cancel",
+                      onPressed: dismiss,
+                      quiet: true,
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ],
         ),
-        [
-          if (payment != null)
-            _SmallButton(
-              label: "Check now",
-              onPressed: () => this.dispatch(const CheckPaymentIntent()),
-            ),
-          close,
-        ],
+        const <Widget>[],
+      ),
+      ReadyPortalView(:final url) => (
+        FilledButton(
+          onPressed: () => unawaited(openLink(url)),
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+          child: Text(stripeLink(null)),
+        ),
+        [_SmallButton(label: "Close", onPressed: dismiss)],
       ),
       ChargingPaymentState() => (
         Column(
@@ -751,10 +928,7 @@ class _PaymentPanel extends StatelessWidget {
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(
                 "This updates when the wallet answers.",
-                style: Fonts.fontUI.copyWith(
-                  color: p.fgSecondary,
-                  fontSize: Fonts.size200,
-                ),
+                style: small,
               ),
             ),
           ],
@@ -775,10 +949,7 @@ class _PaymentPanel extends StatelessWidget {
                 padding: const EdgeInsets.only(top: Space.s200),
                 child: Text(
                   "This stays until your credit can be read again.",
-                  style: Fonts.fontUI.copyWith(
-                    color: p.fgSecondary,
-                    fontSize: Fonts.size200,
-                  ),
+                  style: small,
                 ),
               ),
           ],
@@ -1900,34 +2071,40 @@ class _Callout extends StatelessWidget {
   }
 }
 
-/// A small outlined button, with a spinner beside its label while `busy`,
-/// when it takes no presses.
+/// A small outlined button, or with no outline if `quiet`, with a spinner
+/// beside its label while `busy`, when it takes no presses.
 class _SmallButton extends StatelessWidget {
   const _SmallButton({
     required this.label,
     required this.onPressed,
     this.busy = false,
+    this.quiet = false,
   });
 
   final String label;
   final VoidCallback onPressed;
   final bool busy;
+  final bool quiet;
 
   @override
-  Widget build(BuildContext context) => OutlinedButton(
-    onPressed: this.busy ? null : this.onPressed,
-    style: OutlinedButton.styleFrom(
+  Widget build(BuildContext context) {
+    final onPressed = this.busy ? null : this.onPressed;
+    final style = OutlinedButton.styleFrom(
       minimumSize: const Size(0, 32),
       padding: const EdgeInsets.symmetric(horizontal: Space.s300),
       visualDensity: VisualDensity.compact,
       textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size200),
-    ),
-    child: Row(
+    );
+    final child = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (this.busy) ...[const Spinner(size: 12), const SizedBox(width: 6)],
-        Text(this.label),
+        // Wraps where there is no room, as with large text on a phone.
+        Flexible(child: Text(this.label)),
       ],
-    ),
-  );
+    );
+    return this.quiet
+        ? TextButton(onPressed: onPressed, style: style, child: child)
+        : OutlinedButton(onPressed: onPressed, style: style, child: child);
+  }
 }

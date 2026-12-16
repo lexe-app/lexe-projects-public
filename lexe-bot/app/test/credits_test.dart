@@ -92,7 +92,6 @@ import 'package:lexe_bot/credits.dart'
         startingDollars,
         stripeLink,
         stripeUrl,
-        stripeWait,
         timeLeft,
         topUpLabel;
 import 'package:lexe_bot/date_format.dart' as date_format;
@@ -231,6 +230,25 @@ void expectBlock(
   ], buttons);
 }
 
+/// What the plan includes, from [offer].
+const includes = [
+  "Your own cloud computer, storage included",
+  "5,000 credits to use each week",
+];
+
+/// `credits`' plan on offer as of [now], its parts in order: its price,
+/// what that covers, what is paid after, and what it includes.
+List<Object?>? offerOf(CreditsView credits) =>
+    switch (planBlock(credits, now: now).offer) {
+      (:final price, :final covers, :final after, :final includes) => [
+        price,
+        covers,
+        after,
+        includes,
+      ],
+      null => null,
+    };
+
 /// The credit page over `credits`, tall enough to build all of it, and what
 /// it sends from now.
 Future<TestStore> openPage(WidgetTester tester, CreditsView credits) async {
@@ -276,37 +294,24 @@ void main() {
   });
 
   group("the plan block", () {
-    const pitch =
-        r"$25 a month: your cloud computer, its storage, and a weekly "
-        "allowance of use.";
+    /// The plan on offer from [offer], which has no months free.
+    final offered = [r"$25", "a month", "Cancel any time.", includes];
 
-    test("pitches the plan without one, and once it broke", () {
-      expectBlock(
-        credits(can: PlanAction.start),
-        [pitch],
-        [
-          (
-            "Start the plan",
-            const PlanCheckoutIntent(method: PayMethod.card),
-            null,
-          ),
-        ],
+    test("offers the plan without one, and once it broke, saying so first", () {
+      const startIt = (
+        "Start the plan",
+        PlanCheckoutIntent(method: PayMethod.card),
+        null,
       );
+      final none = credits(can: PlanAction.start);
+      expectBlock(none, [], [startIt]);
+      expect(offerOf(none), offered);
       final broken = credits(
         plan: plan(PlanState.broken, renewsBy: null),
         can: PlanAction.start,
       );
-      expectBlock(
-        broken,
-        ["The plan ended on Dec 4.", pitch],
-        [
-          (
-            "Start the plan",
-            const PlanCheckoutIntent(method: PayMethod.card),
-            null,
-          ),
-        ],
-      );
+      expectBlock(broken, ["The plan ended on Dec 4."], [startIt]);
+      expect(offerOf(broken), offered);
     });
 
     test("says when an active plan renews, or ends, and its terms", () {
@@ -316,6 +321,7 @@ void main() {
         ["Renews on Dec 4", terms],
         [("Stop renewal", const SetRenewalIntent(renews: false), null), manage],
       );
+      expect(offerOf(credits(plan: plan(PlanState.active))), isNull);
       final cancelled = plan(
         PlanState.active,
         renewsBy: null,
@@ -372,6 +378,7 @@ void main() {
         ],
         [(r"Pay $50", const PlanCheckoutIntent(method: PayMethod.card), null)],
       );
+      expect(offerOf(credits(plan: lapsed, can: PlanAction.comeBack)), isNull);
       // Without what it costs, only that it ended.
       final bare = plan(PlanState.lapsed, renewsBy: null);
       expectBlock(
@@ -397,7 +404,14 @@ void main() {
       );
       const two = " Your first two months for the price of one.";
       final start = credits(can: PlanAction.start, offerView: offering(1));
-      expect(planBlock(start, now: now).lines, [pitch + two]);
+      expect(offerOf(start), [
+        r"$25",
+        "for your first two months",
+        r"Then $25 a month. Cancel any time.",
+        includes,
+      ]);
+      final three = credits(can: PlanAction.start, offerView: offering(2));
+      expect(offerOf(three)?[1], "for your first 3 months");
       final comped = plan(
         PlanState.active,
         renewsBy: null,
@@ -430,10 +444,17 @@ void main() {
         "Jan 4, 2027.$two",
       );
 
-      // Where the app takes no payment, as on iOS, they go unsaid.
+      // Where the app takes no payment, as on iOS, they go unsaid, as does
+      // the way to cancel.
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      expect(planBlock(start, now: now).lines, [pitch]);
+      expect(offerOf(start), [r"$25", "a month", null, includes]);
+      expect(offerOf(credits(can: PlanAction.start)), [
+        r"$25",
+        "a month",
+        null,
+        includes,
+      ]);
     });
 
     test("asks for an update to show a plan it can't read", () {
@@ -442,6 +463,7 @@ void main() {
         can: PlanAction.start,
       );
       expectBlock(unknown, ["Update lexe.bot to see the plan."]);
+      expect(offerOf(unknown), isNull);
     });
   });
 
@@ -872,19 +894,13 @@ void main() {
         stripeLink(payment(PaymentPurpose.plan, ready, price: null)),
         "Add the card on Stripe",
       );
-      expect(stripeLink(payment(PaymentPurpose.plan, ready)), "Pay on Stripe");
-    });
-
-    test("says what Stripe's page waits for", () {
-      const ready = ReadyPaymentState(url: "https://pay", expiresAt: 0);
-      expect(
-        stripeWait(payment(PaymentPurpose.plan, ready, price: null)),
-        "This updates when your payment method is saved.",
-      );
-      expect(
-        stripeWait(payment(PaymentPurpose.plan, ready)),
-        "This updates when the payment is done.",
-      );
+      for (final purpose in PaymentPurpose.values) {
+        expect(
+          stripeLink(payment(purpose, ready)),
+          "Continue on Stripe",
+          reason: "$purpose",
+        );
+      }
     });
 
     test("opens a ready page, and checks one coming or open", () {
@@ -1261,7 +1277,7 @@ void main() {
       String exactly(String line) => "^${RegExp.escape(line)}\$";
       final cases = {
         "signed_in": (["^Renews on $fakeDay\$", exactly(terms)], renews, null),
-        "plan_none": ([r"^\$25 a month: "], ["Start the plan"], null),
+        "plan_none": (const <String>[], ["Start the plan"], null),
         "plan_used_up": ([r"^Renews on ", exactly(terms)], renews, null),
         "plan_lapsed": (
           [
@@ -1286,12 +1302,26 @@ void main() {
       for (final MapEntry(key: scenario, value: (said, labels, note))
           in cases.entries) {
         final store = await start(scenario);
-        final (:lines, :buttons, onWeb: _) = planBlock(store.credits.value!);
+        final (:lines, offer: _, :buttons, onWeb: _) = planBlock(
+          store.credits.value!,
+        );
         expect(lines, [
           for (final line in said) matches(line),
         ], reason: scenario);
         expect(buttons.map((b) => b.label), labels, reason: scenario);
         expect(buttons.last.note, note, reason: scenario);
+      }
+    });
+
+    test("offers a first two months for the price of one", () async {
+      for (final scenario in ["plan_none", "checkout_paid"]) {
+        final store = await start(scenario);
+        final offer = planBlock(store.credits.value!).offer!;
+        expect(
+          (offer.covers, offer.after),
+          ("for your first two months", r"Then $25 a month. Cancel any time."),
+          reason: scenario,
+        );
       }
     });
 
@@ -1390,11 +1420,13 @@ void main() {
         matches(RegExp(r"^Paid\. The plan is paid until \w{3} \d+")),
       );
 
-      // Done, the plan is active, and credits may be added.
+      // Done, the plan is active, credits may be added, and the months free
+      // with a first payment are spent.
       store.dispatch(const DismissPaymentIntent());
       await until(() => store.credits.value!.payment == null);
       expect(store.credits.value!.plan!.state, PlanState.active);
       expect(store.credits.value!.can.topUpBy.contains(PayMethod.card), isTrue);
+      expect(store.credits.value!.offer.planFreeMonths, 0);
     });
 
     test("adds credits on Stripe's page, once the plan is paid", () async {
@@ -1753,12 +1785,13 @@ void main() {
       PaymentState state, {
       PaymentPurpose purpose = PaymentPurpose.topUp,
       PayMethod method = PayMethod.wallet,
+      String? price = r"$25",
       int? sats,
     }) => PaymentView(
       purpose: purpose,
       method: method,
-      price: r"$25",
-      months: purpose == PaymentPurpose.plan ? 1 : null,
+      price: price,
+      months: purpose == PaymentPurpose.plan && price != null ? 1 : null,
       buys: purpose == PaymentPurpose.topUp ? "25,000 credits" : null,
       sats: sats,
       state: state,
@@ -1954,6 +1987,191 @@ void main() {
         PlanCheckoutIntent(method: PayMethod.card),
       ]);
     });
+
+    testWidgets("offers the plan across the card, the first way to pay "
+        "filled, and says its price as one", (tester) async {
+      final semantics = tester.ensureSemantics();
+      final t = await openPage(
+        tester,
+        credits(
+          can: PlanAction.start,
+          planBy: const [PayMethod.card, PayMethod.wallet],
+        ),
+      );
+      final card = find.widgetWithText(FilledButton, "Start the plan");
+      final wallet = find.widgetWithText(
+        OutlinedButton,
+        "Start the plan from wallet",
+      );
+      expect(tester.getSize(card).width, greaterThan(700));
+      expect(tester.getSize(wallet).width, tester.getSize(card).width);
+
+      // Its price is said as one, and its check marks not at all.
+      expect(
+        tester.getSemantics(find.text(r"$25 a month", findRichText: true)),
+        matchesSemantics(
+          label: [r"$25 a month", "Cancel any time.", ...includes].join("\n"),
+        ),
+      );
+
+      await tap(tester, "Start the plan from wallet");
+      await tap(tester, "Start the plan");
+      expect(t.dispatched, const [
+        PlanCheckoutIntent(method: PayMethod.wallet),
+        PlanCheckoutIntent(method: PayMethod.card),
+      ]);
+      semantics.dispose();
+    });
+
+    testWidgets("an active or lapsed plan keeps its outlined buttons", (
+      tester,
+    ) async {
+      final back = ComebackView(
+        months: 2,
+        price: r"$50",
+        paidUntil: dec4,
+        breaksAt: dec4,
+      );
+      await openPage(
+        tester,
+        credits(
+          plan: plan(PlanState.lapsed, renewsBy: null, comeback: back),
+          can: PlanAction.comeBack,
+        ),
+      );
+      expect(find.widgetWithText(OutlinedButton, r"Pay $50"), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.text("Cancel any time."), findsNothing);
+    });
+
+    testWidgets("waits for Stripe's page beside what may be done about it, "
+        "for each payment by card", (tester) async {
+      const ready = ReadyPaymentState(url: "https://pay", expiresAt: 0);
+      final t = await openPage(tester, credits(plan: active));
+      final cases = {
+        "the plan": (
+          credits(
+            can: PlanAction.start,
+            payment: paying(
+              ready,
+              purpose: PaymentPurpose.plan,
+              method: PayMethod.card,
+            ),
+          ),
+          "Continue on Stripe",
+        ),
+        "a card": (
+          credits(
+            plan: plan(PlanState.active, renewsBy: null),
+            can: PlanAction.addCard,
+            payment: paying(
+              ready,
+              purpose: PaymentPurpose.plan,
+              method: PayMethod.card,
+              price: null,
+            ),
+          ),
+          "Add the card on Stripe",
+        ),
+        "a top-up": (
+          credits(
+            plan: active,
+            payment: paying(ready, method: PayMethod.card),
+          ),
+          "Continue on Stripe",
+        ),
+      };
+      for (final MapEntry(key: what, value: (credits, link)) in cases.entries) {
+        await show(tester, t, credits);
+        t.dispatched.clear();
+        launcher.opened.clear();
+        expect(find.widgetWithText(FilledButton, link), findsOne, reason: what);
+        final waiting = find.text("Waiting for Stripe…");
+        final check = find.widgetWithText(OutlinedButton, "Check for updates");
+        final cancel = find.widgetWithText(TextButton, "Cancel");
+        // The words and the buttons on one line, where there is room.
+        expect(
+          tester.getCenter(waiting).dy,
+          moreOrLessEquals(tester.getCenter(check).dy, epsilon: 1),
+          reason: what,
+        );
+        expect(
+          tester.getCenter(cancel).dy,
+          tester.getCenter(check).dy,
+          reason: what,
+        );
+
+        await tap(tester, link);
+        await tap(tester, "Check for updates");
+        await tap(tester, "Cancel");
+        expect(launcher.opened, ["https://pay"], reason: what);
+        expect(t.dispatched, const [
+          CheckPaymentIntent(),
+          DismissPaymentIntent(),
+        ], reason: what);
+      }
+    });
+
+    testWidgets("puts the wait's buttons together on the next line where "
+        "there is no room", (tester) async {
+      const ready = ReadyPaymentState(url: "https://pay", expiresAt: 0);
+      await openPage(
+        tester,
+        credits(
+          can: PlanAction.start,
+          payment: paying(
+            ready,
+            purpose: PaymentPurpose.plan,
+            method: PayMethod.card,
+          ),
+        ),
+      );
+      // Room for the buttons together, but not for the words beside them, in
+      // the test's font, whose letters are each as wide as they are tall.
+      tester.view.physicalSize =
+          const Size(500, 3000) * tester.view.devicePixelRatio;
+      await tester.pump();
+      final link = tester.getRect(
+        find.widgetWithText(FilledButton, "Continue on Stripe"),
+      );
+      final waiting = tester.getRect(find.text("Waiting for Stripe…"));
+      final check = tester.getRect(
+        find.widgetWithText(OutlinedButton, "Check for updates"),
+      );
+      final cancel = tester.getRect(find.widgetWithText(TextButton, "Cancel"));
+      expect(check.top, greaterThan(waiting.bottom));
+      expect(cancel.center.dy, check.center.dy);
+      expect(check.left, link.left);
+
+      // A phone's width, with large text, wraps them in turn, and nothing
+      // overflows.
+      tester.view.physicalSize =
+          const Size(320, 3000) * tester.view.devicePixelRatio;
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("keeps the portal's link, which only closes", (tester) async {
+      final t = await openPage(
+        tester,
+        credits(
+          plan: active,
+          portal: const ReadyPortalView(url: "https://portal"),
+        ),
+      );
+      expect(
+        find.widgetWithText(FilledButton, "Manage on Stripe"),
+        findsOneWidget,
+      );
+      expect(find.text("Waiting for Stripe…"), findsNothing);
+      expect(find.text("Check for updates"), findsNothing);
+      await tap(tester, "Manage on Stripe");
+      await tap(tester, "Close");
+      expect(launcher.opened, ["https://portal"]);
+      expect(t.dispatched, const [DismissPaymentIntent()]);
+    });
   });
 
   group("paying by wallet or invoice on the fake", () {
@@ -2037,7 +2255,9 @@ void main() {
     test("says a wallet renews the plan, which a card may take over", () async {
       final store = startFake("wallet_connected");
       await until(() => store.credits.value != null);
-      final (:lines, buttons: _, onWeb: _) = planBlock(store.credits.value!);
+      final (:lines, offer: _, buttons: _, onWeb: _) = planBlock(
+        store.credits.value!,
+      );
       expect(lines.first, matches("^Renews on $fakeDay from your wallet\$"));
       expect(labels(store), ["Stop renewal", "Renew by card instead"]);
     });

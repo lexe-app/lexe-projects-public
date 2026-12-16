@@ -17,12 +17,13 @@ afterEach(() => {
 
 /**
  * The fake in `scenario`, signed in on a new chat's page, once its credit
- * is read, with Stripe's pages opened in a blank tab that records them.
+ * is read, with Stripe's and wallets' pages opened in a blank tab that
+ * records them.
  */
 async function start(scenario: FakeScenario) {
   vi.resetModules();
   const opened: string[] = [];
-  const tab = { opener: null, closed: false, location: {} };
+  const tab = { opener: null, closed: false, location: {}, close: vi.fn() };
   Object.defineProperty(tab.location, "href", {
     set: (url: string) => opened.push(url),
   });
@@ -55,7 +56,17 @@ async function start(scenario: FakeScenario) {
     [...target.querySelectorAll(".home")].find((row) =>
       words(row)?.startsWith("Cloud"),
     );
-  return { views, dispatch, live, page, control, cloud, opened, flushSync };
+  return {
+    views,
+    dispatch,
+    live,
+    page,
+    control,
+    cloud,
+    opened,
+    tab,
+    flushSync,
+  };
 }
 
 describe("a new chat's page, on the fake", () => {
@@ -63,20 +74,24 @@ describe("a new chat's page, on the fake", () => {
     const { page, control, cloud } = await start("plan_none");
     const heading = page().querySelector("h2");
     expect(words(heading)).toBe("Start your plan");
-    // The credit page's card, named by the heading, its price the offer's.
+    // The credit page's card, named by the heading, its offer the core's,
+    // with a month free.
     const card = page().querySelector("section.plan");
     expect(card?.getAttribute("aria-labelledby")).toBe(heading?.id);
     expect([...page().querySelectorAll("p")].map(words)).toEqual([
-      "lexe.bot runs on a plan.",
-      "$25 a month: your cloud computer, its storage, and a weekly " +
-        "allowance of use.",
+      "$25 for your first two months",
+      "Then $25 a month. Cancel any time.",
     ]);
-    expect(control("Start the plan")).toBeDefined();
+    expect([...page().querySelectorAll("li")].map(words)).toEqual([
+      "Your own cloud computer, storage included",
+      "5,000 credits to use each week",
+    ]);
+    expect(control("Start the plan")?.classList).not.toContain("secondary");
     // Nothing takes a message that nothing could answer.
     expect(page().querySelector("textarea")).toBeNull();
     expect(page().querySelector(".suggestions")).toBeNull();
-    // The credit page connects a wallet to pay with.
-    expect(control("Pay with Bitcoin")?.getAttribute("href")).toBe("/credits");
+    // A wallet connects here, in the plan's place, to pay with.
+    expect(control("Pay with Bitcoin instead")?.tagName).toBe("BUTTON");
 
     // The cloud home offers no wake, which would be refused without the plan.
     expect(words(cloud())).toMatch(
@@ -87,9 +102,12 @@ describe("a new chat's page, on the fake", () => {
   it("asks what a lapsed plan owes", { timeout: 30_000 }, async () => {
     const { page, control, cloud } = await start("plan_lapsed");
     expect(words(page().querySelector("h2"))).toBe("Your plan has lapsed");
-    const lines = [...page().querySelectorAll("p")].map(words);
-    expect(lines[0]).toMatch(/^The plan ended on .+\. Pay \$50 to come back/);
-    expect(lines).not.toContain("lexe.bot runs on a plan.");
+    // What it owes, with no plan to start.
+    expect([...page().querySelectorAll("p")].map(words)).toEqual([
+      expect.stringMatching(/^The plan ended on .+\. Pay \$50 to come back/),
+      expect.stringMatching(/^Pay by .+ to keep your computer and its files/),
+    ]);
+    expect(page().querySelector("li")).toBeNull();
     expect(control("Pay $50")).toBeDefined();
     expect(page().querySelector("textarea")).toBeNull();
     expect(words(cloud())).toMatch(
@@ -107,7 +125,7 @@ describe("a new chat's page, on the fake", () => {
       ),
     );
     // With a wallet connected, no other is offered.
-    expect(control("Pay with Bitcoin")).toBeUndefined();
+    expect(control("Pay with Bitcoin instead")).toBeUndefined();
   });
 
   it("says why a used-up allowance stops it, and takes a message", {
@@ -163,10 +181,10 @@ describe("a new chat's page, on the fake", () => {
   }, async () => {
     const { page, control, live, opened, cloud } = await start("checkout_paid");
     control("Start the plan")?.click();
-    await until(() => expect(control("Pay on Stripe")).toBeDefined());
+    await until(() => expect(control("Continue on Stripe")).toBeDefined());
     expect(opened).toEqual(["https://checkout.invalid/pay/1"]);
     // Back from Stripe's page, focus is where it was left.
-    control("Pay on Stripe")?.focus();
+    control("Continue on Stripe")?.focus();
 
     // The fake pays a few seconds on, with no reload or tap.
     const heading = () => page().querySelector("h2");
@@ -213,5 +231,116 @@ describe("a new chat's page, on the fake", () => {
     dispatch({ kind: "open_chat", chat: views.chats[0].id });
     await until(() => expect(page().querySelector("textarea")).not.toBeNull());
     expect(page().querySelector(".plan-welcome")).toBeNull();
+  });
+});
+
+describe("paying with Bitcoin on a new chat's page, on the fake", () => {
+  // The plan to start, and a lapsed plan's way back: by card, or from the
+  // wallet, whose button is filled beside the offer alone.
+  const ways = [
+    ["plan_none", "Start the plan", "Start the plan from wallet", true],
+    ["plan_lapsed", "Pay $50", "Pay $50 from wallet", false],
+  ] as const;
+
+  for (const [scenario, byCard, fromWallet, filled] of ways) {
+    describe(scenario, () => {
+      it("shows the wallets in the plan's place, and the plan again", {
+        timeout: 30_000,
+      }, async () => {
+        const { page, control, flushSync } = await start(scenario);
+        const heading = page().querySelector("h2");
+        const way = control("Pay with Bitcoin instead")!;
+        way.focus();
+        way.click();
+        flushSync();
+        // The wallets, named by the page's heading, with none of their own.
+        expect(page().querySelector("section.plan")).toBeNull();
+        const wallets = page().querySelector("section.wallet");
+        expect(wallets?.getAttribute("aria-labelledby")).toBe(heading?.id);
+        expect(wallets?.querySelector("h2")).toBeNull();
+        expect(control("Lexe")).toBeDefined();
+        // The one button, which keeps the focus.
+        expect(words(way)).toBe("Pay by card instead");
+        expect(document.activeElement).toBe(way);
+
+        way.click();
+        flushSync();
+        expect(page().querySelector("section.wallet")).toBeNull();
+        expect(control(byCard)).toBeDefined();
+        expect(words(way)).toBe("Pay with Bitcoin instead");
+        expect(document.activeElement).toBe(way);
+      });
+
+      it("hides the way to Bitcoin while Stripe's page comes or is open", {
+        timeout: 30_000,
+      }, async () => {
+        const { page, control } = await start(scenario);
+        const panel = () => words(page().querySelector(".panel"));
+        control(byCard)?.click();
+        await until(() => expect(panel()).toBe("Opening Stripe…"));
+        expect(control("Pay with Bitcoin instead")).toBeUndefined();
+        await until(() =>
+          expect(panel()).toBe(
+            "Continue on Stripe Waiting for Stripe… Check for updates Cancel",
+          ),
+        );
+        expect(control("Pay with Bitcoin instead")).toBeUndefined();
+
+        control("Cancel")?.click();
+        await until(() =>
+          expect(control("Pay with Bitcoin instead")).toBeDefined(),
+        );
+        expect(control(byCard)).toBeDefined();
+      });
+
+      it("pays from a wallet connected in the plan's place", {
+        timeout: 30_000,
+      }, async () => {
+        const { page, control, live, flushSync } = await start(scenario);
+        control("Pay with Bitcoin instead")?.click();
+        flushSync();
+        control("Lexe")?.click();
+        // Lexe's app approves it a few seconds on: the plan shows again, to
+        // pay from that wallet alone.
+        await until(() => expect(control(fromWallet)).toBeDefined());
+        expect(page().querySelector("section.wallet")).toBeNull();
+        expect(control(byCard)).toBeUndefined();
+        expect(!control(fromWallet)?.classList.contains("secondary")).toBe(
+          filled,
+        );
+        expect(control("Pay by card instead")).toBeDefined();
+
+        control(fromWallet)?.click();
+        const heading = () => page().querySelector("h2");
+        await until(() => expect(words(heading())).toBe("What should we do?"));
+        await until(() =>
+          expect(live.message).toMatch(/^Paid\. The plan is paid until /),
+        );
+      });
+    });
+  }
+
+  it("ends a wallet's flow left for the card", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, page, control, opened, tab, flushSync } =
+      await start("plan_none");
+    control("Pay with Bitcoin instead")?.click();
+    flushSync();
+    control("Coinos")?.click();
+    // Its page, in the click's tab.
+    await until(() =>
+      expect(opened).toEqual([
+        expect.stringMatching(/^https:\/\/wallet\.invalid\//),
+      ]),
+    );
+    expect(tab.close).not.toHaveBeenCalled();
+
+    control("Pay by card instead")?.click();
+    flushSync();
+    expect(tab.close).toHaveBeenCalled();
+    await until(() => expect(views.credits?.connect).toBeNull());
+    expect(page().querySelector("section.wallet")).toBeNull();
+    expect(control("Start the plan")).toBeDefined();
   });
 });

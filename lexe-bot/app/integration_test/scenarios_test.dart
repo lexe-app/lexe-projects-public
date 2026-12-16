@@ -579,8 +579,25 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.untilGone(find.text("Try again"));
   },
   "plan_none": (t) async {
+    final h = t.h;
     await shootNewChat(t, "76-plan-none-new-chat");
     await shootCredits(t, "76-plan-none");
+    await h.tap(within<CreditsPage>(t.button("Close")));
+    await h.untilGone(find.byType(CreditsPage));
+
+    // On a new chat, the wait for Stripe's page, then paying in bitcoin:
+    // the wallets in the plan's place, and once Lexe's connects, the plan
+    // from it.
+    await ready(t);
+    await h.tap(find.text("Start the plan"));
+    await h.until(find.text("Waiting for Stripe…"));
+    await h.shoot("76-plan-none-waiting", settle: Duration.zero);
+    await h.tap(find.text("Cancel"));
+    await h.tap(find.text("Pay with Bitcoin instead"));
+    await h.shoot("76-plan-none-bitcoin");
+    await h.tap(find.text("Lexe"));
+    await h.until(find.text("Start the plan from wallet"));
+    await h.shoot("76-plan-none-wallet");
   },
   "plan_used_up": (t) async {
     await shootNewChat(t, "77-plan-used-up-new-chat");
@@ -692,7 +709,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.scrollPageTo<CreditsPage>(credits, up: true);
     await h.shoot("86-top-up-form");
     await h.tap(find.text(r"Pay $40"));
-    await h.until(find.text("Pay on Stripe"));
+    await h.until(find.text("Continue on Stripe"));
     expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
     await t.scrollPageTo<CreditsPage>(credits, up: true);
     await h.shoot("87-top-up-ready");
@@ -1144,7 +1161,7 @@ Future<void> checkout(Tour t, {String? starting}) async {
   await t.tester.tap(within<CreditsPage>(find.text("Start the plan")));
   await h.until(find.text("Opening Stripe…"));
   if (starting != null) await h.shoot(starting, settle: Duration.zero);
-  await h.until(find.text("Pay on Stripe"));
+  await h.until(find.text("Continue on Stripe"));
   expect(h.launcher.opened, [startsWith("https://checkout.invalid/pay/")]);
 }
 

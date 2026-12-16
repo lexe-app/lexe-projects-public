@@ -32,7 +32,10 @@ const active: PlanView = {
   comeback: null,
 };
 
-function credits(can: Partial<CreditsView["can"]>, plan = active): CreditsView {
+function credits(
+  can: Partial<CreditsView["can"]>,
+  plan: PlanView | null = active,
+): CreditsView {
   return {
     balance_micro: 0,
     balance: "0 credits",
@@ -94,6 +97,59 @@ describe("paying by card, wallet or invoice", () => {
     expect(sent).toEqual([
       { kind: "plan_checkout", method: "wallet" },
       { kind: "open_portal" },
+    ]);
+  });
+
+  it("offers the plan to start, filling its first button alone", () => {
+    const both: CreditsView["can"]["plan_by"] = ["card", "wallet"];
+    const { target, lines, set } = render(PlanCard, {
+      credits: credits({ plan: "start", plan_by: both }, null),
+    });
+    /** Each button's label, and whether it is filled. */
+    const buttons = () =>
+      [...target.querySelectorAll("button")].map((button) => [
+        button.textContent?.trim(),
+        !button.classList.contains("secondary"),
+      ]);
+    expect(lines()).toEqual(["$25 a month", "Cancel any time."]);
+    expect(
+      [...target.querySelectorAll("li")].map((li) => li.textContent?.trim()),
+    ).toEqual([
+      "Your own cloud computer, storage included",
+      "5,000 credits to use each week",
+    ]);
+    expect(buttons()).toEqual([
+      ["Start the plan", true],
+      ["Start the plan from wallet", false],
+    ]);
+
+    // A broken plan says when it ended, before the offer.
+    const broken: PlanView = { ...active, state: "broken", renews_by: null };
+    set({ credits: credits({ plan: "start", plan_by: both }, broken) });
+    expect(lines()).toEqual([
+      "The plan ended on Dec 4.",
+      "$25 a month",
+      "Cancel any time.",
+    ]);
+    expect(buttons()[0]).toEqual(["Start the plan", true]);
+
+    // Without an offer, no button is filled.
+    const lapsed: PlanView = {
+      ...active,
+      state: "lapsed",
+      renews_by: null,
+      comeback: { months: 2, price: "$50", paid_until: DEC_4, breaks_at: 0 },
+    };
+    set({ credits: credits({ plan: "come_back", plan_by: both }, lapsed) });
+    expect(target.querySelector("li")).toBeNull();
+    expect(buttons()).toEqual([
+      ["Pay $50", false],
+      ["Pay $50 from wallet", false],
+    ]);
+    set({ credits: credits({ plan: "manage", plan_by: ["wallet"] }) });
+    expect(buttons()).toEqual([
+      ["Manage on Stripe", false],
+      ["Renew from wallet instead", false],
     ]);
   });
 

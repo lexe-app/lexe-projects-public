@@ -129,11 +129,24 @@ String creditWorth() =>
 /// it on what it does, or what happens without it.
 typedef PlanButton = ({String label, Intent intent, String? note});
 
-/// The plan block: where the plan stands, in sentences, its buttons, and
+/// The plan on offer to an account that starts it: what is paid now,
+/// `$25`, what that covers, `a month` or the first months, what is paid
+/// after that and how it ends, if said, and what the plan includes, a line
+/// each.
+typedef PlanOffer = ({
+  String price,
+  String covers,
+  String? after,
+  List<String> includes,
+});
+
+/// The plan block: where the plan stands, in sentences, the plan on offer
+/// if the account has none to renew or come back to, its buttons, and
 /// whether the web sells the plan in their place, where the app takes no
 /// payment.
 typedef PlanBlock = ({
   List<String> lines,
+  PlanOffer? offer,
   List<PlanButton> buttons,
   bool onWeb,
 });
@@ -145,14 +158,20 @@ PlanBlock planBlock(CreditsView credits, {DateTime? now}) {
   if (credits.plan?.state == PlanState.unknown) {
     return (
       lines: const ["Update lexe.bot to see the plan."],
+      offer: null,
       buttons: [],
       onWeb: false,
     );
   }
   String date(int at) => date_format.formatDay(at * 1000, now: now);
   final can = credits.can;
+  final starts = switch (credits.plan?.state) {
+    null || PlanState.broken => true,
+    _ => false,
+  };
   return (
     lines: _planLines(credits, date),
+    offer: starts ? _planOffer(credits.offer) : null,
     buttons: _planButtons(credits, date),
     onWeb:
         !takesPayment &&
@@ -212,17 +231,35 @@ int _daysUntil(int unixMs, DateTime now) {
   return date(at).difference(date(now.toLocal())).inDays;
 }
 
-/// Where the plan stands, or what it would be.
+/// The plan to start, from `offer`. Where the app takes no payment, its
+/// price a month alone: no months free, and no way to cancel.
+PlanOffer _planOffer(OfferView offer) {
+  final price = offer.planPrice;
+  final free = takesPayment ? offer.planFreeMonths : 0;
+  const cancel = "Cancel any time.";
+  return (
+    price: price,
+    covers: free == 0 ? "a month" : "for your first ${_months(free)} months",
+    after: switch (free) {
+      _ when !takesPayment => null,
+      0 => cancel,
+      _ => "Then $price a month. $cancel",
+    },
+    includes: [
+      "Your own cloud computer, storage included",
+      "${offer.allowance} to use each week",
+    ],
+  );
+}
+
+/// Where the plan stands, if the account has had one.
 List<String> _planLines(CreditsView credits, String Function(int at) date) {
   final first = _firstMonths(credits.offer);
-  final pitch =
-      "${credits.offer.planPrice} a month: your cloud computer, its "
-      "storage, and a weekly allowance of use.$first";
   final plan = credits.plan;
-  if (plan == null) return [pitch];
+  if (plan == null) return const [];
   final ended = "The plan ended on ${date(plan.paidUntil)}.";
   return switch (plan.state) {
-    PlanState.broken => [ended, pitch],
+    PlanState.broken => [ended],
     PlanState.lapsed => switch (plan.comeback) {
       null => [ended],
       final back => [
@@ -252,9 +289,11 @@ List<String> _planLines(CreditsView credits, String Function(int at) date) {
 String _firstMonths(OfferView offer) => switch (offer.planFreeMonths) {
   _ when !takesPayment => "",
   0 => "",
-  1 => " Your first two months for the price of one.",
-  final free => " Your first ${free + 1} months for the price of one.",
+  final free => " Your first ${_months(free)} months for the price of one.",
 };
+
+/// How many months a first payment buys with `free` free ones, in words.
+String _months(int free) => free == 1 ? "two" : "${free + 1}";
 
 /// What the user may do about the plan: stop or resume an active plan's
 /// renewal, pay by each method it may be paid by now, and manage a card
@@ -633,14 +672,7 @@ String expiredLine(PaymentView payment) => switch (payment.method) {
 String stripeLink(PaymentView? payment) => switch (payment) {
   null => "Manage on Stripe",
   PaymentView(price: null) => "Add the card on Stripe",
-  _ => "Pay on Stripe",
-};
-
-/// The line under a payment's link to Stripe's page: what the page waits
-/// for.
-String stripeWait(PaymentView payment) => switch (payment) {
-  PaymentView(price: null) => "This updates when your payment method is saved.",
-  _ => "This updates when the payment is done.",
+  _ => "Continue on Stripe",
 };
 
 /// Stripe's page to open now: a payment's or the portal's, once ready.

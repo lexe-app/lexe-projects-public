@@ -21,6 +21,15 @@ vi.mock("../ui/clipboard", () => ({
 
 const INVOICE = "lnbc250u1pmadeup";
 
+/** Each of `target`'s links and buttons: its name, then its kinds. */
+const controls = (target: HTMLElement) =>
+  [...target.querySelectorAll("a, button")].map((e) => [
+    e.textContent?.trim(),
+    ...["button", "wide", "secondary", "ghost", "sm"].filter((kind) =>
+      e.classList.contains(kind),
+    ),
+  ]);
+
 function payment(change: Partial<PaymentView> = {}): PaymentView {
   return {
     purpose: "top_up",
@@ -49,6 +58,55 @@ describe("a payment's panel", () => {
     ]);
     set({ payment: payment({ sats: 25_000 }) });
     expect(lines()).toContain("25,000 sats");
+  });
+
+  it("waits for a payment on Stripe's page, to check it or cancel", () => {
+    const url = "https://checkout.invalid/pay/1";
+    const ready = { kind: "ready", url, expires_at: 0 } as const;
+    const card = (change: Partial<PaymentView> = {}) =>
+      payment({ method: "card", state: ready, ...change });
+    const { target, lines, control, click, set } = render(PaymentPanel, {
+      payment: card({ purpose: "plan", months: 1 }),
+    });
+    /** Its link across the panel, over the wait and what may be done. */
+    const waits = (link: string) => {
+      expect(controls(target)).toEqual([
+        [link, "button", "wide"],
+        ["Check for updates", "secondary", "sm"],
+        ["Cancel", "ghost", "sm"],
+      ]);
+      expect(control(link).getAttribute("href")).toBe(url);
+      expect(target.querySelector(".busy .spinner")).not.toBeNull();
+      expect(lines()).toEqual(["Waiting for Stripe…"]);
+    };
+    waits("Continue on Stripe");
+    click("Check for updates");
+    click("Cancel");
+    expect(sent).toEqual([
+      { kind: "check_payment" },
+      { kind: "dismiss_payment" },
+    ]);
+
+    // A top-up waits the same, and a card saved alone.
+    set({ payment: card() });
+    waits("Continue on Stripe");
+    set({ payment: card({ purpose: "plan", price: null }) });
+    waits("Add the card on Stripe");
+  });
+
+  it("opens the portal's page, to close", () => {
+    const url = "https://portal.invalid/";
+    const { target, lines, control, click } = render(PaymentPanel, {
+      portal: { kind: "ready", url },
+    });
+    expect(controls(target)).toEqual([
+      ["Manage on Stripe", "button"],
+      ["Close", "ghost", "sm"],
+    ]);
+    expect(control("Manage on Stripe").getAttribute("href")).toBe(url);
+    expect(lines()).toEqual([]);
+    click("Close");
+    expect(sent).toEqual([{ kind: "dismiss_payment" }]);
   });
 
   it("checks a charge with no answer again, or closes it", () => {
