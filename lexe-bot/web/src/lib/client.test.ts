@@ -10,6 +10,8 @@ const wasm = vi.hoisted(() => ({
   dollarWords: () => "",
   topUpCreditWords: () => "",
   qrCode: () => null,
+  countries: () => [],
+  zoneView: () => null,
   Client: {
     dev: vi.fn(() => "dev"),
     staging: vi.fn(() => "staging"),

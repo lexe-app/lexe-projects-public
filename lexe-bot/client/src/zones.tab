@@ -1,0 +1,835 @@
+# Every country with its time zones, for `zones.rs`. Fields are separated by
+# tabs.
+#
+# A country, by its name in English, is a line of its ISO 3166 code and its
+# name. One whose clocks don't all agree from 2026-12-16 on has a third field,
+# what its parts are called. Its indented lines follow:
+#
+# zone    An IANA time zone, its name in English, and any more of the
+#         country's zones, or older names of one, whose clocks agree with it.
+# common  A `zone` that people know by its name.
+# place   A part of the country: its `zone` or `common`, and the part's name.
+#
+# From tzdb 2026f's zone.tab and CLDR's names, but for the parts' names, which
+# are written by hand.
+AF	Afghanistan
+	zone	Asia/Kabul	Afghanistan Time
+AX	Åland Islands
+	zone	Europe/Mariehamn	Eastern European Time
+AL	Albania
+	zone	Europe/Tirane	Central European Time
+DZ	Algeria
+	zone	Africa/Algiers	Central European Standard Time
+AS	American Samoa
+	zone	Pacific/Pago_Pago	Samoa Standard Time	Pacific/Samoa US/Samoa
+AD	Andorra
+	zone	Europe/Andorra	Central European Time
+AO	Angola
+	zone	Africa/Luanda	West Africa Standard Time
+AI	Anguilla
+	zone	America/Anguilla	Atlantic Standard Time
+AQ	Antarctica	Station
+	zone	Antarctica/Casey	Australian Western Standard Time
+	zone	Antarctica/Davis	Davis Time
+	zone	Antarctica/DumontDUrville	Dumont-d’Urville Time
+	zone	Antarctica/Mawson	Mawson Time
+	zone	Antarctica/McMurdo	New Zealand Time
+	zone	Antarctica/Palmer	Palmer Time
+	zone	Antarctica/Rothera	Rothera Time
+	zone	Antarctica/Syowa	Syowa Time
+	zone	Antarctica/Troll	Troll Time
+	zone	Antarctica/Vostok	Vostok Time
+	place	Antarctica/Casey	Casey
+	place	Antarctica/Davis	Davis
+	place	Antarctica/DumontDUrville	Dumont d'Urville
+	place	Antarctica/Mawson	Mawson
+	place	Antarctica/McMurdo	McMurdo and the South Pole
+	place	Antarctica/Palmer	Palmer
+	place	Antarctica/Rothera	Rothera
+	place	Antarctica/Syowa	Syowa
+	place	Antarctica/Troll	Troll
+	place	Antarctica/Vostok	Vostok
+AG	Antigua & Barbuda
+	zone	America/Antigua	Atlantic Standard Time
+AR	Argentina
+	zone	America/Argentina/Buenos_Aires	Argentina Standard Time	America/Buenos_Aires America/Argentina/Cordoba America/Cordoba America/Rosario America/Argentina/Salta America/Argentina/Jujuy America/Jujuy America/Argentina/Tucuman America/Argentina/Catamarca America/Argentina/ComodRivadavia America/Catamarca America/Argentina/La_Rioja America/Argentina/San_Juan America/Argentina/Mendoza America/Mendoza America/Argentina/San_Luis America/Argentina/Rio_Gallegos America/Argentina/Ushuaia
+AM	Armenia
+	zone	Asia/Yerevan	Armenia Standard Time
+AW	Aruba
+	zone	America/Aruba	Atlantic Standard Time
+AU	Australia	State or territory
+	zone	Australia/Sydney	Eastern Australia Time	Australia/ACT Australia/Canberra Australia/NSW Antarctica/Macquarie
+	zone	Australia/Broken_Hill	Central Australia Time	Australia/Yancowinna
+	zone	Australia/Lord_Howe	Lord Howe Time	Australia/LHI
+	zone	Australia/Darwin	Australian Central Standard Time	Australia/North
+	zone	Australia/Brisbane	Australian Eastern Standard Time	Australia/Queensland Australia/Lindeman
+	zone	Australia/Adelaide	Central Australia Time	Australia/South
+	zone	Australia/Hobart	Eastern Australia Time	Australia/Currie Australia/Tasmania
+	zone	Australia/Melbourne	Eastern Australia Time	Australia/Victoria
+	zone	Australia/Perth	Australian Western Standard Time	Australia/West
+	zone	Australia/Eucla	Australian Central Western Standard Time
+	place	Australia/Sydney	Australian Capital Territory
+	place	Australia/Sydney	New South Wales
+	place	Australia/Broken_Hill	New South Wales (Broken Hill)
+	place	Australia/Lord_Howe	Lord Howe Island
+	place	Australia/Darwin	Northern Territory
+	place	Australia/Brisbane	Queensland
+	place	Australia/Adelaide	South Australia
+	place	Australia/Hobart	Tasmania
+	place	Australia/Melbourne	Victoria
+	place	Australia/Perth	Western Australia
+	place	Australia/Eucla	Western Australia (Eucla)
+AT	Austria
+	zone	Europe/Vienna	Central European Time
+AZ	Azerbaijan
+	zone	Asia/Baku	Azerbaijan Standard Time
+BS	Bahamas
+	zone	America/Nassau	Eastern Time
+BH	Bahrain
+	zone	Asia/Bahrain	Arabian Standard Time
+BD	Bangladesh
+	zone	Asia/Dhaka	Bangladesh Standard Time	Asia/Dacca
+BB	Barbados
+	zone	America/Barbados	Atlantic Standard Time
+BY	Belarus
+	zone	Europe/Minsk	Moscow Standard Time
+BE	Belgium
+	zone	Europe/Brussels	Central European Time	CET MET
+BZ	Belize
+	zone	America/Belize	Central Standard Time
+BJ	Benin
+	zone	Africa/Porto-Novo	West Africa Standard Time
+BM	Bermuda
+	zone	Atlantic/Bermuda	Atlantic Time
+BT	Bhutan
+	zone	Asia/Thimphu	Bhutan Time	Asia/Thimbu
+BO	Bolivia
+	zone	America/La_Paz	Bolivia Time
+BA	Bosnia & Herzegovina
+	zone	Europe/Sarajevo	Central European Time
+BW	Botswana
+	zone	Africa/Gaborone	Central Africa Time
+BR	Brazil	State
+	zone	America/Rio_Branco	Acre Standard Time	America/Porto_Acre Brazil/Acre
+	zone	America/Maceio	Brasilia Standard Time	America/Santarem
+	zone	America/Belem	Brasilia Standard Time
+	zone	America/Manaus	Amazon Standard Time	Brazil/West
+	zone	America/Eirunepe	Acre Standard Time
+	zone	America/Bahia	Brasilia Standard Time
+	zone	America/Fortaleza	Brasilia Standard Time
+	zone	America/Sao_Paulo	Brasilia Standard Time	Brazil/East
+	zone	America/Noronha	Fernando de Noronha Standard Time	Brazil/DeNoronha
+	zone	America/Cuiaba	Amazon Standard Time
+	zone	America/Campo_Grande	Amazon Standard Time
+	zone	America/Recife	Brasilia Standard Time
+	zone	America/Porto_Velho	Amazon Standard Time
+	zone	America/Boa_Vista	Amazon Standard Time
+	zone	America/Araguaina	Brasilia Standard Time
+	place	America/Rio_Branco	Acre
+	place	America/Maceio	Alagoas
+	place	America/Belem	Amapá
+	place	America/Manaus	Amazonas
+	place	America/Eirunepe	Amazonas (west)
+	place	America/Bahia	Bahia
+	place	America/Fortaleza	Ceará
+	place	America/Sao_Paulo	Distrito Federal
+	place	America/Sao_Paulo	Espírito Santo
+	place	America/Noronha	Fernando de Noronha
+	place	America/Sao_Paulo	Goiás
+	place	America/Fortaleza	Maranhão
+	place	America/Cuiaba	Mato Grosso
+	place	America/Campo_Grande	Mato Grosso do Sul
+	place	America/Sao_Paulo	Minas Gerais
+	place	America/Belem	Pará
+	place	America/Fortaleza	Paraíba
+	place	America/Sao_Paulo	Paraná
+	place	America/Recife	Pernambuco
+	place	America/Fortaleza	Piauí
+	place	America/Sao_Paulo	Rio de Janeiro
+	place	America/Fortaleza	Rio Grande do Norte
+	place	America/Sao_Paulo	Rio Grande do Sul
+	place	America/Porto_Velho	Rondônia
+	place	America/Boa_Vista	Roraima
+	place	America/Sao_Paulo	Santa Catarina
+	place	America/Sao_Paulo	São Paulo
+	place	America/Maceio	Sergipe
+	place	America/Araguaina	Tocantins
+IO	British Indian Ocean Territory
+	zone	Indian/Chagos	Indian Ocean Time
+VG	British Virgin Islands
+	zone	America/Tortola	Atlantic Standard Time
+BN	Brunei
+	zone	Asia/Brunei	Brunei Darussalam Time
+BG	Bulgaria
+	zone	Europe/Sofia	Eastern European Time
+BF	Burkina Faso
+	zone	Africa/Ouagadougou	Greenwich Mean Time
+BI	Burundi
+	zone	Africa/Bujumbura	Central Africa Time
+KH	Cambodia
+	zone	Asia/Phnom_Penh	Indochina Time
+CM	Cameroon
+	zone	Africa/Douala	West Africa Standard Time
+CA	Canada	Province or territory
+	zone	America/Edmonton	Mountain Time	America/Yellowknife Canada/Mountain America/Inuvik
+	zone	America/Vancouver	Pacific Time	Canada/Pacific America/Creston America/Dawson_Creek America/Fort_Nelson
+	zone	America/Winnipeg	Central Time	America/Rainy_River Canada/Central America/Atikokan America/Coral_Harbour
+	zone	America/Moncton	Atlantic Time	America/Glace_Bay
+	zone	America/St_Johns	Newfoundland Time	Canada/Newfoundland
+	zone	America/Goose_Bay	Atlantic Time
+	zone	America/Halifax	Atlantic Time	Canada/Atlantic
+	zone	America/Rankin_Inlet	Central Time	America/Resolute
+	zone	America/Iqaluit	Eastern Time	America/Pangnirtung
+	zone	America/Cambridge_Bay	Mountain Time
+	zone	America/Toronto	Eastern Time	America/Montreal America/Nipigon America/Thunder_Bay Canada/Eastern
+	zone	America/Blanc-Sablon	Atlantic Standard Time
+	zone	America/Regina	Central Standard Time	Canada/Saskatchewan America/Swift_Current
+	zone	America/Whitehorse	Yukon Time	Canada/Yukon America/Dawson
+	place	America/Edmonton	Alberta
+	place	America/Vancouver	British Columbia
+	place	America/Edmonton	British Columbia (southeast)
+	place	America/Winnipeg	Manitoba
+	place	America/Moncton	New Brunswick
+	place	America/St_Johns	Newfoundland
+	place	America/Goose_Bay	Labrador
+	place	America/Edmonton	Northwest Territories
+	place	America/Halifax	Nova Scotia
+	place	America/Rankin_Inlet	Nunavut (central)
+	place	America/Iqaluit	Nunavut (east)
+	place	America/Cambridge_Bay	Nunavut (west)
+	place	America/Toronto	Ontario
+	place	America/Winnipeg	Ontario (northwest)
+	place	America/Halifax	Prince Edward Island
+	place	America/Toronto	Quebec
+	place	America/Blanc-Sablon	Quebec (Lower North Shore)
+	place	America/Regina	Saskatchewan
+	place	America/Whitehorse	Yukon
+CV	Cape Verde
+	zone	Atlantic/Cape_Verde	Cape Verde Standard Time
+BQ	Caribbean Netherlands
+	zone	America/Kralendijk	Atlantic Standard Time
+KY	Cayman Islands
+	zone	America/Cayman	Eastern Standard Time
+CF	Central African Republic
+	zone	Africa/Bangui	West Africa Standard Time
+TD	Chad
+	zone	Africa/Ndjamena	West Africa Standard Time
+CL	Chile	Area
+	zone	America/Santiago	Chile Time	Chile/Continental
+	zone	America/Coyhaique	Coyhaique Time
+	zone	America/Punta_Arenas	Punta Arenas Time
+	zone	Pacific/Easter	Easter Island Time	Chile/EasterIsland
+	place	America/Santiago	Most of Chile
+	place	America/Coyhaique	Aysén
+	place	America/Punta_Arenas	Magallanes
+	place	Pacific/Easter	Easter Island
+CN	China	Area
+	zone	Asia/Shanghai	China Standard Time	Asia/Chongqing Asia/Chungking Asia/Harbin PRC
+	zone	Asia/Urumqi	Urumqi Time	Asia/Kashgar
+	place	Asia/Shanghai	All of China (Beijing Time)
+	place	Asia/Urumqi	Xinjiang (local time)
+CX	Christmas Island
+	zone	Indian/Christmas	Christmas Island Time
+CC	Cocos (Keeling) Islands
+	zone	Indian/Cocos	Cocos Islands Time
+CO	Colombia
+	zone	America/Bogota	Colombia Standard Time
+KM	Comoros
+	zone	Indian/Comoro	East Africa Time
+CG	Congo - Brazzaville
+	zone	Africa/Brazzaville	West Africa Standard Time
+CD	Congo - Kinshasa	Area
+	zone	Africa/Kinshasa	West Africa Standard Time
+	zone	Africa/Lubumbashi	Central Africa Time
+	place	Africa/Kinshasa	West (Kinshasa)
+	place	Africa/Lubumbashi	East (Lubumbashi)
+CK	Cook Islands
+	zone	Pacific/Rarotonga	Cook Islands Standard Time
+CR	Costa Rica
+	zone	America/Costa_Rica	Central Standard Time
+CI	Côte d’Ivoire
+	zone	Africa/Abidjan	Greenwich Mean Time
+HR	Croatia
+	zone	Europe/Zagreb	Central European Time
+CU	Cuba
+	zone	America/Havana	Cuba Time	Cuba
+CW	Curaçao
+	zone	America/Curacao	Atlantic Standard Time
+CY	Cyprus
+	zone	Asia/Nicosia	Eastern European Time	Europe/Nicosia Asia/Famagusta
+CZ	Czechia
+	zone	Europe/Prague	Central European Time
+DK	Denmark
+	zone	Europe/Copenhagen	Central European Time
+DJ	Djibouti
+	zone	Africa/Djibouti	East Africa Time
+DM	Dominica
+	zone	America/Dominica	Atlantic Standard Time
+DO	Dominican Republic
+	zone	America/Santo_Domingo	Atlantic Standard Time
+EC	Ecuador	Area
+	zone	America/Guayaquil	Ecuador Time
+	zone	Pacific/Galapagos	Galapagos Time
+	place	America/Guayaquil	Mainland
+	place	Pacific/Galapagos	Galápagos Islands
+EG	Egypt
+	zone	Africa/Cairo	Eastern European Time	Egypt
+SV	El Salvador
+	zone	America/El_Salvador	Central Standard Time
+GQ	Equatorial Guinea
+	zone	Africa/Malabo	West Africa Standard Time
+ER	Eritrea
+	zone	Africa/Asmara	East Africa Time	Africa/Asmera
+EE	Estonia
+	zone	Europe/Tallinn	Eastern European Time
+SZ	Eswatini
+	zone	Africa/Mbabane	South Africa Standard Time
+ET	Ethiopia
+	zone	Africa/Addis_Ababa	East Africa Time
+FK	Falkland Islands
+	zone	Atlantic/Stanley	Falkland Islands Standard Time
+FO	Faroe Islands
+	zone	Atlantic/Faroe	Western European Time	Atlantic/Faeroe
+FJ	Fiji
+	zone	Pacific/Fiji	Fiji Standard Time
+FI	Finland
+	zone	Europe/Helsinki	Eastern European Time
+FR	France
+	zone	Europe/Paris	Central European Time
+GF	French Guiana
+	zone	America/Cayenne	French Guiana Time
+PF	French Polynesia	Area
+	zone	Pacific/Tahiti	Tahiti Time
+	zone	Pacific/Marquesas	Marquesas Time
+	zone	Pacific/Gambier	Gambier Time
+	place	Pacific/Tahiti	Tahiti and the Society Islands
+	place	Pacific/Marquesas	Marquesas Islands
+	place	Pacific/Gambier	Gambier Islands
+TF	French Southern Territories
+	zone	Indian/Kerguelen	French Southern & Antarctic Time
+GA	Gabon
+	zone	Africa/Libreville	West Africa Standard Time
+GM	Gambia
+	zone	Africa/Banjul	Greenwich Mean Time
+GE	Georgia
+	zone	Asia/Tbilisi	Georgia Standard Time
+DE	Germany
+	zone	Europe/Berlin	Central European Time	Europe/Busingen
+GH	Ghana
+	zone	Africa/Accra	Greenwich Mean Time
+GI	Gibraltar
+	zone	Europe/Gibraltar	Central European Time
+GR	Greece
+	zone	Europe/Athens	Eastern European Time	EET
+GL	Greenland	Area
+	zone	America/Nuuk	Greenland Time	America/Godthab
+	zone	America/Scoresbysund	Greenland Time
+	zone	America/Danmarkshavn	Greenwich Mean Time
+	zone	America/Thule	Atlantic Time
+	place	America/Nuuk	Most of Greenland
+	place	America/Scoresbysund	Ittoqqortoormiit
+	place	America/Danmarkshavn	Northeast (Danmarkshavn)
+	place	America/Thule	Pituffik
+GD	Grenada
+	zone	America/Grenada	Atlantic Standard Time
+GP	Guadeloupe
+	zone	America/Guadeloupe	Atlantic Standard Time
+GU	Guam
+	zone	Pacific/Guam	Chamorro Standard Time
+GT	Guatemala
+	zone	America/Guatemala	Central Standard Time
+GG	Guernsey
+	zone	Europe/Guernsey	Guernsey Time
+GN	Guinea
+	zone	Africa/Conakry	Greenwich Mean Time
+GW	Guinea-Bissau
+	zone	Africa/Bissau	Greenwich Mean Time
+GY	Guyana
+	zone	America/Guyana	Guyana Time
+HT	Haiti
+	zone	America/Port-au-Prince	Eastern Time
+HN	Honduras
+	zone	America/Tegucigalpa	Central Standard Time
+HK	Hong Kong SAR China
+	zone	Asia/Hong_Kong	Hong Kong Standard Time	Hongkong
+HU	Hungary
+	zone	Europe/Budapest	Central European Time
+IS	Iceland
+	zone	Atlantic/Reykjavik	Greenwich Mean Time	Iceland
+IN	India
+	zone	Asia/Kolkata	India Standard Time	Asia/Calcutta
+ID	Indonesia	Area
+	zone	Asia/Jakarta	Western Indonesia Time
+	zone	Asia/Pontianak	Western Indonesia Time
+	zone	Asia/Makassar	Central Indonesia Time	Asia/Ujung_Pandang
+	zone	Asia/Jayapura	Eastern Indonesia Time
+	place	Asia/Jakarta	Java and Sumatra
+	place	Asia/Pontianak	Kalimantan (west and central)
+	place	Asia/Makassar	Kalimantan (north, east and south)
+	place	Asia/Makassar	Bali, Nusa Tenggara and Sulawesi
+	place	Asia/Jayapura	Maluku and Papua
+IR	Iran
+	zone	Asia/Tehran	Iran Standard Time	Iran
+IQ	Iraq
+	zone	Asia/Baghdad	Arabian Standard Time
+IE	Ireland
+	zone	Europe/Dublin	Ireland Time	Eire
+IM	Isle of Man
+	zone	Europe/Isle_of_Man	Isle of Man Time
+IL	Israel
+	zone	Asia/Jerusalem	Israel Time	Asia/Tel_Aviv Israel
+IT	Italy
+	zone	Europe/Rome	Central European Time
+JM	Jamaica
+	zone	America/Jamaica	Eastern Standard Time	Jamaica
+JP	Japan
+	zone	Asia/Tokyo	Japan Standard Time	Japan
+JE	Jersey
+	zone	Europe/Jersey	Jersey Time
+JO	Jordan
+	zone	Asia/Amman	Jordan Time
+KZ	Kazakhstan
+	zone	Asia/Almaty	Kazakhstan Time	Asia/Qyzylorda Asia/Qostanay Asia/Aqtobe Asia/Aqtau Asia/Atyrau Asia/Oral
+KE	Kenya
+	zone	Africa/Nairobi	East Africa Time
+KI	Kiribati	Area
+	zone	Pacific/Tarawa	Gilbert Islands Time
+	zone	Pacific/Kanton	Phoenix Islands Time	Pacific/Enderbury
+	zone	Pacific/Kiritimati	Line Islands Time
+	place	Pacific/Tarawa	Gilbert Islands
+	place	Pacific/Kanton	Phoenix Islands
+	place	Pacific/Kiritimati	Line Islands
+KW	Kuwait
+	zone	Asia/Kuwait	Arabian Standard Time
+KG	Kyrgyzstan
+	zone	Asia/Bishkek	Kyrgyzstan Time
+LA	Laos
+	zone	Asia/Vientiane	Indochina Time
+LV	Latvia
+	zone	Europe/Riga	Eastern European Time
+LB	Lebanon
+	zone	Asia/Beirut	Eastern European Time
+LS	Lesotho
+	zone	Africa/Maseru	South Africa Standard Time
+LR	Liberia
+	zone	Africa/Monrovia	Greenwich Mean Time
+LY	Libya
+	zone	Africa/Tripoli	Eastern European Standard Time	Libya
+LI	Liechtenstein
+	zone	Europe/Vaduz	Central European Time
+LT	Lithuania
+	zone	Europe/Vilnius	Eastern European Time
+LU	Luxembourg
+	zone	Europe/Luxembourg	Central European Time
+MO	Macao SAR China
+	zone	Asia/Macau	China Standard Time	Asia/Macao
+MG	Madagascar
+	zone	Indian/Antananarivo	East Africa Time
+MW	Malawi
+	zone	Africa/Blantyre	Central Africa Time
+MY	Malaysia
+	zone	Asia/Kuala_Lumpur	Malaysia Time	Asia/Kuching
+MV	Maldives
+	zone	Indian/Maldives	Maldives Time
+ML	Mali
+	zone	Africa/Bamako	Greenwich Mean Time	Africa/Timbuktu
+MT	Malta
+	zone	Europe/Malta	Central European Time
+MH	Marshall Islands
+	zone	Pacific/Majuro	Marshall Islands Time	Pacific/Kwajalein Kwajalein
+MQ	Martinique
+	zone	America/Martinique	Atlantic Standard Time
+MR	Mauritania
+	zone	Africa/Nouakchott	Greenwich Mean Time
+MU	Mauritius
+	zone	Indian/Mauritius	Mauritius Standard Time
+YT	Mayotte
+	zone	Indian/Mayotte	East Africa Time
+MX	Mexico	State
+	zone	America/Mexico_City	Central Standard Time	Mexico/General
+	zone	America/Tijuana	Pacific Time	America/Ensenada America/Santa_Isabel Mexico/BajaNorte
+	zone	America/Mazatlan	Mexican Pacific Standard Time	Mexico/BajaSur
+	zone	America/Merida	Central Standard Time
+	zone	America/Chihuahua	Central Standard Time
+	zone	America/Ciudad_Juarez	Mountain Time
+	zone	America/Ojinaga	Central Time
+	zone	America/Monterrey	Central Standard Time
+	zone	America/Matamoros	Central Time
+	zone	America/Bahia_Banderas	Central Standard Time
+	zone	America/Cancun	Eastern Standard Time
+	zone	America/Hermosillo	Mexican Pacific Standard Time
+	place	America/Mexico_City	Aguascalientes
+	place	America/Tijuana	Baja California
+	place	America/Mazatlan	Baja California Sur
+	place	America/Merida	Campeche
+	place	America/Mexico_City	Chiapas
+	place	America/Chihuahua	Chihuahua
+	place	America/Ciudad_Juarez	Chihuahua (Ciudad Juárez)
+	place	America/Ojinaga	Chihuahua (Ojinaga)
+	place	America/Monterrey	Coahuila
+	place	America/Matamoros	Coahuila (US border)
+	place	America/Mexico_City	Colima
+	place	America/Monterrey	Durango
+	place	America/Mexico_City	Guanajuato
+	place	America/Mexico_City	Guerrero
+	place	America/Mexico_City	Hidalgo
+	place	America/Mexico_City	Jalisco
+	place	America/Mexico_City	Mexico City
+	place	America/Mexico_City	Michoacán
+	place	America/Mexico_City	Morelos
+	place	America/Mazatlan	Nayarit
+	place	America/Bahia_Banderas	Nayarit (Bahía de Banderas)
+	place	America/Monterrey	Nuevo León
+	place	America/Matamoros	Nuevo León (US border)
+	place	America/Mexico_City	Oaxaca
+	place	America/Mexico_City	Puebla
+	place	America/Mexico_City	Querétaro
+	place	America/Cancun	Quintana Roo
+	place	America/Mexico_City	San Luis Potosí
+	place	America/Mazatlan	Sinaloa
+	place	America/Hermosillo	Sonora
+	place	America/Mexico_City	State of Mexico
+	place	America/Mexico_City	Tabasco
+	place	America/Monterrey	Tamaulipas
+	place	America/Matamoros	Tamaulipas (US border)
+	place	America/Mexico_City	Tlaxcala
+	place	America/Mexico_City	Veracruz
+	place	America/Merida	Yucatán
+	place	America/Mexico_City	Zacatecas
+FM	Micronesia	Area
+	zone	Pacific/Chuuk	Chuuk Time	Pacific/Truk Pacific/Yap
+	zone	Pacific/Pohnpei	Ponape Time	Pacific/Ponape
+	zone	Pacific/Kosrae	Kosrae Time
+	place	Pacific/Chuuk	Chuuk and Yap
+	place	Pacific/Pohnpei	Pohnpei
+	place	Pacific/Kosrae	Kosrae
+MD	Moldova
+	zone	Europe/Chisinau	Eastern European Time	Europe/Tiraspol
+MC	Monaco
+	zone	Europe/Monaco	Central European Time
+MN	Mongolia	Area
+	zone	Asia/Ulaanbaatar	Ulaanbaatar Standard Time	Asia/Choibalsan Asia/Ulan_Bator
+	zone	Asia/Hovd	Hovd Standard Time
+	place	Asia/Ulaanbaatar	Most of Mongolia
+	place	Asia/Hovd	Bayan-Ölgii, Khovd and Uvs
+ME	Montenegro
+	zone	Europe/Podgorica	Central European Time
+MS	Montserrat
+	zone	America/Montserrat	Atlantic Standard Time
+MA	Morocco
+	zone	Africa/Casablanca	Morocco Time
+MZ	Mozambique
+	zone	Africa/Maputo	Central Africa Time
+MM	Myanmar (Burma)
+	zone	Asia/Yangon	Myanmar Time	Asia/Rangoon
+NA	Namibia
+	zone	Africa/Windhoek	Central Africa Time
+NR	Nauru
+	zone	Pacific/Nauru	Nauru Time
+NP	Nepal
+	zone	Asia/Kathmandu	Nepal Time	Asia/Katmandu
+NL	Netherlands
+	zone	Europe/Amsterdam	Central European Time
+NC	New Caledonia
+	zone	Pacific/Noumea	New Caledonia Standard Time
+NZ	New Zealand	Area
+	zone	Pacific/Auckland	New Zealand Time	Antarctica/South_Pole NZ
+	zone	Pacific/Chatham	Chatham Time	NZ-CHAT
+	place	Pacific/Auckland	North and South Islands
+	place	Pacific/Chatham	Chatham Islands
+NI	Nicaragua
+	zone	America/Managua	Central Standard Time
+NE	Niger
+	zone	Africa/Niamey	West Africa Standard Time
+NG	Nigeria
+	zone	Africa/Lagos	West Africa Standard Time
+NU	Niue
+	zone	Pacific/Niue	Niue Time
+NF	Norfolk Island
+	zone	Pacific/Norfolk	Norfolk Island Time
+KP	North Korea
+	zone	Asia/Pyongyang	Korean Standard Time
+MK	North Macedonia
+	zone	Europe/Skopje	Central European Time
+MP	Northern Mariana Islands
+	zone	Pacific/Saipan	Chamorro Standard Time
+NO	Norway
+	zone	Europe/Oslo	Central European Time
+OM	Oman
+	zone	Asia/Muscat	Gulf Standard Time
+PK	Pakistan
+	zone	Asia/Karachi	Pakistan Standard Time
+PW	Palau
+	zone	Pacific/Palau	Palau Time
+PS	Palestinian Territories
+	zone	Asia/Gaza	Eastern European Time	Asia/Hebron
+PA	Panama
+	zone	America/Panama	Eastern Standard Time	EST
+PG	Papua New Guinea	Area
+	zone	Pacific/Port_Moresby	Papua New Guinea Time
+	zone	Pacific/Bougainville	Bougainville Time
+	place	Pacific/Port_Moresby	Most of Papua New Guinea
+	place	Pacific/Bougainville	Bougainville
+PY	Paraguay
+	zone	America/Asuncion	Paraguay Time
+PE	Peru
+	zone	America/Lima	Peru Standard Time
+PH	Philippines
+	zone	Asia/Manila	Philippine Standard Time
+PN	Pitcairn Islands
+	zone	Pacific/Pitcairn	Pitcairn Time
+PL	Poland
+	zone	Europe/Warsaw	Central European Time	Poland
+PT	Portugal	Area
+	zone	Europe/Lisbon	Western European Time	Portugal WET
+	zone	Atlantic/Madeira	Western European Time
+	zone	Atlantic/Azores	Azores Time
+	place	Europe/Lisbon	Mainland
+	place	Atlantic/Madeira	Madeira
+	place	Atlantic/Azores	Azores
+PR	Puerto Rico
+	zone	America/Puerto_Rico	Atlantic Standard Time
+QA	Qatar
+	zone	Asia/Qatar	Arabian Standard Time
+RE	Réunion
+	zone	Indian/Reunion	Réunion Time
+RO	Romania
+	zone	Europe/Bucharest	Eastern European Time
+RU	Russia	Area
+	zone	Europe/Kaliningrad	Eastern European Standard Time
+	zone	Europe/Moscow	Moscow Standard Time	W-SU Europe/Kirov Europe/Volgograd
+	zone	Europe/Samara	Samara Standard Time	Europe/Astrakhan Europe/Saratov Europe/Ulyanovsk
+	zone	Asia/Yekaterinburg	Yekaterinburg Standard Time
+	zone	Asia/Omsk	Omsk Standard Time
+	zone	Asia/Krasnoyarsk	Krasnoyarsk Standard Time	Asia/Novosibirsk Asia/Barnaul Asia/Tomsk Asia/Novokuznetsk
+	zone	Asia/Irkutsk	Irkutsk Standard Time
+	zone	Asia/Yakutsk	Yakutsk Standard Time	Asia/Chita Asia/Khandyga
+	zone	Asia/Vladivostok	Vladivostok Standard Time	Asia/Ust-Nera
+	zone	Asia/Magadan	Magadan Standard Time	Asia/Sakhalin Asia/Srednekolymsk
+	zone	Asia/Kamchatka	Petropavlovsk-Kamchatski Standard Time	Asia/Anadyr
+	place	Europe/Kaliningrad	Kaliningrad
+	place	Europe/Moscow	Moscow, St. Petersburg and most of the west
+	place	Europe/Samara	Samara, Saratov, Astrakhan, Udmurtia
+	place	Asia/Yekaterinburg	Yekaterinburg and the Urals
+	place	Asia/Omsk	Omsk
+	place	Asia/Krasnoyarsk	Novosibirsk, Krasnoyarsk, Altai, Tomsk
+	place	Asia/Irkutsk	Irkutsk and Buryatia
+	place	Asia/Yakutsk	Yakutsk and Chita
+	place	Asia/Vladivostok	Vladivostok and Khabarovsk
+	place	Asia/Magadan	Magadan and Sakhalin
+	place	Asia/Kamchatka	Kamchatka and Chukotka
+RW	Rwanda
+	zone	Africa/Kigali	Central Africa Time
+WS	Samoa
+	zone	Pacific/Apia	Apia Standard Time
+SM	San Marino
+	zone	Europe/San_Marino	Central European Time
+ST	São Tomé & Príncipe
+	zone	Africa/Sao_Tome	Greenwich Mean Time
+SA	Saudi Arabia
+	zone	Asia/Riyadh	Arabian Standard Time
+SN	Senegal
+	zone	Africa/Dakar	Greenwich Mean Time
+RS	Serbia
+	zone	Europe/Belgrade	Central European Time
+SC	Seychelles
+	zone	Indian/Mahe	Seychelles Time
+SL	Sierra Leone
+	zone	Africa/Freetown	Greenwich Mean Time
+SG	Singapore
+	zone	Asia/Singapore	Singapore Standard Time	Singapore
+SX	Sint Maarten
+	zone	America/Lower_Princes	Atlantic Standard Time
+SK	Slovakia
+	zone	Europe/Bratislava	Central European Time
+SI	Slovenia
+	zone	Europe/Ljubljana	Central European Time
+SB	Solomon Islands
+	zone	Pacific/Guadalcanal	Solomon Islands Time
+SO	Somalia
+	zone	Africa/Mogadishu	East Africa Time
+ZA	South Africa
+	zone	Africa/Johannesburg	South Africa Standard Time
+GS	South Georgia & South Sandwich Islands
+	zone	Atlantic/South_Georgia	South Georgia Time
+KR	South Korea
+	zone	Asia/Seoul	Korean Standard Time	ROK
+SS	South Sudan
+	zone	Africa/Juba	Central Africa Time
+ES	Spain	Area
+	zone	Europe/Madrid	Central European Time
+	zone	Atlantic/Canary	Western European Time
+	zone	Africa/Ceuta	Central European Time
+	place	Europe/Madrid	Mainland and Balearic Islands
+	place	Atlantic/Canary	Canary Islands
+	place	Africa/Ceuta	Ceuta and Melilla
+LK	Sri Lanka
+	zone	Asia/Colombo	India Standard Time
+BL	St. Barthélemy
+	zone	America/St_Barthelemy	Atlantic Standard Time
+SH	St. Helena
+	zone	Atlantic/St_Helena	Greenwich Mean Time
+KN	St. Kitts & Nevis
+	zone	America/St_Kitts	Atlantic Standard Time
+LC	St. Lucia
+	zone	America/St_Lucia	Atlantic Standard Time
+MF	St. Martin
+	zone	America/Marigot	Atlantic Standard Time
+PM	St. Pierre & Miquelon
+	zone	America/Miquelon	St. Pierre & Miquelon Time
+VC	St. Vincent & Grenadines
+	zone	America/St_Vincent	Atlantic Standard Time
+SD	Sudan
+	zone	Africa/Khartoum	Central Africa Time
+SR	Suriname
+	zone	America/Paramaribo	Suriname Time
+SJ	Svalbard & Jan Mayen
+	zone	Arctic/Longyearbyen	Central European Time	Atlantic/Jan_Mayen
+SE	Sweden
+	zone	Europe/Stockholm	Central European Time
+CH	Switzerland
+	zone	Europe/Zurich	Central European Time
+SY	Syria
+	zone	Asia/Damascus	Syria Time
+TW	Taiwan
+	zone	Asia/Taipei	Taipei Standard Time	ROC
+TJ	Tajikistan
+	zone	Asia/Dushanbe	Tajikistan Time
+TZ	Tanzania
+	zone	Africa/Dar_es_Salaam	East Africa Time
+TH	Thailand
+	zone	Asia/Bangkok	Indochina Time
+TL	Timor-Leste
+	zone	Asia/Dili	East Timor Time
+TG	Togo
+	zone	Africa/Lome	Greenwich Mean Time
+TK	Tokelau
+	zone	Pacific/Fakaofo	Tokelau Time
+TO	Tonga
+	zone	Pacific/Tongatapu	Tonga Standard Time
+TT	Trinidad & Tobago
+	zone	America/Port_of_Spain	Atlantic Standard Time
+TN	Tunisia
+	zone	Africa/Tunis	Central European Standard Time
+TR	Türkiye
+	zone	Europe/Istanbul	Türkiye Time	Asia/Istanbul Turkey
+TM	Turkmenistan
+	zone	Asia/Ashgabat	Turkmenistan Standard Time	Asia/Ashkhabad
+TC	Turks & Caicos Islands
+	zone	America/Grand_Turk	Eastern Time
+TV	Tuvalu
+	zone	Pacific/Funafuti	Tuvalu Time
+UM	U.S. Outlying Islands	Area
+	zone	Pacific/Midway	Samoa Standard Time
+	zone	Pacific/Wake	Wake Island Time
+	place	Pacific/Midway	Midway
+	place	Pacific/Wake	Wake Island
+VI	U.S. Virgin Islands
+	zone	America/St_Thomas	Atlantic Standard Time	America/Virgin
+UG	Uganda
+	zone	Africa/Kampala	East Africa Time
+UA	Ukraine	Area
+	zone	Europe/Kyiv	Eastern European Time	Europe/Kiev Europe/Uzhgorod Europe/Zaporozhye
+	zone	Europe/Simferopol	Moscow Standard Time
+	place	Europe/Kyiv	Most of Ukraine
+	place	Europe/Simferopol	Crimea
+AE	United Arab Emirates
+	zone	Asia/Dubai	Gulf Standard Time
+GB	United Kingdom
+	zone	Europe/London	United Kingdom Time	Europe/Belfast GB GB-Eire
+US	United States	State or time zone
+	common	America/New_York	Eastern Time	EST5EDT US/Eastern America/Detroit US/Michigan America/Kentucky/Louisville America/Louisville America/Kentucky/Monticello America/Indiana/Indianapolis America/Fort_Wayne America/Indianapolis US/East-Indiana America/Indiana/Vincennes America/Indiana/Winamac America/Indiana/Marengo America/Indiana/Petersburg America/Indiana/Vevay
+	common	America/Chicago	Central Time	CST6CDT US/Central America/Indiana/Tell_City America/Indiana/Knox America/Knox_IN US/Indiana-Starke America/Menominee America/North_Dakota/Center America/North_Dakota/New_Salem America/North_Dakota/Beulah
+	common	America/Denver	Mountain Time	America/Shiprock MST7MDT Navajo US/Mountain America/Boise
+	common	America/Los_Angeles	Pacific Time	PST8PDT US/Pacific
+	common	America/Anchorage	Alaska Time	US/Alaska America/Juneau America/Sitka America/Metlakatla America/Yakutat America/Nome
+	common	Pacific/Honolulu	Hawaii Time	HST Pacific/Johnston US/Hawaii
+	zone	America/Adak	Hawaii-Aleutian Time	America/Atka US/Aleutian
+	zone	America/Phoenix	Mountain Standard Time	MST US/Arizona
+	place	America/Chicago	Alabama
+	place	America/Anchorage	Alaska
+	place	America/Adak	Alaska (western Aleutian Islands)
+	place	America/Phoenix	Arizona
+	place	America/Denver	Arizona (Navajo Nation)
+	place	America/Chicago	Arkansas
+	place	America/Los_Angeles	California
+	place	America/Denver	Colorado
+	place	America/New_York	Connecticut
+	place	America/New_York	Delaware
+	place	America/New_York	Florida
+	place	America/Chicago	Florida (western Panhandle)
+	place	America/New_York	Georgia
+	place	Pacific/Honolulu	Hawaii
+	place	America/Los_Angeles	Idaho (north)
+	place	America/Denver	Idaho (south)
+	place	America/Chicago	Illinois
+	place	America/New_York	Indiana
+	place	America/Chicago	Indiana (Gary and Evansville areas)
+	place	America/Chicago	Iowa
+	place	America/Chicago	Kansas
+	place	America/Denver	Kansas (far west)
+	place	America/New_York	Kentucky (east)
+	place	America/Chicago	Kentucky (west)
+	place	America/Chicago	Louisiana
+	place	America/New_York	Maine
+	place	America/New_York	Maryland
+	place	America/New_York	Massachusetts
+	place	America/New_York	Michigan
+	place	America/Chicago	Michigan (by the Wisconsin border)
+	place	America/Chicago	Minnesota
+	place	America/Chicago	Mississippi
+	place	America/Chicago	Missouri
+	place	America/Denver	Montana
+	place	America/Chicago	Nebraska
+	place	America/Denver	Nebraska (west)
+	place	America/Los_Angeles	Nevada
+	place	America/New_York	New Hampshire
+	place	America/New_York	New Jersey
+	place	America/Denver	New Mexico
+	place	America/New_York	New York
+	place	America/New_York	North Carolina
+	place	America/Chicago	North Dakota
+	place	America/Denver	North Dakota (southwest)
+	place	America/New_York	Ohio
+	place	America/Chicago	Oklahoma
+	place	America/Los_Angeles	Oregon
+	place	America/Denver	Oregon (Malheur County)
+	place	America/New_York	Pennsylvania
+	place	America/New_York	Rhode Island
+	place	America/New_York	South Carolina
+	place	America/Chicago	South Dakota (east)
+	place	America/Denver	South Dakota (west)
+	place	America/New_York	Tennessee (east)
+	place	America/Chicago	Tennessee (middle and west)
+	place	America/Chicago	Texas
+	place	America/Denver	Texas (El Paso area)
+	place	America/Denver	Utah
+	place	America/New_York	Vermont
+	place	America/New_York	Virginia
+	place	America/Los_Angeles	Washington
+	place	America/New_York	Washington, D.C.
+	place	America/New_York	West Virginia
+	place	America/Chicago	Wisconsin
+	place	America/Denver	Wyoming
+UY	Uruguay
+	zone	America/Montevideo	Uruguay Standard Time
+UZ	Uzbekistan
+	zone	Asia/Tashkent	Uzbekistan Standard Time	Asia/Samarkand
+VU	Vanuatu
+	zone	Pacific/Efate	Vanuatu Standard Time
+VA	Vatican City
+	zone	Europe/Vatican	Central European Time
+VE	Venezuela
+	zone	America/Caracas	Venezuela Time
+VN	Vietnam
+	zone	Asia/Ho_Chi_Minh	Indochina Time	Asia/Saigon
+WF	Wallis & Futuna
+	zone	Pacific/Wallis	Wallis & Futuna Time
+EH	Western Sahara
+	zone	Africa/El_Aaiun	Western Sahara Time
+YE	Yemen
+	zone	Asia/Aden	Arabian Standard Time
+ZM	Zambia
+	zone	Africa/Lusaka	Central Africa Time
+ZW	Zimbabwe
+	zone	Africa/Harare	Central Africa Time

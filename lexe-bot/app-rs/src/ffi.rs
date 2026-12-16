@@ -41,6 +41,7 @@ use std::{
 };
 
 use futures_util::{FutureExt, StreamExt};
+use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_client::{
     client::{Client, Updates},
     config::Config,
@@ -581,32 +582,13 @@ pub fn local_time_zone() -> Option<String> {
     iana_time_zone::get_timezone().ok()
 }
 
-/// The IANA time zones a user may pick, such as `Europe/Berlin`, sorted:
-/// those under a continent or an ocean, and `UTC`.
+/// The offset from UTC, in seconds, of the IANA time zone `zone` at `unix_ms`;
+/// `None` for a zone that the bundled database doesn't know.
 #[uniffi::export]
-pub fn time_zones() -> Vec<String> {
-    const REGIONS: [&str; 10] = [
-        "Africa",
-        "America",
-        "Antarctica",
-        "Arctic",
-        "Asia",
-        "Atlantic",
-        "Australia",
-        "Europe",
-        "Indian",
-        "Pacific",
-    ];
-    let picked = |zone: &&str| match zone.split_once('/') {
-        Some((region, _)) => REGIONS.contains(&region),
-        None => *zone == "UTC",
-    };
-    let mut zones = jiff_tzdb::available()
-        .filter(picked)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    zones.sort_unstable();
-    zones
+pub fn time_zone_offset(zone: String, unix_ms: i64) -> Option<i32> {
+    let zone = TimeZone::get(&zone).ok()?;
+    let at = Timestamp::from_millisecond(unix_ms).ok()?;
+    Some(zone.to_offset(at).seconds())
 }
 
 /// Starts Rust's logs at the levels that `rust_log` names, as `RUST_LOG`
@@ -632,19 +614,17 @@ mod test {
 
     use super::*;
 
-    /// The zones a user may pick come sorted, without those of no continent
-    /// or ocean but `UTC`.
+    /// A zone's offset follows its daylight saving time.
     #[test]
-    fn time_zones_are_those_a_user_may_pick() {
-        let zones = time_zones();
-        assert!(zones.is_sorted());
-        let has = |zone: &str| zones.iter().any(|z| z == zone);
-        for zone in ["America/Argentina/Buenos_Aires", "Europe/Berlin", "UTC"] {
-            assert!(has(zone), "{zone}");
-        }
-        for zone in ["US/Eastern", "Etc/GMT+5", "EST5EDT"] {
-            assert!(!has(zone), "{zone}");
-        }
+    fn time_zone_offset_follows_the_season() {
+        let offset = |zone: &str, at: &str| {
+            let at = at.parse::<Timestamp>().unwrap().as_millisecond();
+            time_zone_offset(zone.to_owned(), at)
+        };
+        let chicago = "America/Chicago";
+        assert_eq!(offset(chicago, "2026-12-16T12:00:00Z"), Some(-6 * 3600));
+        assert_eq!(offset(chicago, "2026-07-01T12:00:00Z"), Some(-5 * 3600));
+        assert_eq!(offset("Mars/Base", "2026-12-16T12:00:00Z"), None);
     }
 
     /// `close` ends a pending `next_updates`, and every later one, even with

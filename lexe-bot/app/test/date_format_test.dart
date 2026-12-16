@@ -33,6 +33,19 @@ void main() {
     );
   });
 
+  test("formatWeekdayAndTime gives the weekday and the time in a zone", () {
+    final evening = DateTime.utc(2026, 12, 16, 19, 4).millisecondsSinceEpoch;
+    const chicago = -6 * 3600;
+    expect(
+      date_format.formatWeekdayAndTime(evening, chicago, locale: "en_US"),
+      "Wednesday, 1:04\u202fPM",
+    );
+    expect(
+      date_format.formatWeekdayAndTime(evening, 9 * 3600, locale: "fr"),
+      "jeudi, 04:04",
+    );
+  });
+
   test("formatRelativeTime counts back a week, then gives the day", () {
     String relative(DateTime when, String locale) =>
         date_format.formatRelativeTime(at(when), now: now, locale: locale);

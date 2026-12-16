@@ -1,30 +1,45 @@
 // What the user set about themselves, in Settings: the name and the time
-// zone that every home's agent goes by, and the page that picks a zone.
+// zone that every home's agent goes by, and the page that picks a zone's
+// country or place.
 
 import 'dart:async' show unawaited;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AboutView,
         ChangeAuthor,
+        CountryView,
         Intent,
         NameAboutField,
+        OneCountryZones,
+        PlaceView,
         SetAboutIntent,
-        TzAboutField;
+        SeveralCountryZones,
+        TzAboutField,
+        countries,
+        zoneView;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/about.dart'
-    show agentChanged, city, nameCount, oneLine;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+    show agentChanged, city, nameCount, oneLine, zoneClock;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show DoneNote, SectionLabel, announce, openPage;
+    show DoneNote, SectionLabel, announce, openPage, seconds;
 
 /// What the user saved last in [AboutYou].
 enum _Saved { name, tz }
 
+/// Every country, by name, with its time zones, as the core lists them.
+final List<CountryView> _countries = countries();
+
+/// The groups of entries a [ZonePicker] lists: their names, under their
+/// headings, if any.
+typedef PickerGroups = List<({String? heading, List<String> names})>;
+
 /// What the user set about themselves, under its label: a name, saved as
-/// the user leaves its field or presses Done, and a time zone, saved as it
-/// is picked. `deviceZone` is this device's, which the agent goes by while
+/// the user leaves its field or presses Done, and a time zone, picked by
+/// country, then, where its clocks differ, by place, and saved as it is
+/// picked. `deviceZone` is this device's, which the agent goes by while
 /// none is set.
 class AboutYou extends StatefulWidget {
   const AboutYou({
@@ -62,6 +77,12 @@ class _AboutYouState extends State<AboutYou> {
   /// The name saved since the user last typed, so that Done, then leaving
   /// the field, saves it once.
   String? sent;
+
+  /// The country picked, while none of its places is.
+  CountryView? picked;
+
+  /// The place picked last, which its zone alone may not tell: Texas.
+  PlaceView? place;
 
   String get kept => this.widget.about.name ?? "";
 
@@ -121,20 +142,68 @@ class _AboutYouState extends State<AboutYou> {
   }
 
   void setTz(String? tz) {
-    this.setState(() => this.saved = _Saved.tz);
+    this.setState(() {
+      this.picked = null;
+      this.saved = _Saved.tz;
+    });
     this.widget.dispatch(SetAboutIntent(field: TzAboutField(tz: tz)));
     announce(this.context, "Time zone saved");
   }
 
-  /// Opens the list of zones, which sets the one picked.
-  Future<void> pick() => openPage(
+  /// Sets the zone of the country `name` if it has one, else waits for its
+  /// place.
+  void pickCountry(String name) {
+    final country = _countries.where((c) => c.name == name).firstOrNull;
+    if (country == null) return;
+    this.place = null;
+    switch (country.zones) {
+      case OneCountryZones(:final zone):
+        this.setTz(zone);
+      case SeveralCountryZones():
+        this.setState(() {
+          this.picked = country;
+          this.saved = null;
+        });
+    }
+  }
+
+  /// Sets the zone of the place `name` of `zones`.
+  void pickPlace(SeveralCountryZones zones, String name) {
+    final places = [...zones.common, ...zones.places];
+    final chosen = places.where((place) => place.name == name).firstOrNull;
+    if (chosen == null) return;
+    this.place = chosen;
+    this.setTz(chosen.zone);
+  }
+
+  /// Opens the page that picks one of `groups`' entries.
+  Future<void> pick({
+    required String title,
+    required PickerGroups groups,
+    required String? selected,
+    required String hint,
+    required ValueChanged<String> onPick,
+  }) => openPage(
     this.context,
     (inDialog) => ZonePicker(
-      zones: app_rs.timeZones(),
-      current: this.widget.about.tz ?? this.widget.deviceZone,
+      title: title,
+      groups: groups,
+      selected: selected,
+      hint: hint,
       inDialog: inDialog,
-      onPick: this.setTz,
+      onPick: onPick,
     ),
+  );
+
+  /// Opens the page of countries, `selected` first if it is none of them.
+  Future<void> openCountries(String? selected) => this.pick(
+    title: "Country",
+    groups: [
+      (heading: null, names: [for (final c in _countries) c.name]),
+    ],
+    selected: selected,
+    hint: "Search countries",
+    onPick: this.pickCountry,
   );
 
   @override
@@ -143,6 +212,7 @@ class _AboutYouState extends State<AboutYou> {
     final about = this.widget.about;
     final device = this.widget.deviceZone;
     final tz = about.tz;
+    final chosen = tz != null || this.picked != null;
     final count = nameCount(this.field.text, about.maxNameChars);
     final changed = [
       ?agentChanged("name", about.nameChanged),
@@ -199,14 +269,14 @@ class _AboutYouState extends State<AboutYou> {
             child: DoneNote("Name saved"),
           ),
         RadioGroup<bool>(
-          groupValue: tz != null,
+          groupValue: chosen,
           onChanged: (fixed) {
             if (fixed != true) {
               this.setTz(null);
             } else if (device != null) {
               this.setTz(device);
             } else {
-              unawaited(this.pick());
+              unawaited(this.openCountries(null));
             }
           },
           child: Column(
@@ -228,14 +298,16 @@ class _AboutYouState extends State<AboutYou> {
             ],
           ),
         ),
-        if (tz != null)
+        if (chosen)
           // Under its choice's words, past the button.
-          ListTile(
-            contentPadding: const EdgeInsets.only(left: 72, right: Space.s400),
-            title: Text(city(tz)),
-            subtitle: Text(tz),
-            trailing: const Icon(LxIcons.chevronRight),
-            onTap: this.pick,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              72,
+              Space.s100,
+              Space.s400,
+              Space.s300,
+            ),
+            child: this.zone(tz, quiet),
           ),
         if (this.saved == _Saved.tz && about.tzChanged?.by == ChangeAuthor.user)
           const Padding(
@@ -255,21 +327,175 @@ class _AboutYouState extends State<AboutYou> {
       ],
     );
   }
+
+  /// The fields that pick `tz`: its country, and its place where the
+  /// country's clocks differ, side by side where they fit; and under them,
+  /// in `style`, what its clock says.
+  Widget zone(String? tz, TextStyle style) {
+    final view = tz == null ? null : zoneView(zone: tz);
+    final country =
+        this.picked ??
+        _countries.where((c) => c.code == view?.country).firstOrNull;
+    final several = switch (country?.zones) {
+      final SeveralCountryZones zones => zones,
+      _ => null,
+    };
+    // The place shown: none while the country's is unanswered.
+    final shown = switch ((this.picked, view, this.place)) {
+      (null, _?, final place?) when place.zone == tz => place.name,
+      (null, final view?, _) => view.place,
+      _ => null,
+    };
+
+    // A zone of no country shows as it is.
+    final countryField = PickerField(
+      label: "Country",
+      value: country?.name ?? tz,
+      onTap: () => this.openCountries(country?.name ?? tz),
+    );
+    final placeField = several == null
+        ? null
+        : PickerField(
+            label: several.label,
+            value: shown,
+            onTap: () => this.pick(
+              title: several.label,
+              groups: several.common.isEmpty
+                  ? [(heading: null, names: _names(several.places))]
+                  : [
+                      (heading: "By time zone", names: _names(several.common)),
+                      (heading: "By state", names: _names(several.places)),
+                    ],
+              selected: shown,
+              hint: "Search",
+              onPick: (name) => this.pickPlace(several, name),
+            ),
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) => constraints.maxWidth < 400
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    countryField,
+                    if (placeField != null) ...[
+                      const SizedBox(height: Space.s300),
+                      placeField,
+                    ],
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: countryField),
+                    const SizedBox(width: Space.s300),
+                    Expanded(child: placeField ?? const SizedBox.shrink()),
+                  ],
+                ),
+        ),
+        if (tz != null && this.picked == null)
+          ListenableBuilder(
+            listenable: seconds,
+            builder: (context, _) {
+              final clock = zoneClock(view?.name ?? tz, tz, DateTime.now());
+              if (clock == null) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: Space.s200),
+                child: Text(clock, style: style),
+              );
+            },
+          ),
+      ],
+    );
+  }
 }
 
-/// The IANA time `zones` to pick from, by city and by name, searchable;
-/// `current`, if set, first. Picking one calls `onPick` and closes it.
+List<String> _names(List<PlaceView> places) => [
+  for (final place in places) place.name,
+];
+
+/// A field that shows `value` under `label`, or "Choose one" while there is
+/// none, and opens a picker on a tap.
+class PickerField extends StatefulWidget {
+  const PickerField({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
+
+  final String label;
+  final String? value;
+  final VoidCallback onTap;
+
+  @override
+  State<PickerField> createState() => _PickerFieldState();
+}
+
+class _PickerFieldState extends State<PickerField> {
+  bool hovering = false;
+  bool focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = this.widget.value;
+    return Semantics(
+      button: true,
+      child: InkWell(
+        onTap: this.widget.onTap,
+        onHover: (hovering) => this.setState(() => this.hovering = hovering),
+        onFocusChange: (focused) => this.setState(() => this.focused = focused),
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        // The field shows hover and focus itself, and its fill would hide
+        // the ink.
+        hoverColor: Colors.transparent,
+        focusColor: Colors.transparent,
+        child: InputDecorator(
+          isEmpty: value == null,
+          isHovering: this.hovering,
+          isFocused: this.focused,
+          decoration: InputDecoration(
+            labelText: this.widget.label,
+            hintText: value == null ? "Choose one" : null,
+            floatingLabelBehavior: FloatingLabelBehavior.always,
+            suffixIcon: const Icon(LxIcons.chevronDown),
+          ),
+          // As a text field's text.
+          child: Text(
+            value ?? "",
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A page that picks one of `groups`' entries, by name, searchable;
+/// `selected`, if no group has it, first. Picking one calls `onPick` and
+/// closes it.
 class ZonePicker extends StatefulWidget {
   const ZonePicker({
     super.key,
-    required this.zones,
-    required this.current,
+    required this.title,
+    required this.groups,
+    required this.selected,
+    required this.hint,
     required this.inDialog,
     required this.onPick,
   });
 
-  final List<String> zones;
-  final String? current;
+  final String title;
+  final PickerGroups groups;
+  final String? selected;
+
+  /// What the search field says while empty: "Search countries".
+  final String hint;
   final bool inDialog;
   final ValueChanged<String> onPick;
 
@@ -283,24 +509,28 @@ class _ZonePickerState extends State<ZonePicker> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final current = this.widget.current;
-    // A zone kept but missing from this device's list still shows, by name.
-    final zones = [
-      ?current,
-      ...this.widget.zones.where((zone) => zone != current),
-    ];
+    final selected = this.widget.selected;
+    final listed = this.widget.groups.any(
+      (group) => group.names.contains(selected),
+    );
     final words = this.query.trim().toLowerCase();
-    final shown = words.isEmpty
-        ? zones
-        : zones.where((zone) {
-            final names = "$zone ${city(zone)}".toLowerCase();
-            return names.contains(words);
-          }).toList();
+    bool shows(String name) => name.toLowerCase().contains(words);
+    // Each row: a group's heading, or an entry's name.
+    final rows = <({String? heading, String? name})>[
+      if (selected != null && !listed && shows(selected))
+        (heading: null, name: selected),
+      for (final group in this.widget.groups)
+        if (group.names.where(shows).toList() case final names
+            when names.isNotEmpty) ...[
+          if (group.heading case final heading?) (heading: heading, name: null),
+          for (final name in names) (heading: null, name: name),
+        ],
+    ];
     return Scaffold(
       backgroundColor: this.widget.inDialog ? p.surface : p.background,
       appBar: AppBar(
         backgroundColor: this.widget.inDialog ? p.surface : p.background,
-        title: const Text("Time zone"),
+        title: Text(this.widget.title),
         automaticallyImplyLeading: false,
         leading: IconButton(
           tooltip: "Close",
@@ -323,34 +553,34 @@ class _ZonePickerState extends State<ZonePicker> {
               textInputAction: TextInputAction.search,
               autocorrect: false,
               decoration: InputDecoration(
-                hintText: "Search by city",
+                hintText: this.widget.hint,
                 isDense: true,
                 prefixIcon: Icon(LxIcons.search, size: 18, color: p.fgTertiary),
               ),
             ),
           ),
           Expanded(
-            child: shown.isEmpty
+            child: rows.isEmpty
                 ? Padding(
                     padding: const EdgeInsets.all(Space.s400),
                     child: Text(
-                      "No time zone matches.",
+                      "Nothing matches.",
                       style: TextStyle(color: p.fgSecondary),
                     ),
                   )
                 : ListView.builder(
-                    itemCount: shown.length,
+                    itemCount: rows.length,
                     itemBuilder: (context, i) {
-                      final zone = shown[i];
+                      final (:heading, :name) = rows[i];
+                      if (name == null) return SectionLabel(heading!);
                       return ListTile(
-                        title: Text(city(zone)),
-                        subtitle: Text(zone),
-                        selected: zone == current,
-                        trailing: zone == current
+                        title: Text(name),
+                        selected: name == selected,
+                        trailing: name == selected
                             ? const Icon(LxIcons.check)
                             : null,
                         onTap: () {
-                          this.widget.onPick(zone);
+                          this.widget.onPick(name);
                           Navigator.of(context).pop();
                         },
                       );

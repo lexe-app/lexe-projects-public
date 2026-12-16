@@ -7716,6 +7716,239 @@ class FfiConverterWalletView {
   }
 }
 
+class CountryView {
+  final String code;
+  final String name;
+  final CountryZones zones;
+  const CountryView({
+    required this.code,
+    required this.name,
+    required this.zones,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is CountryView &&
+          code == other.code &&
+          name == other.name &&
+          zones == other.zones;
+  @override
+  get hashCode => (code, name, zones).hashCode;
+}
+
+class FfiConverterCountryView {
+  static CountryView lift(RustBuffer buf) {
+    return FfiConverterCountryView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CountryView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final code_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final code = code_lifted.value;
+    new_offset += code_lifted.bytesRead;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final zones_lifted = FfiConverterCountryZones.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final zones = zones_lifted.value;
+    new_offset += zones_lifted.bytesRead;
+    return LiftRetVal(
+      CountryView(code: code, name: name, zones: zones),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(CountryView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.code) +
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterCountryZones.allocationSize(value.zones) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CountryView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.code,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterCountryZones.write(
+      value.zones,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(CountryView value) {
+    return FfiConverterString.allocationSize(value.code) +
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterCountryZones.allocationSize(value.zones) +
+        0;
+  }
+}
+
+class PlaceView {
+  final String name;
+  final String zone;
+  const PlaceView({required this.name, required this.zone});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PlaceView && name == other.name && zone == other.zone;
+  @override
+  get hashCode => (name, zone).hashCode;
+}
+
+class FfiConverterPlaceView {
+  static PlaceView lift(RustBuffer buf) {
+    return FfiConverterPlaceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PlaceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final zone_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final zone = zone_lifted.value;
+    new_offset += zone_lifted.bytesRead;
+    return LiftRetVal(
+      PlaceView(name: name, zone: zone),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PlaceView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterString.allocationSize(value.zone) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PlaceView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.zone,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PlaceView value) {
+    return FfiConverterString.allocationSize(value.name) +
+        FfiConverterString.allocationSize(value.zone) +
+        0;
+  }
+}
+
+class ZoneView {
+  final String country;
+  final String name;
+  final String place;
+  const ZoneView({
+    required this.country,
+    required this.name,
+    required this.place,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ZoneView &&
+          country == other.country &&
+          name == other.name &&
+          place == other.place;
+  @override
+  get hashCode => (country, name, place).hashCode;
+}
+
+class FfiConverterZoneView {
+  static ZoneView lift(RustBuffer buf) {
+    return FfiConverterZoneView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ZoneView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final country_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final country = country_lifted.value;
+    new_offset += country_lifted.bytesRead;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final place_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final place = place_lifted.value;
+    new_offset += place_lifted.bytesRead;
+    return LiftRetVal(
+      ZoneView(country: country, name: name, place: place),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ZoneView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.country) +
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterString.allocationSize(value.place) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ZoneView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.country,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.place,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ZoneView value) {
+    return FfiConverterString.allocationSize(value.country) +
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterString.allocationSize(value.place) +
+        0;
+  }
+}
+
 enum FileKind { file, dir, other }
 
 class FfiConverterFileKind {
@@ -26836,6 +27069,179 @@ class FfiConverterWhyOut {
   }
 }
 
+sealed class CountryZones {
+  const CountryZones();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterCountryZones {
+  static CountryZones lift(RustBuffer buffer) {
+    return FfiConverterCountryZones.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<CountryZones> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = OneCountryZones.read(subview);
+        return LiftRetVal<CountryZones>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = SeveralCountryZones.read(subview);
+        return LiftRetVal<CountryZones>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(CountryZones value) {
+    return value.lower();
+  }
+
+  static int allocationSize(CountryZones value) {
+    return value.allocationSize();
+  }
+
+  static int write(CountryZones value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class OneCountryZones extends CountryZones {
+  final String zone;
+  const OneCountryZones({required this.zone});
+  OneCountryZones._(String this.zone);
+  static LiftRetVal<OneCountryZones> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final zone_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final zone = zone_lifted.value;
+    new_offset += zone_lifted.bytesRead;
+    return LiftRetVal(OneCountryZones._(zone), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(zone) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      zone,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is OneCountryZones && zone == other.zone;
+  @override
+  get hashCode => zone.hashCode;
+}
+
+class SeveralCountryZones extends CountryZones {
+  final String label;
+  final List<PlaceView> common;
+  final List<PlaceView> places;
+  const SeveralCountryZones({
+    required this.label,
+    required this.common,
+    required this.places,
+  });
+  SeveralCountryZones._(
+    String this.label,
+    List<PlaceView> this.common,
+    List<PlaceView> this.places,
+  );
+  static LiftRetVal<SeveralCountryZones> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final label_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final label = label_lifted.value;
+    new_offset += label_lifted.bytesRead;
+    final common_lifted = FfiConverterSequencePlaceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final common = common_lifted.value;
+    new_offset += common_lifted.bytesRead;
+    final places_lifted = FfiConverterSequencePlaceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final places = places_lifted.value;
+    new_offset += places_lifted.bytesRead;
+    return LiftRetVal(SeveralCountryZones._(label, common, places), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(label) +
+        FfiConverterSequencePlaceView.allocationSize(common) +
+        FfiConverterSequencePlaceView.allocationSize(places) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      label,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequencePlaceView.write(
+      common,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequencePlaceView.write(
+      places,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SeveralCountryZones &&
+          label == other.label &&
+          _uniffiDeepEquals(common, other.common) &&
+          _uniffiDeepEquals(places, other.places);
+  @override
+  get hashCode =>
+      (label, _uniffiDeepHash(common), _uniffiDeepHash(places)).hashCode;
+}
+
 class UniffiInternalError implements Exception {
   static const int bufferOverflow = 0;
   static const int incompleteData = 1;
@@ -30102,6 +30508,56 @@ class FfiConverterOptionalWhyOut {
   }
 }
 
+class FfiConverterOptionalZoneView {
+  static ZoneView? lift(RustBuffer buf) {
+    return FfiConverterOptionalZoneView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ZoneView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterZoneView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<ZoneView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([ZoneView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterZoneView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(ZoneView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalZoneView.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalZoneView.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(ZoneView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterZoneView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 typedef Secret = String;
 typedef FfiConverterSecret = FfiConverterString;
 
@@ -30410,6 +30866,51 @@ class FfiConverterSequenceConnectionView {
   }
 
   static RustBuffer lower(List<ConnectionView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceCountryView {
+  static List<CountryView> lift(RustBuffer buf) {
+    return FfiConverterSequenceCountryView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<CountryView>> read(Uint8List buf) {
+    List<CountryView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterCountryView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<CountryView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterCountryView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<CountryView> value) {
+    return value
+            .map((l) => FfiConverterCountryView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<CountryView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);
@@ -31030,6 +31531,51 @@ class FfiConverterSequencePictureView {
   }
 
   static RustBuffer lower(List<PictureView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequencePlaceView {
+  static List<PlaceView> lift(RustBuffer buf) {
+    return FfiConverterSequencePlaceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<PlaceView>> read(Uint8List buf) {
+    List<PlaceView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterPlaceView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<PlaceView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterPlaceView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<PlaceView> value) {
+    return value
+            .map((l) => FfiConverterPlaceView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<PlaceView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);
@@ -31828,6 +32374,25 @@ QrCode? qrCode({required String data}) {
   );
 }
 
+List<CountryView> countries() {
+  return rustCallWithLifter(
+    (status) => uniffi_lexe_bot_client_fn_func_countries(status),
+    FfiConverterSequenceCountryView.lift,
+    null,
+  );
+}
+
+ZoneView? zoneView({required String zone}) {
+  return rustCallWithLifter(
+    (status) => uniffi_lexe_bot_client_fn_func_zone_view(
+      FfiConverterString.lower(zone),
+      status,
+    ),
+    FfiConverterOptionalZoneView.lift,
+    null,
+  );
+}
+
 @Native<RustBuffer Function(Int64, Pointer<RustCallStatus>)>(
   assetId: _uniffiAssetId,
 )
@@ -31857,6 +32422,19 @@ external RustBuffer uniffi_lexe_bot_client_fn_func_top_up_credit_words(
 )
 external RustBuffer uniffi_lexe_bot_client_fn_func_qr_code(
   RustBuffer data,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<RustBuffer Function(Pointer<RustCallStatus>)>(assetId: _uniffiAssetId)
+external RustBuffer uniffi_lexe_bot_client_fn_func_countries(
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<RustBuffer Function(RustBuffer, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external RustBuffer uniffi_lexe_bot_client_fn_func_zone_view(
+  RustBuffer zone,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
@@ -32233,6 +32811,12 @@ external int uniffi_lexe_bot_client_checksum_func_top_up_credit_words();
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_client_checksum_func_qr_code();
 
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_client_checksum_func_countries();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_client_checksum_func_zone_view();
+
 @Native<Uint32 Function()>(assetId: _uniffiAssetId)
 external int ffi_lexe_bot_client_uniffi_contract_version();
 
@@ -32257,6 +32841,12 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_client_checksum_func_qr_code() != 7451) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_client_checksum_func_countries() != 46750) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_client_checksum_func_zone_view() != 53926) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
 }

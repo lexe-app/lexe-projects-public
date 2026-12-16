@@ -1345,6 +1345,52 @@ class FfiConverterBool {
   }
 }
 
+class FfiConverterInt32 {
+  static int lift(int value) => value;
+  static LiftRetVal<int> read(Uint8List buf) {
+    return LiftRetVal(buf.buffer.asByteData(buf.offsetInBytes).getInt32(0), 4);
+  }
+
+  static int lower(int value) {
+    if (value < -2147483648 || value > 2147483647) {
+      throw ArgumentError("Value out of range for i32: " + value.toString());
+    }
+    return value;
+  }
+
+  static int allocationSize([int value = 0]) {
+    return 4;
+  }
+
+  static int write(int value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, lower(value));
+    return 4;
+  }
+}
+
+class FfiConverterInt64 {
+  static int lift(int value) => value;
+  static LiftRetVal<int> read(Uint8List buf) {
+    return LiftRetVal(buf.buffer.asByteData(buf.offsetInBytes).getInt64(0), 8);
+  }
+
+  static int lower(int value) {
+    if (value < -9223372036854775808 || value > 9223372036854775807) {
+      throw ArgumentError("Value out of range for i64: " + value.toString());
+    }
+    return value;
+  }
+
+  static int allocationSize([int value = 0]) {
+    return 8;
+  }
+
+  static int write(int value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt64(0, lower(value));
+    return 8;
+  }
+}
+
 class FfiConverterOptionalErrorView {
   static ErrorView? lift(RustBuffer buf) {
     return FfiConverterOptionalErrorView.read(buf.asUint8List()).value;
@@ -1388,6 +1434,56 @@ class FfiConverterOptionalErrorView {
     }
     buf[0] = 1;
     return FfiConverterErrorView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalInt32 {
+  static int? lift(RustBuffer buf) {
+    return FfiConverterOptionalInt32.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<int?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterInt32.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<int?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([int? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterInt32.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(int? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalInt32.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalInt32.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(int? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterInt32.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +
@@ -1962,10 +2058,14 @@ Future<List<String>> nextLogs() {
   );
 }
 
-List<String> timeZones() {
+int? timeZoneOffset({required String zone, required int unixMs}) {
   return rustCallWithLifter(
-    (status) => uniffi_lexe_bot_app_rs_fn_func_time_zones(status),
-    FfiConverterSequenceString.lift,
+    (status) => uniffi_lexe_bot_app_rs_fn_func_time_zone_offset(
+      FfiConverterString.lower(zone),
+      FfiConverterInt64.lower(unixMs),
+      status,
+    ),
+    FfiConverterOptionalInt32.lift,
     null,
   );
 }
@@ -2313,8 +2413,12 @@ external int uniffi_lexe_bot_app_rs_fn_func_max_attachments(
 @Native<Pointer<Void> Function()>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_func_next_logs();
 
-@Native<RustBuffer Function(Pointer<RustCallStatus>)>(assetId: _uniffiAssetId)
-external RustBuffer uniffi_lexe_bot_app_rs_fn_func_time_zones(
+@Native<RustBuffer Function(RustBuffer, Int64, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external RustBuffer uniffi_lexe_bot_app_rs_fn_func_time_zone_offset(
+  RustBuffer zone,
+  int unix_ms,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
@@ -2698,7 +2802,7 @@ external int uniffi_lexe_bot_app_rs_checksum_func_max_attachments();
 external int uniffi_lexe_bot_app_rs_checksum_func_next_logs();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
-external int uniffi_lexe_bot_app_rs_checksum_func_time_zones();
+external int uniffi_lexe_bot_app_rs_checksum_func_time_zone_offset();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset();
@@ -2822,7 +2926,7 @@ void _checkApiChecksums() {
   if (uniffi_lexe_bot_app_rs_checksum_func_next_logs() != 46456) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_func_time_zones() != 10413) {
+  if (uniffi_lexe_bot_app_rs_checksum_func_time_zone_offset() != 51552) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset() != 63486) {

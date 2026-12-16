@@ -16,6 +16,7 @@ use lexe_bot_client::{
     live_view::{self, LiveInput, LiveViewEvent},
     password, qr,
     view::{AttachmentView, ErrorView},
+    zones,
 };
 #[cfg(target_arch = "wasm32")]
 use lexe_bot_core::deploy::Deployment;
@@ -513,6 +514,23 @@ pub fn qr_code(data: &str) -> JsValue {
     }
 }
 
+/// Every country, by name, with its time zones, for the user to pick theirs
+/// from. See `lexe_bot_client::zones::countries`.
+#[wasm_bindgen(unchecked_return_type = "CountryView[]")]
+pub fn countries() -> JsValue {
+    to_js(&zones::countries())
+}
+
+/// Where the IANA time zone `zone` is, or `null` for a zone of no country,
+/// such as `UTC`. See `lexe_bot_client::zones::zone_view`.
+#[wasm_bindgen(js_name = zoneView, unchecked_return_type = "ZoneView | null")]
+pub fn zone_view(zone: &str) -> JsValue {
+    match zones::zone_view(zone) {
+        Some(view) => to_js(&view),
+        None => JsValue::NULL,
+    }
+}
+
 /// A promise of `answer`'s value, or its error, each as a plain JS object.
 fn promise<T: Serialize>(
     answer: impl Future<Output = Result<T, ErrorView>> + 'static,
@@ -781,6 +799,8 @@ mod test {
         declarations.visit::<lexe_bot_client::view::ChatExportView>();
         declarations.visit::<lexe_bot_client::view::LinkView>();
         declarations.visit::<lexe_bot_client::view::SignupPolicy>();
+        declarations.visit::<lexe_bot_client::zones::CountryView>();
+        declarations.visit::<lexe_bot_client::zones::ZoneView>();
         declarations.visit::<FileRangeView>();
         declarations.visit::<lexe_bot_client::files::FileWrittenView>();
         declarations.visit::<LiveViewEvent>();

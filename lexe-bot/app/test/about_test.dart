@@ -24,10 +24,25 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/about.dart' show AboutYou, ZonePicker;
+import 'package:lexe_bot/widget/about.dart'
+    show AboutYou, PickerField, ZonePicker;
 
 import 'fake.dart';
 import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
+
+/// Settings over `store`, in `theme`, opened at what the user set about
+/// themselves if `about`.
+Widget settingsPage(
+  ClientStore store, {
+  ThemeData? theme,
+  bool about = false,
+}) => AppearanceScope(
+  appearance: Appearance(ThemeMode.system),
+  child: MaterialApp(
+    theme: theme ?? LxTheme.light(),
+    home: SettingsPage(store: store, onChat: (_) {}, about: about),
+  ),
+);
 
 /// Settings over the fake, `size` big, in `theme`, once the settings are
 /// read. Each intent sent is recorded in `sent`.
@@ -57,15 +72,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
     await until(() => store.settings.value != null);
     return store;
   });
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: theme ?? LxTheme.light(),
-        home: SettingsPage(store: store!, onChat: (_) {}, about: about),
-      ),
-    ),
-  );
+  await tester.pumpWidget(settingsPage(store!, theme: theme, about: about));
   await tester.pumpAndSettle();
   return (store: store, sent: sent);
 }
@@ -89,6 +96,41 @@ Future<void> type(WidgetTester tester, String text) async {
   await tester.enterText(nameField, text);
   await tester.pump();
 }
+
+/// The time zone's fields: each one's label, and what it shows, if anything.
+List<(String, String?)> zoneFields(WidgetTester tester) => [
+  for (final field in tester.widgetList<PickerField>(
+    inSection(find.byType(PickerField)),
+  ))
+    (field.label, field.value),
+];
+
+Finder inPicker(Finder finder) =>
+    find.descendant(of: find.byType(ZonePicker), matching: finder);
+
+/// Opens the field `label`, searches its page for `search`, and picks
+/// `entry`.
+Future<void> pickIn(
+  WidgetTester tester,
+  String label, {
+  required String search,
+  required String entry,
+}) async {
+  await tester.tap(inSection(find.widgetWithText(PickerField, label)));
+  await tester.pumpAndSettle();
+  await tester.enterText(inPicker(find.byType(TextField)), search);
+  await tester.pump();
+  await tester.tap(inPicker(find.text(entry)));
+  await tester.pumpAndSettle();
+}
+
+/// The line under the time zone's fields, of the zone `name`.
+Matcher clockOf(String name) => matches(
+  RegExp("^$name\\. It's [A-Z][a-z]+day, \\d+:\\d\\d\\s[AP]M there\\.\$"),
+);
+
+/// Whether the section shows a zone's clock.
+Finder get clockLine => inSection(find.textContaining(RegExp(r" there\.$")));
 
 void main() {
   testWidgets("absent until the settings come, then with neither set", (
@@ -215,7 +257,7 @@ void main() {
     expect(inSection(find.textContaining("Your agent changed")), findsNothing);
   });
 
-  testWidgets("the zone: the device's, or one picked from a searchable list", (
+  testWidgets("the zone: the device's, then a country of one zone at once", (
     tester,
   ) async {
     final (:store, :sent) = await pumpSettings(tester);
@@ -224,59 +266,129 @@ void main() {
     await tester.tap(find.text("One I choose"));
     await waitFor(tester, () => kept(store).tz == device);
     expect(saves(sent).last, SetAboutIntent(field: TzAboutField(tz: device)));
-    expect(inSection(find.text(device)), findsOne);
     expect(inSection(find.text("Time zone saved")), findsOne);
 
-    // The row opens the list, which finds a zone by its city.
-    await tester.tap(inSection(find.text(device)));
-    await tester.pumpAndSettle();
-    expect(find.byType(ZonePicker), findsOne);
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(ZonePicker),
-        matching: find.byType(TextField),
-      ),
-      "tokyo",
-    );
-    await tester.pump();
-    await tester.tap(find.text("Asia/Tokyo"));
-    await waitFor(tester, () => kept(store).tz == "Asia/Tokyo");
+    // The country's page finds it by name.
+    await pickIn(tester, "Country", search: "germ", entry: "Germany");
     expect(find.byType(ZonePicker), findsNothing);
-    expect(inSection(find.text("Tokyo")), findsOne);
+    await waitFor(tester, () => kept(store).tz == "Europe/Berlin");
+    expect(zoneFields(tester), [("Country", "Germany")]);
+    expect(
+      tester.widget<Text>(clockLine).data,
+      clockOf("Central European Time"),
+    );
+    expect(inSection(find.text("Time zone saved")), findsOne);
 
     await tester.tap(find.textContaining("Same as my device"));
     await waitFor(tester, () => kept(store).tz == null);
     expect(saves(sent).last, const SetAboutIntent(field: TzAboutField()));
-    expect(inSection(find.text("Asia/Tokyo")), findsNothing);
+    expect(zoneFields(tester), isEmpty);
   });
 
-  testWidgets("a zone this device doesn't list still shows, by name", (
-    tester,
-  ) async {
+  testWidgets("a country of several zones saves nothing until a place is "
+      "picked, which stays shown", (tester) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    store.dispatch(const SetAboutIntent(field: TzAboutField(tz: "Asia/Tokyo")));
+    await waitFor(tester, () => kept(store).tz == "Asia/Tokyo");
+    expect(zoneFields(tester), [("Country", "Japan")]);
+
+    await pickIn(
+      tester,
+      "Country",
+      search: "united st",
+      entry: "United States",
+    );
+    expect(saves(sent), hasLength(1));
+    expect(zoneFields(tester), [
+      ("Country", "United States"),
+      ("State or time zone", null),
+    ]);
+    expect(inSection(find.text("Choose one")), findsOne);
+    expect(clockLine, findsNothing);
+    expect(inSection(find.text("Time zone saved")), findsNothing);
+
+    // Its page lists the zones by name, then the states.
+    await tester.tap(
+      inSection(find.widgetWithText(PickerField, "State or time zone")),
+    );
+    await tester.pumpAndSettle();
+    expect(inPicker(find.text("State or time zone")), findsOne);
+    expect(inPicker(find.text("By time zone")), findsOne);
+    expect(inPicker(find.text("By state")), findsOne);
+    await tester.enterText(inPicker(find.byType(TextField)), "tex");
+    await tester.pump();
+    await tester.tap(inPicker(find.text("Texas")));
+    await waitFor(tester, () => kept(store).tz == "America/Chicago");
+    expect(
+      saves(sent).last,
+      const SetAboutIntent(field: TzAboutField(tz: "America/Chicago")),
+    );
+
+    // Texas, though its zone alone tells only Central Time.
+    expect(zoneFields(tester), [
+      ("Country", "United States"),
+      ("State or time zone", "Texas"),
+    ]);
+    expect(tester.widget<Text>(clockLine).data, clockOf("Central Time"));
+    expect(inSection(find.text("Time zone saved")), findsOne);
+  });
+
+  testWidgets("a saved zone shows its country and place when Settings opens "
+      "again", (tester) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    store.dispatch(const SetAboutIntent(field: TzAboutField(tz: "Asia/Tokyo")));
+    await waitFor(tester, () => kept(store).tz == "Asia/Tokyo");
+    await pickIn(tester, "Country", search: "canada", entry: "Canada");
+    await pickIn(
+      tester,
+      "Province or territory",
+      search: "ont",
+      entry: "Ontario",
+    );
+    await waitFor(tester, () => kept(store).tz == "America/Toronto");
+    expect(zoneFields(tester).last, ("Province or territory", "Ontario"));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(settingsPage(store));
+    await tester.pumpAndSettle();
+    // Of Ontario's zone, which Canada's list doesn't name.
+    expect(zoneFields(tester), [
+      ("Country", "Canada"),
+      ("Province or territory", "Eastern Time"),
+    ]);
+    expect(tester.widget<Text>(clockLine).data, clockOf("Eastern Time"));
+    expect(saves(sent), hasLength(2));
+  });
+
+  testWidgets("a zone of no country shows as it is", (tester) async {
     final (:store, sent: _) = await pumpSettings(tester);
+    store.dispatch(const SetAboutIntent(field: TzAboutField(tz: "UTC")));
+    await waitFor(tester, () => kept(store).tz == "UTC");
+    expect(zoneFields(tester), [("Country", "UTC")]);
+    expect(tester.widget<Text>(clockLine).data, clockOf("UTC"));
+
+    // First and picked on the countries' page.
+    await tester.tap(inSection(find.text("UTC")));
+    await tester.pumpAndSettle();
+    final first = tester.widget<ListTile>(
+      inPicker(find.byType(ListTile)).first,
+    );
+    expect((first.title! as Text).data, "UTC");
+    expect(first.selected, isTrue);
+    await tester.tap(inPicker(find.byTooltip("Close")));
+    await tester.pumpAndSettle();
+
+    // One the zone database doesn't know, without its clock.
     store.dispatch(
       const SetAboutIntent(field: TzAboutField(tz: "Mars/Olympus_Mons")),
     );
     await waitFor(tester, () => kept(store).tz == "Mars/Olympus_Mons");
-    expect(inSection(find.text("Olympus Mons")), findsOne);
-
-    await tester.tap(inSection(find.text("Mars/Olympus_Mons")));
-    await tester.pumpAndSettle();
-    final first = tester.widget<ListTile>(
-      find
-          .descendant(
-            of: find.byType(ZonePicker),
-            matching: find.byType(ListTile),
-          )
-          .first,
-    );
-    expect((first.subtitle! as Text).data, "Mars/Olympus_Mons");
-    expect(first.selected, isTrue);
+    expect(zoneFields(tester), [("Country", "Mars/Olympus_Mons")]);
+    expect(clockLine, findsNothing);
   });
 
-  testWidgets("at 390 wide and in dark, a long zone and both changes fit", (
-    tester,
-  ) async {
+  testWidgets("at 390 wide and in dark, a long place and both changes fit, "
+      "the fields stacked", (tester) async {
     final (:store, sent: _) = await pumpSettings(
       tester,
       size: const Size(390, 844),
@@ -284,16 +396,19 @@ void main() {
       about: true,
     );
     store.dispatch(
-      const SendIntent(
-        text: "Call me Maximiliana, time zone America/Argentina/Buenos_Aires",
-      ),
+      const SendIntent(text: "Call me Maximiliana, time zone America/Adak"),
     );
-    await waitFor(
-      tester,
-      () => kept(store).tz == "America/Argentina/Buenos_Aires",
-    );
+    await waitFor(tester, () => kept(store).tz == "America/Adak");
     expect(tester.takeException(), isNull);
-    expect(inSection(find.text("Buenos Aires, Argentina")), findsOne);
+    expect(zoneFields(tester), [
+      ("Country", "United States"),
+      ("State or time zone", "Alaska (western Aleutian Islands)"),
+    ]);
+    final fields = inSection(find.byType(PickerField));
+    expect(
+      tester.getTopLeft(fields.last).dy,
+      greaterThan(tester.getBottomLeft(fields.first).dy),
+    );
     expect(
       inSection(find.textContaining("Your agent changed")),
       findsNWidgets(2),

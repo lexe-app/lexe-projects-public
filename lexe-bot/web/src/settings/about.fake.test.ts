@@ -1,16 +1,27 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Intent } from "../../wasm/lexe_bot_wasm.js";
+import type { CountryView, Intent } from "../../wasm/lexe_bot_wasm.js";
 import { LOCAL_TZ } from "../lib/format";
 import { startApp, until } from "../test/app";
 import { sizeMessageList } from "../test/list";
 import { city } from "./about";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
-vi.mock("../lib/client", async (actual) => ({
-  ...(await actual<object>()),
-  makeClient,
-}));
+// `makeClient` binds the core's time zones, so bind them here, the
+// countries once the fake has loaded the module.
+vi.mock("../lib/client", async (actual) => {
+  const wasm = await import("../../wasm/lexe_bot_wasm.js");
+  let countries: CountryView[] | undefined;
+  return {
+    ...(await actual<object>()),
+    makeClient,
+    get countries() {
+      countries ??= wasm.countries();
+      return countries;
+    },
+    zoneView: wasm.zoneView,
+  };
+});
 
 sizeMessageList();
 
@@ -54,6 +65,23 @@ async function start(path = "/settings") {
       .find((l) => words(l)?.startsWith(label))!
       .querySelector("input")!;
   const select = () => section()!.querySelector("select");
+  /** The time zone's boxes, by their labels, and what each shows. */
+  const boxes = () =>
+    [...section()!.querySelectorAll(".zone label")].map((box) => {
+      const select = box.querySelector("select")!;
+      // By its value, as happy-dom may keep `selectedOptions` stale.
+      const option = [...select.options].find((o) => o.value === select.value);
+      return [words(box.querySelector(".label")), words(option)];
+    });
+  /** Picks `option`, by its words, in the box `label` names. */
+  const pick = (label: string, option: string) => {
+    const box = [...section()!.querySelectorAll(".zone label")]
+      .find((box) => words(box.querySelector(".label")) === label)!
+      .querySelector("select")!;
+    box.value = [...box.options].find((o) => words(o) === option)!.value;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+  };
   const lines = () => [...section()!.querySelectorAll("p")].map(words);
   return {
     ...app,
@@ -65,9 +93,15 @@ async function start(path = "/settings") {
     leave,
     radio,
     select,
+    boxes,
+    pick,
     lines,
   };
 }
+
+/** The line under the time zone's boxes, of the zone `name`. */
+const clock = (name: string) =>
+  new RegExp(`^${name}\\. It's [A-Z][a-z]+day, \\d+:\\d\\d\\s[AP]M there\\.$`);
 
 describe("About you, in Settings on the fake", () => {
   beforeEach(() => vi.resetModules());
@@ -142,8 +176,10 @@ describe("About you, in Settings on the fake", () => {
     expect(field().value).toBe(long);
   });
 
-  it("saves the time zone as it is picked", { timeout: 30_000 }, async () => {
-    const { flushSync, sent, about, radio, select, lines } = await start();
+  it("saves the device's zone, then a country of one zone at once", {
+    timeout: 30_000,
+  }, async () => {
+    const { flushSync, sent, about, radio, boxes, pick, lines } = await start();
 
     radio("One I choose").click();
     flushSync();
@@ -154,37 +190,136 @@ describe("About you, in Settings on the fake", () => {
     await until(() => expect(about().tz).toBe(LOCAL_TZ));
     await until(() => {
       flushSync();
-      expect(select()?.value).toBe(LOCAL_TZ);
+      expect(lines()).toContain("Time zone saved");
     });
-    expect(select()?.getAttribute("aria-label")).toBe("Time zone");
-    expect(lines()).toContain("Time zone saved");
 
-    select()!.value = "Asia/Tokyo";
-    select()!.dispatchEvent(new Event("change", { bubbles: true }));
-    await until(() => expect(about().tz).toBe("Asia/Tokyo"));
-    expect(words(select()!.selectedOptions[0])).toBe("Tokyo");
+    pick("Country", "Germany");
+    expect(sent().at(-1)).toEqual({
+      kind: "set_about",
+      field: { kind: "tz", tz: "Europe/Berlin" },
+    });
+    await until(() => expect(about().tz).toBe("Europe/Berlin"));
+    await until(() => {
+      flushSync();
+      expect(boxes()).toEqual([["Country", "Germany"]]);
+    });
+    expect(lines()).toContainEqual(
+      expect.stringMatching(clock("Central European Time")),
+    );
+    expect(lines()).toContain("Time zone saved");
 
     radio("Same").click();
     flushSync();
     await until(() => expect(about().tz).toBeNull());
     await until(() => {
       flushSync();
-      expect(select()).toBeNull();
+      expect(boxes()).toEqual([]);
     });
     expect(radio("Same").checked).toBe(true);
   });
 
-  it("shows a zone this browser doesn't know by its name", {
+  it("saves nothing for a country of several zones until a place is " +
+    "picked, which stays shown", { timeout: 30_000 }, async () => {
+    const { dispatch, flushSync, sent, about, section, boxes, pick, lines } =
+      await start();
+    dispatch({ kind: "set_about", field: { kind: "tz", tz: "Asia/Tokyo" } });
+    await until(() => {
+      flushSync();
+      expect(boxes()).toEqual([["Country", "Japan"]]);
+    });
+
+    pick("Country", "United States");
+    expect(sent()).toHaveLength(1);
+    expect(boxes()).toEqual([
+      ["Country", "United States"],
+      ["State or time zone", "Choose one"],
+    ]);
+    const groups = section()!.querySelectorAll("optgroup");
+    expect([...groups].map((group) => group.label)).toEqual([
+      "By time zone",
+      "By state",
+    ]);
+    expect(lines()).not.toContainEqual(expect.stringMatching(/ there\.$/));
+    expect(lines()).not.toContain("Time zone saved");
+
+    // Texas, though its zone alone tells only Central Time.
+    pick("State or time zone", "Texas");
+    expect(sent().at(-1)).toEqual({
+      kind: "set_about",
+      field: { kind: "tz", tz: "America/Chicago" },
+    });
+    await until(() => expect(about().tz).toBe("America/Chicago"));
+    await until(() => {
+      flushSync();
+      expect(lines()).toContain("Time zone saved");
+    });
+    expect(boxes()).toEqual([
+      ["Country", "United States"],
+      ["State or time zone", "Texas"],
+    ]);
+    expect(lines()).toContainEqual(
+      expect.stringMatching(clock("Central Time")),
+    );
+
+    // A country whose second list has no groups.
+    pick("Country", "Canada");
+    expect(section()!.querySelector("optgroup")).toBeNull();
+    pick("Province or territory", "Ontario");
+    await until(() => expect(about().tz).toBe("America/Toronto"));
+    expect(sent()).toHaveLength(3);
+  });
+
+  it("shows a saved zone's country and place when the page opens again", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, flushSync, about, select } = await start();
+    const { dispatch, flushSync, about, boxes, pick, lines } = await start();
+    dispatch({ kind: "set_about", field: { kind: "tz", tz: "Asia/Tokyo" } });
+    await until(() => {
+      flushSync();
+      expect(boxes()).toEqual([["Country", "Japan"]]);
+    });
+    pick("Country", "Canada");
+    pick("Province or territory", "Ontario");
+    await until(() => expect(about().tz).toBe("America/Toronto"));
+
+    const go = (path: string) => {
+      history.pushState(null, "", path);
+      dispatchEvent(new PopStateEvent("popstate"));
+      flushSync();
+    };
+    go("/");
+    go("/settings");
+    // Of Ontario's zone, which Canada's list doesn't name.
+    await until(() => {
+      flushSync();
+      expect(boxes()).toEqual([
+        ["Country", "Canada"],
+        ["Province or territory", "Eastern Time"],
+      ]);
+    });
+    expect(lines()).toContainEqual(
+      expect.stringMatching(clock("Eastern Time")),
+    );
+  });
+
+  it("shows a zone of no country as it is", { timeout: 30_000 }, async () => {
+    const { dispatch, flushSync, about, boxes, lines } = await start();
+    dispatch({ kind: "set_about", field: { kind: "tz", tz: "UTC" } });
+    await until(() => expect(about().tz).toBe("UTC"));
+    await until(() => {
+      flushSync();
+      expect(boxes()).toEqual([["Country", "UTC"]]);
+    });
+    expect(lines()).toContainEqual(expect.stringMatching(clock("UTC")));
+
+    // One the browser doesn't know, without its clock.
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "Mars/Base" } });
     await until(() => expect(about().tz).toBe("Mars/Base"));
     await until(() => {
       flushSync();
-      expect(select()?.value).toBe("Mars/Base");
+      expect(boxes()).toEqual([["Country", "Mars/Base"]]);
     });
-    expect(words(select()!.selectedOptions[0])).toBe("Mars/Base");
+    expect(lines()).not.toContainEqual(expect.stringMatching(/ there\.$/));
   });
 
   it("keeps the user's edit as the agent changes the name", {

@@ -1,13 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  agentChanged,
-  city,
-  nameCount,
-  nameLen,
-  oneLine,
-  REGIONS,
-  ZONES,
-} from "./about";
+import { agentChanged, city, nameCount, nameLen, oneLine } from "./about";
 
 describe("a time zone", () => {
   it("is shown by its city, the region left out", () => {
@@ -16,12 +8,6 @@ describe("a time zone", () => {
       "Buenos Aires, Argentina",
     );
     expect(city("UTC")).toBe("UTC");
-  });
-
-  it("is listed under its region", () => {
-    expect(ZONES).toContain("America/New_York");
-    expect(REGIONS.get("America")).toContain("America/New_York");
-    expect(REGIONS.get("Europe")).toContain("Europe/Berlin");
   });
 });
 

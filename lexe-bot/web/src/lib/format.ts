@@ -57,6 +57,20 @@ export function time(at: number): string {
 }
 
 /**
+ * `at` (unix ms)'s weekday and time of day in the IANA time zone `zone`:
+ * `Wednesday, 1:04 PM` in en-US, `Wednesday, 13:04` in en-GB; null if the
+ * browser doesn't know `zone`.
+ */
+export function weekdayAndTime(at: number, zone: string): string | null {
+  try {
+    const weekday = formatter({ weekday: "long", timeZone: zone }).format(at);
+    return `${weekday}, ${formatter({ ...TIME, timeZone: zone }).format(at)}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The browser's language, or `undefined`, for `Intl`'s own default, if
  * `Intl` refuses it as no language tag. Some webviews and headless browsers
  * give an empty one.

@@ -16,10 +16,12 @@
 
 import type {
   Client,
+  CountryView,
   ErrorView,
   FakeScenario,
   FakeWalletEnd,
   QrCode,
+  ZoneView,
 } from "../../wasm/lexe_bot_wasm.js";
 
 /** Which servers the client talks to: none for the fake, or a stack's. */
@@ -161,6 +163,12 @@ export let topUpCreditWords: (cents: number) => string = () => "";
 /** `data`'s QR code, without its quiet zone; null past what one holds. */
 export let qrCode: (data: string) => QrCode | null = () => null;
 
+/** Every country, by name, with its time zones, as the core lists them. */
+export let countries: CountryView[] = [];
+
+/** Where an IANA time zone is; null for one of no country, such as `UTC`. */
+export let zoneView: (zone: string) => ZoneView | null = () => null;
+
 /**
  * Ends what waits on a wallet, as it or its user would: in the fake's
  * scenario `wallet_waits` alone, else null.
@@ -175,6 +183,8 @@ export async function makeClient(): Promise<Client> {
   dollarWords = wasm.dollarWords;
   topUpCreditWords = wasm.topUpCreditWords;
   qrCode = wasm.qrCode;
+  countries = wasm.countries();
+  zoneView = wasm.zoneView;
   console.info(`lexe.bot runs the ${clientKind} client`);
   const device = deviceName(navigator.userAgent);
   switch (clientKind) {

@@ -6,6 +6,7 @@ import {
   spokenMultiplier,
   time,
   waited,
+  weekdayAndTime,
   when,
 } from "./format";
 
@@ -40,6 +41,16 @@ describe("dates and times", () => {
     locale("vi");
     expect(dayAndTime(at, { now })).toBe("9:14 12 thg 11");
     expect(dayAndTime(at, { now: nextYear })).toBe("9:14 12 thg 11, 2026");
+  });
+
+  it("read in another time zone, if the browser knows it", () => {
+    const evening = Date.UTC(2026, 11, 16, 19, 4);
+    expect(weekdayAndTime(evening, "America/Chicago")).toMatch(
+      /^Wednesday, 1:04\sPM$/,
+    );
+    locale("en-GB");
+    expect(weekdayAndTime(evening, "Asia/Tokyo")).toBe("Thursday, 4:04");
+    expect(weekdayAndTime(evening, "Mars/Base")).toBeNull();
   });
 
   it("read as Intl's default where the browser's language is no tag", () => {

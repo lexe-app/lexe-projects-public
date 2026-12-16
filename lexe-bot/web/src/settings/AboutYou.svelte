@@ -1,5 +1,11 @@
 <script lang="ts">
-import type { AboutView } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  AboutView,
+  CountryView,
+  PlaceView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { countries, zoneView } from "../lib/client";
+import { now } from "../lib/clock.svelte";
 import { LOCAL_TZ } from "../lib/format";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -9,14 +15,14 @@ import {
   city,
   nameCount,
   oneLine,
-  REGIONS,
-  ZONES,
+  zoneClock,
 } from "./about";
 
 /**
  * What the user set about themselves, which every home's agent goes by: a
  * name, saved as the user leaves its field or presses Enter, and a time
- * zone, saved as it is picked.
+ * zone, picked by country, then, where its clocks differ, by place, and
+ * saved as it is picked.
  */
 let { about }: { about: AboutView } = $props();
 
@@ -59,7 +65,51 @@ function saveName() {
   dispatch({ kind: "set_about", field: { kind: "name", name } });
 }
 
+/** The country picked, while none of its places is. */
+let picked = $state.raw<CountryView | null>(null);
+/** The place picked last, which its zone alone may not tell: Texas. */
+let place = $state.raw<PlaceView | null>(null);
+const view = $derived(about.tz === null ? null : zoneView(about.tz));
+const country = $derived(
+  picked ?? countries.find(({ code }) => code === view?.country),
+);
+/** The country's places, if its clocks differ. */
+const several = $derived(
+  country?.zones.kind === "several" ? country.zones : null,
+);
+const entries = $derived(several ? [...several.common, ...several.places] : []);
+/** The place shown: none while the country's is unanswered. */
+const shown = $derived.by(() => {
+  if (picked || !view) return "";
+  return place?.zone === about.tz ? place.name : view.place;
+});
+const clock = $derived(
+  about.tz !== null && !picked
+    ? zoneClock(view?.name ?? about.tz, about.tz, now())
+    : null,
+);
+
+function pickCountry(code: string) {
+  const chosen = countries.find((entry) => entry.code === code);
+  if (!chosen) return;
+  place = null;
+  if (chosen.zones.kind === "one") {
+    setTz(chosen.zones.zone);
+  } else {
+    picked = chosen;
+    saved = null;
+  }
+}
+
+function pickPlace(name: string) {
+  const chosen = entries.find((entry) => entry.name === name);
+  if (!chosen) return;
+  place = chosen;
+  setTz(chosen.zone);
+}
+
 function setTz(tz: string | null) {
+  picked = null;
   saved = "tz";
   dispatch({ kind: "set_about", field: { kind: "tz", tz } });
 }
@@ -117,23 +167,53 @@ function setTz(tz: string | null) {
       One I choose
     </label>
     {#if about.tz !== null}
-      <select
-        aria-label="Time zone"
-        value={about.tz}
-        onchange={(e) => setTz(e.currentTarget.value)}
-      >
-        <!-- A zone this browser doesn't know, by its name. -->
-        {#if !ZONES.includes(about.tz)}
-          <option value={about.tz}>{about.tz}</option>
-        {/if}
-        {#each REGIONS as [region, zones] (region)}
-          <optgroup label={region}>
-            {#each zones as zone (zone)}
-              <option value={zone}>{city(zone)}</option>
+      <div class="zone">
+        <label class="field">
+          <span class="label">Country</span>
+          <select
+            value={country?.code ?? ""}
+            onchange={(e) => pickCountry(e.currentTarget.value)}
+          >
+            <!-- A zone of no country, as it is. -->
+            {#if !country}<option value="">{about.tz}</option>{/if}
+            {#each countries as { code, name } (code)}
+              <option value={code}>{name}</option>
             {/each}
-          </optgroup>
-        {/each}
-      </select>
+          </select>
+        </label>
+        {#if several}
+          <label class="field">
+            <span class="label">{several.label}</span>
+            <select
+              value={shown}
+              onchange={(e) => pickPlace(e.currentTarget.value)}
+            >
+              {#if !shown}
+                <option value="" disabled>Choose one</option>
+              {:else if !entries.some(({ name }) => name === shown)}
+                <option>{shown}</option>
+              {/if}
+              {#if several.common.length}
+                <optgroup label="By time zone">
+                  {#each several.common as { name } (name)}
+                    <option>{name}</option>
+                  {/each}
+                </optgroup>
+                <optgroup label="By state">
+                  {#each several.places as { name } (name)}
+                    <option>{name}</option>
+                  {/each}
+                </optgroup>
+              {:else}
+                {#each several.places as { name } (name)}
+                  <option>{name}</option>
+                {/each}
+              {/if}
+            </select>
+          </label>
+        {/if}
+      </div>
+      {#if clock}<p class="hint">{clock}</p>{/if}
     {/if}
     {#if saved === "tz" && about.tz_changed?.by === "user"}
       <p class="done" role="status">
@@ -223,14 +303,23 @@ function setTz(tz: string | null) {
     accent-color: var(--text-strong);
   }
 
-  /* Under its choice's words, past the button. */
-  select {
-    width: auto;
-    max-width: calc(min(24rem, 100%) - 1rem - var(--space-2));
-    margin-left: calc(1rem + var(--space-2));
+  /* Side by side, but on a phone. */
+  .zone {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    max-width: 32rem;
   }
 
-  /* As the select is, under its choice's words. */
+  @media (max-width: 479px) {
+    .zone {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Under its choice's words, past the button. */
+  .zone,
+  .zone + .hint,
   .choice .done {
     margin-left: calc(1rem + var(--space-2));
   }

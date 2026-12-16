@@ -2032,6 +2032,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "jiff",
  "js-sys",
  "lexe-bot-core",
  "lexe-byte-array",

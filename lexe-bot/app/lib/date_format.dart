@@ -28,6 +28,17 @@ String formatWhen(int unixMs, {DateTime? now, String? locale}) {
 String formatTimeOfDay(int hour, int minute, {String? locale}) =>
     DateFormat.jm(locale).format(DateTime.utc(2000, 1, 1, hour, minute));
 
+/// The weekday and the time of day at `unixMs` in a zone `offset` seconds
+/// ahead of UTC: "Wednesday, 1:04 PM" in `en_US`, "mercredi, 13:04" in `fr`.
+String formatWeekdayAndTime(int unixMs, int offset, {String? locale}) {
+  final when = DateTime.fromMillisecondsSinceEpoch(
+    unixMs + offset * 1000,
+    isUtc: true,
+  );
+  final weekday = DateFormat.EEEE(locale).format(when);
+  return "$weekday, ${DateFormat.jm(locale).format(when)}";
+}
+
 /// How long ago `unixMs` was: "now", "5m ago", "3h ago" or "2d ago" within a
 /// week, else the day, "Nov 6" in `en_US`.
 String formatRelativeTime(int unixMs, {DateTime? now, String? locale}) {

@@ -650,6 +650,37 @@ also_on: Array<string>,
 revoke_at: string | null, };
 
 /**
+ * A country, for a list to pick from.
+ */
+export type CountryView = { 
+/**
+ * Its ISO 3166 code, e.g. `DE`.
+ */
+code: string, 
+/**
+ * Its name in English.
+ */
+name: string, zones: CountryZones, };
+
+/**
+ * A country's time zones, tagged by their `kind`.
+ */
+export type CountryZones = { "kind": "one", zone: string, } | { "kind": "several", 
+/**
+ * What the second list is of, e.g. `State or time zone`.
+ */
+label: string, 
+/**
+ * The zones that people know by name, e.g. `Eastern Time`, to list
+ * before the `places`. Empty for most countries.
+ */
+common: Array<PlaceView>, 
+/**
+ * The country's parts, e.g. `Texas`.
+ */
+places: Array<PlaceView>, };
+
+/**
  * A line of the credit history.
  */
 export type CreditEntryView = { kind: CreditKind, 
@@ -1713,6 +1744,15 @@ caption: string | null,
 link: string | null, };
 
 /**
+ * An entry of a country's second list. No two of a country share a name.
+ */
+export type PlaceView = { name: string, 
+/**
+ * The IANA time zone that picking it sets.
+ */
+zone: string, };
+
+/**
  * What the user may do about the plan.
  */
 export type PlanAction = "start" | "come_back" | "add_card" | "manage";
@@ -2371,3 +2411,22 @@ expires_at: number | null, standing: WalletStanding, };
  * Why an account can spend nothing.
  */
 export type WhyOut = "no_plan" | "lapsed" | "broken" | "used_up" | "below_zero" | "unknown";
+
+/**
+ * Where an IANA time zone is.
+ */
+export type ZoneView = { 
+/**
+ * The `code` of its [`CountryView`].
+ */
+country: string, 
+/**
+ * Its name in English, e.g. `Central Time`.
+ */
+name: string, 
+/**
+ * What the country's second list says of it, if there is one: its only
+ * place, e.g. `Arizona`, or, as a zone doesn't tell which of several
+ * was picked, its `name`, which the list may lack.
+ */
+place: string, };

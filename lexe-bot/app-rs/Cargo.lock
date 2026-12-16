@@ -1631,6 +1631,8 @@ checksum = "26699905cc795a23e3949585cc7ba3ee8ade090872a27e4316304a777297894a"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
+ "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
@@ -1704,7 +1706,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "iana-time-zone",
- "jiff-tzdb",
+ "jiff",
  "lexe-bot-client",
  "lexe-bot-core",
  "lexe-sha256",

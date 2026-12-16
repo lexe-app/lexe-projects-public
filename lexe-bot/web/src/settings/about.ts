@@ -1,7 +1,7 @@
 /** What the user set about themselves, as Settings shows it. */
 
 import type { ChangeView } from "../../wasm/lexe_bot_wasm.js";
-import { dayAndTime, time } from "../lib/format";
+import { dayAndTime, time, weekdayAndTime } from "../lib/format";
 import { count } from "./memory";
 
 /** The id of the section's heading, which a chat's link focuses. */
@@ -14,11 +14,19 @@ export function city(zone: string): string {
   );
 }
 
-/** The browser's time zones. */
-export const ZONES = Intl.supportedValuesOf("timeZone");
-
-/** {@link ZONES} by region: `America/New_York` under `America`. */
-export const REGIONS = Map.groupBy(ZONES, (zone) => zone.split("/")[0]!);
+/**
+ * What the clock of `zone`, which goes by `name`, says at `at` (unix ms):
+ * `Central Time. It's Wednesday, 1:04 PM there.`; null if the browser
+ * doesn't know `zone`.
+ */
+export function zoneClock(
+  name: string,
+  zone: string,
+  at: number,
+): string | null {
+  const now = weekdayAndTime(at, zone);
+  return now && `${name}. It's ${now} there.`;
+}
 
 /** `name` on one line, as the core keeps a name: each run of space one. */
 export function oneLine(name: string): string {
