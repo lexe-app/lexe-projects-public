@@ -198,10 +198,23 @@ describe("paying by card, wallet or invoice", () => {
     expect(text()).not.toContain("Pay $25");
   });
 
-  it("says credits wait for the plan, with no way to pay", () => {
-    const { lines } = render(CreditsCard, { credits: credits({}) });
-    expect(lines()).toContain(
-      "Credits can be added and spent while the plan is active.",
+  it("says what credits are for, and leads to the plan they need", () => {
+    const none = credits({ plan: "start", plan_by: ["card"] }, null);
+    const plan = render(PlanCard, { credits: none });
+    const { text, click } = render(CreditsCard, { credits: none });
+    expect(text()).toContain(
+      "Credits are used to pay for chatting and your cloud computer. " +
+        "Start a plan to get credits.",
     );
+
+    const card = plan.target.querySelector("section");
+    if (!card) throw new Error("No plan");
+    card.scrollIntoView = vi.fn();
+    card.animate = vi.fn();
+    click("Start a plan");
+    expect(card.scrollIntoView).toHaveBeenCalledOnce();
+    expect(card.animate).toHaveBeenCalledOnce();
+    expect(document.activeElement?.id).toBe("plan-title");
+    expect(sent).toEqual([]);
   });
 });

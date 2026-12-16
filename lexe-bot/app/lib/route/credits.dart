@@ -59,6 +59,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnconfirmedPaymentState,
         WalletView,
         topUpCreditWords;
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/credits.dart'
     show
@@ -91,6 +92,7 @@ import 'package:lexe_bot/credits.dart'
         pasteHint,
         paymentFor,
         planBlock,
+        planFirst,
         planWanted,
         satsWords,
         showsWallet,
@@ -145,6 +147,9 @@ class _CreditsPageState extends State<CreditsPage>
   /// Whether "Load more" was pressed, so that every entry read shows.
   bool expanded = false;
 
+  /// The plan's section, which "Added credits" leads to.
+  final GlobalKey plan = GlobalKey();
+
   @override
   ClientStore get store => this.widget.store;
 
@@ -166,6 +171,19 @@ class _CreditsPageState extends State<CreditsPage>
     this.setState(() => this.more = more);
     store.dispatch(
       more ? const MoreCreditsIntent() : const RefreshCreditsIntent(),
+    );
+  }
+
+  /// Brings the plan's section to the top of the page. It is built, as it is
+  /// right above what asks for it.
+  void showPlan() {
+    final plan = this.plan.currentContext;
+    if (plan == null) return;
+    unawaited(
+      Scrollable.ensureVisible(
+        plan,
+        duration: const Duration(milliseconds: 250),
+      ),
     );
   }
 
@@ -257,14 +275,24 @@ class _CreditsPageState extends State<CreditsPage>
             children: [
               if (credits != null) ...[
                 _Summary(credits: credits),
-                const SectionLabel("PLAN"),
-                _Plan(
-                  credits: credits,
-                  pay: this.pay,
-                  dispatch: store.dispatch,
-                  paymentPanel: this.paymentPanel,
-                  resumeRefused: store.resumeRefused,
-                  web: store.server.web,
+                Column(
+                  key: this.plan,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionLabel("PLAN"),
+                    // Apart from its label, as each child of the list is.
+                    Semantics(
+                      container: true,
+                      child: _Plan(
+                        credits: credits,
+                        pay: this.pay,
+                        dispatch: store.dispatch,
+                        paymentPanel: this.paymentPanel,
+                        resumeRefused: store.resumeRefused,
+                        web: store.server.web,
+                      ),
+                    ),
+                  ],
                 ),
               ],
               const SectionLabel("ADDED CREDITS"),
@@ -273,6 +301,7 @@ class _CreditsPageState extends State<CreditsPage>
                 _TopUp(
                   credits: credits,
                   pay: this.pay,
+                  showPlan: this.showPlan,
                   paymentPanel: this.paymentPanel,
                   web: store.server.web,
                 ),
@@ -1217,17 +1246,20 @@ class _Balance extends StatelessWidget {
 }
 
 /// Adding credits, while the plan is active: a top-up's panel, or "Add
-/// credits", which opens a small form for the amount.
+/// credits", which opens a small form for the amount. Without it, what
+/// credits are for, and a link to the plan.
 class _TopUp extends StatefulWidget {
   const _TopUp({
     required this.credits,
     required this.pay,
+    required this.showPlan,
     required this.paymentPanel,
     required this.web,
   });
 
   final CreditsView credits;
   final ValueChanged<Intent> pay;
+  final VoidCallback showPlan;
   final Widget Function(PaymentView? payment, PortalView? portal) paymentPanel;
 
   /// The web app's origin, where credits are bought if not here.
@@ -1244,9 +1276,13 @@ class _TopUpState extends State<_TopUp> {
   /// The amount typed, in dollars.
   final TextEditingController dollars = TextEditingController();
 
+  late final TapGestureRecognizer toPlan = TapGestureRecognizer()
+    ..onTap = () => this.widget.showPlan();
+
   @override
   void dispose() {
     this.dollars.dispose();
+    this.toPlan.dispose();
     super.dispose();
   }
 
@@ -1269,11 +1305,32 @@ class _TopUpState extends State<_TopUp> {
       padding: const EdgeInsets.fromLTRB(Space.s400, Space.s300, Space.s400, 0),
       child: switch ((payment, credits.can.topUpBy.isNotEmpty)) {
         (final payment?, _) => this.widget.paymentPanel(payment, null),
-        (null, false) => Text(
-          "Credits can be added and spent while the plan is active.",
+        (null, false) => Text.rich(
+          TextSpan(
+            text:
+                "Credits are used to pay for chatting and your cloud "
+                "computer.",
+            children: [
+              if (planFirst(credits) case (:final link, :final rest)) ...[
+                const TextSpan(text: " "),
+                TextSpan(
+                  text: link,
+                  style: TextStyle(
+                    color: p.link,
+                    decoration: TextDecoration.underline,
+                    decorationColor: p.link.withValues(alpha: 0.5),
+                  ),
+                  recognizer: this.toPlan,
+                  mouseCursor: SystemMouseCursors.click,
+                ),
+                TextSpan(text: " $rest"),
+              ],
+            ],
+          ),
           style: Fonts.fontUI.copyWith(
             color: p.fgSecondary,
             fontSize: Fonts.size200,
+            height: 1.4,
           ),
         ),
         (null, true) when !takesPayment => _OnTheWeb(

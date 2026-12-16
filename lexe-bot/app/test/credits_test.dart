@@ -89,6 +89,7 @@ import 'package:lexe_bot/credits.dart'
         onStripe,
         paidWords,
         planBlock,
+        planFirst,
         satsWords,
         startingDollars,
         stripeLink,
@@ -161,6 +162,7 @@ const fakeDay = r"\w{3} \d+(, \d{4})?";
 final dec4 = secs(DateTime(2026, 12, 4, 12));
 
 CreditsView credits({
+  int balanceMicro = 12345000000,
   bool outOfCredit = false,
   WhyOut? whyOut,
   String? whyOutMessage,
@@ -174,7 +176,7 @@ CreditsView credits({
   PortalView? portal,
   OfferView offerView = offer,
 }) => CreditsView(
-  balanceMicro: 12345000000,
+  balanceMicro: balanceMicro,
   balance: "12,345 credits",
   spendable: spendable ?? (outOfCredit ? "0 credits" : "17,345 credits"),
   spendableFrom: spendableFrom,
@@ -250,11 +252,14 @@ List<Object?>? offerOf(CreditsView credits) =>
       null => null,
     };
 
-/// The credit page over `credits`, tall enough to build all of it, and what
-/// it sends from now.
-Future<TestStore> openPage(WidgetTester tester, CreditsView credits) async {
-  tester.view.physicalSize =
-      const Size(800, 3000) * tester.view.devicePixelRatio;
+/// The credit page over `credits`, `height` tall, by default enough to build
+/// all of it, and what it sends from now.
+Future<TestStore> openPage(
+  WidgetTester tester,
+  CreditsView credits, {
+  double height = 3000,
+}) async {
+  tester.view.physicalSize = Size(800, height) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()
     ..signIn()
@@ -1062,6 +1067,54 @@ void main() {
     test("allows a top-up within the offer", () {
       final cents = [499, 500, 50000, 50001];
       expect(cents.map((c) => allowed(c, offer)), [false, true, true, false]);
+    });
+  });
+
+  group("while no top-up can be paid", () {
+    test("leads to the plan to start, or to restart once it lapsed", () {
+      const rest = "to use your credits.";
+      const start = (link: "Start a plan", rest: rest);
+      expect(planFirst(credits()), start);
+      expect(planFirst(credits(plan: plan(PlanState.broken))), start);
+      expect(planFirst(credits(plan: plan(PlanState.lapsed))), (
+        link: "Restart your plan",
+        rest: rest,
+      ));
+      for (final state in [PlanState.active, PlanState.unknown]) {
+        expect(planFirst(credits(plan: plan(state))), isNull, reason: "$state");
+      }
+    });
+
+    test("says credits are to get, with none left over", () {
+      final none = credits(balanceMicro: 0);
+      expect(planFirst(none)?.rest, "to get credits.");
+    });
+
+    testWidgets("says what credits are for, and brings the plan to the top", (
+      tester,
+    ) async {
+      final t = await openPage(
+        tester,
+        credits(
+          balanceMicro: 0,
+          can: PlanAction.start,
+          planBy: const [PayMethod.card],
+        ),
+        height: 500,
+      );
+      const said =
+          "Credits are used to pay for chatting and your cloud computer. "
+          "Start a plan to get credits.";
+      await tester.scrollUntilVisible(find.text(said, findRichText: true), 100);
+      final top = tester.getBottomLeft(find.byType(AppBar)).dy;
+      final plan = find.text("PLAN", skipOffstage: false);
+      final atTop = inInclusiveRange(top, top + 40);
+      expect(tester.getTopLeft(plan).dy, isNot(atTop));
+
+      await tester.tapOnText(find.textRange.ofSubstring("Start a plan"));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(plan).dy, atTop);
+      expect(t.dispatched, isEmpty);
     });
   });
 

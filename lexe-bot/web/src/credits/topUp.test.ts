@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { OfferView } from "../../wasm/lexe_bot_wasm.js";
-import { allowed, centsOf, payLabel, startingDollars } from "./topUp";
+import type {
+  CreditsView,
+  OfferView,
+  PlanState,
+} from "../../wasm/lexe_bot_wasm.js";
+import {
+  allowed,
+  centsOf,
+  payLabel,
+  planFirst,
+  startingDollars,
+} from "./topUp";
 
 const offer: OfferView = {
   plan_price: "$25",
@@ -46,5 +56,32 @@ describe("payLabel", () => {
     expect(payLabel("wallet", "$25")).toBe("Pay from wallet");
     expect(payLabel("invoice", "$25")).toBe("Pay a Lightning invoice");
     expect(payLabel("comp", "$25")).toBeNull();
+  });
+});
+
+describe("planFirst", () => {
+  /** An account whose plan is in `state`, if it has one. */
+  const account = (state: PlanState | null, balance_micro = 0) =>
+    ({ plan: state && { state }, balance_micro }) as CreditsView;
+
+  it("leads to the plan to start, or to restart once it lapsed", () => {
+    const rest = "to get credits.";
+    const start = { link: "Start a plan", rest };
+    expect(planFirst(account(null))).toEqual(start);
+    expect(planFirst(account("broken"))).toEqual(start);
+    expect(planFirst(account("lapsed"))).toEqual({
+      link: "Restart your plan",
+      rest,
+    });
+  });
+
+  it("says credits left over can be used again", () => {
+    expect(planFirst(account(null, 1))?.rest).toBe("to use your credits.");
+    expect(planFirst(account(null, -1))?.rest).toBe("to get credits.");
+  });
+
+  it("has no plan to start while one is active, or can't be read", () => {
+    expect(planFirst(account("active"))).toBeNull();
+    expect(planFirst(account("unknown"))).toBeNull();
   });
 });

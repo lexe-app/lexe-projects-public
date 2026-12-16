@@ -4,7 +4,11 @@
  * core's words.
  */
 
-import type { OfferView, PayMethod } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  CreditsView,
+  OfferView,
+  PayMethod,
+} from "../../wasm/lexe_bot_wasm.js";
 
 /** The cents of `dollars` as typed, `25` or `25.50`; null if it isn't one. */
 export function centsOf(dollars: string): number | null {
@@ -43,4 +47,15 @@ export function payLabel(method: PayMethod, price: string | null) {
     default:
       return null;
   }
+}
+
+/**
+ * While no top-up can be paid: the link to the plan, which credits need, and
+ * the words after it; null if there is no plan to start.
+ */
+export function planFirst({ plan, balance_micro }: CreditsView) {
+  const rest = balance_micro > 0 ? "to use your credits." : "to get credits.";
+  if (!plan || plan.state === "broken") return { link: "Start a plan", rest };
+  if (plan.state === "lapsed") return { link: "Restart your plan", rest };
+  return null;
 }

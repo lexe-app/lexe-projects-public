@@ -3,7 +3,13 @@ import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
 import { dollarWords, topUpCreditWords } from "../lib/client";
 import PaymentPanel from "./PaymentPanel.svelte";
 import { pay, paymentFor } from "./payment";
-import { allowed, centsOf, payLabel, startingDollars } from "./topUp";
+import {
+  allowed,
+  centsOf,
+  payLabel,
+  planFirst,
+  startingDollars,
+} from "./topUp";
 
 /**
  * The credits that top-ups added: never expiring, spent after the week's
@@ -28,6 +34,19 @@ const methods = $derived(
 );
 /** Out of credit for want of credits, as no plan or a lapsed one isn't. */
 const lacking = $derived(credits.out_of_credit && credits.balance_micro <= 0);
+const needed = $derived(planFirst(credits));
+
+/**
+ * Brings the plan's card to the top of the page, lit for a moment, as a page
+ * that shows both cards already may have nowhere to scroll.
+ */
+function showPlan() {
+  const heading = document.getElementById("plan-title");
+  const card = heading?.closest("section");
+  card?.scrollIntoView();
+  card?.animate([{ background: "var(--accent-soft)", offset: 0 }], 2000);
+  heading?.focus({ preventScroll: true });
+}
 
 /** Pays for the amount the way its button says, or Enter the first way. */
 function submit(e: SubmitEvent) {
@@ -49,7 +68,15 @@ function submit(e: SubmitEvent) {
   {#if payment}
     <PaymentPanel {payment} />
   {:else if !methods.length}
-    <p class="hint">Credits can be added and spent while the plan is active.</p>
+    <p class="hint">
+      Credits are used to pay for chatting and your cloud computer.
+      {#if needed}
+        <button type="button" class="link" onclick={showPlan}>
+          {needed.link}
+        </button>
+        {needed.rest}
+      {/if}
+    </p>
   {:else if dollars === null}
     <div>
       <button
@@ -102,6 +129,10 @@ function submit(e: SubmitEvent) {
 </section>
 
 <style>
+  .hint .link {
+    font-size: inherit;
+  }
+
   .top-up {
     display: flex;
     flex-direction: column;

@@ -262,6 +262,18 @@ void main() {
       expect(buttons(tester), isEmpty);
     }, variant: ios);
 
+    testWidgets("says what credits are for, and not to start a plan", (
+      tester,
+    ) async {
+      inStore(tester, "USA");
+      const said =
+          "Credits are used to pay for chatting and your cloud computer.";
+      for (final credits in [noPlan, out(WhyOut.lapsed)]) {
+        await openPage(tester, credits);
+        expect(find.text(said), findsOneWidget);
+      }
+    }, variant: ios);
+
     testWidgets("asks to come back to a lapsed plan on the web alone", (
       tester,
     ) async {

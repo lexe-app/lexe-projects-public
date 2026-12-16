@@ -428,6 +428,21 @@ String topUpLabel(PayMethod method, int? cents) => switch (method) {
   _ => "Pay",
 };
 
+/// While no top-up can be paid: the link to the plan, which credits need, and
+/// the words after it; null if there is no plan to start, or where the app
+/// takes no payment, which says nothing that asks for one.
+({String link, String rest})? planFirst(CreditsView credits) {
+  final link = switch (credits.plan?.state) {
+    _ when !takesPayment => null,
+    null || PlanState.broken => "Start a plan",
+    PlanState.lapsed => "Restart your plan",
+    PlanState.active || PlanState.unknown => null,
+  };
+  if (link == null) return null;
+  final left = credits.balanceMicro > 0;
+  return (link: link, rest: left ? "to use your credits." : "to get credits.");
+}
+
 // --- Lightning --- //
 
 /// An amount in sats, in the user's locale: "41,234 sats".

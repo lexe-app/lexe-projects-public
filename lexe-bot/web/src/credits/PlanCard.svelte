@@ -71,7 +71,7 @@ async function act({ label, intent, confirm }: PlanAction) {
 </script>
 
 <section class="card plan" aria-labelledby={labelledby ?? "plan-title"}>
-  {#if !labelledby}<h2 id="plan-title" class="label">Plan</h2>{/if}
+  {#if !labelledby}<h2 id="plan-title" class="label" tabindex="-1">Plan</h2>{/if}
   {#each block.lines as line (line)}<p>{line}</p>{/each}
   {#if block.offer}
     {@const { price, covers, after, includes } = block.offer}
