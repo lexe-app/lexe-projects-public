@@ -8,7 +8,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { outLabel, standing } from "../credits/out";
 import { day, sentence } from "../lib/format";
-import type { IconName } from "../ui/Icon.svelte";
+import type { IconName } from "../ui/icons";
 
 /** The steps a person counts. A wake waiting for a new host is at the first. */
 const WAKE_STEPS: WakeStep[] = [

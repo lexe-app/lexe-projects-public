@@ -2,7 +2,7 @@
 
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { homeIcon } from "../main/homes";
-import type { IconName } from "../ui/Icon.svelte";
+import type { IconName } from "../ui/icons";
 
 /**
  * An entry of the nav: the id of the heading it focuses, or of a section

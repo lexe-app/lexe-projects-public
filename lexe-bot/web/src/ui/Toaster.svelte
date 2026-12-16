@@ -1,6 +1,7 @@
 <script lang="ts">
 import type { Attachment } from "svelte/attachments";
-import Icon, { type IconName } from "./Icon.svelte";
+import Icon from "./Icon.svelte";
+import type { IconName } from "./icons";
 import { dismissToast, type Toast, toasts } from "./toast.svelte";
 
 /**
