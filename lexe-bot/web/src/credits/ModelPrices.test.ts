@@ -67,11 +67,10 @@ describe("ModelPrices", () => {
       "Text the model sees for the first time: your message, a file, a " +
         "web page.",
       "Recent (cached input)",
-      "Text the model read recently: the chat so far. A model remembers " +
-        "nothing, so the whole chat is sent again each time it replies or " +
-        "uses a tool. After a break of a few minutes to a few hours, it no " +
-        "longer counts as recent, and the next reply pays the Reads price " +
-        "for it once.",
+      "Recent chat history. A model remembers nothing, so the whole chat " +
+        "is sent again each time it replies or uses a tool. After a break " +
+        "of a few minutes to a few hours, it no longer counts as Recent, " +
+        "and the next reply pays the Reads price for it once.",
       "Writes (output)",
       "The reply, and the model's thinking before it.",
     ]);
