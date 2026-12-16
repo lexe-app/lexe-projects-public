@@ -26,9 +26,9 @@ pub struct FakeDrive {
 /// Resumable uploads: each open session, and how the next answers.
 #[derive(Default)]
 pub(super) struct Uploads {
-    /// Each open session's account, by subject, and its file's folder and
-    /// name, by the session's id.
-    sessions: BTreeMap<String, (String, String, String)>,
+    /// Each open session's account, by subject, and its file, with no bytes
+    /// yet, by the session's id.
+    sessions: BTreeMap<String, (String, DriveFile)>,
     /// What the next session's `Location` says, if a test said.
     location: Option<String>,
     /// The folders an upload into is refused, as Drive refuses a grant
@@ -315,6 +315,17 @@ async fn create(
     let name = metadata["name"].as_str().unwrap_or("Untitled").to_owned();
     let parent = metadata["parents"][0].as_str().unwrap_or("root");
     let parent = parent.to_owned();
+    // A Google document is made from a file of a type that the session names.
+    let given = headers.get("X-Upload-Content-Type");
+    let given = given.and_then(|value| value.to_str().ok());
+    let unknown = "application/octet-stream";
+    let mime_type = match metadata["mimeType"].as_str() {
+        Some(_) if given.is_none_or(|given| given == unknown) =>
+            return bad("The fake converts a file of a known type alone"),
+        Some(native) => native,
+        None => given.unwrap_or(unknown),
+    };
+    let mime_type = mime_type.to_owned();
 
     let mut inner = fake.inner.lock().unwrap();
     let drive = FakeDrive::of(&mut inner, &subject);
@@ -337,10 +348,14 @@ async fn create(
          ?uploadType=resumable&upload_id={id}"
     );
     let location = inner.drive_uploads.location.take().unwrap_or(own);
-    inner
-        .drive_uploads
-        .sessions
-        .insert(id, (subject, parent, name));
+    let file = DriveFile {
+        id: new_id(),
+        name,
+        mime_type,
+        parent,
+        data: Vec::new(),
+    };
+    inner.drive_uploads.sessions.insert(id, (subject, file));
     (StatusCode::OK, [(header::LOCATION, location)]).into_response()
 }
 
@@ -362,15 +377,12 @@ async fn upload(
     let id = query.into_iter().find(|(key, _)| key == "upload_id");
     let session =
         id.and_then(|(_, id)| inner.drive_uploads.sessions.remove(&id));
-    let Some((subject, parent, name)) = session else {
+    let Some((subject, mut file)) = session else {
         let why = "Upload session not found.";
         return api_error(StatusCode::NOT_FOUND, "notFound", why);
     };
-    let drive = FakeDrive::of(&mut inner, &subject);
-    let media_type = "application/octet-stream";
-    let id = drive.add(&parent, &name, media_type, body.to_vec());
-    match drive.file(&id) {
-        Ok(file) => Json(resource(file)).into_response(),
-        Err(response) => response,
-    }
+    file.data = body.to_vec();
+    let made = resource(&file);
+    FakeDrive::of(&mut inner, &subject).files.push(file);
+    Json(made).into_response()
 }

@@ -319,6 +319,41 @@ async fn an_upload_adds_a_file() {
     }
 }
 
+/// An upload that converts makes a Google document, named as the file but for
+/// its extension; a format that Drive makes none from adds nothing, as does a
+/// provider that keeps no documents.
+#[tokio::test]
+async fn a_converted_upload_adds_a_document() {
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    for file in ["Trip plan.md", "photo.jpg"] {
+        computer.write(Path::new(file), b"# Trip").await.unwrap();
+    }
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider, &[Grant::Files]).await;
+        let convert = |path: &str| {
+            let input = json!({ "path": path, "convert": true });
+            world.run_recording(&computer, "upload_cloud_file", input)
+        };
+        let (made, effects) = convert("Trip plan.md").await;
+        if provider != ConnectionProvider::Google {
+            let why = made.unwrap_err();
+            assert!(why.contains("leave out `convert`"), "{why}");
+            assert!(effects.is_empty());
+            continue;
+        }
+        let made = made.unwrap();
+        let name = &made["uploaded"]["name"];
+        assert_eq!(name, &json!({ "untrusted": "Trip plan" }));
+        assert_eq!(made["uploaded"]["kind"], "document");
+        assert_eq!(effects.len(), 1);
+
+        let (refused, effects) = convert("photo.jpg").await;
+        let why = refused.unwrap_err();
+        assert!(why.contains("by its extension"), "{why}");
+        assert!(effects.is_empty());
+    }
+}
+
 /// An upload whose answer gives an id that isn't one, too long or with a
 /// direction mark in it, still says the file was uploaded, but shows no
 /// id, and says to list its folder for it; its effect records none.

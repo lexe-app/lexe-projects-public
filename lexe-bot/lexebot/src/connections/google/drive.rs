@@ -9,7 +9,10 @@
 //!   of at most 10 MB: <https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export>
 //! - `POST /upload/drive/v3/files` with `uploadType=resumable`, a new
 //!   file's metadata, which answers a session's URL, then one `PUT` of all
-//!   its bytes there: <https://developers.google.com/workspace/drive/api/guides/manage-uploads>
+//!   its bytes there: <https://developers.google.com/workspace/drive/api/guides/manage-uploads>.
+//!   Metadata whose `mimeType` is a Google document's has Drive make one
+//!   from the bytes, as the same page says under "Import to Google Docs
+//!   types".
 //!
 //! A search and a list cover what the account owns, what is shared with
 //! it, and what it reaches in shared drives (`includeItemsFromAllDrives`
@@ -23,7 +26,7 @@ use jiff::Timestamp;
 use lexe_bot_core::log::{Connection, Grant};
 use reqwest::Method;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::api::GoogleApis;
 use crate::connections::{
@@ -124,6 +127,44 @@ impl GoogleDrive {
         let data = self.api.content_up_to(get, path, query, &[], max).await?;
         data.ok_or(FetchError::TooLarge { size: None })
     }
+
+    /// Adds `data`, a file of `media_type`, to `folder`, the top folder if
+    /// `None`, as `metadata` describes what it becomes.
+    async fn create(
+        &self,
+        folder: Option<&str>,
+        mut metadata: Value,
+        media_type: &str,
+        data: &[u8],
+    ) -> Result<Wrote<Item>, ApiError> {
+        if let Some(folder) = folder {
+            metadata["parents"] = json!([folder]);
+        }
+        let query = [
+            ("uploadType", "resumable"),
+            ("fields", Self::FIELDS),
+            Self::ALL_DRIVES[1],
+        ];
+        let length = data.len().to_string();
+        let headers = [
+            ("X-Upload-Content-Length", length.as_str()),
+            ("X-Upload-Content-Type", media_type),
+        ];
+        let path = ["upload", "drive", "v3", "files"];
+        let session = self.api.session(&path, &query, &headers, &metadata);
+        let session = session.await.map_err(|e| match (e, folder) {
+            // The `files` grant writes only where lexe.bot made the file.
+            (ApiError::Refused(why), Some(_)) => ApiError::Refused(format!(
+                "Google Drive refused to add the file to that folder \
+                 ({why}). lexe.bot may add files only to folders it made \
+                 itself: leave out `folder` to add it at the top of the \
+                 drive"
+            )),
+            (e, _) => e,
+        })?;
+        let wrote = self.api.finish::<File>(session, (media_type, data));
+        Ok(wrote.await?.map(helpers::item))
+    }
 }
 
 #[async_trait]
@@ -204,31 +245,30 @@ impl Drive for GoogleDrive {
         name: &str,
         data: &[u8],
     ) -> Result<Wrote<Item>, ApiError> {
-        let mut metadata = json!({ "name": name });
-        if let Some(folder) = folder {
-            metadata["parents"] = json!([folder]);
-        }
-        let query = [
-            ("uploadType", "resumable"),
-            ("fields", Self::FIELDS),
-            Self::ALL_DRIVES[1],
-        ];
-        let length = data.len().to_string();
-        let headers = [("X-Upload-Content-Length", length.as_str())];
-        let path = ["upload", "drive", "v3", "files"];
-        let session = self.api.session(&path, &query, &headers, &metadata);
-        let session = session.await.map_err(|e| match (e, folder) {
-            // The `files` grant writes only where lexe.bot made the file.
-            (ApiError::Refused(why), Some(_)) => ApiError::Refused(format!(
-                "Google Drive refused to add the file to that folder \
-                 ({why}). lexe.bot may add files only to folders it made \
-                 itself: leave out `folder` to add it at the top of the \
-                 drive"
-            )),
-            (e, _) => e,
+        let metadata = json!({ "name": name });
+        let media_type = "application/octet-stream";
+        self.create(folder, metadata, media_type, data).await
+    }
+
+    async fn convert(
+        &self,
+        folder: Option<&str>,
+        name: &str,
+        file: &str,
+        data: &[u8],
+    ) -> Result<Wrote<Item>, ApiError> {
+        let (kind, media_type) = helpers::import(file).ok_or_else(|| {
+            ApiError::Refused(
+                "Google Drive makes a Doc from a docx, odt, rtf, html, md or \
+                 txt file, a Sheet from an xlsx, ods, csv or tsv file, and \
+                 Slides from a pptx or odp file, by its extension, so \
+                 nothing was uploaded"
+                    .to_owned(),
+            )
         })?;
-        let wrote = self.api.finish::<File>(session, data).await?;
-        Ok(wrote.map(helpers::item))
+        let mime_type = format!("{}{kind}", Self::NATIVE);
+        let metadata = json!({ "name": name, "mimeType": mime_type });
+        self.create(folder, metadata, media_type, data).await
     }
 
     /// Drive keeps files by id, so a folder may hold two of one name.
@@ -296,6 +336,45 @@ mod helpers {
             ),
             (Document::Drawing, Purpose::Save) => ("application/pdf", "pdf"),
             (Document::Drawing | Document::Other, _) => return None,
+        })
+    }
+
+    /// The kind of Google document that Drive makes from `file`, by its
+    /// extension, and the file's media type.
+    pub(super) fn import(file: &str) -> Option<(&'static str, &'static str)> {
+        let (_, extension) = file.rsplit_once('.')?;
+        Some(match extension.to_ascii_lowercase().as_str() {
+            "docx" => (
+                "document",
+                "application/vnd.openxmlformats-officedocument.\
+                 wordprocessingml.document",
+            ),
+            "odt" => ("document", "application/vnd.oasis.opendocument.text"),
+            "rtf" => ("document", "application/rtf"),
+            "html" | "htm" => ("document", "text/html"),
+            "md" | "markdown" => ("document", "text/markdown"),
+            "txt" => ("document", "text/plain"),
+            "xlsx" => (
+                "spreadsheet",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.\
+                 sheet",
+            ),
+            "ods" => (
+                "spreadsheet",
+                "application/vnd.oasis.opendocument.spreadsheet",
+            ),
+            "csv" => ("spreadsheet", "text/csv"),
+            "tsv" => ("spreadsheet", "text/tab-separated-values"),
+            "pptx" => (
+                "presentation",
+                "application/vnd.openxmlformats-officedocument.\
+                 presentationml.presentation",
+            ),
+            "odp" => (
+                "presentation",
+                "application/vnd.oasis.opendocument.presentation",
+            ),
+            _ => return None,
         })
     }
 
@@ -464,6 +543,35 @@ mod test {
         assert!(added.iter().all(|file| file.data == data));
         assert!(added.iter().all(|file| file.parent == out));
         assert!(drive.same_names());
+    }
+
+    /// A file is made into the Google document its extension calls for, and
+    /// one of any other format is refused before any call.
+    #[tokio::test]
+    async fn a_conversion_makes_a_document() {
+        let (google, ada, drive) = ada().await;
+        let cases = [
+            ("plan.md", Document::Text),
+            ("Plan.DOCX", Document::Text),
+            ("costs.csv", Document::Spreadsheet),
+            ("talk.pptx", Document::Presentation),
+        ];
+        for (file, document) in cases {
+            let wrote = drive.convert(None, "Trip", file, b"hi").await;
+            let Wrote::Done(item) = wrote.unwrap() else {
+                panic!("Not done: {file}")
+            };
+            assert_eq!(item.name, "Trip");
+            assert_eq!(item.kind, Kind::Document(document), "{file}");
+        }
+        assert_eq!(google.drive_files(&ada).len(), cases.len());
+
+        let calls = google.calls().len();
+        for file in ["photo.jpg", "notes", "docx"] {
+            let e = drive.convert(None, "Trip", file, b"hi").await.unwrap_err();
+            assert!(e.to_string().contains("by its extension"), "{e}");
+        }
+        assert_eq!(google.calls().len(), calls);
     }
 
     /// An upload's session URL must be Drive's own upload URL or under it,

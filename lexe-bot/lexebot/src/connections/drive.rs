@@ -54,6 +54,27 @@ pub trait Drive: Send + Sync {
         data: &[u8],
     ) -> Result<Wrote<Item>, ApiError>;
 
+    /// Has the provider make a document of its own, named `name`, in
+    /// `folder`, from `data`, the content of a file named `file`, whose
+    /// extension says its format. As with an upload, it never replaces one.
+    /// Refused where the provider keeps no documents of its own, or makes
+    /// none from that format.
+    async fn convert(
+        &self,
+        folder: Option<&str>,
+        name: &str,
+        file: &str,
+        data: &[u8],
+    ) -> Result<Wrote<Item>, ApiError> {
+        let _ = (folder, name, file, data);
+        Err(ApiError::Refused(
+            "Only Google Drive turns a file into a document of its own, so \
+             nothing was uploaded: leave out `convert` to add the file as it \
+             is"
+            .to_owned(),
+        ))
+    }
+
     /// Whether a folder may hold two files of one name, so that an upload
     /// of a name already there adds a second.
     fn same_names(&self) -> bool {

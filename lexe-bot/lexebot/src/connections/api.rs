@@ -287,16 +287,15 @@ impl<S: Service> Api<S> {
         })
     }
 
-    /// PUTs `data`, the whole file, to `session`, the URL that
-    /// [`Self::session`] opened, for what the upload made. The URL carries
-    /// its own authority, so no token goes with it.
+    /// PUTs `body`, the whole file and its media type, to `session`, the URL
+    /// that [`Self::session`] opened, for what the upload made. The URL
+    /// carries its own authority, so no token goes with it.
     pub(super) async fn finish<T: DeserializeOwned>(
         &self,
         session: Url,
-        data: &[u8],
+        body: (&str, &[u8]),
     ) -> Result<Wrote<T>, ApiError> {
-        let body = Some(("application/octet-stream", data));
-        let request = self.request(Method::PUT, session, &[], body);
+        let request = self.request(Method::PUT, session, &[], Some(body));
         match self.answer(request, Self::MAX_BODY).await? {
             Some(reply) => Ok(Self::wrote(reply)),
             None => {

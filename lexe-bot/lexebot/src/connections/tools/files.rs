@@ -6,7 +6,7 @@
 //! model framed as untrusted and cut, ids only as printable ASCII, and a
 //! file's text only as [`frame::long`] cuts it.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
@@ -102,6 +102,7 @@ struct UploadInput {
     path: String,
     folder: Option<String>,
     name: Option<String>,
+    convert: Option<bool>,
 }
 
 impl Reach {
@@ -514,7 +515,13 @@ impl UploadFile {
         let folder = folder.map_err(failed)?;
         let computer = cx.computer().await?;
         let (own, data) = Self::file(computer, &input.path).await?;
-        let name = cloud::name(input.name.as_deref().unwrap_or(&own))
+        let convert = input.convert.unwrap_or(false);
+        // A document's name has no extension, unless one is asked for.
+        let default = match Path::new(&own).file_stem() {
+            Some(stem) if convert => stem.to_str().unwrap_or(&own),
+            _ => &own,
+        };
+        let name = cloud::name(input.name.as_deref().unwrap_or(default))
             .map_err(failed)?;
 
         // The file must be as it was when the approval, if any, was asked.
@@ -528,7 +535,10 @@ impl UploadFile {
         }
 
         let opened = self.0.drive(input.account.as_deref()).map_err(failed)?;
-        let uploaded = opened.drive.upload(folder, name, &data).await;
+        let uploaded = match convert {
+            true => opened.drive.convert(folder, name, &own, &data).await,
+            false => opened.drive.upload(folder, name, &data).await,
+        };
         let uploaded = uploaded.map_err(|e| failed(opened.failed()(e)))?;
         let mut detail = opened.answer();
         detail["name"] = json!(name);
@@ -538,7 +548,10 @@ impl UploadFile {
         {
             detail["id"] = json!(item.id);
         }
-        let (done, maybe) = ("Uploaded a file", "May have uploaded a file");
+        let (done, maybe) = match convert {
+            true => ("Created a document", "May have created a document"),
+            false => ("Uploaded a file", "May have uploaded a file"),
+        };
         helpers::effect(cx, &uploaded, done, maybe, detail);
 
         let drive = cloud::drive_name(opened.provider);
@@ -626,7 +639,9 @@ impl Tool for UploadFile {
          OneDrive takes it in lexe.bot's own folder alone, so give no \
          `folder` there. It never replaces a file: where the folder has one \
          of that name already, Dropbox and OneDrive refuse and Google Drive \
-         keeps both. Returns the new file's id, name and folder."
+         keeps both. With `convert`, Google Drive makes a Google Doc, Sheet \
+         or Slides of it, which the user can edit there. Returns the new \
+         file's id, name and folder."
     }
 
     fn schema(&self) -> Value {
@@ -649,6 +664,16 @@ impl Tool for UploadFile {
                     "type": "string",
                     "description": "The new file's name; the file's own if \
                                     omitted.",
+                },
+                "convert": {
+                    "type": "boolean",
+                    "description": "Google Drive alone: true to make a \
+                                    Google Doc from a docx, odt, rtf, html, \
+                                    md or txt file, a Google Sheet from an \
+                                    xlsx, ods, csv or tsv file, or Google \
+                                    Slides from a pptx or odp file. False \
+                                    if omitted, which keeps the file as it \
+                                    is.",
                 },
             },
             "required": ["path"],
