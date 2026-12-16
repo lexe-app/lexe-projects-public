@@ -52,6 +52,28 @@ describe("the credit page, on the fake", () => {
     );
   });
 
+  it("shows the models' prices last before the history", {
+    timeout: 30_000,
+  }, async () => {
+    const { target, flushSync } = await startApp("signed_in", "/credits");
+    const prices = () => target.querySelector("[aria-labelledby=prices-title]");
+    await until(() => {
+      flushSync();
+      expect(prices()?.querySelectorAll("tbody tr")).toHaveLength(4);
+    });
+    const card = prices()!;
+    expect(card.nextElementSibling?.className).toContain("history");
+    const rows = [...card.querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.children].map(words),
+    );
+    expect(rows).toEqual([
+      ["DeepSeek V4.1 Flash", "1.3 900", "0.02 15", "3.0 2,175"],
+      ["GLM 5.3", "3.8 2,700", "0.9 675", "12.1 8,625"],
+      ["Kimi K3.1 Pro", "8.4 6,000", "0.8 600", "42.0 30,000"],
+      ["Qwen 3.5 Coder", "No price yet"],
+    ]);
+  });
+
   it("says why nothing is left in its place", { timeout: 30_000 }, async () => {
     const { target } = await startApp("plan_used_up", "/credits");
     await until(() => expect(target.querySelector(".summary")).not.toBeNull());

@@ -1501,6 +1501,26 @@ changed: ChangeView | null, };
 export type MissedView = { "kind": "wont_run", at: number, };
 
 /**
+ * A model's prices as a UI's table of them shows them: what lexe.bot
+ * charges, in credits, for each kind of text.
+ */
+export type ModelPriceView = { 
+/**
+ * Text the model sees for the first time: input.
+ */
+reads: PriceView, 
+/**
+ * Text the model read recently, from its provider's cache: cached
+ * input, or where the provider lists no price for that, input, the one
+ * price it lists for what the model reads.
+ */
+recent: PriceView, 
+/**
+ * Its reply, and its thinking before it: output.
+ */
+writes: PriceView, };
+
+/**
  * A model a user may choose, for a chat or as the default.
  */
 export type ModelView = { 
@@ -1523,10 +1543,9 @@ default: boolean,
  */
 relative_cost: number | null, 
 /**
- * What a turn on it is charged, in credits per million tokens:
- * `900 in · 15 cached · 2,175 out`. `None` if the server gives none.
+ * What a turn on it is charged. `None` if the server gives no price.
  */
-price: string | null, 
+price: ModelPriceView | null, 
 /**
  * It sees the images a message attaches. One that doesn't is given each
  * image's file alone, which a composer says.
@@ -1801,6 +1820,20 @@ comeback: ComebackView | null, };
  * Stripe's page for the card and the renewal, tagged by its `kind`.
  */
 export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * A price in credits, in a table's two units.
+ */
+export type PriceView = { 
+/**
+ * Per 1,000 words, an approximation, rounded to the nearest: `3.0`,
+ * `12.1`, and under 0.1 to two decimals, `0.02`.
+ */
+per_words: string, 
+/**
+ * Per million tokens, in whole credits, rounded up: `2,175`.
+ */
+per_tokens: string, };
 
 /**
  * A product a `show_products` call showed. Each text is a label.

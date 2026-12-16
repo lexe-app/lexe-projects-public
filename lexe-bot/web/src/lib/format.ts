@@ -162,13 +162,12 @@ export function multiplier(cost: number): string {
 }
 
 /**
- * `multiplier` as a screen reader says it: `the cheapest model's cost` where
- * it shows `1x`, else `3.5 times the cheapest model's cost`.
+ * A model's cost against the cheapest model's, as a picker's row ends:
+ * `Cheapest` where its multiplier is `1x`, else `3.5x the price`.
  */
-export function spokenMultiplier(cost: number): string {
-  const n = times(cost);
-  const cheapest = "the cheapest model's cost";
-  return n === "1" ? cheapest : `${n} times ${cheapest}`;
+export function relativePrice(cost: number): string {
+  const shown = multiplier(cost);
+  return shown === "1x" ? "Cheapest" : `${shown} the price`;
 }
 
 function times(cost: number): string {

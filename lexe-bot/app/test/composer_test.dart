@@ -33,7 +33,7 @@ import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
-import 'package:lexe_bot/widget/models.dart' show ModelPicker;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker, ModelsCaption;
 
 import 'drops.dart' show dragFiles, dropFiles, dropFolder;
 import 'fake.dart' show drawUntil, untilShown;
@@ -777,7 +777,8 @@ void main() {
       await settle(tester);
       expect(contextMenu.isShown, isFalse);
       expect(find.text("A message's context menu"), findsNothing);
-      expect(find.byType(MenuItemButton), findsNWidgets(2));
+      // Its models, and how their prices work.
+      expect(find.byType(MenuItemButton), findsNWidgets(3));
     });
 
     // A phone of 360 by 640 with its keyboard up, as the composer's field
@@ -836,11 +837,16 @@ void main() {
         await settle(tester);
         expect(tester.takeException(), isNull);
         final picker = tester.getRect(find.byType(ModelPicker));
-        final items = find.byType(MenuItemButton);
-        expect(items, findsNWidgets(2));
-        final menu = tester
-            .getRect(items.first)
-            .expandToInclude(tester.getRect(items.last));
+        expect(find.byType(MenuItemButton), findsNWidgets(3));
+        // Its panel, which scrolls what it has no room for.
+        final menu = tester.getRect(
+          find
+              .ancestor(
+                of: find.byType(ModelsCaption),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
         expect(menu.top, greaterThan(0));
         expect(menu.bottom, lessThanOrEqualTo(picker.top));
         expect(menu.left, greaterThanOrEqualTo(picker.left));

@@ -384,9 +384,8 @@ pub struct ModelView {
     /// parts input to one part output at list prices. `None` if it has no
     /// price, or fewer than two models have one, or the cheapest is free.
     pub relative_cost: Option<f64>,
-    /// What a turn on it is charged, in credits per million tokens:
-    /// `900 in · 15 cached · 2,175 out`. `None` if the server gives none.
-    pub price: Option<String>,
+    /// What a turn on it is charged. `None` if the server gives no price.
+    pub price: Option<ModelPriceView>,
     /// It sees the images a message attaches. One that doesn't is given each
     /// image's file alone, which a composer says.
     pub sees_images: bool,
@@ -416,7 +415,7 @@ impl ModelView {
             relative_cost: turn
                 .zip(cheapest)
                 .map(|(turn, cheapest)| turn as f64 / cheapest as f64),
-            price: model.price.as_ref().map(credit::model_price_words),
+            price: model.price.as_ref().map(ModelPriceView::of),
             sees_images: model.sees_images,
         });
         views.collect()
@@ -426,6 +425,55 @@ impl ModelView {
     /// `price`, a million tokens being one part.
     fn turn(price: &ModelPrice) -> u128 {
         3 * u128::from(price.input_micro) + u128::from(price.output_micro)
+    }
+}
+
+/// A model's prices as a UI's table of them shows them: what lexe.bot
+/// charges, in credits, for each kind of text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ModelPriceView {
+    /// Text the model sees for the first time: input.
+    pub reads: PriceView,
+    /// Text the model read recently, from its provider's cache: cached
+    /// input, or where the provider lists no price for that, input, the one
+    /// price it lists for what the model reads.
+    pub recent: PriceView,
+    /// Its reply, and its thinking before it: output.
+    pub writes: PriceView,
+}
+
+impl ModelPriceView {
+    fn of(price: &ModelPrice) -> Self {
+        let recent = price.cached_input_micro.unwrap_or(price.input_micro);
+        Self {
+            reads: PriceView::of(price.input_micro),
+            recent: PriceView::of(recent),
+            writes: PriceView::of(price.output_micro),
+        }
+    }
+}
+
+/// A price in credits, in a table's two units.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PriceView {
+    /// Per 1,000 words, an approximation, rounded to the nearest: `3.0`,
+    /// `12.1`, and under 0.1 to two decimals, `0.02`.
+    pub per_words: String,
+    /// Per million tokens, in whole credits, rounded up: `2,175`.
+    pub per_tokens: String,
+}
+
+impl PriceView {
+    /// `micro` USD micro-dollars per million tokens.
+    fn of(micro: u64) -> Self {
+        Self {
+            per_words: credit::per_words(micro),
+            per_tokens: credit::per_tokens(micro),
+        }
     }
 }
 
@@ -2968,25 +3016,47 @@ mod test {
         assert_eq!(costs(free), [None, None]);
     }
 
-    /// Each model's price in credits, as the server gives it.
+    /// Each model's price in credits, as the server gives it. Recent text
+    /// is at the cached input price, or the input price where a model has
+    /// none apart.
     #[test]
     fn prices_read_in_credits() {
-        let mut priced = model("glm", None);
-        priced.price = Some(ModelPrice {
-            input_micro: 2_700_000,
-            output_micro: 8_625_000,
-            cached_input_micro: Some(675_000),
-        });
+        let priced = |id, cached_input_micro| {
+            let mut model = model(id, None);
+            model.price = Some(ModelPrice {
+                input_micro: 2_700_000,
+                output_micro: 8_625_000,
+                cached_input_micro,
+            });
+            model
+        };
         let response = ModelsResponse {
-            models: vec![priced, model("qwen", None)],
+            models: vec![
+                priced("glm", Some(675_000)),
+                priced("uncached", None),
+                model("qwen", None),
+            ],
             default: ModelId::from("glm"),
         };
         let prices = ModelView::list(response)
             .into_iter()
             .map(|view| view.price)
             .collect::<Vec<_>>();
-        let glm = "2,700 in · 675 cached · 8,625 out".to_owned();
-        assert_eq!(prices, [Some(glm), None]);
+
+        let price = |per_words: &str, per_tokens: &str| PriceView {
+            per_words: per_words.to_owned(),
+            per_tokens: per_tokens.to_owned(),
+        };
+        let glm = ModelPriceView {
+            reads: price("3.8", "2,700"),
+            recent: price("0.9", "675"),
+            writes: price("12.1", "8,625"),
+        };
+        let uncached = ModelPriceView {
+            recent: glm.reads.clone(),
+            ..glm.clone()
+        };
+        assert_eq!(prices, [Some(glm), Some(uncached), None]);
     }
 
     /// A server from before list prices gives models a client shows

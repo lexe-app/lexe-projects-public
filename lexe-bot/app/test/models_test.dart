@@ -1,39 +1,57 @@
-// A model's cost against the cheapest, and its price, as the pickers show
-// them: the composer's, and Settings' model for new chats.
+// The pickers of models, the composer's and Settings' model for new chats,
+// with each model's price against the cheapest's, and the models' prices that
+// they open.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
         CheckingDepositView,
+        ModelPriceView,
         ModelView,
         ModelsUpdate,
+        PriceView,
         SettingsUpdate,
         SettingsView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/models.dart'
-    show costCaption, costMultiplier, costSpoken, priceCaption;
+    show costMultiplier, modelsCaption, relativePrice;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/models.dart' show ModelChoice, ModelPicker;
+import 'package:lexe_bot/widget/models.dart'
+    show ModelPicker, ModelPrices, pricesItem;
 
 import 'fixtures.dart';
 
-/// The fake's models: two with a cost, and one without.
+const flashPrice = ModelPriceView(
+  reads: PriceView(perWords: "1.3", perTokens: "900"),
+  recent: PriceView(perWords: "0.02", perTokens: "15"),
+  writes: PriceView(perWords: "3.0", perTokens: "2,175"),
+);
+
+const glmPrice = ModelPriceView(
+  reads: PriceView(perWords: "3.8", perTokens: "2,700"),
+  recent: PriceView(perWords: "0.9", perTokens: "675"),
+  writes: PriceView(perWords: "12.1", perTokens: "8,625"),
+);
+
+/// The fake's models: two with a price and a cost, and one without.
 const models = [
   ModelView(
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
     default_: true,
     relativeCost: 1,
+    price: flashPrice,
     seesImages: true,
   ),
   ModelView(
     id: "glm-5.3",
     name: "GLM 5.3",
     default_: false,
-    relativeCost: 3.5,
+    relativeCost: 3.43,
+    price: glmPrice,
     seesImages: false,
   ),
   ModelView(
@@ -45,8 +63,20 @@ const models = [
   ),
 ];
 
-/// Opens the composer's picker of `models`.
-Future<void> openPicker(WidgetTester tester, List<ModelView> models) async {
+/// Sizes the window `width` wide, with text at `scale`.
+void sizeWindow(WidgetTester tester, double width, {double scale = 1}) {
+  tester.view.physicalSize = Size(width, 900) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+  tester.platformDispatcher.textScaleFactorTestValue = scale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+}
+
+/// Shows the composer's picker of `models`, and with `open`, opens it.
+Future<void> openPicker(
+  WidgetTester tester,
+  List<ModelView> models, {
+  bool open = true,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
       theme: LxTheme.light(),
@@ -60,8 +90,22 @@ Future<void> openPicker(WidgetTester tester, List<ModelView> models) async {
       ),
     ),
   );
+  if (!open) return;
   await tester.tap(find.byType(ModelPicker));
   await tester.pumpAndSettle();
+}
+
+/// Checks that `texts` show on one line, left to right, as a table's row.
+/// Each is the first of its text, as a column's name is again its term's.
+void expectRow(WidgetTester tester, List<String> texts) {
+  final boxes = [
+    for (final text in texts) tester.getRect(find.text(text).first),
+  ];
+  for (final (i, box) in boxes.indexed.skip(1)) {
+    final before = boxes[i - 1];
+    expect(box.top, moreOrLessEquals(before.top), reason: texts[i]);
+    expect(box.left, greaterThanOrEqualTo(before.right), reason: texts[i]);
+  }
 }
 
 void main() {
@@ -74,108 +118,158 @@ void main() {
     expect(costMultiplier(12.4), "12x");
   });
 
-  test("a row shown at 1x is said as the cheapest model's cost", () {
-    expect(costSpoken("GLM 5.3", 1), "GLM 5.3, the cheapest model's cost");
-    expect(costSpoken("GLM 5.3", 1.04), "GLM 5.3, the cheapest model's cost");
-    expect(
-      costSpoken("GLM 5.3", 1.05),
-      "GLM 5.3, 1.1 times the cheapest model's cost",
+  test("a row ends with its price against the cheapest's, or none yet", () {
+    final [flash, glm, qwen] = models;
+    expect(relativePrice(flash), "Cheapest");
+    expect(relativePrice(glm), "3.4x the price");
+    expect(relativePrice(qwen), "No price yet");
+    // Shown as 1x, it is the cheapest's too.
+    final near = ModelView(
+      id: glm.id,
+      name: glm.name,
+      default_: false,
+      relativeCost: 1.04,
+      price: glmPrice,
+      seesImages: false,
     );
+    expect(relativePrice(near), "Cheapest");
+    // A price that no other compares with ends it with nothing.
+    final alone = ModelView(
+      id: glm.id,
+      name: glm.name,
+      default_: false,
+      price: glmPrice,
+      seesImages: false,
+    );
+    expect(relativePrice(alone), null);
   });
 
-  testWidgets("the chat's picker shows each cost under one caption", (
-    tester,
-  ) async {
+  testWidgets("the chat's picker says why some models are missing, and ends "
+      "each row with its price against the cheapest's", (tester) async {
     final semantics = tester.ensureSemantics();
     await openPicker(tester, models);
 
-    expect(find.text(costCaption), findsOneWidget);
-    expect(find.text("1x"), findsOneWidget);
-    expect(find.text("3.5x"), findsOneWidget);
-    // A screen reader hears the cost with the name, in words.
-    expect(
-      find.bySemanticsLabel("GLM 5.3, 3.5 times the cheapest model's cost"),
-      findsOneWidget,
-    );
-    expect(
-      find.bySemanticsLabel("DeepSeek V4.1 Flash, the cheapest model's cost"),
-      findsOneWidget,
-    );
-    // A model without a cost shows its name alone.
-    expect(find.bySemanticsLabel("Qwen 3.5 Coder"), findsOneWidget);
-    semantics.dispose();
-  });
-
-  testWidgets("the chat's picker shows each price under its cost", (
-    tester,
-  ) async {
-    final semantics = tester.ensureSemantics();
-    const flash = "900 in · 15 cached · 2,175 out";
-    final priced = [
-      for (final model in models)
-        ModelView(
-          id: model.id,
-          name: model.name,
-          default_: model.default_,
-          relativeCost: model.relativeCost,
-          price: model.relativeCost == 1 ? flash : null,
-          seesImages: model.seesImages,
-        ),
+    expect(find.text(modelsCaption), findsOneWidget);
+    expect(find.text("Cheapest"), findsOneWidget);
+    expect(find.text("3.4x the price"), findsOneWidget);
+    expect(find.text("No price yet"), findsOneWidget);
+    // The caption, the models, then how prices work, between rules.
+    final tops = [
+      for (final text in [
+        modelsCaption,
+        "DeepSeek V4.1 Flash",
+        "Qwen 3.5 Coder",
+        pricesItem,
+      ])
+        tester.getTopLeft(find.text(text).last).dy,
     ];
-    await openPicker(tester, priced);
-
-    expect(find.text(costCaption), findsOneWidget);
-    expect(find.text(priceCaption), findsOneWidget);
-    // Under the row's name and cost; the picker's button shows the name too.
-    final name = tester.getCenter(
-      find.descendant(
-        of: find.byType(ModelChoice),
-        matching: find.text("DeepSeek V4.1 Flash"),
-      ),
-    );
-    final price = tester.getCenter(find.text(flash));
-    expect(price.dy, greaterThan(name.dy));
+    expect(tops, [...tops]..sort());
+    expect(find.byType(Divider), findsNWidgets(2));
+    // A screen reader hears each row's words as they show.
     expect(
-      find.bySemanticsLabel(
-        "DeepSeek V4.1 Flash, the cheapest model's cost, "
-        "$flash, in credits per million tokens",
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.bySemanticsLabel("GLM 5.3, 3.5 times the cheapest model's cost"),
+      find.bySemanticsLabel(RegExp(r"^GLM 5\.3\s+3\.4x the price$")),
       findsOneWidget,
     );
     semantics.dispose();
   });
 
-  testWidgets("with no model's cost, the picker has no caption", (
-    tester,
-  ) async {
-    final costless = [
-      for (final model in models)
-        ModelView(
-          id: model.id,
-          name: model.name,
-          default_: model.default_,
-          relativeCost: null,
-          seesImages: false,
-        ),
-    ];
-    await openPicker(tester, costless);
+  testWidgets("the chat's picker opens the models' prices, and closes back "
+      "to its button", (tester) async {
+    await openPicker(tester, models, open: false);
+    // The button has focus, as when the keyboard opens the menu.
+    final button = Focus.of(tester.element(find.text(models.first.name)));
+    button.requestFocus();
+    await tester.tap(find.byType(ModelPicker));
+    await tester.pumpAndSettle();
 
-    expect(find.text("GLM 5.3"), findsOneWidget);
-    expect(find.text(costCaption), findsNothing);
-    expect(find.textContaining(RegExp(r"\dx$")), findsNothing);
+    await tester.tap(find.text(pricesItem));
+    await tester.pumpAndSettle();
+    expect(find.text("Model prices"), findsOneWidget);
+    expect(find.byType(ModelPrices), findsOneWidget);
+    expect(find.text(modelsCaption), findsNothing);
+
+    await tester.tap(find.byTooltip("Close"));
+    await tester.pumpAndSettle();
+    expect(find.byType(ModelPrices), findsNothing);
+    expect(button.hasPrimaryFocus, isTrue);
   });
 
-  testWidgets("Settings' menu shows costs at 360 wide, the chosen name alone", (
+  testWidgets("the prices show each model's per 1,000 words over per million "
+      "tokens, and what each kind of text is", (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: const Scaffold(
+          body: SingleChildScrollView(child: ModelPrices(models: models)),
+        ),
+      ),
+    );
+    expectRow(tester, ["Model", "Reads", "Recent", "Writes"]);
+    expectRow(tester, ["DeepSeek V4.1 Flash", "1.3", "0.02", "3.0"]);
+    expectRow(tester, ["900", "15", "2,175"]);
+    expectRow(tester, ["GLM 5.3", "3.8", "0.9", "12.1"]);
+    expectRow(tester, ["Qwen 3.5 Coder", "No price yet"]);
+    // Each price per million tokens under its price per 1,000 words, both
+    // by the column's right edge, as "No price yet" is.
+    for (final (words, tokens) in [("1.3", "900"), ("12.1", "8,625")]) {
+      final over = tester.getRect(find.text(words));
+      final under = tester.getRect(find.text(tokens));
+      expect(under.top, greaterThanOrEqualTo(over.bottom), reason: tokens);
+      expect(under.right, moreOrLessEquals(over.right), reason: tokens);
+    }
+    expect(
+      tester.getRect(find.text("No price yet")).right,
+      moreOrLessEquals(tester.getRect(find.text("Writes").first).right),
+    );
+    for (final text in [
+      "Models are priced in credits.",
+      "credits per 1,000 words*",
+      "credits per million tokens",
+      "Reads",
+      "(input)",
+      "Text the model sees for the first time: your message, a file, a web "
+          "page.",
+      "(cached input)",
+      "Text the model read recently: the chat so far. A model remembers "
+          "nothing, so the whole chat is sent again each time it replies or "
+          "uses a tool. After a break of a few minutes to a few hours, it no "
+          "longer counts as recent, and the next reply pays the Reads price "
+          "for it once.",
+      "(output)",
+      "The reply, and the model's thinking before it.",
+      "* Models charge by the token, not by the word. 1,000 words are about "
+          "1,400 tokens.",
+    ]) {
+      expect(find.text(text), findsWidgets, reason: text);
+    }
+  });
+
+  testWidgets("the prices fit a phone, with large text too", (tester) async {
+    for (final scale in [1.0, 1.5, 2.0]) {
+      sizeWindow(tester, 340, scale: scale);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              padding: EdgeInsets.all(16),
+              child: ModelPrices(models: models),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull, reason: "$scale");
+      // The table may scroll sideways; what is around it wraps.
+      final note = tester.getRect(find.textContaining("* Models charge"));
+      expect(note.right, lessThanOrEqualTo(340 - 16), reason: "$scale");
+    }
+  });
+
+  testWidgets("Settings' menu shows each price against the cheapest's at 360 "
+      "wide, the chosen name alone, and opens the models' prices", (
     tester,
   ) async {
-    final semantics = tester.ensureSemantics();
-    tester.view.physicalSize =
-        const Size(360, 780) * tester.view.devicePixelRatio;
-    addTearDown(tester.view.resetPhysicalSize);
+    sizeWindow(tester, 360);
     final t = TestStore()..signIn();
     t.apply(
       const SettingsUpdate(
@@ -204,22 +298,30 @@ void main() {
     // At the top, so the open menu has room for its caption above it.
     await tester.ensureVisible(find.text(chosen));
     await tester.pumpAndSettle();
-    expect(find.text("1x"), findsNothing);
+    expect(find.text("Cheapest"), findsNothing);
 
     await tester.tap(find.text(chosen));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text(costCaption), findsOneWidget);
-    // The default's row and its model's, each with its cost on its line.
-    expect(find.text("1x"), findsNWidgets(2));
-    final row = find.text(chosen).last;
-    final cost = find.text("1x").first;
-    expect(tester.getCenter(cost).dy, tester.getCenter(row).dy);
-    expect(find.text("3.5x"), findsOneWidget);
-    expect(
-      find.bySemanticsLabel("$chosen, the cheapest model's cost"),
-      findsOneWidget,
-    );
-    semantics.dispose();
+    expect(find.text(modelsCaption), findsOneWidget);
+    // The default's row and its model's each with its price.
+    expect(find.text("Cheapest"), findsNWidgets(2));
+    expect(find.text("3.4x the price"), findsOneWidget);
+    expect(find.text("No price yet"), findsOneWidget);
+    // A price ends its row, or where the name leaves it no room, as the
+    // default's does in the tests' wide font, goes under the name.
+    final glm = tester.getRect(find.text("GLM 5.3").last);
+    final glmPrice = tester.getRect(find.text("3.4x the price"));
+    expect(glmPrice.center.dy, moreOrLessEquals(glm.center.dy));
+    expect(glmPrice.left, greaterThan(glm.right));
+    final row = tester.getRect(find.text(chosen).last);
+    final cheapest = tester.getRect(find.text("Cheapest").first);
+    expect(cheapest.top, greaterThanOrEqualTo(row.bottom));
+
+    t.dispatched.clear();
+    await tester.tap(find.text(pricesItem));
+    await tester.pumpAndSettle();
+    expect(find.byType(ModelPrices), findsOneWidget);
+    expect(t.dispatched, isEmpty);
   });
 }

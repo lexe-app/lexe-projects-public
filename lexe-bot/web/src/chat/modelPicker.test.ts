@@ -1,14 +1,20 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { describe, expect, it, vi } from "vitest";
-import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
+import type { ModelPriceView, ModelView } from "../../wasm/lexe_bot_wasm.js";
 import { render } from "../test/mount.svelte";
 import ModelPicker from "./ModelPicker.svelte";
 
+/** A price of 1 credit per 1,000 words, for each kind of text. */
+const PRICE: ModelPriceView = {
+  reads: { per_words: "1.0", per_tokens: "715" },
+  recent: { per_words: "1.0", per_tokens: "715" },
+  writes: { per_words: "1.0", per_tokens: "715" },
+};
 const model = (
   name: string,
   relative_cost: number | null,
-  price: string | null = null,
+  price: ModelPriceView | null = PRICE,
 ): ModelView => ({
   id: name.toLowerCase().replaceAll(" ", "-"),
   name,
@@ -18,10 +24,12 @@ const model = (
   sees_images: false,
 });
 const FLASH = model("DeepSeek V4.1 Flash", 1);
-const GLM = model("GLM 5.3", 3.45);
-const QWEN = model("Qwen 3.5 Coder", null);
-const CAPTION = "Cost against the cheapest model";
-const PRICE_CAPTION = "Prices in credits per million tokens";
+const GLM = model("GLM 5.3", 3.43);
+const QWEN = model("Qwen 3.5 Coder", null, null);
+const CAPTION =
+  "Where are Claude and GPT? We offer only models that run in secure " +
+  "hardware, where nobody else can read your chats.";
+const PRICES = "How model prices work";
 
 /** The picker of `models` with GLM picked, opened. */
 async function opened(models: ModelView[]) {
@@ -40,11 +48,18 @@ async function opened(models: ModelView[]) {
   const all = document.querySelectorAll<HTMLElement>("[role=menuitemradio]");
   const rows = [...all].map((row) => ({
     shown: row.textContent?.replace(/\s+/g, " ").trim(),
-    heard: row.getAttribute("aria-label"),
     checked: row.getAttribute("aria-checked") === "true",
     focused: row === document.activeElement,
   }));
   return { page, rows, onpick };
+}
+
+/** The open menu's parts, in order, each a row's role or a rule. */
+function parts() {
+  const menu = document.querySelector("[role=menu]");
+  return [...(menu?.children ?? [])].map(
+    (e) => e.getAttribute("role") ?? e.tagName.toLowerCase(),
+  );
 }
 
 describe("ModelPicker", () => {
@@ -59,63 +74,51 @@ describe("ModelPicker", () => {
     expect(trigger.getAttribute("aria-label")).toBe("Model: GLM 5.3");
   });
 
-  it("shows each model's cost after its name, under one caption", async () => {
-    const { page, rows } = await opened([FLASH, GLM]);
+  it("says why Claude and GPT are missing, over the models", async () => {
+    const { page } = await opened([FLASH, GLM, QWEN]);
+    expect(page.lines()).toEqual([CAPTION]);
+    expect(parts()).toEqual([
+      "p",
+      "hr",
+      "menuitemradio",
+      "menuitemradio",
+      "menuitemradio",
+      "hr",
+      "menuitem",
+    ]);
+  });
+
+  it("ends each row with its price against the cheapest, in words", async () => {
+    const { rows } = await opened([FLASH, GLM, QWEN]);
     expect(rows).toEqual([
-      {
-        shown: "DeepSeek V4.1 Flash 1x",
-        heard: "DeepSeek V4.1 Flash, the cheapest model's cost",
-        checked: false,
-        focused: false,
-      },
-      {
-        shown: "GLM 5.3 3.5x",
-        heard: "GLM 5.3, 3.5 times the cheapest model's cost",
-        checked: true,
-        focused: true,
-      },
+      { shown: "DeepSeek V4.1 Flash Cheapest", checked: false, focused: false },
+      { shown: "GLM 5.3 3.4x the price", checked: true, focused: true },
+      { shown: "Qwen 3.5 Coder No price yet", checked: false, focused: false },
     ]);
-    expect(page.lines()).toEqual([CAPTION]);
+    // A screen reader hears each row's words as they show.
+    const labelled = document.querySelectorAll("[role^=menuitem][aria-label]");
+    expect(labelled).toHaveLength(0);
   });
 
-  it("shows no cost for a model without one", async () => {
-    const { page, rows } = await opened([FLASH, GLM, QWEN]);
+  it("ends a priced row with nothing while no cost compares it", async () => {
+    const alone = { ...GLM, relative_cost: null };
+    const { rows } = await opened([alone, QWEN]);
     expect(rows.map((row) => row.shown)).toEqual([
-      "DeepSeek V4.1 Flash 1x",
-      "GLM 5.3 3.5x",
-      "Qwen 3.5 Coder",
+      "GLM 5.3",
+      "Qwen 3.5 Coder No price yet",
     ]);
-    expect(rows[2].heard).toBeNull();
-    expect(page.lines()).toEqual([CAPTION]);
   });
 
-  it("shows each model's price under its name", async () => {
-    const flash = { ...FLASH, price: "900 in · 15 cached · 2,175 out" };
-    const glm = { ...GLM, price: "2,700 in · 675 cached · 8,625 out" };
-    const { page, rows } = await opened([flash, glm, QWEN]);
-    expect(rows.map(({ shown, heard }) => ({ shown, heard }))).toEqual([
-      {
-        shown: "DeepSeek V4.1 Flash 900 in · 15 cached · 2,175 out 1x",
-        heard:
-          "DeepSeek V4.1 Flash, the cheapest model's cost, " +
-          "900 in · 15 cached · 2,175 out, in credits per million tokens",
-      },
-      {
-        shown: "GLM 5.3 2,700 in · 675 cached · 8,625 out 3.5x",
-        heard:
-          "GLM 5.3, 3.5 times the cheapest model's cost, " +
-          "2,700 in · 675 cached · 8,625 out, in credits per million tokens",
-      },
-      { shown: "Qwen 3.5 Coder", heard: null },
-    ]);
-    expect(page.lines()).toEqual([CAPTION, PRICE_CAPTION]);
-  });
-
-  it("has no caption when no model has a cost", async () => {
-    const free = [GLM, QWEN].map((m) => ({ ...m, relative_cost: null }));
-    const { page, rows } = await opened(free);
-    expect(rows.map((row) => row.shown)).toEqual(["GLM 5.3", "Qwen 3.5 Coder"]);
-    expect(page.lines()).toEqual([]);
+  it("reaches how prices work by the keyboard, after the models", async () => {
+    await opened([FLASH, GLM]);
+    const press = (key: string) =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+    press("ArrowDown");
+    expect(document.activeElement?.textContent?.trim()).toBe(PRICES);
+    press("ArrowDown");
+    expect(document.activeElement?.textContent).toContain("DeepSeek");
   });
 
   it("picks a model and closes", async () => {
@@ -124,5 +127,59 @@ describe("ModelPicker", () => {
     flushSync();
     expect(onpick).toHaveBeenCalledWith(FLASH.id);
     expect(document.querySelector("[role=menu]")).toBeNull();
+  });
+
+  describe("how prices work", () => {
+    /** Opens the dialog of prices from the picker; its button, and it. */
+    async function explain() {
+      const { page, onpick } = await opened([FLASH, GLM, QWEN]);
+      const trigger = page.control("GLM 5.3");
+      page.click(PRICES);
+      const dialog = document.querySelector("dialog")!;
+      return { page, trigger, dialog, onpick };
+    }
+
+    it("opens the models' prices in a dialog over the picker", async () => {
+      const { dialog, onpick } = await explain();
+      expect(dialog.open).toBe(true);
+      expect(document.querySelector("[role=menu]")).toBeNull();
+      expect(onpick).not.toHaveBeenCalled();
+
+      const title = dialog.getAttribute("aria-labelledby")!;
+      expect(document.getElementById(title)?.textContent).toBe("Model prices");
+      const names = [...dialog.querySelectorAll("tbody th")].map(
+        (th) => th.textContent,
+      );
+      expect(names).toEqual([
+        "DeepSeek V4.1 Flash",
+        "GLM 5.3",
+        "Qwen 3.5 Coder",
+      ]);
+    });
+
+    it("closes by Close, back to the picker's button", async () => {
+      const { trigger, dialog } = await explain();
+      dialog.querySelector<HTMLElement>("[aria-label=Close]")?.click();
+      flushSync();
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it("closes by a click outside", async () => {
+      const { trigger, dialog } = await explain();
+      // A click on the backdrop targets the dialog itself.
+      dialog.click();
+      flushSync();
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it("closes by Back", async () => {
+      const { trigger } = await explain();
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      flushSync();
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
   });
 });

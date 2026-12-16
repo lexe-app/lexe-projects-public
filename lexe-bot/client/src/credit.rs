@@ -1,8 +1,6 @@
 //! Credit and money in words: the one place the clients turn an amount into
 //! text, which the UIs call through their bindings.
 
-use lexe_bot_core::api::ModelPrice;
-
 /// One credit, in USD micro-dollars: a tenth of a cent.
 pub(crate) const CREDIT_MICRO: i64 = 1_000;
 /// One cent, in USD micro-dollars.
@@ -51,21 +49,37 @@ pub(crate) fn price_words(micro: u64) -> String {
     helpers::counted(helpers::credits_up(micro))
 }
 
-/// A model's `price` per million tokens, as a picker shows it: whole
-/// credits, rounded up as [`price_words`], for input, cached input where it
-/// is priced apart, and output: `900 in · 15 cached · 2,175 out`.
-pub(crate) fn model_price_words(price: &ModelPrice) -> String {
-    let credits = |micro| helpers::grouped(helpers::credits_up(micro));
-    let (input, output) =
-        (credits(price.input_micro), credits(price.output_micro));
-    match price.cached_input_micro {
-        Some(cached) => {
-            let cached = credits(cached);
-            format!("{input} in · {cached} cached · {output} out")
-        }
-        None => format!("{input} in · {output} out"),
-    }
+/// A price of `micro` USD micro-dollars per million tokens, in credits per
+/// million tokens, without the unit: whole credits, rounded up as
+/// [`price_words`]: `2,175`.
+pub(crate) fn per_tokens(micro: u64) -> String {
+    helpers::grouped(helpers::credits_up(micro))
 }
+
+/// A price of `micro` USD micro-dollars per million tokens, in credits per
+/// 1,000 words ([`WORD_TOKENS`]), without the unit. It is an approximation,
+/// so it is rounded to the nearest: to a tenth, `3.0`, `12.1`, and under
+/// 0.1 to a hundredth, `0.02`.
+pub(crate) fn per_words(micro: u64) -> String {
+    // The credits per 1,000 words are `scaled / per`, which `nearest` rounds
+    // in `1 / parts` of a credit.
+    let scaled = u128::from(micro) * WORD_TOKENS;
+    let per = 1_000_000 * u128::from(CREDIT_MICRO.unsigned_abs());
+    let nearest = |parts: u128| (scaled * parts + per / 2) / per;
+
+    let hundredths = nearest(100);
+    if hundredths < 10 {
+        return format!("0.{hundredths:02}");
+    }
+    let tenths = nearest(10);
+    let whole = u64::try_from(tenths / 10).unwrap_or(u64::MAX);
+    let (whole, tenth) = (helpers::grouped(whole), tenths % 10);
+    format!("{whole}.{tenth}")
+}
+
+/// The tokens of 1,000 words, as measured on English prose. Other languages
+/// take more.
+const WORD_TOKENS: u128 = 1_400;
 
 /// `cents` USD cents, as a price: whole dollars grouped by thousands, and
 /// cents only where there are some: `$25`, `$12.50`, `$1,000`.
@@ -196,16 +210,33 @@ mod test {
         for (micro, expected) in cases {
             assert_eq!(price_words(micro), expected, "{micro}");
         }
+    }
 
-        let mut price = ModelPrice {
-            input_micro: 900_000,
-            output_micro: 2_174_001,
-            cached_input_micro: Some(15_000),
-        };
-        let words = model_price_words(&price);
-        assert_eq!(words, "900 in · 15 cached · 2,175 out");
-        price.cached_input_micro = None;
-        assert_eq!(model_price_words(&price), "900 in · 2,175 out");
+    /// A price per million tokens reads in whole credits rounded up, as
+    /// [`price_words`]; per 1,000 words, an approximation, it is rounded to
+    /// the nearest tenth, or the nearest hundredth under 0.1.
+    #[test]
+    fn says_prices_per_tokens_and_per_words() {
+        // Micro-dollars per million tokens, and the credits per million
+        // tokens and per 1,000 words they read as.
+        let cases = [
+            (0, "0", "0.00"),
+            (15_000, "15", "0.02"),
+            // 0.0945, and 0.0952, which takes one decimal once rounded.
+            (67_500, "68", "0.09"),
+            (68_000, "68", "0.1"),
+            // 0.35: a half is rounded up.
+            (250_000, "250", "0.4"),
+            (675_000, "675", "0.9"),
+            (2_174_001, "2,175", "3.0"),
+            (8_625_000, "8,625", "12.1"),
+            (1_000_000_000, "1,000,000", "1,400.0"),
+            (u64::MAX, "18,446,744,073,709,552", "25,825,441,703,193.4"),
+        ];
+        for (micro, tokens, words) in cases {
+            assert_eq!(per_tokens(micro), tokens, "{micro}");
+            assert_eq!(per_words(micro), words, "{micro}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ import {
   day,
   dayAndTime,
   multiplier,
-  spokenMultiplier,
+  relativePrice,
   time,
   waited,
   weekdayAndTime,
@@ -72,15 +72,17 @@ describe("multiplier", () => {
     expect(multiplier(9.96)).toBe("10x");
     expect(multiplier(12.4)).toBe("12x");
   });
+});
 
-  it("is spoken as times the cheapest model's cost", () => {
-    expect(spokenMultiplier(3.45)).toBe("3.5 times the cheapest model's cost");
-    expect(spokenMultiplier(1.05)).toBe("1.1 times the cheapest model's cost");
+describe("relativePrice", () => {
+  it("is the multiplier of the price", () => {
+    expect(relativePrice(3.43)).toBe("3.4x the price");
+    expect(relativePrice(1.05)).toBe("1.1x the price");
   });
 
-  it("is spoken as the cheapest model's cost where it shows 1x", () => {
-    expect(spokenMultiplier(1)).toBe("the cheapest model's cost");
-    expect(spokenMultiplier(1.04)).toBe("the cheapest model's cost");
+  it("is Cheapest where the multiplier is 1x", () => {
+    expect(relativePrice(1)).toBe("Cheapest");
+    expect(relativePrice(1.04)).toBe("Cheapest");
   });
 });
 

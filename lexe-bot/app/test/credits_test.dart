@@ -33,6 +33,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Intent,
         InvoicePaymentState,
         LiveSyncState,
+        ModelView,
+        ModelsUpdate,
         MoreCreditsIntent,
         OfferView,
         OpenCreditsIntent,
@@ -777,8 +779,8 @@ void main() {
         "data it sends. Models is what the AI models charge for its replies, "
         "and what its web searches cost.";
 
-    testWidgets("says what is left first, then the plan, then what each "
-        "charge is", (tester) async {
+    testWidgets("says what is left first, then the plan, the models' prices "
+        "and what each charge is", (tester) async {
       final resets = secs(DateTime(2026, 11, 16, 9));
       final allowance = AllowanceView(
         size: "5,000 credits",
@@ -793,6 +795,19 @@ void main() {
           spendable: "3,515 credits",
           spendableFrom: "3,515 of this week's 5,000, and 0 added.",
           plan: plan(PlanState.active, allowance: allowance),
+        ),
+      );
+      expect(find.text("MODEL PRICES"), findsNothing);
+      t.apply(
+        const ModelsUpdate(
+          models: [
+            ModelView(
+              id: "glm-5.3",
+              name: "GLM 5.3",
+              default_: true,
+              seesImages: false,
+            ),
+          ],
         ),
       );
       t.apply(
@@ -815,6 +830,8 @@ void main() {
         r"$25 a month, with 5,000 credits each week.",
         "3,515 of 5,000 credits left · resets "
             "${date_format.formatDayAndTime(resets * 1000)}",
+        "MODEL PRICES",
+        "Models are priced in credits.",
         "HISTORY",
         kinds,
         "Cloud computer",

@@ -7182,23 +7182,23 @@ I'll email this to the team.";
         })
     }
 
-    /// The models the fake offers, each priced at 1.5 times its list: the
-    /// default, which is the cheapest and sees images, one that costs 3.5
-    /// times as much, and one without a price.
+    /// The models the fake offers, each at its provider's list price for
+    /// input, cached input and output, in micro-dollars per million tokens,
+    /// and priced at 1.5 times that: the default, which is the cheapest and
+    /// sees images, two that cost about 3.4 and 9.8 times as much, and one
+    /// without a price.
     pub(super) fn models() -> Vec<ModelView> {
-        let model = |id: &str, name: &str, price: Option<(u64, u64)>| {
-            let priced = |input: u64, output: u64| ModelPrice {
+        let model = |id: &str, name: &str, list: Option<[u64; 3]>| {
+            let price = |[input, cached, output]: [u64; 3]| ModelPrice {
                 input_micro: input,
                 output_micro: output,
-                cached_input_micro: None,
+                cached_input_micro: Some(cached),
             };
             ModelInfo {
                 id: ModelId::from(id),
                 name: name.to_owned(),
-                list_price: price.map(|(input, output)| priced(input, output)),
-                price: price.map(|(input, output)| {
-                    priced(input * 3 / 2, output * 3 / 2)
-                }),
+                list_price: list.map(price),
+                price: list.map(|list| price(list.map(|micro| micro * 3 / 2))),
                 sees_images: id == MODEL,
             }
         };
@@ -7207,9 +7207,18 @@ I'll email this to the team.";
                 model(
                     MODEL,
                     "DeepSeek V4.1 Flash",
-                    Some((1_000_000, 2_000_000)),
+                    Some([600_000, 10_000, 1_450_000]),
                 ),
-                model("glm-5.3", "GLM 5.3", Some((3_000_000, 8_500_000))),
+                model(
+                    "glm-5.3",
+                    "GLM 5.3",
+                    Some([1_800_000, 450_000, 5_750_000]),
+                ),
+                model(
+                    "kimi-k3.1-pro",
+                    "Kimi K3.1 Pro",
+                    Some([4_000_000, 400_000, 20_000_000]),
+                ),
                 model("qwen3.5-coder", "Qwen 3.5 Coder", None),
             ],
             default: ModelId::from(MODEL),

@@ -41,7 +41,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/date_format.dart' as date_format;
-import 'package:lexe_bot/models.dart' show captions;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/delete_account.dart' show confirmDeleteAccount;
@@ -86,7 +85,8 @@ import 'package:lexe_bot/widget/homes.dart'
 import 'package:lexe_bot/widget/mailed_code.dart'
     show FakeMailNote, MailedCodeField, resentNote;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
-import 'package:lexe_bot/widget/models.dart' show ModelChoice, ModelsCaption;
+import 'package:lexe_bot/widget/models.dart'
+    show ModelChoice, ModelsCaption, openModelPrices, pricesItem;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
 
@@ -955,8 +955,12 @@ ErrorView? _changeError(EmailChange? change) => switch (change) {
   _ => null,
 };
 
-/// The model menu's value for its captions, which no model's id is.
+/// The model menu's value for its caption, which no model's id is.
 const String _captionValue = "";
+
+/// The model menu's value for its item that opens the models' prices, which
+/// no model's id is, as none has a space.
+const String _pricesValue = " prices";
 
 /// What the account's homes follow: the default model, which calls wait for
 /// approval, whether mail and invites do, whether they may work with nobody
@@ -1025,7 +1029,6 @@ class _AgentSettings extends StatelessWidget {
           ),
           for (final model in models) (model.id, model.name, model),
         ];
-        final lines = captions(models);
         return Column(
           children: [
             // The menu under its label, where a model's long name fits.
@@ -1034,26 +1037,44 @@ class _AgentSettings extends StatelessWidget {
               subtitle: DropdownButton<String?>(
                 value: settings.model,
                 isExpanded: true,
+                // As tall as the caption needs.
+                itemHeight: null,
                 underline: const SizedBox.shrink(),
-                onChanged: (model) => store.dispatch(
-                  rs.SetSettingsIntent(
-                    model: model,
-                    mode: settings.mode,
-                    send: settings.send.mode,
-                    memory: settings.memory,
-                  ),
-                ),
+                onChanged: (model) {
+                  if (model == _pricesValue) {
+                    openModelPrices(context, models);
+                    return;
+                  }
+                  store.dispatch(
+                    rs.SetSettingsIntent(
+                      model: model,
+                      mode: settings.mode,
+                      send: settings.send.mode,
+                      memory: settings.memory,
+                    ),
+                  );
+                },
                 selectedItemBuilder: (context) => [
-                  if (lines.isNotEmpty) const SizedBox.shrink(),
+                  const SizedBox.shrink(),
                   for (final (_, name, _) in choices) Text(name),
+                  const SizedBox.shrink(),
                 ],
                 items: [
-                  if (lines.isNotEmpty)
-                    DropdownMenuItem(
-                      value: _captionValue,
-                      enabled: false,
-                      child: ModelsCaption(lines: lines),
+                  // A rule under the caption, and over the prices' item.
+                  const DropdownMenuItem(
+                    value: _captionValue,
+                    enabled: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(height: Space.s200),
+                        ModelsCaption(),
+                        SizedBox(height: Space.s300),
+                        Divider(),
+                      ],
                     ),
+                  ),
                   for (final (value, name, model) in choices)
                     DropdownMenuItem(
                       value: value,
@@ -1061,6 +1082,28 @@ class _AgentSettings extends StatelessWidget {
                           ? Text(name)
                           : ModelChoice(model: model, name: name),
                     ),
+                  DropdownMenuItem(
+                    value: _pricesValue,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Divider(),
+                        // The rule at the item's top, as tall as the others.
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minHeight: kMinInteractiveDimension - 1,
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(LxIcons.credits, size: 18),
+                              SizedBox(width: Space.s300),
+                              Flexible(child: Text(pricesItem)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),

@@ -5488,12 +5488,96 @@ class FfiConverterMemoryView {
   }
 }
 
+class ModelPriceView {
+  final PriceView reads;
+  final PriceView recent;
+  final PriceView writes;
+  const ModelPriceView({
+    required this.reads,
+    required this.recent,
+    required this.writes,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ModelPriceView &&
+          reads == other.reads &&
+          recent == other.recent &&
+          writes == other.writes;
+  @override
+  get hashCode => (reads, recent, writes).hashCode;
+}
+
+class FfiConverterModelPriceView {
+  static ModelPriceView lift(RustBuffer buf) {
+    return FfiConverterModelPriceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ModelPriceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final reads_lifted = FfiConverterPriceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final reads = reads_lifted.value;
+    new_offset += reads_lifted.bytesRead;
+    final recent_lifted = FfiConverterPriceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final recent = recent_lifted.value;
+    new_offset += recent_lifted.bytesRead;
+    final writes_lifted = FfiConverterPriceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final writes = writes_lifted.value;
+    new_offset += writes_lifted.bytesRead;
+    return LiftRetVal(
+      ModelPriceView(reads: reads, recent: recent, writes: writes),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ModelPriceView value) {
+    final total_length =
+        FfiConverterPriceView.allocationSize(value.reads) +
+        FfiConverterPriceView.allocationSize(value.recent) +
+        FfiConverterPriceView.allocationSize(value.writes) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ModelPriceView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterPriceView.write(
+      value.reads,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterPriceView.write(
+      value.recent,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterPriceView.write(
+      value.writes,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ModelPriceView value) {
+    return FfiConverterPriceView.allocationSize(value.reads) +
+        FfiConverterPriceView.allocationSize(value.recent) +
+        FfiConverterPriceView.allocationSize(value.writes) +
+        0;
+  }
+}
+
 class ModelView {
   final String id;
   final String name;
   final bool default_;
   final double? relativeCost;
-  final String? price;
+  final ModelPriceView? price;
   final bool seesImages;
   const ModelView({
     required this.id,
@@ -5545,7 +5629,7 @@ class FfiConverterModelView {
     );
     final relativeCost = relativeCost_lifted.value;
     new_offset += relativeCost_lifted.bytesRead;
-    final price_lifted = FfiConverterOptionalString.read(
+    final price_lifted = FfiConverterOptionalModelPriceView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final price = price_lifted.value;
@@ -5574,7 +5658,7 @@ class FfiConverterModelView {
         FfiConverterString.allocationSize(value.name) +
         FfiConverterBool.allocationSize(value.default_) +
         FfiConverterOptionalDouble64.allocationSize(value.relativeCost) +
-        FfiConverterOptionalString.allocationSize(value.price) +
+        FfiConverterOptionalModelPriceView.allocationSize(value.price) +
         FfiConverterBool.allocationSize(value.seesImages) +
         0;
     final buf = Uint8List(total_length);
@@ -5600,7 +5684,7 @@ class FfiConverterModelView {
       value.relativeCost,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterOptionalString.write(
+    new_offset += FfiConverterOptionalModelPriceView.write(
       value.price,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -5616,7 +5700,7 @@ class FfiConverterModelView {
         FfiConverterString.allocationSize(value.name) +
         FfiConverterBool.allocationSize(value.default_) +
         FfiConverterOptionalDouble64.allocationSize(value.relativeCost) +
-        FfiConverterOptionalString.allocationSize(value.price) +
+        FfiConverterOptionalModelPriceView.allocationSize(value.price) +
         FfiConverterBool.allocationSize(value.seesImages) +
         0;
   }
@@ -6507,6 +6591,73 @@ class FfiConverterPlanView {
         FfiConverterPayMethod.allocationSize(value.method) +
         FfiConverterOptionalAllowanceView.allocationSize(value.allowance) +
         FfiConverterOptionalComebackView.allocationSize(value.comeback) +
+        0;
+  }
+}
+
+class PriceView {
+  final String perWords;
+  final String perTokens;
+  const PriceView({required this.perWords, required this.perTokens});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PriceView &&
+          perWords == other.perWords &&
+          perTokens == other.perTokens;
+  @override
+  get hashCode => (perWords, perTokens).hashCode;
+}
+
+class FfiConverterPriceView {
+  static PriceView lift(RustBuffer buf) {
+    return FfiConverterPriceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PriceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final perWords_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final perWords = perWords_lifted.value;
+    new_offset += perWords_lifted.bytesRead;
+    final perTokens_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final perTokens = perTokens_lifted.value;
+    new_offset += perTokens_lifted.bytesRead;
+    return LiftRetVal(
+      PriceView(perWords: perWords, perTokens: perTokens),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PriceView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.perWords) +
+        FfiConverterString.allocationSize(value.perTokens) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PriceView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.perWords,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.perTokens,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PriceView value) {
+    return FfiConverterString.allocationSize(value.perWords) +
+        FfiConverterString.allocationSize(value.perTokens) +
         0;
   }
 }
@@ -29097,6 +29248,56 @@ class FfiConverterOptionalMissedView {
     }
     buf[0] = 1;
     return FfiConverterMissedView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalModelPriceView {
+  static ModelPriceView? lift(RustBuffer buf) {
+    return FfiConverterOptionalModelPriceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ModelPriceView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterModelPriceView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<ModelPriceView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([ModelPriceView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterModelPriceView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(ModelPriceView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalModelPriceView.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalModelPriceView.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(ModelPriceView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterModelPriceView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

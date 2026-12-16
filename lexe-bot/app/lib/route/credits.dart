@@ -1,7 +1,8 @@
 // The credit page: the account's plan and this week's allowance, its
-// credits, its Bitcoin wallet, and its history, newest first, read a page at
-// a time. Payments by card go through Stripe's page, in the system browser.
-// Where the app takes no payment, as on iOS, it says where to pay instead.
+// credits, its Bitcoin wallet, the models' prices, and its history, newest
+// first, read a page at a time. Payments by card go through Stripe's page, in
+// the system browser. Where the app takes no payment, as on iOS, it says
+// where to pay instead.
 
 import 'dart:async' show StreamSubscription, Timer, unawaited;
 
@@ -118,6 +119,7 @@ import 'package:lexe_bot/widget/components.dart'
         takesPayment;
 import 'package:lexe_bot/widget/homes.dart' show computerDeleted;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
+import 'package:lexe_bot/widget/models.dart' show ModelPrices;
 import 'package:lexe_bot/widget/qr.dart' show QrCode;
 
 /// Opens the credit page: a page on a phone, a dialog on a wide screen.
@@ -266,7 +268,11 @@ class _CreditsPageState extends State<CreditsPage>
         ),
       ),
       body: ListenableBuilder(
-        listenable: Listenable.merge([store.credits, store.creditHistory]),
+        listenable: Listenable.merge([
+          store.credits,
+          store.creditHistory,
+          store.models,
+        ]),
         builder: (context, _) {
           final history = store.creditHistory.value;
           final credits = this.credits;
@@ -308,6 +314,14 @@ class _CreditsPageState extends State<CreditsPage>
               if (credits != null && showsWallet(credits)) ...[
                 const SectionLabel("BITCOIN WALLET"),
                 WalletCard(credits: credits, dispatch: store.dispatch),
+              ],
+              if (store.models.value case final models
+                  when models.isNotEmpty) ...[
+                const SectionLabel("MODEL PRICES"),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+                  child: ModelPrices(models: models),
+                ),
               ],
               ...this.history(history),
             ],

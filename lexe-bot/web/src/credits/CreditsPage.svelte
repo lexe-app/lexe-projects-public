@@ -13,16 +13,17 @@ import {
   historyState,
   kindsNote,
 } from "./history";
+import ModelPrices from "./ModelPrices.svelte";
 import PlanCard from "./PlanCard.svelte";
 import { creditWorth, summary } from "./summary";
 import WalletCard from "./WalletCard.svelte";
 import { showsWallet } from "./wallet";
 
 /**
- * The account's credit: what it may spend, its plan and balance, and its
- * history, newest first, which the page reads as it shows, a page at a
- * time, showing its first few entries until asked for more. Every amount is
- * the core's words.
+ * The account's credit: what it may spend, its plan and balance, the
+ * models' prices, and its history, newest first, which the page reads as it
+ * shows, a page at a time, showing its first few entries until asked for
+ * more. Every amount is the core's words.
  */
 let {
   menuButton,
@@ -125,6 +126,11 @@ async function more(button: HTMLElement) {
       <PlanCard {credits} />
       <CreditsCard {credits} />
       {#if showsWallet(credits)}<WalletCard {credits} />{/if}
+      {#if views.models.length}
+        <section class="card" aria-labelledby="prices-title">
+          <ModelPrices id="prices-title" models={views.models} />
+        </section>
+      {/if}
     {:else}
       <section class="card" aria-label="Credits">
         <p class="balance placeholder" aria-busy="true">

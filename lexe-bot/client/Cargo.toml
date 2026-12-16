@@ -114,6 +114,8 @@ futures-util = { workspace = true }
 jiff = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }
+# Reads a float back as it was written, as a browser's JSON does.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",
