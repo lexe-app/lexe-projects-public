@@ -128,13 +128,7 @@ let { id, models }: { id: string; models: ModelView[] } = $props();
     font-size: var(--fs-xs);
   }
 
-  /* The bracket closes the table in its place. */
-  tbody tr:last-child :is(th, td) {
-    border-bottom: 0;
-  }
-
   tfoot td {
-    padding-top: 0;
     border: 0;
     text-align: center;
   }

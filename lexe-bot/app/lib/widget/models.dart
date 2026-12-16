@@ -354,32 +354,31 @@ class _PriceTable extends StatelessWidget {
     );
 
     /// A row of `name` and the three prices, or what is in their place, over
-    /// a rule unless it is the `last`.
-    Widget row(Widget name, List<Widget> prices, {bool last = false}) =>
-        DecoratedBox(
-          decoration: BoxDecoration(
-            border: last ? null : Border(bottom: BorderSide(color: p.border)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: Space.s200),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Expanded(flex: 5, child: name),
-                for (final price in prices)
-                  Expanded(
-                    flex: 6 ~/ prices.length,
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      heightFactor: 1,
-                      child: price,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
+    /// a rule.
+    Widget row(Widget name, List<Widget> prices) => DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: p.border)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Space.s200),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Expanded(flex: 5, child: name),
+            for (final price in prices)
+              Expanded(
+                flex: 6 ~/ prices.length,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  heightFactor: 1,
+                  child: price,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
 
     final table = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -388,7 +387,7 @@ class _PriceTable extends StatelessWidget {
           for (final head in ["Reads", "Recent", "Writes"])
             Text(head, style: muted),
         ]),
-        for (final (i, model) in this.models.indexed)
+        for (final model in this.models)
           row(Text(model.name, style: base), switch (model.price) {
             final prices? => [
               price(prices.reads),
@@ -396,7 +395,8 @@ class _PriceTable extends StatelessWidget {
               price(prices.writes),
             ],
             null => [Text("No price yet", style: none)],
-          }, last: i == this.models.length - 1),
+          }),
+        const SizedBox(height: Space.s200),
         Row(
           children: [
             const Spacer(flex: 5),
