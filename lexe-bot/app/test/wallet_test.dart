@@ -480,7 +480,7 @@ void main() {
       semantics.dispose();
     });
 
-    testWidgets("balances the wallets' rows, with none alone in the last", (
+    testWidgets("centers the wallets' rows, with none alone in the last", (
       tester,
     ) async {
       tester.view.devicePixelRatio = 1.0;
@@ -497,6 +497,17 @@ void main() {
         final widths = [
           for (final row in rows.values) row.last.right - row.first.left,
         ];
+        // Each row's middle is the card's, which a lone row's is too.
+        final lead = find.text(
+          "Connect a Lightning wallet to let lexe.bot charge it.",
+        );
+        final card = tester.getRect(
+          find.ancestor(of: lead, matching: find.byType(Column)).first,
+        );
+        for (final row in rows.values) {
+          final middle = (row.first.left + row.last.right) / 2.0;
+          expect(middle, closeTo(card.center.dx, 1.0), reason: "$width");
+        }
         most = max(most, rows.length);
         if (rows.length != 2) continue;
         expect(rows.values.last.length, greaterThan(1), reason: "$width");

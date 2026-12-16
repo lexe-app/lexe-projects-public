@@ -224,16 +224,18 @@ function again(intent: ConnectIntent | "paste") {
     font-size: var(--fs-sm);
   }
 
-  /* As inline boxes, so that their rows balance as a text's lines do. Each
-   * has its gap at its right and bottom, past the box's own edges. */
+  /* As inline boxes, so that their rows balance and center as a text's lines
+   * do. Each has half a gap at each side and one below, which the box's own
+   * margins take back at its edges. */
   .wallets {
-    margin: 0 calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0;
+    margin: 0 calc(-1 * var(--space-1)) calc(-1 * var(--space-2));
     font-size: 0;
+    text-align: center;
     text-wrap: balance;
   }
 
   .wallets button {
-    margin: 0 var(--space-2) var(--space-2) 0;
+    margin: 0 var(--space-1) var(--space-2);
   }
 
   .paste {

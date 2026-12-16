@@ -1641,25 +1641,28 @@ class _Options extends StatelessWidget {
           ),
           const SizedBox(height: Space.s300),
         ],
-        Balanced(
-          child: Wrap(
-            spacing: Space.s200,
-            runSpacing: Space.s200,
-            children: [
-              option("Lexe", () => connect(const ConnectLexeIntent())),
-              for (final wallet in offeredWallets)
-                if (pasteHint(wallet) == null)
-                  option(
-                    nwcName(wallet),
-                    () => connect(ConnectNwcIntent(wallet: wallet)),
-                  )
-                else
-                  option(
-                    nwcName(wallet),
-                    () => this.onPaste(wallet),
-                    picked: wallet == pasting,
-                  ),
-            ],
+        Center(
+          child: Balanced(
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: Space.s200,
+              runSpacing: Space.s200,
+              children: [
+                option("Lexe", () => connect(const ConnectLexeIntent())),
+                for (final wallet in offeredWallets)
+                  if (pasteHint(wallet) == null)
+                    option(
+                      nwcName(wallet),
+                      () => connect(ConnectNwcIntent(wallet: wallet)),
+                    )
+                  else
+                    option(
+                      nwcName(wallet),
+                      () => this.onPaste(wallet),
+                      picked: wallet == pasting,
+                    ),
+              ],
+            ),
           ),
         ),
         if (pasting != null)
