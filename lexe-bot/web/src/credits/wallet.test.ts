@@ -260,21 +260,18 @@ describe("a flow that connects a wallet", () => {
     const rejected = { kind: "rejected", why: "Budget too high" } as const;
     expect(panelOf({ by, state: rejected })).toEqual({
       kind: "ended",
-      lines: [
-        "The wallet refused the connection.",
-        "The wallet said: Budget too high",
-      ],
+      lines: ["Couldn't connect the wallet.", "Reason: Budget too high"],
       again,
     });
     const silent = { kind: "rejected", why: null } as const;
     expect(panelOf({ by, state: silent })).toMatchObject({
-      lines: ["The wallet refused the connection."],
+      lines: ["Couldn't connect the wallet."],
     });
     expect(
       panelOf({ by: { kind: "lexe" }, state: { kind: "expired" } }),
     ).toEqual({
       kind: "ended",
-      lines: ["The request ran out before it was approved."],
+      lines: ["The request timed out before it was approved."],
       again: { kind: "connect_lexe" },
     });
     const error = { kind: "other", message: "That isn't a connection string" };
@@ -332,7 +329,7 @@ describe("the connected wallet", () => {
         `^Couldn't charge it for the plan\\. Trying again Nov 15, ${TIME}\\.$`,
       ),
     );
-    expect(said).toBe(`The wallet said: ${why}`);
+    expect(said).toBe(`Reason: ${why}`);
   });
 
   describe("in a language that puts the time first", () => {
@@ -354,7 +351,7 @@ describe("the connected wallet", () => {
     expect(walletLines(revoked, now)).toEqual([
       "This connection was revoked, so lexe.bot can't charge it. Connect the " +
         "wallet again to pay with it.",
-      `The wallet said: ${why}`,
+      `Reason: ${why}`,
     ]);
     const silent = wallet({ standing: { kind: "revoked", why: "" } });
     expect(walletLines(silent, now)).toHaveLength(1);

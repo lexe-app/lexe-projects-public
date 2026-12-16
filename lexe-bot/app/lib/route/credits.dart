@@ -1935,18 +1935,18 @@ class _Flow extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text("The wallet refused the connection."),
+            const Text("Couldn't connect the wallet."),
             if (why != null && why.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: Space.s100),
-                child: Text("The wallet said: $why"),
+                child: Text("Reason: $why"),
               ),
           ],
         ),
         ended,
       ),
       ExpiredConnectState() => (
-        const Text("The request ran out before it was approved."),
+        const Text("The request timed out before it was approved."),
         ended,
       ),
       FailedConnectState(:final error) => (

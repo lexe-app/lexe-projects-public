@@ -222,7 +222,7 @@ void main() {
       final retrying = RetryingWalletStanding(why: "Too little to pay", at: at);
       expect(walletLines(wallet(retrying), now: now).skip(1), [
         "Couldn't charge it for the plan. Trying again Nov 14, 5:00 PM.",
-        "The wallet said: Too little to pay",
+        "Reason: Too little to pay",
       ]);
 
       const revoked =
@@ -231,7 +231,7 @@ void main() {
       const why = RevokedWalletStanding(why: "Revoked in the wallet");
       expect(walletLines(wallet(why), now: now).skip(1), [
         revoked,
-        "The wallet said: Revoked in the wallet",
+        "Reason: Revoked in the wallet",
       ]);
       const quiet = RevokedWalletStanding(why: "");
       expect(walletLines(wallet(quiet), now: now).skip(1), [revoked]);
@@ -763,19 +763,19 @@ void main() {
         (
           const RejectedConnectState(why: "Not today"),
           const LexeConnectBy(),
-          ["The wallet refused the connection.", "The wallet said: Not today"],
+          ["Couldn't connect the wallet.", "Reason: Not today"],
           const ConnectLexeIntent(),
         ),
         (
           const RejectedConnectState(),
           albyGo,
-          ["The wallet refused the connection."],
+          ["Couldn't connect the wallet."],
           const ConnectNwcIntent(wallet: NwcWallet.albyGo),
         ),
         (
           const ExpiredConnectState(),
           const LexeConnectBy(),
-          ["The request ran out before it was approved."],
+          ["The request timed out before it was approved."],
           const ConnectLexeIntent(),
         ),
         (
@@ -792,7 +792,7 @@ void main() {
         for (final line in lines) {
           expect(find.text(line), findsOneWidget, reason: "$state");
         }
-        expect(find.textContaining("The wallet said"), switch (lines.length) {
+        expect(find.textContaining("Reason: "), switch (lines.length) {
           2 => findsOneWidget,
           _ => findsNothing,
         });
@@ -991,14 +991,14 @@ void main() {
     testWidgets("says a wallet refused, or nobody approved", (tester) async {
       final refused = await start(tester, "connect_rejected");
       await connect(tester, refused, (state) => state is RejectedConnectState);
-      expect(find.text("The wallet refused the connection."), findsOneWidget);
-      expect(find.textContaining("The wallet said: "), findsOneWidget);
+      expect(find.text("Couldn't connect the wallet."), findsOneWidget);
+      expect(find.textContaining("Reason: "), findsOneWidget);
       expect(find.text("Try again"), findsOneWidget);
 
       final expires = await start(tester, "connect_expires");
       await connect(tester, expires, (state) => state is ExpiredConnectState);
       expect(
-        find.text("The request ran out before it was approved."),
+        find.text("The request timed out before it was approved."),
         findsOneWidget,
       );
     });

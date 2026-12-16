@@ -324,8 +324,8 @@ describe("the wallet card", () => {
       credits: flow({ kind: "nwc", wallet: "zeus" }, rejected),
     });
     expect(lines()).toEqual([
-      "The wallet refused the connection.",
-      "The wallet said: No budget",
+      "Couldn't connect the wallet.",
+      "Reason: No budget",
     ]);
     click("Try again");
     click("Close");

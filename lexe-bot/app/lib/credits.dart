@@ -609,11 +609,11 @@ List<String> walletLines(WalletView wallet, {DateTime? now}) {
       RetryingWalletStanding(:final why, :final at) => [
         "Couldn't charge it for the plan. Trying again "
             "${date_format.formatDayAndTime(at * 1000, now: now)}.",
-        "The wallet said: $why",
+        "Reason: $why",
       ],
       RevokedWalletStanding(:final why) => [
         "This connection was revoked, so lexe.bot can't charge it. $again",
-        if (why.isNotEmpty) "The wallet said: $why",
+        if (why.isNotEmpty) "Reason: $why",
       ],
       ExpiredWalletStanding() => [
         switch (wallet.expiresAt) {

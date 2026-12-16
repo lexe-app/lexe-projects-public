@@ -2668,7 +2668,7 @@ impl Ctx {
         };
         let ended = match end {
             WalletEnd::Refuse => ConnectState::Rejected {
-                why: Some("The wallet has no budget for lexe.bot".to_owned()),
+                why: Some("Declined in your wallet.".to_owned()),
             },
             WalletEnd::Expire => ConnectState::Expired,
             WalletEnd::Approve => ConnectState::Connected,
@@ -9753,9 +9753,7 @@ mod test {
             (
                 Scenario::ConnectRejected,
                 ConnectState::Rejected {
-                    why: Some(
-                        "The wallet has no budget for lexe.bot".to_owned(),
-                    ),
+                    why: Some("Declined in your wallet.".to_owned()),
                 },
             ),
             (Scenario::ConnectExpires, ConnectState::Expired),

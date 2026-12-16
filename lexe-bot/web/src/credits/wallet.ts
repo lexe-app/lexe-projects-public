@@ -127,12 +127,10 @@ export function flowPanel(
       return openFlow(by, state, offer);
     case "connected":
       return null;
-    case "rejected": {
-      const why = state.why ? [`The wallet said: ${state.why}`] : [];
-      return ended(["The wallet refused the connection.", ...why]);
-    }
+    case "rejected":
+      return ended(["Couldn't connect the wallet.", ...reason(state.why)]);
     case "expired":
-      return ended(["The request ran out before it was approved."]);
+      return ended(["The request timed out before it was approved."]);
     case "failed":
       return ended([state.error.message]);
   }
@@ -250,6 +248,14 @@ export function walletSummary(wallet: WalletView, now = Date.now()): string {
   return kind && !named ? `${kind} · ${connected}` : connected;
 }
 
+/**
+ * The line on why a wallet won't connect or pay, if known. The words may be
+ * the wallet's or the server's, so the line names neither.
+ */
+function reason(why: string | null): string[] {
+  return why ? [`Reason: ${why}`] : [];
+}
+
 /** What the wallet's connection and its standing say, under its name. */
 export function walletLines(wallet: WalletView, now = Date.now()): string[] {
   const { expires_at, standing } = wallet;
@@ -258,21 +264,20 @@ export function walletLines(wallet: WalletView, now = Date.now()): string[] {
   if (expires_at !== null && standing.kind !== "expired") {
     lines.push(`Its connection ends ${date(expires_at)}.`);
   }
-  const said = (why: string) => (why ? [`The wallet said: ${why}`] : []);
   const again = "Connect the wallet again to pay with it.";
   switch (standing.kind) {
     case "retrying": {
       const at = standing.at * 1000;
       const retry = `Trying again ${dayAndTime(at, { now })}.`;
       lines.push(`Couldn't charge it for the plan. ${retry}`);
-      lines.push(...said(standing.why));
+      lines.push(...reason(standing.why));
       break;
     }
     case "revoked":
       lines.push(
         `This connection was revoked, so lexe.bot can't charge it. ${again}`,
       );
-      lines.push(...said(standing.why));
+      lines.push(...reason(standing.why));
       break;
     case "expired": {
       const ended =

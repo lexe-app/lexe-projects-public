@@ -99,8 +99,8 @@ describe("a wallet, on the fake", () => {
     expect(panel()).toMatchObject({
       kind: "ended",
       lines: [
-        "The wallet refused the connection.",
-        expect.stringMatching(/^The wallet said: ./),
+        "Couldn't connect the wallet.",
+        expect.stringMatching(/^Reason: ./),
       ],
       again: { kind: "connect_nwc", wallet: "alby_go" },
     });
@@ -112,7 +112,7 @@ describe("a wallet, on the fake", () => {
     await reach("expired");
     expect(panel()).toEqual({
       kind: "ended",
-      lines: ["The request ran out before it was approved."],
+      lines: ["The request timed out before it was approved."],
       again: { kind: "connect_lexe" },
     });
   });
@@ -152,7 +152,7 @@ describe("a wallet, on the fake", () => {
     const { credits } = await start("wallet_retrying");
     const [line, said] = walletLines(credits().wallet!);
     expect(line).toMatch(/^Couldn't charge it for the plan\. Trying again /);
-    expect(said).toMatch(/^The wallet said: ./);
+    expect(said).toMatch(/^Reason: ./);
     expect(offersConnect(credits())).toBe(false);
     // The plan's months ended three hours ago.
     expect(disconnectNote(credits())).toBe(
@@ -164,7 +164,7 @@ describe("a wallet, on the fake", () => {
     const { credits } = await start("wallet_revoked");
     expect(walletLines(credits().wallet!)).toEqual([
       expect.stringMatching(/^This connection was revoked, so lexe\.bot /),
-      expect.stringMatching(/^The wallet said: ./),
+      expect.stringMatching(/^Reason: ./),
     ]);
     expect(offersConnect(credits())).toBe(true);
     expect(disconnectNote(credits())).toBeNull();

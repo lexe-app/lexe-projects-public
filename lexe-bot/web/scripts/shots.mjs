@@ -320,12 +320,12 @@ const PAGES = {
   connect_rejected: {
     scenario: "connect_rejected",
     path: "/credits",
-    show: (ctx) => connectWallet(ctx, "Alby Go", /^The wallet said/),
+    show: (ctx) => connectWallet(ctx, "Alby Go", /^Reason: /),
   },
   connect_expires: {
     scenario: "connect_expires",
     path: "/credits",
-    show: (ctx) => connectWallet(ctx, "Lexe", /^The request ran out/),
+    show: (ctx) => connectWallet(ctx, "Lexe", /^The request timed out/),
   },
   wallet_connected: {
     scenario: "wallet_connected",

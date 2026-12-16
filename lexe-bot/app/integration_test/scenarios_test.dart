@@ -802,9 +802,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "wallet_expired": (t) =>
       shootWallet(t, "46-wallet-expired", "This connection ended"),
   "connect_rejected": (t) =>
-      shootConnect(t, "45-connect-rejected", "The wallet refused"),
+      shootConnect(t, "45-connect-rejected", "Couldn't connect the wallet"),
   "connect_expires": (t) =>
-      shootConnect(t, "45-connect-expired", "The request ran out"),
+      shootConnect(t, "45-connect-expired", "The request timed out"),
   "wallet_charge_slow": (t) async {
     final h = t.h;
     // The plan, paid from the wallet on a new chat, which then becomes the
