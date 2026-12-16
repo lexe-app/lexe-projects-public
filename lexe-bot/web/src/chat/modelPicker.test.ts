@@ -75,12 +75,11 @@ describe("ModelPicker", () => {
   });
 
   it("says why Claude and GPT are missing, over the models", async () => {
-    const { page } = await opened([FLASH, GLM, QWEN]);
+    const { page } = await opened([FLASH, GLM]);
     expect(page.lines()).toEqual([CAPTION]);
     expect(parts()).toEqual([
       "p",
       "hr",
-      "menuitemradio",
       "menuitemradio",
       "menuitemradio",
       "hr",
@@ -89,24 +88,37 @@ describe("ModelPicker", () => {
   });
 
   it("ends each row with its price against the cheapest, in words", async () => {
-    const { rows } = await opened([FLASH, GLM, QWEN]);
+    const { rows } = await opened([FLASH, GLM]);
     expect(rows).toEqual([
       { shown: "DeepSeek V4.1 Flash Cheapest", checked: false, focused: false },
       { shown: "GLM 5.3 3.4x the price", checked: true, focused: true },
-      { shown: "Qwen 3.5 Coder No price yet", checked: false, focused: false },
     ]);
     // A screen reader hears each row's words as they show.
     const labelled = document.querySelectorAll("[role^=menuitem][aria-label]");
     expect(labelled).toHaveLength(0);
   });
 
-  it("ends a priced row with nothing while no cost compares it", async () => {
+  it("leaves out a model without a price", async () => {
     const alone = { ...GLM, relative_cost: null };
     const { rows } = await opened([alone, QWEN]);
+    // A price that no other compares with ends its row with nothing.
+    expect(rows.map((row) => row.shown)).toEqual(["GLM 5.3"]);
+  });
+
+  it("keeps the picked model, without a price too", async () => {
+    const unpriced = { ...GLM, relative_cost: null, price: null };
+    const { rows } = await opened([FLASH, unpriced, QWEN]);
     expect(rows.map((row) => row.shown)).toEqual([
+      "DeepSeek V4.1 Flash Cheapest",
       "GLM 5.3",
-      "Qwen 3.5 Coder No price yet",
     ]);
+  });
+
+  it("lists every model while none has a price, and no prices", async () => {
+    const unpriced = { ...GLM, relative_cost: null, price: null };
+    const { rows } = await opened([unpriced, QWEN]);
+    expect(rows.map((row) => row.shown)).toEqual(["GLM 5.3", "Qwen 3.5 Coder"]);
+    expect(parts()).toEqual(["p", "hr", "menuitemradio", "menuitemradio"]);
   });
 
   it("reaches how prices work by the keyboard, after the models", async () => {
@@ -150,11 +162,8 @@ describe("ModelPicker", () => {
       const names = [...dialog.querySelectorAll("tbody th")].map(
         (th) => th.textContent,
       );
-      expect(names).toEqual([
-        "DeepSeek V4.1 Flash",
-        "GLM 5.3",
-        "Qwen 3.5 Coder",
-      ]);
+      // Not the model without a price.
+      expect(names).toEqual(["DeepSeek V4.1 Flash", "GLM 5.3"]);
     });
 
     it("closes by Close, back to the picker's button", async () => {

@@ -16,7 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/models.dart'
-    show costMultiplier, modelsCaption, relativePrice;
+    show costMultiplier, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/models.dart'
@@ -36,7 +36,7 @@ const glmPrice = ModelPriceView(
   writes: PriceView(perWords: "12.1", perTokens: "8,625"),
 );
 
-/// The fake's models: two with a price and a cost, and one without.
+/// Two models with a price and a cost, and one without.
 const models = [
   ModelView(
     id: "deepseek-v4.1-flash",
@@ -118,11 +118,11 @@ void main() {
     expect(costMultiplier(12.4), "12x");
   });
 
-  test("a row ends with its price against the cheapest's, or none yet", () {
+  test("a row ends with its price against the cheapest's, or nothing", () {
     final [flash, glm, qwen] = models;
     expect(relativePrice(flash), "Cheapest");
     expect(relativePrice(glm), "3.4x the price");
-    expect(relativePrice(qwen), "No price yet");
+    expect(relativePrice(qwen), null);
     // Shown as 1x, it is the cheapest's too.
     final near = ModelView(
       id: glm.id,
@@ -144,6 +144,15 @@ void main() {
     expect(relativePrice(alone), null);
   });
 
+  test("a model without a price isn't offered, unless it is the chosen one, "
+      "or none has one", () {
+    final [flash, glm, qwen] = models;
+    expect(modelChoices(models, glm.id), [flash, glm]);
+    expect(modelChoices(models, null), [flash, glm]);
+    expect(modelChoices(models, qwen.id), models);
+    expect(modelChoices([qwen], null), [qwen]);
+  });
+
   testWidgets("the chat's picker says why some models are missing, and ends "
       "each row with its price against the cheapest's", (tester) async {
     final semantics = tester.ensureSemantics();
@@ -152,13 +161,13 @@ void main() {
     expect(find.text(modelsCaption), findsOneWidget);
     expect(find.text("Cheapest"), findsOneWidget);
     expect(find.text("3.4x the price"), findsOneWidget);
-    expect(find.text("No price yet"), findsOneWidget);
+    expect(find.text("Qwen 3.5 Coder"), findsNothing);
     // The caption, the models, then how prices work, between rules.
     final tops = [
       for (final text in [
         modelsCaption,
         "DeepSeek V4.1 Flash",
-        "Qwen 3.5 Coder",
+        "GLM 5.3",
         pricesItem,
       ])
         tester.getTopLeft(find.text(text).last).dy,
@@ -208,9 +217,9 @@ void main() {
     expectRow(tester, ["DeepSeek V4.1 Flash", "1.3", "0.02", "3.0"]);
     expectRow(tester, ["900", "15", "2,175"]);
     expectRow(tester, ["GLM 5.3", "3.8", "0.9", "12.1"]);
-    expectRow(tester, ["Qwen 3.5 Coder", "No price yet"]);
+    expect(find.text("Qwen 3.5 Coder"), findsNothing);
     // Each price per million tokens under its price per 1,000 words, both
-    // by the column's right edge, as "No price yet" is.
+    // by the column's right edge.
     for (final (words, tokens) in [("1.3", "900"), ("12.1", "8,625")]) {
       final over = tester.getRect(find.text(words));
       final under = tester.getRect(find.text(tokens));
@@ -218,7 +227,7 @@ void main() {
       expect(under.right, moreOrLessEquals(over.right), reason: tokens);
     }
     expect(
-      tester.getRect(find.text("No price yet")).right,
+      tester.getRect(find.text("12.1")).right,
       moreOrLessEquals(tester.getRect(find.text("Writes").first).right),
     );
     for (final text in [
@@ -230,10 +239,10 @@ void main() {
       "Text the model sees for the first time: your message, a file, a web "
           "page.",
       "(cached input)",
-      "Recent chat history. A model remembers nothing, so the whole chat is "
-          "sent again each time it replies or uses a tool. After a break of a "
-          "few minutes to a few hours, it no longer counts as Recent, and the "
-          "next reply pays the Reads price for it once.",
+      "Recent chat history. A model doesn't have a memory, so the whole "
+          "chat is sent again each time it replies or uses a tool. After a "
+          "break of a few minutes to a few hours, it no longer counts as "
+          "Recent, and the next reply pays the Reads price for it once.",
       "(output)",
       "The reply, and the model's thinking before it.",
       "* Models charge by the token, not by the word. 1,000 words are about "
@@ -306,7 +315,7 @@ void main() {
     // The default's row and its model's each with its price.
     expect(find.text("Cheapest"), findsNWidgets(2));
     expect(find.text("3.4x the price"), findsOneWidget);
-    expect(find.text("No price yet"), findsOneWidget);
+    expect(find.text("Qwen 3.5 Coder"), findsNothing);
     // A price ends its row, or where the name leaves it no room, as the
     // default's does in the tests' wide font, goes under the name.
     final glm = tester.getRect(find.text("GLM 5.3").last);

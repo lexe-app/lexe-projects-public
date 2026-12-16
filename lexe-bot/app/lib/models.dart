@@ -1,6 +1,6 @@
-// The words of a model in the pickers: why some models are missing, and
-// each one's price against the cheapest model's, which is 1, for a typical
-// turn at list prices.
+// The models a picker offers, and its words: why some models are missing,
+// and each one's price against the cheapest model's, which is 1, for a
+// typical turn at list prices.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show ModelView;
 
@@ -9,12 +9,26 @@ const String modelsCaption =
     "Where are Claude and GPT? We offer only models that run in secure "
     "hardware, where nobody else can read your chats.";
 
+/// Whether any of `models` has a price. None has before the server first
+/// reads them, nor from a server that reads none.
+bool hasPrices(List<ModelView> models) =>
+    models.any((model) => model.price != null);
+
+/// Those of `models` to choose from, where `picked` is the chosen one's id.
+/// A model without a price isn't offered while others have one, but stays
+/// while it is the chosen one, so that the choice shows.
+List<ModelView> modelChoices(List<ModelView> models, String? picked) =>
+    hasPrices(models)
+    ? [
+        for (final model in models)
+          if (model.price != null || model.id == picked) model,
+      ]
+    : models;
+
 /// What a picker's row ends with: `Cheapest` where `model`'s cost against
-/// the cheapest model's shows as `1x`, else `3.5x the price`, and
-/// `No price yet` without a price. Nothing for a price that no other
-/// compares with.
+/// the cheapest model's shows as `1x`, else `3.5x the price`. Nothing
+/// without a price that another compares with.
 String? relativePrice(ModelView model) {
-  if (model.price == null) return "No price yet";
   final cost = model.relativeCost;
   if (cost == null) return null;
   final multiplier = costMultiplier(cost);

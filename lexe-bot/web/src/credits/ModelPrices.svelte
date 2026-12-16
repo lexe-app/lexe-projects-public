@@ -2,10 +2,10 @@
 import type { ModelView, PriceView } from "../../wasm/lexe_bot_wasm.js";
 
 /**
- * What each of `models` costs, in credits per 1,000 words and per million
- * tokens, for the text it reads, the text it read recently and the text it
- * writes, and what those mean: a card's on the credit page, and a dialog's.
- * `id` is its heading's.
+ * What each of `models` that has a price costs, in credits per 1,000 words
+ * and per million tokens, for the text it reads, the text it read recently
+ * and the text it writes, and what those mean: a card's on the credit page,
+ * and a dialog's. `id` is its heading's.
  */
 let { id, models }: { id: string; models: ModelView[] } = $props();
 </script>
@@ -30,16 +30,14 @@ let { id, models }: { id: string; models: ModelView[] } = $props();
   </thead>
   <tbody>
     {#each models as model (model.id)}
-      <tr>
-        <th scope="row">{model.name}</th>
-        {#if model.price}
+      {#if model.price}
+        <tr>
+          <th scope="row">{model.name}</th>
           {@render price(model.price.reads)}
           {@render price(model.price.recent)}
           {@render price(model.price.writes)}
-        {:else}
-          <td class="none" colspan="3">No price yet</td>
-        {/if}
-      </tr>
+        </tr>
+      {/if}
     {/each}
   </tbody>
   <tfoot>
@@ -63,10 +61,10 @@ let { id, models }: { id: string; models: ModelView[] } = $props();
     typically goes within minutes, and at the tail within hours.
     https://docs.tinfoil.sh/sdk/prompt-caching -->
   <dd>
-    Recent chat history. A model remembers nothing, so the whole chat is sent
-    again each time it replies or uses a tool. After a break of a few minutes
-    to a few hours, it no longer counts as Recent, and the next reply pays the
-    Reads price for it once.
+    Recent chat history. A model doesn't have a memory, so the whole chat is
+    sent again each time it replies or uses a tool. After a break of a few
+    minutes to a few hours, it no longer counts as Recent, and the next reply
+    pays the Reads price for it once.
   </dd>
   <dt>Writes <span>(output)</span></dt>
   <dd>The reply, and the model's thinking before it.</dd>
@@ -115,10 +113,6 @@ let { id, models }: { id: string; models: ModelView[] } = $props();
 
   tbody :is(th, td) {
     color: var(--text-strong);
-  }
-
-  tbody .none {
-    color: var(--text-muted);
   }
 
   /* Each price per million tokens, under its price per 1,000 words. */

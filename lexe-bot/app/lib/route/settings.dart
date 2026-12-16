@@ -41,6 +41,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/models.dart' show hasPrices, modelChoices;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/delete_account.dart' show confirmDeleteAccount;
@@ -1027,7 +1028,8 @@ class _AgentSettings extends StatelessWidget {
             defaultModel == null ? "Default" : "Default (${defaultModel.name})",
             defaultModel,
           ),
-          for (final model in models) (model.id, model.name, model),
+          for (final model in modelChoices(models, settings.model))
+            (model.id, model.name, model),
         ];
         return Column(
           children: [
@@ -1057,7 +1059,7 @@ class _AgentSettings extends StatelessWidget {
                 selectedItemBuilder: (context) => [
                   const SizedBox.shrink(),
                   for (final (_, name, _) in choices) Text(name),
-                  const SizedBox.shrink(),
+                  if (hasPrices(models)) const SizedBox.shrink(),
                 ],
                 items: [
                   // A rule under the caption, and over the prices' item.
@@ -1082,28 +1084,29 @@ class _AgentSettings extends StatelessWidget {
                           ? Text(name)
                           : ModelChoice(model: model, name: name),
                     ),
-                  DropdownMenuItem(
-                    value: _pricesValue,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Divider(),
-                        // The rule at the item's top, as tall as the others.
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(
-                            minHeight: kMinInteractiveDimension - 1,
+                  if (hasPrices(models))
+                    DropdownMenuItem(
+                      value: _pricesValue,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Divider(),
+                          // The rule at the item's top, as tall as the others.
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minHeight: kMinInteractiveDimension - 1,
+                            ),
+                            child: const Row(
+                              children: [
+                                Icon(LxIcons.credits, size: 18),
+                                SizedBox(width: Space.s300),
+                                Flexible(child: Text(pricesItem)),
+                              ],
+                            ),
                           ),
-                          child: const Row(
-                            children: [
-                              Icon(LxIcons.credits, size: 18),
-                              SizedBox(width: Space.s300),
-                              Flexible(child: Text(pricesItem)),
-                            ],
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

@@ -12,9 +12,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorView,
         FocusIntent,
         HomesUpdate,
+        ModelPriceView,
         ModelView,
         ModelsUpdate,
         OnlineHomeState,
+        PriceView,
         SendIntent,
         SetModelIntent,
         StopIntent,
@@ -93,6 +95,13 @@ const notes = AttachmentView(
 const imageLine =
     "This model can't see images. It gets the file, not the picture.";
 
+/// What each of the models is charged.
+const price = ModelPriceView(
+  reads: PriceView(perWords: "1.3", perTokens: "900"),
+  recent: PriceView(perWords: "0.02", perTokens: "15"),
+  writes: PriceView(perWords: "3.0", perTokens: "2,175"),
+);
+
 /// The default, which sees images, and one that doesn't.
 const models = [
   ModelView(
@@ -100,6 +109,7 @@ const models = [
     name: "DeepSeek V4.1 Flash",
     default_: true,
     relativeCost: 1,
+    price: price,
     seesImages: true,
   ),
   ModelView(
@@ -107,6 +117,7 @@ const models = [
     name: "GLM 5.3",
     default_: false,
     relativeCost: 3.5,
+    price: price,
     seesImages: false,
   ),
 ];
@@ -807,6 +818,7 @@ void main() {
                 name: name,
                 default_: true,
                 relativeCost: 1,
+                price: price,
                 seesImages: false,
               ),
               ...models.skip(1),

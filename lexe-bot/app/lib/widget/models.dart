@@ -7,7 +7,8 @@ import 'dart:math' show max;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show ModelView, PriceView;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/models.dart' show modelsCaption, relativePrice;
+import 'package:lexe_bot/models.dart'
+    show hasPrices, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart' show openPage;
@@ -89,6 +90,7 @@ class _ModelPickerState extends State<ModelPicker> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final label = "Model: ${this.widget.name}";
+    final models = this.widget.models;
     return MenuAnchor(
       // Otherwise the menu takes its longest name's width, past the screen.
       crossAxisUnconstrained: false,
@@ -103,22 +105,23 @@ class _ModelPickerState extends State<ModelPicker> {
           child: ModelsCaption(),
         ),
         const Divider(height: Space.s200),
-        for (final choice in this.widget.models) this.item(context, choice),
-        const Divider(height: Space.s200),
-        MenuItemButton(
-          onPressed: () => openModelPrices(context, this.widget.models),
-          style: this.itemStyle(context),
-          leadingIcon: const Icon(LxIcons.credits, size: 18),
-          child: const Text(pricesItem),
-        ),
+        for (final choice in modelChoices(models, this.widget.model))
+          this.item(context, choice),
+        if (hasPrices(models)) ...[
+          const Divider(height: Space.s200),
+          MenuItemButton(
+            onPressed: () => openModelPrices(context, models),
+            style: this.itemStyle(context),
+            leadingIcon: const Icon(LxIcons.credits, size: 18),
+            child: const Text(pricesItem),
+          ),
+        ],
       ],
       builder: (pill, menu, _) => Tooltip(
         message: label,
         excludeFromSemantics: true,
         child: TextButton(
-          onPressed: this.widget.models.isEmpty
-              ? null
-              : () => this.toggle(pill, menu),
+          onPressed: models.isEmpty ? null : () => this.toggle(pill, menu),
           style: TextButton.styleFrom(
             foregroundColor: p.fgSecondary,
             iconColor: p.fgSecondary,
@@ -187,7 +190,7 @@ class _ModelPickerState extends State<ModelPicker> {
 }
 
 /// `model` in a picker: its name, or `name` in its place, then at the row's
-/// end its price against the cheapest model's, or that it has none yet.
+/// end its price against the cheapest model's.
 class ModelChoice extends StatelessWidget {
   const ModelChoice({super.key, required this.model, this.name});
 
@@ -287,9 +290,10 @@ class _ModelPricesPage extends StatelessWidget {
   }
 }
 
-/// What each of `models` costs, in credits per 1,000 words and per million
-/// tokens, for the text it reads, the text it read recently and the text it
-/// writes, and what those mean, under a title of its page's or section's.
+/// What each of `models` that has a price costs, in credits per 1,000 words
+/// and per million tokens, for the text it reads, the text it read recently
+/// and the text it writes, and what those mean, under a title of its page's
+/// or section's.
 class ModelPrices extends StatelessWidget {
   const ModelPrices({super.key, required this.models});
 
@@ -342,8 +346,7 @@ class _PriceTable extends StatelessWidget {
       fontSize: Fonts.size200,
       fontFeatures: const [Fonts.featTabularNumbers],
     );
-    final none = base.copyWith(color: p.fgSecondary);
-    final muted = none.copyWith(fontSize: Fonts.size100);
+    final muted = base.copyWith(color: p.fgSecondary, fontSize: Fonts.size100);
 
     Widget price(PriceView price) => Column(
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -353,8 +356,7 @@ class _PriceTable extends StatelessWidget {
       ],
     );
 
-    /// A row of `name` and the three prices, or what is in their place, over
-    /// a rule.
+    /// A row of `name` and the three prices, over a rule.
     Widget row(Widget name, List<Widget> prices) => DecoratedBox(
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: p.border)),
@@ -368,7 +370,7 @@ class _PriceTable extends StatelessWidget {
             Expanded(flex: 5, child: name),
             for (final price in prices)
               Expanded(
-                flex: 6 ~/ prices.length,
+                flex: 2,
                 child: Align(
                   alignment: Alignment.centerRight,
                   heightFactor: 1,
@@ -388,14 +390,12 @@ class _PriceTable extends StatelessWidget {
             Text(head, style: muted),
         ]),
         for (final model in this.models)
-          row(Text(model.name, style: base), switch (model.price) {
-            final prices? => [
+          if (model.price case final prices?)
+            row(Text(model.name, style: base), [
               price(prices.reads),
               price(prices.recent),
               price(prices.writes),
-            ],
-            null => [Text("No price yet", style: none)],
-          }),
+            ]),
         const SizedBox(height: Space.s200),
         Row(
           children: [
@@ -502,10 +502,10 @@ class _Terms extends StatelessWidget {
     (
       "Recent",
       "(cached input)",
-      "Recent chat history. A model remembers nothing, so the whole chat is "
-          "sent again each time it replies or uses a tool. After a break of a "
-          "few minutes to a few hours, it no longer counts as Recent, and the "
-          "next reply pays the Reads price for it once.",
+      "Recent chat history. A model doesn't have a memory, so the whole "
+          "chat is sent again each time it replies or uses a tool. After a "
+          "break of a few minutes to a few hours, it no longer counts as "
+          "Recent, and the next reply pays the Reads price for it once.",
     ),
     ("Writes", "(output)", "The reply, and the model's thinking before it."),
   ];

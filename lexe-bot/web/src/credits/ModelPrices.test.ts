@@ -39,7 +39,7 @@ describe("ModelPrices", () => {
     expect(page.lines()[0]).toBe("Models are priced in credits.");
   });
 
-  it("shows each price per 1,000 words, over it per million tokens", () => {
+  it("shows each model's price per 1,000 words, over per million tokens, if it has one", () => {
     const { target } = show();
     const rows = [...target.querySelectorAll("thead tr, tbody tr")].map((tr) =>
       [...tr.children].map(words),
@@ -47,12 +47,9 @@ describe("ModelPrices", () => {
     expect(rows).toEqual([
       ["Model", "Reads", "Recent", "Writes"],
       ["Flash", "1.3 900", "0.02 15", "3.0 2,175"],
-      ["Coder", "No price yet"],
     ]);
     const tokens = [...target.querySelectorAll("tbody .tokens")].map(words);
     expect(tokens).toEqual(["900", "15", "2,175"]);
-    const none = target.querySelector("tbody tr:last-child td");
-    expect(none?.getAttribute("colspan")).toBe("3");
   });
 
   it("says the units under the prices, and what each kind of text is", () => {
@@ -67,10 +64,10 @@ describe("ModelPrices", () => {
       "Text the model sees for the first time: your message, a file, a " +
         "web page.",
       "Recent (cached input)",
-      "Recent chat history. A model remembers nothing, so the whole chat " +
-        "is sent again each time it replies or uses a tool. After a break " +
-        "of a few minutes to a few hours, it no longer counts as Recent, " +
-        "and the next reply pays the Reads price for it once.",
+      "Recent chat history. A model doesn't have a memory, so the whole " +
+        "chat is sent again each time it replies or uses a tool. After a " +
+        "break of a few minutes to a few hours, it no longer counts as " +
+        "Recent, and the next reply pays the Reads price for it once.",
       "Writes (output)",
       "The reply, and the model's thinking before it.",
     ]);

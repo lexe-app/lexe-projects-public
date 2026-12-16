@@ -2,13 +2,14 @@
 import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
 import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
+import { choices, hasPrices } from "../lib/models";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 
 /**
  * Picks a model: a button naming the picked one opens a menu of `models`,
- * each with its price against the cheapest model's, where it has one, and
- * "How model prices work", which opens a dialog of their prices.
+ * each with its price against the cheapest model's, and where they have
+ * prices, "How model prices work", which opens a dialog of them.
  */
 let {
   models,
@@ -50,7 +51,7 @@ let explaining = $state(false);
       hardware, where nobody else can read your chats.
     </p>
     <hr />
-    {#each models as model (model.id)}
+    {#each choices(models, value) as model (model.id)}
       <button
         type="button"
         role="menuitemradio"
@@ -59,18 +60,18 @@ let explaining = $state(false);
       >
         <Icon name="check" size={16} />
         <span class="name">{model.name}</span>
-        {#if model.price === null}
-          <span class="cost">No price yet</span>
-        {:else if model.relative_cost !== null}
+        {#if model.relative_cost !== null}
           <span class="cost">{relativePrice(model.relative_cost)}</span>
         {/if}
       </button>
     {/each}
-    <hr />
-    <button type="button" role="menuitem" onclick={() => (explaining = true)}>
-      <Icon name="coins" size={16} />
-      How model prices work
-    </button>
+    {#if hasPrices(models)}
+      <hr />
+      <button type="button" role="menuitem" onclick={() => (explaining = true)}>
+        <Icon name="coins" size={16} />
+        How model prices work
+      </button>
+    {/if}
   </Menu>
 </div>
 

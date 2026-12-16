@@ -104,6 +104,7 @@ import 'package:lexe_bot/credits.dart'
         topUpLabel,
         walletLines;
 import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/storefront.dart' as storefront;
 import 'package:lexe_bot/style.dart'
@@ -316,7 +317,7 @@ class _CreditsPageState extends State<CreditsPage>
                 WalletCard(credits: credits, dispatch: store.dispatch),
               ],
               if (store.models.value case final models
-                  when models.isNotEmpty) ...[
+                  when hasPrices(models)) ...[
                 const SectionLabel("MODEL PRICES"),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Space.s400),

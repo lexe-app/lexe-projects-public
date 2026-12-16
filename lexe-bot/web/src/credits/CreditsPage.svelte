@@ -1,5 +1,6 @@
 <script lang="ts">
 import { onMount, type Snippet, tick } from "svelte";
+import { hasPrices } from "../lib/models";
 import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -126,7 +127,7 @@ async function more(button: HTMLElement) {
       <PlanCard {credits} />
       <CreditsCard {credits} />
       {#if showsWallet(credits)}<WalletCard {credits} />{/if}
-      {#if views.models.length}
+      {#if hasPrices(views.models)}
         <section class="card" aria-labelledby="prices-title">
           <ModelPrices id="prices-title" models={views.models} />
         </section>
