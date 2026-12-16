@@ -17,7 +17,9 @@ export const session = $state<{
   key: UserKey | null;
   /** `undefined` until checked; `null` if `key` has none, or there's no key. */
   account: api.Account | null | undefined;
-}>({ key: null, account: undefined });
+  /** Whether the account was just deleted, which the welcome page says. */
+  deleted: boolean;
+}>({ key: null, account: undefined, deleted: false });
 
 /**
  * Whether this device has an account. Its key stands in for the account
@@ -78,6 +80,13 @@ export function forget(): void {
   token = null;
   session.key = null;
   session.account = null;
+  session.deleted = false;
+}
+
+/** Forgets the account on this device once it is deleted, as `forget` does. */
+export function forgetDeleted(): void {
+  forget();
+  session.deleted = true;
 }
 
 /** A bearer token for the session's key. */

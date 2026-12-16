@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { ApiError, ErrorCode } from "./api";
+import { type Account, ApiError, ErrorCode, errorMessage } from "./api";
 
 test("says what the codes the client knows mean", () => {
   const exists = new ApiError(409, ErrorCode.UserExists, "Ignored");
@@ -42,4 +42,23 @@ test("explains the host's errors in plain words", () => {
   expect(new ApiError(403, ErrorCode.WrongRootSecret).message).toBe(
     "Your root secret doesn't unlock your desktop's disk: it isn't the root secret your desktop was set up with. Contact Lexe.",
   );
+});
+
+test("says whose hold keeps a desktop asleep", () => {
+  const held = new ApiError(409, ErrorCode.DesktopHeld, "Ignored");
+  const account: Account = {
+    user_pk: "00",
+    email: null,
+    email_verified: false,
+    admin: false,
+    created_at: 0,
+    sponsored_by: null,
+  };
+  // With no sponsor, only a delete of the account that didn't finish.
+  expect(errorMessage(held, account)).toBe(
+    "Deleting your account didn't finish. Delete your account again to finish it.",
+  );
+  const sponsored = { ...account, sponsored_by: { user_pk: "01", name: "x" } };
+  expect(errorMessage(held, sponsored)).toBe(held.message);
+  expect(held.message).toContain("Whoever provides your desktop");
 });

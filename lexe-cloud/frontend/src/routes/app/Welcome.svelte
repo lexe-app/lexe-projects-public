@@ -71,6 +71,10 @@ function restore() {
 </script>
 
 <section class="narrow">
+  {#if session.deleted}
+    <p role="status">Your account was deleted.</p>
+  {/if}
+
   {#if step.kind === "save" && !site.signupOpen}
     <h1>Sign-up isn't open yet</h1>
     <p>

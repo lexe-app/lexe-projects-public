@@ -359,7 +359,16 @@ function describe(
   return msg ?? `Something went wrong (${status}). Try again.`;
 }
 
-export function errorMessage(e: unknown): string {
+/**
+ * `e`'s message. With `account`, whose request it answers, a held desktop
+ * that no sponsor provides was held by a delete of the account that didn't
+ * finish.
+ */
+export function errorMessage(e: unknown, account?: Account | null): string {
+  const held = e instanceof ApiError && e.code === ErrorCode.DesktopHeld;
+  if (held && account && !account.sponsored_by) {
+    return "Deleting your account didn't finish. Delete your account again to finish it.";
+  }
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -532,6 +541,15 @@ export function adjustCredit(
  */
 export function deleteAccount(token: string, userPk: string): Promise<void> {
   return request("DELETE", `/admin/accounts/${userPk}`, { token });
+}
+
+/**
+ * Deletes the caller's own account once its desktop is asleep, with its
+ * desktop and its disk, and closes out its balance; its ledger and top-ups
+ * are kept.
+ */
+export function deleteMe(token: string): Promise<void> {
+  return request("DELETE", "/me", { token });
 }
 
 /** `SponsorRequest::MAX_NAME_LEN`. */

@@ -11,6 +11,7 @@ import Link from "../../lib/Link.svelte";
 import Secret from "../../lib/Secret.svelte";
 import { bearer, forget } from "../../lib/session.svelte";
 import { site } from "../../lib/site.svelte";
+import DeleteAccount from "./DeleteAccount.svelte";
 import Email from "./Email.svelte";
 import Unattended from "./Unattended.svelte";
 
@@ -20,6 +21,7 @@ let { account }: { account: api.Account } = $props();
 let desktop = $state<api.Desktop | null>();
 let error = $state("");
 let showSecret = $state(false);
+let deleting = $state(false);
 
 /** How often a waking or sleeping desktop is looked at again. */
 const POLL_MS = 1000;
@@ -91,7 +93,7 @@ async function wakeOrSleep(change: (token: string) => Promise<api.Desktop>) {
   try {
     desktop = await change(await bearer());
   } catch (e) {
-    error = api.errorMessage(e);
+    error = api.errorMessage(e, account);
   }
 }
 
@@ -188,7 +190,21 @@ function forgetDevice() {
       <button type="button" class="secondary danger" onclick={forgetDevice}
         >Forget this device</button
       >
+      {#if !account.sponsored_by}
+        <button
+          type="button"
+          class="secondary danger"
+          onclick={() => (deleting = true)}>Delete account</button
+        >
+      {/if}
     </div>
+    <!-- Its sponsor's records point at it, so the sponsor deletes it. -->
+    {#if account.sponsored_by}
+      <p class="muted">
+        Your desktop is provided by {account.sponsored_by.name}. Delete it
+        there.
+      </p>
+    {/if}
     {#if showSecret}
       {@const rootSecret = loadRootSecret()}
       {#if rootSecret}
@@ -200,4 +216,8 @@ function forgetDevice() {
 
 {#if error}
   <p class="error" role="alert">{error}</p>
+{/if}
+
+{#if deleting}
+  <DeleteAccount onclose={() => (deleting = false)} />
 {/if}

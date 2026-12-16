@@ -219,7 +219,7 @@ async function wake() {
     // The credits card answers the first refusal for want of credit; a wake
     // tried again without it says why.
     if (forCredit && !needsCredit) needsCredit = true;
-    else error = api.errorMessage(e);
+    else error = api.errorMessage(e, session.account);
   }
 }
 
@@ -229,7 +229,7 @@ async function run(task: () => Promise<void>) {
   try {
     await task();
   } catch (e) {
-    error = api.errorMessage(e);
+    error = api.errorMessage(e, session.account);
     // The next Open checks the host again.
     if (verified) verified = { ...verified, at: 0 };
     // It fell asleep since this page loaded it.
