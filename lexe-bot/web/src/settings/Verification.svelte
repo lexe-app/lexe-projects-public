@@ -8,7 +8,6 @@ import {
   type Fact,
   type HostLines,
   hostLines,
-  INTRO,
   KEY_HOST_UNCHECKED,
   KEY_SERVICE,
   links,
@@ -30,8 +29,6 @@ const keyHost = $derived(
 );
 const models = $derived(modelsLines(verification, now));
 </script>
-
-<p class="muted small">{INTRO}</p>
 
 <h3>Your cloud home</h3>
 {@render host(cloudHome)}
@@ -128,7 +125,7 @@ const models = $derived(modelsLines(verification, now));
 {/snippet}
 
 <style>
-  h3 {
+  h3:not(:first-child) {
     margin-top: var(--space-2);
   }
 

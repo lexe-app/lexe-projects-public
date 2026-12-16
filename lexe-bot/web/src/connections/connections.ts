@@ -130,6 +130,14 @@ export function connectable(
 }
 
 /**
+ * Whether Settings has anything to say of a home's connections: not of one
+ * without any that never said what it can connect, as before it is paired.
+ */
+export function showsConnections(home: HomeView): boolean {
+  return !!(home.connections.length || home.connect.flow || home.connect.can);
+}
+
+/**
  * How a home's flow shows: under way, open at the provider with the link
  * to its sign-in, or the choices that start one, under a line on how the
  * last ended.

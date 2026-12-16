@@ -23,6 +23,7 @@ import {
   grantsLine,
   grantsPrompt,
   grantsWords,
+  showsConnections,
   stepTitle,
 } from "./connections";
 
@@ -64,6 +65,19 @@ describe("connectable", () => {
       kind: "unavailable",
       why: `${why}.`,
     });
+  });
+});
+
+describe("showsConnections", () => {
+  it("leaves out a home that never said, unless it has one or a flow", () => {
+    const silent = { ...home(null), connections: [] };
+    expect(showsConnections(silent)).toBe(false);
+    const ready: ConnectableView = { kind: "ready", providers: [] };
+    expect(showsConnections({ ...home(ready), connections: [] })).toBe(true);
+    const connections = [{} as ConnectionView];
+    expect(showsConnections({ ...silent, connections })).toBe(true);
+    const connect = { can: null, flow: flow({ kind: "starting" }) };
+    expect(showsConnections({ ...silent, connect })).toBe(true);
   });
 });
 

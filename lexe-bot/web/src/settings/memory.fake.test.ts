@@ -122,7 +122,7 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     const cloud = views.homes.find((h) => h.name === "Cloud")!.id;
 
     type("Cloud", `${CLOUD}\nDrinks tea.`);
-    expect(buttons("Cloud")).toEqual(["Save", "Cancel", "Clear"]);
+    expect(buttons("Cloud")).toEqual(["Clear", "Save", "Cancel"]);
     press("Cloud", "Cancel");
     expect(field("Cloud").value).toBe(CLOUD);
     expect(buttons("Cloud")).toEqual(["Clear"]);
@@ -282,7 +282,7 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     expect(lines("Work laptop")[0]).toContain(OFF);
     expect(box().checked).toBe(false);
     type("Cloud", "Edited while off");
-    expect(buttons("Cloud")).toEqual(["Save", "Cancel", "Clear"]);
+    expect(buttons("Cloud")).toEqual(["Clear", "Save", "Cancel"]);
 
     box().click();
     flushSync();

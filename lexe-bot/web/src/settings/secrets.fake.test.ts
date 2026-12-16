@@ -121,7 +121,7 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
       ["weather-key", "In requests to api.weather.example"],
     ]);
     expect(words(block("Work laptop"))).toBe(
-      "Only lexe.bot's cloud home keeps secrets.",
+      "Secrets Only lexe.bot's cloud home keeps secrets.",
     );
   });
 

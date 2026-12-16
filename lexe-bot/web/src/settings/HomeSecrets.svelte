@@ -100,7 +100,10 @@ async function remove(secret: SecretView) {
 </script>
 
 {#if home.kind !== "cloud"}
-  <p class="hint quiet" {id}>Only lexe.bot's cloud home keeps secrets.</p>
+  <div class="none" {id}>
+    <h4>Secrets</h4>
+    <p class="hint">Only lexe.bot's cloud home keeps secrets.</p>
+  </div>
 {:else}
   <div class="secrets" {id} tabindex="-1">
     <h4 id="{id}-title">Secrets</h4>
@@ -120,7 +123,7 @@ async function remove(secret: SecretView) {
             </div>
             <button
               type="button"
-              class="ghost sm delete"
+              class="ghost sm end delete"
               disabled={saving}
               onclick={() => remove(secret)}
             >
@@ -260,16 +263,11 @@ async function remove(secret: SecretView) {
 
 <style>
   .secrets,
+  .none,
   .add {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-  }
-
-  .secrets,
-  .quiet {
-    padding-top: var(--space-3);
-    border-top: 1px solid var(--border);
   }
 
   .secrets:focus-visible {
@@ -277,7 +275,6 @@ async function remove(secret: SecretView) {
     outline-offset: var(--space-1);
   }
 
-  h4,
   h5,
   legend {
     color: var(--text-strong);

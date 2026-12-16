@@ -16,7 +16,6 @@ import Verification from "./Verification.svelte";
 import {
   CLOUD_HOME_UNCHECKED,
   COMPUTER,
-  INTRO,
   KEY_HOST_UNCHECKED,
   KEY_SERVICE,
   links,
@@ -101,7 +100,6 @@ describe("Verification", () => {
   it("says what each check does before any ran", () => {
     const page = show(verificationView());
     expect(page.lines()).toEqual([
-      INTRO,
       CLOUD_HOME_UNCHECKED,
       KEY_SERVICE,
       KEY_HOST_UNCHECKED,

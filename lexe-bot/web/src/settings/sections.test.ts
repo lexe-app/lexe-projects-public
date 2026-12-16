@@ -14,11 +14,9 @@ describe("the nav's entries", () => {
       entry.under?.map((home) => home.label),
     ]);
 
-  it("are the sections in the page's order, each home under Homes", () => {
+  it("are the sections in the page's order, Sign-in's cards under it and each home under Homes", () => {
     expect(labels(true, homes)).toEqual([
-      ["Account", undefined],
-      ["Password", undefined],
-      ["Recovery code", undefined],
+      ["Sign-in", ["Account ID", "Password", "Recovery code"]],
       ["About you", undefined],
       ["Agent", undefined],
       ["Homes", ["Cloud", "Work laptop"]],
@@ -30,26 +28,39 @@ describe("the nav's entries", () => {
 
   it("are without About you, Agent and Verification until the settings come", () => {
     expect(labels(false, [])).toEqual([
-      ["Account", undefined],
-      ["Password", undefined],
-      ["Recovery code", undefined],
+      ["Sign-in", ["Account ID", "Password", "Recovery code"]],
       ["Homes", []],
       ["This device", undefined],
       ["Delete account", undefined],
     ]);
   });
 
-  it("show a home's icon by its kind", () => {
-    const icons = entries(false, homes).flatMap((entry) =>
-      (entry.under ?? []).map((home) => home.icon),
-    );
-    expect(icons).toEqual(["cloud", "laptop"]);
+  it("show Sign-in's and its cards' icons, and a home's by its kind", () => {
+    const icons = entries(false, homes).map((entry) => [
+      entry.icon,
+      entry.under?.map((under) => under.icon),
+    ]);
+    expect(icons.slice(0, 2)).toEqual([
+      ["log-in", ["id-card", "lock", "key"]],
+      ["house", ["cloud", "laptop"]],
+    ]);
+  });
+
+  it("go to each card of Sign-in by the id of its title", () => {
+    const [signIn] = entries(true, homes);
+    expect(signIn.id).toBe("sign-in-title");
+    expect(signIn.under?.map((card) => card.id)).toEqual([
+      "account-title",
+      "password-title",
+      "recovery-title",
+    ]);
   });
 
   it("go to each home by its id, which a rename keeps", () => {
     const renamed = [{ id: "laptop", name: "Desk" }] as HomeView[];
-    const [before, after] = [homes, renamed].map((of) =>
-      entries(true, of).flatMap((entry) => entry.under ?? []),
+    const [before, after] = [homes, renamed].map(
+      (of) =>
+        entries(true, of).find((entry) => entry.label === "Homes")!.under!,
     );
     expect(before[1].id).toBe(after[0].id);
     expect(after[0].label).toBe("Desk");

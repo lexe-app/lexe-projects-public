@@ -8,8 +8,8 @@ import type {
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import ModelPicker from "../chat/ModelPicker.svelte";
+import { showsConnections } from "../connections/connections";
 import HomeConnections from "../connections/HomeConnections.svelte";
-import { creditLine } from "../credits/out";
 import { openDesktopView } from "../desktop/open";
 import { signOut } from "../lib/actions";
 import { checkPassword } from "../lib/client";
@@ -37,6 +37,7 @@ import Icon from "../ui/Icon.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import AboutYou from "./AboutYou.svelte";
+import { ABOUT_TITLE } from "./about";
 import { depositLines, depositWake } from "./deposit";
 import EmailDialog from "./EmailDialog.svelte";
 import HomeMemory from "./HomeMemory.svelte";
@@ -49,10 +50,13 @@ import SectionNav from "./SectionNav.svelte";
 import { sandboxLine, stillAsking } from "./sandbox";
 import { homeTitle } from "./sections";
 import Verification from "./Verification.svelte";
+import { INTRO as VERIFICATION_INTRO } from "./verification";
 
 /**
- * The account, its password and recovery code, its homes and pairing,
- * locking, signing out, and deleting the account, which `ondelete` asks for.
+ * The account's sign-in (its number, email, password and recovery code),
+ * its homes and pairing, locking, signing out, and deleting the account,
+ * which `ondelete` asks for. Each section's title, with what it says of the
+ * section, stands over its card, or its cards, which hold their own titles.
  */
 let {
   account,
@@ -204,286 +208,320 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
   <div class="body">
     {#if page}<SectionNav scroller={page} />{/if}
     <div class="sections">
-      <section aria-labelledby="account-title">
-        <h2 id="account-title" tabindex="-1">Account</h2>
-        <dl>
-          <dt>Account number</dt>
-          <dd class="mono"><AccountNumber number={account.number} /></dd>
-          <dt>Email</dt>
-          <dd class="email">
-            <span>{account.email ?? "None"}</span>
-            {#if account.email_refused}
-              <p class="refused">
-                <Icon name="alert" size={14} />
-                Mail to this address isn't getting through. Change it, or notices
-                and a reset link won't reach you.
-              </p>
-            {/if}
-            <div class="email-actions" bind:this={emailActions}>
+      <section aria-labelledby="sign-in-title">
+        <h2 id="sign-in-title" tabindex="-1">Sign-in</h2>
+        <div class="cards">
+          <section class="card" aria-labelledby="account-title">
+            <h3 id="account-title" tabindex="-1">Account ID</h3>
+            <div class="line">
+              <div class="line-text">
+                <p class="label">Account number</p>
+                <p class="value mono">
+                  <AccountNumber number={account.number} />
+                </p>
+              </div>
+            </div>
+            <div class="line part email">
+              <div class="line-head">
+                <div class="line-text">
+                  <p class="label">Email</p>
+                  <p class={["value", !account.email && "muted"]}>
+                    {account.email ?? "None"}
+                  </p>
+                </div>
+                <div class="line-actions" bind:this={emailActions}>
+                  {#if account.email}
+                    <button
+                      type="button"
+                      class="secondary sm"
+                      aria-label="Change email"
+                      disabled={removingEmail}
+                      onclick={() => (editingEmail = true)}
+                    >
+                      Change
+                    </button>
+                    <!-- Busy, not disabled, so focus stays on it while it
+                      works. -->
+                    <button
+                      type="button"
+                      class="ghost sm end"
+                      aria-label="Remove email"
+                      aria-disabled={removingEmail}
+                      onclick={() => (confirmingRemoval = true)}
+                    >
+                      {#if removingEmail}<Spinner size={12} />{/if}
+                      Remove
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      class="secondary sm"
+                      aria-label="Add email"
+                      onclick={() => (editingEmail = true)}
+                    >
+                      Add
+                    </button>
+                  {/if}
+                </div>
+              </div>
               {#if account.email}
-                <button
-                  type="button"
-                  class="secondary sm"
-                  aria-label="Change email"
-                  disabled={removingEmail}
-                  onclick={() => (editingEmail = true)}
-                >
-                  Change
-                </button>
-                <!-- Busy, not disabled, so focus stays on it while it works. -->
-                <button
-                  type="button"
-                  class="ghost sm"
-                  aria-label="Remove email"
-                  aria-disabled={removingEmail}
-                  onclick={() => (confirmingRemoval = true)}
-                >
-                  {#if removingEmail}<Spinner size={12} />{/if}
-                  Remove
-                </button>
-              {:else}
-                <button
-                  type="button"
-                  class="secondary sm"
-                  aria-label="Add email"
-                  onclick={() => (editingEmail = true)}
-                >
-                  Add
-                </button>
+                <p class="hint">
+                  You sign in with it. Each sign-in with it takes a code from
+                  your inbox.
+                </p>
+              {/if}
+              {#if account.email_refused}
+                <p class="refused">
+                  <Icon name="alert" size={14} />
+                  Mail to this address isn't getting through. Change it, or
+                  notices and a reset link won't reach you.
+                </p>
               {/if}
             </div>
-            {#if account.email}
-              <p class="hint">
-                You sign in with it. Each sign-in with it takes a code from your
-                inbox.
-              </p>
+            {#if changingEmail}
+              <EmailDialog {account} onclose={() => (editingEmail = false)} />
             {/if}
-          </dd>
-          {#if views.credits}
-            <dt>Credits</dt>
-            <dd>
-              <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
-                {creditLine(views.credits)}
-              </a>
-            </dd>
-          {/if}
-        </dl>
-        {#if changingEmail}
-          <EmailDialog {account} onclose={() => (editingEmail = false)} />
-        {/if}
-        {#if confirmingRemoval}
-          <RemoveEmail {account} onclose={() => (confirmingRemoval = false)} />
-        {/if}
-      </section>
-
-      <section aria-labelledby="password-title">
-        <h2 id="password-title" tabindex="-1">Password</h2>
-        <p class="muted small">
-          Your password encrypts your account. Your recovery code stays the same
-          when you change it. Changing your password signs out your other
-          devices. Your agent keeps running.
-        </p>
-        <form class="password" onsubmit={changePassword}>
-          <!-- For password managers, which file a password by its account. -->
-          <input
-            type="text"
-            autocomplete="username"
-            value={signInName(account)}
-            hidden
-            readonly
-          />
-          <PasswordField
-            label="Current password"
-            autocomplete="current-password"
-            error={failed && failed.kind !== "password" ? failed.message : ""}
-            bind:value={current}
-          />
-          <PasswordField
-            label="New password"
-            autocomplete="new-password"
-            error={failed?.kind === "password" ? failed.message : ""}
-            {verdict}
-            bind:value={password}
-          />
-          <PasswordField
-            label="Confirm new password"
-            autocomplete="new-password"
-            error={mismatch}
-            bind:value={confirm}
-          />
-          <div class="row">
-            <button
-              type="submit"
-              disabled={account.changing_password || !current || !password}
-            >
-              {#if account.changing_password}
-                <Spinner size={14} /> Changing…
-              {:else}
-                Change password
-              {/if}
-            </button>
-            {#if changed}
-              <p class="done" role="status">
-                <Icon name="check" size={16} /> Password changed
-              </p>
+            {#if confirmingRemoval}
+              <RemoveEmail
+                {account}
+                onclose={() => (confirmingRemoval = false)}
+              />
             {/if}
-          </div>
-        </form>
-      </section>
+          </section>
 
-      <section aria-labelledby="recovery-title">
-        <h2 id="recovery-title" tabindex="-1">Recovery code</h2>
-        {#if codeTaken === "maybe"}
-          <p class="refused" role="status">
-            <Icon name="alert" size={14} />
-            lexe.bot may have taken your new recovery code. Keep it, or make
-            another to be sure.
-          </p>
-        {:else if account.no_recovery_code}
-          <p class="refused">
-            <Icon name="alert" size={14} />
-            Your old recovery code no longer works. Make a new one.
-          </p>
-        {:else}
-          <p class="muted small">
-            If you lost your recovery code, or someone else may have seen it,
-            replace it. The old one then stops working.
-          </p>
-        {/if}
-        <div class="row">
-          <button
-            type="button"
-            class="secondary"
-            onclick={() => {
-              codeTaken = null;
-              replacingCode = true;
-            }}
-          >
-            {account.no_recovery_code
-              ? "Make a recovery code"
-              : "Replace recovery code"}
-          </button>
-          {#if codeTaken === "yes"}
-            <p class="done" role="status">
-              <Icon name="check" size={16} /> New recovery code saved
+          <section class="card" aria-labelledby="password-title">
+            <h3 id="password-title" tabindex="-1">Password</h3>
+            <p class="muted small">
+              Your password encrypts your account. Your recovery code stays the
+              same when you change it. Changing your password signs out your
+              other devices. Your agent keeps running.
             </p>
-          {/if}
+            <form class="password" onsubmit={changePassword}>
+              <!-- For password managers, which file a password by its
+                account. -->
+              <input
+                type="text"
+                autocomplete="username"
+                value={signInName(account)}
+                hidden
+                readonly
+              />
+              <PasswordField
+                label="Current password"
+                autocomplete="current-password"
+                error={failed && failed.kind !== "password"
+                  ? failed.message
+                  : ""}
+                bind:value={current}
+              />
+              <PasswordField
+                label="New password"
+                autocomplete="new-password"
+                error={failed?.kind === "password" ? failed.message : ""}
+                {verdict}
+                bind:value={password}
+              />
+              <PasswordField
+                label="Confirm new password"
+                autocomplete="new-password"
+                error={mismatch}
+                bind:value={confirm}
+              />
+              <div class="row">
+                <button
+                  type="submit"
+                  disabled={account.changing_password || !current || !password}
+                >
+                  {#if account.changing_password}
+                    <Spinner size={14} /> Changing…
+                  {:else}
+                    Change password
+                  {/if}
+                </button>
+                {#if changed}
+                  <p class="done" role="status">
+                    <Icon name="check" size={16} /> Password changed
+                  </p>
+                {/if}
+              </div>
+            </form>
+          </section>
+
+          <section class="card" aria-labelledby="recovery-title">
+            <h3 id="recovery-title" tabindex="-1">Recovery code</h3>
+            {#if codeTaken === "maybe"}
+              <p class="refused" role="status">
+                <Icon name="alert" size={14} />
+                lexe.bot may have taken your new recovery code. Keep it, or make
+                another to be sure.
+              </p>
+            {:else if account.no_recovery_code}
+              <p class="refused">
+                <Icon name="alert" size={14} />
+                Your old recovery code no longer works. Make a new one.
+              </p>
+            {:else}
+              <p class="muted small">
+                If you lost your recovery code, or someone else may have seen
+                it, replace it. The old one then stops working.
+              </p>
+            {/if}
+            <div class="row">
+              <button
+                type="button"
+                class="secondary"
+                onclick={() => {
+                  codeTaken = null;
+                  replacingCode = true;
+                }}
+              >
+                {account.no_recovery_code
+                  ? "Make a recovery code"
+                  : "Replace recovery code"}
+              </button>
+              {#if codeTaken === "yes"}
+                <p class="done" role="status">
+                  <Icon name="check" size={16} /> New recovery code saved
+                </p>
+              {/if}
+            </div>
+            {#if changingCode}
+              <ReplaceRecoveryCode
+                {account}
+                onclose={(taken) => {
+                  replacingCode = false;
+                  codeTaken = taken;
+                }}
+              />
+            {/if}
+          </section>
         </div>
-        {#if changingCode}
-          <ReplaceRecoveryCode
-            {account}
-            onclose={(taken) => {
-              replacingCode = false;
-              codeTaken = taken;
-            }}
-          />
-        {/if}
       </section>
 
       {#if views.settings}
         {@const settings = views.settings}
         {@const toWake = depositWake(settings, views.homes, views.credits)}
         {@const deposit = depositLines(settings, toWake)}
-        <AboutYou about={settings.about} />
+        <section aria-labelledby={ABOUT_TITLE}>
+          <div class="section-head">
+            <h2 id={ABOUT_TITLE} tabindex="-1">About you</h2>
+            <p class="muted small">
+              Your agent goes by these in every chat. You can also tell it to
+              change them.
+            </p>
+          </div>
+          <div class="card">
+            <AboutYou about={settings.about} />
+          </div>
+        </section>
 
         <section aria-labelledby="agent-title">
           <h2 id="agent-title" tabindex="-1">Agent</h2>
-          <div class="field">
-            <!-- The picker's own label says this, to a screen reader. -->
-            <p class="label" aria-hidden="true">Model for new chats</p>
-            <ModelPicker
-              field
-              models={views.models}
-              value={settings.model ?? defaultModel}
-              label="Model for new chats"
-              onpick={(model) => set(settings, { model })}
-            />
-          </div>
-          <fieldset class="choice">
-            <legend>Before the agent changes things</legend>
-            <label class="radio">
-              <input
-                type="radio"
-                name="mode"
-                checked={settings.mode === "ask"}
-                onchange={() => set(settings, { mode: "ask" })}
+          <div class="card">
+            <div class="field">
+              <!-- The picker's own label says this, to a screen reader. -->
+              <p class="label" aria-hidden="true">Model for new chats</p>
+              <ModelPicker
+                field
+                models={views.models}
+                value={settings.model ?? defaultModel}
+                label="Model for new chats"
+                onpick={(model) => set(settings, { model })}
               />
-              Ask me first
-            </label>
-            <label class="radio">
-              <input
-                type="radio"
-                name="mode"
-                checked={settings.mode === "auto"}
-                onchange={() => set(settings, { mode: "auto" })}
-              />
-              Go ahead without asking
-            </label>
-            {#if settings.mode === "auto"}
-              {#each stillAsking(views.homes) as line (line)}
-                <p class="hint asking">{line}</p>
-              {/each}
+            </div>
+            <fieldset class="choice">
+              <legend>Before the agent changes things</legend>
+              <label class="radio">
+                <input
+                  type="radio"
+                  name="mode"
+                  checked={settings.mode === "ask"}
+                  onchange={() => set(settings, { mode: "ask" })}
+                />
+                Ask me first
+              </label>
+              <label class="radio">
+                <input
+                  type="radio"
+                  name="mode"
+                  checked={settings.mode === "auto"}
+                  onchange={() => set(settings, { mode: "auto" })}
+                />
+                Go ahead without asking
+              </label>
+              {#if settings.mode === "auto"}
+                {#each stillAsking(views.homes) as line (line)}
+                  <p class="hint asking">{line}</p>
+                {/each}
+              {/if}
+              <label class="check send">
+                <input
+                  type="checkbox"
+                  checked={settings.send.mode === "auto"}
+                  onchange={(e) => setSend(settings, e.currentTarget)}
+                />
+                <span>
+                  {settings.send.label}
+                  <span class="hint">{settings.send.detail}</span>
+                </span>
+              </label>
+            </fieldset>
+            <!-- What lexe.cloud holds of the cloud home, which nothing here
+              changes. -->
+            {#if deposit.length}
+              <fieldset
+                class="choice deposit"
+                tabindex="-1"
+                bind:this={awayBlock}
+              >
+                <legend>While you're away</legend>
+                {#each deposit as line (line)}<p class="hint">{line}</p>{/each}
+                {#if toWake}
+                  <button
+                    type="button"
+                    class="secondary sm"
+                    onclick={() => wake(toWake.home, awayBlock)}
+                  >
+                    {toWake.label}
+                  </button>
+                {/if}
+              </fieldset>
             {/if}
-            <label class="check send">
+            <label class="check">
               <input
                 type="checkbox"
-                checked={settings.send.mode === "auto"}
-                onchange={(e) => setSend(settings, e.currentTarget)}
+                checked={settings.memory}
+                onchange={(e) =>
+                  set(settings, { memory: e.currentTarget.checked })}
               />
               <span>
-                {settings.send.label}
-                <span class="hint">{settings.send.detail}</span>
+                Remember across chats
+                <span class="hint">
+                  When this is off, new chats start without the memory and
+                  your agent adds nothing to it. What is kept stays until you
+                  clear it.
+                </span>
               </span>
             </label>
-          </fieldset>
-          <!-- What lexe.cloud holds of the cloud home, which nothing here
-            changes. -->
-          {#if deposit.length}
-            <fieldset class="choice deposit" tabindex="-1" bind:this={awayBlock}>
-              <legend>While you're away</legend>
-              {#each deposit as line (line)}<p class="hint">{line}</p>{/each}
-              {#if toWake}
-                <button
-                  type="button"
-                  class="secondary sm"
-                  onclick={() => wake(toWake.home, awayBlock)}
-                >
-                  {toWake.label}
-                </button>
-              {/if}
-            </fieldset>
-          {/if}
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={settings.memory}
-              onchange={(e) => set(settings, { memory: e.currentTarget.checked })}
-            />
-            <span>
-              Remember across chats
-              <span class="hint">
-                When this is off, new chats start without the memory and
-                your agent adds nothing to it. What is kept stays until you
-                clear it.
-              </span>
-            </span>
-          </label>
+          </div>
         </section>
       {/if}
 
       <section aria-labelledby="homes-title">
-        <h2 id="homes-title" tabindex="-1" bind:this={homesTitle}>Homes</h2>
-        <p class="muted small">
-          Where the agent runs: lexe.bot's cloud computer, or your own machine
-          with <code>lexebot</code>. New chats go to the one you choose.
-        </p>
-        <ul class="homes">
+        <div class="section-head">
+          <h2 id="homes-title" tabindex="-1" bind:this={homesTitle}>Homes</h2>
+          <p class="muted small">
+            Where the agent runs: lexe.bot's cloud computer, or your own machine
+            with <code>lexebot</code>. New chats go to the one you choose.
+          </p>
+        </div>
+        <ul class="cards">
           {#each views.homes as home (home.id)}
             {@const status = homeStatus(home, views.credits)}
             {@const cloud = home.kind === "cloud"}
             {@const sandbox = sandboxLine(home)}
             {@const computer = computerDeleted(home) ?? newComputer(home)}
-            <li class="home">
+            <li class="card home">
               <div class="home-head">
                 <Icon name={homeIcon(home)} size={20} />
                 <div class="home-text">
@@ -504,36 +542,6 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   <UpdateNotice home={home.id} update={home.update} />
                 </div>
               {/if}
-              {#if home.disk}
-                {@const disk = home.disk}
-                {@const row = diskRow(home)}
-                <div class="disk" id={row} tabindex="-1">
-                  <p class="usage">
-                    <span class="label" id="{row}-label">{disk.label}</span>
-                    <span>{disk.usage}</span>
-                  </p>
-                  <div
-                    class={["meter", disk.warning && "warn"]}
-                    role="progressbar"
-                    aria-labelledby="{row}-label"
-                    aria-valuemin={0}
-                    aria-valuemax={1}
-                    aria-valuenow={disk.fraction}
-                    aria-valuetext={disk.usage}
-                  >
-                    <span style:width="{disk.fraction * 100}%"></span>
-                  </div>
-                  {#if disk.warning}
-                    <div class="callout warn" role="note">
-                      <Icon name="alert" size={16} />
-                      <div>
-                        <p class="title">{disk.warning.title}</p>
-                        <p>{disk.warning.body}</p>
-                      </div>
-                    </div>
-                  {/if}
-                </div>
-              {/if}
               <div class="home-actions">
                 <label class="radio">
                   <input
@@ -545,51 +553,92 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   />
                   New chats go here
                 </label>
-                {#if status.action?.kind === "wake"}
-                  <button
-                    type="button"
-                    class="secondary sm"
-                    onclick={(e) =>
-                      wake(home, e.currentTarget.closest("li")?.querySelector("input"))}
-                  >
-                    {status.action.label}
-                  </button>
-                {:else if status.action?.kind === "credits"}
-                  <a
-                    class="button secondary sm"
-                    href="/credits"
-                    onclick={(e) => followLink(e, "/credits")}
-                  >
-                    See your credit
-                  </a>
-                {/if}
-                {#if cloud}
-                  <button
-                    type="button"
-                    class="secondary sm"
-                    onclick={(e) =>
-                      void openDesktopView(home.id, e.currentTarget)}
-                  >
-                    <Icon name="monitor" size={14} /> Desktop
-                  </button>
-                {/if}
-                {#if home.deletion && !removing(home)}
-                  <button
-                    type="button"
-                    class="ghost sm remove"
-                    onclick={() => (removal = home.id)}
-                  >
-                    Remove this home
-                  </button>
-                {/if}
+                <div class="buttons">
+                  {#if status.action?.kind === "wake"}
+                    <button
+                      type="button"
+                      class="secondary sm"
+                      onclick={(e) =>
+                        wake(
+                          home,
+                          e.currentTarget.closest("li")?.querySelector("input"),
+                        )}
+                    >
+                      {status.action.label}
+                    </button>
+                  {:else if status.action?.kind === "credits"}
+                    <a
+                      class="button secondary sm"
+                      href="/credits"
+                      onclick={(e) => followLink(e, "/credits")}
+                    >
+                      See your credit
+                    </a>
+                  {/if}
+                  {#if cloud}
+                    <button
+                      type="button"
+                      class="secondary sm"
+                      onclick={(e) =>
+                        void openDesktopView(home.id, e.currentTarget)}
+                    >
+                      <Icon name="monitor" size={14} /> Desktop
+                    </button>
+                  {/if}
+                  {#if home.deletion && !removing(home)}
+                    <button
+                      type="button"
+                      class="ghost sm end remove"
+                      onclick={() => (removal = home.id)}
+                    >
+                      Remove this home
+                    </button>
+                  {/if}
+                </div>
               </div>
               {#if home.state.kind === "unpaired"}
                 <PairForm {home} />
               {/if}
-              <HomeConnections {home} />
+              {#if home.disk}
+                {@const disk = home.disk}
+                {@const row = diskRow(home)}
+                <div class="part">
+                  <div class="disk" id={row} tabindex="-1">
+                    <div class="usage">
+                      <h4 id="{row}-label">{disk.label}</h4>
+                      <span>{disk.usage}</span>
+                    </div>
+                    <div
+                      class={["meter", disk.warning && "warn"]}
+                      role="progressbar"
+                      aria-labelledby="{row}-label"
+                      aria-valuemin={0}
+                      aria-valuemax={1}
+                      aria-valuenow={disk.fraction}
+                      aria-valuetext={disk.usage}
+                    >
+                      <span style:width="{disk.fraction * 100}%"></span>
+                    </div>
+                    {#if disk.warning}
+                      <div class="callout warn" role="note">
+                        <Icon name="alert" size={16} />
+                        <div>
+                          <p class="title">{disk.warning.title}</p>
+                          <p>{disk.warning.body}</p>
+                        </div>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+              {#if showsConnections(home)}
+                <div class="part"><HomeConnections {home} /></div>
+              {/if}
               {#if !removing(home)}
-                <HomeMemory {home} on={views.settings?.memory ?? true} />
-                <HomeSecrets {home} />
+                <div class="part">
+                  <HomeMemory {home} on={views.settings?.memory ?? true} />
+                </div>
+                <div class="part"><HomeSecrets {home} /></div>
               {/if}
             </li>
           {/each}
@@ -612,53 +661,64 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 
       {#if views.settings}
         <section aria-labelledby="verification-title">
-          <h2 id="verification-title" tabindex="-1">Verification</h2>
-          <Verification verification={views.settings.verification} />
+          <div class="section-head">
+            <h2 id="verification-title" tabindex="-1">Verification</h2>
+            <p class="muted small">{VERIFICATION_INTRO}</p>
+          </div>
+          <div class="card">
+            <Verification verification={views.settings.verification} />
+          </div>
         </section>
       {/if}
 
       <section aria-labelledby="device-title">
         <h2 id="device-title" tabindex="-1">This device</h2>
-        <ClientBadge />
-        <fieldset class="choice">
-          <legend>Appearance</legend>
-          {#each THEMES as [theme, label] (theme)}
-            <label class="radio">
-              <input
-                type="radio"
-                name="theme"
-                checked={device.theme === theme}
-                onchange={() => device.setTheme(theme)}
-              />
-              {label}
-            </label>
-          {/each}
-        </fieldset>
-        <NotifySetting />
-        {#if account.keep_unlocked !== null}
-          <KeepUnlocked
-            bind:keep={
-              () => account.keep_unlocked ?? false,
-              (keep) => dispatch({ kind: "keep_unlocked", keep })
-            }
-            hint="Without it, lexe.bot asks for your password each time this page loads."
-          />
-        {/if}
-        <p class="muted small">
-          Lock to forget your keys here until you unlock with your password. Sign
-          out to forget the account here altogether.
-        </p>
-        <div class="row">
-          <button
-            type="button"
-            class="secondary"
-            onclick={() => dispatch({ kind: "lock" })}
-          >
-            <Icon name="lock" size={16} /> Lock
-          </button>
-          <button type="button" class="secondary" onclick={() => signOut(account.email)}>
-            <Icon name="log-out" size={16} /> Sign out
-          </button>
+        <div class="card">
+          <ClientBadge />
+          <fieldset class="choice">
+            <legend>Appearance</legend>
+            {#each THEMES as [theme, label] (theme)}
+              <label class="radio">
+                <input
+                  type="radio"
+                  name="theme"
+                  checked={device.theme === theme}
+                  onchange={() => device.setTheme(theme)}
+                />
+                {label}
+              </label>
+            {/each}
+          </fieldset>
+          <NotifySetting />
+          {#if account.keep_unlocked !== null}
+            <KeepUnlocked
+              bind:keep={
+                () => account.keep_unlocked ?? false,
+                (keep) => dispatch({ kind: "keep_unlocked", keep })
+              }
+              hint="Without it, lexe.bot asks for your password each time this page loads."
+            />
+          {/if}
+          <p class="muted small">
+            Lock to forget your keys here until you unlock with your password.
+            Sign out to forget the account here altogether.
+          </p>
+          <div class="row">
+            <button
+              type="button"
+              class="secondary"
+              onclick={() => dispatch({ kind: "lock" })}
+            >
+              <Icon name="lock" size={16} /> Lock
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              onclick={() => signOut(account.email)}
+            >
+              <Icon name="log-out" size={16} /> Sign out
+            </button>
+          </div>
         </div>
       </section>
 
@@ -699,10 +759,14 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     font-weight: var(--fw-strong);
   }
 
+  /* A card's padding, which its parts' rules reach across. */
   .sections {
+    --pad-block: var(--space-6);
+    --pad-inline: var(--space-6);
+
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--space-12);
     width: 100%;
     max-width: 40rem;
     margin: 0 auto;
@@ -737,43 +801,98 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     }
   }
 
-  section {
+  /* A section: its title on the page, then its card or cards. */
+  .sections > section {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    padding: var(--space-6);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--surface);
     /* A link's section stops where the nav's would, level with the nav. */
     scroll-margin-top: var(--space-4);
   }
 
-  dl {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: var(--space-2) var(--space-6);
+  .sections > section > h2,
+  .section-head {
+    padding-inline: var(--pad-inline);
+  }
+
+  .section-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .cards {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
     margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .card {
+    --gap: var(--space-3);
+
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+    padding: var(--pad-block) var(--pad-inline);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+
+  /* A part of a card, under a rule from edge to edge, as far from it on
+   * each side as the card's edges are from its words. */
+  .part {
+    margin-top: calc(var(--pad-block) - var(--gap));
+    margin-inline: calc(-1 * var(--pad-inline));
+    padding: var(--pad-block) var(--pad-inline) 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .part :global(h4) {
     font-size: var(--fs-sm);
+    font-weight: var(--fw-strong);
   }
 
-  dt {
-    color: var(--text-muted);
-  }
-
-  dd {
-    margin: 0;
-    color: var(--text-strong);
-    overflow-wrap: anywhere;
-  }
-
-  .email {
+  /* A line of the account: its label and value, its buttons at the right,
+   * or under it where they don't fit. */
+  .line {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
   }
 
-  .email-actions {
+  .line-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    align-items: center;
+  }
+
+  .line-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .line .label {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  /* The number too, which `.mono` alone would make smaller. */
+  .line .value {
+    color: var(--text-strong);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .line .value.muted {
+    color: var(--text-muted);
+  }
+
+  .line-actions {
     display: flex;
     gap: var(--space-2);
   }
@@ -815,24 +934,6 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     font-weight: var(--fw-label);
   }
 
-  .homes {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .home {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-  }
-
   .home-head {
     display: flex;
     gap: var(--space-3);
@@ -844,38 +945,16 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     color: var(--text-muted);
   }
 
-  /* Under the home's name, past its icon. */
-  .sandbox,
-  .halt,
-  .update,
-  .disk {
-    margin-left: calc(20px + var(--space-3));
-  }
-
-  .disk {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .usage {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1) var(--space-3);
-    justify-content: space-between;
-    color: var(--text);
-    font-size: var(--fs-sm);
-  }
-
-  .usage .label,
-  .disk .title {
-    color: var(--text-strong);
-    font-weight: var(--fw-label);
-  }
-
   .home-text {
     flex: 1;
     min-width: 0;
+  }
+
+  /* Under the home's name, past its icon. */
+  .sandbox,
+  .halt,
+  .update {
+    margin-left: calc(20px + var(--space-3));
   }
 
   .home-actions {
@@ -886,7 +965,39 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     justify-content: space-between;
   }
 
-  .home-actions .remove,
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .disk {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .disk:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: var(--space-1);
+  }
+
+  .usage {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    align-items: baseline;
+    justify-content: space-between;
+    color: var(--text);
+    font-size: var(--fs-sm);
+  }
+
+  .disk .title {
+    color: var(--text-strong);
+    font-weight: var(--fw-label);
+  }
+
+  .remove,
   .delete button {
     color: var(--bad);
   }
@@ -952,8 +1063,9 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
   }
 
   @media (max-width: 639px) {
-    section {
-      padding: var(--space-5) var(--space-4);
+    .sections {
+      --pad-block: var(--space-5);
+      --pad-inline: var(--space-4);
     }
   }
 </style>

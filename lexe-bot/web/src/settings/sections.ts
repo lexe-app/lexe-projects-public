@@ -6,7 +6,8 @@ import type { IconName } from "../ui/icons";
 
 /**
  * An entry of the nav: the id of the heading it focuses, or of a section
- * without one, its icon and words, and Homes' entries for each home.
+ * without one, its icon and words, and the entries under it: Sign-in's for
+ * each of its cards, Homes' for each home.
  */
 export type Entry = {
   id: string;
@@ -32,9 +33,16 @@ export function entries(settings: boolean, homes: HomeView[]): Entry[] {
   }));
   const withSettings = (...list: Entry[]) => (settings ? list : []);
   return [
-    { id: "account-title", icon: "id-card", label: "Account" },
-    { id: "password-title", icon: "lock", label: "Password" },
-    { id: "recovery-title", icon: "key", label: "Recovery code" },
+    {
+      id: "sign-in-title",
+      icon: "log-in",
+      label: "Sign-in",
+      under: [
+        { id: "account-title", icon: "id-card", label: "Account ID" },
+        { id: "password-title", icon: "lock", label: "Password" },
+        { id: "recovery-title", icon: "key", label: "Recovery code" },
+      ],
+    },
     ...withSettings(
       { id: "about-title", icon: "user", label: "About you" },
       { id: "agent-title", icon: "bot", label: "Agent" },

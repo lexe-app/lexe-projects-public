@@ -101,29 +101,27 @@ async function showKept() {
     {value}
     oninput={(e) => edit(e.currentTarget.value)}
   ></textarea>
-  {#if changed || count}
+  {#if changed || count || kept}
     <div class="status">
-      {#if changed}<p class="hint">{changed}</p>{/if}
+      {#if changed}<p class="hint changed">{changed}</p>{/if}
       {#if count}
         <p class={["hint", "count", count.over && "over"]}>{count.line}</p>
       {/if}
-    </div>
-  {/if}
-  {#if edited || kept}
-    <div class="actions">
-      {#if edited}
-        <button type="button" class="sm" disabled={count?.over} onclick={save}>
-          Save
-        </button>
-        <button type="button" class="ghost sm" onclick={() => (draft = null)}>
-          Cancel
-        </button>
-      {/if}
       {#if kept}
-        <button type="button" class="ghost sm clear" onclick={clear}>
+        <button type="button" class="ghost sm end clear" onclick={clear}>
           Clear
         </button>
       {/if}
+    </div>
+  {/if}
+  {#if edited}
+    <div class="actions">
+      <button type="button" class="sm" disabled={count?.over} onclick={save}>
+        Save
+      </button>
+      <button type="button" class="ghost sm" onclick={() => (draft = null)}>
+        Cancel
+      </button>
     </div>
   {/if}
   <p class="hint">
@@ -136,8 +134,6 @@ async function showKept() {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
-    padding-top: var(--space-3);
-    border-top: 1px solid var(--border);
   }
 
   .memory:focus-visible {
@@ -145,9 +141,9 @@ async function showKept() {
     outline-offset: var(--space-1);
   }
 
+  /* As far above its words as the other parts' titles are. */
   h4 {
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-label);
+    margin-bottom: var(--space-1);
   }
 
   strong {
@@ -169,15 +165,20 @@ async function showKept() {
     align-items: flex-start;
   }
 
+  /* Who changed it, then its count and Clear at the right. */
   .status {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1) var(--space-3);
-    justify-content: space-between;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  .changed {
+    margin-right: auto;
   }
 
   .count {
-    margin-left: auto;
     font-variant-numeric: tabular-nums;
   }
 
@@ -192,7 +193,6 @@ async function showKept() {
   }
 
   .clear {
-    margin-left: auto;
     color: var(--bad);
   }
 </style>

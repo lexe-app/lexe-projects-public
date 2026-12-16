@@ -533,6 +533,12 @@ button.sm,
   font-size: var(--fs-xs);
 }
 
+/* A small borderless button at a row's right end: its words, past its
+   padding and border, meet the row's edge. */
+button.ghost.sm.end {
+  margin-right: calc(-1px - var(--space-3));
+}
+
 /* A square button holding an icon; its label is `aria-label`. */
 button.icon {
   width: 2.25rem;

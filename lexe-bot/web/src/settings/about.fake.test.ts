@@ -122,6 +122,25 @@ describe("About you, in Settings on the fake", () => {
     expect(select()).toBeNull();
   });
 
+  it("is introduced over its card, as Homes and Verification are", {
+    timeout: 30_000,
+  }, async () => {
+    await start();
+    const intros = ["about-title", "homes-title", "verification-title"].map(
+      (id) => document.getElementById(id)?.nextElementSibling,
+    );
+    expect(intros.map((intro) => intro?.closest(".card"))).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(intros.map((intro) => words(intro)?.slice(0, 15))).toEqual([
+      "Your agent goes",
+      "Where the agent",
+      "Your cloud home",
+    ]);
+  });
+
   it("saves the name on leaving the field or Enter, on one line", {
     timeout: 30_000,
   }, async () => {

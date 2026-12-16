@@ -87,21 +87,21 @@ function settings(email: string | null, change: EmailChange | null = null) {
 const submitButton = (dialog: HTMLDialogElement | null) =>
   dialog?.querySelector<HTMLButtonElement>("button[type=submit]");
 
-/** The email row's words, buttons and all. */
+/** The email line's words, buttons and all. */
 const emailRow = (target: HTMLElement) =>
-  target.querySelector("dd.email")?.textContent?.replace(/\s+/g, " ").trim();
+  target.querySelector(".line.email")?.textContent?.replace(/\s+/g, " ").trim();
 
 describe("the account's email, in Settings", () => {
   it("is none, which the user can add", () => {
     const { target } = settings(null);
-    expect(emailRow(target)).toBe("None Add");
+    expect(emailRow(target)).toBe("Email None Add");
   });
 
   it("is the address, which the user can change or remove", () => {
     const { target } = settings("user@example.com");
     expect(emailRow(target)).toBe(
-      "user@example.com Change Remove You sign in with it. Each sign-in " +
-        "with it takes a code from your inbox.",
+      "Email user@example.com Change Remove You sign in with it. Each " +
+        "sign-in with it takes a code from your inbox.",
     );
   });
 
@@ -109,10 +109,10 @@ describe("the account's email, in Settings", () => {
     const { target, set } = settings("user@example.com");
     set({ account: account("user@example.com", null, true) });
     expect(emailRow(target)).toBe(
-      "user@example.com Mail to this address isn't getting through. " +
-        "Change it, or notices and a reset link won't reach you. " +
-        "Change Remove You sign in with it. Each sign-in with it takes a " +
-        "code from your inbox.",
+      "Email user@example.com Change Remove You sign in with it. Each " +
+        "sign-in with it takes a code from your inbox. Mail to this " +
+        "address isn't getting through. Change it, or notices and a reset " +
+        "link won't reach you.",
     );
 
     set({ account: account("new@example.com") });
@@ -336,7 +336,7 @@ describe("adding or changing the email", () => {
     expect(dialog()?.querySelector("[role=alert]")?.textContent?.trim()).toBe(
       "Too many codes were sent.",
     );
-    expect(target.querySelector("dd.email [role=alert]")).toBeNull();
+    expect(target.querySelector(".line.email [role=alert]")).toBeNull();
   });
 
   it("closes once the code is taken", () => {
@@ -430,7 +430,7 @@ describe("removing the email", () => {
       error: { kind: "bad_login", message: "Wrong password" },
     });
     expect(dialog()?.textContent).toContain("Wrong password");
-    expect(target.querySelector("dd.email [role=alert]")).toBeNull();
+    expect(target.querySelector(".line.email [role=alert]")).toBeNull();
   });
 });
 

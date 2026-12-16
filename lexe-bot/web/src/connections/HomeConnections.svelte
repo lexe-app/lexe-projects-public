@@ -129,14 +129,7 @@ async function disconnect(connection: ConnectionView) {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    padding-top: var(--space-3);
-    border-top: 1px solid var(--border);
     container: connections / inline-size;
-  }
-
-  h4 {
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-label);
   }
 
   ul {

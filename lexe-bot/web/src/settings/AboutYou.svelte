@@ -10,7 +10,6 @@ import { LOCAL_TZ } from "../lib/format";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import {
-  ABOUT_TITLE,
   agentChanged,
   city,
   nameCount,
@@ -22,7 +21,7 @@ import {
  * What the user set about themselves, which every home's agent goes by: a
  * name, saved as the user leaves its field or presses Enter, and a time
  * zone, picked by country, then, where its clocks differ, by place, and
- * saved as it is picked.
+ * saved as it is picked. Settings gives it its section, title and intro.
  */
 let { about }: { about: AboutView } = $props();
 
@@ -115,12 +114,7 @@ function setTz(tz: string | null) {
 }
 </script>
 
-<section class="about" aria-labelledby={ABOUT_TITLE}>
-  <h2 id={ABOUT_TITLE} tabindex="-1">About you</h2>
-  <p class="muted small">
-    Your agent goes by these in every chat. You can also tell it to change
-    them.
-  </p>
+<div class="about">
   <div class="name">
     <label class="field">
       <span class="label">Name</span>
@@ -226,17 +220,13 @@ function setTz(tz: string | null) {
       {#each changed as line (line)}<p class="hint">{line}</p>{/each}
     </div>
   {/if}
-</section>
+</div>
 
 <style>
   .about {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    padding: var(--space-6);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--surface);
   }
 
   .name {
@@ -322,11 +312,5 @@ function setTz(tz: string | null) {
   .zone + .hint,
   .choice .done {
     margin-left: calc(1rem + var(--space-2));
-  }
-
-  @media (max-width: 639px) {
-    .about {
-      padding: var(--space-5) var(--space-4);
-    }
   }
 </style>

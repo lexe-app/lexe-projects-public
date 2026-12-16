@@ -69,7 +69,10 @@ const home = (id: string, name: string): HomeView => ({
   secrets: { kept: [], change: null },
 });
 
-/** Settings, and its nav: each entry's words, indented under Homes. */
+/**
+ * Settings, and its nav: each entry's words, indented under Sign-in and
+ * Homes.
+ */
 function page() {
   const shown = render(SettingsPage, { account, ondelete: () => {} });
   const nav = () =>
@@ -91,13 +94,14 @@ function page() {
 }
 
 describe("Settings' nav", () => {
-  it("lists the sections, About you, Agent and Verification once they come", () => {
+  it("lists the sections, Sign-in's cards under it, and About you, Agent and Verification once they come", () => {
     views.homes = [home("cloud", "Cloud")];
     const { entries } = page();
     expect(entries()).toEqual([
-      "Account",
-      "Password",
-      "Recovery code",
+      "Sign-in",
+      "  Account ID",
+      "  Password",
+      "  Recovery code",
       "Homes",
       "  Cloud",
       "This device",
@@ -107,9 +111,10 @@ describe("Settings' nav", () => {
     views.settings = settings;
     flushSync();
     expect(entries()).toEqual([
-      "Account",
-      "Password",
-      "Recovery code",
+      "Sign-in",
+      "  Account ID",
+      "  Password",
+      "  Recovery code",
       "About you",
       "Agent",
       "Homes",
@@ -123,7 +128,10 @@ describe("Settings' nav", () => {
   it("follows the homes as they come, change their names, and go", () => {
     views.homes = [home("cloud", "Cloud")];
     const { entries } = page();
-    const homes = () => entries().filter((e) => e?.startsWith("  "));
+    const homes = () =>
+      entries()
+        .slice(entries().indexOf("Homes"))
+        .filter((e) => e?.startsWith("  "));
 
     views.homes = [home("cloud", "Cloud"), home("laptop", "Work laptop")];
     flushSync();
@@ -138,18 +146,24 @@ describe("Settings' nav", () => {
     expect(homes()).toEqual(["  Desk"]);
   });
 
-  it("goes to a section's heading, marked, with the address as it was", () => {
+  it("goes to a section's heading or a card's, marked, with the address as it was", () => {
     views.settings = settings;
     views.homes = [home("cloud", "Cloud")];
     const { entry, current } = page();
     const address = location.href;
     const visits = history.length;
 
+    entry("Sign-in").click();
+    flushSync();
+    expect(document.activeElement?.id).toBe("sign-in-title");
+    expect(current()).toBe("Sign-in");
+    expect([location.href, history.length]).toEqual([address, visits]);
+
     entry("Password").click();
     flushSync();
+    expect(document.activeElement?.tagName).toBe("H3");
     expect(document.activeElement?.id).toBe("password-title");
     expect(current()).toBe("Password");
-    expect([location.href, history.length]).toEqual([address, visits]);
 
     entry("Verification").click();
     flushSync();
@@ -175,13 +189,13 @@ describe("Settings' nav", () => {
     expect(current()).toBe("Delete account");
   });
 
-  it("names each entry as its section's heading does", () => {
+  it("names each entry as its section's heading does, or its card's", () => {
     views.settings = settings;
     views.homes = [home("cloud", "Cloud")];
     const { target, nav } = page();
     const headings = [
       ...target.querySelectorAll<HTMLElement>(
-        ".sections > section > h2, .home h3",
+        ".sections > section > h2, .section-head > h2, .cards > section > h3, .home h3",
       ),
     ].map((heading) => heading.textContent?.trim());
     const labels = [...nav().querySelectorAll("button")].map((button) =>

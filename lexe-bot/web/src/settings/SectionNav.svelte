@@ -6,15 +6,15 @@ import Icon from "../ui/Icon.svelte";
 import { type Entry, entries, inView, keepPin, type Pin } from "./sections";
 
 /**
- * Settings' sections and homes, each a button that goes to it, with the one
- * in view of `scroller`, the page's scrolling box, marked. The page shows it
- * where it has the width.
+ * Settings' sections, and Sign-in's cards and the homes under theirs, each a
+ * button that goes to it, with the one in view of `scroller`, the page's
+ * scrolling box, marked. The page shows it where it has the width.
  */
 let { scroller }: { scroller: HTMLElement } = $props();
 
 let nav: HTMLElement;
 const list = $derived(entries(!!views.settings, views.homes));
-/** Each entry, Homes' own after it, in the page's order. */
+/** Each entry, those under it after it, in the page's order. */
 const flat = $derived(list.flatMap((entry) => [entry, ...(entry.under ?? [])]));
 /** The entry in view, as the page last stood. */
 let seen = $state<string>();
@@ -24,7 +24,7 @@ const current = $derived(
   pin && flat.some((entry) => entry.id === pin?.id) ? pin.id : seen,
 );
 
-/** The section that `id` heads, or the home it names. */
+/** The section or card that `id` heads, or the home it names. */
 function place(id: string) {
   return document.getElementById(id)?.closest("section, li");
 }
@@ -100,8 +100,8 @@ function go(entry: Entry) {
         {@render button(entry)}
         {#if entry.under?.length}
           <ul class="under">
-            {#each entry.under as home (home.id)}
-              <li>{@render button(home)}</li>
+            {#each entry.under as under (under.id)}
+              <li>{@render button(under)}</li>
             {/each}
           </ul>
         {/if}
@@ -127,8 +127,11 @@ function go(entry: Entry) {
     top: var(--space-4);
     align-self: start;
     max-height: calc(100dvh - var(--space-8));
-    /* The icons at the column's edge, their hover and mark past it. */
-    margin: var(--space-4) 0 0 calc(-1 * var(--space-3));
+    /* The first entry's words level with the first section's title, a line
+     * of `--fs-lg` at 1.25, and the icons at the column's edge, their hover
+     * and mark past it. */
+    margin: calc(var(--space-4) - (2rem - 1.25 * var(--fs-lg)) / 2) 0 0
+      calc(-1 * var(--space-3));
     overflow-y: auto;
   }
 
