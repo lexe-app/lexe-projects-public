@@ -30,13 +30,13 @@
 //! - The agent answers a message with reasoning, a markdown reply, a shell
 //!   command and its output, and a call to write a file that waits for
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
-//!   one, "fail" a turn that fails, "ponder" a thought and no reply, and "loop"
-//!   a turn that runs a command over and over until it stops at its bound. One
-//!   with "footnote" in it gets a reply that cites its sources in footnotes,
-//!   and one with "sources" a reply with a link and a closing list of sources.
-//!   A turn waiting for an approval goes on once it is answered, or once a
-//!   message moves past the call, which then ends not approved. `stop` stops a
-//!   turn, waiting or not.
+//!   one, "fail" a turn that fails, "ponder" a thought and no reply, "mull" a
+//!   long thought and a short reply, and "loop" a turn that runs a command over
+//!   and over until it stops at its bound. One with "footnote" in it gets a
+//!   reply that cites its sources in footnotes, and one with "sources" a reply
+//!   with a link and a closing list of sources. A turn waiting for an approval
+//!   goes on once it is answered, or once a message moves past the call, which
+//!   then ends not approved. `stop` stops a turn, waiting or not.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
@@ -3737,6 +3737,8 @@ impl Ctx {
             self.say(home, chat, script::MATH_REPLY).await
         } else if words.contains("ponder") {
             self.ponder(home, chat).await
+        } else if words.contains("mull") {
+            self.mull(home, chat).await
         } else if let Some(input) = script::about_user(text) {
             self.set_about_user(home, chat, input).await
         } else if words.contains("remember") {
@@ -3802,6 +3804,17 @@ impl Ctx {
     ) -> Result<Option<Outcome>, Stopped> {
         self.assistant(home, chat, Some(script::REASONING), "")
             .await?;
+        Ok(Some(Outcome::Done))
+    }
+
+    /// Thinks at length, for some 15 seconds, then replies.
+    async fn mull(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let (reasoning, reply) = (script::long_thought(), script::MULLED_REPLY);
+        self.assistant(home, chat, Some(&reasoning), reply).await?;
         Ok(Some(Outcome::Done))
     }
 
@@ -4604,6 +4617,8 @@ impl Ctx {
     ) -> (String, Result<(), Stopped>) {
         let len = match field {
             DeltaField::ToolInput | DeltaField::ToolOutput => 12,
+            // Slow enough to read along, however long.
+            DeltaField::Reasoning => 6,
             _ if text.len() > 2_000 => 24,
             _ => 6,
         };
@@ -7241,6 +7256,69 @@ I'll email this to the team.";
             "text": "Hi Sam, I'm running ten minutes late. See you soon.",
         })
         .to_string()
+    }
+
+    pub(super) const MULLED_REPLY: &str = "Take the train. It is slower on paper, but you'd sit down once and \
+         get up in the middle of town.";
+
+    /// A long thought, to test one longer than its box.
+    pub(super) fn long_thought() -> String {
+        [
+            "They want to know whether to fly or take the train for a weekend \
+             away. I should compare the whole trip, door to door, and not \
+             just the time in the air.",
+            "The flight is an hour and ten minutes. That is the number people \
+             remember, but it leaves most of the trip out.",
+            "Getting to the airport takes about 45 minutes, and they'd want to \
+             be there 90 minutes early. That is over two hours before the \
+             plane moves.",
+            "Then there's the other end: 20 minutes to leave the plane, maybe \
+             a wait for a bag, and 40 minutes into town.",
+            "So the flight is closer to four and a half hours, door to door.",
+            "The train takes three hours and fifty minutes. The station is 15 \
+             minutes away, and being there 15 minutes early is plenty.",
+            "It also arrives in the middle of town, so there is nothing to \
+             add at the other end but a short walk.",
+            "That makes about four hours and twenty minutes. The two are \
+             nearly the same, which is worth saying, as it's surprising.",
+            "What about the price? The flight looks cheaper, but a bag costs \
+             extra, and so does the ride from the airport. With those, they \
+             come out about even.",
+            "Delays could change this. A late train usually costs half an \
+             hour. A cancelled flight can cost the evening, and on a weekend \
+             trip an evening is a lot.",
+            "Comfort matters too. On the train they could read, work or sleep \
+             for nearly four hours in one seat. By plane the same time comes \
+             in pieces, with queues between them.",
+            "Is there a case for flying? If they had points to spend, or \
+             lived next to the airport, yes. They haven't said either.",
+            "I could ask, but the answer would rarely change the advice, so \
+             it's better to give it now and say what would change it.",
+            "Let me check the times once more. The plane: 45 minutes to the \
+             airport, 90 to wait, 70 in the air, 20 to get off, 40 into town. \
+             That is 265 minutes.",
+            "The train: 15 minutes to the station, 15 to wait, 230 on the \
+             way. That is 260 minutes. So they really are five minutes \
+             apart.",
+            "On the way home it's the same the other way round, except that a \
+             Sunday evening airport is busier than a Sunday evening station.",
+            "Luggage: a weekend bag goes on either for free if it's small. I \
+             counted a paid bag above, so the flight could be a little \
+             cheaper than I said. Not by enough to matter.",
+            "Booking late changes the price of both. Trains sell out less \
+             often, so they'd have longer to decide.",
+            "Should I show a table? Two rows and four columns would be \
+             tidy, but nobody asked for the numbers, and the answer is one \
+             word long.",
+            "I could offer the numbers if they want them. Then again, they \
+             can just ask, and an offer makes a short answer longer.",
+            "One more check: did they say where they're going? Only that it's \
+             a weekend away. I'm taking the trip they described earlier, and \
+             the advice holds for any of about that length.",
+            "They asked a short question, so a short answer fits: the train, \
+             and the one reason that decides it.",
+        ]
+        .join("\n\n")
     }
 
     /// A long reply, to test long messages.
