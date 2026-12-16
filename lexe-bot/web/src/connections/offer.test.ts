@@ -11,6 +11,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
+import { DISCLOSED } from "./connections";
 import OfferCard from "./OfferCard.svelte";
 
 const sent: Record<string, unknown>[] = [];
@@ -162,20 +163,14 @@ describe("an offer to connect, waiting", () => {
 
 describe("the step before an offer's sign-in", () => {
   it("shows in the buttons' place, and sends nothing", () => {
-    const { lines, buttons, click, control } = card(cloud(READY));
+    const { target, text, lines, buttons, click, control } = card(cloud(READY));
     click("Continue with Google");
-    expect(lines()).toEqual([
-      "Before you continue to Google",
-      "The agent can read your mail and write drafts, and always asks " +
-        "before it sends one.",
-      "The access goes to your cloud home, inside a confidential VM. " +
-        "Lexe's servers keep it only sealed and can't use it.",
-      "To answer you, the agent passes what it reads to the AI model, " +
-        "which runs in a hardware enclave at Tinfoil. Neither Tinfoil nor " +
-        "Lexe can read it.",
-      "Nothing you connect is used for ads or to train a model. You can " +
-        "disconnect in Settings at any time.",
-    ]);
+    // The offer's grant alone, which the user doesn't tick.
+    expect(text()).toMatch(
+      /^Connect your mail\s*Connect a Google account\s*What your agent can use\s*Mail\s*The agent can read your mail/,
+    );
+    expect(target.querySelector("input")).toBeNull();
+    expect(lines()).toEqual(DISCLOSED);
     expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
     const policy = control("Privacy policy");
     expect(policy.getAttribute("href")).toBe("https://lexe.bot/privacy");
@@ -207,7 +202,7 @@ describe("the step before an offer's sign-in", () => {
   it("goes back on Cancel, to the button that asked", () => {
     const { lines, buttons, click, control } = card(cloud(READY));
     click("Continue with Microsoft");
-    expect(document.activeElement?.classList).toContain("disclosure");
+    expect(document.activeElement?.classList).toContain("connect");
     click("Cancel");
     expect(lines()).toEqual([
       "The agent can read your mail and write drafts, and always asks " +

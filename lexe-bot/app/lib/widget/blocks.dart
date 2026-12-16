@@ -20,7 +20,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Branches,
         ConnectableProvider,
         ConnectedOfferState,
-        ConnectionProvider,
         DeclinedOfferState,
         EffectBlockContent,
         FailedTurnOutcome,
@@ -63,7 +62,13 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lexe_bot/about.dart' show aboutTool;
 import 'package:lexe_bot/connections.dart'
-    show continueWith, offerLine, offerTitle, providersOf, startsAgain;
+    show
+        ConnectStep,
+        continueWith,
+        offerLine,
+        offerTitle,
+        providersOf,
+        startsAgain;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/files.dart'
     show isHighSurrogate, textPieces, writtenFile;
@@ -91,7 +96,7 @@ import 'package:lexe_bot/widget/components.dart'
         smallButton,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart'
-    show ConnectDisclosure, ConnectFlowStatus;
+    show ConnectFlowStatus, ConnectSteps;
 import 'package:lexe_bot/widget/markdown.dart'
     show Markdown, PacedMarkdown, markdownText, openLink, openMail;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
@@ -2587,8 +2592,8 @@ class OfferCard extends StatefulWidget {
 }
 
 class _OfferCardState extends State<OfferCard> {
-  /// The provider whose step before the sign-in shows, in the buttons' place.
-  ConnectionProvider? asking;
+  /// The step before the sign-in, in the buttons' place, while it shows.
+  ConnectStep? step;
 
   @override
   Widget build(BuildContext context) {
@@ -2638,12 +2643,18 @@ class _OfferCardState extends State<OfferCard> {
         if (grants.contains(offer.grant) &&
             (offer.provider == null || offer.provider == provider))
           FilledButton(
-            onPressed: () => this.setState(() => this.asking = provider),
+            onPressed: () => this.setState(
+              () => this.step = (
+                provider: provider,
+                grants: [offer.grant],
+                again: null,
+              ),
+            ),
             style: smallButton,
             child: Text(continueWith(provider)),
           ),
     ];
-    final asking = this.asking;
+    final step = this.step;
 
     return Container(
       decoration: BoxDecoration(
@@ -2671,7 +2682,7 @@ class _OfferCardState extends State<OfferCard> {
             ],
           ),
           // The step repeats it.
-          if (asking == null)
+          if (step == null)
             Padding(
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
               child: Text(offerLine(offer.grant), style: secondary),
@@ -2691,15 +2702,15 @@ class _OfferCardState extends State<OfferCard> {
                 padding: const EdgeInsets.only(top: Space.s300, left: 26),
                 child: Text(why, style: secondary),
               ),
-            if (asking != null)
+            if (step != null)
               Padding(
                 padding: const EdgeInsets.only(top: Space.s300, left: 26),
-                child: ConnectDisclosure(
+                child: ConnectSteps(
                   home: home,
-                  provider: asking,
-                  grants: [offer.grant],
+                  step: step,
+                  show: (step) => this.setState(() => this.step = step),
                   dispatch: dispatch,
-                  close: () => this.setState(() => this.asking = null),
+                  reveal: true,
                 ),
               )
             else

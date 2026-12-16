@@ -1,12 +1,14 @@
 <script lang="ts">
-import type {
-  BlockContent,
-  ConnectionProvider,
-} from "../../wasm/lexe_bot_wasm.js";
+import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
-import { connectable, OFFERS, providerName } from "./connections";
-import Disclosure from "./Disclosure.svelte";
+import ConnectSteps from "./ConnectSteps.svelte";
+import {
+  type ConnectStep,
+  connectable,
+  OFFERS,
+  providerName,
+} from "./connections";
 import HomeFlow from "./HomeFlow.svelte";
 
 /**
@@ -39,8 +41,8 @@ const providers = $derived(
     : [],
 );
 
-/** The provider whose step before the sign-in shows, in the buttons' place. */
-let asking = $state<ConnectionProvider | null>(null);
+/** The step before the sign-in, in the buttons' place, while it shows. */
+let step = $state.raw<ConnectStep | null>(null);
 
 function notNow() {
   dispatch({ kind: "approve", chat, call: content.call, allow: false });
@@ -54,17 +56,11 @@ function notNow() {
       <h3 id="{content.call}-title">{offer.title}</h3>
     </header>
     <!-- The step repeats it. -->
-    {#if !asking}<p class="does">{offer.does}</p>{/if}
+    {#if !step}<p class="does">{offer.does}</p>{/if}
     <HomeFlow home={content.home} flow={home?.connect.flow ?? null}>
       {#snippet choices()}
-        {#if asking}
-          <Disclosure
-            home={content.home}
-            provider={asking}
-            grants={[content.grant]}
-            opener="{id}-{asking}"
-            close={() => (asking = null)}
-          />
+        {#if step}
+          <ConnectSteps home={content.home} bind:step />
         {:else}
           <div class="choices">
             {#if can?.kind === "unavailable"}<p class="why">{can.why}</p>{/if}
@@ -77,7 +73,13 @@ function notNow() {
                   type="button"
                   id="{id}-{provider}"
                   class="sm"
-                  onclick={() => (asking = provider)}
+                  onclick={() =>
+                    (step = {
+                      provider,
+                      grants: [content.grant],
+                      again: null,
+                      opener: `${id}-${provider}`,
+                    })}
                 >
                   Continue with {providerName(provider)}
                 </button>

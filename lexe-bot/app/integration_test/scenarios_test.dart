@@ -896,15 +896,23 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await ready(t);
     // The step before the sign-in, which Cancel closes.
-    const step = "Before you continue to Google";
+    const step = "Connect a Google account";
     await shootConnections(
       t,
       "76-connections-none-settings",
       then: () async {
-        await h.tap(within<SettingsPage>(find.text("Continue with Google")));
+        // Google's Connect, which names the step it opens.
+        final connect = find.byWidgetPredicate(
+          (widget) => widget is Text && widget.semanticsLabel == step,
+        );
+        await h.tap(within<SettingsPage>(connect));
         await h.until(within<SettingsPage>(find.text(step)));
         await h.shoot("76-connections-none-settings-step");
-        await h.tap(within<SettingsPage>(find.text("Cancel")));
+        // The step stays where the list was, so on a phone its buttons are
+        // below what shows.
+        final cancel = within<SettingsPage>(find.text("Cancel"));
+        await Scrollable.ensureVisible(h.tester.element(cancel));
+        await h.tap(cancel);
         await h.untilGone(within<SettingsPage>(find.text(step)));
       },
     );

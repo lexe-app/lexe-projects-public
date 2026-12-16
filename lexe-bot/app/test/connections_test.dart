@@ -1,7 +1,8 @@
 // Connections to the user's mail and calendar: the agent's offer as its card
 // shows it, and each home's connections as Settings shows them, in each
-// state, from views and on the fake's scenarios; a why's full stop; and the
-// sign-in's link, which only the browser gets.
+// state, from views and on the fake's scenarios; the step before a sign-in's
+// words; a why's full stop; and the sign-in's link, which only the browser
+// gets.
 
 import 'dart:async' show ZoneSpecification, runZoned;
 
@@ -55,7 +56,18 @@ import 'package:flutter/material.dart' hide ConnectionState, Intent;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/connections.dart'
-    show continueWith, disclosure, privacyPolicy, sentence;
+    show
+        ConnectStep,
+        chooses,
+        disclosed,
+        grantsLine,
+        grantsPrompt,
+        newAccount,
+        offerLine,
+        privacyPolicy,
+        providerName,
+        sentence,
+        stepTitle;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
@@ -174,6 +186,21 @@ Future<void> pumpBlock(
   ),
 );
 
+/// Makes the view tall enough for Settings' step, which opens in place,
+/// below what an 800 by 600 view shows.
+void tallView(WidgetTester tester) {
+  tester.view.physicalSize =
+      const Size(800, 1600) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+}
+
+/// `provider`'s Connect, in Settings' list of providers.
+Finder connectAt(ConnectionProvider provider) => find.byWidgetPredicate(
+  (widget) =>
+      widget is Text &&
+      widget.semanticsLabel == "Connect a ${providerName(provider)} account",
+);
+
 /// An offer of `grant` on the cloud home, in `state`, naming `provider`.
 Block offerBlock({
   OfferState state = const WaitingOfferState(),
@@ -209,35 +236,52 @@ void main() {
   });
 
   group("the step before a sign-in", () {
-    const whyAndWho = [
-      "The access goes to your cloud home, inside a confidential VM. Lexe's "
-          "servers keep it only sealed and can't use it.",
-      "To answer you, the agent passes what it reads to the AI model, which "
-          "runs in a hardware enclave at Tinfoil. Neither Tinfoil nor Lexe "
-          "can read it.",
-      "Nothing you connect is used for ads or to train a model. You can "
-          "disconnect in Settings at any time.",
-    ];
+    ConnectStep step({
+      ConnectionProvider provider = google,
+      List<Grant> grants = const [Grant.mail, Grant.calendar, Grant.files],
+      String? again,
+    }) => (provider: provider, grants: grants, again: again);
 
-    test("says what one grant gives, then who gets it", () {
-      final (:title, :lines) = disclosure(google, [Grant.calendar]);
-      expect(title, "Before you continue to Google");
-      expect(lines, [
-        "The agent can read your calendar and change its events.",
-        ...whyAndWho,
-      ]);
+    test("is headed by the account it connects", () {
+      expect(stepTitle(step()), "Connect a Google account");
+      expect(
+        stepTitle(step(provider: microsoft)),
+        "Connect a Microsoft account",
+      );
+      expect(
+        stepTitle(step(again: "user@example.com")),
+        "Connect user@example.com again",
+      );
     });
 
-    test("says what each of several gives, in the order lists name them", () {
-      final (:title, :lines) = disclosure(microsoft, [Grant.files, Grant.mail]);
-      expect(title, "Before you continue to Microsoft");
-      expect(lines, [
-        "The agent can read your mail and write drafts, and always asks "
-            "before it sends one.",
-        "The agent can find and read your files, and add new ones. It never "
-            "changes or deletes one.",
-        ...whyAndWho,
-      ]);
+    test("asks what the agent can use where there is a choice", () {
+      expect(chooses(step()), isTrue);
+      expect(grantsPrompt(step()), "What can your agent use?");
+    });
+
+    test("says what it can use for one grant, or an account again", () {
+      for (final fixed in [
+        step(provider: dropbox, grants: const [Grant.files]),
+        step(
+          again: "user@example.com",
+          grants: const [Grant.mail, Grant.calendar],
+        ),
+      ]) {
+        expect(chooses(fixed), isFalse);
+        expect(grantsPrompt(fixed), "What your agent can use");
+      }
+    });
+
+    test("lists a provider's grants in the order lists name them", () {
+      expect(
+        grantsLine(google, const [Grant.files, Grant.mail, Grant.calendar]),
+        "Mail, calendar, Drive",
+      );
+      expect(
+        grantsLine(microsoft, atMicrosoft.grants),
+        "Mail, calendar, OneDrive",
+      );
+      expect(grantsLine(dropbox, atDropbox.grants), "Files");
     });
   });
 
@@ -359,10 +403,13 @@ void main() {
         "which sends nothing until agreed", (tester) async {
       final t = await show(tester);
       await tap(tester, "Continue with Google");
-      final (:title, :lines) = disclosure(google, [Grant.mail]);
-      expect(find.text(title), findsOneWidget);
+      expect(find.text("Connect a Google account"), findsOneWidget);
+      expect(find.text("What your agent can use"), findsOneWidget);
+      // Its one grant, which the user doesn't tick.
+      expect(find.text("Mail"), findsOneWidget);
+      expect(find.byType(Checkbox), findsNothing);
       // The card's own line gives way to the step's, which says it first.
-      for (final line in lines) {
+      for (final line in [offerLine(Grant.mail), ...disclosed]) {
         expect(find.text(line), findsOneWidget);
       }
       expect(find.text("Not now"), findsNothing);
@@ -387,7 +434,7 @@ void main() {
       final t = await show(tester);
       await tap(tester, "Continue with Microsoft");
       await tap(tester, "Cancel");
-      expect(find.text("Before you continue to Microsoft"), findsNothing);
+      expect(find.text("Connect a Microsoft account"), findsNothing);
       expect(find.text("Not now"), findsOneWidget);
       expect(find.text("Continue with Google"), findsOneWidget);
       expect(find.text("Continue with Microsoft"), findsOneWidget);
@@ -549,7 +596,7 @@ void main() {
 
       await tester.tap(find.text("Continue with Google"));
       await tester.pump();
-      expect(find.text("Before you continue to Google"), findsOneWidget);
+      expect(find.text("Connect a Google account"), findsOneWidget);
       expect(cloudOf(store).connect.flow, isNull);
       expect(launcher.opened, isEmpty);
 
@@ -712,6 +759,7 @@ void main() {
 
     /// Shows `home`'s connections, and gives what they send.
     Future<List<Intent>> show(WidgetTester tester, HomeView home) async {
+      tallView(tester);
       final sent = <Intent>[];
       await tester.pumpWidget(
         MaterialApp(
@@ -731,17 +779,32 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    /// Taps the chip called `label` in `provider`'s row of the form.
-    Future<void> tapAt(
-      WidgetTester tester,
-      ConnectionProvider provider,
-      String label,
-    ) async {
-      final button = find.text(continueWith(provider));
-      final row = find.ancestor(of: button, matching: find.byType(Wrap)).first;
-      await tester.tap(find.descendant(of: row, matching: find.text(label)));
+    /// Taps `provider`'s Connect.
+    Future<void> open(WidgetTester tester, ConnectionProvider provider) async {
+      await tester.tap(connectAt(provider));
       await tester.pumpAndSettle();
     }
+
+    /// Whether each of `labels` is ticked in the open step, or null for one
+    /// with no tick.
+    Map<String, bool?> ticked(WidgetTester tester, List<String> labels) => {
+      for (final label in labels)
+        label: switch (find.descendant(
+          of: find
+              .ancestor(of: find.text(label), matching: find.byType(Row))
+              .first,
+          matching: find.byType(Checkbox),
+        )) {
+          final tick when tick.evaluate().isNotEmpty =>
+            tester.widget<Checkbox>(tick.first).value,
+          _ => null,
+        },
+    };
+
+    /// The steps' box, around the row that says `row`.
+    Rect boxOf(WidgetTester tester, String row) => tester.getRect(
+      find.ancestor(of: find.text(row), matching: find.byType(Material)).first,
+    );
 
     testWidgets("a connection: its provider and grants, and Disconnect, "
         "which asks first", (tester) async {
@@ -821,9 +884,18 @@ void main() {
       );
       expect(find.text("Disconnect"), findsOneWidget);
       await tap(tester, "Connect again");
-      final (:title, :lines) = disclosure(microsoft, broken.grants);
-      expect(find.text(title), findsOneWidget);
-      for (final line in lines) {
+      expect(find.text("Connect user@outlook.com again"), findsOneWidget);
+      expect(find.text("What your agent can use"), findsOneWidget);
+      // Its own grants, which the user doesn't tick.
+      expect(ticked(tester, ["Mail", "Calendar"]), {
+        "Mail": null,
+        "Calendar": null,
+      });
+      for (final line in [
+        offerLine(Grant.mail),
+        offerLine(Grant.calendar),
+        ...disclosed,
+      ]) {
         expect(find.text(line), findsOneWidget);
       }
       expect(sent, isEmpty);
@@ -900,8 +972,8 @@ void main() {
         provider: unknown,
       );
       await show(tester, cloud(can, connections: [connection]));
-      expect(find.text("Continue with Google"), findsOneWidget);
-      expect(find.text("Continue with Another provider"), findsNothing);
+      expect(connectAt(google), findsOneWidget);
+      expect(connectAt(unknown), findsNothing);
       expect(find.text("Another provider · Mail"), findsOneWidget);
       expect(find.text("Disconnect"), findsOneWidget);
     });
@@ -945,27 +1017,62 @@ void main() {
       );
     });
 
-    testWidgets("the form: a row per provider, its grants ticked but its "
-        "drive, and at least one", (tester) async {
+    testWidgets("the list: a row per provider, with what it connects", (
+      tester,
+    ) async {
+      const all = HomeConnectView(
+        can: ReadyConnectableView(providers: [...both, atDropbox]),
+      );
+      await show(tester, cloud(all));
+      expect(find.text(newAccount), findsOneWidget);
+      for (final (provider, line) in [
+        (google, "Mail, calendar, Drive"),
+        (microsoft, "Mail, calendar, OneDrive"),
+        (dropbox, "Files"),
+      ]) {
+        expect(find.text(providerName(provider)), findsOneWidget);
+        expect(find.text(line), findsOneWidget);
+        expect(connectAt(provider), findsOneWidget);
+      }
+      expect(find.byType(Checkbox), findsNothing);
+    });
+
+    testWidgets("a provider's step: its grants ticked but its drive, and at "
+        "least one", (tester) async {
       const all = HomeConnectView(
         can: ReadyConnectableView(providers: [...both, atDropbox]),
       );
       final sent = await show(tester, cloud(all));
-      // Google's and Microsoft's chips: one grant needs none.
-      expect(find.byType(FilterChip), findsNWidgets(6));
-      Future<void> connect(ConnectionProvider provider) async {
-        await tap(tester, continueWith(provider));
-        await tap(tester, "Agree and continue");
-      }
+      await open(tester, google);
+      expect(ticked(tester, ["Mail", "Calendar", "Drive"]), {
+        "Mail": true,
+        "Calendar": true,
+        "Drive": false,
+      });
+      await tap(tester, "Agree and continue");
 
-      await connect(google);
-      await tapAt(tester, microsoft, "Calendar");
-      await connect(microsoft);
-      await tapAt(tester, google, "Drive");
-      await connect(google);
-      await connect(dropbox);
-      await tapAt(tester, microsoft, "OneDrive");
-      await connect(microsoft);
+      await open(tester, microsoft);
+      await tap(tester, "Calendar");
+      await tap(tester, "Agree and continue");
+      await open(tester, google);
+      await tap(tester, "Drive");
+      await tap(tester, "Agree and continue");
+
+      // One grant needs no tick.
+      await open(tester, dropbox);
+      expect(find.text("What your agent can use"), findsOneWidget);
+      expect(ticked(tester, ["Files"]), {"Files": null});
+      await tap(tester, "Agree and continue");
+
+      // The step opens again as it was ticked.
+      await open(tester, microsoft);
+      expect(ticked(tester, ["Mail", "Calendar", "OneDrive"]), {
+        "Mail": true,
+        "Calendar": false,
+        "OneDrive": false,
+      });
+      await tap(tester, "OneDrive");
+      await tap(tester, "Agree and continue");
       expect(sent, [
         const ConnectIntent(
           home: "cloud",
@@ -994,34 +1101,47 @@ void main() {
         ),
       ]);
 
-      await tapAt(tester, microsoft, "Mail");
-      await tapAt(tester, microsoft, "OneDrive");
-      final button = find.widgetWithText(
-        OutlinedButton,
-        "Continue with Microsoft",
-      );
-      expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+      await open(tester, microsoft);
+      await tap(tester, "Mail");
+      await tap(tester, "OneDrive");
+      final agree = find.widgetWithText(FilledButton, "Agree and continue");
+      expect(tester.widget<FilledButton>(agree).onPressed, isNull);
     });
 
-    testWidgets("the form's step before the sign-in: what is ticked, in the "
-        "form's place, until Cancel", (tester) async {
+    testWidgets("the step before the sign-in: in the list's place, under the "
+        "same heading and in the same box, until Cancel", (tester) async {
       final sent = await show(tester, cloud(ready));
-      await tap(tester, "Continue with Google");
-      final (:title, :lines) = disclosure(google, [Grant.mail, Grant.calendar]);
-      expect(find.text(title), findsOneWidget);
-      for (final line in lines) {
+      final heading = tester.getRect(find.text(newAccount));
+      final box = boxOf(tester, "Google");
+      await open(tester, google);
+
+      // Only the words change.
+      expect(find.text(newAccount), findsNothing);
+      expect(tester.getRect(find.text("Connect a Google account")), heading);
+      final step = boxOf(tester, "What can your agent use?");
+      expect((step.top, step.left, step.right), (box.top, box.left, box.right));
+      expect(connectAt(google), findsNothing);
+
+      for (final line in [
+        offerLine(Grant.mail),
+        offerLine(Grant.calendar),
+        offerLine(Grant.files),
+        ...disclosed,
+      ]) {
         expect(find.text(line), findsOneWidget);
       }
-      expect(find.byType(FilterChip), findsNothing);
+      await tap(tester, "Privacy policy");
+      expect(launcher.opened, [privacyPolicy]);
       expect(sent, isEmpty);
 
       await tap(tester, "Cancel");
-      expect(find.text(title), findsNothing);
-      expect(find.byType(FilterChip), findsNWidgets(6));
+      expect(find.text("Connect a Google account"), findsNothing);
+      expect(tester.getRect(find.text(newAccount)), heading);
+      expect(boxOf(tester, "Google"), box);
       expect(sent, isEmpty);
     });
 
-    testWidgets("an older home's form: mail and calendar, and no Drive", (
+    testWidgets("an older home's step: mail and calendar, and no Drive", (
       tester,
     ) async {
       const older = HomeConnectView(
@@ -1035,7 +1155,9 @@ void main() {
         ),
       );
       await show(tester, cloud(older));
-      expect(find.byType(FilterChip), findsNWidgets(2));
+      expect(find.text("Mail, calendar"), findsOneWidget);
+      await open(tester, google);
+      expect(find.byType(Checkbox), findsNWidgets(2));
       expect(find.text("Drive"), findsNothing);
     });
 
@@ -1047,24 +1169,24 @@ void main() {
       for (final machine in [false, true]) {
         await show(tester, cloud(const HomeConnectView(), machine: machine));
         expect(find.text(nothing), findsNothing);
-        expect(find.textContaining("Continue with"), findsNothing);
+        expect(find.text(newAccount), findsNothing);
       }
 
       // Known to connect none: the line.
       const none = HomeConnectView(can: ReadyConnectableView(providers: []));
       await show(tester, cloud(none));
       expect(find.text(nothing), findsOneWidget);
-      expect(find.textContaining("Continue with"), findsNothing);
+      expect(find.text(newAccount), findsNothing);
 
-      // Known to connect some: the form.
+      // Known to connect some: the steps.
       const some = HomeConnectView(
         can: ReadyConnectableView(providers: [atMicrosoft]),
       );
       await show(tester, cloud(some));
       expect(find.text(nothing), findsNothing);
-      expect(find.text("Continue with Microsoft"), findsOneWidget);
+      expect(connectAt(microsoft), findsOneWidget);
 
-      // Unavailable: its why, and no form.
+      // Unavailable: its why, and no steps.
       const unavailable = HomeConnectView(
         can: UnavailableConnectableView(
           why: "Only lexe.bot's cloud home connects mail and calendar for now",
@@ -1078,7 +1200,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(nothing), findsNothing);
-      expect(find.byType(FilterChip), findsNothing);
+      expect(find.text(newAccount), findsNothing);
     });
 
     testWidgets("the home's flow, as the card shows it", (tester) async {
@@ -1088,46 +1210,48 @@ void main() {
       );
       await show(tester, cloud(flowIn(open)));
       expect(find.text("Finish signing in at Google"), findsOneWidget);
-      expect(find.byType(FilterChip), findsNothing);
+      expect(find.text(newAccount), findsNothing);
 
       await show(tester, cloud(flowIn(const ExpiredConnectState())));
       expect(find.text("The sign-in expired"), findsOneWidget);
-      expect(find.text("Continue with Google"), findsOneWidget);
+      expect(connectAt(google), findsOneWidget);
     });
   });
 
   group("Settings' connections, on the fake", () {
     /// Shows the cloud home's connections as they change.
-    Future<void> show(WidgetTester tester, ClientStore store) =>
-        tester.pumpWidget(
-          MaterialApp(
-            theme: LxTheme.light(),
-            home: Scaffold(
-              body: ValueListenableBuilder(
-                valueListenable: store.homes,
-                builder: (context, _, _) => ListView(
-                  children: [
-                    HomeConnections(
-                      home: cloudOf(store),
-                      dispatch: store.dispatch,
-                    ),
-                  ],
-                ),
+    Future<void> show(WidgetTester tester, ClientStore store) {
+      tallView(tester);
+      return tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: store.homes,
+              builder: (context, _, _) => ListView(
+                children: [
+                  HomeConnections(
+                    home: cloudOf(store),
+                    dispatch: store.dispatch,
+                  ),
+                ],
               ),
             ),
           ),
-        );
+        ),
+      );
+    }
 
     ConnectionView? connection(ClientStore store) =>
         cloudOf(store).connections.firstOrNull;
 
-    testWidgets("connections_none: the form, then the connection", (
+    testWidgets("connections_none: the steps, then the connection", (
       tester,
     ) async {
       final store = await startOn(tester, "connections_none");
       await show(tester, store);
-      expect(find.text("Continue with Microsoft"), findsOneWidget);
-      await tester.tap(find.text("Continue with Google"));
+      expect(connectAt(microsoft), findsOneWidget);
+      await tester.tap(connectAt(google));
       await tester.pump();
       await tester.tap(find.text("Agree and continue"));
       await waitFor(tester, () => connection(store) != null);
@@ -1139,7 +1263,7 @@ void main() {
     testWidgets("connections_none: files at Dropbox", (tester) async {
       final store = await startOn(tester, "connections_none");
       await show(tester, store);
-      await tester.tap(find.text("Continue with Dropbox"));
+      await tester.tap(connectAt(dropbox));
       await tester.pump();
       await tester.tap(find.text("Agree and continue"));
       await waitFor(tester, () => connection(store) != null);
@@ -1212,11 +1336,11 @@ void main() {
       expect(launcher.opened.isEmpty, isTrue);
     });
 
-    testWidgets("connections_unavailable: why, and no form", (tester) async {
+    testWidgets("connections_unavailable: why, and no steps", (tester) async {
       final store = await startOn(tester, "connections_unavailable");
       await show(tester, store);
       expect(find.text("This home's connections don't open."), findsOneWidget);
-      expect(find.byType(FilterChip), findsNothing);
+      expect(find.text(newAccount), findsNothing);
     });
 
     testWidgets("connection_fails and connection_expires: how it ended", (
@@ -1231,7 +1355,7 @@ void main() {
       ]) {
         final store = await startOn(tester, scenario);
         await show(tester, store);
-        await tester.tap(find.text("Continue with Google"));
+        await tester.tap(connectAt(google));
         await tester.pump();
         await tester.tap(find.text("Agree and continue"));
         await waitFor(tester, () {
@@ -1239,7 +1363,7 @@ void main() {
           return state is FailedConnectState || state is ExpiredConnectState;
         });
         expect(find.text(line), findsOneWidget);
-        expect(find.text("Continue with Google"), findsOneWidget);
+        expect(connectAt(google), findsOneWidget);
       }
     });
   });

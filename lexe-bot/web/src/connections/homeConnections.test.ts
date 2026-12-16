@@ -11,6 +11,7 @@ import type {
 import { connect } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import { turns } from "../test/turns";
+import { DISCLOSED } from "./connections";
 import HomeConnections from "./HomeConnections.svelte";
 
 const confirmDialog = vi.hoisted(() =>
@@ -75,38 +76,48 @@ function cloud(
 
 function section(home: HomeView) {
   const page = render(HomeConnections, { home });
+  const { target } = page;
   const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
-  const buttons = () => [...page.target.querySelectorAll("button")].map(words);
-  /** The form's boxes at each provider, and whether each is ticked. */
-  const ticked = () => {
-    const form = page.target.querySelector("fieldset");
-    if (!form) return null;
-    const rows = [...form.querySelectorAll("fieldset")];
-    const boxes = (row: Element) =>
-      [...row.querySelectorAll("label")].map((label) => [
-        words(label),
-        label.querySelector("input")!.checked,
-      ]);
-    return Object.fromEntries(
-      rows.map((row) => [
-        row.getAttribute("aria-label"),
-        Object.fromEntries(boxes(row)),
-      ]),
+  const buttons = () => [...target.querySelectorAll("button")].map(words);
+  /** The steps' heading. */
+  const heading = () => words(target.querySelector("h5")!);
+  /** The providers in the first step, by their Connect buttons' names. */
+  const providers = () =>
+    [...target.querySelectorAll("[aria-label^='Connect a']")].map((b) =>
+      b.getAttribute("aria-label"),
     );
+  /** Clicks `provider`'s Connect. */
+  const open = (provider: string) => {
+    const name = `Connect a ${provider} account`;
+    target.querySelector<HTMLElement>(`[aria-label="${name}"]`)!.click();
+    flushSync();
   };
-  /** Clicks the box called `label` in `provider`'s row. */
-  const tick = (provider: string, label: string) => {
-    const row = page.target.querySelector(`[aria-label="${provider}"]`)!;
-    [...row.querySelectorAll("label")]
-      .find((l) => words(l) === label)!
+  /**
+   * The open step's box: its first row, and each grant, ticked or not, or
+   * null where the user has no choice.
+   */
+  const step = () => {
+    const box = target.querySelector("fieldset");
+    if (!box) return null;
+    const grants = [...box.querySelectorAll(".grant")].map((row) => [
+      words(row.querySelector(".name")!),
+      row.querySelector("input")?.checked ?? null,
+    ]);
+    const prompt = words(box.querySelector("legend")!);
+    return { prompt, grants: Object.fromEntries(grants) };
+  };
+  /** Clicks the step's tick for `label`. */
+  const tick = (label: string) => {
+    [...target.querySelectorAll("fieldset label")]
+      .find((row) => words(row.querySelector(".name")!) === label)!
       .querySelector("input")!
       .click();
     flushSync();
   };
   /** Whether each button can be pressed. */
   const enabled = () =>
-    [...page.target.querySelectorAll("button")].map((b) => !b.disabled);
-  return { ...page, buttons, ticked, tick, enabled };
+    [...target.querySelectorAll("button")].map((b) => !b.disabled);
+  return { ...page, buttons, heading, providers, open, step, tick, enabled };
 }
 
 describe("a home's connections, in Settings", () => {
@@ -191,26 +202,55 @@ describe("a home's connections, in Settings", () => {
 });
 
 describe("connecting from Settings", () => {
-  it("shows a row per provider, its grants ticked but its drive", () => {
-    const { ticked, buttons } = section(cloud([], WITH_DROPBOX));
-    expect(ticked()).toEqual({
-      Google: { Mail: true, Calendar: true, Drive: false },
-      Microsoft: { Mail: true, Calendar: true, OneDrive: false },
-      // One grant needs no box.
-      Dropbox: {},
-    });
-    expect(buttons()).toEqual([
-      "Continue with Google",
-      "Continue with Microsoft",
-      "Continue with Dropbox",
+  it("lists each provider, with what it connects", () => {
+    const { heading, lines, providers, step } = section(
+      cloud([], WITH_DROPBOX),
+    );
+    expect(heading()).toBe("Connect a new account");
+    expect(lines()).toEqual([
+      "Google",
+      "Mail, calendar, Drive",
+      "Microsoft",
+      "Mail, calendar, OneDrive",
+      "Dropbox",
+      "Files",
     ]);
+    expect(providers()).toEqual([
+      "Connect a Google account",
+      "Connect a Microsoft account",
+      "Connect a Dropbox account",
+    ]);
+    expect(step()).toBeNull();
   });
 
-  it("connects what is ticked at a provider, one at least", () => {
-    const { tick, click, enabled } = section(cloud());
-    tick("Microsoft", "Calendar");
-    click("Continue with Microsoft");
+  it("opens a provider's step in the list's place, all but its drive ticked", () => {
+    const { heading, lines, buttons, providers, step, open, target } = section(
+      cloud(),
+    );
+    open("Google");
+    expect(heading()).toBe("Connect a Google account");
+    expect(step()).toEqual({
+      prompt: "What can your agent use?",
+      grants: { Mail: true, Calendar: true, Drive: false },
+    });
+    expect(lines()).toEqual(DISCLOSED);
+    expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
+    expect(providers()).toEqual([]);
+    // Focus goes to the step, which its heading names.
+    expect(document.activeElement).toBe(target.querySelector("section"));
+    expect(sent).toEqual([]);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+
+  it("connects what is ticked, one at least", () => {
+    const { open, tick, click, enabled, step } = section(cloud());
+    open("Microsoft");
+    tick("Calendar");
     click("Agree and continue");
+    expect(window.open).toHaveBeenCalledExactlyOnceWith(
+      "about:blank",
+      "_blank",
+    );
     expect(sent).toEqual([
       {
         kind: "connect",
@@ -220,26 +260,62 @@ describe("connecting from Settings", () => {
       },
     ]);
 
-    tick("Microsoft", "Mail");
-    expect(enabled()).toEqual([true, false]);
-    tick("Microsoft", "Calendar");
+    // The step opens again as it was ticked.
+    open("Microsoft");
+    expect(step()?.grants).toEqual({
+      Mail: true,
+      Calendar: false,
+      OneDrive: false,
+    });
+    tick("Mail");
+    expect(enabled()).toEqual([false, true]);
+    tick("Calendar");
     expect(enabled()).toEqual([true, true]);
   });
 
   it("asks for a drive once ticked, and Dropbox for files", () => {
-    const { tick, click } = section(cloud([], WITH_DROPBOX));
-    tick("Google", "Mail");
-    tick("Google", "Drive");
-    tick("Microsoft", "OneDrive");
-    for (const provider of ["Google", "Microsoft", "Dropbox"]) {
-      click(`Continue with ${provider}`);
-      click("Agree and continue");
-    }
+    const { open, tick, click, step } = section(cloud([], WITH_DROPBOX));
+    open("Google");
+    tick("Mail");
+    tick("Drive");
+    click("Agree and continue");
+    open("Microsoft");
+    tick("OneDrive");
+    click("Agree and continue");
+
+    // One grant needs no tick.
+    open("Dropbox");
+    expect(step()).toEqual({
+      prompt: "What your agent can use",
+      grants: { Files: null },
+    });
+    click("Agree and continue");
     expect(sent).toMatchObject([
       { provider: "google", grants: ["calendar", "files"] },
       { provider: "microsoft", grants: ["mail", "calendar", "files"] },
       { provider: "dropbox", grants: ["files"] },
     ]);
+  });
+
+  it("goes back on Cancel to the list, and keeps what was ticked", () => {
+    const { open, tick, click, heading, providers, step } = section(cloud());
+    open("Microsoft");
+    tick("Calendar");
+    click("Cancel");
+    expect(heading()).toBe("Connect a new account");
+    expect(providers()).toHaveLength(2);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Connect a Microsoft account",
+    );
+
+    open("Microsoft");
+    expect(step()?.grants).toEqual({
+      Mail: true,
+      Calendar: false,
+      OneDrive: false,
+    });
+    expect(sent).toEqual([]);
+    expect(window.open).not.toHaveBeenCalled();
   });
 
   it("says nothing while the core doesn't know", () => {
@@ -256,17 +332,19 @@ describe("connecting from Settings", () => {
       kind: "ready",
       providers: [{ provider: "google", grants: ["mail", "calendar"] }],
     };
-    const { ticked } = section(cloud([], older));
-    expect(ticked()).toEqual({ Google: { Mail: true, Calendar: true } });
+    const { lines, open, step } = section(cloud([], older));
+    expect(lines()).toEqual(["Google", "Mail, calendar"]);
+    open("Google");
+    expect(step()?.grants).toEqual({ Mail: true, Calendar: true });
   });
 
-  it("shows why a home can't connect, and no form", () => {
+  it("shows why a home can't connect, and no steps", () => {
     const why = "This home can't open its vault, so it connects nothing";
-    const { lines, ticked } = section(
+    const { lines, text } = section(
       cloud([connection()], { kind: "unavailable", why }),
     );
     expect(lines()).toContain(`${why}.`);
-    expect(ticked()).toBeNull();
+    expect(text()).not.toContain("Connect a new account");
     // Its connections show all the same.
     expect(lines()).toContain("user@example.com");
   });
@@ -288,71 +366,19 @@ describe("connecting from Settings", () => {
     expect(lines()).toEqual(["user@example.com", "Google · Mail"]);
   });
 
-  it("shows the step before the sign-in in the form's place", () => {
-    const { lines, buttons, ticked, tick, click } = section(cloud());
-    tick("Google", "Drive");
-    click("Continue with Google");
-    expect(ticked()).toBeNull();
-    expect(lines()).toEqual([
-      "Before you continue to Google",
-      "The agent can read your mail and write drafts, and always asks " +
-        "before it sends one.",
-      "The agent can read your calendar and change its events.",
-      "The agent can find and read your files, and add new ones. It never " +
-        "changes or deletes one.",
-      "The access goes to your cloud home, inside a confidential VM. " +
-        "Lexe's servers keep it only sealed and can't use it.",
-      "To answer you, the agent passes what it reads to the AI model, " +
-        "which runs in a hardware enclave at Tinfoil. Neither Tinfoil nor " +
-        "Lexe can read it.",
-      "Nothing you connect is used for ads or to train a model. You can " +
-        "disconnect in Settings at any time.",
-    ]);
-    expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
-    expect(sent).toEqual([]);
-    expect(window.open).not.toHaveBeenCalled();
-
-    click("Agree and continue");
-    expect(window.open).toHaveBeenCalledExactlyOnceWith(
-      "about:blank",
-      "_blank",
-    );
-    expect(sent).toEqual([
-      {
-        kind: "connect",
-        home: "cloud",
-        provider: "google",
-        grants: ["mail", "calendar", "files"],
-      },
-    ]);
-  });
-
-  it("goes back on Cancel to the form as it was ticked", () => {
-    const { ticked, tick, click, control } = section(cloud());
-    tick("Microsoft", "Calendar");
-    click("Continue with Microsoft");
-    click("Cancel");
-    expect(ticked()).toEqual({
-      Google: { Mail: true, Calendar: true, Drive: false },
-      Microsoft: { Mail: true, Calendar: false, OneDrive: false },
-    });
-    expect(document.activeElement).toBe(control("Continue with Microsoft"));
-    expect(sent).toEqual([]);
-    expect(window.open).not.toHaveBeenCalled();
-  });
-
-  it("shows the step for Connect again too, of the connection's grants", () => {
+  it("opens Connect again's step in the list's place, of the connection's grants", () => {
     const broken: ConnectionView = {
       ...connection({ kind: "broken", why: "Refused." }),
       provider: "microsoft",
       grants: ["calendar"],
     };
-    const { lines, buttons, click, control } = section(cloud([broken]));
+    const { heading, step, buttons, click, control } = section(cloud([broken]));
     click("Connect again");
-    expect(lines().slice(3, 5)).toEqual([
-      "Before you continue to Microsoft",
-      "The agent can read your calendar and change its events.",
-    ]);
+    expect(heading()).toBe("Connect user@example.com again");
+    expect(step()).toEqual({
+      prompt: "What your agent can use",
+      grants: { Calendar: null },
+    });
     expect(buttons()).toEqual([
       "Connect again",
       "Disconnect",
@@ -363,11 +389,12 @@ describe("connecting from Settings", () => {
 
     click("Cancel");
     expect(document.activeElement).toBe(control("Connect again"));
+    expect(heading()).toBe("Connect a new account");
     expect(buttons()).toEqual([
       "Connect again",
       "Disconnect",
-      "Continue with Google",
-      "Continue with Microsoft",
+      "Connect",
+      "Connect",
     ]);
     expect(sent).toEqual([]);
   });
@@ -382,15 +409,16 @@ describe("connecting from Settings", () => {
     expect(section(home).buttons()).toEqual(["Disconnect"]);
   });
 
-  it("shows the home's flow in the form's place", () => {
+  it("shows the home's flow in the steps' place", () => {
     const home = cloud();
     home.connect.flow = {
       provider: "google",
       grants: ["mail"],
       state: { kind: "starting" },
     };
-    const { lines, ticked } = section(home);
+    const { lines, providers, step } = section(home);
     expect(lines()).toContain("Opening the sign-in…");
-    expect(ticked()).toBeNull();
+    expect(providers()).toEqual([]);
+    expect(step()).toBeNull();
   });
 });

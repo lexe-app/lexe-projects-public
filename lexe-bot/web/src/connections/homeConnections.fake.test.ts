@@ -8,11 +8,18 @@ vi.mock("../ui/confirm", () => ({ confirmDialog: async () => true }));
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 10_000, interval: 10 });
 const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
-const PROVIDERS = [
-  "Continue with Google",
-  "Continue with Microsoft",
-  "Continue with Dropbox",
-];
+/** The first step: a row per provider, with what it connects. */
+const LIST = {
+  lines: [
+    "Google",
+    "Mail, calendar, Drive",
+    "Microsoft",
+    "Mail, calendar, OneDrive",
+    "Dropbox",
+    "Files",
+  ],
+  buttons: ["Connect", "Connect", "Connect"],
+};
 
 let unmountSection = () => {};
 afterEach(() => {
@@ -52,25 +59,32 @@ async function start(scenario: FakeScenario) {
       .click();
     flushSync();
   };
+  /** Clicks `provider`'s Connect. */
+  const open = (provider: string) => {
+    const name = `Connect a ${provider} account`;
+    target.querySelector<HTMLElement>(`[aria-label="${name}"]`)!.click();
+    flushSync();
+  };
   const untick = (grant: string) => {
-    const label = [...target.querySelectorAll("label")].find(
-      (l) => words(l) === grant,
-    )!;
-    label.querySelector("input")!.click();
+    [...target.querySelectorAll("fieldset label")]
+      .find((row) => words(row.querySelector(".name")!) === grant)!
+      .querySelector("input")!
+      .click();
     flushSync();
   };
   const flow = () => home().connect.flow?.state.kind;
-  return { views, home, show, click, untick, flow };
+  return { views, home, show, click, open, untick, flow };
 }
 
 describe("a home's connections in Settings, on the fake", () => {
-  it("connects mail at Google from the form", {
+  it("connects mail at Google from the steps", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, untick, flow } = await start("connections_none");
-    expect(show()).toEqual({ lines: [], buttons: PROVIDERS });
+    const { home, show, click, open, untick, flow } =
+      await start("connections_none");
+    expect(show()).toEqual(LIST);
+    open("Google");
     untick("Calendar");
-    click("Continue with Google");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("open"));
     expect(show().lines).toContain("Finish signing in at Google.");
@@ -84,9 +98,9 @@ describe("a home's connections in Settings, on the fake", () => {
   it("connects files at Dropbox, which asks for nothing more", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, flow } = await start("connections_none");
-    expect(show().buttons).toContain("Continue with Dropbox");
-    click("Continue with Dropbox");
+    const { home, show, click, open, flow } = await start("connections_none");
+    show();
+    open("Dropbox");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("open"));
     expect(show().lines).toContain("Finish signing in at Dropbox.");
@@ -123,8 +137,9 @@ describe("a home's connections in Settings, on the fake", () => {
         "user@example.com",
         "Google · Mail and calendar",
         "Google refused the grant: connect the account again.",
+        ...LIST.lines,
       ],
-      buttons: ["Connect again", "Disconnect", ...PROVIDERS],
+      buttons: ["Connect again", "Disconnect", ...LIST.buttons],
     });
     const { id } = home().connections[0];
 
@@ -136,8 +151,8 @@ describe("a home's connections in Settings, on the fake", () => {
       { id, state: { kind: "connected" } },
     ]);
     expect(show()).toEqual({
-      lines: ["user@example.com", "Google · Mail and calendar"],
-      buttons: ["Disconnect", ...PROVIDERS],
+      lines: ["user@example.com", "Google · Mail and calendar", ...LIST.lines],
+      buttons: ["Disconnect", ...LIST.buttons],
     });
   });
 
@@ -157,15 +172,16 @@ describe("a home's connections in Settings, on the fake", () => {
       "user@example.com",
       "Google · Mail and calendar",
       "Disconnected",
+      ...LIST.lines,
     ]);
   });
 
   it("says where to remove lexe.bot once Microsoft's is disconnected", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, flow } = await start("connections_none");
+    const { home, show, click, open, flow } = await start("connections_none");
     show();
-    click("Continue with Microsoft");
+    open("Microsoft");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("connected"));
 
@@ -183,6 +199,7 @@ describe("a home's connections in Settings, on the fake", () => {
       "Microsoft · Mail and calendar",
       "Disconnected here. Microsoft may still list lexe.bot: Remove it at " +
         "Microsoft",
+      ...LIST.lines,
     ]);
   });
 
@@ -196,10 +213,10 @@ describe("a home's connections in Settings, on the fake", () => {
     });
     click("Cancel");
     await until(() => expect(flow()).toBeUndefined());
-    expect(show().buttons).toEqual(PROVIDERS);
+    expect(show()).toEqual(LIST);
   });
 
-  it("says why a home can't connect, with no form", {
+  it("says why a home can't connect, with no steps", {
     timeout: 30_000,
   }, async () => {
     const { home, show } = await start("connections_unavailable");
@@ -214,34 +231,37 @@ describe("a home's connections in Settings, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { show } = await start("offer_waiting");
-    expect(show()).toEqual({ lines: [], buttons: PROVIDERS });
+    expect(show()).toEqual(LIST);
   });
 
-  it("says why a flow failed, with the form again", {
+  it("says why a flow failed, with the list again", {
     timeout: 30_000,
   }, async () => {
-    const { show, click, flow } = await start("connection_fails");
+    const { show, click, open, flow } = await start("connection_fails");
     show();
-    click("Continue with Microsoft");
+    open("Microsoft");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("failed"));
     expect(show()).toEqual({
-      lines: ["You said no at Microsoft, so nothing was connected."],
-      buttons: PROVIDERS,
+      lines: [
+        "You said no at Microsoft, so nothing was connected.",
+        ...LIST.lines,
+      ],
+      buttons: LIST.buttons,
     });
   });
 
-  it("says a sign-in expired, with the form again", {
+  it("says a sign-in expired, with the list again", {
     timeout: 30_000,
   }, async () => {
-    const { show, click, flow } = await start("connection_expires");
+    const { show, click, open, flow } = await start("connection_expires");
     show();
-    click("Continue with Google");
+    open("Google");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("expired"));
     expect(show()).toEqual({
-      lines: ["The sign-in expired."],
-      buttons: PROVIDERS,
+      lines: ["The sign-in expired.", ...LIST.lines],
+      buttons: LIST.buttons,
     });
   });
 

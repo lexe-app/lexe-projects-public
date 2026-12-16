@@ -1,6 +1,6 @@
 // What a home's connections to the user's mail, calendar and files show:
-// the flow that connects one, as an offer's card and Settings both show it,
-// and each home's connections in Settings.
+// the steps and the flow that connect one, as an offer's card and Settings
+// both show them, and each home's connections in Settings.
 
 import 'dart:async' show unawaited;
 
@@ -28,21 +28,28 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/connections.dart'
     show
-        continueWith,
-        disclosure,
+        ConnectStep,
+        chooses,
+        disclosed,
         disconnectLines,
         disconnectedHere,
         firstAsked,
         flowLine,
         grantLabel,
+        grantsLine,
+        grantsPrompt,
         grantsWords,
+        newAccount,
         nothingToConnect,
+        offerLine,
         privacyPolicy,
         providerName,
         providersOf,
         sentence,
-        startsAgain;
-import 'package:lexe_bot/style.dart' show Fonts, LxColors, LxPalette, Space;
+        startsAgain,
+        stepTitle;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, smallButton;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
@@ -124,38 +131,203 @@ class ConnectFlowStatus extends StatelessWidget {
   }
 }
 
-/// The step before `provider`'s sign-in, in place of the button that asked
-/// for it: what connecting `grants` to `home` gives, and who gets it. Only
-/// "Agree and continue" sends the `connect` whose sign-in the app then
-/// opens. It and Cancel both `close` the step.
-class ConnectDisclosure extends StatefulWidget {
-  const ConnectDisclosure({
+/// Connecting an account in two steps, under one heading and in one box,
+/// which stay in place as the step changes and only their words do. First a
+/// row per provider in `providers`, with what it can connect and Connect;
+/// then `step`, in the list's place: a row per grant, which the user ticks
+/// where there is a choice, what every connection gives and who gets it, and
+/// "Agree and continue", which sends the `connect` whose sign-in the app then
+/// opens. Connect, Cancel and "Agree and continue" each `show` a step, or
+/// none.
+class ConnectSteps extends StatelessWidget {
+  const ConnectSteps({
     super.key,
     required this.home,
-    required this.provider,
-    required this.grants,
+    this.providers = const [],
+    required this.step,
+    this.asked = _firstAsked,
+    this.tick,
+    required this.show,
     required this.dispatch,
-    required this.close,
+    this.reveal = false,
   });
 
   final String home;
-  final ConnectionProvider provider;
-  final List<Grant> grants;
+  final List<ConnectableProvider> providers;
+  final ConnectStep? step;
+
+  /// What a provider's step ticks.
+  final List<Grant> Function(ConnectStep step) asked;
+  final void Function(ConnectStep step, Grant grant, bool on)? tick;
+  final ValueChanged<ConnectStep?> show;
   final ValueChanged<Intent> dispatch;
-  final VoidCallback close;
+
+  /// Whether a step scrolls its buttons into view as it opens, as in a chat,
+  /// where it may open below what shows, or under a phone's keyboard. Else it
+  /// stays where the list was.
+  final bool reveal;
+
+  static List<Grant> _firstAsked(ConnectStep step) => firstAsked(step.grants);
 
   @override
-  State<ConnectDisclosure> createState() => _ConnectDisclosureState();
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final step = this.step;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            step == null ? newAccount : stepTitle(step),
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size200,
+              fontVariations: [Fonts.weightMedium],
+              height: 1.25,
+            ),
+          ),
+        ),
+        const SizedBox(height: Space.s200),
+        if (step == null)
+          _Box(
+            rows: [
+              for (final provider in this.providers)
+                _ProviderRow(
+                  provider: provider,
+                  connect: () => this.show((
+                    provider: provider.provider,
+                    grants: provider.grants,
+                    again: null,
+                  )),
+                ),
+            ],
+          )
+        else
+          _Step(
+            step: step,
+            asking: chooses(step) ? this.asked(step) : step.grants,
+            tick: this.tick,
+            reveal: this.reveal,
+            agree: (grants) {
+              this.dispatch(
+                ConnectIntent(
+                  home: this.home,
+                  provider: step.provider,
+                  grants: grants,
+                ),
+              );
+              this.show(null);
+            },
+            cancel: () => this.show(null),
+          ),
+      ],
+    );
+  }
 }
 
-class _ConnectDisclosureState extends State<ConnectDisclosure> {
+/// The steps' box, the same in both: `rows`, ruled apart.
+class _Box extends StatelessWidget {
+  const _Box({required this.rows});
+
+  final List<Widget> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    // A Material of its own, so that a row's ink keeps to its corners.
+    return Material(
+      type: MaterialType.transparency,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: p.border),
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, row) in this.rows.indexed) ...[
+            if (i > 0) Divider(height: 1, thickness: 1, color: p.border),
+            Padding(padding: _Box.padding, child: row),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Each row's, in both steps.
+  static const EdgeInsets padding = EdgeInsets.symmetric(
+    horizontal: Space.s400,
+    vertical: Space.s300,
+  );
+}
+
+/// A provider, what it can connect, and Connect.
+class _ProviderRow extends StatelessWidget {
+  const _ProviderRow({required this.provider, required this.connect});
+
+  final ConnectableProvider provider;
+  final VoidCallback connect;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final name = providerName(this.provider.provider);
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(name, style: _nameStyle(p)),
+              Text(
+                grantsLine(this.provider.provider, this.provider.grants),
+                style: _lineStyle(p),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: Space.s300),
+        OutlinedButton(
+          onPressed: this.connect,
+          style: smallButton,
+          child: Text("Connect", semanticsLabel: "Connect a $name account"),
+        ),
+      ],
+    );
+  }
+}
+
+/// A step, in the list's place: its box of grants, `asking` ticked, then
+/// what every connection gives and who gets it, and its buttons.
+class _Step extends StatefulWidget {
+  const _Step({
+    required this.step,
+    required this.asking,
+    required this.tick,
+    required this.reveal,
+    required this.agree,
+    required this.cancel,
+  });
+
+  final ConnectStep step;
+  final List<Grant> asking;
+  final void Function(ConnectStep step, Grant grant, bool on)? tick;
+  final bool reveal;
+  final ValueChanged<List<Grant>> agree;
+  final VoidCallback cancel;
+
+  @override
+  State<_Step> createState() => _StepState();
+}
+
+class _StepState extends State<_Step> {
   final GlobalKey buttons = GlobalKey();
 
   @override
   void initState() {
     super.initState();
-    // In a chat scrolled up, or under a phone's keyboard, the step may open
-    // below what shows, so it scrolls its buttons into view.
+    if (!this.widget.reveal) return;
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => this.buttons.currentContext?.findRenderObject()?.showOnScreen(),
     );
@@ -164,39 +336,40 @@ class _ConnectDisclosureState extends State<ConnectDisclosure> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final step = this.widget;
-    final (:title, :lines) = disclosure(step.provider, step.grants);
-    final style = Fonts.fontUI.copyWith(
-      color: p.fgSecondary,
-      fontSize: Fonts.size200,
-      height: 1.35,
-    );
+    final step = this.widget.step;
+    final asking = this.widget.asking;
+    final tick = chooses(step) ? this.widget.tick : null;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Semantics(
-          header: true,
-          child: Text(
-            title,
-            style: style.copyWith(
-              color: p.foreground,
-              fontVariations: [Fonts.weightMedium],
-            ),
-          ),
+        _Box(
+          rows: [
+            Text(grantsPrompt(step), style: _lineStyle(p)),
+            for (final grant in step.grants)
+              _GrantRow(
+                provider: step.provider,
+                grant: grant,
+                ticked: tick == null ? null : asking.contains(grant),
+                tick: tick == null ? null : (on) => tick(step, grant, on),
+              ),
+          ],
         ),
-        for (final line in lines)
+        for (final line in disclosed)
           Padding(
-            padding: const EdgeInsets.only(top: Space.s200),
-            child: Text(line, style: style),
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: Text(line, style: _lineStyle(p)),
           ),
-        TextButton(
-          onPressed: () => unawaited(openLink(privacyPolicy)),
-          style: TextButton.styleFrom(
-            foregroundColor: p.link,
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(0, 36),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () => unawaited(openLink(privacyPolicy)),
+            style: TextButton.styleFrom(
+              foregroundColor: p.link,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(0, 36),
+            ),
+            child: const Text("Privacy policy"),
           ),
-          child: const Text("Privacy policy"),
         ),
         Padding(
           key: this.buttons,
@@ -206,21 +379,14 @@ class _ConnectDisclosureState extends State<ConnectDisclosure> {
             runSpacing: Space.s200,
             children: [
               FilledButton(
-                onPressed: () {
-                  step.dispatch(
-                    ConnectIntent(
-                      home: step.home,
-                      provider: step.provider,
-                      grants: step.grants,
-                    ),
-                  );
-                  step.close();
-                },
+                onPressed: asking.isEmpty
+                    ? null
+                    : () => this.widget.agree(asking),
                 style: smallButton,
                 child: const Text("Agree and continue"),
               ),
               TextButton(
-                onPressed: step.close,
+                onPressed: this.widget.cancel,
                 style: smallButton,
                 child: const Text("Cancel"),
               ),
@@ -232,10 +398,103 @@ class _ConnectDisclosureState extends State<ConnectDisclosure> {
   }
 }
 
+/// A grant in a step's box: its tick where the user chooses, its icon and
+/// name, and what the agent can do with it. The whole row ticks.
+class _GrantRow extends StatelessWidget {
+  const _GrantRow({
+    required this.provider,
+    required this.grant,
+    required this.ticked,
+    required this.tick,
+  });
+
+  final ConnectionProvider provider;
+  final Grant grant;
+
+  /// Whether it is ticked, or null where the user has no choice.
+  final bool? ticked;
+  final ValueChanged<bool>? tick;
+
+  /// A tick's size, at the least density, and the icon's.
+  static const double tickSize = 24;
+  static const double iconSize = 16;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final ticked = this.ticked;
+    final tick = this.tick;
+    final icon = switch (this.grant) {
+      Grant.mail => LxIcons.mail,
+      Grant.calendar => LxIcons.calendar,
+      Grant.files => LxIcons.folder,
+    };
+    final row = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (ticked != null) ...[
+              Checkbox(
+                value: ticked,
+                onChanged: tick == null ? null : (on) => tick(on ?? false),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: const VisualDensity(
+                  horizontal: VisualDensity.minimumDensity,
+                  vertical: VisualDensity.minimumDensity,
+                ),
+              ),
+              const SizedBox(width: Space.s200),
+            ],
+            Icon(icon, size: iconSize, color: p.fgSecondary),
+            const SizedBox(width: Space.s200),
+            Expanded(
+              child: Text(
+                grantLabel(this.provider, this.grant),
+                style: _nameStyle(p),
+              ),
+            ),
+          ],
+        ),
+        // Under the name.
+        Padding(
+          padding: EdgeInsets.only(
+            left:
+                (ticked != null ? tickSize + Space.s200 : 0) +
+                iconSize +
+                Space.s200,
+          ),
+          child: Text(offerLine(this.grant), style: _lineStyle(p)),
+        ),
+      ],
+    );
+    if (ticked == null || tick == null) return row;
+    return MergeSemantics(
+      child: InkWell(onTap: () => tick(!ticked), child: row),
+    );
+  }
+}
+
+/// A provider's or a grant's name in the steps' box.
+TextStyle _nameStyle(LxPalette p) => Fonts.fontUI.copyWith(
+  color: p.foreground,
+  fontSize: Fonts.size200,
+  fontVariations: [Fonts.weightMedium],
+  height: 1.35,
+);
+
+/// A quiet line in the steps' box, and under it.
+TextStyle _lineStyle(LxPalette p) => Fonts.fontUI.copyWith(
+  color: p.fgSecondary,
+  fontSize: Fonts.size200,
+  height: 1.35,
+);
+
 /// A home's connections, under it in Settings: each with what its state
-/// lets the user do, the home's flow, and a form that connects more at each
-/// provider the home connects at. With nothing to show, a line says so. A
-/// flow starts from the step before its sign-in, in the form's place.
+/// lets the user do, the home's flow, and the steps that connect a new
+/// account at each provider the home connects at. With nothing to show, a
+/// line says so. Connect again opens the step before its sign-in in the new
+/// account's place.
 class HomeConnections extends StatefulWidget {
   const HomeConnections({
     super.key,
@@ -251,25 +510,26 @@ class HomeConnections extends StatefulWidget {
 }
 
 class _HomeConnectionsState extends State<HomeConnections> {
-  /// What the user ticked at each provider, once they tick a chip there.
+  /// What the user ticked at each provider, once they tick there.
   final Map<ConnectionProvider, List<Grant>> ticked = {};
 
-  /// What the step before a sign-in asks for, while it shows.
-  ({ConnectionProvider provider, List<Grant> grants})? asking;
+  /// The step before a sign-in, while it shows.
+  ConnectStep? step;
 
-  void ask(ConnectionProvider provider, List<Grant> grants) =>
-      this.setState(() => this.asking = (provider: provider, grants: grants));
+  void show(ConnectStep? step) => this.setState(() => this.step = step);
 
-  /// What a provider's button asks for.
-  List<Grant> asked(ConnectableProvider p) =>
-      this.ticked[p.provider] ?? firstAsked(p.grants);
+  /// What a provider's step ticks.
+  List<Grant> asked(ConnectStep step) =>
+      this.ticked[step.provider] ?? firstAsked(step.grants);
 
-  void tick(ConnectableProvider p, Grant grant, bool on) {
-    final was = this.asked(p);
-    this.ticked[p.provider] = [
-      for (final g in p.grants)
-        if (g == grant ? on : was.contains(g)) g,
-    ];
+  void tick(ConnectStep step, Grant grant, bool on) {
+    final was = this.asked(step);
+    this.setState(
+      () => this.ticked[step.provider] = [
+        for (final g in step.grants)
+          if (g == grant ? on : was.contains(g)) g,
+      ],
+    );
   }
 
   @override
@@ -312,7 +572,11 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 home: home.id,
                 connection: connection,
                 connectAgain: starts && connectsAt(connection.provider)
-                    ? () => this.ask(connection.provider, connection.grants)
+                    ? () => this.show((
+                        provider: connection.provider,
+                        grants: connection.grants,
+                        again: connection.address,
+                      ))
                     : null,
                 dispatch: this.widget.dispatch,
               ),
@@ -331,21 +595,18 @@ class _HomeConnectionsState extends State<HomeConnections> {
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(why, style: secondary),
             ),
-          if (this.asking case (:final provider, :final grants) when starts)
+          if (starts && providers != null && providers.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
-              child: ConnectDisclosure(
+              child: ConnectSteps(
                 home: home.id,
-                provider: provider,
-                grants: grants,
+                providers: providers,
+                step: this.step,
+                asked: this.asked,
+                tick: this.tick,
+                show: this.show,
                 dispatch: this.widget.dispatch,
-                close: () => this.setState(() => this.asking = null),
               ),
-            )
-          else if (starts && providers != null && providers.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: this.form(providers),
             ),
           if (nothing)
             Padding(
@@ -354,43 +615,6 @@ class _HomeConnectionsState extends State<HomeConnections> {
             ),
         ],
       ),
-    );
-  }
-
-  /// A row per provider: its button, and a chip per grant where it grants
-  /// more than one.
-  Widget form(List<ConnectableProvider> providers) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text("Connect", style: Fonts.fontUI.copyWith(fontSize: Fonts.size200)),
-        for (final p in providers)
-          Padding(
-            padding: const EdgeInsets.only(top: Space.s200),
-            child: Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: Space.s200,
-              runSpacing: Space.s100,
-              children: [
-                OutlinedButton(
-                  onPressed: this.asked(p).isEmpty
-                      ? null
-                      : () => this.ask(p.provider, this.asked(p)),
-                  style: smallButton,
-                  child: Text(continueWith(p.provider)),
-                ),
-                if (p.grants.length > 1)
-                  for (final grant in p.grants)
-                    FilterChip(
-                      label: Text(grantLabel(p.provider, grant)),
-                      selected: this.asked(p).contains(grant),
-                      onSelected: (on) =>
-                          this.setState(() => this.tick(p, grant, on)),
-                    ),
-              ],
-            ),
-          ),
-      ],
     );
   }
 }
@@ -408,7 +632,7 @@ class _Connection extends StatelessWidget {
   final String home;
   final ConnectionView connection;
 
-  /// Shows the step before a sign-in that connects it again: a broken
+  /// Opens the step before a sign-in that connects it again: a broken
   /// connection's "Connect again", while the home can start a flow at its
   /// provider.
   final VoidCallback? connectAgain;

@@ -9,17 +9,21 @@ import type {
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
 import {
+  type ConnectStep,
   canConnect,
+  chooses,
   connectable,
   connectionLine,
   connectionSummary,
-  disclosure,
   disconnectDialog,
   firstAsked,
   flowPanel,
   grantLabel,
   grantsIcon,
+  grantsLine,
+  grantsPrompt,
   grantsWords,
+  stepTitle,
 } from "./connections";
 
 /** What a home connects at Microsoft. */
@@ -201,45 +205,56 @@ describe("a connection, in Settings", () => {
 });
 
 describe("the step before a sign-in", () => {
-  const WHY_AND_WHO = [
-    "The access goes to your cloud home, inside a confidential VM. Lexe's " +
-      "servers keep it only sealed and can't use it.",
-    "To answer you, the agent passes what it reads to the AI model, which " +
-      "runs in a hardware enclave at Tinfoil. Neither Tinfoil nor Lexe can " +
-      "read it.",
-    "Nothing you connect is used for ads or to train a model. You can " +
-      "disconnect in Settings at any time.",
-  ];
-
-  it("says what one grant gives, then who gets it", () => {
-    expect(disclosure("google", ["calendar"])).toEqual({
-      title: "Before you continue to Google",
-      lines: [
-        "The agent can read your calendar and change its events.",
-        ...WHY_AND_WHO,
-      ],
-    });
+  const step = (change: Partial<ConnectStep> = {}): ConnectStep => ({
+    provider: "google",
+    grants: ["mail", "calendar", "files"],
+    again: null,
+    opener: "button",
+    ...change,
   });
 
-  it("says what each of several gives, in the order lists name them", () => {
-    const { title, lines } = disclosure("microsoft", ["files", "mail"]);
-    expect(title).toBe("Before you continue to Microsoft");
-    expect(lines).toEqual([
-      "The agent can read your mail and write drafts, and always asks " +
-        "before it sends one.",
-      "The agent can find and read your files, and add new ones. It never " +
-        "changes or deletes one.",
-      ...WHY_AND_WHO,
-    ]);
+  it("is headed by the account it connects", () => {
+    expect(stepTitle(step())).toBe("Connect a Google account");
+    expect(stepTitle(step({ provider: "microsoft" }))).toBe(
+      "Connect a Microsoft account",
+    );
+    expect(stepTitle(step({ again: "user@example.com" }))).toBe(
+      "Connect user@example.com again",
+    );
+  });
+
+  it("asks what the agent can use where there is a choice", () => {
+    expect(chooses(step())).toBe(true);
+    expect(grantsPrompt(step())).toBe("What can your agent use?");
+  });
+
+  it("says what it can use for one grant, or an account again", () => {
+    for (const fixed of [
+      step({ provider: "dropbox", grants: ["files"] }),
+      step({ again: "user@example.com", grants: ["mail", "calendar"] }),
+    ]) {
+      expect(chooses(fixed)).toBe(false);
+      expect(grantsPrompt(fixed)).toBe("What your agent can use");
+    }
   });
 });
 
-describe("the form's boxes at a provider", () => {
+describe("a provider's grants", () => {
   it("name its drive for files", () => {
     expect(grantLabel("google", "files")).toBe("Drive");
     expect(grantLabel("microsoft", "files")).toBe("OneDrive");
     expect(grantLabel("dropbox", "files")).toBe("Files");
     expect(grantLabel("microsoft", "calendar")).toBe("Calendar");
+  });
+
+  it("show in a provider's row, in the order lists name them", () => {
+    expect(grantsLine("google", ["files", "mail", "calendar"])).toBe(
+      "Mail, calendar, Drive",
+    );
+    expect(grantsLine("microsoft", ["mail", "calendar", "files"])).toBe(
+      "Mail, calendar, OneDrive",
+    );
+    expect(grantsLine("dropbox", ["files"])).toBe("Files");
   });
 
   it("ask for all but files at first, or a provider's one grant", () => {

@@ -68,26 +68,44 @@ export const PRIVACY_POLICY = "https://lexe.bot/privacy";
 export const TERMS = "https://lexe.bot/terms";
 
 /**
- * What the step before `provider`'s sign-in says of connecting `grants`:
- * what the agent can do with each, then who keeps the access and where what
- * the agent reads goes, as Google asks before its consent screen.
+ * The step before a sign-in at `provider`, as Google asks before its
+ * consent screen: a row per grant in `grants`, which the user ticks where
+ * there is a choice, then what every connection gives and who gets it.
+ * `again`, the address of the connection it connects again, asks for its
+ * grants alone.
  */
-export function disclosure(
-  provider: ConnectionProvider,
-  grants: readonly Grant[],
-): { title: string; lines: string[] } {
-  const does = GRANTS.filter((grant) => grants.includes(grant));
-  return {
-    title: `Before you continue to ${providerName(provider)}`,
-    lines: [...does.map((grant) => OFFERS[grant].does), ...DISCLOSED],
-  };
+export type ConnectStep = {
+  provider: ConnectionProvider;
+  grants: Grant[];
+  again: string | null;
+  /** The id of the button that opened it, which Cancel focuses. */
+  opener: string;
+};
+
+/** Whether `step` lets the user choose among its grants. */
+export function chooses(step: ConnectStep): boolean {
+  return !step.again && step.grants.length > 1;
+}
+
+/** The heading of the choices that connect a new account. */
+export const NEW_ACCOUNT = "Connect a new account";
+
+/** A step's heading, in the new account's heading's place. */
+export function stepTitle({ provider, again }: ConnectStep): string {
+  if (again) return `Connect ${again} again`;
+  return `Connect a ${providerName(provider)} account`;
+}
+
+/** What a step's box says above its grants. */
+export function grantsPrompt(step: ConnectStep): string {
+  return chooses(step) ? "What can your agent use?" : "What your agent can use";
 }
 
 /**
  * What the step says of every connection. Only a cloud home connects, and
  * its model is Tinfoil's, behind its host's checker.
  */
-const DISCLOSED = [
+export const DISCLOSED = [
   "The access goes to your cloud home, inside a confidential VM. Lexe's " +
     "servers keep it only sealed and can't use it.",
   "To answer you, the agent passes what it reads to the AI model, which " +
@@ -166,17 +184,30 @@ export function grantsIcon(grants: readonly Grant[]) {
   return OFFERS[first].icon;
 }
 
-/** A grant's checkbox at `provider`, which names its drive for files. */
+/** A grant's name at `provider`, which names its drive for files. */
 export function grantLabel(provider: ConnectionProvider, grant: Grant) {
   if (grant !== "files") return grantsWords([grant]);
   if (provider === "google") return "Drive";
   return provider === "microsoft" ? "OneDrive" : "Files";
 }
 
+/** What `provider` can connect, as its row says: `Mail, calendar, Drive`. */
+export function grantsLine(
+  provider: ConnectionProvider,
+  grants: readonly Grant[],
+): string {
+  return GRANTS.filter((grant) => grants.includes(grant))
+    .map((grant, i) => {
+      const label = grantLabel(provider, grant);
+      return i && grant !== "files" ? label.toLowerCase() : label;
+    })
+    .join(", ");
+}
+
 /**
- * What the form asks a provider for until the user ticks a box there: its
- * one grant, else all but files, which the user ticks to let the agent in
- * their drive.
+ * What a provider's step asks for until the user ticks there: its one
+ * grant, else all but files, which the user ticks to let the agent in their
+ * drive.
  */
 export function firstAsked(grants: readonly Grant[]): Grant[] {
   if (grants.length === 1) return [...grants];

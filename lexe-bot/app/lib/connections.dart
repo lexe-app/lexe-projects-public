@@ -38,7 +38,7 @@ String grantsWords(List<Grant> grants) {
   return "${said[0].toUpperCase()}${said.substring(1)}";
 }
 
-/// A grant's chip at `provider`, which names its drive for files.
+/// A grant's name at `provider`, which names its drive for files.
 String grantLabel(ConnectionProvider provider, Grant grant) =>
     switch ((provider, grant)) {
       (ConnectionProvider.google, Grant.files) => "Drive",
@@ -46,9 +46,18 @@ String grantLabel(ConnectionProvider provider, Grant grant) =>
       _ => grantsWords([grant]),
     };
 
-/// What the form asks a provider for until the user ticks a chip there: its
-/// one grant, else all but files, which the user ticks to let the agent in
-/// their drive.
+/// What `grants` at `provider` give, as the list of providers says it:
+/// "Mail, calendar, Drive", "Files"…
+String grantsLine(ConnectionProvider provider, List<Grant> grants) => [
+  for (final (i, grant) in Grant.values.where(grants.contains).indexed)
+    i > 0 && grant != Grant.files
+        ? grantLabel(provider, grant).toLowerCase()
+        : grantLabel(provider, grant),
+].join(", ");
+
+/// What a provider's step asks for until the user ticks there: its one
+/// grant, else all but files, which the user ticks to let the agent in their
+/// drive.
 List<Grant> firstAsked(List<Grant> grants) => grants.length == 1
     ? grants
     : [
@@ -74,7 +83,7 @@ String offerLine(Grant grant) => switch (grant) {
         "changes or deletes one.",
 };
 
-/// The button that shows the step before a sign-in at `provider`.
+/// The offer's button that shows the step before a sign-in at `provider`.
 String continueWith(ConnectionProvider provider) =>
     "Continue with ${providerName(provider)}";
 
@@ -85,24 +94,36 @@ const String privacyPolicy = "https://lexe.bot/privacy";
 /// lexe.bot's terms, which the sign-up form links to.
 const String terms = "https://lexe.bot/terms";
 
-/// What the step before `provider`'s sign-in says of connecting `grants`:
-/// what the agent can do with each, then who keeps the access and where what
-/// the agent reads goes, as Google asks before its consent screen.
-({String title, List<String> lines}) disclosure(
+/// The step before a sign-in at `provider`, as Google asks before its
+/// consent screen: a row per grant in `grants`, which the user ticks where
+/// there is a choice, then what every connection gives and who gets it.
+/// `again`, the address of the connection it connects again, asks for its
+/// grants alone.
+typedef ConnectStep = ({
   ConnectionProvider provider,
   List<Grant> grants,
-) => (
-  title: "Before you continue to ${providerName(provider)}",
-  lines: [
-    for (final grant in Grant.values)
-      if (grants.contains(grant)) offerLine(grant),
-    ..._disclosed,
-  ],
-);
+  String? again,
+});
+
+/// Whether `step` lets the user choose among its grants.
+bool chooses(ConnectStep step) => step.again == null && step.grants.length > 1;
+
+/// The heading of the choices that connect a new account.
+const String newAccount = "Connect a new account";
+
+/// A step's heading, in the new account's heading's place.
+String stepTitle(ConnectStep step) => switch (step.again) {
+  final again? => "Connect $again again",
+  null => "Connect a ${providerName(step.provider)} account",
+};
+
+/// What a step's box says above its grants.
+String grantsPrompt(ConnectStep step) =>
+    chooses(step) ? "What can your agent use?" : "What your agent can use";
 
 /// What the step says of every connection. Only a cloud home connects, and
 /// its model is Tinfoil's, behind its host's checker.
-const List<String> _disclosed = [
+const List<String> disclosed = [
   "The access goes to your cloud home, inside a confidential VM. Lexe's "
       "servers keep it only sealed and can't use it.",
   "To answer you, the agent passes what it reads to the AI model, which "

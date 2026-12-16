@@ -9,40 +9,36 @@ import type {
 import { dispatch } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
+import ConnectSteps from "./ConnectSteps.svelte";
 import {
+  type ConnectStep,
   canConnect,
   connectable,
   connectionLine,
   connectionSummary,
   disconnectDialog,
   firstAsked,
-  grantLabel,
   grantsIcon,
-  providerName,
 } from "./connections";
-import Disclosure from "./Disclosure.svelte";
 import HomeFlow from "./HomeFlow.svelte";
 
 /**
  * A home's connections to the user's mail, calendar and files, in Settings:
- * each with its state and what can be done with it, and the form that
- * connects more, or why the home can't. A flow starts from the step before
- * its sign-in, which shows in the form's place.
+ * each with its state and what can be done with it, then the steps that
+ * connect a new account, or why the home can't. Connect again opens the
+ * step before its sign-in in the new account's place.
  */
 let { home }: { home: HomeView } = $props();
 
 const id = $props.id();
 const can = $derived(connectable(home));
-/** What the user ticked at each provider, once they tick a box there. */
+const providers = $derived(can?.kind === "ready" ? can.providers : []);
+/** What the user ticked at each provider, once they tick there. */
 const ticked = $state<Partial<Record<ConnectionProvider, Grant[]>>>({});
-/** What the step before a sign-in asks for, and the button that asked. */
-let asking = $state.raw<{
-  provider: ConnectionProvider;
-  grants: Grant[];
-  opener: string;
-} | null>(null);
+/** The step before a sign-in, while it shows. */
+let step = $state.raw<ConnectStep | null>(null);
 
-/** What a provider's button asks for. */
+/** What a provider's step ticks. */
 function asked(p: ConnectableProvider): Grant[] {
   return ticked[p.provider] ?? firstAsked(p.grants);
 }
@@ -92,9 +88,10 @@ async function disconnect(connection: ConnectionView) {
                   id={opener}
                   class="secondary sm"
                   onclick={() =>
-                    (asking = {
+                    (step = {
                       provider: connection.provider,
                       grants: connection.grants,
+                      again: connection.address,
                       opener,
                     })}
                 >
@@ -116,46 +113,10 @@ async function disconnect(connection: ConnectionView) {
   {/if}
   <HomeFlow home={home.id} flow={home.connect.flow}>
     {#snippet choices()}
-      {#if asking}
-        <Disclosure home={home.id} {...asking} close={() => (asking = null)} />
-      {:else if can?.kind === "unavailable"}
+      {#if can?.kind === "unavailable"}
         <p class="hint">{can.why}</p>
-      {:else if can?.providers.length}
-        <fieldset class="connect">
-          <legend>Connect</legend>
-          {#each can.providers as p (p.provider)}
-            {@const grants = asked(p)}
-            {@const name = providerName(p.provider)}
-            {@const opener = `${id}-${p.provider}`}
-            <fieldset class="provider" aria-label={name}>
-              <button
-                type="button"
-                id={opener}
-                class="secondary sm"
-                disabled={!grants.length}
-                onclick={() =>
-                  (asking = { provider: p.provider, grants, opener })}
-              >
-                Continue with {name}
-              </button>
-              <!-- A provider with one grant needs no box. -->
-              {#if p.grants.length > 1}
-                <div class="checks">
-                  {#each p.grants as grant (grant)}
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        checked={grants.includes(grant)}
-                        onchange={(e) => tick(p, grant, e.currentTarget.checked)}
-                      />
-                      {grantLabel(p.provider, grant)}
-                    </label>
-                  {/each}
-                </div>
-              {/if}
-            </fieldset>
-          {/each}
-        </fieldset>
+      {:else if providers.length}
+        <ConnectSteps home={home.id} {providers} {asked} {tick} bind:step />
       {:else if can && !home.connections.length}
         <p class="hint">This home can't connect mail, calendar or files.</p>
       {/if}
@@ -170,6 +131,7 @@ async function disconnect(connection: ConnectionView) {
     gap: var(--space-3);
     padding-top: var(--space-3);
     border-top: 1px solid var(--border);
+    container: connections / inline-size;
   }
 
   h4 {
@@ -186,21 +148,21 @@ async function disconnect(connection: ConnectionView) {
     list-style: none;
   }
 
+  /* The icon, the words, then the buttons; under the words on a phone. */
   li {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: var(--space-2) var(--space-3);
-    align-items: flex-start;
+    align-items: start;
   }
 
   li > :global(svg) {
-    margin-top: 0.2rem;
+    margin-top: 0.15rem;
     color: var(--text-muted);
   }
 
   .text {
-    flex: 1;
-    min-width: 12rem;
+    text-wrap: pretty;
   }
 
   .address {
@@ -209,58 +171,58 @@ async function disconnect(connection: ConnectionView) {
     overflow-wrap: anywhere;
   }
 
-  .actions,
-  .checks {
+  /* Centred on the address, and Disconnect's word, past its padding and
+     border, on the edge the steps' box keeps. */
+  .actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+    justify-content: flex-end;
+    margin-top: calc((var(--fs-sm) * 1.5 - 2rem) / 2);
   }
 
   .disconnect {
     color: var(--bad);
   }
 
-  /* A row per provider: its button, then its ticks in a column of their
-     own. */
-  .connect,
-  .provider {
-    display: grid;
-    gap: var(--space-2) var(--space-4);
-    align-items: center;
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
+  .disconnect:last-child {
+    margin-right: calc(-1px - var(--space-3));
   }
 
-  .connect {
-    grid-template-columns: max-content 1fr;
+  /* On a phone, each account's buttons close under it, and the accounts
+     further apart, so that each button's account is plain. */
+  @container connections (width < 24rem) {
+    ul {
+      gap: var(--space-5);
+    }
+
+    li {
+      row-gap: 0;
+    }
+
+    .actions {
+      grid-column: 2;
+      justify-content: flex-start;
+      margin-top: calc(-1 * var(--space-1));
+    }
+
+    /* A bordered button keeps clear of the words. */
+    .actions:has(> .secondary) {
+      margin-top: var(--space-2);
+    }
+
+    .disconnect:last-child {
+      margin-right: 0;
+    }
+
+    /* Its word under the address. */
+    .disconnect:first-child {
+      margin-left: calc(-1px - var(--space-3));
+    }
   }
 
-  /* Floated, the legend lays out as a grid item, above the rows. */
-  legend {
-    grid-column: 1 / -1;
-    float: left;
-    padding: 0;
-    color: var(--text-strong);
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-label);
-  }
-
-  .check {
-    align-items: center;
-  }
-
-  .check input {
-    margin-top: 0;
-  }
-
-  .provider {
-    grid-column: 1 / -1;
-    grid-template-columns: subgrid;
-  }
-
-  .checks {
-    column-gap: var(--space-4);
+  /* The steps, set apart from the accounts above them. */
+  ul + :global(.flow) {
+    margin-top: var(--space-3);
   }
 </style>
