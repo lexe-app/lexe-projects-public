@@ -485,6 +485,10 @@ String? pasteHint(NwcWallet wallet) => switch (wallet) {
   NwcWallet.alby || NwcWallet.albyGo || NwcWallet.coinos => null,
 };
 
+/// Under how to make a connection string: most wallets count a payment's fees
+/// toward its budget.
+const String budgetHint = "If you set a budget, leave a little room for fees.";
+
 /// An NWC wallet's name, as lexe-router's picker says it.
 String nwcName(NwcWallet wallet) => switch (wallet) {
   NwcWallet.alby => "Alby Hub",
@@ -495,18 +499,10 @@ String nwcName(NwcWallet wallet) => switch (wallet) {
   NwcWallet.other => "Other wallet",
 };
 
-/// Under the wallets to connect: what a connection lets lexe.bot do.
-String connectHint(OfferView offer) {
-  const hint =
-      "A connected wallet lets lexe.bot charge it: for the plan's months "
-      "once you pay for the plan with it, and for the top-ups you ask for. "
-      "You can limit this with a budget in your wallet. Most wallets count "
-      "Lightning fees toward it, so leave a little room.";
-  return offer.lexeReadOnly
-      ? "$hint A Lexe wallet connects read only here, so staging can't "
-            "charge it."
-      : hint;
-}
+/// Under the wallets to connect: that staging can't charge Lexe's.
+String? connectHint(OfferView offer) => offer.lexeReadOnly
+    ? "A Lexe wallet connects read only here, so staging can't charge it."
+    : null;
 
 /// What a connect flow asks for again: the same connection, unless the flow
 /// was pasted, whose string isn't kept, or another page started it.
@@ -515,6 +511,31 @@ Intent? connectAgain(ConnectBy by) => switch (by) {
   NwcConnectBy(:final wallet?) => ConnectNwcIntent(wallet: wallet),
   NwcConnectBy() || PastedConnectBy() => null,
 };
+
+/// What approving lets lexe.bot do with an NWC wallet.
+const List<String> _nwcGrants = [
+  "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+  "You won't have to approve each payment",
+  "You can limit it with a budget in the wallet. Most wallets count fees "
+      "toward it, so leave a little room",
+  "Nothing is charged when you approve",
+];
+
+/// What approving lets lexe.bot do with a Lexe wallet, which asks for a
+/// monthly budget and counts fees toward it.
+List<String> _lexeGrants({required bool readOnly}) => readOnly
+    ? const [
+        "lexe.bot can see your Lexe wallet and its balance",
+        "It can't charge the wallet, as this is staging",
+      ]
+    : const [
+        "lexe.bot can charge your Lexe wallet for your plan and any top-ups "
+            "you buy",
+        "You won't have to approve each payment",
+        "It can't charge more than the monthly budget you approve, fees "
+            "included",
+        "Nothing is charged when you approve",
+      ];
 
 /// A flow waiting for the user's approval: what it asks, whether the wallet
 /// approves on its `page`, which no QR code reaches, rather than by its link
@@ -530,18 +551,9 @@ typedef OpenFlow = ({String ask, bool page, List<String> grants, String open});
 OpenFlow? openFlow(ConnectBy by, String link, OfferView offer) {
   final web = RegExp("^https?:", caseSensitive: false).hasMatch(link);
   if (web && pageLink(link) == null) return null;
-  final grants = by is LexeConnectBy && offer.lexeReadOnly
-      ? const [
-          "lexe.bot can see this wallet and its balance",
-          "It can't charge the wallet, as this is staging",
-        ]
-      : const [
-          "lexe.bot can charge this wallet for your plan and any top-ups you "
-              "buy",
-          "You won't have to approve each payment",
-          "It can't charge more than the budget you set in the wallet",
-          "Nothing is charged when you approve",
-        ];
+  final grants = by is LexeConnectBy
+      ? _lexeGrants(readOnly: offer.lexeReadOnly)
+      : _nwcGrants;
   final name = switch (by) {
     NwcConnectBy(wallet: final wallet?) when wallet != NwcWallet.other =>
       nwcName(wallet),

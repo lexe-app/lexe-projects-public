@@ -9,6 +9,7 @@ import type {
 import { render } from "../test/mount.svelte";
 import { turns } from "../test/turns";
 import WalletCard from "./WalletCard.svelte";
+import { BUDGET_HINT } from "./wallet";
 import { handBack, walletTab } from "./walletTab";
 
 const sent = vi.hoisted(() => [] as unknown[]);
@@ -95,11 +96,7 @@ describe("the wallet card", () => {
       credits: credits(),
     });
     expect(lines()).toEqual([
-      "Connect a Lightning wallet to pay for the plan and top-ups in bitcoin.",
-      "A connected wallet lets lexe.bot charge it: for the plan's months " +
-        "once you pay for the plan with it, and for the top-ups you ask for. " +
-        "You can limit this with a budget in your wallet. Most wallets count " +
-        "Lightning fees toward it, so leave a little room.",
+      "Connect a Lightning wallet to let lexe.bot charge it.",
     ]);
     expect(text()).toMatch(/^Bitcoin wallet /);
     expect(text()).not.toContain("Paste a connection string");
@@ -128,10 +125,10 @@ describe("the wallet card", () => {
   });
 
   it("opens the paste of a wallet that makes a string", () => {
-    const { lines, click } = render(WalletCard, { credits: credits() });
+    const { lines, text, click } = render(WalletCard, { credits: credits() });
     const pasteLines = (name: string, hint: string) => {
       click(name);
-      expect(lines()).toContain(hint);
+      expect(lines()).toContain(`${hint} ${BUDGET_HINT}`);
       expect(lines()).toContain(
         "A connection string lets lexe.bot spend from the wallet. It goes " +
           "to lexe.bot and is not kept on this device.",
@@ -153,9 +150,7 @@ describe("the wallet card", () => {
     );
     // Picking it again closes it.
     click("Other wallet");
-    expect(lines()).not.toContain(
-      "Create a connection for lexe.bot in your wallet and paste it here.",
-    );
+    expect(text()).not.toContain("paste it here");
     expect(sent).toEqual([]);
   });
 
@@ -216,9 +211,10 @@ describe("the wallet card", () => {
     ]);
     const grants = [...target.querySelectorAll("li")];
     expect(grants.map((grant) => grant.textContent?.trim())).toEqual([
-      "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+      "lexe.bot can charge your Lexe wallet for your plan and any top-ups you " +
+        "buy",
       "You won't have to approve each payment",
-      "It can't charge more than the budget you set in the wallet",
+      "It can't charge more than the monthly budget you approve, fees included",
       "Nothing is charged when you approve",
     ]);
     // It counts down, which a screen reader isn't told each time.
@@ -362,7 +358,8 @@ describe("the wallet card", () => {
     set({ credits: credits() });
     expect(lines()).toContain(
       "In Zeus, open Tools → Nostr Wallet Connect service, create a " +
-        "connection and copy it.",
+        "connection and copy it. If you set a budget, leave a little room for " +
+        "fees.",
     );
     expect(target.querySelector("input")?.value).toBe("");
   });
@@ -412,11 +409,7 @@ describe("the wallet card", () => {
       credits: credits({ offer }),
     });
     expect(lines()).toContain(
-      "A connected wallet lets lexe.bot charge it: for the plan's months " +
-        "once you pay for the plan with it, and for the top-ups you ask for. " +
-        "You can limit this with a budget in your wallet. Most wallets count " +
-        "Lightning fees toward it, so leave a little room. A Lexe " +
-        "wallet connects read only here, so staging can't charge it.",
+      "A Lexe wallet connects read only here, so staging can't charge it.",
     );
     click("Lexe");
     expect(sent).toEqual([{ kind: "connect_lexe" }]);

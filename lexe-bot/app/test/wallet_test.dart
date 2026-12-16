@@ -2,6 +2,8 @@
 // connects one, and the wallet connected, from hand-made views and from the
 // fake's.
 
+import 'dart:math' show max;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         CanView,
@@ -67,8 +69,7 @@ import 'fake.dart';
 import 'fixtures.dart' show RecordingLauncher, TestStore;
 
 /// What the options lead with, but not under "Connect again".
-const lead =
-    "Connect a Lightning wallet to pay for the plan and top-ups in bitcoin.";
+const lead = "Connect a Lightning wallet to let lexe.bot charge it.";
 
 /// Nov 14, 2026, at noon in the local zone.
 final now = DateTime(2026, 11, 14, 12);
@@ -138,11 +139,19 @@ WalletView wallet(
 ConnectView flow(ConnectState state, [ConnectBy by = const LexeConnectBy()]) =>
     ConnectView(by: by, state: state);
 
-/// What approving a flow lets lexe.bot do, with a wallet it can charge.
-const charges = [
+/// What approving a flow lets lexe.bot do, with a Lexe wallet it can charge
+/// and with an NWC wallet.
+const lexeCharges = [
+  "lexe.bot can charge your Lexe wallet for your plan and any top-ups you buy",
+  "You won't have to approve each payment",
+  "It can't charge more than the monthly budget you approve, fees included",
+  "Nothing is charged when you approve",
+];
+const nwcCharges = [
   "lexe.bot can charge this wallet for your plan and any top-ups you buy",
   "You won't have to approve each payment",
-  "It can't charge more than the budget you set in the wallet",
+  "You can limit it with a budget in the wallet. Most wallets count fees "
+      "toward it, so leave a little room",
   "Nothing is charged when you approve",
 ];
 
@@ -271,14 +280,14 @@ void main() {
       expect(said(openFlow(const LexeConnectBy(), link, offer())), [
         "Scan with the Lexe app",
         false,
-        charges,
+        lexeCharges,
         "Open in Lexe",
       ]);
       const albyGo = NwcConnectBy(wallet: NwcWallet.albyGo);
       expect(said(openFlow(albyGo, link, offer())), [
         "Scan with Alby Go",
         false,
-        charges,
+        nwcCharges,
         "Open in wallet",
       ]);
       for (final by in const [
@@ -293,11 +302,11 @@ void main() {
       const link = "nostr+walletauth://wallet.invalid?flow=1";
       final readOnly = offer(lexeReadOnly: true);
       expect(openFlow(const LexeConnectBy(), link, readOnly)?.grants, [
-        "lexe.bot can see this wallet and its balance",
+        "lexe.bot can see your Lexe wallet and its balance",
         "It can't charge the wallet, as this is staging",
       ]);
       const albyGo = NwcConnectBy(wallet: NwcWallet.albyGo);
-      expect(openFlow(albyGo, link, readOnly)?.grants, charges);
+      expect(openFlow(albyGo, link, readOnly)?.grants, nwcCharges);
     });
 
     test("asks to approve on the wallet's page, where its link is one", () {
@@ -306,7 +315,7 @@ void main() {
       expect(said(openFlow(coinos, link, offer())), [
         "Approve the connection on Coinos's page",
         true,
-        charges,
+        nwcCharges,
         "Open Coinos",
       ]);
       final yours = openFlow(const NwcConnectBy(), link, offer());
@@ -416,15 +425,6 @@ void main() {
       final semantics = tester.ensureSemantics();
       final sent = await show(tester, credits());
       expect(find.text(lead), findsOneWidget);
-      expect(
-        find.text(
-          "A connected wallet lets lexe.bot charge it: for the plan's months "
-          "once you pay for the plan with it, and for the top-ups you ask "
-          "for. You can limit this with a budget in your wallet. Most wallets "
-          "count Lightning fees toward it, so leave a little room.",
-        ),
-        findsOneWidget,
-      );
 
       // Each in the picker's order; those that approve on their page wait.
       final labels = find
@@ -461,7 +461,8 @@ void main() {
       };
       for (final MapEntry(key: label, value: hint) in hints.entries) {
         await tap(tester, label);
-        expect(find.text(hint), findsOneWidget, reason: label);
+        const budget = "If you set a budget, leave a little room for fees.";
+        expect(find.text("$hint $budget"), findsOneWidget, reason: label);
         expect(find.byType(TextField), findsOneWidget, reason: label);
         for (final other in hints.keys) {
           expect(
@@ -479,17 +480,44 @@ void main() {
       semantics.dispose();
     });
 
+    testWidgets("balances the wallets' rows, with none alone in the last", (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      var most = 0;
+      for (var width = 320.0; width <= 900.0; width += 20.0) {
+        tester.view.physicalSize = Size(width, 1200);
+        await show(tester, credits());
+        final rows = <double, List<Rect>>{};
+        for (final button in find.byType(OutlinedButton).evaluate()) {
+          final rect = tester.getRect(find.byWidget(button.widget));
+          rows.putIfAbsent(rect.top, () => []).add(rect);
+        }
+        final widths = [
+          for (final row in rows.values) row.last.right - row.first.left,
+        ];
+        most = max(most, rows.length);
+        if (rows.length != 2) continue;
+        expect(rows.values.last.length, greaterThan(1), reason: "$width");
+        // No nearer than by moving a button from one row to the other.
+        final moved = rows.values.first.last.width;
+        expect(
+          (widths[0] - widths[1]).abs(),
+          lessThanOrEqualTo(moved + 8.0),
+          reason: "$width",
+        );
+      }
+      expect(most, greaterThan(1));
+    });
+
     testWidgets("offers Lexe, saying it connects read only, where it does", (
       tester,
     ) async {
       final sent = await show(tester, credits(lexeReadOnly: true));
       expect(
         find.text(
-          "A connected wallet lets lexe.bot charge it: for the plan's months "
-          "once you pay for the plan with it, and for the top-ups you ask "
-          "for. You can limit this with a budget in your wallet. Most wallets "
-          "count Lightning fees toward it, so leave a little room. A "
-          "Lexe wallet connects read only here, so staging can't charge it.",
+          "A Lexe wallet connects read only here, so staging can't charge it.",
         ),
         findsOneWidget,
       );
@@ -652,7 +680,7 @@ void main() {
       final tops = [
         top(find.textContaining("QR code expires in")),
         top(find.text("What you're approving")),
-        for (final line in charges) top(find.text(line)),
+        for (final line in lexeCharges) top(find.text(line)),
         top(find.text("Open in Lexe")),
       ];
       expect(tops, [...tops]..sort());
@@ -669,25 +697,25 @@ void main() {
         lessThan(tester.getTopLeft(find.byType(QrCode)).dx),
       );
       // Each with a check mark, which a screen reader leaves out.
-      expect(find.byIcon(LxIcons.check), findsNWidgets(charges.length));
+      expect(find.byIcon(LxIcons.check), findsNWidgets(lexeCharges.length));
       final semantics = tester.ensureSemantics();
       expect(
-        tester.getSemantics(find.text(charges.first)).label,
-        contains(["What you're approving", ...charges].join("\n")),
+        tester.getSemantics(find.text(lexeCharges.first)).label,
+        contains(["What you're approving", ...lexeCharges].join("\n")),
       );
       semantics.dispose();
 
       // On staging, a Lexe wallet connects read only.
       await show(tester, credits(connect: lexeFlow(), lexeReadOnly: true));
       expect(
-        find.text("lexe.bot can see this wallet and its balance"),
+        find.text("lexe.bot can see your Lexe wallet and its balance"),
         findsOneWidget,
       );
       expect(
         find.text("It can't charge the wallet, as this is staging"),
         findsOneWidget,
       );
-      expect(find.text(charges.first), findsNothing);
+      expect(find.text(lexeCharges.first), findsNothing);
     });
 
     testWidgets("counts down to the flow's end, which a screen reader isn't "

@@ -71,6 +71,7 @@ import 'package:lexe_bot/credits.dart'
         allowed,
         centsOf,
         connectAgain,
+        budgetHint,
         connectHint,
         creditWorth,
         disconnectNote,
@@ -106,7 +107,14 @@ import 'package:lexe_bot/storefront.dart' as storefront;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show SectionLabel, Spinner, UsageBar, copyText, openPage, takesPayment;
+    show
+        Balanced,
+        SectionLabel,
+        Spinner,
+        UsageBar,
+        copyText,
+        openPage,
+        takesPayment;
 import 'package:lexe_bot/widget/homes.dart' show computerDeleted;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 import 'package:lexe_bot/widget/qr.dart' show QrCode;
@@ -1582,8 +1590,8 @@ class _Options extends StatelessWidget {
   /// Whether to lead with what a wallet is for.
   final bool lead;
 
-  /// Under the wallets: what a connection lets lexe.bot do.
-  final String hint;
+  /// Under the wallets: what connecting one doesn't do here, if anything.
+  final String? hint;
 
   /// The wallet whose field for a connection string shows, which `onPaste`
   /// changes.
@@ -1628,30 +1636,31 @@ class _Options extends StatelessWidget {
       children: [
         if (this.lead) ...[
           Text(
-            "Connect a Lightning wallet to pay for the plan and top-ups in "
-            "bitcoin.",
+            "Connect a Lightning wallet to let lexe.bot charge it.",
             style: Fonts.fontUI.copyWith(height: 1.4),
           ),
           const SizedBox(height: Space.s300),
         ],
-        Wrap(
-          spacing: Space.s200,
-          runSpacing: Space.s200,
-          children: [
-            option("Lexe", () => connect(const ConnectLexeIntent())),
-            for (final wallet in offeredWallets)
-              if (pasteHint(wallet) == null)
-                option(
-                  nwcName(wallet),
-                  () => connect(ConnectNwcIntent(wallet: wallet)),
-                )
-              else
-                option(
-                  nwcName(wallet),
-                  () => this.onPaste(wallet),
-                  picked: wallet == pasting,
-                ),
-          ],
+        Balanced(
+          child: Wrap(
+            spacing: Space.s200,
+            runSpacing: Space.s200,
+            children: [
+              option("Lexe", () => connect(const ConnectLexeIntent())),
+              for (final wallet in offeredWallets)
+                if (pasteHint(wallet) == null)
+                  option(
+                    nwcName(wallet),
+                    () => connect(ConnectNwcIntent(wallet: wallet)),
+                  )
+                else
+                  option(
+                    nwcName(wallet),
+                    () => this.onPaste(wallet),
+                    picked: wallet == pasting,
+                  ),
+            ],
+          ),
         ),
         if (pasting != null)
           _Paste(
@@ -1662,8 +1671,10 @@ class _Options extends StatelessWidget {
             dispatch: this.dispatch,
             onDone: () => this.onPaste(null),
           ),
-        const SizedBox(height: Space.s300),
-        Text(this.hint, style: small),
+        if (this.hint case final hint?) ...[
+          const SizedBox(height: Space.s300),
+          Text(hint, style: small),
+        ],
       ],
     );
   }
@@ -1723,7 +1734,7 @@ class _PasteState extends State<_Paste> {
       children: [
         const SizedBox(height: Space.s300),
         if (pasteHint(this.widget.wallet) case final hint?)
-          Text(hint, style: small),
+          Text("$hint $budgetHint", style: small),
         const SizedBox(height: Space.s200),
         SizedBox(
           width: 360,

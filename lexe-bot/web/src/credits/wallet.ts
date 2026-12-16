@@ -152,18 +152,7 @@ function openFlow(
     return { kind: "withheld", line };
   }
   const expires_at = expires_secs * 1000;
-  const grants =
-    by.kind === "lexe" && lexe_read_only
-      ? [
-          "lexe.bot can see this wallet and its balance",
-          "It can't charge the wallet, as this is staging",
-        ]
-      : [
-          "lexe.bot can charge this wallet for your plan and any top-ups you buy",
-          "You won't have to approve each payment",
-          "It can't charge more than the budget you set in the wallet",
-          "Nothing is charged when you approve",
-        ];
+  const grants = by.kind === "lexe" ? lexeGrants(lexe_read_only) : NWC_GRANTS;
   // A wallet with no name of its own is the user's.
   const wallet = by.kind === "nwc" && by.wallet !== "other" ? by.wallet : null;
   const name = NWC_WALLETS.find((w) => w.id === wallet)?.name ?? "your wallet";
@@ -190,6 +179,34 @@ function openFlow(
     open: by.kind === "lexe" ? "Open in Lexe" : "Open in wallet",
     page: false,
   };
+}
+
+/** What approving lets lexe.bot do with an NWC wallet. */
+const NWC_GRANTS = [
+  "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+  "You won't have to approve each payment",
+  "You can limit it with a budget in the wallet. Most wallets count fees " +
+    "toward it, so leave a little room",
+  "Nothing is charged when you approve",
+];
+
+/**
+ * What approving lets lexe.bot do with a Lexe wallet, which asks for a
+ * monthly budget and counts fees toward it.
+ */
+function lexeGrants(readOnly: boolean): string[] {
+  if (readOnly) {
+    return [
+      "lexe.bot can see your Lexe wallet and its balance",
+      "It can't charge the wallet, as this is staging",
+    ];
+  }
+  return [
+    "lexe.bot can charge your Lexe wallet for your plan and any top-ups you buy",
+    "You won't have to approve each payment",
+    "It can't charge more than the monthly budget you approve, fees included",
+    "Nothing is charged when you approve",
+  ];
 }
 
 /** When an open flow expires: `QR code expires in 9 minutes (at 3:12 PM)`. */
@@ -271,18 +288,18 @@ export function walletLines(wallet: WalletView, now = Date.now()): string[] {
   return lines;
 }
 
-/** Under the wallets to connect: what a connection lets lexe.bot do. */
-export function connectHint({ offer }: CreditsView): string {
-  const hint =
-    "A connected wallet lets lexe.bot charge it: for the plan's months " +
-    "once you pay for the plan with it, and for the top-ups you ask for. " +
-    "You can limit this with a budget in your wallet. Most wallets count " +
-    "Lightning fees toward it, so leave a little room.";
+/** Under the wallets to connect: that staging can't charge Lexe's. */
+export function connectHint({ offer }: CreditsView): string | null {
   return offer.lexe_read_only
-    ? `${hint} A Lexe wallet connects read only here, so staging can't ` +
-        "charge it."
-    : hint;
+    ? "A Lexe wallet connects read only here, so staging can't charge it."
+    : null;
 }
+
+/**
+ * Under how to make a connection string: most wallets count a payment's fees
+ * toward its budget.
+ */
+export const BUDGET_HINT = "If you set a budget, leave a little room for fees.";
 
 /** Beside "Disconnect", while the wallet renews the plan: what follows. */
 export function disconnectNote(

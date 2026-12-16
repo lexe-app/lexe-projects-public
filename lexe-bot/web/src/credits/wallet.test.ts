@@ -132,10 +132,11 @@ describe("the wallet card", () => {
 });
 
 describe("a flow that connects a wallet", () => {
-  const CHARGES = [
+  const NWC_CHARGES = [
     "lexe.bot can charge this wallet for your plan and any top-ups you buy",
     "You won't have to approve each payment",
-    "It can't charge more than the budget you set in the wallet",
+    "You can limit it with a budget in the wallet. Most wallets count fees " +
+      "toward it, so leave a little room",
     "Nothing is charged when you approve",
   ];
   const panelOf = (connect: ConnectView) => flowPanel(connect, credits().offer);
@@ -159,7 +160,14 @@ describe("a flow that connects a wallet", () => {
       kind: "open",
       link,
       ask: "Scan with the Lexe app",
-      grants: CHARGES,
+      grants: [
+        "lexe.bot can charge your Lexe wallet for your plan and any top-ups " +
+          "you buy",
+        "You won't have to approve each payment",
+        "It can't charge more than the monthly budget you approve, fees " +
+          "included",
+        "Nothing is charged when you approve",
+      ],
       expires_at: NOV_15 * 1000,
       open: "Open in Lexe",
       page: false,
@@ -172,12 +180,12 @@ describe("a flow that connects a wallet", () => {
       flowPanel(open(by, APP_LINK), readOnly);
     expect(grants({ kind: "lexe" })).toMatchObject({
       grants: [
-        "lexe.bot can see this wallet and its balance",
+        "lexe.bot can see your Lexe wallet and its balance",
         "It can't charge the wallet, as this is staging",
       ],
     });
     expect(grants({ kind: "nwc", wallet: "alby_go" })).toMatchObject({
-      grants: CHARGES,
+      grants: NWC_CHARGES,
     });
   });
 
@@ -201,7 +209,7 @@ describe("a flow that connects a wallet", () => {
       kind: "open",
       link: PAGE_LINK,
       ask: "Approve the connection on Coinos's page",
-      grants: CHARGES,
+      grants: NWC_CHARGES,
       open: "Open Coinos",
       page: true,
     });
@@ -361,17 +369,11 @@ describe("the connected wallet", () => {
     ]);
   });
 
-  it("says what a connection lets lexe.bot do, as the offer says", () => {
-    const hint =
-      "A connected wallet lets lexe.bot charge it: for the plan's months " +
-      "once you pay for the plan with it, and for the top-ups you ask for. " +
-      "You can limit this with a budget in your wallet. Most wallets count " +
-      "Lightning fees toward it, so leave a little room.";
-    expect(connectHint(credits())).toBe(hint);
+  it("says staging can't charge a Lexe wallet, where the offer does", () => {
+    expect(connectHint(credits())).toBeNull();
     const offer = { ...credits().offer, lexe_read_only: true };
     expect(connectHint(credits({ offer }))).toBe(
-      `${hint} A Lexe wallet connects read only here, so staging can't ` +
-        "charge it.",
+      "A Lexe wallet connects read only here, so staging can't charge it.",
     );
   });
 

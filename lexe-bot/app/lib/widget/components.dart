@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show SemanticsService;
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
@@ -1262,4 +1263,48 @@ class _WrappableLinesState extends State<WrappableLines> {
         : null;
     return this.widget.builder(context, wrap, lines);
   }
+}
+
+/// Lays `child` out as narrow as it can be without growing taller, so that
+/// the rows of a [Wrap] are of like widths, with no lone item in the last.
+class Balanced extends SingleChildRenderObjectWidget {
+  const Balanced({super.key, required Widget super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderBalanced();
+}
+
+class _RenderBalanced extends RenderProxyBox {
+  /// `constraints` at the least width, to the pixel, at which the child is as
+  /// tall as at the greatest.
+  BoxConstraints _balance(BoxConstraints constraints) {
+    final child = this.child;
+    if (child == null || !constraints.hasBoundedWidth) return constraints;
+    BoxConstraints within(double width) =>
+        constraints.copyWith(minWidth: 0.0, maxWidth: width);
+
+    final full = child.getDryLayout(within(constraints.maxWidth));
+    var (tooNarrow, fits) = (0.0, full.width);
+    while (fits - tooNarrow > 1.0) {
+      final width = (tooNarrow + fits) / 2.0;
+      if (child.getDryLayout(within(width)).height > full.height) {
+        tooNarrow = width;
+      } else {
+        fits = width;
+      }
+    }
+    return within(fits);
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child;
+    child?.layout(this._balance(this.constraints), parentUsesSize: true);
+    this.size = this.constraints.constrain(child?.size ?? Size.zero);
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.constrain(
+    this.child?.getDryLayout(this._balance(constraints)) ?? Size.zero,
+  );
 }

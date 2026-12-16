@@ -4,6 +4,7 @@ import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch } from "../lib/views.svelte";
 import ConnectFlow from "./ConnectFlow.svelte";
 import {
+  BUDGET_HINT,
   type ConnectIntent,
   connectHint,
   disconnectNote,
@@ -34,6 +35,7 @@ const id = $props.id();
 const wallet = $derived(credits.wallet);
 const panel = $derived(credits.connect && flowPanel(credits.connect, credits.offer));
 const note = $derived(disconnectNote(credits));
+const hint = $derived(connectHint(credits));
 /**
  * Whether the browser can hide a text field's characters: then the string's
  * field isn't a password's, which a password manager would offer to keep.
@@ -124,10 +126,7 @@ function again(intent: ConnectIntent | "paste") {
       {#if wallet}
         <h3>Connect again</h3>
       {:else}
-        <p>
-          Connect a Lightning wallet to pay for the plan and top-ups in
-          bitcoin.
-        </p>
+        <p>Connect a Lightning wallet to let lexe.bot charge it.</p>
       {/if}
       <div class="wallets">
         <button
@@ -151,7 +150,10 @@ function again(intent: ConnectIntent | "paste") {
       {#if pasting}
         {@const wallet = pasting}
         <form class="paste" onsubmit={(e) => paste(e, wallet)}>
-          <p class="hint">{wallet.flow === "paste" && wallet.hint}</p>
+          <p class="hint">
+            {wallet.flow === "paste" && wallet.hint}
+            {BUDGET_HINT}
+          </p>
           <div class="field">
             <label for="{id}-uri">Connection string</label>
             <!-- Hidden as typed, and kept from autofill and password managers. -->
@@ -180,7 +182,7 @@ function again(intent: ConnectIntent | "paste") {
           </div>
         </form>
       {/if}
-      <p class="hint">{connectHint(credits)}</p>
+      {#if hint}<p class="hint">{hint}</p>{/if}
     </div>
   {/if}
 </section>
@@ -222,10 +224,16 @@ function again(intent: ConnectIntent | "paste") {
     font-size: var(--fs-sm);
   }
 
+  /* As inline boxes, so that their rows balance as a text's lines do. Each
+   * has its gap at its right and bottom, past the box's own edges. */
   .wallets {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
+    margin: 0 calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0;
+    font-size: 0;
+    text-wrap: balance;
+  }
+
+  .wallets button {
+    margin: 0 var(--space-2) var(--space-2) 0;
   }
 
   .paste {
