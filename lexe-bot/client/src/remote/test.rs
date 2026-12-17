@@ -7591,11 +7591,18 @@ async fn an_answered_chat(
     watch
         .until("the chat", |w| w.chats.iter().any(|c| c.id == id))
         .await;
-    client.dispatch(Intent::OpenChat { chat: Some(id) });
+    client.dispatch(Intent::OpenChat {
+        chat: Some(id.clone()),
+    });
+    // The client may show the reply before it reads that the turn ended,
+    // and it drops a move of the chat's head until then.
     let shown = reply.to_string();
-    watch
-        .until("the reply", |w| w.last_reply() == Some(shown.as_str()))
-        .await;
+    let answered = |w: &Watch| {
+        let summary = w.chats.iter().find(|c| c.id == id);
+        let idle = summary.is_some_and(|c| c.run == RunView::Idle);
+        idle && w.last_reply() == Some(shown.as_str())
+    };
+    watch.until("the answer", answered).await;
     (chat, user, reply)
 }
 
