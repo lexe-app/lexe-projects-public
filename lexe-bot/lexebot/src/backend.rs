@@ -46,6 +46,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     net::TcpStream,
     sync::{Mutex, watch},
+    time::{Interval, MissedTickBehavior},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
@@ -1251,6 +1252,43 @@ impl Unreachable {
     }
 }
 
+/// Paces a socket's pings, and finds the socket silent at the second ping
+/// in a row with nothing heard since the ping before. A pause of this
+/// process delays the pings, and after it only one comes late, the next a
+/// period later, by when a message that waited out the pause is heard. So
+/// a pause counts as one missed ping at most, however long it lasts.
+pub struct Pings {
+    pings: Interval,
+    /// Pings since the socket was last heard.
+    unheard: u8,
+}
+
+impl Pings {
+    /// Every `period`, the first at once. The socket's opening counts as
+    /// heard.
+    pub fn every(period: Duration) -> Self {
+        let mut pings = tokio::time::interval(period);
+        pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        Self { pings, unheard: 0 }
+    }
+
+    /// Notes that the socket sent something, a pong included.
+    pub fn heard(&mut self) {
+        self.unheard = 0;
+    }
+
+    /// Returns once a ping is due, or fails with [`BackendError::Silent`]
+    /// at the second in a row with nothing heard. Cancel-safe.
+    pub async fn due(&mut self) -> Result<(), BackendError> {
+        self.pings.tick().await;
+        self.unheard += 1;
+        if self.unheard > 2 {
+            return Err(BackendError::Silent);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod test {
     use std::{
@@ -1350,6 +1388,45 @@ mod test {
         let start = tokio::time::Instant::now();
         backoff.wait().await;
         assert!(start.elapsed() <= first);
+    }
+
+    /// A socket that sends nothing, not even a pong, is silent at the
+    /// second ping in a row that finds nothing heard. The clock is tokio's,
+    /// paused.
+    #[tokio::test(start_paused = true)]
+    async fn a_socket_silent_for_two_pings_is_dropped() {
+        let period = Duration::from_secs(1);
+        let mut pings = Pings::every(period);
+        pings.due().await.unwrap();
+        pings.heard();
+        let heard = tokio::time::Instant::now();
+
+        // The first ping since finds the socket heard, the next two not.
+        pings.due().await.unwrap();
+        pings.due().await.unwrap();
+        let silent = pings.due().await;
+        assert!(matches!(silent, Err(BackendError::Silent)), "{silent:?}");
+        assert_eq!(heard.elapsed(), 3 * period);
+    }
+
+    /// A pause of this process past two periods, with the socket's pong
+    /// waiting through it, keeps the socket however often a `select!` takes
+    /// a due ping before the pong: one ping is due late, and the next only
+    /// a period later. The clock is tokio's, paused.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_counts_as_one_missed_ping() {
+        let period = Duration::from_secs(1);
+        let mut pings = Pings::every(period);
+        pings.due().await.unwrap();
+
+        tokio::time::advance(3 * period).await;
+        while let Some(due) = pings.due().now_or_never() {
+            due.unwrap();
+        }
+        pings.heard();
+        let start = tokio::time::Instant::now();
+        pings.due().await.unwrap();
+        assert_eq!(start.elapsed(), period);
     }
 
     /// Once the backend says the account was deleted or reset, every call

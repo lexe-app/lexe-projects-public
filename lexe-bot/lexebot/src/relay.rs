@@ -15,7 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -28,15 +28,15 @@ use tokio::{sync::mpsc, task::JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
-    backend::{BackendError, Backoff, Unreachable},
+    backend::{BackendError, Backoff, Pings, Unreachable},
     home::Home,
     hub::{ClientId, Hub, Outbound},
     time,
 };
 
-/// How often the relay is pinged. A socket that hears nothing for two of
-/// these is dropped for a new one. In tests, long enough that a busy
-/// machine's pauses don't pass for silence.
+/// How often the relay is pinged. A socket that sends nothing for two
+/// pings in a row, as [`Pings`] counts, is dropped for a new one. In tests,
+/// long enough that a busy machine's pauses don't pass for silence.
 const PING_INTERVAL: Duration = if cfg!(test) {
     Duration::from_millis(500)
 } else {
@@ -91,8 +91,7 @@ async fn serve(
     let mut sessions = BTreeMap::<u32, mpsc::Sender<Vec<u8>>>::new();
     let unauthenticated = Arc::new(AtomicUsize::new(0));
     let mut tasks = JoinSet::new();
-    let mut ping = tokio::time::interval(PING_INTERVAL);
-    let mut heard = Instant::now();
+    let mut pings = Pings::every(PING_INTERVAL);
     loop {
         tokio::select! {
             message = socket_rx.next() => {
@@ -100,7 +99,7 @@ async fn serve(
                     Some(message) => message?,
                     None => return Ok(()),
                 };
-                heard = Instant::now();
+                pings.heard();
                 let data = match message {
                     Message::Binary(data) => data,
                     Message::Close(frame) =>
@@ -154,10 +153,8 @@ async fn serve(
                 let data = message.encode();
                 socket_tx.send(Message::Binary(data.into())).await?;
             }
-            _ = ping.tick() => {
-                if heard.elapsed() > 2 * PING_INTERVAL {
-                    return Err(BackendError::Silent);
-                }
+            due = pings.due() => {
+                due?;
                 socket_tx.send(Message::Ping(Default::default())).await?;
             }
             Some(_) = tasks.join_next() => (),

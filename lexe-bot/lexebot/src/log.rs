@@ -58,7 +58,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
-    backend::{Backend, BackendError, Backoff, Unreachable},
+    backend::{Backend, BackendError, Backoff, Pings, Unreachable},
     start::Limits,
     time,
 };
@@ -284,9 +284,10 @@ impl HomeLog {
     } else {
         Duration::from_secs(30)
     };
-    /// How often the live log is pinged. A socket that hears nothing for two
-    /// of these is dropped for a new one. In tests, long enough that a busy
-    /// machine's pauses don't pass for silence.
+    /// How often the live log is pinged. A socket that sends nothing for two
+    /// pings in a row, as [`Pings`] counts, is dropped for a new one. In
+    /// tests, long enough that a busy machine's pauses don't pass for
+    /// silence.
     const PING_INTERVAL: Duration = if cfg!(test) {
         Duration::from_millis(500)
     } else {
@@ -887,23 +888,20 @@ impl HomeLog {
         let mut socket = self.backend.live(self.seq()).await?;
         unreachable.reached();
         let mut epoch_said = false;
-        let mut ping = tokio::time::interval(Self::PING_INTERVAL);
-        let mut heard = Instant::now();
+        let mut pings = Pings::every(Self::PING_INTERVAL);
         loop {
             let message = tokio::select! {
                 message = socket.next() => match message {
                     Some(message) => message?,
                     None => return Ok(()),
                 },
-                _ = ping.tick() => {
-                    if heard.elapsed() > 2 * Self::PING_INTERVAL {
-                        return Err(BackendError::Silent);
-                    }
+                due = pings.due() => {
+                    due?;
                     socket.send(Message::Ping(Default::default())).await?;
                     continue;
                 }
             };
-            heard = Instant::now();
+            pings.heard();
             let data = match &message {
                 Message::Text(text) => text.as_bytes(),
                 Message::Binary(data) => data.as_ref(),
