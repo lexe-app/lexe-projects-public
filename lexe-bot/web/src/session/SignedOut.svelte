@@ -7,6 +7,7 @@ import type {
   SignupPolicy,
 } from "../../wasm/lexe_bot_wasm.js";
 import { PRIVACY_POLICY, TERMS } from "../connections/connections";
+import { STAGING_BUILDS } from "../lib/apps";
 import { checkPassword, clientKind } from "../lib/client";
 import { navigate } from "../lib/router.svelte";
 import { connected, dispatch } from "../lib/views.svelte";
@@ -14,6 +15,7 @@ import { takeToken } from "../reset/token";
 import { bareAccountNumber } from "../ui/accountNumber";
 import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
+import MacApp from "../ui/MacApp.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
 import { refocusAfterWork } from "../ui/refocus.svelte";
 import AuthLayout from "./AuthLayout.svelte";
@@ -84,9 +86,6 @@ const TEXT: Record<Form, { title: string; submit: string }> = {
   sign_in: { title: "Sign in", submit: "Sign in" },
   recover: { title: "Recover your account", submit: "Recover" },
 };
-/** Staging's app builds. */
-const STAGING_BUILDS =
-  "https://github.com/lexe-app/lexe-projects/releases/tag/lexe-bot-staging";
 /** The errors that go by a field; the rest go on the form. */
 const FIELD_ERRORS: ErrorKind[] = [
   "email",
@@ -355,6 +354,14 @@ async function send() {
   <button type="button" class="link" {onclick}>{label}</button>
 {/snippet}
 
+<!-- Prod's offer of the Mac app, on the sign-in and the sign-up. Staging's
+  sign-up offers its builds with the invite instead. -->
+{#snippet macOffer()}
+  {#if clientKind === "prod" && page !== "recover"}
+    <div class="app-invite"><MacApp /></div>
+  {/if}
+{/snippet}
+
 <svelte:window
   onhashchange={() => {
     if (page === "sign_up") takeInvite();
@@ -393,6 +400,7 @@ async function send() {
       <div class="links">
         <p>Have an account? {@render link("Sign in", () => go("/sign-in"))}</p>
       </div>
+      {@render macOffer()}
     </div>
   {/if}
   <form
@@ -628,6 +636,7 @@ async function send() {
         </p>
       </div>
     {/if}
+    {@render macOffer()}
   </form>
 </AuthLayout>
 

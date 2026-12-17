@@ -34,6 +34,7 @@ import { signInName } from "../ui/accountNumber";
 import ClientBadge from "../ui/ClientBadge.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
+import MacApp from "../ui/MacApp.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import AboutYou from "./AboutYou.svelte";
@@ -675,6 +676,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
         <h2 id="device-title" tabindex="-1">This device</h2>
         <div class="card">
           <ClientBadge />
+          <MacApp class="muted small" />
           <fieldset class="choice">
             <legend>Appearance</legend>
             {#each THEMES as [theme, label] (theme)}
