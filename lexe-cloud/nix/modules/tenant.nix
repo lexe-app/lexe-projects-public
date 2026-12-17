@@ -26,9 +26,17 @@ let
   # Chromium's own sandbox works in a container: renderers get nested user
   # and pid namespaces with seccomp. /dev/shm in a container is small.
   # `--no-first-run` skips Brave's welcome, whose last step turns on crash
-  # reports. The flags are the package's, so they apply however Brave opens.
+  # reports. `--password-store=basic` keeps its cookies and passwords under
+  # Chromium's own key, as before the desktop had a keyring: under a key in
+  # the keyring, which has no password and so adds nothing to the disk's
+  # encryption, they would be lost if the keyring ever failed to start.
+  # The flags are the package's, so they apply however Brave opens.
   brave = pkgs.brave.override {
-    commandLineArgs = "--disable-dev-shm-usage --no-first-run";
+    commandLineArgs = lib.concatStringsSep " " [
+      "--disable-dev-shm-usage"
+      "--no-first-run"
+      "--password-store=basic"
+    ];
   };
   # The desktop's launcher runs `brave` from PATH rather than a store path,
   # so that it outlives the release that put it in the home. Xfce shows a
@@ -145,6 +153,17 @@ let
     done
     ${iptables} -I ${vncRule}
   '';
+
+  # A login keyring as gnome-keyring writes one with no password:
+  # unencrypted, and so unlocked from the daemon's start.
+  loginKeyring = pkgs.writeText "login.keyring" ''
+    [keyring]
+    display-name=Login
+    ctime=0
+    mtime=0
+    lock-on-idle=false
+    lock-after=false
+  '';
 in
 {
   users.groups.agent.gid = uid;
@@ -250,6 +269,13 @@ in
   # a system service, has none. Nor has `agent` a password for it to ask;
   # sudo asks for none.
   environment.xfce.excludePackages = [ pkgs.polkit_gnome ];
+  # Xfce's session starts gnome-keyring, the Secret Service, by its
+  # wrapper. The wrapper's CAP_IPC_LOCK, which a container's bounding set
+  # lacks, would fail its exec. Without it the daemon keeps its secrets in
+  # memory it cannot lock, as nspawn's seccomp filter refuses mlock to a
+  # container without that capability; the host has no swap to page them
+  # to. The desktop makes its keyring.
+  security.wrappers.gnome-keyring-daemon.capabilities = lib.mkForce "";
   # gvfs serves the file manager's trash and network places. A container
   # has no drives, phones or cameras for its volume monitors to watch, nor
   # FUSE to mount its places on.
@@ -338,6 +364,16 @@ in
       elif ! grep -q '^StartupNotify=' ~/Desktop/brave.desktop; then
         sed -i 's/^\[Desktop Entry\]$/&\nStartupNotify=true\nStartupWMClass=brave-browser/' \
           ~/Desktop/brave.desktop
+      fi
+
+      # The Secret Service's default keyring, the login keyring, made once:
+      # gnome-keyring makes one only at a login, with its password, and a
+      # desktop has none. Without it, no program could keep a secret there.
+      # It has no password, so it asks for none; the home's volume is
+      # encrypted.
+      if [ ! -e ~/.local/share/keyrings/login.keyring ]; then
+        mkdir -p -m 700 ~/.local/share/keyrings
+        install -m 600 ${loginKeyring} ~/.local/share/keyrings/login.keyring
       fi
 
       # Xvnc sends a changing screen at most 20 times a second, not its

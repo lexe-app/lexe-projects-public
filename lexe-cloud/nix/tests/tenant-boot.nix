@@ -9,9 +9,10 @@
 # what the container serves listening, VNC's port by one rule, again once
 # the container's firewall restarts, that the home keeps the agent's files
 # as uid 1000 on disk in another slot too, that a notification shows on
-# its desktop, that Brave, opened in it, quits cleanly at the stop
-# although it runs outside the desktop's unit, and shows its page again
-# when opened at the next boot, though its lock then names another
+# its desktop, that the agent keeps a secret in the Secret Service and
+# finds it at the next boot, that Brave, opened in it, quits cleanly at
+# the stop although it runs outside the desktop's unit, and shows its page
+# again when opened at the next boot, though its lock then names another
 # machine, that the stop needs no SIGKILL, even with the agent's xfconfd,
 # which the desktop's panel calls as it exits, stopped first, and that it
 # kills the agent's programs that ignore SIGTERM: the session's 5 s in, and
@@ -24,6 +25,7 @@
 let
   cryptsetup = lib.getExe pkgs.cryptsetup;
   mkfs = lib.getExe' pkgs.e2fsprogs "mkfs.ext4";
+  secretTool = lib.getExe' pkgs.libsecret "secret-tool";
   xdotool = lib.getExe pkgs.xdotool;
 
   # Prints `<step> <ms>` for each step of the script.
@@ -517,6 +519,22 @@ in
         assert vnc_rules(slot) == 1
 
 
+    # The agent's programs keep a secret in the Secret Service, on the
+    # agent's bus, and none is asked for a password: the session's
+    # gnome-keyring keeps it in the home's login keyring.
+    def keep_secret(slot):
+        host.succeed(
+            f"{slot.desktop} sh -c"
+            " 'printf a-secret | timeout 30 ${secretTool} store --label=tenant-boot test tenant-boot'"
+        )
+        secret_kept(slot)
+
+
+    def secret_kept(slot):
+        kept = host.succeed(f"{slot.desktop} timeout 30 ${secretTool} lookup test tenant-boot")
+        assert kept == "a-secret", kept
+
+
     # Brave, opened as a user opens it, by the keyboard's web key, which
     # Xfce maps to its web browser, moves itself into a scope of the agent's
     # user manager, out of the desktop's unit. Its profile says Crashed
@@ -756,13 +774,17 @@ in
     with subtest("its VNC port answers again once its firewall restarts"):
         restart_firewall(slot1)
 
+    with subtest("the agent keeps a secret in the Secret Service"):
+        keep_secret(slot1)
+
     with subtest("it stops with its xfconfd stopped first"):
         sleep(1, slot1, xfconfd_stopped=True)
 
-    with subtest("it boots again on the same volumes, Brave's lock naming another machine"):
+    with subtest("it boots again on the same volumes, Brave's lock naming another machine, the secret kept"):
         boot(2, slot1, brave_elsewhere=True)
         brave_quit(slot1)
         brave_restored(slot1)
+        secret_kept(slot1)
         sleep(2, slot1)
 
     with subtest("and in a slot with another uid base, with programs that ignore SIGTERM"):
