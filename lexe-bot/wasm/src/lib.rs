@@ -453,6 +453,19 @@ impl Client {
         let export = self.0.export_chat(chat).map_err(|e| to_js(&e))?;
         Ok(to_js(&export))
     }
+
+    // --- Reports --- //
+
+    /// Reports reply `node` to Lexe with `note`, which may be empty. Throws
+    /// an `ErrorView`. See `Client::report_reply`.
+    #[wasm_bindgen(
+        js_name = reportReply,
+        unchecked_return_type = "Promise<void>"
+    )]
+    pub fn report_reply(&self, node: String, note: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.report_reply(node, note).await })
+    }
 }
 
 /// The largest file a message may carry, in bytes. See

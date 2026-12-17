@@ -40,6 +40,7 @@
 //!   [`FlowResponse`].
 //! - `PUT /v1/account/email`, account: [`SetEmailRequest`] → [`Empty`].
 //! - `DELETE /v1/account/email`, account: [`RemoveEmailRequest`] → [`Empty`].
+//! - `POST /v1/report`, account: [`ReportRequest`] → [`Empty`].
 //! - `POST /v1/log/append`, account, agent or home: [`AppendRequest`] →
 //!   [`AppendResponse`].
 //! - `GET /v1/log/read`, account, agent or home: [`ReadQuery`] →
@@ -730,6 +731,30 @@ pub struct SignupPolicy {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WaitlistJoinRequest {
     pub email: String,
+}
+
+// --- Reports --- //
+
+/// `POST /v1/report`: a reply the user reports, which lexe.bot mails to
+/// Lexe's support and doesn't store. 400 past a field's limit.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReportRequest {
+    /// The model that wrote the reply: at most [`Self::MAX_MODEL_LEN`]
+    /// printable ASCII characters, as a log line names it.
+    pub model: ModelId,
+    /// The reply's text, as the log holds it: at most
+    /// [`Self::MAX_REPLY_LEN`] bytes.
+    pub reply: String,
+    /// What the user wrote of it, which may be empty: at most
+    /// [`Self::MAX_NOTE_CHARS`] characters.
+    pub note: String,
+}
+
+impl ReportRequest {
+    pub const MAX_MODEL_LEN: usize = 128;
+    /// 32 KiB. A device sends the first 32 KiB of a longer reply.
+    pub const MAX_REPLY_LEN: usize = 32 * 1024;
+    pub const MAX_NOTE_CHARS: usize = 2_000;
 }
 
 // --- Credits --- //
@@ -3332,6 +3357,15 @@ impl fmt::Debug for SignedRequest {
     }
 }
 
+/// Redacts the reply and the note, which no log line carries.
+impl fmt::Debug for ReportRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReportRequest")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Redacts the token.
 impl fmt::Debug for LinkRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -4450,6 +4484,27 @@ mod test {
                 "renewal": { "renews": true, "paid_until": NOW },
             }),
         );
+    }
+
+    /// A report's JSON, and its Debug, which shows neither the reply nor the
+    /// note.
+    #[test]
+    fn report_json_snapshot() {
+        let report = ReportRequest {
+            model: ModelId::from("glm-5.3"),
+            reply: "Sail at noon.".to_owned(),
+            note: "Wrong tide".to_owned(),
+        };
+        assert_round_trips(
+            &report,
+            json!({
+                "model": "glm-5.3",
+                "reply": "Sail at noon.",
+                "note": "Wrong tide",
+            }),
+        );
+        let shown = r#"ReportRequest { model: ModelId("glm-5.3"), .. }"#;
+        assert_eq!(format!("{report:?}"), shown);
     }
 
     #[test]

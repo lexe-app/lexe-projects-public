@@ -80,6 +80,7 @@ mod home_keys;
 mod http;
 mod outbox;
 mod payments;
+mod reports;
 mod sessions;
 mod sync;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -459,6 +460,13 @@ impl Backend for Remote {
                 Box::pin(async move {
                     let opened = ctx.download(hash).await;
                     let _ = answer.send(opened.map_err(|e| e.blob_view()));
+                })
+            }
+            Effect::Report { report, answer } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let sent = ctx.report(report).await;
+                    let _ = answer.send(sent.map_err(|e| e.view()));
                 })
             }
             Effect::DesktopHost { answer } => {

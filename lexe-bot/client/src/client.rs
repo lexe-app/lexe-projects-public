@@ -22,7 +22,10 @@ use futures_channel::{
 };
 use futures_core::Stream;
 use lexe_bot_core::{
-    api::{self, NwcCompleteRequest, PlanCheckoutRequest, TopUpRequest},
+    api::{
+        self, NwcCompleteRequest, PlanCheckoutRequest, ReportRequest,
+        TopUpRequest,
+    },
     ids::{
         AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
     },
@@ -237,6 +240,11 @@ pub(crate) enum Effect {
     Download {
         hash: BlobHash,
         answer: Answer<Vec<u8>>,
+    },
+    // A reply's report, as `Client::report_reply` asks: it answers.
+    Report {
+        report: ReportRequest,
+        answer: Answer<()>,
     },
     // A desktop view's steps to the screen, as `DesktopView` asks: each
     // answers.
@@ -770,6 +778,27 @@ impl Client {
             Some(account) => account.state.export(chat),
             None => Err(ErrorView::locked()),
         })
+    }
+
+    // --- Reports --- //
+
+    /// Reports reply `node` to Lexe with `note`, what the user wrote of it,
+    /// which may be empty. It sends the reply's model and its text as this
+    /// device holds it, only the first [`ReportRequest::MAX_REPLY_LEN`]
+    /// bytes of a longer one. lexe.bot mails the report to Lexe's support,
+    /// and doesn't keep it. Past the account's reports for the day, it
+    /// fails with kind `rate_limited`, whose message says so.
+    pub async fn report_reply(
+        &self,
+        node: String,
+        note: String,
+    ) -> Result<(), ErrorView> {
+        let report =
+            self.inner.read(|state| match state.session.account() {
+                Some(account) => account.state.report(&node, note),
+                None => Err(ErrorView::locked()),
+            })?;
+        self.ask(|answer| Effect::Report { report, answer }).await
     }
 
     /// Fails unless an account is unlocked here.

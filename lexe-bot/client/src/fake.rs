@@ -1052,6 +1052,10 @@ impl Backend for FakeBackend {
             Effect::Download { hash, answer } => Box::pin(async move {
                 let _ = answer.send(ctx.download(&hash));
             }),
+            Effect::Report { answer, .. } => Box::pin(async move {
+                ctx.platform.sleep(Ctx::LATENCY).await;
+                let _ = answer.send(Ok(()));
+            }),
             Effect::DesktopHost { answer } =>
                 return helpers::no_desktop(answer),
             Effect::DesktopStream { answer, .. } =>

@@ -569,6 +569,7 @@ abstract class AppClientInterface {
     required String from,
     required String to,
   });
+  Future<ErrorView?> reportReply({required String node, required String note});
   Future<SignupPolicy?> signupPolicy();
   Future<FileWritten> writeFile({
     required String home,
@@ -910,6 +911,21 @@ class AppClient implements AppClientInterface {
       ffi_lexe_bot_app_rs_rust_future_free_void,
       (_) {},
       callExceptionErrorHandler,
+    );
+  }
+
+  Future<ErrorView?> reportReply({required String node, required String note}) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_report_reply(
+        uniffiClonePointer(),
+        FfiConverterString.lower(node),
+        FfiConverterString.lower(note),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterOptionalErrorView.lift,
+      null,
     );
   }
 
@@ -2280,6 +2296,15 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_rename_file(
   RustBuffer to,
 );
 
+@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer, RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_report_reply(
+  Pointer<Void> ptr,
+  RustBuffer node,
+  RustBuffer note,
+);
+
 @Native<Pointer<Void> Function(Pointer<Void>)>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_signup_policy(
   Pointer<Void> ptr,
@@ -2853,6 +2878,9 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_remove_file();
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_rename_file();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appclient_report_reply();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_signup_policy();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
@@ -2979,6 +3007,10 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_rename_file() != 55386) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_report_reply() !=
+      25553) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_signup_policy() !=

@@ -413,6 +413,18 @@ impl AppClient {
         let data = text.into_bytes();
         Ok(ChatExport { name, data })
     }
+
+    // --- Reports --- //
+
+    /// Reports reply `node` to Lexe with `note`, which may be empty: why it
+    /// couldn't, if it couldn't. See `Client::report_reply`.
+    pub async fn report_reply(
+        &self,
+        node: String,
+        note: String,
+    ) -> Option<ErrorView> {
+        self.client.report_reply(node, note).await.err()
+    }
 }
 
 /// An open live view of a chat's tab, from [`AppClient::live_view`]: the

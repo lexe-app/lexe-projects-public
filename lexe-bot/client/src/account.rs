@@ -13,8 +13,8 @@ use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CreditEntry,
         CreditKind as CreditEntryKind, CreditsResponse, DeletedDesktop, Offer,
-        Payment, Period, PlanCheckoutRequest, PlanStatus, TopUpRequest,
-        WalletStatus,
+        Payment, Period, PlanCheckoutRequest, PlanStatus, ReportRequest,
+        TopUpRequest, WalletStatus,
     },
     attach::{AttachFlow, DeviceAttach, MachineHello},
     ids::{
@@ -2205,6 +2205,25 @@ impl AccountState {
             Payload::User { .. } => Ok(node),
             _ => Err(ErrorView::new(ErrorKind::Other, "Not a user's message")),
         }
+    }
+
+    /// The report of reply `node` with `note`: its text as this device
+    /// holds it, cut to [`ReportRequest::MAX_REPLY_LEN`] bytes.
+    pub fn report(
+        &self,
+        node: &str,
+        note: String,
+    ) -> Result<ReportRequest, ErrorView> {
+        let Payload::Assistant { text, model, .. } = &self.node(node)?.payload
+        else {
+            return Err(ErrorView::new(ErrorKind::Other, "Not a reply"));
+        };
+        let len = text.floor_char_boundary(ReportRequest::MAX_REPLY_LEN);
+        Ok(ReportRequest {
+            model: model.clone(),
+            reply: text[..len].to_owned(),
+            note,
+        })
     }
 
     /// What a message to `chat`, or to a new chat, carries of

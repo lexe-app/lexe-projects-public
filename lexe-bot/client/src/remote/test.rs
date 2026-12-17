@@ -34,10 +34,10 @@ use lexe_bot_core::{
         PurgeRequest, PurgeResponse, PutDesktopRequest, PutHomeRequest,
         RELAY_WAITING, ReadResponse, RecoverStartRequest, RecoverStartResponse,
         RecoveryPair, RemoveEmailRequest, Renewal, RenewalRequest,
-        ResetResponse, ResetStartRequest, SealedRecord, SetEmailRequest,
-        SetPasswordRequest, SetRecoveryRequest, SignedPayload, SignedRequest,
-        SignupCodeRequest, SignupResponse, TokenMessage, TopUpRequest,
-        WaitlistJoinRequest, WakeResponse, WakeTimings,
+        ReportRequest, ResetResponse, ResetStartRequest, SealedRecord,
+        SetEmailRequest, SetPasswordRequest, SetRecoveryRequest, SignedPayload,
+        SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
+        TopUpRequest, WaitlistJoinRequest, WakeResponse, WakeTimings,
         WalletKind as WireWalletKind, WalletStanding as WireStanding,
         WalletStatus,
     },
@@ -163,6 +163,7 @@ mod opened;
 mod passwords;
 mod quiet;
 mod refused;
+mod reports;
 mod secrets;
 mod sign_up;
 mod taken;
@@ -281,6 +282,8 @@ struct Servers {
     old_wake: bool,
     /// The wakes' reports, by home.
     wake_timings: Vec<(HomeId, WakeTimings)>,
+    /// The reports of replies, in order.
+    reports: Vec<ReportRequest>,
     /// lexe.cloud refuses an attestation's POST with 405, as before it took
     /// one, so the nonce goes only in a GET's query.
     old_attest: bool,
@@ -753,6 +756,11 @@ impl Servers {
                     let home = path.split('/').nth(3).unwrap();
                     let timings = parse::<WakeTimings>(&body)?;
                     self.wake_timings.push((home.parse().unwrap(), timings));
+                    Ok(json!({}))
+                }),
+            (Method::Post, "/v1/report") =>
+                bot_account(bearer).and_then(|_| {
+                    self.reports.push(parse::<ReportRequest>(&body)?);
                     Ok(json!({}))
                 }),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
