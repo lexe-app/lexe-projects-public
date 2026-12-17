@@ -100,6 +100,18 @@ impl LogKey {
         self.seal_record_json(rng, key, &json)
     }
 
+    /// `signed` framed and sealed as it is, if it fits in
+    /// [`MAX_RECORD_LEN`]: a device's, which two keys sign
+    /// ([`SignedRecord::sign_from_device`]).
+    pub fn seal_signed<R: Crng>(
+        &self,
+        rng: &mut R,
+        signed: &SignedRecord,
+    ) -> Result<Vec<u8>, TooLong> {
+        let data = signed.to_bytes();
+        self.seal(rng, Self::RECORD_AAD, &data, MAX_RECORD_LEN)
+    }
+
     /// Seals a record's `json` as [`Self::seal_record`] does, so that a test
     /// can write a record as a later version would.
     pub fn seal_record_json<R: Crng>(
@@ -336,6 +348,7 @@ mod test {
                 run: None,
                 trial: None,
             },
+            device: None,
         }
     }
 
@@ -446,6 +459,15 @@ mod test {
             let stranger = ed25519::KeyPair::from_seed(&[2; 32]);
             assert!(!opened.is_signed_by(stranger.public_key()));
         }
+
+        // A device's, which its own key signs too.
+        let device = ed25519::KeyPair::from_seed(&[3; 32]);
+        let signed =
+            SignedRecord::sign_from_device(&writer, &device, record(1));
+        let sealed = key.seal_signed(&mut rng, &signed).unwrap();
+        let opened = key.open_record(&sealed).unwrap();
+        assert_eq!(opened, signed);
+        assert_eq!(opened.device(), Some(*device.public_key()));
     }
 
     #[test]

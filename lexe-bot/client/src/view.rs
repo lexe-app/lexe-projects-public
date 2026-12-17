@@ -772,6 +772,12 @@ impl ErrorView {
         Self::new(ErrorKind::Other, format!("{title}. {body}"))
     }
 
+    /// A request refused, as this device isn't paired with its home, `name`.
+    pub(crate) fn unpaired(name: &str) -> Self {
+        let message = format!("Pair this device with {name} first.");
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// A computer asked to be added by a `lexebot` too old to take its
     /// home's keys.
     pub(crate) fn lexebot_outdated() -> Self {

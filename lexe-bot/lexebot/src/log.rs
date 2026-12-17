@@ -33,6 +33,18 @@
 //! ([`erase::entry_hash`]), so that its checks hold across an erase. A
 //! `purge` record names them: a machine home takes their husks into its
 //! replica, and every home removes the files that the purge names.
+//!
+//! A machine home takes requests only from devices paired with it, or from
+//! itself. The log is signed with the account key, which every signed-in
+//! device has, so the gate is here, where each record, from the backend or
+//! the replica, reaches the model: the home withholds a request that no
+//! paired device signed ([`Model::withhold`]). So nothing that reads the
+//! model acts on one, but to refuse it ([`HomeLog::withheld`]). Likewise it
+//! uses only the memory that it wrote or a paired device signed
+//! ([`HomeLog::memory`]), and writes that back over any other. A husk where
+//! a `memory` record stood is that memory erased, whoever erased it: the
+//! home takes it as its memory emptied, and so never goes back to the one
+//! before.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -49,10 +61,10 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LiveEpoch, LiveMessage, SealedRecord},
-    ids::{BlobHash, ChatId, NodeId, RoutineId, WriterId},
+    ids::{BlobHash, ChatId, HomeId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, Lossless, REPLICA_VERSION, Record, RecordRef, Schedule,
+        Body, Lossless, Memory, REPLICA_VERSION, Record, RecordRef, Schedule,
         SignedRecord, erase,
         model::{Model, NotApplied, Rejection},
     },
@@ -63,11 +75,13 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
+use serde_json::Map;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     backend::{Backend, BackendError, Backoff, Pings, Unreachable},
+    pairing::Pairing,
     start::Limits,
     time,
 };
@@ -93,6 +107,14 @@ pub struct HomeLog {
     /// next batch goes out.
     mine: Mutex<BTreeMap<u64, Weak<Awaited>>>,
     replica: Option<Mutex<Replica>>,
+    /// A machine home's paired devices, which alone it takes requests from;
+    /// `None` on the cloud, which takes any device's. Locked while the model
+    /// is, so nobody who holds it may read the log.
+    pairing: Option<Arc<Mutex<Pairing>>>,
+    /// A machine home's memory as it trusts it; `None` on the cloud, which
+    /// trusts every `memory` record. Changed only while the model is, so it
+    /// stands as the model does for whoever reads that.
+    memory: Option<Mutex<TrustedMemory>>,
     /// The records that accepted purges named, for a machine home to
     /// replace with their husks in its replica.
     named: watch::Sender<BTreeSet<u64>>,
@@ -167,6 +189,17 @@ impl Batch {
 pub type Append =
     Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
 
+/// A machine home's memory as it trusts it ([`HomeLog::memory`]).
+#[derive(Default)]
+struct TrustedMemory {
+    /// From the latest `memory` record for the home that it wrote or a
+    /// paired device signed, or that was erased, as the model took it.
+    memory: Option<Memory>,
+    /// Whether the model's latest memory for the home is from a record that
+    /// it doesn't trust.
+    untrusted: bool,
+}
+
 /// What the home has read of the log.
 struct Seen {
     model: Model,
@@ -174,6 +207,9 @@ struct Seen {
     moves: BTreeMap<ChatId, HeadMove>,
     /// Each routine's latest change of when it runs.
     changed: BTreeMap<RoutineId, Changed>,
+    /// Why a machine home refuses each request it withholds, until its
+    /// answer shows.
+    refusals: BTreeMap<RecordRef, &'static str>,
     /// The last record read: its sequence number and its entry's hash
     /// ([`erase::entry_hash`]), which a read again must match.
     last: Option<(u64, [u8; 32])>,
@@ -212,8 +248,9 @@ pub enum Gate {
 /// How a home tells that the backend's log still holds what it read
 /// before.
 pub enum Reader {
-    /// A machine home's replica, which holds what it read.
-    Machine(Replica),
+    /// A machine home's replica, which holds what it read, and its paired
+    /// devices, which alone it takes requests from.
+    Machine(Replica, Arc<Mutex<Pairing>>),
     /// A cloud home's mark: on its computer, or from its devices, as the
     /// gate says.
     Cloud(Gate),
@@ -242,6 +279,7 @@ impl Seen {
             model,
             moves: BTreeMap::new(),
             changed: BTreeMap::new(),
+            refusals: BTreeMap::new(),
             last: None,
             mark,
             chain,
@@ -423,9 +461,10 @@ impl HomeLog {
             max_replica_bytes,
         } = limits;
         let (writes, writer) = mpsc::channel(Self::WRITES);
-        let (replica, chain) = match reader {
-            Reader::Machine(replica) => (Some(replica), None),
-            Reader::Cloud(gate) => (None, Some(Chain::new(gate))),
+        let (replica, pairing, chain) = match reader {
+            Reader::Machine(replica, pairing) =>
+                (Some(replica), Some(pairing), None),
+            Reader::Cloud(gate) => (None, None, Some(Chain::new(gate))),
         };
         let (epoch, mark) = replica
             .as_ref()
@@ -443,6 +482,8 @@ impl HomeLog {
             writer: Mutex::new(Some(writer)),
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
+            memory: pairing.is_some().then(Mutex::default),
+            pairing,
             named: watch::channel(BTreeSet::new()).0,
             erased: watch::channel(BTreeSet::new()).0,
             max_unauthentic,
@@ -500,6 +541,68 @@ impl HomeLog {
     ) -> T {
         let seen = self.seen.read().unwrap();
         f(&seen.model, &seen.changed)
+    }
+
+    /// The requests that the home withholds and hasn't refused yet, in log
+    /// order, each with why it refuses it.
+    pub fn withheld(&self) -> Vec<(RecordRef, &'static str)> {
+        let seen = self.seen.read().unwrap();
+        let home = self.home();
+        let withheld = seen.model.withheld(&home);
+        withheld.map(|p| (p.re, seen.refusals[&p.re])).collect()
+    }
+
+    /// The home's memory as it trusts it, which `model`, read under
+    /// [`Self::read`], holds: on a machine home, from the latest `memory`
+    /// record for it that it wrote or a paired device signed, or that was
+    /// erased, which leaves it empty; and on the cloud the model's latest.
+    /// Text that a machine home doesn't trust is never its memory.
+    pub fn memory(&self, model: &Model) -> Option<Memory> {
+        match &self.memory {
+            Some(trusted) => trusted.lock().unwrap().memory.clone(),
+            None => {
+                let entry = model.memory(&self.home());
+                entry.map(|entry| entry.memory.clone())
+            }
+        }
+    }
+
+    /// Whether the model's latest memory for a machine home is from a record
+    /// that it doesn't trust, which it writes back over
+    /// ([`Self::restore_memory`]).
+    pub fn memory_untrusted(&self) -> bool {
+        let trusted = self.memory.as_ref();
+        trusted.is_some_and(|trusted| trusted.lock().unwrap().untrusted)
+    }
+
+    /// Writes a machine home's memory as it trusts it, empty if none, over
+    /// the model's latest, while that is from a record it doesn't trust, so
+    /// that every device shows what the home uses. It checks as the record
+    /// goes to the writer, so that a paired device's later edit stands.
+    pub async fn restore_memory(&self) -> Result<(), AppendError> {
+        let home = self.home();
+        let restored = self.append_if(|_| {
+            let Some(trusted) = &self.memory else {
+                return Vec::new();
+            };
+            let trusted = trusted.lock().unwrap();
+            if !trusted.untrusted {
+                return Vec::new();
+            }
+            let memory = trusted.memory.clone().unwrap_or_else(|| Memory {
+                home,
+                text: String::new(),
+                rest: Map::new(),
+            });
+            tracing::info!("Writing back the memory it trusts");
+            vec![Body::Memory(memory)]
+        });
+        restored.await.map(drop)
+    }
+
+    /// This home's id.
+    fn home(&self) -> HomeId {
+        HomeId::from_array(self.me.to_array())
     }
 
     /// The data of `sealed`, a blob of the log's, once its hash is checked
@@ -968,6 +1071,7 @@ impl HomeLog {
                     n,
                     at,
                     body,
+                    device: None,
                 };
                 let signer = self.signer.key_pair();
                 self.key
@@ -1485,9 +1589,11 @@ impl HomeLog {
         }
     }
 
-    /// Hands authentic `record`, at `seq`, to the model, and notes what it
-    /// says of the home's own records. Returns whether it was authentic:
-    /// accepted, or rejected, but not dropped.
+    /// Hands authentic `record`, at `seq`, to the model, withholds a request
+    /// that no paired device signed, notes whether the home trusts a
+    /// `memory` record, and notes what it says of the home's own records.
+    /// Returns whether it was authentic: accepted, or rejected, but not
+    /// dropped.
     fn reduce(
         &self,
         seen: &mut Seen,
@@ -1495,11 +1601,34 @@ impl HomeLog {
         record: SignedRecord,
         hash: [u8; 32],
     ) -> bool {
+        // Only the gates need these, and only a machine home has them. A
+        // record of the home's own is signed with its key, but a husk, which
+        // keeps its writer, with the account key, as anyone may write it.
+        let (husk, device) = match &self.pairing {
+            Some(_) => {
+                let husk = record.husk_hash(&self.account_pk, seq).is_some();
+                (husk, record.device())
+            }
+            None => (false, None),
+        };
         // Whose record it is, once the model checked its signature.
         let outcome = match seen.model.apply(seq, record) {
             Ok(accepted) => {
+                if let Some(answered) = accepted.answered {
+                    seen.refusals.remove(&answered.re);
+                }
                 let record = accepted.record;
+                let own = record.writer == self.me && !husk;
                 match &record.body {
+                    // Gated as the model read it: a husk, which anyone with
+                    // the account key can write, reads as the record it
+                    // stands for.
+                    Body::Request { home, .. }
+                        if WriterId::from(*home) == self.me =>
+                        self.gate(seen, record.as_ref(), own, device),
+                    Body::Memory(memory)
+                        if WriterId::from(memory.home) == self.me =>
+                        self.note_memory(seen, own, husk, device),
                     Body::Head { chat, head, .. } => {
                         let head = *head;
                         seen.moves.insert(*chat, HeadMove { seq, head });
@@ -1535,6 +1664,62 @@ impl HomeLog {
             }
         }
         true
+    }
+
+    /// Withholds `re`, a request for this home that the model accepted,
+    /// unless the home trusts it ([`Self::distrust`]).
+    fn gate(
+        &self,
+        seen: &mut Seen,
+        re: RecordRef,
+        own: bool,
+        device: Option<ed25519::PublicKey>,
+    ) {
+        if let Some(why) = self.distrust(own, device.as_ref()) {
+            tracing::info!("Withholding request {re:?}: {why}");
+            seen.model.withhold(&re);
+            seen.refusals.insert(re, why);
+        }
+    }
+
+    /// Notes whether a machine home trusts the `memory` record for it that
+    /// the model just took ([`Self::distrust`]), and if so, the memory.
+    ///
+    /// It trusts a `husk` whoever wrote it. A husk stands for a memory that
+    /// was erased and holds no text, so it can only empty the home's memory,
+    /// as it empties every reader's. Were it not trusted, the home would
+    /// keep, and write back, the memory from before the one erased.
+    fn note_memory(
+        &self,
+        seen: &Seen,
+        own: bool,
+        husk: bool,
+        device: Option<ed25519::PublicKey>,
+    ) {
+        let Some(trusted) = &self.memory else { return };
+        let untrusted = !husk && self.distrust(own, device.as_ref()).is_some();
+        let mut trusted = trusted.lock().unwrap();
+        trusted.untrusted = untrusted;
+        if !untrusted {
+            let entry = seen.model.memory(&self.home());
+            trusted.memory = entry.map(|entry| entry.memory.clone());
+        }
+    }
+
+    /// Why a machine home doesn't trust a record for it, if it doesn't: one
+    /// that it didn't write (`own`), and that no paired device signed,
+    /// `device` being the key whose signature in it holds. A cloud home
+    /// trusts every record.
+    fn distrust(
+        &self,
+        own: bool,
+        device: Option<&ed25519::PublicKey>,
+    ) -> Option<&'static str> {
+        let pairing = self.pairing.as_ref()?;
+        if own {
+            return None;
+        }
+        pairing.lock().unwrap().refusal(device)
     }
 
     /// Notes what the accepted purge at `seq` named: its records, for a
@@ -2040,20 +2225,20 @@ mod test {
             let open = async || {
                 let backend =
                     Backend::new(&fake.url, agent.derive_agent_key_pair());
+                let replica = Replica::open(
+                    &path,
+                    &sample.log_key(),
+                    &sample.account_pk(),
+                );
+                let pairing = Pairing::open(&dir.path().join("paired.json"));
+                let pairing = Arc::new(Mutex::new(pairing.unwrap()));
                 let log = HomeLog::new(
                     WriterId::from_array([0x99; 16]),
                     HomeKey::from_rng(&mut SysRng::new()),
                     sample.log_key(),
                     sample.account_pk(),
                     Arc::new(backend),
-                    Reader::Machine(
-                        Replica::open(
-                            &path,
-                            &sample.log_key(),
-                            &sample.account_pk(),
-                        )
-                        .unwrap(),
-                    ),
+                    Reader::Machine(replica.unwrap(), pairing),
                     Limits::default(),
                 );
                 log.catch_up().await.unwrap();

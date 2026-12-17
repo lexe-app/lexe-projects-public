@@ -6,9 +6,10 @@
 //! replaces each record in the server's log with a husk ([`husk`]), a
 //! [`Body::Purged`] that keeps the record's writer, count and time and its
 //! body with the content emptied ([`Body::blanked`]), signed with the
-//! account key. With the husks it appends a [`Body::Purge`] that names
-//! them, which empties what each reader holds of them. A reader takes a
-//! husk only if:
+//! account key. It keeps no [`DeviceSig`] of the record, and has none: over
+//! content that is gone, one would let a guess at it be tested. With the
+//! husks it appends a [`Body::Purge`] that names them, which empties what
+//! each reader holds of them. A reader takes a husk only if:
 //!
 //! - H1. The account key signed it.
 //! - H2. It names the sequence number it stands at.
@@ -16,7 +17,8 @@
 //! - H4. Emptying what it stands for changes nothing. This release checks a
 //!   husk of any list against the one it writes, list 4 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
-//!   know, as a record it erases must; one of a later list may, as a later
+//!   know, as a record it erases must, and no `device` field, which the first
+//!   releases of these lists don't know; one of a later list may, as a later
 //!   release's.
 //!
 //! It drops any other, as it drops a record with a bad signature. A husk
@@ -34,6 +36,7 @@
 //! couldn't husk a record that holds what was added since, so on every
 //! record it can stand for, the two lists empty the same.
 //!
+//! [`DeviceSig`]: crate::log::DeviceSig
 //! [`Model::owed`]: crate::log::model::Model::owed
 
 use std::{
@@ -408,16 +411,20 @@ impl SignedRecord {
                 | Body::Ack { .. }
                 | Body::Memory(_)
         );
+        // The first releases of these lists don't know `device`, and every
+        // reader must take the same husks.
+        let known = self.record.device.is_none() && self.is_known();
         let holds = *at == seq
             && content_kind
             && was.blanked().is_none()
-            && (*v > HUSK_VERSION || self.is_known())
+            && (*v > HUSK_VERSION || known)
             && self.is_signed_by(account_pk);
         holds.then_some(*hash)
     }
 
-    /// The record emptied, if a device may erase it: this release knows all
-    /// of it, and emptying it changes something.
+    /// The record emptied, and without its device's signature, if a device
+    /// may erase it: this release knows all of it, and emptying it changes
+    /// something.
     pub(super) fn blanked(&self) -> Option<Record> {
         let body = self.record.body.blanked()?;
         self.is_known().then(|| Record {
@@ -427,6 +434,7 @@ impl SignedRecord {
             n: self.record.n,
             at: self.record.at,
             body,
+            device: None,
         })
     }
 
@@ -493,6 +501,11 @@ mod test {
             payload,
             harness: harness.then(|| "{\"pi\": 1}".to_owned()),
         })
+    }
+
+    /// A device's signature, as JSON, which holds over nothing.
+    fn device_sig() -> Value {
+        json!({ "pk": "01".repeat(32), "sig": "02".repeat(64) })
     }
 
     fn request(request: Request) -> Body {
@@ -854,12 +867,19 @@ mod test {
         });
         assert_eq!(husk_of(&record), Some(emptied.clone()));
 
+        // Nor does it keep the device's signature.
+        let mut from_device = record.clone();
+        from_device["device"] = device_sig();
+        assert_eq!(husk_of(&from_device), Some(emptied.clone()));
+
         // A later version's, one holding fields or kinds this release
         // doesn't know, one without content, and a husk.
         let mut later = record.clone();
         later["v"] = json!(2);
         let mut unknown_field = record.clone();
         unknown_field["signed_at"] = json!(5);
+        let mut unknown_device = record.clone();
+        unknown_device["device"] = json!("unknown");
         let mut unknown_body_field = record.clone();
         unknown_body_field["body"]["pinned"] = json!(["Likes tea"]);
         let mut unknown_part = record.clone();
@@ -885,6 +905,7 @@ mod test {
         let none = [
             later,
             unknown_field,
+            unknown_device,
             unknown_body_field,
             unknown_part,
             unknown_file_field,
@@ -919,6 +940,7 @@ mod test {
             n: 4,
             at: 5,
             body: chat(2, "Trip", Some("glm-5.3")),
+            device: None,
         });
         let held_hash = [0xab; 32];
         let good = husk(&held, 7, held_hash).unwrap();
@@ -1065,6 +1087,7 @@ mod test {
             n: 4,
             at: 5,
             body: call("{}", Some("Deletes it")),
+            device: None,
         });
         let held_hash = [0xab; 32];
         let good = husk(&held, 7, held_hash).unwrap();
@@ -1117,6 +1140,7 @@ mod test {
             n: 4,
             at: 5,
             body: tried("Summarize my mail"),
+            device: None,
         });
         let held_hash = [0xab; 32];
         let good = husk(&held, 7, held_hash).unwrap();
@@ -1127,6 +1151,45 @@ mod test {
         let good = sign(good);
         assert_eq!(good.husk_hash(&pk, 7), Some(held_hash));
         assert!(replaces(&pk, 7, &good, &held, held_hash));
+    }
+
+    /// A device's record is erased with its signature: the husk that takes
+    /// its place has none, and one that has doesn't hold, as the first
+    /// releases of its list read none that does. A husk of a later list may.
+    #[test]
+    fn a_devices_signature_is_erased_with_its_record() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let device = ed25519::KeyPair::from_seed(&[2; 32]);
+        let pk = *account.public_key();
+        let title = "Trip".to_owned();
+        let held = Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: WriterId::from_array([1; 16]),
+            n: 4,
+            at: 5,
+            body: request(Request::Rename { title }),
+            device: None,
+        };
+        let held = SignedRecord::sign_from_device(&account, &device, held);
+        let held_hash = [0xab; 32];
+        let replaces =
+            |husk: SignedRecord| replaces(&pk, 7, &husk, &held, held_hash);
+
+        let mut husk = husk(&held, 7, held_hash).expect("It is known");
+        assert_eq!(husk.device, None);
+        assert!(replaces(SignedRecord::sign(&account, husk.clone())));
+        let signed =
+            SignedRecord::sign_from_device(&account, &device, husk.clone());
+        assert_eq!(signed.husk_hash(&pk, 7), None);
+        assert!(!replaces(signed));
+
+        let Body::Purged { v, .. } = &mut husk.body else {
+            panic!("Not a husk");
+        };
+        *v = HUSK_VERSION + 1;
+        let later = SignedRecord::sign_from_device(&account, &device, husk);
+        assert!(replaces(later));
     }
 
     #[test]

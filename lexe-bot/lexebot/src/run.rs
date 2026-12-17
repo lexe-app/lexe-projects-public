@@ -629,7 +629,8 @@ impl Running {
                 let pairing =
                     Pairing::open(&state_dir.join(MachineFiles::PAIRED))
                         .context("Failed to read the paired devices")?;
-                (Reader::Machine(replica), Some(Mutex::new(pairing)))
+                let pairing = Arc::new(Mutex::new(pairing));
+                (Reader::Machine(replica, pairing.clone()), Some(pairing))
             }
             Place::Cloud { computer: Some(_) } =>
                 (Reader::Cloud(Gate::Disk), None),

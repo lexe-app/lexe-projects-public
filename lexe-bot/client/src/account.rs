@@ -60,7 +60,7 @@ use crate::{
     credit,
     files::Files,
     intent::{AboutField, Secret},
-    keys::Keys,
+    keys::{Device, Keys},
     live_output::LiveOutput,
     live_view::{LiveCalls, LiveView},
     markdown::{MarkdownStream, MdBlock},
@@ -192,8 +192,8 @@ enum TypingHint {
 
 /// See the [module docs](self).
 pub(crate) struct AccountState {
-    /// This device's writer id.
-    pub device: WriterId,
+    /// This device, which signs each record it writes.
+    pub device: Device,
     /// This device's name, for the user, if the client knows it.
     pub device_name: Option<String>,
     /// Where this client's user pays, as
@@ -817,7 +817,7 @@ impl AccountState {
     const CREDIT_RECHECK_MS: u64 = 10_000;
 
     /// The state of an account on device `device`, whose log `model` reads.
-    pub fn new(device: WriterId, model: Model) -> Self {
+    pub fn new(device: Device, model: Model) -> Self {
         Self {
             device,
             device_name: None,
@@ -955,7 +955,7 @@ impl AccountState {
             }
             Err(NotApplied::OutOfOrder) => return Ok(Verdict::Signed),
         };
-        if re.writer == self.device {
+        if re.writer == self.device.writer {
             self.logged(re, hash, rejection, fresh)?;
         }
         match rejection {
@@ -1019,10 +1019,10 @@ impl AccountState {
         if self.model.home(&home).is_some() {
             self.homes_heard.insert(home);
         }
-        let mine =
-            |answered: &PendingRequest| answered.re.writer == self.device;
+        let device = self.device.writer;
+        let mine = |answered: &PendingRequest| answered.re.writer == device;
         match &record.body {
-            Body::Request { .. } if record.writer == self.device => {
+            Body::Request { .. } if record.writer == device => {
                 self.my_requests.insert(record.n);
             }
             Body::Node(node)
@@ -1279,7 +1279,7 @@ impl AccountState {
                 .entry(chat)
                 .or_default()
                 .push(TurnEnd { re, head, outcome }),
-            _ if re.writer == self.device => {
+            _ if re.writer == self.device.writer => {
                 let error = match outcome {
                     TurnOutcome::Failed { message } =>
                         helpers::request_failed(&request, &message),
@@ -1849,9 +1849,9 @@ impl AccountState {
         self.home_states.insert(home, state);
     }
 
-    /// A record of this device's, sealed with `keys`, for the outbox and the
-    /// log, unless it is too long to seal, or the device can't yet name its
-    /// epoch or number it.
+    /// A record of this device's, signed by it and sealed with `keys`, for
+    /// the outbox and the log, unless it is too long to seal, or the device
+    /// can't yet name its epoch or number it.
     pub fn write(
         &mut self,
         at: u64,
@@ -1863,28 +1863,30 @@ impl AccountState {
                 "Not sent, because this device hasn't loaded your chats yet";
             return Err(ErrorView::new(ErrorKind::Other, message));
         };
+        let writer = self.device.writer;
         // While the replica is rebuilt, the model may not have this
         // device's records yet, but the outbox, or else the hashes of those
         // the log took lately, hold its count.
         let next_n = match (self.outbox.last(), self.recent.back()) {
             (Some(last), _) => last.record.n + 1,
-            (None, Some((n, _))) => self.model.next_n(&self.device).max(n + 1),
+            (None, Some((n, _))) => self.model.next_n(&writer).max(n + 1),
             (None, None) if self.mark.is_some() => {
                 let message =
                     "Not sent, because this device is loading your chats again";
                 return Err(ErrorView::new(ErrorKind::Other, message));
             }
-            (None, None) => self.model.next_n(&self.device),
+            (None, None) => self.model.next_n(&writer),
         };
         let record = Record {
             v: Record::VERSION,
             epoch,
-            writer: self.device,
+            writer,
             n: next_n,
             at,
             body,
+            device: None,
         };
-        let sealed = helpers::seal(&record, keys)?;
+        let sealed = helpers::seal(&self.device, &record, keys)?;
         self.outbox.push(Outgoing {
             record: record.clone(),
             sealed,
@@ -1971,8 +1973,9 @@ impl AccountState {
             n: old.n,
             at,
             body,
+            device: None,
         };
-        let sealed = helpers::seal(&record, keys)?;
+        let sealed = helpers::seal(&self.device, &record, keys)?;
         *mine = Outgoing {
             record: record.clone(),
             sealed,
@@ -2036,7 +2039,7 @@ impl AccountState {
         else {
             return false;
         };
-        from.writer == self.device && self.my_requests.contains(&from.n)
+        from.writer == self.device.writer && self.my_requests.contains(&from.n)
     }
 
     /// The routine whose run or try sent `node`, if it is a message one did.
@@ -2149,6 +2152,18 @@ impl AccountState {
         match self.halts.get(home) {
             Some(why) => Err(ErrorView::halted(&self.halt_view(home, why))),
             None => Ok(()),
+        }
+    }
+
+    /// Refuses a request to `home`, or a change of its memory, while this
+    /// device isn't paired with it, as the home would.
+    pub fn refuse_unpaired(&self, home: &HomeId) -> Result<(), ErrorView> {
+        match self.home_states.get(home) {
+            Some(HomeState::Unpaired { .. }) => {
+                let name = self.model.home(home).map(|home| home.name.as_str());
+                Err(ErrorView::unpaired(name.unwrap_or("this computer")))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -4596,13 +4611,20 @@ mod helpers {
         ErrorView::new(ErrorKind::Other, format!("{what}. {why}{stop}"))
     }
 
-    /// `record`, sealed with `keys`, for the outbox and the log.
+    /// `record`, which `device` writes, signed with its key and the account
+    /// key, and sealed, for the outbox and the log.
     pub(super) fn seal(
+        device: &Device,
         record: &Record,
         keys: &Keys,
     ) -> Result<Vec<u8>, ErrorView> {
+        let signed = SignedRecord::sign_from_device(
+            &keys.account,
+            &device.key_pair(),
+            record.clone(),
+        );
         keys.log
-            .seal_record(&mut SysRng::new(), &keys.account, record)
+            .seal_signed(&mut SysRng::new(), &signed)
             .map_err(|_| {
                 let message = "This message is too long to send.";
                 ErrorView::new(ErrorKind::Other, message)
@@ -5102,7 +5124,7 @@ mod test {
     #[test]
     fn focus_wakes_once_the_credit_allows() {
         let account = Keys::from_seed_bytes([1; 32]).account;
-        let device = WriterId::from_array([2; 16]);
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
         let mut state =
             AccountState::new(device, Model::new(*account.public_key(), 0));
 
@@ -5680,7 +5702,7 @@ mod test {
     fn asks_for_a_payment_where_the_user_pays() {
         const CREDIT: i64 = credit::CREDIT_MICRO;
         let account = Keys::from_seed_bytes([1; 32]).account;
-        let device = WriterId::from_array([2; 16]);
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
         let mut state =
             AccountState::new(device, Model::new(*account.public_key(), 0));
 
@@ -6361,7 +6383,7 @@ mod test {
     #[test]
     fn refuses_what_the_server_would() {
         let account = Keys::from_seed_bytes([1; 32]).account;
-        let device = WriterId::from_array([2; 16]);
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
         let mut state =
             AccountState::new(device, Model::new(*account.public_key(), 0));
         let words = |error: Option<ErrorView>| error.map(|e| e.message);
@@ -6578,7 +6600,7 @@ mod test {
     /// which focus wakes: the state, the cloud home, and the machine home.
     fn with_homes() -> (AccountState, HomeId, HomeId) {
         let account = Keys::from_seed_bytes([1; 32]).account;
-        let device = WriterId::from_array([2; 16]);
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
         let mut state =
             AccountState::new(device, Model::new(*account.public_key(), 0));
 
@@ -6601,6 +6623,7 @@ mod test {
                     retired: false,
                     rest: Map::new(),
                 }),
+                device: None,
             };
             let signed = SignedRecord::sign(&account, record);
             state.apply(n + 1, Some(signed), None, false).unwrap();
@@ -6616,7 +6639,7 @@ mod test {
     fn an_empty_replica_has_nothing_to_give() {
         let account = Keys::from_seed_bytes([1; 32]).account;
         let model = Model::awaiting_epoch(*account.public_key());
-        let device = WriterId::from_array([2; 16]);
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
         let mut state = AccountState::new(device, model);
         assert_eq!(state.seen(), None);
         assert!(state.model.adopt(3));
@@ -6640,7 +6663,7 @@ mod test {
             ) {
                 let account = Keys::from_seed_bytes([1; 32]).account;
                 let model = Model::new(*account.public_key(), 3);
-                let device = WriterId::from_array([2; 16]);
+                let device = Device::with_writer(WriterId::from_array([2; 16]));
                 let mut state = AccountState::new(device, model);
 
                 let len = entries.len();

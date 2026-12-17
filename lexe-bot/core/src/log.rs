@@ -29,7 +29,10 @@
 //! Each record is signed by its writer ([`SignedRecord`]): a device with the
 //! account key, and a home with its [`HomeKey`](crate::keys::HomeKey). So
 //! whoever holds the agent secret but not the account key, as a host does,
-//! can write as the cloud home and as nobody else.
+//! can write as the cloud home and as nobody else. A device signs its
+//! records with its own key as well ([`DeviceSig`]), so that a machine home
+//! knows which device asks: it takes requests only from devices paired with
+//! it. No reader drops or rejects a record for that signature.
 //!
 //! The log has an *epoch*: 0 at sign-up, and one more each time the
 //! account's data is reset. A record names the epoch it was written in,
@@ -40,7 +43,7 @@
 //! records in the server's log with a *husk*, the record emptied, and
 //! appending a `purge` record that names them ([`erase`]).
 
-use std::ops::Deref;
+use std::{collections::BTreeMap, ops::Deref, str};
 
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -50,7 +53,10 @@ use lexe_cloud_core::{
 use lexe_crypto::ed25519;
 use lexe_serde::hexstr_or_bytes;
 use lexe_sha256::sha256;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, IgnoredAny},
+};
 use serde_json::{Map, Value};
 use serde_with::{DisplayFromStr, serde_as};
 
@@ -104,6 +110,29 @@ pub struct Record {
     /// Unix milliseconds, by the writer's clock.
     pub at: u64,
     pub body: Body,
+    /// The device's own signature, in a record that a device wrote.
+    ///
+    /// Last, whatever the order of the others: it covers all before it, and
+    /// is found at the JSON's end. So it is read from there, by
+    /// `SignedRecord::parse`, and never by `Deserialize`, which would fail
+    /// the whole record for a malformed or repeated field that releases from
+    /// before it ignore.
+    // compat: Absent from what devices wrote before they signed.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceSig>,
+}
+
+/// A device's own signature in a record it wrote. The account key, which
+/// signs the whole record, is every signed-in device's, and a `writer` is an
+/// id that any of them may use, so only this tells which device wrote it.
+#[serde_as]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSig {
+    /// The key the device signs with, which a home it pairs with keeps.
+    pub pk: ed25519::PublicKey,
+    /// Over the record's JSON without this field. Hex.
+    #[serde_as(as = "DisplayFromStr")]
+    pub sig: ed25519::Signature,
 }
 
 /// A record as its writer signed it: the signature, the JSON it covers,
@@ -1135,6 +1164,47 @@ impl About {
     }
 }
 
+impl DeviceSig {
+    /// What a device's signature covers: this, then the record's JSON
+    /// without the `device` field.
+    const DOMAIN_SEPARATOR: &[u8] = b"lexe.bot/device-record/v1";
+    /// What comes before it in a record's JSON.
+    const KEY: &str = r#","device":"#;
+
+    /// `key`'s signature over `json`, a record's without the field.
+    pub fn sign(key: &ed25519::KeyPair, json: &[u8]) -> Self {
+        Self {
+            pk: *key.public_key(),
+            sig: key.sign_raw(&[Self::DOMAIN_SEPARATOR, json].concat()),
+        }
+    }
+
+    /// Takes the field off a record's `json`: the JSON without it, byte for
+    /// byte as the signature covers it, and the field. `None` unless the
+    /// record ends with it and holds it once.
+    ///
+    /// In JSON a quote in a string is escaped, so the text of the key is
+    /// never a user's words. It may be the key of an object in the record,
+    /// but then more follows than the one value and the record's last `}`.
+    fn take(json: &[u8]) -> Option<(String, Self)> {
+        let json = str::from_utf8(json).ok()?;
+        let (rest, device) = json.strip_suffix('}')?.rsplit_once(Self::KEY)?;
+        let device = serde_json::from_str::<Self>(device).ok()?;
+        let rest = format!("{rest}}}");
+        let fields =
+            serde_json::from_str::<BTreeMap<String, IgnoredAny>>(&rest);
+        let once = !fields.ok()?.contains_key("device");
+        once.then_some((rest, device))
+    }
+
+    /// Whether it holds over `json`, a record's without the field.
+    fn holds(&self, json: &str) -> bool {
+        let message = [Self::DOMAIN_SEPARATOR, json.as_bytes()].concat();
+        ed25519::verify::signed_bytes_by_signer(&self.pk, &message, &self.sig)
+            .is_ok()
+    }
+}
+
 impl SignedRecord {
     /// What a record's signature covers: this, then the JSON's bytes.
     const DOMAIN_SEPARATOR: &[u8] = b"lexe.bot/record/v1";
@@ -1147,13 +1217,40 @@ impl SignedRecord {
         Self { sig, json, record }
     }
 
+    /// `record`, signed by the device that writes it: with `device_key`, its
+    /// own, and then the whole with `account_key`.
+    pub fn sign_from_device(
+        account_key: &ed25519::KeyPair,
+        device_key: &ed25519::KeyPair,
+        mut record: Record,
+    ) -> Self {
+        record.device = None;
+        let json = serde_json::to_vec(&record).expect("Records serialize");
+        record.device = Some(DeviceSig::sign(device_key, &json));
+        Self::sign(account_key, record)
+    }
+
     /// `json` as it was signed with `sig`, if it is a record.
     pub(crate) fn parse(
         sig: ed25519::Signature,
         json: Vec<u8>,
     ) -> Result<Self, serde_json::Error> {
-        let record = serde_json::from_slice(&json)?;
+        let mut record = serde_json::from_slice::<Record>(&json)?;
+        record.device = DeviceSig::take(&json).map(|(_, device)| device);
         Ok(Self { sig, json, record })
+    }
+
+    /// The key of the device that wrote the record, if its own signature
+    /// holds. It is checked over the JSON as it was signed, since a later
+    /// release's record may hold fields that this one doesn't know.
+    pub fn device(&self) -> Option<ed25519::PublicKey> {
+        let (json, device) = DeviceSig::take(&self.json)?;
+        device.holds(&json).then_some(device.pk)
+    }
+
+    /// The signature, then the JSON, as a record is sealed.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        [self.sig.as_slice(), &self.json].concat()
     }
 
     /// `key`'s signature over a record's JSON.
@@ -1590,6 +1687,7 @@ mod test {
             n: 5,
             at: 1_700_000_000_000,
             body: Body::Delete { chat: chat() },
+            device: None,
         };
         let json = json!({
             "v": 1,
@@ -1605,6 +1703,187 @@ mod test {
             serde_json::to_value(re()).unwrap(),
             json!({ "writer": "01".repeat(16), "n": 5 }),
         );
+    }
+
+    fn account_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[1; 32])
+    }
+
+    fn device_key() -> ed25519::KeyPair {
+        ed25519::KeyPair::from_seed(&[2; 32])
+    }
+
+    /// The device's record `n` of `body`, which no device has signed.
+    fn unsigned(n: u64, body: Body) -> Record {
+        Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: writer(),
+            n,
+            at: 1_700_000_000_000,
+            body,
+            device: None,
+        }
+    }
+
+    fn send(text: &str) -> Body {
+        Body::Request {
+            home: home(),
+            chat: Some(chat()),
+            request: Request::Send {
+                text: text.to_owned(),
+                attachments: vec![],
+                tz: None,
+            },
+            run: None,
+            trial: None,
+        }
+    }
+
+    fn to_json(value: &impl Serialize) -> String {
+        serde_json::to_string(value).unwrap()
+    }
+
+    /// `json`, a record's or an object's, with `field` added last.
+    fn with_field(json: &str, name: &str, value: &str) -> String {
+        let rest = json.strip_suffix('}').unwrap();
+        format!("{rest},\"{name}\":{value}}}")
+    }
+
+    /// `json`, a record's, signed by the device as a later release might.
+    fn signed_json(json: &str) -> String {
+        let sig = DeviceSig::sign(&device_key(), json.as_bytes());
+        with_field(json, "device", &to_json(&sig))
+    }
+
+    /// The record of `json`, signed with the account key.
+    fn read(json: impl Into<Vec<u8>>) -> Option<SignedRecord> {
+        let json = json.into();
+        let sig = SignedRecord::sign_json(&account_key(), &json);
+        SignedRecord::parse(sig, json).ok()
+    }
+
+    /// Pins a device's signature: the field, what it covers and where it
+    /// stands. The signature was computed apart, with the reference code of
+    /// RFC 8032.
+    #[test]
+    fn device_signature_snapshot() {
+        let record = unsigned(5, Body::Delete { chat: chat() });
+        let signed = SignedRecord::sign_from_device(
+            &account_key(),
+            &device_key(),
+            record.clone(),
+        );
+        let pk = "8139770ea87d175f56a35466c34c7ecc\
+                  cb8d8a91b4ee37a25df60f5b8fc9b394";
+        let sig = "79ac83668871543e375a3238e1f95429\
+                   eb123bdf2de930565e1dab0b5f4173a2\
+                   f8c9db1158a7d841f7346627867245e3\
+                   52086d631723c82fc610ac440c874707";
+        let device = format!(r#"{{"pk":"{pk}","sig":"{sig}"}}"#);
+        let json = with_field(&to_json(&record), "device", &device);
+        assert_eq!(str::from_utf8(&signed.json).unwrap(), json);
+        assert!(signed.is_signed_by(account_key().public_key()));
+        assert_eq!(signed.device(), Some(*device_key().public_key()));
+        assert_eq!(read(json), Some(signed));
+    }
+
+    /// A device's signature gives its key while every byte of the record is
+    /// as the device wrote it, and no key otherwise.
+    #[test]
+    fn a_devices_signature_covers_its_record() {
+        let signed = SignedRecord::sign_from_device(
+            &account_key(),
+            &device_key(),
+            unsigned(5, send("Hi")),
+        );
+        assert_eq!(signed.device(), Some(*device_key().public_key()));
+        for i in 0..signed.json.len() {
+            let mut json = signed.json.clone();
+            json[i] ^= 1;
+            let changed = read(json).and_then(|signed| signed.device());
+            assert_eq!(changed, None, "byte {i}");
+        }
+    }
+
+    /// The field is taken only whole, once and last in its own record. A
+    /// record where it isn't reads as one without it.
+    #[test]
+    fn a_devices_signature_stands_last_and_once() {
+        let json = to_json(&unsigned(5, send("Hi")));
+        let good = signed_json(&json);
+        let device = to_json(&DeviceSig::sign(&device_key(), json.as_bytes()));
+        let other = to_json(&DeviceSig::sign(
+            &device_key(),
+            to_json(&unsigned(6, send("Hi"))).as_bytes(),
+        ));
+        let pk = *device_key().public_key();
+        let without_sig = format!(r#"{{"pk":"{pk}"}}"#);
+        let nested = with_field(r#"{"a":1}"#, "device", &device);
+        let cases = [
+            ("none", json.clone()),
+            ("another record's", with_field(&json, "device", &other)),
+            ("no object", with_field(&json, "device", "null")),
+            ("not whole", with_field(&json, "device", &without_sig)),
+            ("text after the record", format!("{good} ")),
+            ("a field after it", with_field(&good, "unknown_field", "1")),
+            ("twice the same", with_field(&good, "device", &device)),
+            ("twice, the second over the first", signed_json(&good)),
+            ("after one that is null", {
+                signed_json(&with_field(&json, "device", "null"))
+            }),
+            (
+                "another object's, the last in the record",
+                with_field(&json, "unknown_field", &nested),
+            ),
+        ];
+        for (why, json) in cases {
+            let signed = read(json).expect(why);
+            assert_eq!(signed.device(), None, "{why}");
+            let record = Record {
+                device: None,
+                ..signed.record
+            };
+            assert_eq!(record, unsigned(5, send("Hi")), "{why}");
+        }
+        let after = read(format!("{good}{{}}"));
+        assert_eq!(after, None, "an object after the record");
+    }
+
+    /// The signature covers what a later release adds to a record before
+    /// it, which this one doesn't know.
+    #[test]
+    fn a_devices_signature_covers_unknown_fields() {
+        let json = to_json(&unsigned(5, send("Hi")));
+        let later = with_field(&json, "unknown_field", r#"{"device": 1}"#);
+        let signed = read(signed_json(&later)).unwrap();
+        assert_eq!(signed.device(), Some(*device_key().public_key()));
+
+        let changed = signed_json(&later).replace("unknown", "unkempt");
+        assert_eq!(read(changed).unwrap().device(), None);
+    }
+
+    /// A message that quotes the field is only a message.
+    #[test]
+    fn a_message_is_never_a_devices_signature() {
+        let other = ed25519::KeyPair::from_seed(&[3; 32]);
+        let json = to_json(&unsigned(5, send("Hi")));
+        let device = to_json(&DeviceSig::sign(&other, json.as_bytes()));
+        for text in [
+            format!(r#","device":{device}"#),
+            format!(r#"","device":{device}}}"#),
+            format!(r#"\","device":{device}"#),
+        ] {
+            let record = unsigned(5, send(&text));
+            let signed = SignedRecord::sign(&account_key(), record.clone());
+            let signed = read(signed.json).unwrap();
+            assert_eq!(signed.device(), None, "{text}");
+            assert_eq!(signed.record, record);
+
+            let signed = read(signed_json(&to_json(&record))).unwrap();
+            assert_eq!(signed.device(), Some(*device_key().public_key()));
+            assert_eq!(signed.record.body, record.body);
+        }
     }
 
     /// Pins every body.
@@ -3472,6 +3751,7 @@ mod test {
                 n: 5,
                 at: 1_700_000_000_000,
                 body: Body::Delete { chat: chat() },
+                device: None,
             },
         };
 

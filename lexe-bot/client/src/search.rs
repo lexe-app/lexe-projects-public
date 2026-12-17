@@ -407,7 +407,10 @@ mod test {
 
     use super::*;
     use crate::{
-        account::AccountState, client::Effect, keys::Keys, view::BlockContent,
+        account::AccountState,
+        client::Effect,
+        keys::{Device, Keys},
+        view::BlockContent,
     };
 
     fn device() -> WriterId {
@@ -449,7 +452,7 @@ mod test {
         fn new() -> Self {
             let model = LogModel::new(*account_key().public_key(), 0);
             let mut log = Self {
-                state: AccountState::new(device(), model),
+                state: AccountState::new(Device::with_writer(device()), model),
                 seq: 0,
                 counts: HashMap::new(),
                 nodes: 0,
@@ -477,6 +480,7 @@ mod test {
                 // Each record newer than the last.
                 at: 1_000 * self.seq,
                 body,
+                device: None,
             };
             *n += 1;
             let key = match writer == home().into() {

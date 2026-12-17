@@ -48,8 +48,13 @@ use lexe_bot_core::{
 use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
-    about, agent_memory, bots, connectors, folders::Folders, home::Home,
-    log::HeadMove, replaced, tap::Tap, time, title, user_secrets,
+    about, agent_memory, bots, connectors,
+    folders::Folders,
+    home::Home,
+    log::{HeadMove, HomeLog},
+    replaced,
+    tap::Tap,
+    time, title, user_secrets,
 };
 
 /// What a chat's lane may need besides the model.
@@ -63,6 +68,9 @@ pub struct Rules<'a> {
     pub too_old: &'static str,
     /// A machine home's shared folders.
     pub folders: Option<&'a Folders>,
+    /// The home's log, whose memory as the home trusts it a new chat starts
+    /// with.
+    pub log: &'a HomeLog,
 }
 
 impl<'a> Rules<'a> {
@@ -73,6 +81,7 @@ impl<'a> Rules<'a> {
             tap: &home.tap,
             too_old: home.too_old(),
             folders: home.folders.as_deref(),
+            log: &home.log,
         }
     }
 
@@ -213,13 +222,14 @@ impl TurnPlan {
 
         let runs = runs(model, &path);
         let sections = rules.sections(model, chat, &path);
+        let memory = rules.log.memory(model);
         Turn {
             chat,
             path,
             runs,
             prompt: agent_memory::prompt(
                 model,
-                rules.home,
+                memory.as_ref(),
                 &about::prompt(model, prompt),
             ),
             model: rules.turn_model(model, wanted.as_ref()),
@@ -267,17 +277,25 @@ impl Answers {
         requests: impl IntoIterator<Item = RecordRef>,
         why: &str,
     ) -> Self {
-        let outcome = Outcome::Failed {
-            message: why.to_owned(),
-        };
+        Self::refused_each(requests.into_iter().map(|re| (re, why)))
+    }
+
+    /// Refuses each of `requests`, given with why, as [`Self::refused`]
+    /// does.
+    pub fn refused_each<'a>(
+        requests: impl IntoIterator<Item = (RecordRef, &'a str)>,
+    ) -> Self {
         let (bodies, answered) = requests
             .into_iter()
-            .map(|re| {
+            .map(|(re, why)| {
+                let outcome = Outcome::Failed {
+                    message: why.to_owned(),
+                };
                 let body = Body::Ack {
                     re,
                     outcome: outcome.clone(),
                 };
-                (body, (re, outcome.clone()))
+                (body, (re, outcome))
             })
             .unzip();
         Self { bodies, answered }

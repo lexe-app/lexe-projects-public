@@ -23,7 +23,7 @@
 //!   moment.
 //! - "Cloud" sleeps until a request, a focus or `wake` wakes it, through each
 //!   step of a wake. "Work laptop" is a machine home this device isn't paired
-//!   with: it answers requests, but streams nothing until paired with
+//!   with: it takes no request, and streams nothing, until paired with
 //!   [`PAIRING_CODE`].
 //! - The link of any computer to add names "Studio desktop", which a few
 //!   seconds after its approval is a machine home paired with this device.
@@ -197,7 +197,7 @@ use crate::{
     email::check_email,
     feedback::{self, Draft},
     intent::{Intent, Secret},
-    keys::Keys,
+    keys::{Device, Keys},
     password::check_password,
     platform::{BoxFuture, Lease, Platform},
     search,
@@ -949,7 +949,7 @@ struct World {
     /// The client's records, in order, on their way to the log.
     uploads: Vec<Record>,
     /// This device.
-    device: WriterId,
+    device: Device,
     /// Where this device's user pays, as
     /// [`Config::pays`](crate::config::Config::pays).
     pays: Pays,
@@ -5794,6 +5794,7 @@ impl Ctx {
                 n,
                 at: self.platform.now_ms(),
                 body,
+                device: None,
             });
         }
         self.read_at_once(from, world.log[from..].to_vec());
@@ -5916,7 +5917,7 @@ impl World {
             counts: BTreeMap::new(),
             homes: BTreeMap::new(),
             uploads: Vec::new(),
-            device: WriterId::from_array([0xd0; 16]),
+            device: Device::with_writer(WriterId::from_array([0xd0; 16])),
             pays: Pays::Here,
             bots: false,
             shows_connectors: false,
@@ -5979,7 +5980,7 @@ impl World {
         allowance.used_micro = allowance.micro * 2 / 5;
         world.account = AccountNumber::new(1_234_567_894).expect("10 digits");
         let other = world.next_id::<WriterId>();
-        let device = world.device;
+        let device = world.device.writer;
         let cloud = world.next_id::<HomeId>();
         let laptop = world.next_id::<HomeId>();
         let hour = 60 * 60 * 1000;
@@ -6100,7 +6101,7 @@ impl World {
         if kind == HomeKind::Cloud {
             self.home(home).files.seed_trash(at / 1000);
         }
-        let device = self.device;
+        let device = self.device.writer;
         self.write(
             device,
             at,
@@ -6134,7 +6135,14 @@ impl World {
     fn append(&mut self, record: Record) -> u64 {
         let count = self.counts.entry(record.writer).or_default();
         *count = (*count).max(record.n + 1);
-        let signed = SignedRecord::sign(self.key_of(record.writer), record);
+        let signed = match record.writer == self.device.writer {
+            true => SignedRecord::sign_from_device(
+                &self.account_key,
+                &self.device.key_pair(),
+                record,
+            ),
+            false => SignedRecord::sign(self.key_of(record.writer), record),
+        };
         self.log.push(signed.clone());
         let seq = self.log.len() as u64;
         for home in self.homes.values_mut() {
@@ -6220,7 +6228,7 @@ impl World {
             memory: true,
             rest: Map::new(),
         };
-        self.write(self.device, at, Body::Settings(settings));
+        self.write(self.device.writer, at, Body::Settings(settings));
         let routine = Routine {
             id: self.next_id(),
             home: cloud,
@@ -6250,7 +6258,7 @@ impl World {
         let model = &self.homes.values().next().expect("Seeded").model;
         let chat = model.chats().next().expect("Seeded").id;
         let seen = self.log.len() as u64;
-        self.write(self.device, at, Body::Read { chat, seen });
+        self.write(self.device.writer, at, Body::Read { chat, seen });
         let routine = Routine {
             id: self.next_id(),
             home: cloud,
@@ -6829,7 +6837,7 @@ impl World {
     /// A chat on `home`, from a few minutes before `now`, waiting at the
     /// agent's offer to connect the user's mail.
     fn offer_waits(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
         seed.assistant(None, script::OFFER_MAIL_REPLY);
@@ -6842,7 +6850,7 @@ impl World {
     /// agent's offer to connect the mail of the account its calendar is
     /// connected at.
     fn offer_adds(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
         seed.assistant(None, script::OFFER_ADDS_REPLY);
@@ -6942,7 +6950,7 @@ impl World {
     /// A chat on `home`, from a few minutes before `now`, waiting at the
     /// agent's offer to connect HEY.
     fn connector_offer_waits(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::CONNECTOR_ASK, "Hatch's reply");
         seed.assistant(None, script::CONNECTOR_OFFER_REPLY);
@@ -6960,7 +6968,7 @@ impl World {
         now: u64,
         hey: &Connector,
     ) {
-        let device = self.device;
+        let device = self.device.writer;
         let tool = hey.tools.iter().find(|t| t.name == script::SEND_MAIL);
         let tool = tool.expect("Seeded");
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
@@ -6999,7 +7007,7 @@ impl World {
     /// agent's move of an event, whose node says what the move will do, as
     /// [`Scenario::EventChangeWaiting`] has it.
     fn event_change_waits(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::EVENT_ASK, "Project sync");
         seed.assistant(None, script::EVENT_REPLY);
@@ -7018,7 +7026,7 @@ impl World {
     fn secret_typed(&mut self, now: u64) {
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, cloud, now - 60 * 60 * 1000);
         seed.new_chat(device, script::SIGN_IN_ASK, "Signing in to the shop");
         seed.assistant(None, script::SIGN_IN_REPLY);
@@ -7035,7 +7043,7 @@ impl World {
     /// a shop's sign-in page in its tab and handed the user the sign-in;
     /// the tab's control held by another device if `elsewhere`.
     fn hand_over_waits(&mut self, home: HomeId, now: u64, elsewhere: bool) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::BROWSER_ASK, "A mug from the shop");
         seed.assistant(None, script::BROWSER_REPLY);
@@ -7057,7 +7065,7 @@ impl World {
     /// waiting at a command that asks first only because its sandbox is
     /// off.
     fn unsandboxed_waits(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::UNSANDBOXED_ASK, "This week's notes");
         seed.assistant(None, script::UNSANDBOXED_REPLY);
@@ -7071,7 +7079,7 @@ impl World {
     /// found, read and saved a file from Dropbox, then uploaded it to Google
     /// Drive, as [`Scenario::FilesConnected`] has it.
     fn files_moved(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::FILES_ASK, "Lisbon's plan");
         seed.assistant(None, "");
@@ -7101,8 +7109,8 @@ impl World {
             memory: true,
             rest: Map::new(),
         };
-        self.write(self.device, at, Body::Settings(settings));
-        let device = self.device;
+        self.write(self.device.writer, at, Body::Settings(settings));
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, at);
         seed.new_chat(device, script::LATE_ASK, "Running late");
         seed.assistant(None, "");
@@ -7128,7 +7136,7 @@ impl World {
     /// Halts `home`, as [`Scenario::HomeHalted`] has it, with a chat from a
     /// few minutes before `now` holding a request sent just before.
     fn halts(&mut self, home: HomeId, now: u64) {
-        let device = self.device;
+        let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, "Any quick tips for packing light?", "Packing");
         seed.assistant(None, script::QUICK_REPLY);
@@ -7167,7 +7175,7 @@ impl World {
             key_host: Self::key_host(cert_key),
             held: Some(held),
         });
-        self.write(self.device, now, body);
+        self.write(self.device.writer, now, body);
     }
 
     /// A copy of the cloud home's key that the pretend key host took at
@@ -7199,6 +7207,7 @@ impl World {
             n,
             at,
             body,
+            device: None,
         };
         let re = record.as_ref();
         self.append(record);
@@ -7776,7 +7785,7 @@ impl World {
     /// `now`, in unix seconds, with the `copies` its device keeps.
     fn account(&self, now: u64, copies: Copies) -> Account {
         let model = Model::new(*self.account_key.public_key(), self.epoch);
-        let mut state = AccountState::new(self.device, model);
+        let mut state = AccountState::new(self.device.clone(), model);
         state.copies = copies;
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
         state.pays = self.pays;
@@ -9931,6 +9940,24 @@ mod test {
         matches!(mirror.session, Some(SessionView::Ready { .. }))
     }
 
+    /// Pairs this device with "Work laptop", and returns its id.
+    async fn pair_laptop(client: &Client, ui: &mut Ui) -> String {
+        let find = |m: &Mirror| {
+            let laptop = m.homes.iter().find(|h| h.name == "Work laptop");
+            laptop.expect("Seeded").clone()
+        };
+        let home = find(&ui.mirror).id;
+        client.dispatch(Intent::Pair {
+            home: home.clone(),
+            code: Secret::new(PAIRING_CODE),
+        });
+        ui.until("paired", |m| {
+            matches!(find(m).state, HomeState::Online { .. })
+        })
+        .await;
+        home
+    }
+
     fn sync_state(mirror: &Mirror) -> Option<SyncState> {
         match &mirror.session {
             Some(SessionView::Ready { account }) =>
@@ -11601,7 +11628,7 @@ mod test {
         let home = HomeId::from_array([1; 16]);
         world.add_home(home, HomeKind::Cloud, "Cloud", 0);
         world.write(
-            world.device,
+            world.device.writer,
             0,
             Body::Delete {
                 chat: ChatId::from_array([2; 16]),
@@ -12032,7 +12059,7 @@ mod test {
         ui.until("waking", waking).await;
         ui.until("refused again", refused).await;
 
-        let laptop = home(&ui.mirror, HomeKind::Machine).id;
+        let laptop = pair_laptop(&client, &mut ui).await;
         client.dispatch(Intent::SelectHome { home: laptop });
         client.dispatch(Intent::Send {
             chat: None,
@@ -12390,17 +12417,12 @@ mod test {
     /// says why.
     #[tokio::test(start_paused = true)]
     async fn spends_nothing_without_a_plan() {
-        use crate::view::HomeKind;
-
         let client = client(Scenario::PlanNone);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
         assert!(ui.mirror.credits.as_ref().unwrap().balance_micro > 0);
-        let laptop =
-            ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Machine);
-        client.dispatch(Intent::SelectHome {
-            home: laptop.unwrap().id.clone(),
-        });
+        let laptop = pair_laptop(&client, &mut ui).await;
+        client.dispatch(Intent::SelectHome { home: laptop });
         client.dispatch(Intent::Send {
             chat: None,
             text: "Hi".to_owned(),
@@ -13083,7 +13105,7 @@ mod test {
         let written = || {
             client.inner().read(|state| {
                 let account = &state.session.account().unwrap().state;
-                account.model.next_n(&account.device)
+                account.model.next_n(&account.device.writer)
             })
         };
         let before = written();
@@ -13464,7 +13486,8 @@ mod test {
         let woke = tokio::time::timeout(Duration::from_secs(5), woke).await;
         assert!(woke.is_err(), "A routine's wake made a computer");
 
-        let chat = ui.mirror.chats[0].id.clone();
+        let chat = ui.mirror.chats.iter().find(|chat| chat.home == home);
+        let chat = chat.expect("Seeded").id.clone();
         client.dispatch(Intent::OpenChat {
             chat: Some(chat.clone()),
         });
@@ -13640,6 +13663,7 @@ mod test {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
+        pair_laptop(&client, &mut ui).await;
         let report = ui.mirror.chats[0].id.clone();
         client.dispatch(Intent::OpenChat {
             chat: Some(report.clone()),
@@ -14631,16 +14655,44 @@ mod test {
     /// the home reads the switch from the log, then goes.
     #[tokio::test(start_paused = true)]
     async fn a_head_move_stops_a_turn_out_of_reach() {
-        let client = client(Scenario::SignedIn);
+        let client = client(Scenario::HomeUnreachable);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
-        // The seeded report, on "Work laptop", which isn't paired with this
-        // device: its first message is in two versions.
-        let report = ui.mirror.chats[0].id.clone();
-        client.dispatch(Intent::OpenChat {
-            chat: Some(report.clone()),
+        let idle = |m: &Mirror| {
+            m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        };
+        let shows = |m: &Mirror, message: &str| {
+            matches!(
+                m.blocks.first().map(|b| &b.content),
+                Some(BlockContent::User { text, .. }) if text == message
+            )
+        };
+
+        // A chat on "Cloud", which takes the log's requests all the same:
+        // its first message is in two versions.
+        let quick = "Read this quickly";
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: quick.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+            bot: None,
         });
-        ui.until("blocks", |m| !m.blocks.is_empty()).await;
+        ui.until("the reply", |m| idle(m) && shows(m, quick)).await;
+        let chat = ui.mirror.chat.clone().unwrap().id;
+        let Some(BlockContent::User { node: first, .. }) =
+            ui.mirror.blocks.first().map(|b| b.content.clone())
+        else {
+            panic!("Not a message");
+        };
+        let again = "Read this quickly again";
+        client.dispatch(Intent::Edit {
+            chat: chat.clone(),
+            node: first,
+            text: again.to_owned(),
+        });
+        ui.until("the edit's reply", |m| idle(m) && shows(m, again))
+            .await;
         let Some(BlockContent::User {
             node: edited,
             branches: Some(branches),
@@ -14652,7 +14704,7 @@ mod test {
 
         let long = "Tell me something long";
         client.dispatch(Intent::Send {
-            chat: Some(report.clone()),
+            chat: Some(chat.clone()),
             text: long.to_owned(),
             model: None,
             attachments: Vec::new(),
@@ -14669,16 +14721,13 @@ mod test {
         let run = ui.mirror.chat.as_ref().map(|c| c.run);
         assert_eq!(run, Some(RunView::Queued));
         client.dispatch(Intent::ShowBranch {
-            chat: report.clone(),
+            chat: chat.clone(),
             node: branches.previous.unwrap(),
         });
-        ui.until("the first version", |m| m.blocks.len() == 3).await;
+        ui.until("the first version", |m| shows(m, quick)).await;
 
         // Its turn ended as stopped.
-        client.dispatch(Intent::ShowBranch {
-            chat: report,
-            node: edited,
-        });
+        client.dispatch(Intent::ShowBranch { chat, node: edited });
         ui.until("the turn's end", shows_stopped).await;
         assert!(taken(&ui.mirror));
         assert!(ui.errors.is_empty());

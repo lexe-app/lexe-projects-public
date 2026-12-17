@@ -28,6 +28,7 @@ mod login;
 mod machine_keys;
 mod memory;
 mod models;
+mod paired;
 mod panics;
 mod plans;
 mod prompt;
@@ -141,8 +142,10 @@ impl World {
         device.add_home(&backend, home, kind, "Home");
         let dir = tempfile::tempdir().unwrap();
         match kind {
-            HomeKind::Machine =>
-                account.write_state_dir(dir.path(), &backend.url, home),
+            HomeKind::Machine => {
+                account.write_state_dir(dir.path(), &backend.url, home);
+                device.pair(dir.path());
+            }
             _ => account.write_credentials(dir.path(), &backend.url, home),
         }
         let computer = Arc::new(MemoryComputer::new(ComputerState::Ready));

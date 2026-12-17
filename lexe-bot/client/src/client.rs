@@ -2137,9 +2137,11 @@ impl Account {
                 return Ok(vec![Effect::Append(vec![record])]);
             }
             // A device writes it itself, so that it holds at once, with
-            // the home asleep and nothing woken.
+            // the home asleep and nothing woken. A machine home uses only a
+            // paired device's.
             Intent::SetMemory { home, text } => {
                 let home = state.known_home(&home)?;
+                state.refuse_unpaired(&home)?;
                 let memory = state.new_memory(home, text)?;
                 let record =
                     state.write(now, Body::Memory(memory), &self.keys)?;
@@ -2347,6 +2349,9 @@ impl Account {
             | Intent::SetTimeZone { .. }
             | Intent::Viewing { .. } => unreachable!("The session's intents"),
         };
+        // A machine home takes no request from a device that isn't paired
+        // with it.
+        state.refuse_unpaired(&home)?;
         // A halted home runs nothing until it starts over, so it is asked
         // nothing but to disconnect and to remove a connector, which keep
         // the user's say over what it reaches.
@@ -2838,6 +2843,7 @@ mod test {
             Log, asks, chat, device, home, id, keys, other_device, started,
         },
         connectors,
+        keys::Device,
         markdown::{self, MarkdownStream, MdBlock},
         view::{
             BlockContent, GhostColor, GhostShape, GhostView, NewBotView,
@@ -2959,7 +2965,7 @@ mod test {
             let model = Model::new(*keys().account.public_key(), 0);
             let state = std::mem::replace(
                 &mut log.state,
-                AccountState::new(device(), model),
+                AccountState::new(Device::with_writer(device()), model),
             );
             let account = Account {
                 number: AccountNumber::new(1_234_567_894).expect("10 digits"),

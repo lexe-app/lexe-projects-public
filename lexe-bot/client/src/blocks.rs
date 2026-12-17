@@ -1397,7 +1397,7 @@ pub(crate) mod test {
     use crate::{
         account::Mark,
         client::Effect,
-        keys::Keys,
+        keys::{Device, Keys},
         update::Update,
         view::{
             self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewRow,
@@ -1496,7 +1496,8 @@ pub(crate) mod test {
         /// This device's state with nothing applied, the chat open.
         fn empty() -> AccountState {
             let model = Model::new(*account_key().public_key(), 0);
-            let mut state = AccountState::new(device(), model);
+            let mut state =
+                AccountState::new(Device::with_writer(device()), model);
             state.open = Some(chat());
             state
         }
@@ -1523,6 +1524,7 @@ pub(crate) mod test {
                 n: *n,
                 at: 1_000 * self.seq,
                 body,
+                device: None,
             };
             *n += 1;
             self.append(record)
@@ -4256,6 +4258,7 @@ pub(crate) mod test {
                 n: u64::MAX - 1,
                 at: 0,
                 body: Body::Delete { chat: chat() },
+                device: None,
             };
             log.append(record);
         }
@@ -4397,7 +4400,7 @@ pub(crate) mod test {
             asks(Some(chat()), send)
         };
         let mut state = AccountState::new(
-            device(),
+            Device::with_writer(device()),
             Model::new(*account_key().public_key(), 0),
         );
         state.mark = Some(Mark {
@@ -4414,7 +4417,7 @@ pub(crate) mod test {
         assert_eq!(state.write(0, request(), &keys()).unwrap().n, 8);
 
         let mut state = AccountState::new(
-            device(),
+            Device::with_writer(device()),
             Model::new(*account_key().public_key(), 0),
         );
         assert_eq!(state.write(0, request(), &keys()).unwrap().n, 0);

@@ -1269,7 +1269,7 @@ mod bench {
         account::AccountState,
         client::{Backend, Client, Effect, Inner, Session},
         config::Config,
-        keys::Keys,
+        keys::{Device, Keys},
         platform::{BoxFuture, Platform, PlatformError, web::WebPlatform},
         remote::{Remote, Unlocked},
     };
@@ -1302,7 +1302,7 @@ mod bench {
 
         // Opening, then applying, with nothing else to run.
         let mut state = AccountState::new(
-            device(),
+            Device::with_writer(device()),
             Model::new(*keys.account.public_key(), 0),
         );
         let start = js_sys::Date::now();
@@ -1462,7 +1462,7 @@ mod bench {
     fn account() -> Box<Account> {
         let keys = Keys::from_seed_bytes(SEED);
         let state = AccountState::new(
-            device(),
+            Device::with_writer(device()),
             Model::new(*keys.account.public_key(), 0),
         );
         Box::new(Account {
@@ -1503,6 +1503,7 @@ mod bench {
                 n,
                 at: 0,
                 body,
+                device: None,
             };
             let sealed = log_key.seal_record(&mut rng, key, &record).unwrap();
             let seq = entries.len() as u64 + 1;

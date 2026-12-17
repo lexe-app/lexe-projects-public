@@ -7,10 +7,11 @@ reducer's rules still: SPEC section 5, "The rules never change".
 - `<name>.log` is the log. `seed` is the test account's seed, from which
   its keys derive as `src/keys.rs` says: the account key, which signs
   devices' records, and the agent secret, whose log key seals every record
-  and whose home key signs the cloud home's. A machine home's key, random
-  in use, is a fixed seed in the generator. `epoch` is the log's. Then
-  each record, one to a line: its sequence number, then its sealed bytes
-  in hex. A line starting with `#` says what the record after it is.
+  and whose home key signs the cloud home's. A machine home's key and a
+  device's own, random in use, are fixed seeds in the generator. `epoch` is
+  the log's. Then each record, one to a line: its sequence number, then its
+  sealed bytes in hex. A line starting with `#` says what the record after
+  it is.
 - `<name>.json` is its summary (`src/log/samples.rs`).
 
 The keys are test keys, for these logs alone.
@@ -106,6 +107,13 @@ The keys are test keys, for these logs alone.
   message, and a summary's, naming the summary, summed by node and model,
   saturating. A device's record, one naming another chat's node, and one
   naming a node not known, rejected.
+- `device-signatures`: devices' records with their own signatures. Some
+  hold, one of them over a field no release knows. The others are copied
+  from another record, followed by a field, given twice, or none, and one
+  is only quoted in a message. None changes what its record says. Such a
+  record erased, its husk without the signature; and husks with one:
+  dropped, as the first releases don't know the field, and of a later list,
+  read as its record.
 
 ## Adding samples
 

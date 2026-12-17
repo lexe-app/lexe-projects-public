@@ -1830,7 +1830,7 @@ mod test {
     use lexe_byte_array::ByteArray;
 
     use super::{helpers::resolve, *};
-    use crate::keys::Keys;
+    use crate::keys::{Device, Keys};
 
     /// The request and `after` of the one `list_files` that `state` sent
     /// since this was last called.
@@ -1857,7 +1857,7 @@ mod test {
     #[test]
     fn lists_from_the_start_after_the_session_ends() {
         let account = Keys::from_seed_bytes([1; 32]).account;
-        let device = WriterId::from_array([2; 16]);
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
         let mut state =
             AccountState::new(device, Model::new(*account.public_key(), 0));
         let home = HomeId::from_array([3; 16]);

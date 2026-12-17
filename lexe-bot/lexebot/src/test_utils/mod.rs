@@ -42,8 +42,8 @@ use lexe_bot_core::{
     ids::{AccountNumber, HomeId, ModelId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, StretchedPassword},
     log::{
-        Body, Home, HomeKind, Prompt, Record, RecordRef, Usage, erase,
-        model::Model,
+        Body, DeviceSig, Home, HomeKind, Prompt, Record, RecordRef,
+        SignedRecord, Usage, erase, model::Model,
     },
     mark::Mark,
     seal::LogKey,
@@ -62,6 +62,7 @@ use tracing::{
 use self::backend::{FakeBackend, Password};
 use crate::{
     agent::{self, Agent, RealWiring, Site, Watch, Wiring},
+    pairing::Pairing,
     proxy::Proxy,
     sandbox::{Machine, Sandbox, Walls},
     start::MachineFiles,
@@ -240,6 +241,10 @@ pub struct Device {
     key: LogKey,
     /// Signs its records: the account key, unless it writes as a home.
     signer: ed25519::KeyPair,
+    /// Its own key, which signs its records first. `None` for a home, for a
+    /// forger without one, and for a device of a release from before
+    /// devices signed.
+    pub own_key: Option<ed25519::KeyPair>,
     /// Gives the homes' keys.
     agent: AgentSecret,
     n: u64,
@@ -247,8 +252,21 @@ pub struct Device {
 
 impl Device {
     pub fn new(account: &Account) -> Self {
-        let writer = WriterId::from_rng(&mut SysRng::new());
-        Self::with_signer(account, writer, account.account_key())
+        let mut rng = SysRng::new();
+        let writer = WriterId::from_rng(&mut rng);
+        Self {
+            own_key: Some(ed25519::KeyPair::from_rng(&mut rng)),
+            ..Self::with_signer(account, writer, account.account_key())
+        }
+    }
+
+    /// Pairs it with the machine home whose state directory is `dir`, which
+    /// doesn't run.
+    pub fn pair(&self, dir: &Path) {
+        let own_key = self.own_key.as_ref().expect("A device's own key");
+        let path = dir.join(MachineFiles::PAIRED);
+        let mut pairing = Pairing::open(&path).unwrap();
+        pairing.paired(*own_key.public_key()).unwrap();
     }
 
     /// A writer of the account's log as home `home`, of kind `kind`, with
@@ -286,6 +304,7 @@ impl Device {
             epoch: 0,
             key: account.log_key(),
             signer,
+            own_key: None,
             agent: account.agent_secret(),
             n: 0,
         }
@@ -314,12 +333,16 @@ impl Device {
             n: self.n,
             at,
             body,
+            device: None,
         };
-        let sealed = self
-            .key
-            .seal_record(&mut SysRng::new(), &self.signer, &record)
-            .unwrap();
-        (record.as_ref(), SealedRecord(sealed))
+        let re = record.as_ref();
+        let signed = match &self.own_key {
+            Some(own_key) =>
+                SignedRecord::sign_from_device(&self.signer, own_key, record),
+            None => SignedRecord::sign(&self.signer, record),
+        };
+        let sealed = self.key.seal_signed(&mut SysRng::new(), &signed);
+        (re, SealedRecord(sealed.unwrap()))
     }
 
     pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {
@@ -353,7 +376,7 @@ impl Device {
             writer: self.writer,
             n: self.n,
         };
-        let record = json!({
+        let mut record = json!({
             "v": Record::VERSION,
             "epoch": self.epoch,
             "writer": re.writer,
@@ -361,6 +384,11 @@ impl Device {
             "at": crate::time::now_ms(),
             "body": body,
         });
+        if let Some(own_key) = &self.own_key {
+            let json = serde_json::to_vec(&record).unwrap();
+            let sig = DeviceSig::sign(own_key, &json);
+            record["device"] = serde_json::to_value(sig).unwrap();
+        }
         self.n += 1;
         let json = serde_json::to_vec(&record).unwrap();
         let sealed = self

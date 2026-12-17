@@ -22,9 +22,14 @@ describe("a chat made a bot, on the fake", () => {
 
   it("takes the name and ghost picked", { timeout: 30_000 }, async () => {
     const app = await startApp("bots", "/");
-    const { views, target } = app;
+    const { dispatch, views, target } = app;
     await app.shows("Shopper");
     const chat = views.chats.find((c) => !c.bot)!;
+
+    // Its home is a computer, which takes a paired device's requests alone.
+    const home = () => views.homes.find((h) => h.id === chat.home)!;
+    dispatch({ kind: "pair", home: chat.home, code: "1234 5678" });
+    await until(() => expect(home().state.kind).toBe("online"));
 
     // From its menu in the sidebar.
     const row = target.querySelector(`a[data-chat='${chat.id}']`)!;

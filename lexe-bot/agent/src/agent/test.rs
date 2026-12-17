@@ -3389,6 +3389,7 @@ fn seals(node: &Node) -> bool {
         n: 0,
         at: 0,
         body: Body::Node(node.clone()),
+        device: None,
     };
     let home_key = agent.derive_home_key(&home);
     agent

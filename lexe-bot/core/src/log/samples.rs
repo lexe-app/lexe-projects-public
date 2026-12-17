@@ -714,6 +714,10 @@ mod test {
             ("counts-and-unknowns", 9),
             ("counts-and-unknowns", 10),
             ("previews", 17),
+            ("device-signatures", 7),
+            ("device-signatures", 12),
+            ("device-signatures", 13),
+            ("device-signatures", 14),
             ("secrets", 10),
             ("connectors", 19),
         ];
@@ -733,6 +737,28 @@ mod test {
             }
         }
         assert_eq!(changed, later);
+    }
+
+    /// A device's signature is checked as it was when the sample was
+    /// written: each that held then, and no other, still gives its key.
+    #[test]
+    fn device_signatures_give_the_same_keys() {
+        let sample = Sample::read_files("device-signatures");
+        let log_key = sample.log_key();
+        let keys = sample.entries.iter().filter_map(|(seq, sealed)| {
+            Some((*seq, log_key.open_record(sealed).unwrap().device()?))
+        });
+        let [phone, tablet] = [[0xf1; 32], [0xf2; 32]]
+            .map(|seed| *ed25519::KeyPair::from_seed(&seed).public_key());
+        let expected = [
+            (1, phone),
+            (2, phone),
+            (7, tablet),
+            (18, phone),
+            (20, phone),
+            (21, phone),
+        ];
+        assert_eq!(keys.collect::<Vec<_>>(), expected);
     }
 
     /// Every sample that the generator makes is kept.

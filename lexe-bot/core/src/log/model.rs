@@ -110,6 +110,14 @@
 //! so a home that restarts mid-turn continues from the head without
 //! writing the user node twice.
 //!
+//! # Withholding
+//!
+//! A machine home takes requests only from devices paired with it, which no
+//! other reader can tell. So that is no rule of the reducer's, which reads a
+//! log alike for every reader: the home marks the rest as *withheld*
+//! ([`Model::withhold`]). A withheld request is none of the home's work and
+//! runs no chat, but it can still be answered, as by the ack that refuses it.
+//!
 //! # Erasing
 //!
 //! The model notes, of each record it doesn't drop, rejected or not, what
@@ -325,6 +333,8 @@ pub struct PendingRequest {
     /// For a turn's request, the user node that names it in `from`, once
     /// written. A `regenerate` has none.
     pub user_node: Option<NodeId>,
+    /// Whether this reader won't act on it ([`Model::withhold`]).
+    pub withheld: bool,
 }
 
 /// A gap in a writer's count: the records numbered `missing`, which the
@@ -593,6 +603,20 @@ impl Model {
         self.advance(seq)?;
         self.rejected.push((seq, Rejection::Unreadable));
         Ok(())
+    }
+
+    /// Withholds the request `re` names, if it is pending: this reader won't
+    /// act on it ([`Self::pending`] and [`Self::open_turn`] skip it), but it
+    /// is answered as any other. For the home it asks, which alone knows
+    /// whom it answers. No client calls it.
+    pub fn withhold(&mut self, re: &RecordRef) {
+        let pending = self
+            .requests
+            .get(re)
+            .and_then(|state| self.pending.get_mut(&state.seq));
+        if let Some(pending) = pending {
+            pending.withheld = true;
+        }
     }
 
     fn advance(&mut self, seq: u64) -> Result<(), NotApplied> {
@@ -1094,6 +1118,7 @@ impl Model {
             trial,
             auto,
             user_node: self.user_nodes.get(&name).copied(),
+            withheld: false,
         };
         let state = RequestState {
             seq,
@@ -1599,13 +1624,16 @@ impl Model {
             .then_some(&entry.node)
     }
 
-    /// The chat's unanswered turn requests, in log order.
+    /// The chat's unanswered turn requests, in log order, but for those
+    /// withheld.
     pub fn open_turn(
         &self,
         chat: &ChatId,
     ) -> impl Iterator<Item = &PendingRequest> {
         self.pending.values().filter(move |pending| {
-            pending.request.is_turn() && pending.chat == Some(*chat)
+            !pending.withheld
+                && pending.request.is_turn()
+                && pending.chat == Some(*chat)
         })
     }
 
@@ -1725,8 +1753,26 @@ impl Model {
             .filter(|secret| !secret.is_deleted())
     }
 
-    /// `home`'s pending requests, in log order: its work.
+    /// `home`'s pending requests, in log order, but for those withheld: its
+    /// work.
     pub fn pending(
+        &self,
+        home: &HomeId,
+    ) -> impl Iterator<Item = &PendingRequest> {
+        self.unanswered(home).filter(|pending| !pending.withheld)
+    }
+
+    /// `home`'s pending requests that are withheld, in log order: what it
+    /// has yet to refuse.
+    pub fn withheld(
+        &self,
+        home: &HomeId,
+    ) -> impl Iterator<Item = &PendingRequest> {
+        self.unanswered(home).filter(|pending| pending.withheld)
+    }
+
+    /// Every request pending at `home`, in log order.
+    fn unanswered(
         &self,
         home: &HomeId,
     ) -> impl Iterator<Item = &PendingRequest> {
@@ -1920,8 +1966,9 @@ mod test {
         keys::AgentSecret,
         log::{
             AllowedTool, BlobRef, ConnectionProvider, ConnectionState,
-            ConnectorState, Gate, GateReason, Grant, HeldDeposit, HomeKind,
-            KeyHost, Mode, Outcome, Part, Schedule, Usage, erase::HUSK_VERSION,
+            ConnectorState, DeviceSig, Gate, GateReason, Grant, HeldDeposit,
+            HomeKind, KeyHost, Mode, Outcome, Part, Schedule, Usage,
+            erase::{HUSK_VERSION, husk},
         },
     };
 
@@ -2222,6 +2269,7 @@ mod test {
             n,
             at: 0,
             body,
+            device: None,
         }
     }
 
@@ -3195,6 +3243,66 @@ mod test {
             system: String::new(),
             tools: vec![],
         })
+    }
+
+    /// A withheld request is none of its home's work and runs no chat, but
+    /// the home's refusal answers it as any other, and leaves what a reader
+    /// who withheld nothing reads.
+    #[test]
+    fn a_withheld_request_is_only_refused() {
+        let withheld = |model: &Model| {
+            let home = home();
+            let withheld = model.withheld(&home);
+            withheld.map(|withheld| withheld.re).collect::<Vec<_>>()
+        };
+        let refuses = |log: &mut Log, re| {
+            let outcome = Outcome::Failed {
+                message: "Not paired".to_owned(),
+            };
+            let (_, _, result) = log.write(home(), Body::Ack { re, outcome });
+            let answered = result.unwrap().answered.expect("It answers");
+            assert_eq!(answered.re, re);
+        };
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let (a, b) = (chat(1), chat(2));
+
+        // A new chat, withheld: the refusal leaves no such chat.
+        let new = log.request(new_chat(a));
+        assert_eq!(pending(&log.model, home()), [new]);
+        log.model.withhold(&new);
+        assert_eq!(pending(&log.model, home()), []);
+        assert_eq!(withheld(&log.model), [new]);
+        assert!(!log.model.running(&a));
+        refuses(&mut log, new);
+        assert_eq!(withheld(&log.model), []);
+        assert_eq!(log.rejects(device(), send(a)), Rejection::UnknownChat);
+
+        // A message, withheld, beside a turn under way, which alone counts.
+        let new = log.request(new_chat(b));
+        log.ok(home(), chat_body(b, "Trip", None));
+        let sent = log.request(send(b));
+        log.model.withhold(&sent);
+        let open = log.model.open_turn(&b).map(|p| p.re);
+        assert_eq!(open.collect::<Vec<_>>(), [new]);
+        assert_eq!(pending(&log.model, home()), [new]);
+        log.ok(home(), ack(new));
+        assert!(!log.model.running(&b));
+        assert_eq!(withheld(&log.model), [sent]);
+        assert_eq!(log.model.withheld(&other_home()).count(), 0);
+        refuses(&mut log, sent);
+        assert_eq!(withheld(&log.model), []);
+
+        // One answered already stays answered, and a deleted chat's is
+        // cancelled with it.
+        log.model.withhold(&sent);
+        assert_eq!(withheld(&log.model), []);
+        let late = log.request(send(b));
+        log.model.withhold(&late);
+        log.ok(device(), Body::Delete { chat: b });
+        assert_eq!(withheld(&log.model), []);
+        assert!(log.model.stray_answers().is_empty());
+        assert_eq!(view(&read(&log.records)), view(&log.model));
     }
 
     /// A record that its writer's key didn't sign is dropped as if it
@@ -5633,6 +5741,41 @@ mod test {
         ) {
             let log = play(actions);
             prop_assert_eq!(view(&read(&log.records)), view(&log.model));
+        }
+
+        /// A log says the same with its devices' own signatures as without,
+        /// whether they hold or not, and the same husks replace its records.
+        #[test]
+        fn a_devices_signature_changes_nothing(
+            actions in prop::collection::vec(arb_action(), 0..80),
+            holds in prop::collection::vec(any::<bool>(), 1..10),
+        ) {
+            let log = play(actions);
+            let account_pk = *account_key().public_key();
+            let key = ed25519::KeyPair::from_seed(&[0xde; 32]);
+            let mut holds = holds.into_iter().cycle();
+            let records = log.records.iter().map(|signed| {
+                let signed = signed.as_ref()?;
+                let is_husk = matches!(signed.record.body, Body::Purged { .. });
+                if is_husk || !signed.is_signed_by(&account_pk) {
+                    return Some(signed.clone());
+                }
+                let mut record = signed.record.clone();
+                let from_device = if holds.next().expect("It cycles") {
+                    SignedRecord::sign_from_device(&account_key(), &key, record)
+                } else {
+                    record.device = Some(DeviceSig::sign(&key, b"Another"));
+                    SignedRecord::sign(&account_key(), record)
+                };
+                assert_eq!(
+                    husk(&from_device, 7, [0xab; 32]),
+                    husk(signed, 7, [0xab; 32]),
+                );
+                Some(from_device)
+            });
+            let with = read(&records.collect::<Vec<_>>());
+            let without = read(&log.records);
+            prop_assert_eq!(format!("{with:?}"), format!("{without:?}"));
         }
     }
 

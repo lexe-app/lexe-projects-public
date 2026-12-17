@@ -187,7 +187,10 @@ mod test {
     use serde_json::Map;
 
     use super::*;
-    use crate::{keys::Keys, view::DeletionState};
+    use crate::{
+        keys::{Device, Keys},
+        view::DeletionState,
+    };
 
     /// The name lexe.bot lists each home by, which the log's records don't
     /// have.
@@ -271,7 +274,7 @@ mod test {
     ) -> (AccountState, [ed25519::PublicKey; N]) {
         let account = Keys::from_seed_bytes([1; 32]).account;
         // Writer ids that no home's id is, as a home can't log a `home`.
-        let device = WriterId::from_array([0xa; 16]);
+        let device = Device::with_writer(WriterId::from_array([0xa; 16]));
         let model = Model::new(*account.public_key(), 0);
         let mut state = AccountState::new(device, model);
         state.sync = SyncState::Live;
@@ -293,6 +296,7 @@ mod test {
                 n: state.model.next_n(&writer),
                 at: 0,
                 body,
+                device: None,
             };
             let signed = SignedRecord::sign(&account, record);
             let seq = state.model.seq() + 1;

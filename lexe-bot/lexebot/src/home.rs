@@ -74,8 +74,9 @@ pub struct Home {
     /// What a new chat on this home starts from.
     pub prompt: Prompt,
     pub psk: SessionPsk,
-    /// A machine home's paired devices and open code; `None` on the cloud.
-    pub pairing: Option<Mutex<Pairing>>,
+    /// A machine home's paired devices and open code, which its log reads
+    /// too; `None` on the cloud.
+    pub pairing: Option<Arc<Mutex<Pairing>>>,
     /// What the home holds in confidence.
     pub secrets: Arc<Secrets>,
     /// Its connections to the user's mail and calendar.
@@ -263,7 +264,7 @@ impl Home {
     /// harness's images and a proxied provider's client have locks it can't
     /// see, under which nothing can panic.
     fn is_poisoned(&self) -> bool {
-        let pairing = self.pairing.as_ref().is_some_and(Mutex::is_poisoned);
+        let pairing = self.pairing.as_ref().is_some_and(|p| p.is_poisoned());
         pairing
             || self.stopped_turns.is_poisoned()
             || self.lanes.is_poisoned()
@@ -307,13 +308,14 @@ impl Home {
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
         let rules = Rules::of(self);
         let sections = rules.sections(model, *chat, &path);
+        let memory = self.log.memory(model);
         Turn {
             chat: *chat,
             path,
             runs,
             prompt: agent_memory::prompt(
                 model,
-                self.id(),
+                memory.as_ref(),
                 &about::prompt(model, prompt),
             ),
             model: rules.turn_model(model, wanted),

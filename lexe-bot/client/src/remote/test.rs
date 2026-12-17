@@ -171,6 +171,7 @@ mod home_keys;
 mod live_view;
 mod methods;
 mod opened;
+mod paired;
 mod passwords;
 mod quiet;
 mod reads;
@@ -3630,6 +3631,7 @@ impl Writer {
             n,
             at: 0,
             body,
+            device: None,
         };
         let home = HomeId::from_array(writer.to_array());
         let home_key = self.agent.derive_home_key(&home);
@@ -3763,6 +3765,7 @@ impl Writer {
             let accepted = model.apply(entry.seq, signed).unwrap();
             let record = Record {
                 epoch,
+                device: None,
                 ..accepted.record
             };
             let mut rng = SysRng::new();
@@ -3787,6 +3790,7 @@ impl Writer {
             body: Body::Delete {
                 chat: lexe_bot_core::ids::ChatId::from_rng(&mut SysRng::new()),
             },
+            device: None,
         };
         let forger = ed25519::KeyPair::from_seed(&[0xf0; 32]);
         let sealed =
@@ -13391,9 +13395,10 @@ async fn a_restored_phone_is_another_device() {
     let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
-    let old = client
-        .inner()
-        .read(|state| state.session.account().expect("Unlocked").state.device);
+    let old = client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        account.state.device.writer
+    });
     platform.servers().refuse_appends = true;
     client.dispatch(Intent::Send {
         chat: None,
@@ -13416,7 +13421,7 @@ async fn a_restored_phone_is_another_device() {
     let new = client.inner().read(|state| {
         let account = state.session.account().expect("Unlocked");
         assert!(account.state.outbox.is_empty());
-        account.state.device
+        account.state.device.writer
     });
     assert_ne!(new, old);
     let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
@@ -13435,9 +13440,10 @@ async fn drops_what_a_lost_device_hadnt_sent() {
     sign_up(&client, &mut watch).await;
     let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
-    let lost = client
-        .inner()
-        .read(|state| state.session.account().expect("Unlocked").state.device);
+    let lost = client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        account.state.device.writer
+    });
 
     // Two records the server never took, kept.
     platform.servers().refuse_appends = true;
@@ -13487,7 +13493,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
     let device = client.inner().read(|state| {
         let account = state.session.account().expect("Unlocked");
         assert!(account.state.outbox.is_empty());
-        account.state.device
+        account.state.device.writer
     });
     assert_ne!(device, lost);
 

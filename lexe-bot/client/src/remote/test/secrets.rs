@@ -116,9 +116,10 @@ fn reopened(
 
 /// The device's identity, while the client is unlocked.
 fn identity(client: &Client) -> WriterId {
-    client
-        .inner()
-        .read(|state| state.session.account().expect("Unlocked").state.device)
+    client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        account.state.device.writer
+    })
 }
 
 /// The database in `dir`, which [`NativePlatform::open`] makes there.

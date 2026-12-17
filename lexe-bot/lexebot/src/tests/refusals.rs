@@ -208,6 +208,10 @@ async fn a_message_to_a_refused_fork_is_rejected() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_too_long_for_its_node_is_refused() {
     let mut world = World::new(HomeKind::Cloud).await;
+    // A device's signature takes more than its node does besides the text,
+    // so only an older release's message, unsigned, fits where the node
+    // doesn't.
+    world.device.own_key = None;
     // The long message's turn starts before the log refuses its node.
     let scripts =
         vec![vec![say("Hi")], vec![say("Lost")], vec![say("Still here")]];
@@ -231,6 +235,7 @@ async fn a_message_too_long_for_its_node_is_refused() {
             n: u64::MAX / 2,
             at: u64::MAX / 2,
             body: world.asks(Some(c), request),
+            device: None,
         };
         let signer = world.account.account_key();
         key.seal_record(&mut SysRng::new(), &signer, &record)

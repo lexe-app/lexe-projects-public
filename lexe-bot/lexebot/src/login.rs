@@ -1046,6 +1046,7 @@ mod helpers {
             n: 0,
             at: time::now_ms(),
             body,
+            device: None,
         };
         let sealed = log_key.seal_record(&mut rng, account_key, &record)?;
         Ok(SealedRecord(sealed))

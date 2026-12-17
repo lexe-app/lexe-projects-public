@@ -26,10 +26,10 @@ use crate::{
     log::{
         About, AllowedTool, BlobRef, Connection, ConnectionProvider,
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
-        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
-        MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload, Prompt,
-        Record, Request, Routine, Schedule, SecretUse, Settings, ToolAllow,
-        Usage, UserSecret, WalletBudget,
+        DeviceSig, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
+        KeyHost, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload,
+        Prompt, Record, Request, Routine, Schedule, SecretUse, Settings,
+        ToolAllow, Usage, UserSecret, WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
@@ -66,6 +66,7 @@ pub(super) fn logs() -> Vec<Log> {
         bots(),
         connectors(),
         usage(),
+        device_signatures(),
     ]
 }
 
@@ -292,6 +293,7 @@ impl Log {
             n: self.model.next_n(&writer),
             at: self.now(),
             body,
+            device: None,
         };
         let mut json = serde_json::to_value(&record).unwrap();
         edit(&mut json);
@@ -3227,6 +3229,193 @@ fn usage() -> Log {
     log
 }
 
+fn device_signatures() -> Log {
+    let mut log = Log::new(
+        "device-signatures",
+        "Devices' records with their own signatures, which hold or don't, \
+         and which no reader drops or rejects a record for: each says what \
+         it would without. An erased record's goes with it.",
+        0x13,
+    );
+    let mac = log.machine(machine_home(), 0x2c);
+    let (a, b) = (chat_id(0xf1), chat_id(0xf2));
+    let [u1, a1, u2] = std::array::from_fn(|i| node_id(0xf1 + i as u8));
+    let (phone, tablet) = (device_key(0xf1), device_key(0xf2));
+    let asks = |text: &str| request(machine_home(), Some(a), send(text));
+    let sign = |key: &ed25519::KeyPair, json: &mut Value| {
+        let sig = DeviceSig::sign(key, &serde_json::to_vec(json).unwrap());
+        json["device"] = helpers::json(&sig);
+    };
+
+    // Signatures that hold.
+    let body = home(machine_home(), HomeKind::Machine, "Laptop", mac, false);
+    log.edited(
+        d1(),
+        body,
+        |json| sign(&phone, json),
+        Expect::Applied,
+        "A device adds a machine home, and signs its record.",
+    );
+    let asked = log.edited(
+        d1(),
+        request(machine_home(), None, new_chat(a, "Name my boat")),
+        |json| sign(&phone, json),
+        Expect::Applied,
+        "A new chat, which it signs: a turn.",
+    );
+    log.write(
+        machine_home(),
+        chat(a, machine_home(), "Name my boat", None, None),
+        "The home creates the chat.",
+    );
+    let body =
+        log.node(u1, a, None, user("Name my boat", vec![], d1(), Some(asked)));
+    log.write(machine_home(), body, "The user's message.");
+    let body = log.node(a1, a, Some(u1), assistant("Call it Petrel."));
+    log.write(machine_home(), body, "The model's answer.");
+    log.write(machine_home(), ack(asked, Outcome::Done), "The turn ends.");
+    let asked = log.edited(
+        d2(),
+        asks("Another name"),
+        |json| {
+            json["unknown_field"] = json!({ "device": 1 });
+            sign(&tablet, json);
+        },
+        Expect::Applied,
+        "Another device's message, its signature over a field no release \
+         knows too.",
+    );
+    let body = log.node(
+        u2,
+        a,
+        Some(a1),
+        user("Another name", vec![], d2(), Some(asked)),
+    );
+    log.write(machine_home(), body, "The home takes it up: a turn.");
+
+    // None that holds. Each message still waits, after that turn.
+    log.write(
+        d2(),
+        asks("A shorter name"),
+        "A message its device didn't sign, as a release from before.",
+    );
+    let quoted = format!(
+        r#"","device":{}}}"#,
+        helpers::json(&DeviceSig::sign(&phone, b""))
+    );
+    log.write(
+        d2(),
+        asks(&quoted),
+        "Another, whose text quotes a signature.",
+    );
+    let copied = log.log_key.open_record(&log.entries[1].1).unwrap();
+    let copied = helpers::json(&copied.record.device);
+    log.edited(
+        d1(),
+        asks("A name from the Odyssey"),
+        |json| json["device"] = copied,
+        Expect::Applied,
+        "A message with the signature of the device's new chat, copied.",
+    );
+    log.edited(
+        d1(),
+        asks("Or from the Iliad"),
+        |json| {
+            sign(&phone, json);
+            json["unknown_field"] = json!(1);
+        },
+        Expect::Applied,
+        "One with a field after its signature.",
+    );
+    log.edited(
+        d1(),
+        asks("Or from Moby Dick"),
+        |json| json["device"] = json!("unknown_device"),
+        Expect::Applied,
+        "One whose signature is none.",
+    );
+
+    // Twice, which a JSON value can't hold.
+    let n = log.model.next_n(&d1());
+    let record = log_record(d1(), n, asks("Or from anywhere"));
+    let mut json = helpers::json(&record);
+    sign(&phone, &mut json);
+    let once = json.to_string();
+    let twice = format!(
+        r#"{},"device":{}}}"#,
+        once.strip_suffix('}').unwrap(),
+        helpers::json(&DeviceSig::sign(&phone, once.as_bytes())),
+    );
+    let sealed = log
+        .log_key
+        .seal_record_json(&mut log.rng, &log.account, twice.as_bytes())
+        .unwrap();
+    log.append_sealed(
+        sealed,
+        Expect::Applied,
+        "One signed twice, the second signature over the first.",
+    );
+
+    // Erasing.
+    let asked = log.edited(
+        d1(),
+        request(machine_home(), None, new_chat(b, "Where is it moored?")),
+        |json| sign(&phone, json),
+        Expect::Applied,
+        "Another new chat, signed.",
+    );
+    log.write(
+        machine_home(),
+        chat(b, machine_home(), "Where is it moored?", None, None),
+        "The home creates it,",
+    );
+    log.write(
+        machine_home(),
+        ack(asked, failed("The computer stopped.")),
+        "and ends its turn.",
+    );
+    log.edited(
+        d1(),
+        Body::Delete { chat: b },
+        |json| sign(&phone, json),
+        Expect::Applied,
+        "The user deletes it.",
+    );
+    let owed = log.model.owed();
+    log.erase(
+        &owed,
+        4,
+        "A device erases it: the husk of its request has no signature but \
+         the account key's.",
+    );
+    let husk = |v, seq| Body::Purged {
+        v,
+        seq,
+        hash: [0x5a; 32],
+        was: Box::new(asks("")),
+    };
+    let body = husk(4, log.next_seq());
+    log.edited(
+        d1(),
+        body,
+        |json| sign(&phone, json),
+        Expect::Dropped(DropCause::Signature),
+        "A husk that its device signed is dropped, as it holds what the \
+         first releases of its list don't know.",
+    );
+    // Of the last list there can be, so that it stays a later one to every
+    // release.
+    let body = husk(u8::MAX, log.next_seq());
+    log.edited(
+        d1(),
+        body,
+        |json| sign(&phone, json),
+        Expect::Applied,
+        "One of a later list may: it reads as the message it stands for.",
+    );
+    log
+}
+
 fn d1() -> WriterId {
     device(0xd1)
 }
@@ -3254,6 +3443,11 @@ fn nobodys_home() -> HomeId {
 
 fn device(byte: u8) -> WriterId {
     WriterId::from_array([byte; 16])
+}
+
+/// A device's own key, whose seed is all `byte`.
+fn device_key(byte: u8) -> ed25519::KeyPair {
+    ed25519::KeyPair::from_seed(&[byte; 32])
 }
 
 fn chat_id(byte: u8) -> ChatId {
@@ -3287,6 +3481,7 @@ fn log_record(writer: WriterId, n: u64, body: Body) -> Record {
         n,
         at: Log::START_AT,
         body,
+        device: None,
     }
 }
 

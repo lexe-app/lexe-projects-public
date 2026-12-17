@@ -542,6 +542,13 @@ fn a_husk_of_a_known_list_is_wholly_known() {
             json!(1),
         ),
         (
+            "a device's signature",
+            said.clone(),
+            "",
+            "device",
+            json!({ "pk": "01".repeat(32), "sig": "02".repeat(64) }),
+        ),
+        (
             "a field of a node's",
             said.clone(),
             "/body/was",

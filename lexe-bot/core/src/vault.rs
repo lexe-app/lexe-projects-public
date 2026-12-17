@@ -803,6 +803,7 @@ mod test {
                 n,
                 at: 0,
                 body,
+                device: None,
             };
             let seq = model.seq() + 1;
             model.apply(seq, SignedRecord::sign(key, record)).unwrap();
@@ -954,6 +955,7 @@ mod test {
                 n,
                 at: 0,
                 body,
+                device: None,
             };
             let seq = model.seq() + 1;
             model.apply(seq, SignedRecord::sign(key, record)).unwrap();
@@ -1068,6 +1070,7 @@ mod test {
                 n,
                 at: 0,
                 body,
+                device: None,
             };
             let seq = model.seq() + 1;
             model.apply(seq, SignedRecord::sign(key, record)).unwrap();

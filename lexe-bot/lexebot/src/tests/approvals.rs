@@ -391,5 +391,6 @@ fn routine_run(world: &World, auto: bool) -> PendingRequest {
         trial: None,
         auto,
         user_node: None,
+        withheld: false,
     }
 }

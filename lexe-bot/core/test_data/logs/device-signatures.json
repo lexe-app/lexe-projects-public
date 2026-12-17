@@ -1,0 +1,249 @@
+{
+  "epoch": 0,
+  "seq": 21,
+  "homes": [
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "title": "Name my boat",
+      "model": null,
+      "head": "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+      "nodes": [
+        {
+          "id": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "parent": null,
+          "at": 1800000240000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Name my boat",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 1
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+          "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "parent": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "at": 1800000300000,
+          "re": null,
+          "payload": {
+            "kind": "assistant",
+            "text": "Call it Petrel.",
+            "reasoning": "The user asked.",
+            "model": "glm-5.3",
+            "usage": {
+              "input_tokens": 1000,
+              "output_tokens": 100,
+              "cached_tokens": 500
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+          "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "parent": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+          "at": 1800000480000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Another name",
+            "attachments": [],
+            "author": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+            "from": {
+              "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+              "n": 0
+            }
+          },
+          "harness": null
+        }
+      ]
+    }
+  ],
+  "pending": [
+    {
+      "seq": 7,
+      "re": {
+        "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+        "n": 0
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "Another name",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+    },
+    {
+      "seq": 9,
+      "re": {
+        "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+        "n": 1
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "A shorter name",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 10,
+      "re": {
+        "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+        "n": 2
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "\",\"device\":{\"pk\":\"dcbe4fdaf43c6146889b82b0e690fc88c12866052ea3ea042b1f7988bca5ae08\",\"sig\":\"fbf1b5cff1c57879aca1a74458ec4474172508fc59fb27d532d07f3371251da14756349ee68d21fdee76a9af006ff4a8c009f6810cf7d84faa7a140313533609\"}}",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 11,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 2
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "A name from the Odyssey",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 12,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 3
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "Or from the Iliad",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 13,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 4
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "Or from Moby Dick",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 14,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 5
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "Or from anywhere",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 21,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 9
+      },
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "request": {
+        "kind": "send",
+        "text": "",
+        "attachments": []
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    }
+  ],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 7
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 10
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 3
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 1,
+    "last": [
+      {
+        "seq": 20,
+        "why": "signature"
+      }
+    ]
+  },
+  "stray_answers": [],
+  "unread": []
+}

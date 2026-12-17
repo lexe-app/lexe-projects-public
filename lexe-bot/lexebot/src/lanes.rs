@@ -5,6 +5,12 @@
 //! Lanes run concurrently. A chat's lane takes the next step [`plan`]
 //! decides from the log, then decides again, so that it needs nothing but
 //! the log. A lane with nothing pending ends.
+//!
+//! The lane for the requests about no chat also refuses what a machine home
+//! withholds ([`HomeLog::withheld`](crate::log::HomeLog::withheld)), of any
+//! chat, and nothing else acts on those. It writes back the memory a machine
+//! home trusts over one it doesn't, too
+//! ([`HomeLog::restore_memory`](crate::log::HomeLog::restore_memory)).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -26,6 +32,7 @@ use lexe_bot_agent::{
     },
 };
 use lexe_bot_core::{
+    api::AppendRequest,
     ids::{ChatId, ModelId, NodeId},
     log::{BlobRef, Body, Node, Outcome, Payload, RecordRef, Request, Usage},
     session::{ComputerState, DeltaField, RunState},
@@ -79,14 +86,18 @@ pub async fn dispatch(home: Arc<Home>) {
     let mut applied = home.log.subscribe();
     while !home.stopping() && home.log.halted().is_none() {
         let keys = home.log.read(|model| {
-            let mut keys = model
-                .pending(&home.id())
-                .map(|pending| pending.chat)
-                .collect::<BTreeSet<_>>();
-            if home.bots && bots::sweep_due(model, home.id()) {
-                keys.insert(None);
-            }
-            keys
+            let id = home.id();
+            let pending = model.pending(&id).map(|p| p.chat);
+            // What is withheld is refused in the lane about no chat, which
+            // writes back the memory too, and sweeps routines into bots.
+            let withheld = model.withheld(&id).map(|_| None);
+            let memory = home.log.memory_untrusted().then_some(None);
+            let sweep = home.bots && bots::sweep_due(model, id);
+            pending
+                .chain(withheld)
+                .chain(memory)
+                .chain(sweep.then_some(None))
+                .collect::<BTreeSet<_>>()
         });
         for key in keys {
             let mut lanes = home.lanes.lock().unwrap();
@@ -134,14 +145,28 @@ pub async fn dispatch(home: Arc<Home>) {
     while tasks.join_next().await.is_some() {}
 }
 
-/// Answers the requests about no chat until none is pending, once the log
-/// is checked. With bots on, it first sweeps the home's routines into bots
-/// ([`bots::sweep`]), so that no answer races a move.
+/// Refuses the requests withheld, writes back the memory a machine home
+/// trusts, then answers the requests about no chat, until there is none of
+/// these, once the log is checked. With bots on, it sweeps the home's
+/// routines into bots ([`bots::sweep`]) ahead of those requests, so that no
+/// answer races a move.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     if home.log.checked().await.is_err() {
         return Ok(());
     }
     while !home.stopping() && home.log.halted().is_none() {
+        let mut withheld = home.log.withheld();
+        if !withheld.is_empty() {
+            withheld.truncate(AppendRequest::MAX_RECORDS);
+            let requests = withheld.iter().map(|(re, _)| *re).collect();
+            let result = home.answer(Answers::refused_each(withheld)).await;
+            settle(home, requests, result).await?;
+            continue;
+        }
+        if home.log.memory_untrusted() {
+            home.log.restore_memory().await?;
+            continue;
+        }
         if home.bots && bots::sweep(home).await? {
             continue;
         }

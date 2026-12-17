@@ -1101,7 +1101,7 @@ impl Ctx {
         let device = self.lock().device.clone().ok_or(TaskError::Stopped)?;
         let account_pk = *keys.account.public_key();
         let model = Model::awaiting_epoch(account_pk);
-        let mut state = AccountState::new(device.writer, model);
+        let mut state = AccountState::new(device, model);
         state.device_name = Some(self.config.device_name.clone());
         state.pays = self.config.pays;
         state.bots = self.config.bots;

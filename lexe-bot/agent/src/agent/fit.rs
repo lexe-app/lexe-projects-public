@@ -233,6 +233,7 @@ pub(super) fn json_len(
         n: u64::MAX,
         at: u64::MAX,
         body: Body::Node(node),
+        device: None,
     };
     serde_json::to_vec(&record).expect("Serializes").len()
 }
@@ -279,6 +280,7 @@ mod test {
                 n: u64::MAX,
                 at: u64::MAX,
                 body: Body::Node(node),
+                device: None,
             };
             let measured = json_len(item, &payload, Some(&entry));
             let json = serde_json::to_vec(&record).unwrap();

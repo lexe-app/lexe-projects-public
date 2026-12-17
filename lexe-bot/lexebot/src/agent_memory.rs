@@ -52,13 +52,17 @@ const OFF: &str = "Memory is turned off in the settings, so nothing is kept \
 const UNATTENDED: &str = "Memory can't be changed in an unattended run. \
                           Keep notes for later runs in a file.";
 
-/// What a new chat on `home` starts from: the home's `prompt`, then the
-/// home's memory, unless it is empty or the settings turn memory off.
-pub fn prompt(model: &Model, home: HomeId, prompt: &Prompt) -> Prompt {
+/// What a new chat on a home starts from: the home's `prompt`, then
+/// `memory`, the home's as it trusts it ([`HomeLog::memory`]), unless it is
+/// empty or the settings turn memory off.
+pub fn prompt(
+    model: &Model,
+    memory: Option<&Memory>,
+    prompt: &Prompt,
+) -> Prompt {
     let mut prompt = prompt.clone();
-    let text = model
-        .memory(&home)
-        .map(|entry| entry.memory.text.as_str())
+    let text = memory
+        .map(|memory| memory.text.as_str())
         .filter(|text| helpers::memory_on(model) && !text.trim().is_empty());
     if let Some(text) = text {
         let section = format!("{PREFACE}\n\n{text}");
@@ -99,8 +103,8 @@ struct EditInput {
 }
 
 impl HomeMemory {
-    /// The home's memory as the log has it now, empty if nobody wrote one,
-    /// unless the agent may not change it, as in a turn `unattended`.
+    /// The home's memory as it trusts it now ([`HomeLog::memory`]), empty if
+    /// none, unless the agent may not change it, as in a turn `unattended`.
     fn current(&self, unattended: bool) -> Result<Memory, String> {
         if unattended {
             return Err(UNATTENDED.to_owned());
@@ -109,7 +113,7 @@ impl HomeMemory {
             if !helpers::memory_on(model) {
                 return Err(OFF.to_owned());
             }
-            let memory = model.memory(&self.home).map(|e| e.memory.clone());
+            let memory = self.log.memory(model);
             Ok(memory.unwrap_or_else(|| Memory {
                 home: self.home,
                 text: String::new(),

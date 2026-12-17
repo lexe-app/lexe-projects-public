@@ -262,6 +262,7 @@ async fn reader(world: &mut World) -> (Running, TempDir) {
         .add_home(backend, home, HomeKind::Machine, "Reader");
     let dir = tempfile::tempdir().unwrap();
     account.write_state_dir(dir.path(), &backend.url, home);
+    world.device.pair(dir.path());
     let start = Start::machine(dir.path(), VaultKind::Files).unwrap();
     let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
     let reader = Running::start(start, &wiring).await.unwrap();

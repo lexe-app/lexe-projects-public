@@ -31,7 +31,7 @@ pub(crate) struct Keys {
 }
 
 /// This install of the client: the writer it is in the log, and the key it
-/// signs sessions with, which a machine home pairs with.
+/// signs its sessions and its records with, which a machine home pairs with.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Device {
     pub writer: WriterId,
@@ -73,6 +73,13 @@ impl Device {
             writer: WriterId::from_rng(rng),
             key: rng.gen_bytes(),
         }
+    }
+
+    /// `writer`, with a key that is the same each time.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn with_writer(writer: WriterId) -> Self {
+        let key = [0xde; 32];
+        Self { writer, key }
     }
 
     pub fn key_pair(&self) -> ed25519::KeyPair {
