@@ -240,9 +240,15 @@ impl Running {
     /// ends.
     const ABORT_WAIT: Duration = Duration::from_secs(5);
     const USAGE_INTERVAL: Duration = Duration::from_secs(60);
-    /// How often it checks whether a busy report is due, so that one goes
-    /// out within this of the home's coming into use.
-    const BUSY_CHECK: Duration = Duration::from_secs(10);
+    /// How often it checks whether a busy report is due, besides as the
+    /// home comes into use, so that each minute's report, or one that
+    /// failed, goes out within this. An hour in tests, which make their own
+    /// checks.
+    const BUSY_CHECK: Duration = if cfg!(test) {
+        Duration::from_secs(60 * 60)
+    } else {
+        Duration::from_secs(10)
+    };
     const COMPUTER_POLL: Duration = Duration::from_secs(1);
     /// How often, at most, a cloud home measures its computer's disk.
     pub(crate) const DISK_EVERY: Duration = if cfg!(test) {
@@ -1568,14 +1574,20 @@ mod helpers {
         })
     }
 
-    /// Reports that the home is busy whenever a report is due, from one
-    /// check after it starts.
+    /// Reports that the home is busy whenever a report is due: as it comes
+    /// into use, and at each check from one after it starts.
     pub(super) async fn report_busy(home: Arc<Home>) {
         let check = Running::BUSY_CHECK;
         let first = tokio::time::Instant::now() + check;
         let mut interval = tokio::time::interval_at(first, check);
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => (),
+                // A home back in use before a check found it out of use
+                // waits for the minute to report again, and the lease its
+                // last report made lasts past that.
+                () = home.in_use.begins() => (),
+            }
             home.report_busy(Instant::now()).await;
         }
     }

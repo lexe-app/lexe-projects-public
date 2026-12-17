@@ -1,4 +1,5 @@
-//! Whether a home is in use, which a cloud home says each minute.
+//! Whether a home is in use, which a cloud home says as it comes into use
+//! and each minute after.
 
 use std::time::Instant;
 
@@ -53,8 +54,24 @@ async fn a_cloud_home_is_busy_while_in_use() {
     running.stop().await;
 }
 
+/// A cloud home says it is busy as soon as it comes into use, with no
+/// check, which tests make an hour apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_says_at_once_that_it_is_busy() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![Step::Wait]]).await;
+    world.new_chat(chat_id(), "hi");
+    world
+        .until("a busy report", |_| {
+            (world.backend.busy() == [world.home]).then_some(())
+        })
+        .await;
+    running.stop().await;
+}
+
 /// A device's request waiting as the home starts, as the one whose wake
-/// started it, puts it in use for a while after its turn.
+/// started it, puts it in use for a while after its turn, which the home
+/// says at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_waiting_at_start_puts_the_home_in_use() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -62,6 +79,11 @@ async fn a_request_waiting_at_start_puts_the_home_in_use() {
     let new = world.new_chat(chat, "hi");
     let (running, _) = world.start(vec![vec![say("Hello")]]).await;
     let home = running.home.clone();
+    world
+        .until("a busy report", |_| {
+            world.backend.busy().contains(&world.home).then_some(())
+        })
+        .await;
     world.answered(new).await;
     let later = Instant::now() + Duration::from_secs(60);
     assert!(home.in_use.at(later));
@@ -76,19 +98,23 @@ async fn a_refused_busy_report_is_made_again() {
     let (running, _) = world.start(vec![vec![Step::Wait]]).await;
     let home = running.home.clone();
     world.new_chat(chat_id(), "hi");
-    let t = Instant::now();
+    // The report as the home came into use, once the home has noted it.
     world
-        .until("a turn", |_| home.in_use.at(t).then_some(()))
+        .until("a busy report", |_| {
+            let noted = !home.in_use.report_due(Instant::now());
+            (noted && world.backend.busy() == [world.home]).then_some(())
+        })
         .await;
+    let t = Instant::now() + InUse::REPORT_EVERY;
     let check = |secs| t + Duration::from_secs(secs);
 
     world.backend.refuse_busy(1);
     home.report_busy(check(0)).await;
-    assert!(world.backend.busy().is_empty());
+    assert_eq!(world.backend.busy(), [world.home]);
     home.report_busy(check(10)).await;
-    assert_eq!(world.backend.busy(), [world.home]);
+    assert_eq!(world.backend.busy(), [world.home; 2]);
     home.report_busy(check(20)).await;
-    assert_eq!(world.backend.busy(), [world.home]);
+    assert_eq!(world.backend.busy(), [world.home; 2]);
     running.stop().await;
 }
 

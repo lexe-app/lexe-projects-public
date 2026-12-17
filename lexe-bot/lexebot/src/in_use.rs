@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tokio::sync::Notify;
+
 /// Whether the home is in use: a turn runs, a connect flow is open, or a
 /// person acted within [`Self::PERSON_WINDOW`]. A turn waiting at a gate for
 /// its approval doesn't run, and nobody may be there to give it.
@@ -20,8 +22,11 @@ pub struct InUse {
     /// When a person last acted: a session's focus, typing or stop, or a
     /// request a device wrote.
     person_at: Mutex<Option<Instant>>,
-    /// When it last reported being in use, since it last wasn't.
+    /// When it last reported being in use, since a check last found it out
+    /// of use.
     reported_at: Mutex<Option<Instant>>,
+    /// Signalled as it comes into use, for [`Self::begins`].
+    began: Notify,
 }
 
 /// A running turn or an open flow, until dropped.
@@ -40,8 +45,12 @@ impl InUse {
 
     /// Notes that a person acted at `at`.
     pub fn person_acted(&self, at: Instant) {
+        let idle = !self.at(at);
         let mut person_at = self.person_at.lock().unwrap();
         *person_at = Some(person_at.map_or(at, |before| before.max(at)));
+        if idle {
+            self.began.notify_one();
+        }
     }
 
     /// Notes a turn that runs until the guard drops.
@@ -55,12 +64,23 @@ impl InUse {
     }
 
     fn busy(&self) -> Busy<'_> {
+        let idle = !self.at(Instant::now());
         self.busy.fetch_add(1, Ordering::Relaxed);
+        if idle {
+            self.began.notify_one();
+        }
         Busy(self)
     }
 
+    /// Resolves once the home comes into use, or at once if it did while
+    /// nothing waited here.
+    pub async fn begins(&self) {
+        self.began.notified().await;
+    }
+
     /// Whether a report is due at `now`: the home is in use, and hasn't
-    /// reported it since it last wasn't, or for [`Self::REPORT_EVERY`].
+    /// reported it since a check last found it out of use, or for
+    /// [`Self::REPORT_EVERY`].
     pub fn report_due(&self, now: Instant) -> bool {
         let mut reported_at = self.reported_at.lock().unwrap();
         if !self.at(now) {
@@ -95,6 +115,8 @@ impl Drop for Busy<'_> {
 
 #[cfg(test)]
 mod test {
+    use futures_util::FutureExt;
+
     use super::*;
 
     #[test]
@@ -148,5 +170,30 @@ mod test {
         assert!(!in_use.report_due(secs(62)));
         let _turn = in_use.turn();
         assert!(in_use.report_due(secs(63)));
+    }
+
+    #[test]
+    fn coming_into_use_wakes_the_reports_once() {
+        let in_use = InUse::default();
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        let woken = || in_use.begins().now_or_never().is_some();
+        assert!(!woken());
+
+        // A turn on an idle home wakes them, with a report due; a flow or a
+        // person's act beside it doesn't.
+        let turn = in_use.turn();
+        assert!(woken());
+        assert!(in_use.report_due(t));
+        let flow = in_use.flow();
+        in_use.person_acted(t);
+        assert!(!woken());
+
+        // A person's act once the last one's while is over.
+        drop((turn, flow));
+        in_use.person_acted(secs(119));
+        assert!(!woken());
+        in_use.person_acted(secs(119 + 120));
+        assert!(woken());
     }
 }
