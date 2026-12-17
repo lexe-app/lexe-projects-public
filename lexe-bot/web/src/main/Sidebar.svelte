@@ -200,7 +200,7 @@ function wake(home: HomeView, button: HTMLElement) {
     {#each views.homes as home (home.id)}
       {@const status = homeStatus(home, views.credits)}
       {@const check = verifiedCheck(views.settings, home)}
-      <li class="home">
+      <li class={["home", home.selected && "selected"]}>
         <button
           type="button"
           class={["home-row", home.selected && "selected"]}
@@ -234,7 +234,7 @@ function wake(home: HomeView, button: HTMLElement) {
         {/if}
         <!-- While the home wakes, its row says the wake's step instead. -->
         {#if check && home.state.kind !== "waking"}
-          <div class="under"><VerifiedLine {check} short {onnavigate} /></div>
+          <div class="under check"><VerifiedLine {check} short {onnavigate} /></div>
         {/if}
         {#if status.action || home.kind === "cloud"}
           <div class="under actions">
@@ -268,13 +268,15 @@ function wake(home: HomeView, button: HTMLElement) {
         {:else if pairShown(home, pairing === home.id)}
           <div class="under pair"><PairForm {home} /></div>
         {:else if home.state.kind === "unpaired"}
-          <button
-            type="button"
-            class="ghost sm under"
-            onclick={() => (pairing = home.id)}
-          >
-            Pair this device
-          </button>
+          <div class="under">
+            <button
+              type="button"
+              class="ghost sm action"
+              onclick={() => (pairing = home.id)}
+            >
+              Pair this device
+            </button>
+          </div>
         {/if}
         {#if home.state.kind === "halted"}
           <div class="under notice">
@@ -522,18 +524,34 @@ function wake(home: HomeView, button: HTMLElement) {
   .homes {
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
+    gap: var(--space-2);
+  }
+
+  /* A home with all its lines, which the selected one's box holds. */
+  .home {
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+  }
+
+  .home:has(.under) {
+    padding-bottom: var(--space-1);
+  }
+
+  .home.selected {
+    border-color: var(--border);
+    background: var(--surface);
   }
 
   .home-row {
+    position: relative;
     gap: var(--space-3);
     justify-content: flex-start;
     width: 100%;
     height: auto;
     min-height: 2.75rem;
     padding: var(--space-2);
-    border: 1px solid transparent;
-    border-radius: var(--radius);
+    border: 0;
+    border-radius: calc(var(--radius) - 1px);
     background: none;
     color: var(--text-2);
     font-weight: var(--fw-label);
@@ -546,9 +564,18 @@ function wake(home: HomeView, button: HTMLElement) {
   }
 
   .home-row.selected {
-    border-color: var(--border);
-    background: var(--surface);
+    background: none;
     color: var(--text-strong);
+  }
+
+  /* The tree's trunk, from under the home's icon to its first line. */
+  .home:has(.under) .home-row::after {
+    position: absolute;
+    top: calc(50% + 9px + var(--space-1));
+    bottom: 0;
+    left: calc(var(--space-2) + 9px);
+    border-left: 1px solid var(--border-strong);
+    content: "";
   }
 
   .home-text {
@@ -572,7 +599,8 @@ function wake(home: HomeView, button: HTMLElement) {
 
   .wake {
     height: 3px;
-    margin: 0 var(--space-2) var(--space-1);
+    margin: 0 var(--space-2) var(--space-1)
+      calc(var(--space-2) + 18px + var(--space-3));
     overflow: hidden;
     border-radius: 2px;
     background: var(--border);
@@ -595,13 +623,67 @@ function wake(home: HomeView, button: HTMLElement) {
     animation: shimmer 1.6s linear infinite;
   }
 
+  /* One of a home's lines, under its name. `--mid` is how far down the
+     tree's branch meets it. */
   .under {
-    margin: 0 0 var(--space-1) calc(var(--space-2) + 18px + var(--space-3));
+    --mid: 0.875rem;
+    --trunk: calc(-9px - var(--space-3));
+    position: relative;
+    min-height: 1.75rem;
+    margin-left: calc(var(--space-2) + 18px + var(--space-3));
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
   }
 
   .pair,
   .notice {
     margin-right: var(--space-2);
+    padding: var(--space-1) 0;
+  }
+
+  .notice {
+    --mid: 1.25rem;
+  }
+
+  /* The trunk past a line that isn't the last, and the branch to it. */
+  .under:not(:last-child)::after {
+    position: absolute;
+    inset: 0 auto 0 var(--trunk);
+    border-left: 1px solid var(--border-strong);
+    content: "";
+  }
+
+  .under::before {
+    position: absolute;
+    top: var(--mid);
+    left: calc(var(--trunk) + 1px);
+    width: calc(8px + var(--space-3) - var(--space-2));
+    border-top: 1px solid var(--border-strong);
+    content: "";
+  }
+
+  /* The last one's branch is the trunk's end, turned to it. */
+  .under:last-child::before {
+    top: 0;
+    left: var(--trunk);
+    width: calc(9px + var(--space-3) - var(--space-2));
+    height: calc(var(--mid) + 1px);
+    border: solid var(--border-strong);
+    border-width: 0 0 1px 1px;
+    border-bottom-left-radius: var(--space-2);
+  }
+
+  /* A wake's bar stands between the trunk's parts, so it goes on past it. */
+  .wake + .under::after,
+  .wake + .under:last-child::before {
+    margin-top: calc(-3px - var(--space-1));
+  }
+
+  .wake + .under:last-child::before {
+    height: calc(var(--mid) + 4px + var(--space-1));
   }
 
   /* As a halted home's notice, in a warning's tone. */
@@ -623,7 +705,6 @@ function wake(home: HomeView, button: HTMLElement) {
     flex-wrap: wrap;
   }
 
-  button.under,
   button.action,
   a.action,
   .desktop {
@@ -631,7 +712,16 @@ function wake(home: HomeView, button: HTMLElement) {
     padding: 0 var(--space-2);
   }
 
-  button.under,
+  /* So that its words, not its box, stand under the home's name. */
+  .under > a.action {
+    margin-left: calc(-1 * var(--space-2));
+  }
+
+  /* Past its border too. */
+  .under > button:first-child {
+    margin-left: calc(-1px - var(--space-2));
+  }
+
   button.action,
   a.action {
     color: var(--accent);
