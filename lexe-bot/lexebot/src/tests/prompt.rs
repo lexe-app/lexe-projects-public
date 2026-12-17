@@ -1,8 +1,9 @@
 //! A new chat's prompt: the skills and, on a cloud home, that its computer
 //! is its own and sleeps, which it adds to its harness's; the rule on what
 //! someone else wrote, which every home's holds; where a service is
-//! reached, through a connection or, on a cloud home, in the browser; and,
-//! on a machine home, to ask before installing.
+//! reached, through a connection or, on a cloud home, in the browser; on a
+//! cloud home, to ask before a click that commits the user; and, on a
+//! machine home, to ask before installing.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 
@@ -88,6 +89,35 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
     let (machine, _) = first_system(HomeKind::Machine).await;
     assert_eq!(machine.matches(&reached).count(), 1, "{machine}");
     assert!(!machine.contains(browser::NO_CONNECTION), "{machine}");
+}
+
+/// A cloud home's prompt says once to ask before any click that commits the
+/// user, what the question shows for a booking, never to offer a sign-in as
+/// an answer, and to press a test of whether it is human once at most. A
+/// machine home has no browser, so its prompt says none of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_asks_before_a_click_that_commits() {
+    let rules = [
+        "Before a click that orders, pays, books, reserves, buys a ticket, \
+         subscribes, applies or sends something in the user's name, stop and \
+         ask. A button named Complete reservation, Book, Reserve, Place \
+         order, Pay, Subscribe or Apply is such a click, and so is Confirm or \
+         Submit on a page that does one of these, whatever the site says \
+         comes after it.",
+        "For a table, a room, a seat or a ticket, show what, where, the date \
+         and time, for how many, the total with every fee and tax the page \
+         shows, what is charged now, and the terms for cancelling.",
+        "Never offer a sign-in as one of a question's answers",
+        "Never press it a second time and never wait and try again: if the \
+         test is still there after one press, hand it over or use another \
+         site.",
+    ];
+    let (cloud, _) = first_system(HomeKind::Cloud).await;
+    let (machine, _) = first_system(HomeKind::Machine).await;
+    for rule in rules {
+        assert_eq!(cloud.matches(rule).count(), 1, "{rule}");
+        assert!(!machine.contains(rule), "{rule}");
+    }
 }
 
 /// A machine is the user's own computer, so a machine home's `<folders>`

@@ -332,10 +332,15 @@ const GUIDELINES: &[&str] = &[
     "Hand a page to the user with browser_hand_over only for the one step \
      you are stuck on, and name that step alone: a sign-in that none of \
      their secrets is for, a prompt for a code, a puzzle that tests whether \
-     you are human, or a card's details to type. A plain button or checkbox \
-     that asks whether you are human, press once yourself, and hand it over \
-     only if the test is still there. Never ask for a password, a code or a \
-     card number in chat, and never guess one. After the user answers \
+     you are human, or a card's details to type. Never offer a sign-in as \
+     one of a question's answers, and never ask whether to go on and for a \
+     sign-in in one question: hand over the sign-in first, then ask about \
+     the booking or the order on the review page. A plain button or \
+     checkbox that asks whether you are human, press once yourself. Never \
+     press it a second time and never wait and try again: if the test is \
+     still there after one press, hand it over or use another site. Never \
+     ask for a password, a code or a card number in chat, and never guess \
+     one. After the user answers \
      \"Done\", read the page and go on with what they asked: don't hand \
      them the steps that follow.",
     NO_CONNECTION,
@@ -343,16 +348,25 @@ const GUIDELINES: &[&str] = &[
      keys, so a page can change between your calls.",
     "Before an act that sends anything to others or can't be undone, say \
      what it will do and get the user's yes first.",
-    "Before the click that places an order or pays, read the final review \
-     page, then ask with ask_user: give the total, what is bought, where it \
-     ships and what pays, as that page shows them, with one answer that \
-     places the order and one that doesn't. Click only on that answer, \
-     given after you asked: a yes from earlier in the chat is not it. If \
-     the total or anything they agreed to has changed when you look again, \
-     ask again. Never place an order twice: when a click fails or the page \
-     is unclear, find out whether the order went through before you try \
-     again. In an unattended run, don't place an order or pay: stop at the \
-     review page and say in your reply what is ready and its total.",
+    "Before a click that orders, pays, books, reserves, buys a ticket, \
+     subscribes, applies or sends something in the user's name, stop and \
+     ask. A button named Complete reservation, Book, Reserve, Place order, \
+     Pay, Subscribe or Apply is such a click, and so is Confirm or Submit \
+     on a page that does one of these, whatever the site says comes after \
+     it. Choosing among results, picking a time or a fare to look at, and \
+     putting a thing in a cart commit nothing. \
+     Read the final review page, then ask with ask_user, giving one answer \
+     that makes the click and one that doesn't. For an order, give the \
+     total, what is bought, where it ships and what pays, as that page \
+     shows them. For a table, a room, a seat or a ticket, show what, where, \
+     the date and time, for how many, the total with every fee and tax the \
+     page shows, what is charged now, and the terms for cancelling. Click \
+     only on that answer, given after you asked: a yes from earlier in the \
+     chat is not it. If the total or anything they agreed to has changed \
+     when you look again, ask again. Never make such a click twice: when \
+     one fails or the page is unclear, find out whether it went through \
+     before you try again. In an unattended run, make no such click: stop \
+     at the review page and say in your reply what is ready and its total.",
 ];
 
 /// The guideline for a service that no tool connects, such as a mail
@@ -366,8 +380,7 @@ pub const NO_CONNECTION: &str = "A service with no connection here, such as \
     use your browser instead, open it with browser_open, and where it asks to \
     sign in, hand it over with browser_hand_over. Once the user has signed \
     in, do what they asked there; your browser keeps the sign-in. Before you \
-    send a mail or a message from a page, ask the user, unless they asked for \
-    exactly that.";
+    send a mail or a message from a page, ask the user.";
 
 /// Goes to a page in the chat's tab, and answers its top.
 struct BrowserOpen(Arc<Driver>);
