@@ -52,6 +52,11 @@ const String fakeScenario = String.fromEnvironment(
 /// build, signed for release, sets it. Prod's always keeps them there.
 const bool macKeychain = bool.fromEnvironment("LEXE_BOT_MAC_KEYCHAIN");
 
+/// Whether this is the Android app's bundle for Google Play, which takes no
+/// payment, as `--dart-define=LEXE_BOT_GOOGLE_PLAY=true` says. Only CI's
+/// bundle sets it; the APK beside it takes payment.
+const bool googlePlay = bool.fromEnvironment("LEXE_BOT_GOOGLE_PLAY");
+
 /// Whether the `design` flavor has a fake updater with an update ready, as
 /// `--dart-define=LEXE_BOT_FAKE_UPDATE=true` says. Otherwise it has no
 /// updater, as no build but CI's has.

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxColors, LxIcons, LxPalette, LxRadius, Space;
@@ -30,10 +31,17 @@ bool get isApple => switch (defaultTargetPlatform) {
   _ => false,
 };
 
-/// Whether the app may take a payment here. Not on iOS: the App Store lets
-/// an app sell what it unlocks by In-App Purchase alone, which this app
-/// doesn't offer, so people pay on the web there.
-bool get takesPayment => defaultTargetPlatform != TargetPlatform.iOS;
+/// Whether the app may take a payment here. Not where a store lets an app
+/// sell what it unlocks by the store's own billing alone, which this app
+/// doesn't offer, so people pay on the web there: on iOS, and in Google
+/// Play's build ([forGooglePlay]).
+bool get takesPayment =>
+    defaultTargetPlatform != TargetPlatform.iOS && !forGooglePlay;
+
+/// Whether this is Google Play's build, as [cfg.googlePlay] says; tests set
+/// it.
+@visibleForTesting
+bool forGooglePlay = cfg.googlePlay;
 
 /// Whether the step before an account's first use on a device shows here.
 /// No platform shows it now, though iOS did last. Its page stays for a store

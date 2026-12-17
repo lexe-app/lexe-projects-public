@@ -60,6 +60,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnconfirmedPaymentState,
         WalletView,
         topUpCreditWords;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/credits.dart'
@@ -1444,10 +1445,10 @@ class _TopUpState extends State<_TopUp> {
 }
 
 /// What stands in the buttons that pay for `purpose` where the app takes no
-/// payment: in the United States' storefront, what the web sells and a link
-/// to its credit page in the system browser; elsewhere, where Apple allows
-/// no such link, a line alone. Nothing until the storefront, read as this is
-/// first drawn, answers.
+/// payment: in the App Store's United States storefront, what the web sells
+/// and a link to its credit page in the system browser; anywhere else, as in
+/// Google Play's build, a line alone. Nothing until the storefront, read on
+/// iOS as this is first drawn, answers.
 class _OnTheWeb extends StatefulWidget {
   const _OnTheWeb({
     required this.purpose,
@@ -1467,7 +1468,9 @@ class _OnTheWeb extends StatefulWidget {
 
 class _OnTheWebState extends State<_OnTheWeb> {
   /// Whether the app may link to the web.
-  final Future<bool> linked = storefront.inUnitedStates();
+  final Future<bool> linked = defaultTargetPlatform == TargetPlatform.iOS
+      ? storefront.inUnitedStates()
+      : Future.value(false);
 
   @override
   Widget build(BuildContext context) => FutureBuilder(

@@ -1,6 +1,6 @@
-// Where the app takes no payment, as on iOS: what stands in each control
-// that pays, by the App Store's storefront, and every other platform's
-// screens as they were.
+// Where the app takes no payment, on iOS and in Google Play's build: what
+// stands in each control that pays, by the App Store's storefront on iOS,
+// and every other build's screens as they were.
 
 import 'dart:async' show Completer;
 
@@ -33,7 +33,8 @@ import 'package:lexe_bot/credits.dart' show onWebLine;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage, PlanPrompt;
 import 'package:lexe_bot/store.dart' show FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/components.dart' show takesPayment;
+import 'package:lexe_bot/widget/components.dart'
+    show forGooglePlay, takesPayment;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
@@ -43,7 +44,10 @@ import 'storefront_test.dart' show inStore, storeKit;
 
 final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
 
-/// The platforms whose apps take payment, as they always have.
+final android = TargetPlatformVariant.only(TargetPlatform.android);
+
+/// The platforms whose apps take payment, as they always have, but for
+/// Google Play's build.
 final others = TargetPlatformVariant({
   TargetPlatform.android,
   TargetPlatform.macOS,
@@ -374,6 +378,54 @@ void main() {
       expect(find.text(creditsElsewhere), findsOneWidget);
       expect(find.text("Add credits"), findsNothing);
     }, variant: ios);
+  });
+
+  group("in Google Play's build", () {
+    setUp(() => forGooglePlay = true);
+    tearDown(() => forGooglePlay = false);
+
+    testWidgets("the app takes no payment", (tester) async {
+      expect(takesPayment, isFalse);
+    }, variant: android);
+
+    // StoreKit answers USA in each, so that a storefront read would show
+    // the web's link.
+    testWidgets("the credit page offers no plan to start or come back to, "
+        "says it can't be bought here, and asks no storefront", (tester) async {
+      final asked = inStore(tester, "USA");
+      for (final credits in [noPlan, out(WhyOut.lapsed)]) {
+        await openPage(tester, credits);
+        expect(find.text(planElsewhere), findsOneWidget);
+        expect(find.textContaining("on the web"), findsNothing);
+        expect(buttons(tester), isEmpty);
+        expect(find.text("BITCOIN WALLET"), findsNothing);
+      }
+      expect(asked(), 0);
+    }, variant: android);
+
+    testWidgets("an active plan's page keeps stopping its renewal, and says "
+        "credits can't be bought here", (tester) async {
+      final asked = inStore(tester, "USA");
+      await openPage(tester, active());
+      expect(find.text(creditsElsewhere), findsOneWidget);
+      expect(buttons(tester), ["Stop renewal", "Disconnect"]);
+
+      await openPage(tester, active(renewal: PlanRenewal.ends));
+      expect(buttons(tester), ["Disconnect"]);
+      expect(asked(), 0);
+    }, variant: android);
+
+    testWidgets("the plan where an account can't run without one says it "
+        "can't be bought here, with no Bitcoin", (tester) async {
+      final asked = inStore(tester, "USA");
+      await pumpPane(tester, noPlan);
+      await tester.pump();
+      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text(planElsewhere), findsOneWidget);
+      expect(buttons(tester, within: find.byType(PlanPrompt)), isEmpty);
+      expect(find.text("Pay with Bitcoin instead"), findsNothing);
+      expect(asked(), 0);
+    }, variant: android);
   });
 
   group("elsewhere, as ever", () {
