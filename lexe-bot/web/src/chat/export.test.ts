@@ -109,13 +109,12 @@ function show(chat: ChatView) {
 describe("a chat's menus", () => {
   it("offer Export once the device holds the chat", () => {
     const { setChat, items } = show(taken);
-    const header = ["Rename", "New chat on this home", "Delete"];
+    const header = ["New chat on this home", "Delete"];
     expect(items("Chat actions")).toEqual(header);
     expect(items("More for Notes")).toEqual(["Rename", "Delete"]);
 
     setChat({ ...taken, held: true });
     expect(items("Chat actions")).toEqual([
-      "Rename",
       "New chat on this home",
       "Export",
       "Delete",

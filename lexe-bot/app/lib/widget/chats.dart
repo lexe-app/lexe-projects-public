@@ -649,37 +649,64 @@ Future<void> renameChat(
   String chat,
   String title,
 ) async {
-  final controller = TextEditingController(text: title)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: title.length);
   final renamed = await showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: const Text("Rename chat"),
-      content: SizedBox(
-        width: 380,
-        child: TextField(
-          controller: controller,
-          autofocus: true,
-          onSubmitted: (title) => Navigator.of(context).pop(title),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text("Cancel"),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(controller.text),
-          style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
-          child: const Text("Rename"),
-        ),
-      ],
-    ),
+    builder: (context) => _RenameDialog(title: title),
   );
-  controller.dispose();
   final trimmed = renamed?.trim();
   if (trimmed == null || trimmed.isEmpty || trimmed == title) return;
   dispatch(rs.RenameIntent(chat: chat, title: trimmed));
+}
+
+/// "Rename chat": the title, selected, to type over. Pops with the new one.
+/// The field's controller lives as long as the dialog, which still draws it
+/// as it closes.
+class _RenameDialog extends StatefulWidget {
+  const _RenameDialog({required this.title});
+
+  final String title;
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  late final TextEditingController controller =
+      TextEditingController(text: this.widget.title)
+        ..selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: this.widget.title.length,
+        );
+
+  @override
+  void dispose() {
+    this.controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text("Rename chat"),
+    content: SizedBox(
+      width: 380,
+      child: TextField(
+        controller: this.controller,
+        autofocus: true,
+        onSubmitted: (title) => Navigator.of(context).pop(title),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text("Cancel"),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(this.controller.text),
+        style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+        child: const Text("Rename"),
+      ),
+    ],
+  );
 }
 
 /// Asks to be sure, and deletes a chat. Only while lexe.bot `erases` deleted

@@ -367,6 +367,17 @@ $effect.pre(() => {
       <RenameField {chat} ondone={() => (renaming = false)} />
     {:else}
       <h1 class="title">{chat ? chat.title : awaited ? "Chat" : "New chat"}</h1>
+      {#if chat}
+        <button
+          type="button"
+          class="ghost icon sm rename-chat"
+          aria-label="Rename chat"
+          title="Rename"
+          onclick={() => (renaming = true)}
+        >
+          <Icon name="pencil" size={16} />
+        </button>
+      {/if}
     {/if}
     {#if chat && chatMarker(chat) === "you"}
       <span class="pill warn you">Waiting for you</span>
@@ -398,13 +409,6 @@ $effect.pre(() => {
     {/if}
     {#if chat}
       <Menu label="Chat actions">
-        <button
-          type="button"
-          role="menuitem"
-          onclick={() => (renaming = true)}
-        >
-          <Icon name="pencil" size={16} /> Rename
-        </button>
         <button
           type="button"
           role="menuitem"
@@ -633,6 +637,11 @@ $effect.pre(() => {
     font-weight: var(--fw-strong);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Quieter than the title it follows, until hovered. */
+  .rename-chat:not(:hover) {
+    color: var(--text-muted);
   }
 
   .chat-head :global(.rename) {

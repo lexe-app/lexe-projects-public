@@ -175,11 +175,11 @@ void main() {
 
     const newChat = "New chat on this home";
     await show(held: false);
-    expect(await itemsOf(chatMenu), ["Rename", newChat, "Delete"]);
+    expect(await itemsOf(chatMenu), [newChat, "Delete"]);
     expect(await itemsOf(rowMenu), ["Rename", "Delete"]);
 
     await show(held: true);
-    expect(await itemsOf(chatMenu), ["Rename", newChat, "Export", "Delete"]);
+    expect(await itemsOf(chatMenu), [newChat, "Export", "Delete"]);
     expect(await itemsOf(rowMenu), ["Rename", "Export", "Delete"]);
   });
 

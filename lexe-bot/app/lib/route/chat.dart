@@ -489,15 +489,30 @@ class ChatHeader extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      chat?.title ?? "New chat",
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Fonts.fontUI.copyWith(
-                        color: p.foreground,
-                        fontSize: Fonts.size300,
-                        fontVariations: [Fonts.weightSemiBold],
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            chat?.title ?? "New chat",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Fonts.fontUI.copyWith(
+                              color: p.foreground,
+                              fontSize: Fonts.size300,
+                              fontVariations: [Fonts.weightSemiBold],
+                            ),
+                          ),
+                        ),
+                        if (chat != null)
+                          _RenameButton(
+                            onPressed: () => renameChat(
+                              context,
+                              store.dispatch,
+                              chat.id,
+                              chat.title,
+                            ),
+                          ),
+                      ],
                     ),
                     if (status != null)
                       Padding(
@@ -555,6 +570,31 @@ class ChatHeader extends StatelessWidget {
   }
 }
 
+/// The pencil beside a chat's title, which renames it. Short enough to keep
+/// the title's line as tall as the title, above the run's status.
+class _RenameButton extends StatelessWidget {
+  const _RenameButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: "Rename chat",
+    onPressed: this.onPressed,
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints.tightFor(width: 32, height: 28),
+    // Not padded to Material's tap target, so that a status still fits
+    // under the title.
+    style: IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    iconSize: 16,
+    color: LxPalette.of(context).fgSecondary,
+    icon: const Icon(LxIcons.edit),
+  );
+}
+
 /// "Browser", which opens the live view of the chat's tab, watching.
 class _BrowserButton extends StatelessWidget {
   const _BrowserButton({required this.onPressed});
@@ -601,8 +641,6 @@ class _ChatMenu extends StatelessWidget {
     onSelected: (choice) {
       final ChatView(:id, :title) = this.chat;
       switch (choice) {
-        case "rename":
-          renameChat(context, this.dispatch, id, title);
         case "new":
           this.dispatch(rs.ForkIntent(chat: id));
         case "export":
@@ -612,7 +650,6 @@ class _ChatMenu extends StatelessWidget {
       }
     },
     itemBuilder: (context) => [
-      const PopupMenuItem(value: "rename", child: Text("Rename")),
       // A fork of none of the chat's history.
       const PopupMenuItem(value: "new", child: Text("New chat on this home")),
       // Export reads the log, which holds a new chat once its home writes it.

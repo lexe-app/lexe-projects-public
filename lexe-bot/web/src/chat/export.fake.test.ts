@@ -54,7 +54,7 @@ describe("exporting a chat, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { open, click } = await start();
-    const items = ["Rename", "New chat on this home", "Export", "Delete"];
+    const items = ["New chat on this home", "Export", "Delete"];
     expect(open("Chat actions")).toEqual(items);
     click("Export");
     await until(() => expect(download).toHaveBeenCalledTimes(1));
